@@ -1,18 +1,19 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     ffi::OsString,
     fmt::Write as _,
     path::{Path, PathBuf},
 };
 
-use fret_data::asset::{LoadOutcome, load_blueprint};
+use fret_data::asset::{AssetUri, LoadOutcome, load_blueprint};
 use fret_tooling::{
     ProjectSchema,
     diagnostics::SourceDiagnosticCode,
     docs::symbol_docs,
     format::{FormatError, format_source},
+    project::ProjectCompilation,
     project_symbol_docs,
-    stories::{StoryCatalog, embedded_story_sources},
+    stories::StoryCatalog,
 };
 use fret_ui_assets::BuiltinAssetProvider;
 
@@ -68,6 +69,16 @@ pub(super) fn docs(
     template: Option<&str>,
     sources: &Sources,
 ) -> CliResult<String> {
+    docs_with_story_projects(symbol, entry, template, sources, None)
+}
+
+fn docs_with_story_projects(
+    symbol: &str,
+    entry: Option<&Path>,
+    template: Option<&str>,
+    sources: &Sources,
+    mut story_projects: Option<&mut BTreeMap<AssetUri, Option<ProjectCompilation>>>,
+) -> CliResult<String> {
     let (files, input) = sources.resolve(entry.unwrap_or_else(|| sources.project_root()))?;
     let tags = files.catalog().tags();
     let catalog = files.catalog().descriptors();
@@ -113,22 +124,29 @@ pub(super) fn docs(
         .find(|tag| tag.key == symbol || format!("{}::{}", tag.package, tag.key) == symbol)
         .map(symbol_docs)
         .or_else(|| project_symbol_docs(&schema, symbol, tags));
-    let mut assets = BuiltinAssetProvider::new();
-    let paths = assets
-        .manifest()
-        .packages
-        .iter()
-        .flat_map(|package| package.assets.iter().map(|asset| asset.uri.as_str()));
     let stories =
-        StoryCatalog::discover_symbol(embedded_story_sources(&mut assets, paths.clone()), symbol)?;
+        StoryCatalog::discover_symbol(BuiltinAssetProvider::new().story_sources(), symbol)?;
     let mut examples = String::new();
     if stories.iter().next().is_some() {
         let packages = crate::files::builtin::packages(Path::new("registry"))?;
         for story in stories.for_symbol(symbol) {
-            let Some(project) = packages.compile_entry(&story.uri, |_| None)? else {
+            let compiled;
+            let project = match story_projects.as_deref_mut() {
+                Some(projects) => match projects.entry(story.uri.clone()) {
+                    Entry::Occupied(slot) => slot.into_mut(),
+                    Entry::Vacant(slot) => {
+                        slot.insert(packages.compile_entry(&story.uri, |_| None)?)
+                    }
+                },
+                None => {
+                    compiled = packages.compile_entry(&story.uri, |_| None)?;
+                    &compiled
+                }
+            };
+            let Some(project) = project else {
                 continue;
             };
-            let Some(snippet) = story.project_snippet_for_symbol(symbol, &project) else {
+            let Some(snippet) = story.project_snippet_for_symbol(symbol, project) else {
                 continue;
             };
             writeln!(
@@ -248,3 +266,7 @@ pub(super) fn fmt_run(mut args: impl Iterator<Item = OsString>) -> CliResult<boo
     }
     Ok(!check || unchanged)
 }
+
+#[cfg(test)]
+#[path = "author/skin_tests.rs"]
+mod skin_tests;

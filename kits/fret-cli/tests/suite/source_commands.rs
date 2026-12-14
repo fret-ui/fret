@@ -344,21 +344,27 @@ fn check_and_mcp_share_deprecation_warnings_from_imported_sources() {
 
     let root = tempfile::tempdir().unwrap();
     let shared = "@fret(1)\nexport const old: Int = 1 @deprecated(note: \"Use the new value\")\nexport component View() { text(f\"🐈 {old}\") }\n";
+    let main = "@fret(1)\nimport \"./shared.fret\" as a\nimport \"./shared.fret\" as b\nexport component Main() { a::View; b::View; text(f\"{a::old}\") }\n";
     fs::write(root.path().join("shared.fret"), shared).unwrap();
-    fs::write(root.path().join("main.fret"), "@fret(1)\nimport \"./shared.fret\" as a\nimport \"./shared.fret\" as b\nexport component Main() { a::View; b::View }\n").unwrap();
+    fs::write(root.path().join("main.fret"), main).unwrap();
     let (status, diagnostics) = check(root.path(), &["main.fret", "--deny-warnings"]);
     assert_eq!(status, 1, "{diagnostics:?}");
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-    let warning = &diagnostics[0];
-    let start = shared.find("{old}").unwrap() + 1;
-    assert_eq!(warning["uri"], "shared.fret");
-    assert_eq!(
-        warning["span"],
-        serde_json::json!({"start": start, "end": start + "old".len()})
-    );
-    assert_eq!(warning["code"], "W002_DEPRECATED");
-    assert_eq!(warning["severity"], "warning");
-    assert_eq!(warning["tags"], serde_json::json!(["deprecated"]));
+    assert_eq!(diagnostics.len(), 3, "{diagnostics:?}");
+    for (uri, source, reference) in [
+        ("main.fret", main, "a::old"),
+        ("main.fret", main, "old"),
+        ("shared.fret", shared, "old"),
+    ] {
+        let start = source.find(&format!("{reference}}}")).unwrap();
+        let span = serde_json::json!({"start": start, "end": start + reference.len()});
+        let warning = diagnostics
+            .iter()
+            .find(|item| item["uri"] == uri && item["span"] == span)
+            .unwrap_or_else(|| panic!("missing {uri} {span}: {diagnostics:?}"));
+        assert_eq!(warning["code"], "W002_DEPRECATED");
+        assert_eq!(warning["severity"], "warning");
+        assert_eq!(warning["tags"], serde_json::json!(["deprecated"]));
+    }
     let mut child = Command::new(env!("CARGO_BIN_EXE_fret"))
         .current_dir(root.path())
         .args(["mcp", "--workspace", "."])

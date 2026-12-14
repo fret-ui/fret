@@ -6,9 +6,6 @@ max-threads = 2
 [test-groups.gpu-sw]
 max-threads = 1
 
-[test-groups.heavy-compile]
-max-threads = 1
-
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 4 }
 
@@ -23,6 +20,10 @@ filter = """
 """
 test-group = "gpu"
 slow-timeout = { period = "60s", terminate-after = 4 }
+
+[[profile.default.overrides]]
+filter = 'package(=fret-host) & binary(=gallery) & test(=native::tests::gallery_mount_and_paint_fit_on_a_one_mib_stack)'
+threads-required = 4
 
 [profile.fast]
 inherits = "default"
@@ -49,7 +50,7 @@ inherits = "default"
 fail-fast = false
 status-level = "pass"
 final-status-level = "slow"
-slow-timeout = { period = "60s", terminate-after = 6 }
+slow-timeout = { period = "45s", terminate-after = 3 }
 
 [profile.ci-sw-gpu]
 inherits = "ci"

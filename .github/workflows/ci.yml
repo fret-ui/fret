@@ -11,8 +11,8 @@ on:
   merge_group:
   workflow_dispatch:
 
-# MUST stay 100% identical to `.github/workflows/update-caches.yml` so read-only
-# Tier-1 cache restores hit Cargo fingerprints without recompiling third-party deps.
+# Keep identical to `update-caches.yml` and `pages.yml` so Tier-1 cache restores
+# hit Cargo fingerprints without recompiling third-party dependencies.
 env:
   CARGO_TARGET_DIR: ${{ github.workspace }}/target
   CARGO_TERM_COLOR: always
@@ -206,13 +206,13 @@ jobs:
           printf '%s\n' '{"type":"module"}' > "$FRET_SANDBOX_WASM_DIR/package.json"
           node --test examples/embedded_3d_sandbox_gamepad.test.mjs
 
-  # Stage 1C: 3-OS Test Matrix powered by prebuilt cargo-nextest + read-only Tier-1 caches
-  # (MSRV is unified with pinned stable Rust 1.100.0; `fret-host` native & `fret-dockspace` wasm32 are verified in `test` and `wasm`.)
+  # Stage 1C: Core and kits on the three native platforms.
   test:
     name: Test (${{ matrix.os }})
     needs: preflight
     if: needs.preflight.outputs.code_changed == 'true'
-    timeout-minutes: 75
+    # A cold Windows runner spent 68 minutes building before the first kits tests.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || 75 }}
     strategy:
       fail-fast: false
       matrix:
@@ -239,13 +239,13 @@ jobs:
 
       - name: Run core CPU tests (default + complex-scripts)
         run: |
-          cargo nextest run --locked -p fret-syntax -p fret-loader -p fret-compiler -p fret-render -p fret-core -p fret-cpu -p fret-data -p fret-base -p fret-canvas -p fret-inspector -p fret-devtools -p fret-a11y -p fret-driver -p fret-host
-          cargo nextest run --locked -p fret-core --features complex-scripts
-          cargo test --locked -p fret-data --no-default-features --lib --test binary
+          cargo nextest run --locked --profile ci -p fret-syntax -p fret-loader -p fret-compiler -p fret-render -p fret-core -p fret-cpu -p fret-data -p fret-base -p fret-canvas -p fret-inspector -p fret-devtools -p fret-a11y -p fret-driver -p fret-host
+          cargo nextest run --locked --profile ci -p fret-core --features complex-scripts
+          cargo nextest run --locked --profile ci -p fret-data --no-default-features --lib --test binary
 
       - name: Run fret-wgpu lib tests, doctests & compile GPU integration tests
         run: |
-          cargo nextest run --locked -p fret-wgpu --lib
+          cargo nextest run --locked --profile ci -p fret-wgpu --lib
           cargo test --locked --doc --workspace
           cargo test --locked --no-run -p fret-wgpu --features vello
 
@@ -253,18 +253,57 @@ jobs:
         env:
           FRET_GOLDEN_ARTIFACT_DIR: ${{ runner.temp }}/fret-golden-artifacts
         run: |
-          cargo nextest run --locked --manifest-path kits/Cargo.toml --workspace
-          cargo nextest run --locked --manifest-path kits/Cargo.toml -p fret-game -p fret-ui-assets --features fret-game/graph,fret-ui-assets/app-core
-          cargo nextest run --locked --manifest-path kits/Cargo.toml -p fret-test --features stateful --test stateful_t1
+          cargo nextest run --locked --profile ci --manifest-path kits/Cargo.toml --workspace
+          cargo nextest run --locked --profile ci --manifest-path kits/Cargo.toml -p fret-game -p fret-ui-assets --features fret-game/graph,fret-ui-assets/app-core
+          cargo nextest run --locked --profile ci --manifest-path kits/Cargo.toml -p fret-test --features stateful --test stateful_t1
           cargo test --locked --doc --manifest-path kits/Cargo.toml --workspace
 
       - uses: ./.github/actions/prepare-timeline-offscreen
 
       - name: Test timeline offscreen pixels
-        run: cargo nextest run --manifest-path kits/fret-timeline/tests/offscreen/Cargo.toml --test pixels
+        run: cargo nextest run --config-file .config/nextest-standalone.toml --profile ci --manifest-path kits/fret-timeline/tests/offscreen/Cargo.toml --test pixels
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: cpu-golden-diffs-${{ runner.os }}
+          path: ${{ runner.temp }}/fret-golden-artifacts
+          if-no-files-found: ignore
+
+  # Stage 1D: Standalone consumers and corpus replay run in parallel with core and kits.
+  test-ecosystem:
+    name: Test Ecosystem (${{ matrix.os }})
+    needs: preflight
+    if: needs.preflight.outputs.code_changed == 'true'
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/restore-cargo-cache
+        with:
+          target: native-ecosystem
+
+      - uses: ./.github/actions/install-rust
+
+      - uses: ./.github/actions/install-linux-deps
+
+      - name: Install prebuilt cargo-nextest (~2s)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
 
       - name: Replay parser, sandbox & stateful fuzz corpus
-        run: cargo test --manifest-path fuzz/Cargo.toml --locked --test corpus
+        run: cargo nextest run --config-file .config/nextest-standalone.toml --profile ci --manifest-path fuzz/Cargo.toml --locked --test corpus
 
       - name: Check standalone Bevy targets and test Bevy, settings and egui consumers
         run: |
@@ -302,13 +341,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:PATH = "$libDir;$env:PATH"
           & $smoke
-
-      - uses: actions/upload-artifact@v7
-        if: failure()
-        with:
-          name: cpu-golden-diffs-${{ runner.os }}
-          path: ${{ runner.temp }}/fret-golden-artifacts
-          if-no-files-found: ignore
 
   # Stage 1E: Real Metal GPU Pixel & CPU/GPU Parity Goldens (reuses macOS Tier-1 cache read-only)
   gpu-goldens:
@@ -431,7 +463,7 @@ jobs:
   # Succeeds cleanly when docs/site-only PRs skip heavy Rust jobs.
   ci-gate:
     name: CI Gate
-    needs: [preflight, lint-and-docs, wasm, wasm-sandbox, test, gpu-goldens, package]
+    needs: [preflight, lint-and-docs, wasm, wasm-sandbox, test, test-ecosystem, gpu-goldens, package]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

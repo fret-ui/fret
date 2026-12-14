@@ -190,7 +190,8 @@ impl InstalledRegistry {
         };
         let mut resolution =
             registry::resolve(root, package, from, &CommandTransport, restrict_local)?;
-        let project = blueprints::project(&mut resolution, "", catalog)?;
+        let project = blueprints::project(&mut resolution, "")?;
+        project.validate(catalog)?;
         for dependency in resolution
             .recipes
             .iter()

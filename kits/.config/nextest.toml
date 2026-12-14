@@ -6,9 +6,6 @@ max-threads = 2
 [test-groups.gpu-sw]
 max-threads = 1
 
-[test-groups.heavy-compile]
-max-threads = 1
-
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 4 }
 
@@ -37,7 +34,7 @@ inherits = "default"
 fail-fast = false
 status-level = "pass"
 final-status-level = "slow"
-slow-timeout = { period = "60s", terminate-after = 6 }
+slow-timeout = { period = "45s", terminate-after = 3 }
 
 [profile.ci-sw-gpu]
 inherits = "ci"

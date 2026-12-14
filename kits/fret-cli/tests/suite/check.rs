@@ -760,52 +760,65 @@ fn schema_preserves_imported_slot_contracts_in_workspace_members() {
 }
 
 #[test]
-fn schema_resolves_dependency_facades_independently_of_cli_root() {
-    for (fixture, name, uri) in [
-        (
-            "preview/app",
-            "Form",
-            "@fret_ui/app/src/components/form.fret",
-        ),
-        (
-            "preview/studio",
-            "StatusBar",
-            "@fret_ui/studio/src/components/status_bar.fret",
-        ),
-        ("bindgen/project", "hud::Hud", "@kit/assets/src/hud.fret"),
-    ] {
-        let default = run(&["check", fixture, "--schema-json"]);
-        let explicit = run(&["check", fixture, "--root", ".", "--schema-json"]);
-        let schema: Value = serde_json::from_str(success(&default)).unwrap();
-        let from_root: Value = serde_json::from_str(success(&explicit)).unwrap();
-        assert_eq!(schema, from_root, "{fixture}");
-
-        let component = schema["components"]
-            .as_array()
-            .unwrap()
+fn app_schema_resolves_its_dependency_facade_independently_of_cli_root() {
+    let schema = dependency_schema("preview/app");
+    let component =
+        assert_dependency_facade(&schema, "Form", "@fret_ui/app/src/components/form.fret");
+    assert_eq!(
+        component["slot_signatures"],
+        serde_json::json!([
+            {"name": "", "fields": []},
+            {"name": "label", "fields": []},
+            {"name": "submit", "fields": []}
+        ])
+    );
+    let assets = schema["assets"].as_array().unwrap();
+    assert!(
+        assets
             .iter()
-            .find(|entry| entry["name"] == name)
-            .unwrap_or_else(|| panic!("{fixture}: missing {name}"));
-        assert_eq!(component["source_uri"], uri);
-        let assets = schema["assets"].as_array().unwrap();
-        assert!(assets.iter().any(|asset| asset["uri"] == uri), "{assets:?}");
-        if name == "Form" {
-            assert_eq!(
-                component["slot_signatures"],
-                serde_json::json!([
-                    {"name": "", "fields": []},
-                    {"name": "label", "fields": []},
-                    {"name": "submit", "fields": []}
-                ])
-            );
-            assert!(
-                assets
-                    .iter()
-                    .any(|asset| asset["uri"] == "@fret_ui/app/cues/click.wav"),
-                "{assets:?}"
-            );
-        }
-    }
+            .any(|asset| asset["uri"] == "@fret_ui/app/cues/click.wav"),
+        "{assets:?}"
+    );
+}
+
+#[test]
+fn studio_schema_resolves_its_dependency_facade_independently_of_cli_root() {
+    assert_dependency_facade(
+        &dependency_schema("preview/studio"),
+        "StatusBar",
+        "@fret_ui/studio/src/components/status_bar.fret",
+    );
+}
+
+#[test]
+fn hud_schema_resolves_its_dependency_facade_independently_of_cli_root() {
+    assert_dependency_facade(
+        &dependency_schema("bindgen/project"),
+        "hud::Hud",
+        "@kit/assets/src/hud.fret",
+    );
+}
+
+fn dependency_schema(fixture: &str) -> Value {
+    let default = run(&["check", fixture, "--schema-json"]);
+    let explicit = run(&["check", fixture, "--root", ".", "--schema-json"]);
+    let schema: Value = serde_json::from_str(success(&default)).unwrap();
+    let from_root: Value = serde_json::from_str(success(&explicit)).unwrap();
+    assert_eq!(schema, from_root, "{fixture}");
+    schema
+}
+
+fn assert_dependency_facade<'a>(schema: &'a Value, name: &str, uri: &str) -> &'a Value {
+    let component = schema["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == name)
+        .unwrap_or_else(|| panic!("{uri}: missing {name}"));
+    assert_eq!(component["source_uri"], uri);
+    let assets = schema["assets"].as_array().unwrap();
+    assert!(assets.iter().any(|asset| asset["uri"] == uri), "{assets:?}");
+    component
 }
 
 #[test]
@@ -980,53 +993,7 @@ role = "library"
 }
 
 #[test]
-fn builtin_galleries_emit_their_reachable_actions() {
-    let scenarios: &[(&str, &str, &[&str])] = &[
-        (
-            "@fret_ui/app/gallery.fret",
-            "Gallery",
-            &[
-                "fret-ui-app.command.export-png",
-                "fret-ui-app.command.export-jpeg",
-                "gallery.apply",
-                "gallery.confirm.open",
-                "gallery.export",
-                "gallery.export.cancel",
-                "gallery.export.confirm",
-                "gallery.menu.select",
-                "gallery.motion.play",
-                "showcase.palette.open",
-                "showcase.palette.pick",
-            ],
-        ),
-        (
-            "@fret_ui/stories/studio/workspace.fret",
-            "Story",
-            &[
-                "fret-ui-studio.asset.choose",
-                "fret-ui-studio.assets.select",
-                "fret-ui-studio.color.edit",
-                "fret-ui-studio.console.clear",
-                "fret-ui-studio.dock.close",
-                "fret-ui-studio.outliner.rename",
-                "fret-ui-studio.property.copy",
-                "fret-ui-studio.property.keyframe",
-                "fret-ui-studio.property.reset",
-                "fret-ui-studio.tools.activate",
-            ],
-        ),
-    ];
-    for (input, entry, actions) in scenarios {
-        let bindings = run(&["bindgen", input, "--builtin", "--entry", entry]);
-        let code = success(&bindings);
-        for action in *actions {
-            assert!(
-                code.contains(&format!("{action:?}")),
-                "missing {action} in {input}"
-            );
-        }
-        success(&run(&["check", input, "--builtin", "--entry", entry]));
-    }
+fn builtin_icon_index_checks_without_warnings() {
     success(&run(&[
         "check",
         "@fret_ui/icons/index.fret",

@@ -7,7 +7,7 @@ inputs:
     required: false
     default: stable
   target:
-    description: Target bucket (`native`, `wasm32-unknown-unknown`).
+    description: Target bucket (`native`, `native-ecosystem`, `wasm32-unknown-unknown`).
     required: false
     default: native
   lookup-only:

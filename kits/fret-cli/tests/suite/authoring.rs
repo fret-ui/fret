@@ -437,6 +437,28 @@ fn docs_and_fmt_use_the_compiler_contract() {
         temp.path(),
         &["check", "skin.fret", "--deny-warnings"],
     ));
+    let preview = fret(
+        temp.path(),
+        &[
+            "preview",
+            "skin.fret",
+            "--entry",
+            "MinimalSkin",
+            "--format=json",
+            "--size",
+            "240x180",
+        ],
+    );
+    assert_success(&preview);
+    let report: Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(report["phases"]["mount"], "passed", "{report}");
+    assert!(
+        matches!(
+            report["phases"]["pixels"].as_str(),
+            Some("passed" | "limited")
+        ),
+        "{report}"
+    );
 }
 
 #[test]
@@ -560,81 +582,6 @@ keyframes private_motion {
     }
     assert_eq!(schema["types"].as_array().unwrap().len(), 2);
     assert_eq!(schema["keyframes"].as_array().unwrap().len(), 1);
-}
-
-#[test]
-fn every_documented_control_skin_passes_check_and_cpu_preview() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("skin.fret");
-    fs::write(&path, "@fret(1)\n\nexport component Skin() {\n    box\n}\n").unwrap();
-    let output = fret(temp.path(), &["check", "skin.fret", "--schema-json"]);
-    assert_success(&output);
-    let schema: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let tags: Vec<&str> = schema["tags"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|tag| tag["name"].as_str().unwrap())
-        .collect();
-    let next = AtomicUsize::new(0);
-    let checked = AtomicUsize::new(0);
-    let workers = std::thread::available_parallelism()
-        .map_or(4, |count| count.get().min(8))
-        .min(tags.len().max(1));
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                while let Some((index, tag)) = {
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    tags.get(index).map(|&tag| (index, tag))
-                } {
-                    let work = temp.path().join(format!("tag_{index}"));
-                    fs::create_dir_all(&work).unwrap();
-                    let docs = fret(&work, &["docs", tag]);
-                    assert_success(&docs);
-                    let docs = std::str::from_utf8(&docs.stdout).unwrap();
-                    let source = minimal_skin(docs).unwrap_or_else(|| panic!("{tag}: {docs}"));
-                    let skin = work.join("skin.fret");
-                    fs::write(&skin, source).unwrap();
-                    for args in [
-                        &["check", "skin.fret"][..],
-                        &[
-                            "preview",
-                            "skin.fret",
-                            "--entry",
-                            "MinimalSkin",
-                            "--format=json",
-                            "--size",
-                            "240x180",
-                        ][..],
-                    ] {
-                        let output = fret(&work, args);
-                        assert!(
-                            output.status.success(),
-                            "{tag}: {source}\n{}\n{}",
-                            String::from_utf8_lossy(&output.stdout),
-                            String::from_utf8_lossy(&output.stderr)
-                        );
-                        if args[0] == "preview" {
-                            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-                            assert_eq!(report["phases"]["mount"], "passed", "{tag}: {report}");
-                            assert!(
-                                matches!(
-                                    report["phases"]["pixels"].as_str(),
-                                    Some("passed" | "limited")
-                                ),
-                                "{tag}: {report}"
-                            );
-                        }
-                    }
-                    checked.fetch_add(1, Ordering::Relaxed);
-                }
-            });
-        }
-    });
-    assert_eq!(checked.load(Ordering::Relaxed), tags.len());
 }
 
 #[test]

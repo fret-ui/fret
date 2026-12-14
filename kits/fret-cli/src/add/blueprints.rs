@@ -2,7 +2,6 @@ use std::{collections::BTreeMap, path::Path};
 
 use fret_data::asset::PackageRoots;
 use fret_tooling::{
-    Severity,
     catalog::ProjectCatalog,
     project::{MANIFEST_FILENAME, MemoryPackageFs, compile_project, read_manifest},
     sha256,
@@ -21,6 +20,20 @@ pub(super) struct Project {
 }
 
 impl Project {
+    pub(super) fn file_checksums(&self, recipes: &[Recipe]) -> BTreeMap<String, String> {
+        recipes
+            .iter()
+            .flat_map(|recipe| {
+                let directory = &self.packages[&recipe.id];
+                recipe
+                    .files
+                    .iter()
+                    // Resolution pins every asset's digest. Projection updates the manifest.
+                    .map(move |asset| (join(directory, &asset.path), asset.sha256.clone()))
+            })
+            .collect()
+    }
+
     pub(super) fn omit(&mut self, path: &str) {
         self.files.remove(path);
     }
@@ -45,9 +58,9 @@ impl Project {
                     .unwrap_or_else(|| path.display().to_string())
             })
             .ok_or_else(|| format!("cannot compile registry package {id}"))?;
-            if let Some(issue) = crate::check::project_diagnostics(&compilation, &roots, catalog)
+            if let Some(issue) = crate::check::project_errors(&compilation, &roots, catalog)
                 .into_iter()
-                .find(|issue| issue.severity == Severity::Error)
+                .next()
             {
                 return Err(issue.to_string().into());
             }
@@ -56,11 +69,7 @@ impl Project {
     }
 }
 
-pub(super) fn project(
-    resolution: &mut Resolution,
-    dest: &str,
-    catalog: &ProjectCatalog,
-) -> CliResult<Project> {
+pub(super) fn project(resolution: &mut Resolution, dest: &str) -> CliResult<Project> {
     let packages = resolution
         .recipes
         .iter()
@@ -110,7 +119,6 @@ pub(super) fn project(
         }
         project.files.insert(path, manifest);
     }
-    project.validate(catalog)?;
     Ok(project)
 }
 

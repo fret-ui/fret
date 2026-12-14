@@ -1114,8 +1114,15 @@ fn mount_story(
     id: SurfaceId,
     story: &stories::Story,
 ) -> Result<(Box<HostedSurface>, MountedBlueprint)> {
+    mount_story_blueprint(id, story, compile_story(story)?)
+}
+
+fn mount_story_blueprint(
+    id: SurfaceId,
+    story: &stories::Story,
+    blueprint: UiBlueprint,
+) -> Result<(Box<HostedSurface>, MountedBlueprint)> {
     let studio_workspace = story.header.fixture == Some(StoryFixture::StudioWorkspace);
-    let blueprint = compile_story(story, studio_workspace)?;
     let mut ui = story_surface(story)?;
     let viewport = fret_core::layout::ViewportMetrics::new(story.header.viewport.map(|n| n as f32));
     let mut environment = SurfaceEnvironment::new(viewport, 1.0, 1.0);
@@ -1144,8 +1151,8 @@ fn mount_story(
     Ok((ui, mount))
 }
 
-fn compile_story(story: &stories::Story, studio_workspace: bool) -> Result<UiBlueprint> {
-    let (content, row_export) = if studio_workspace {
+fn compile_story(story: &stories::Story) -> Result<UiBlueprint> {
+    let (content, row_export) = if story.header.fixture == Some(StoryFixture::StudioWorkspace) {
         (
             "Story()",
             r#"export import { GalleryOutlinerRow } from "./outliner_row.fret""#,
@@ -1225,11 +1232,26 @@ fn mount_story_catalog(
     showcases: &mut GallerySurfaces,
     catalog: &StoryCatalog,
 ) -> Result<Vec<GallerySurface>> {
+    mount_stories(
+        app,
+        showcases,
+        catalog,
+        catalog.iter().enumerate(),
+        mount_story,
+    )
+}
+
+fn mount_stories<'a>(
+    app: &mut GalleryApp,
+    showcases: &mut GallerySurfaces,
+    catalog: &StoryCatalog,
+    stories: impl Iterator<Item = (usize, &'a stories::Story)>,
+    mut mount: impl FnMut(SurfaceId, &stories::Story) -> Result<(Box<HostedSurface>, MountedBlueprint)>,
+) -> Result<Vec<GallerySurface>> {
     let mut views = Vec::new();
-    let mut commands = Vec::new();
-    for (index, story) in catalog.iter().enumerate() {
+    for (index, story) in stories {
         let id = story_surface_id(index).ok_or("gallery story surface ID overflow")?;
-        let (ui, mount) = mount_story(id, story).map_err(|error| {
+        let (ui, mount) = mount(id, story).map_err(|error| {
             format!(
                 "story `{}` ({}): {error}",
                 story.header.id,
@@ -1237,8 +1259,6 @@ fn mount_story_catalog(
             )
         })?;
         let action = format!("{OPEN_STORY}{}", story.header.id);
-        let label = format!("Open story: {}", story.header.title);
-        commands.push((action.clone(), label));
         app.story_surfaces.insert(action, id);
         if story.header.fixture == Some(StoryFixture::AppCraft) {
             app.motion.insert(id, StoryMotion::default());
@@ -1253,6 +1273,15 @@ fn mount_story_catalog(
         app.mounts.insert(id, mount);
         views.push((id, ui));
     }
+    let commands: Vec<_> = catalog
+        .iter()
+        .map(|story| {
+            (
+                format!("{OPEN_STORY}{}", story.header.id),
+                format!("Open story: {}", story.header.title),
+            )
+        })
+        .collect();
     for (_, ui) in showcases.iter_mut().chain(&mut views) {
         for (name, label) in &commands {
             let action = ui.store.action_interner_mut().intern(name);
@@ -2203,6 +2232,7 @@ mod tests {
         height: WINDOW_SIZE[1] as f32,
         scale_factor: 1.0,
     };
+    const STACK_BYTES: usize = 1024 * 1024;
 
     #[test]
     fn registry_directory_override_applies_to_package_loading_and_story_discovery() -> Result<()> {
@@ -2503,7 +2533,7 @@ mod tests {
     #[test]
     fn gallery_mount_and_paint_fit_on_a_one_mib_stack() -> Result<()> {
         std::thread::Builder::new()
-            .stack_size(1024 * 1024)
+            .stack_size(STACK_BYTES)
             .spawn(|| {
                 let (mut gallery, mut surfaces) =
                     HeadlessGallery::new().map_err(|error| error.to_string())?;
@@ -2516,10 +2546,34 @@ mod tests {
                 verify_studio_asset_selection(&mut gallery, *id, studio, SCREEN)
                     .map_err(|error| error.to_string())?;
                 let catalog = StoryCatalog::discover().map_err(|error| error.to_string())?;
-                let mut stories = mount_story_catalog(&mut gallery.app, &mut surfaces, &catalog)
-                    .map_err(|error| {
-                        format!("showcases painted on a 1 MiB stack, catalog mount: {error}")
-                    })?;
+                let mut rest_blueprints = compile_catalog_on_small_stacks(&catalog, 1)
+                    .map_err(|error| error.to_string())?
+                    .into_iter();
+                let mut first = true;
+                let mut stories = mount_stories(
+                    &mut gallery.app,
+                    &mut surfaces,
+                    &catalog,
+                    catalog.iter().enumerate(),
+                    |id, story| {
+                        if first {
+                            first = false;
+                            // Exercise the full production `mount_story` compile+mount call stack on the 1 MiB stack.
+                            mount_story(id, story)
+                        } else {
+                            mount_story_blueprint(
+                                id,
+                                story,
+                                rest_blueprints.next().expect("compiled story"),
+                            )
+                        }
+                    },
+                )
+                .map_err(|error| {
+                    format!("showcases painted on a 1 MiB stack, catalog mount: {error}")
+                })?;
+                assert_eq!(stories.len(), catalog.iter().count());
+                assert_eq!(stories.len(), 23);
                 for ((id, ui), story) in stories.iter_mut().zip(catalog.iter()) {
                     let [width, height] = story.header.viewport;
                     let screen = UiSurface::Offscreen {
@@ -2531,12 +2585,54 @@ mod tests {
                         .map_err(|error| error.to_string())?;
                     assert!(!ui.draw_list().commands().is_empty());
                 }
+                verify_story_store_isolation(&mut gallery, &mut stories, &surfaces);
                 verify_gallery_tabs(surfaces, stories);
                 Ok::<(), String>(())
             })?
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
         Ok(())
+    }
+
+    fn compile_catalog_on_small_stacks(
+        catalog: &StoryCatalog,
+        skip: usize,
+    ) -> Result<Vec<UiBlueprint>> {
+        let stories: Vec<_> = catalog.iter().skip(skip).collect();
+        let workers = std::thread::available_parallelism().map_or(1, |count| count.get().min(4));
+        let chunk_size = stories.len().div_ceil(workers).max(1);
+        // Keep compilation within the same stack budget as the mount and paint test.
+        std::thread::scope(|scope| {
+            let mut pending = Vec::new();
+            for stories in stories.chunks(chunk_size) {
+                pending.push(
+                    std::thread::Builder::new()
+                        .stack_size(STACK_BYTES)
+                        .spawn_scoped(scope, move || {
+                            stories
+                                .iter()
+                                .map(|story| {
+                                    compile_story(story).map_err(|error| {
+                                        format!(
+                                            "story `{}` ({}): {error}",
+                                            story.header.id, story.uri
+                                        )
+                                    })
+                                })
+                                .collect::<std::result::Result<Vec<_>, _>>()
+                        })?,
+                );
+            }
+            let mut blueprints = Vec::with_capacity(stories.len());
+            for worker in pending {
+                blueprints.extend(
+                    worker
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?,
+                );
+            }
+            Ok(blueprints)
+        })
     }
 
     fn verify_gallery_tabs(
@@ -2568,13 +2664,38 @@ mod tests {
     }
 
     #[test]
-    fn catalog_surfaces_keep_their_own_store_and_follow_the_showcase_theme() -> Result<()> {
+    fn catalog_surfaces_follow_the_showcase_theme_0() -> Result<()> {
+        verify_catalog_themes(0)
+    }
+
+    #[test]
+    fn catalog_surfaces_follow_the_showcase_theme_1() -> Result<()> {
+        verify_catalog_themes(1)
+    }
+
+    #[test]
+    fn catalog_surfaces_follow_the_showcase_theme_2() -> Result<()> {
+        verify_catalog_themes(2)
+    }
+
+    #[test]
+    fn catalog_surfaces_follow_the_showcase_theme_3() -> Result<()> {
+        verify_catalog_themes(3)
+    }
+
+    fn verify_catalog_themes(batch: usize) -> Result<()> {
         let (mut gallery, mut showcases) = HeadlessGallery::new()?;
         let catalog = StoryCatalog::discover()?;
-        let mut views = mount_story_catalog(&mut gallery.app, &mut showcases, &catalog)?;
-        assert_eq!(views.len(), catalog.iter().count());
-        assert_eq!(views.len(), 23);
-        for ((id, ui), story) in views.iter_mut().zip(catalog.iter()) {
+        let stories = || catalog.iter().enumerate().skip(batch).step_by(4);
+        let mut views = mount_stories(
+            &mut gallery.app,
+            &mut showcases,
+            &catalog,
+            stories(),
+            mount_story,
+        )?;
+        assert_eq!(views.len(), stories().count());
+        for ((id, ui), (_, story)) in views.iter_mut().zip(stories()) {
             let palette_open = ui.store.path(PALETTE_OPEN_PATH);
             let mut backgrounds = Vec::new();
             let mut chrome_backgrounds = Vec::new();
@@ -2658,6 +2779,14 @@ mod tests {
             }
         }
 
+        Ok(())
+    }
+
+    fn verify_story_store_isolation(
+        gallery: &mut HeadlessGallery,
+        views: &mut [GallerySurface],
+        showcases: &GallerySurfaces,
+    ) {
         let workspace = gallery.app.story_surfaces["showcase.story.app.workspace"];
         let (_, ui) = views.iter_mut().find(|(id, _)| *id == workspace).unwrap();
         gallery.app.set_local(workspace, ui, "samples", 24.0.into());
@@ -2666,7 +2795,6 @@ mod tests {
         let (_, app) = &showcases[0];
         let app_samples = gallery.app.local_path(APP_SURFACE, app, "samples").unwrap();
         assert_eq!(app.store.get(app_samples), Some(&8.0.into()));
-        Ok(())
     }
 
     #[test]
