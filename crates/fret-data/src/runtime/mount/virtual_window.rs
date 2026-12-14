@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, hash_map::Entry};
 
 use fret_core::{
-    ClipPath, Direction, NodeId, NodeStyle, OccupantId, UiTree,
+    ClipPath, Direction, NodeId, NodeStyle, OccupantId, SeatId, UiTree,
     layout::{EdgeInsets, Length, OverflowAnchor, Position},
     runtime::AxisSizing,
 };
@@ -22,8 +22,16 @@ use crate::{
 };
 
 use super::{
-    BundleError, MountedBundle, Retained, build::VirtualWindow, rom, style, tree_error, vm,
+    BundleError, MountedBundle, Retained,
+    build::{VirtualRow, VirtualWindow},
+    rom, style, tree_error, vm,
 };
+
+const MEASURED_WINDOWS: usize = 4;
+// Match the scene-origin convention of fret-base's VirtualAxis without making
+// the binary mount depend on the controller layer.
+const REBASE_THRESHOLD: f64 = 131_072.0;
+const SCENE_ORIGIN_SPAN: f64 = 4096.0;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Occupant {
@@ -93,16 +101,17 @@ pub(crate) struct EditPin {
     lease: VirtualKeyLease,
     address: Occupant,
     editor: OccupantId,
+    seat: SeatId,
     value: UiValue,
 }
 
 impl EditPin {
     pub(super) fn active(&self, tree: &UiTree) -> bool {
         self.editor.is_live_in(tree)
-            && (tree.text_commit_is_ime(self.editor.node)
-                || tree
-                    .focused_seats()
-                    .any(|(_, node)| node == self.editor.node))
+            && (tree
+                .active_ime_editors_by_seat()
+                .any(|owner| owner == (self.seat, self.editor.node))
+                || tree.focused_for_seat(self.seat) == Some(self.editor.node))
     }
 
     fn is_admitted(&self, admitted: &AdmittedWindow) -> bool {
@@ -138,18 +147,19 @@ impl MountedBundle {
                 return Ok(());
             }
             for window in windows {
-                let previous = window
-                    .edit_pins
-                    .iter()
-                    .filter(|pin| pin.active(tree))
-                    .map(|pin| pin.editor.node);
-                let mut pin_rows = SmallVec::<[&VirtualItemKey; 2]>::new();
-                for editor in tree
+                let mut ime_seats = SmallVec::<[SeatId; 2]>::new();
+                // Each seat supplies one focused occupant and at most one pending
+                // IME owner in the window. Dispatched compositions take precedence.
+                let focused = tree
                     .focused_seats()
-                    .map(|(_, editor)| editor)
-                    .chain(previous)
-                    .chain(tree.active_ime_editors())
-                {
+                    .map(|(seat, editor)| (seat, editor, false));
+                let composing = tree
+                    .active_ime_editors_by_seat()
+                    .map(|(seat, editor)| (seat, editor, true));
+                for (seat, editor, ime) in focused.chain(composing) {
+                    if ime && ime_seats.contains(&seat) {
+                        continue;
+                    }
                     let Some(index) = self.node_index(editor) else {
                         continue;
                     };
@@ -157,9 +167,6 @@ impl MountedBundle {
                     else {
                         continue;
                     };
-                    if pin_rows.contains(&&row.occupant.key) {
-                        continue;
-                    }
                     let Some(editor) = tree.occupant_id(editor) else {
                         continue;
                     };
@@ -169,6 +176,12 @@ impl MountedBundle {
                     else {
                         continue;
                     };
+                    if ime {
+                        ime_seats.push(seat);
+                    }
+                    if ime && tree.focused_for_seat(seat) == Some(editor.node) {
+                        continue;
+                    }
                     let value = next
                         .payload(row_index, column)
                         .or_else(|| old.payload(row.occupant.row, row.occupant.column))
@@ -186,11 +199,11 @@ impl MountedBundle {
                         column,
                         key: row.lease.key().clone(),
                     };
-                    pin_rows.push(&row.occupant.key);
                     result.entry(window.identity).or_default().push(EditPin {
                         lease: row.lease.clone(),
                         address,
                         editor,
+                        seat,
                         value,
                     });
                 }
@@ -213,15 +226,15 @@ pub(super) fn admit_window<'a>(
             .map_err(BundleError::VirtualAdapter)
     };
     let mut admitted = admit(budget)?;
-    let (mut occupants, skipped) = select_occupants(&admitted, budget, &pins)?;
-    if skipped && budget.overscan != 0 {
+    let (mut occupants, exceeds_capacity) = select_occupants(&admitted, budget, &pins)?;
+    if exceeds_capacity && budget.overscan != 0 {
         admitted = admit(WindowBudget {
             overscan: 0,
             ..budget
         })?;
         (occupants, _) = select_occupants(&admitted, budget, &pins)?;
     }
-    pins.retain(|pin| !pin.is_admitted(&admitted) && occupants.contains(&pin.address));
+    pins.retain(|pin| !pin.is_admitted(&admitted));
     let grid_placements = snapshot
         .as_window()
         .map(|snapshot| snapshot.grid_placement(&admitted, budget))
@@ -237,16 +250,17 @@ pub(super) fn admit_window<'a>(
                         .ordinal(occupant.row, occupant.column)
                         .filter(|_| columns != 0)
                         .map(|ordinal| grid.cell(ordinal / columns, ordinal % columns));
-                    let rect = cell.map_or(Rect::new(-2.0, -2.0, 1.0, 1.0), |cell| cell.rect);
                     Placement {
-                        origin: [rect.x, rect.y],
-                        size: [Length::Px(rect.width), Length::Px(rect.height)].map(Some),
+                        origin: cell.map_or([0.0; 2], |cell| [cell.rect.x, cell.rect.y]),
+                        size: cell.map_or([None; 2], |cell| {
+                            [cell.rect.width, cell.rect.height].map(|size| Some(Length::Px(size)))
+                        }),
                         rtl: false,
                         bands: 0,
-                        clip: cell
-                            .and_then(|cell| cell.clip)
-                            .and_then(rect_clip)
-                            .or_else(|| rect_clip(Rect::new(-2.0, -2.0, 1.0, 1.0))),
+                        clip: Some(
+                            cell.and_then(|cell| cell.clip)
+                                .map_or_else(ClipPath::empty, rect_clip),
+                        ),
                     }
                 })
                 .collect()
@@ -276,7 +290,6 @@ fn select_occupants(
         .collect::<Result<Vec<_>, _>>()?;
     let mut added_rows = SmallVec::<[usize; 2]>::new();
     let mut added_columns = SmallVec::<[usize; 2]>::new();
-    let mut skipped = false;
     for pin in pins {
         if occupants
             .iter()
@@ -300,17 +313,6 @@ fn select_occupants(
                         .is_err()
             })
             .map(|(_, column)| column);
-        let row_count = admitted.rows.len() + added_rows.len() + usize::from(new_row);
-        let column_count = admitted.columns.as_ref().map_or(0, Vec::len)
-            + added_columns.len()
-            + usize::from(new_column.is_some());
-        if occupants.len() == budget.cells
-            || row_count > budget.rows
-            || column_count > budget.columns.unwrap_or(0)
-        {
-            skipped = true;
-            continue;
-        }
         if new_row {
             added_rows.push(pin.address.row);
         }
@@ -318,7 +320,13 @@ fn select_occupants(
         occupants.push(pin.address.clone());
     }
     occupants.sort_by_key(|occupant| (occupant.row, occupant.column));
-    Ok((occupants, skipped))
+    // Give up overscan under pressure, then retain any remaining edit owners in
+    // slots reserved independently of the provider's row/column/cell capacity.
+    let exceeds_capacity = occupants.len() > budget.cells
+        || admitted.rows.len() + added_rows.len() > budget.rows
+        || admitted.columns.as_ref().map_or(0, Vec::len) + added_columns.len()
+            > budget.columns.unwrap_or(0);
+    Ok((occupants, exceeds_capacity))
 }
 
 pub(super) fn occupant_value<'a>(
@@ -370,28 +378,54 @@ pub(super) struct WindowGeometry {
     revision: Option<VirtualRevision>,
     constraints: Option<Constraints>,
     admitted_estimate: Option<[Option<f32>; 2]>,
-    measured: BTreeMap<usize, f32>,
+    measured: BTreeMap<usize, MeasuredRow>,
     adjustments: Vec<(usize, f64)>,
     provider_measurements: bool,
     scroll_extent: [f32; 2],
     sample: Option<Sample>,
     anchor: Option<PendingAnchor>,
     reading: [Option<SavedReading>; 2],
-    reading_scroll: Option<[f32; 2]>,
-    measurement_scratch: Vec<(usize, f32)>,
+    reading_scroll: Option<[f64; 2]>,
+    measurement_scratch: Vec<(usize, MeasuredRow)>,
+}
+
+#[derive(Clone)]
+struct MeasuredRow {
+    key: ValueKey,
+    size: f32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 struct Sample {
     axes: [Option<VirtualAxis>; 2],
     size: [f32; 2],
-    scroll: [f32; 2],
+    scroll: [f64; 2],
+    origin: [f64; 2],
     layout: u64,
 }
 
+impl Sample {
+    fn rebase(self) -> [f64; 2] {
+        std::array::from_fn(|axis| {
+            let scroll = self.scroll[axis];
+            if self.axes[axis].is_some() && scroll.abs() >= REBASE_THRESHOLD {
+                (scroll / SCENE_ORIGIN_SPAN).floor() * SCENE_ORIGIN_SPAN
+            } else {
+                0.0
+            }
+        })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ScrollGeometry {
+    extent: [f32; 2],
+    origin: [f64; 2],
+}
+
 struct PendingAnchor {
-    scroll: [f32; 2],
-    target: [f32; 2],
+    scroll: [f64; 2],
+    target: [f64; 2],
     layout: u64,
 }
 
@@ -440,7 +474,7 @@ impl Placement {
     }
 }
 
-fn rect_clip(rect: Rect) -> Option<ClipPath> {
+fn rect_clip(rect: Rect) -> ClipPath {
     let right = rect.x + rect.width;
     let bottom = rect.y + rect.height;
     ClipPath::polygon(&[
@@ -449,6 +483,7 @@ fn rect_clip(rect: Rect) -> Option<ClipPath> {
         [Length::Px(right), Length::Px(bottom)],
         [Length::Px(rect.x), Length::Px(bottom)],
     ])
+    .unwrap_or_else(ClipPath::empty)
 }
 
 fn axis_count(snapshot: &VirtualAdapterSnapshot, axis: VirtualAxis) -> usize {
@@ -513,19 +548,17 @@ impl WindowGeometry {
         snapshot: &VirtualAdapterSnapshot,
         axis: VirtualAxis,
         index: usize,
-    ) -> Result<f32, BundleError> {
-        let provider = snapshot
+    ) -> Result<f64, BundleError> {
+        let mut start = snapshot
             .axis_offset(axis, index, self.provider_measurements, self.estimate(axis))
             .ok_or_else(geometry_error)?;
-        let mut start = f64::from(provider);
         if axis == VirtualAxis::Row {
             let count = self.adjustments.partition_point(|&(row, _)| row < index);
             if count != 0 {
                 start += self.adjustments[count - 1].1;
             }
         }
-        let start = start as f32;
-        if start.is_finite() && start >= 0.0 {
+        if (start as f32).is_finite() && start >= 0.0 {
             Ok(start)
         } else {
             Err(geometry_error())
@@ -550,12 +583,62 @@ impl WindowGeometry {
         let mut sum = 0.0;
         let mut adjustments = std::mem::take(&mut self.adjustments);
         adjustments.clear();
-        for (&row, &size) in &self.measured {
-            sum +=
-                f64::from(size) - f64::from(self.provider_size(snapshot, VirtualAxis::Row, row)?);
+        for (&row, measured) in &self.measured {
+            sum += f64::from(measured.size)
+                - f64::from(self.provider_size(snapshot, VirtualAxis::Row, row)?);
             adjustments.push((row, sum));
         }
         self.adjustments = adjustments;
+        Ok(())
+    }
+
+    fn trim_measurements(
+        &mut self,
+        snapshot: &VirtualAdapterSnapshot,
+        retained: &[VirtualRow],
+        capacity: usize,
+        center: f64,
+    ) -> Result<(), BundleError> {
+        let visible = snapshot.visible();
+        let evictable = |&row: &usize| {
+            !visible.contains(&row)
+                && retained
+                    .binary_search_by_key(&row, |entry| entry.occupant.row)
+                    .is_err()
+        };
+        let excess = self.measured.len().saturating_sub(capacity);
+        if excess != 0 {
+            let candidates = self.measured.keys().copied().filter(evictable);
+            let mut front = candidates.clone().peekable();
+            let mut back = candidates.rev().peekable();
+            let distance = |row| -> Result<f64, BundleError> {
+                let start = self.offset(snapshot, VirtualAxis::Row, row)?;
+                let size = f64::from(self.size(snapshot, VirtualAxis::Row, row)?);
+                Ok((start + size * 0.5 - center).abs())
+            };
+            let mut left = None;
+            let mut right = None;
+            // Compare the two tails using the same prefix sums throughout this
+            // eviction pass. The extremes suffice because row centers are ordered.
+            for _ in 0..excess {
+                let (Some(&first), Some(&last)) = (front.peek(), back.peek()) else {
+                    break;
+                };
+                if first > last {
+                    break;
+                }
+                if distance(first)? >= distance(last)? {
+                    left = front.next();
+                } else {
+                    right = back.next();
+                }
+            }
+            self.measured.retain(|&row, _| {
+                !evictable(&row)
+                    || (left.is_none_or(|left| row > left) && right.is_none_or(|right| row < right))
+            });
+            self.rebuild_adjustments(snapshot)?;
+        }
         Ok(())
     }
 
@@ -566,9 +649,9 @@ impl WindowGeometry {
         index: usize,
     ) -> Result<f32, BundleError> {
         if axis == VirtualAxis::Row
-            && let Some(&size) = self.measured.get(&index)
+            && let Some(measured) = self.measured.get(&index)
         {
-            return Ok(size);
+            return Ok(measured.size);
         }
         self.provider_size(snapshot, axis, index)
     }
@@ -588,7 +671,7 @@ impl WindowGeometry {
         prior: &VirtualWindow,
         old: &VirtualAdapterSnapshot,
         next: WindowTracks<'_>,
-        view: ReadingView,
+        view: ReadingView<f32, WindowScroll>,
     ) -> Result<(), BundleError> {
         let geometry = &prior.geometry;
         if old.generation() != next.snapshot.generation()
@@ -605,7 +688,26 @@ impl WindowGeometry {
             self.adjustments.clone_from(&geometry.adjustments);
         } else {
             self.provider_measurements = true;
+            if let Some(window) = next.snapshot.as_window() {
+                for measured in geometry.measured.values() {
+                    let row = window
+                        .index_of(VirtualAxis::Row, &measured.key)
+                        .map_err(BundleError::VirtualAdapter)?;
+                    if let Some(row) = row.filter(|&row| self.intrinsic(next.snapshot, row)) {
+                        self.measured.insert(row, measured.clone());
+                    }
+                }
+                self.rebuild_adjustments(next.snapshot)?;
+            }
         }
+        let view = ReadingView {
+            scroll: view
+                .axes
+                .offset
+                .unwrap_or_else(|| view.scroll.map(f64::from)),
+            axes: view.axes.mapping,
+            layout: view.layout,
+        };
         let fallback;
         let reading = if geometry.reading_scroll == Some(view.scroll) {
             &geometry.reading
@@ -619,7 +721,7 @@ impl WindowGeometry {
         Ok(())
     }
 
-    fn inline_sign(&self) -> f32 {
+    fn inline_sign(&self) -> f64 {
         if self
             .constraints
             .as_ref()
@@ -677,6 +779,9 @@ impl WindowGeometry {
                 let Some(index) = index else { continue };
                 keys[slot] = tracks.key(axis, index, lookup_unrealized)?;
             }
+            if keys[0].is_none() {
+                continue;
+            }
             reading[component] = Some(SavedReading {
                 keys,
                 within: (past_band - self.offset(tracks.snapshot, axis, first)?).max(0.0),
@@ -715,7 +820,9 @@ impl WindowGeometry {
                 if let Some(index) = found.filter(|&index| !tracks.is_in_band(axis, index)) {
                     let start = self.offset(tracks.snapshot, axis, index)?;
                     let within = if slot == 0 {
-                        reading.within.min(self.size(tracks.snapshot, axis, index)?)
+                        reading
+                            .within
+                            .min(f64::from(self.size(tracks.snapshot, axis, index)?))
                     } else {
                         0.0
                     };
@@ -734,15 +841,21 @@ impl WindowGeometry {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct ReadingView {
-    pub(super) scroll: [f32; 2],
-    pub(super) axes: [Option<VirtualAxis>; 2],
+pub(super) struct ReadingView<Coordinate = f64, Axes = [Option<VirtualAxis>; 2]> {
+    pub(super) scroll: [Coordinate; 2],
+    pub(super) axes: Axes,
     pub(super) layout: u64,
 }
 
 struct SavedReading {
     keys: [Option<ValueKey>; 3],
-    within: f32,
+    within: f64,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct WindowScroll {
+    mapping: [Option<VirtualAxis>; 2],
+    offset: Option<[f64; 2]>,
 }
 
 #[derive(Clone, Copy)]
@@ -773,12 +886,12 @@ impl<'a> WindowTracks<'a> {
                 .is_some_and(|axis| axis.sticky.binary_search(&index).is_ok())
     }
 
-    fn band_extent(self, geometry: &WindowGeometry, axis: VirtualAxis) -> Result<f32, BundleError> {
+    fn band_extent(self, geometry: &WindowGeometry, axis: VirtualAxis) -> Result<f64, BundleError> {
         self.positions(axis)
             .iter()
             .filter(|(index, _)| self.is_in_band(axis, *index))
             .try_fold(0.0, |band, &(index, _)| {
-                Ok(band + geometry.size(self.snapshot, axis, index)?)
+                Ok(band + f64::from(geometry.size(self.snapshot, axis, index)?))
             })
     }
 
@@ -819,22 +932,31 @@ impl VirtualWindow {
         }
     }
 
-    pub(super) fn scroll_axes(
-        &self,
-        nodes: &[Retained],
-        tree: &UiTree,
-    ) -> [Option<VirtualAxis>; 2] {
+    pub(super) fn scroll_axes(&self, nodes: &[Retained], tree: &UiTree) -> WindowScroll {
         let Some(parent) = self.parent.and_then(|index| nodes.get(index)) else {
-            return [None; 2];
+            return WindowScroll::default();
         };
-        match tree.scroll_axes(parent.node) {
+        let mapping = match tree.scroll_axes(parent.node) {
             [true, true] if self.budget.columns.is_some() => {
                 [Some(VirtualAxis::Column), Some(VirtualAxis::Row)]
             }
             [true, false] => [Some(VirtualAxis::Row), None],
             [_, true] => [None, Some(VirtualAxis::Row)],
             _ => [None; 2],
+        };
+        WindowScroll {
+            mapping,
+            offset: Some(tree.scroll_offset_f64(parent.node)),
         }
+    }
+
+    fn owns_viewport_children(&self, nodes: &[Retained], tree: &UiTree, parent: NodeId) -> bool {
+        self.rows
+            .iter()
+            .flat_map(|row| row.nodes.clone())
+            .filter(|&index| tree.parent(nodes[index].node) == Some(parent))
+            .count()
+            == tree.children(parent).len()
     }
 }
 
@@ -897,25 +1019,33 @@ impl MountedBundle {
         retained_viewport: impl Fn(usize) -> Option<(&'a UiTree, NodeId)>,
     ) -> Result<bool, BundleError> {
         let mut released = false;
-        for extent in self.virtual_scrolls.values_mut() {
-            *extent = [0.0; 2];
+        for scroll in self.virtual_scrolls.values_mut() {
+            *scroll = ScrollGeometry::default();
         }
         for (adapter, windows) in &mut self.virtual_windows {
             let snapshot = self.virtual_adapters.get(adapter).ok_or(rom::INVALID)?;
             for window in windows {
-                let axes = window.scroll_axes(&self.nodes, tree);
+                let WindowScroll {
+                    mapping: axes,
+                    offset,
+                } = window.scroll_axes(&self.nodes, tree);
                 let Some(parent_index) = window.parent else {
                     continue;
                 };
                 let parent = self.nodes[parent_index].node;
                 let retained = retained_viewport(parent_index);
                 let (viewport, viewport_node) = retained.unwrap_or((&*tree, parent));
-                let scroll = viewport.scroll_offset(viewport_node);
+                let scroll = if retained.is_some() {
+                    viewport.scroll_offset_f64(viewport_node)
+                } else {
+                    offset.unwrap_or_default()
+                };
                 let size = viewport_size(viewport, viewport_node);
                 let mut sample = Sample {
                     axes,
                     size,
                     scroll,
+                    origin: [0.0; 2],
                     layout: viewport.surface_geometry_revision(viewport_node),
                 };
                 let tracks = WindowTracks {
@@ -984,30 +1114,40 @@ impl MountedBundle {
                     && let Some(pending) = &geometry.anchor
                     && pending.layout != sample.layout
                 {
-                    let limits = tree.scroll_limit(parent);
+                    let limits = tree.scroll_limit(parent).map(f64::from);
                     let clamped = std::array::from_fn(|i| {
                         pending.scroll[i].clamp(limits[i].min(0.0), limits[i].max(0.0))
                     });
                     if sample.scroll == clamped {
-                        let _ = tree.compensate_prepend(
+                        let _ = tree.compensate_prepend_f64(
                             parent,
-                            std::array::from_fn(|i| pending.target[i] - sample.scroll[i]),
+                            std::array::from_fn(|i| pending.target[i] - clamped[i]),
                         );
-                        sample.scroll = tree.scroll_offset(parent);
+                        sample.scroll = tree.scroll_offset_f64(parent);
                         view.scroll = sample.scroll;
                     }
                     geometry.anchor = None;
                 }
+                let origin = sample.rebase();
+                if origin != [0.0; 2] && window.owns_viewport_children(&self.nodes, tree, parent) {
+                    sample.origin = origin;
+                }
+                let geometry = &mut window.geometry;
                 if constraints_changed || geometry.sample != Some(sample) {
-                    if geometry
-                        .sample
-                        .is_some_and(|prior| prior.layout != sample.layout)
-                        && let Some(component) =
-                            axes.iter().position(|axis| *axis == Some(VirtualAxis::Row))
+                    if let Some(component) =
+                        axes.iter().position(|axis| *axis == Some(VirtualAxis::Row))
                     {
                         let mut measured = std::mem::take(&mut geometry.measurement_scratch);
                         measured.clear();
-                        for row in &window.rows {
+                        let layout_changed = geometry
+                            .sample
+                            .is_some_and(|prior| prior.layout != sample.layout);
+                        let rows = if layout_changed {
+                            &window.rows[..]
+                        } else {
+                            &[]
+                        };
+                        for row in rows {
                             if row.public_geometry && geometry.intrinsic(snapshot, row.occupant.row)
                             {
                                 let size = self.nodes[row.nodes.clone()]
@@ -1022,27 +1162,52 @@ impl MountedBundle {
                                         .last_mut()
                                         .filter(|(index, _)| *index == row.occupant.row)
                                     {
-                                        *prior = prior.max(size);
+                                        prior.size = prior.size.max(size);
                                     } else {
-                                        measured.push((row.occupant.row, size));
+                                        let key = match &row.occupant.key {
+                                            VirtualItemKey::Row(key)
+                                            | VirtualItemKey::Cell { row: key, .. } => key,
+                                        };
+                                        measured.push((
+                                            row.occupant.row,
+                                            MeasuredRow {
+                                                key: key.clone(),
+                                                size,
+                                            },
+                                        ));
                                     }
                                 }
                             }
                         }
-                        if measured
-                            .iter()
-                            .any(|(row, size)| geometry.measured.get(row) != Some(size))
-                        {
+                        let changed = measured.iter().any(|(row, new)| {
+                            geometry
+                                .measured
+                                .get(row)
+                                .is_none_or(|old| old.size != new.size)
+                        });
+                        let capacity = window
+                            .budget
+                            .rows
+                            .saturating_mul(MEASURED_WINDOWS)
+                            .max(window.budget.rows.saturating_add(window.edit_pins.len()));
+                        if changed || geometry.measured.len() > capacity {
                             let reading = if geometry.anchor.is_none() {
                                 Some(geometry.sample_reading(tracks, view, true)?)
                             } else {
                                 None
                             };
-                            geometry.measured.extend(measured.iter().copied());
-                            while geometry.measured.len() > window.budget.rows {
-                                geometry.measured.pop_first();
+                            if changed {
+                                geometry.measured.extend(measured.drain(..));
+                                geometry.rebuild_adjustments(snapshot)?;
                             }
-                            geometry.rebuild_adjustments(snapshot)?;
+                            let sign = if component == 0 {
+                                geometry.inline_sign()
+                            } else {
+                                1.0
+                            };
+                            let center =
+                                sample.scroll[component] * sign + f64::from(size[component]) * 0.5;
+                            geometry.trim_measurements(snapshot, &window.rows, capacity, center)?;
                             if let Some(reading) = reading {
                                 geometry.anchor =
                                     geometry.resolve_reading(tracks, view, &reading)?;
@@ -1059,7 +1224,7 @@ impl MountedBundle {
                             .map_err(tree_error)?
                             .edit_style(|style| style.overflow_anchor = OverflowAnchor::None)
                             .map_err(tree_error)?;
-                        entry.insert([0.0; 2]);
+                        entry.insert(ScrollGeometry::default());
                     }
                     window.geometry.scroll_extent = WindowProjection {
                         snapshot,
@@ -1076,8 +1241,12 @@ impl MountedBundle {
                     })?;
                     window.geometry.sample = Some(sample);
                 }
-                if let Some(extent) = self.virtual_scrolls.get_mut(&parent) {
-                    for (total, size) in extent.iter_mut().zip(window.geometry.scroll_extent) {
+                if let Some(scroll) = self.virtual_scrolls.get_mut(&parent) {
+                    if sample.origin != [0.0; 2] {
+                        scroll.origin = sample.origin;
+                    }
+                    for (total, size) in scroll.extent.iter_mut().zip(window.geometry.scroll_extent)
+                    {
                         *total = total.max(size);
                     }
                 }
@@ -1088,10 +1257,11 @@ impl MountedBundle {
     }
 
     pub(super) fn publish_virtual_extents(&self, tree: &mut UiTree) -> Result<(), BundleError> {
-        for (&parent, &extent) in &self.virtual_scrolls {
+        for (&parent, scroll) in &self.virtual_scrolls {
+            tree.set_scroll_scene_origin(parent, scroll.origin);
             tree.node_mut(parent)
                 .map_err(tree_error)?
-                .set_scroll_content_extent(extent)
+                .set_scroll_content_extent(scroll.extent)
                 .map_err(tree_error)?;
         }
         Ok(())
@@ -1134,16 +1304,19 @@ impl WindowProjection<'_> {
             }
             return Ok([0.0; 2]);
         }
-        let mut bands = [0.0f32; 2];
+        let mut bands = [0.0f64; 2];
         let geometry = &mut window.geometry;
         let tracks = WindowTracks {
             snapshot,
             admitted: &window.admitted,
             budget: window.budget,
         };
-        let rtl = axes[0].is_some() && geometry.inline_sign() < 0.0;
-        let scroll = [sample.scroll[0] * geometry.inline_sign(), sample.scroll[1]];
-        let mut sticky = [SmallVec::<[(usize, f32); 8]>::new(), SmallVec::new()];
+        let sign = geometry.inline_sign();
+        let rtl = axes[0].is_some() && sign < 0.0;
+        let scroll = [sample.scroll[0] * sign, sample.scroll[1]];
+        let [origin_x, origin_y] = sample.origin;
+        let origin = [origin_x * sign, origin_y];
+        let mut sticky = [SmallVec::<[(usize, f64); 8]>::new(), SmallVec::new()];
         for (component, axis) in axes
             .into_iter()
             .enumerate()
@@ -1152,7 +1325,7 @@ impl WindowProjection<'_> {
             for &(index, _) in tracks.positions(axis) {
                 if tracks.is_in_band(axis, index) {
                     sticky[component].push((index, bands[component] + scroll[component]));
-                    bands[component] += geometry.size(snapshot, axis, index)?;
+                    bands[component] += f64::from(geometry.size(snapshot, axis, index)?);
                 }
             }
         }
@@ -1186,7 +1359,8 @@ impl WindowProjection<'_> {
                         .ok()
                         .map(|slot| sticky[component][slot].1);
                     // A frozen band keeps its start edge in viewport coordinates.
-                    placement.origin[component] = band.unwrap_or(start);
+                    placement.origin[component] =
+                        (band.unwrap_or(start) - origin[component]) as f32;
                     placement.bands += i32::from(band.is_some());
                     if !(axis == VirtualAxis::Row
                         && row.public_geometry
@@ -1197,7 +1371,8 @@ impl WindowProjection<'_> {
                     let leading =
                         if band.is_none() && bands[component] > 0.0 && sample.size[component] > 0.0
                         {
-                            (scroll[component] + bands[component] - start).clamp(0.0, size)
+                            (scroll[component] + bands[component] - start)
+                                .clamp(0.0, f64::from(size)) as f32
                         } else {
                             0.0
                         };
@@ -1210,11 +1385,11 @@ impl WindowProjection<'_> {
                 }
                 if clipped {
                     let [[left, right], [top, bottom]] = clip;
-                    placement.clip = if left < right && top < bottom {
+                    placement.clip = Some(if left < right && top < bottom {
                         rect_clip(Rect::new(left, top, right - left, bottom - top))
                     } else {
-                        rect_clip(Rect::new(-2.0, -2.0, 1.0, 1.0))
-                    };
+                        ClipPath::empty()
+                    });
                 }
             }
             let mut roots = row
@@ -1250,7 +1425,9 @@ impl WindowProjection<'_> {
         }
         let [width, height] = axes.map(|axis| {
             axis.map_or(Ok(0.0), |axis| {
-                geometry.offset(snapshot, axis, axis_count(snapshot, axis))
+                geometry
+                    .offset(snapshot, axis, axis_count(snapshot, axis))
+                    .map(|extent| extent as f32)
             })
         });
         Ok([width?, height?])

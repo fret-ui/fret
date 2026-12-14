@@ -474,7 +474,7 @@ fn curve(value: vm::ValueRef<'_>, is_mod: bool) -> Option<Curve> {
             response
         };
         let damping = number(2)?;
-        if damping < 0.0 {
+        if !damping.is_finite() || damping <= 0.0 {
             return None;
         }
         Curve::Spring {

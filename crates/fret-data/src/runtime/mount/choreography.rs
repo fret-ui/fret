@@ -7,7 +7,8 @@ use std::{
 };
 
 use fret_core::{
-    ClockDomain, NodeId, OccupantId, PseudoState, TreeId, UiTree,
+    ClockDomain, NodeId, OccupantId, PseudoState, TreeId, UiTree, WakeDemand,
+    behaviors::wake::{ScopedWakeLease, WakeReason},
     behaviors::{MarkerEvent, MotionProperty},
     input::{ActionInterner, CueSpec, HapticKind},
 };
@@ -61,6 +62,7 @@ struct Playback {
     players: BTreeMap<Site, Player>,
     nodes: BTreeMap<Generation, OccupantId>,
     exits: BTreeSet<Generation>,
+    wakes: [Option<(NodeId, ScopedWakeLease)>; 2],
 }
 
 struct Player {
@@ -93,20 +95,18 @@ impl Store {
                 nodes: &playback.nodes,
                 exits: &mut playback.exits,
             };
-            let mut busy = false;
             for player in playback
                 .players
                 .values_mut()
                 .filter(|player| player.runtime.busy())
             {
-                let now = output.tree.motion_time_in(player.playback_clock);
-                busy |= player
+                let clock = player.playback_clock;
+                let now = output.tree.motion_time_in(clock);
+                player
                     .runtime
-                    .advance(now, reduced, |event| output.apply(event));
+                    .advance(now, reduced, |event| output.apply(event, clock));
             }
-            if busy {
-                tree.request_anim_frame(root);
-            }
+            playback.update_wake(tree, root);
             true
         });
     }
@@ -692,6 +692,40 @@ fn target_visible(
 }
 
 impl Playback {
+    fn update_wake(&mut self, tree: &UiTree, root: NodeId) {
+        let now = tree.frame_monotonic_ns();
+        let demand = self
+            .players
+            .values()
+            .fold(WakeDemand::Parked, |demand, player| {
+                demand.combine(player.runtime.wake(player.playback_clock, now))
+            });
+        if demand == WakeDemand::Parked {
+            self.wakes = [None, None];
+            return;
+        }
+        let interaction = tree.interaction_root(root);
+        let owner = tree.occupant_id(root);
+        let surfaces = [Some(root), (root != interaction).then_some(interaction)];
+        for (slot, surface) in self.wakes.iter_mut().zip(surfaces) {
+            if slot.as_ref().is_some_and(|(registered, wake)| {
+                Some(*registered) == surface && wake.update(demand, None)
+            }) {
+                continue;
+            }
+            *slot = surface.zip(owner).and_then(|(surface, owner)| {
+                tree.register_scoped_wake(
+                    surface,
+                    owner,
+                    WakeReason::Custom("choreography"),
+                    demand,
+                    None,
+                )
+                .map(|wake| (surface, wake))
+            });
+        }
+    }
+
     fn update(
         &mut self,
         mount: &mut MountedBundle,
@@ -744,7 +778,9 @@ impl Playback {
                         })
                     });
                 if !reuse {
-                    player.runtime.cancel(|event| output.apply(event));
+                    player
+                        .runtime
+                        .cancel(|event| output.apply(event, player.playback_clock));
                 }
                 reuse
             });
@@ -831,11 +867,16 @@ impl Playback {
             };
             let now = output.tree.motion_time_in(player.clock);
             let previous_now = output.tree.motion_time_in(player.playback_clock);
+            let clock = if changes_state {
+                player.clock
+            } else {
+                player.playback_clock
+            };
             let accepted =
                 player
                     .runtime
                     .commit(next, (now, previous_now), origin, reduced, |event| {
-                        output.apply(event)
+                        output.apply(event, clock)
                     });
             if accepted && changes_state {
                 player.playback_clock = player.clock;
@@ -850,9 +891,7 @@ impl Playback {
                     .values()
                     .any(|p| p.runtime.generations().any(|target| target == *id))
         });
-        if self.players.values().any(|player| player.runtime.busy()) {
-            tree.request_anim_frame(mount.root);
-        }
+        self.update_wake(tree, mount.root);
         Ok(())
     }
 }
@@ -1017,7 +1056,7 @@ impl Output<'_> {
             .map(|id| id.node)
     }
 
-    fn apply(&mut self, event: Event<'_>) -> bool {
+    fn apply(&mut self, event: Event<'_>, clock: ClockDomain) -> bool {
         match event {
             Event::Paint {
                 generation,
@@ -1070,8 +1109,7 @@ impl Output<'_> {
                     id,
                     (origin.source, origin.seat),
                     &marker,
-                    self.tree
-                        .motion_subframe_offset_s(ClockDomain::Real, crossing),
+                    self.tree.motion_subframe_offset_s(clock, crossing),
                 );
             }
             _ => (),

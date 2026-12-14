@@ -29,8 +29,8 @@ pub use layers::{
 };
 pub use motion::{
     Animation, AnimationDirection, AnimationFill, AnimationIterations, AnimationMarker, Curve,
-    FlipState, KeyframeError, KeyframeTrack, MarkerEvent, MaterialParam, MotionProperty,
-    SpringState, TransitionSpec,
+    CurveTrack, FlipState, KeyframeError, KeyframeTrack, MarkerEvent, MaterialParam,
+    MotionProperty, MotionSample, SpringState, TransitionSpec,
 };
 pub use placement::{
     BehindPolicy, CollisionPolicy, FallbackStrategy, FitPlan, FitStatus, FloatingEngine,

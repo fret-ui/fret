@@ -63,6 +63,200 @@ export component Main() {
 }
 
 #[test]
+fn reusable_component_tracks_parent_width_height_and_flow_direction() {
+    let bundle = app(r#"@fret(1)
+component Fields() {
+    flow(key: "fields", w: 40px, h: 40px, dir: .row, gap: 2px,
+         opacity: container.w / 400px) {
+        when container.w >= 100px { w: 76px }
+        when container.h >= 90px { h: 64px; dir: .col }
+        frame(w: 10px, h: 10px)
+        frame(w: 10px, h: 10px)
+    }
+}export component Main() {
+    col &host(w: 100vw, h: 100vh) @container(axis: .size) { Fields() }
+}
+"#);
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, BundleMountOptions::default())
+        .unwrap();
+    let host = mount.named_node("host").unwrap();
+    let fields = tree.find_by_key(host, "fields").unwrap();
+    let second = tree.children(fields)[1];
+    for (viewport, size, offset) in [
+        ([80.0, 60.0], [40.0, 40.0], [12.0, 0.0]),
+        ([160.0, 60.0], [76.0, 40.0], [12.0, 0.0]),
+        ([160.0, 120.0], [76.0, 64.0], [0.0, 12.0]),
+        ([80.0, 60.0], [40.0, 40.0], [12.0, 0.0]),
+    ] {
+        let layout = || LayoutPass::new(ViewportMetrics::new(viewport));
+        tree.layout(layout());
+        mount.flush(&mut tree, &mut store).unwrap();
+        tree.layout(layout());
+        let bounds = tree.local_bounds(fields).unwrap();
+        let position = tree.local_bounds(second).unwrap();
+        assert_eq!([bounds.width, bounds.height], size);
+        assert_eq!([position.x, position.y], offset);
+        assert_eq!(tree.style(fields).unwrap().opacity, viewport[0] / 400.0);
+        mount.flush(&mut tree, &mut store).unwrap();
+        tree.layout(layout());
+        assert!(!mount.has_pending_container_feedback(&tree, host));
+        assert_eq!(tree.local_bounds(fields), Some(bounds));
+        assert_eq!(tree.local_bounds(second), Some(position));
+    }
+}
+
+#[test]
+fn a_padded_fit_container_cannot_feed_its_own_width_back_through_a_child_component() {
+    use fret_core::{WakeDemand, layout::AxisSizing, paint::PaintCache, text::TextLayoutCache};
+    use fret_data::frame::{SurfaceFrame, SurfaceFrameInput};
+    use fret_render::DrawList;
+
+    let bundle = app(r#"@fret(1)
+component Fields() {
+    frame(key: "fields", w: container.w, h: container.h / 2, pad: 2px) {
+        when container.w > 100px { gap: 6px }
+    }
+}
+export component Main() {
+    row(w: 300px, h: 120px) {
+        stack &host(w: .fit, h: 80px, pad: 8px) @container(axis: .size) { Fields() }
+    }
+}
+"#);
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    let host = mount.named_node("host").unwrap();
+    let fields = tree.find_by_key(host, "fields").unwrap();
+    let (mut text, mut paint, mut draw) =
+        (TextLayoutCache::new(), PaintCache::new(), DrawList::new());
+    let mut present = |tree: &mut UiTree, mount: &mut fret_data::runtime::MountedBundle| {
+        let root = mount.root();
+        tree.admit_anim_frame_requests(root);
+        SurfaceFrame {
+            tree,
+            store: &mut store,
+            text: &mut text,
+            paint_cache: &mut paint,
+            draw_list: &mut draw,
+        }
+        .finish_with_bundle_context(
+            SurfaceFrameInput::new(root, ViewportMetrics::new([300.0, 120.0]), 1.0, 0.0),
+            &mut [mount],
+            (),
+            |(), input, tree, text| input.layout(tree, text),
+            |(), tree, store, bundles| {
+                store.publish_frame_with_bundles(
+                    tree,
+                    [],
+                    bundles.iter_mut().map(|bundle| &mut **bundle),
+                )?;
+                Ok(())
+            },
+            |()| None,
+        )
+        .unwrap()
+    };
+
+    for (sizing, width, field_width, mask) in [
+        (AxisSizing::Fit, None, 4.0, 0),
+        (AxisSizing::Length(Length::Px(160.0)), Some(160.0), 160.0, 1),
+        (AxisSizing::Fit, None, 4.0, 0),
+        (AxisSizing::Auto, None, 4.0, 0),
+    ] {
+        tree.node_mut(host)
+            .unwrap()
+            .edit_style(|style| style.w = Some(sizing))
+            .unwrap();
+        for _ in 0..6 {
+            let result = present(&mut tree, &mut mount);
+            assert_eq!(
+                tree.container_query_extents(host),
+                [width, Some(80.0)],
+                "{sizing:?}"
+            );
+            assert_eq!(tree.container_query_matches(host), Some(mask));
+            assert_eq!(
+                tree.local_bounds(host).unwrap().width,
+                width.unwrap_or(20.0)
+            );
+            let bounds = tree.local_bounds(fields).unwrap();
+            assert_eq!([bounds.width, bounds.height], [field_width, 40.0]);
+            assert!(!mount.has_pending_container_feedback(&tree, mount.root()));
+            assert_eq!(result.wake, WakeDemand::Parked, "{sizing:?}");
+        }
+    }
+}
+
+#[test]
+fn physical_anchors_reproject_against_the_parents_live_writing_direction() {
+    use fret_core::Direction;
+
+    let bundle = app(r#"@fret(1)
+export component Main() {
+    stack(w: 100px, h: 50px) {
+        frame &left(w: 20px, h: 10px, anchor: .top_left, direction: .ltr)
+        frame &right(w: 20px, h: 10px, anchor: .bottom_right)
+        frame &start(w: 20px, h: 10px, anchor: .start)
+    }
+}
+"#);
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, BundleMountOptions::default())
+        .unwrap();
+    let [left, right, start] =
+        ["left", "right", "start"].map(|name| mount.named_node(name).unwrap());
+    for (direction, logical_x) in [
+        (Direction::Ltr, 0.0),
+        (Direction::Rtl, 80.0),
+        (Direction::Ltr, 0.0),
+    ] {
+        tree.set_root_language(direction, None);
+        mount.flush(&mut tree, &mut store).unwrap();
+        tree.layout(LayoutPass::new(ViewportMetrics::new([100.0, 50.0])));
+        assert_eq!(tree.local_bounds(left).unwrap().x, 0.0);
+        assert_eq!(tree.local_bounds(right).unwrap().x, 80.0);
+        assert_eq!(tree.local_bounds(start).unwrap().x, logical_x);
+    }
+}
+
+#[test]
+fn physical_anchor_reads_the_layout_parent_through_contents() {
+    use fret_core::Direction;
+
+    let bundle = app(r#"@fret(1)
+export component Main() {
+    stack &layout(w: 100px, h: 50px) {
+        col(display: .contents, direction: .rtl) {
+            frame &left(w: 20px, h: 10px, anchor: .top_left)
+            frame &right(w: 20px, h: 10px, anchor: .bottom_right)
+        }
+    }
+}
+"#);
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    let [layout, left, right] =
+        ["layout", "left", "right"].map(|name| mount.named_node(name).unwrap());
+    assert_eq!(tree.layout_box_parent(left), Some(layout));
+    for direction in [Direction::Ltr, Direction::Rtl, Direction::Ltr] {
+        tree.set_root_language(direction, None);
+        mount.flush(&mut tree, &mut store).unwrap();
+        tree.layout(LayoutPass::new(ViewportMetrics::new([100.0, 50.0])));
+        assert_eq!(tree.local_bounds(left).unwrap().x, 0.0);
+        assert_eq!(tree.local_bounds(right).unwrap().x, 80.0);
+    }
+}
+
+#[test]
 fn structural_queries_use_the_latest_settled_width_in_one_flush() {
     let bundle = app(r#"@fret(1)
 export component Main() {

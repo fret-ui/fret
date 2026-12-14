@@ -264,19 +264,21 @@ fn length_limit_counts_scalars_after_selection_replacement_on_all_input_paths() 
                 .consumed
         );
     };
-    let expect = |tree: &UiTree, value| {
+    let expect = |tree: &UiTree, value, scalars| {
         let draft = tree.text_edit(id).unwrap().draft();
         assert_eq!(draft, value);
-        assert_eq!(draft.chars().count(), 3);
+        assert_eq!(draft.chars().count(), scalars);
     };
     commit(&mut tree, "💖e\u{301}");
-    expect(&tree, "a💖e");
+    expect(&tree, "a💖", 2);
     assert!(tree.paste_text(id, "Z", ChangeSource::Keyboard));
-    expect(&tree, "a💖e");
+    expect(&tree, "a💖Z", 3);
+    assert!(tree.paste_text(id, "Q", ChangeSource::Keyboard));
+    expect(&tree, "a💖Z", 3);
 
     assert!(tree.set_text_selection_utf16(id, [1, 4]));
     assert!(tree.paste_text(id, "æ😊🤔", ChangeSource::Keyboard));
-    expect(&tree, "aæ😊");
+    expect(&tree, "aæ😊", 3);
 
     assert!(tree.set_text_selection_utf16(id, [1, 4]));
     assert!(
@@ -290,11 +292,11 @@ fn length_limit_counts_scalars_after_selection_replacement_on_all_input_paths() 
         )
         .consumed
     );
-    expect(&tree, "a中😀");
+    expect(&tree, "a中😀", 3);
     assert_eq!(tree.marked_range_utf16(id), Some(Utf16Range::new(1, 4)));
     assert_eq!(tree.selected_range_utf16(id), Some(Utf16Range::new(4, 4)));
     commit(&mut tree, "\n文💡界");
-    expect(&tree, "a文💡");
+    expect(&tree, "a文💡", 3);
     assert_eq!(tree.marked_range_utf16(id), None);
     assert!(tree.replace_text_in_range_utf16(
         id,
@@ -303,7 +305,70 @@ fn length_limit_counts_scalars_after_selection_replacement_on_all_input_paths() 
         "日本語",
         ChangeSource::Keyboard
     ));
-    expect(&tree, "a日本");
+    expect(&tree, "a日本", 3);
+}
+
+#[test]
+fn length_limit_keeps_whole_family_emoji_and_combining_sequences() {
+    const FAMILY: &str = "👨‍👩‍👧‍👦";
+    const ACCENT: &str = "e\u{301}";
+    for (limit, input, expected) in [
+        (7, format!("{FAMILY}x"), FAMILY.to_owned()),
+        (6, FAMILY.to_owned(), String::new()),
+        (9, format!("{FAMILY}{ACCENT}x"), format!("{FAMILY}{ACCENT}")),
+        (8, format!("{FAMILY}{ACCENT}"), FAMILY.to_owned()),
+        (2, format!("{ACCENT}x"), ACCENT.to_owned()),
+    ] {
+        let mut tree = UiTree::new();
+        let id = editor(&mut tree, "", false, 180.0, 30.0);
+        tree.set_text_input(
+            id,
+            Some(TextEditConfig::default().with(|config| config.max_length = Some(limit))),
+        );
+        assert!(tree.paste_text(id, &input, ChangeSource::Keyboard));
+        let draft = tree.text_edit(id).unwrap().draft();
+        assert_eq!(draft, expected);
+        assert!(draft.chars().count() <= limit);
+    }
+}
+
+#[test]
+fn length_limit_pairs_regional_indicators_with_the_draft_prefix() {
+    let mut tree = UiTree::new();
+    let id = editor(&mut tree, "🇦", false, 180.0, 30.0);
+    tree.set_text_input(
+        id,
+        Some(TextEditConfig::default().with(|config| config.max_length = Some(3))),
+    );
+    assert!(tree.set_text_selection_utf16(id, [2, 2]));
+    assert!(tree.paste_text(id, "🇧🇨🇩", ChangeSource::Keyboard));
+    assert_eq!(tree.text_edit(id).unwrap().draft(), "🇦🇧");
+    assert_eq!(tree.selected_range_utf16(id), Some(Utf16Range::new(4, 4)));
+}
+
+#[test]
+fn empty_ime_clip_keeps_the_candidate_position() {
+    let mut tree = UiTree::new();
+    let id = editor(&mut tree, "Editor", false, 180.0, 30.0);
+    let mut text = TextLayoutCache::new();
+    solve(&mut tree, &mut text);
+    tree.node_mut(id)
+        .unwrap()
+        .set_bounds(Rect::new(24.0, 32.0, 180.0, 30.0))
+        .unwrap();
+    let before = tree.ime_query(id, &mut text).unwrap();
+    assert!(!before.clipped);
+    assert!(before.cursor_area.x >= 24.0 && before.cursor_area.y >= 32.0);
+    tree.node_mut(id)
+        .unwrap()
+        .edit_style(|style| style.clip_path = Some(fret_core::ClipPath::empty()))
+        .unwrap();
+    let after = tree.ime_query(id, &mut text).unwrap();
+    assert!(after.clipped);
+    assert_eq!(
+        after.cursor_area,
+        Rect::new(before.cursor_area.x, before.cursor_area.y, 0.0, 0.0)
+    );
 }
 
 #[test]

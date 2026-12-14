@@ -38,6 +38,18 @@ pub struct ClipPath {
 }
 
 impl ClipPath {
+    /// Clips the entire node and its descendants while preserving their layout and state.
+    pub const fn empty() -> Self {
+        Self {
+            points: [[Length::Auto; 2]; MAX_CLIP_POLYGON_VERTICES],
+            len: 0,
+        }
+    }
+
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
     /// Accepts three to eight strictly convex points in either winding, using percentages or pixels.
     /// Mixed units are checked in a 100-by-100 reference box and again at the actual layout size.
     pub fn polygon(points: &[[Length; 2]]) -> Option<Self> {
@@ -86,6 +98,9 @@ impl ClipPath {
     /// Resolves the same local polygon used by paint and hit testing.
     /// Returns `None` if mixed-unit vertices become degenerate or nonconvex at this size.
     pub fn resolve(&self, bounds: Rect) -> Option<ClipPolygon> {
+        if self.is_empty() {
+            return None;
+        }
         let length = |value, extent| match value {
             Length::Px(px) => px,
             Length::Percent(percent) => (percent / 100.0) * extent,

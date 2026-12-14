@@ -296,8 +296,7 @@ fn inline_start<T>(direction: Direction, edges: Edges<T>) -> T {
 }
 
 pub(super) fn fixed_outer_width(style: &SolverStyle, calc: impl Fn(CalcHandle, f32) -> f32) -> f32 {
-    // The linker admits only fixed lengths here. A zero percent basis also resolves
-    // calc handles whose terms are exclusively absolute or viewport-relative.
+    // Authored fixed prefixes may contain viewport-relative calculations.
     let width = style.size.width.resolve_or_zero(Some(0.0), &calc);
     let min = style
         .min_size

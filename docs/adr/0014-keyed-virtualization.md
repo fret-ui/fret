@@ -21,9 +21,14 @@ position across geometry changes. Table and Grid pin active editor cells;
 
 A viewport and a windowed `for` select the same `@virtual` adapter and revision.
 A row window budgets `capacity` including overscan. A cell window budgets both
-axes and their checked product, including frozen bands. A `VirtualCell<T>` uses
-its ordered row and column keys across reorder. Mount work and key lookups stay
-bounded by the window. [Windowed collections](../contracts.md#hostless-seams-retained-mounts-and-virtualization)
+axes and their checked product, including frozen bands. Focused and composing
+occupants have separate reservations per seat. The mount releases a reservation
+when its edit owner retires. The measurement cache keeps a bounded set of keyed
+row heights and evicts the farthest unmounted rows as the viewport moves. Absolute
+offsets use double precision. A viewport owned by a single virtual window lays
+out its rows relative to a nearby scene origin.
+A `VirtualCell<T>` uses its ordered row and column keys across reorder.
+[Windowed collections](../contracts.md#hostless-seams-retained-mounts-and-virtualization)
 
 `NodePool` can refresh a surviving key's projection while retaining its slot
 generation and semantic identity. Component row pools preserve local state for

@@ -1,12 +1,18 @@
 use super::{
-    Curve, Sample, TransitionSpec, mix,
+    Curve, MotionProperty, Sample, TransitionSpec, mix,
     spring::{Epsilon, Oscillator},
 };
+use std::time::Duration;
+
+const MAX_SPRING_SECONDS: f64 = 60.0;
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct MotionSample {
-    pub position: Sample,
-    pub velocity: Sample,
+#[doc(hidden)]
+pub struct MotionSample {
+    /// Position in the property's sample space.
+    pub position: [f32; 4],
+    /// Tangent in sample units per second.
+    pub velocity: [f32; 4],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -20,10 +26,10 @@ enum AnalyticCurve {
     Spring(Oscillator),
 }
 
-/// One segment on a caller-driven playhead. Both FLIP and property transitions
-/// retain an exact starting pose and tangent, so sampling never integrates error.
+/// One analytic segment on a caller-driven playhead.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct CurveTrack {
+#[doc(hidden)]
+pub struct CurveTrack {
     start: MotionSample,
     target: Sample,
     sample: MotionSample,
@@ -40,9 +46,38 @@ impl CurveTrack {
         previous: Option<Self>,
         eps: Epsilon,
     ) -> Option<Self> {
+        Self::with_velocity(
+            spec,
+            from,
+            target,
+            previous,
+            previous.map(|track| track.sample.velocity),
+            eps,
+        )
+    }
+
+    /// Builds a segment with the tangent sampled from an interrupted writer.
+    pub fn segment(
+        property: MotionProperty,
+        spec: TransitionSpec,
+        from: [f32; 4],
+        target: [f32; 4],
+        velocity: Option<[f32; 4]>,
+    ) -> Option<Self> {
+        Self::with_velocity(spec, from, target, None, velocity, property.convergence())
+    }
+
+    fn with_velocity(
+        spec: TransitionSpec,
+        from: Sample,
+        target: Sample,
+        previous: Option<Self>,
+        incoming: Option<Sample>,
+        eps: Epsilon,
+    ) -> Option<Self> {
         let from = from.map(super::finite);
         let target = target.map(super::finite);
-        let incoming = previous.map(|track| track.sample.velocity.map(super::finite));
+        let incoming = incoming.map(|velocity| velocity.map(super::finite));
         let (curve, end, velocity) = match spec.curve {
             Curve::Spring { response, damping } => {
                 let oscillator = Oscillator::new(response, damping)?;
@@ -50,10 +85,14 @@ impl CurveTrack {
                 let end = (0..4)
                     .map(|axis| oscillator.end_time(from[axis], target[axis], velocity[axis], eps))
                     .fold(0.0, f64::max);
-                if !end.is_finite() && damping > 0.0 {
+                if !end.is_finite() {
                     return None;
                 }
-                (AnalyticCurve::Spring(oscillator), end, velocity)
+                (
+                    AnalyticCurve::Spring(oscillator),
+                    end.min(MAX_SPRING_SECONDS),
+                    velocity,
+                )
             }
             mut easing => {
                 let (end, reversing_start, shortening) =
@@ -104,24 +143,26 @@ impl CurveTrack {
             position: from,
             velocity: velocity.map(super::finite),
         };
-        let sample = match curve {
-            AnalyticCurve::Timed {
-                easing: Curve::Steps(count, true),
-                ..
-            } => MotionSample {
-                position: mix(from, target, Curve::Steps(count, true).sample(0.0)),
-                ..start
-            },
-            _ => start,
-        };
-        Some(Self {
+        let mut track = Self {
             start,
             target,
-            sample,
+            sample: start,
             elapsed: 0.0,
             end,
             curve,
-        })
+        };
+        track.sample = track.sample_seconds(0.0);
+        Some(track)
+    }
+
+    /// Time through the last active sample, rounded up to the caller's time resolution.
+    pub fn duration(&self) -> Duration {
+        Duration::from_nanos((self.end * 1e9).ceil() as u64)
+    }
+
+    /// Samples position and tangent without changing the playhead.
+    pub fn sample_at(&self, elapsed: Duration) -> MotionSample {
+        self.sample_seconds(elapsed.as_secs_f64())
     }
 
     pub(super) fn target(self) -> Sample {
@@ -171,22 +212,39 @@ impl CurveTrack {
 
     pub(super) fn advance(&mut self, dt: f32) -> bool {
         self.elapsed += f64::from(dt);
-        if self.elapsed >= self.end {
-            self.sample = MotionSample {
+        self.sample = self.sample_seconds(self.elapsed);
+        self.elapsed < self.end
+    }
+
+    fn sample_seconds(&self, elapsed: f64) -> MotionSample {
+        if elapsed >= self.end {
+            return MotionSample {
                 position: self.target,
                 velocity: [0.0; 4],
             };
-            return false;
         }
-        if dt == 0.0 {
-            return true;
+        if elapsed == 0.0 {
+            return match self.curve {
+                AnalyticCurve::Timed {
+                    easing: Curve::Steps(count, true),
+                    ..
+                } => MotionSample {
+                    position: mix(
+                        self.start.position,
+                        self.target,
+                        Curve::Steps(count, true).sample(0.0),
+                    ),
+                    ..self.start
+                },
+                _ => self.start,
+            };
         }
         let from = self.start.position;
         let velocity = self.start.velocity;
-        self.sample = match self.curve {
+        match self.curve {
             AnalyticCurve::Spring(spring) => {
                 let axes = std::array::from_fn::<_, 4, _>(|i| {
-                    spring.position(from[i], self.target[i], velocity[i], self.elapsed)
+                    spring.position(from[i], self.target[i], velocity[i], elapsed)
                 });
                 MotionSample {
                     position: axes.map(|axis| axis.0),
@@ -196,14 +254,13 @@ impl CurveTrack {
             AnalyticCurve::Timed {
                 easing, carried, ..
             } => {
-                let t = (self.elapsed / self.end) as f32;
+                let t = (elapsed / self.end) as f32;
                 let base = mix(from, self.target, easing.sample(t));
                 if matches!(easing, Curve::Steps(..)) {
-                    self.sample = MotionSample {
+                    return MotionSample {
                         position: base,
                         velocity: [0.0; 4],
                     };
-                    return true;
                 }
                 let t = f64::from(t);
                 let blend = t * (1.0 - t).powi(2);
@@ -234,8 +291,7 @@ impl CurveTrack {
                     velocity: axes.map(|axis| axis.1),
                 }
             }
-        };
-        true
+        }
     }
 }
 

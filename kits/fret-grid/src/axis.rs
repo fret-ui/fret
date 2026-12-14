@@ -325,11 +325,14 @@ impl FlowRows {
     }
 
     fn lookup(&self, offset: f64) -> usize {
+        if offset.is_nan() || offset <= 0.0 || self.starts.is_empty() {
+            return 0;
+        }
         if offset >= self.extent {
             return self.bands;
         }
         let section = self.starts.partition_point(|start| start.offset <= offset);
-        self.starts[section - 1].lookup(offset)
+        self.starts[section.saturating_sub(1)].lookup(offset)
     }
 
     fn sticky(&self, first: usize, scroll: f64) -> Option<StickyHeader> {
@@ -346,6 +349,21 @@ impl FlowRows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn section_lookup_accepts_nonpositive_nonfinite_and_empty_offsets() {
+        let rows = FlowRows::new([10.0, 20.0], 8.0, 2, [(4, true)].into_iter()).unwrap();
+        let empty = FlowRows::new([10.0, 20.0], 8.0, 2, std::iter::empty()).unwrap();
+        for offset in [-1.0, -0.0, f64::NAN, f64::NEG_INFINITY] {
+            assert_eq!(rows.lookup(offset), 0, "{offset}");
+            assert_eq!(empty.lookup(offset), 0, "{offset}");
+        }
+        assert_eq!(rows.lookup(f64::INFINITY), rows.bands);
+        assert_eq!(empty.lookup(f64::INFINITY), 0);
+        assert_eq!(empty.lookup(20.0), 0);
+        assert_eq!(rows.lookup(8.0), 1);
+        assert_eq!(rows.lookup(48.0), 3);
+    }
 
     #[test]
     fn unequal_headers_use_one_prefix_per_section_even_for_a_billion_tiles() {

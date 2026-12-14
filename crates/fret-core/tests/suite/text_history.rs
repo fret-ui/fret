@@ -130,6 +130,52 @@ fn typing_backspace_and_forward_delete_each_coalesce() {
 }
 
 #[test]
+fn injected_pauses_whitespace_and_newlines_split_undo_groups() {
+    let mut tree = UiTree::new();
+    let id = field(&mut tree, "", true);
+    assert!(tree.set_focus_in(id, id));
+    for (time, text) in [
+        (0, "o"),
+        (10_000_000, "n"),
+        (20_000_000, "e"),
+        (40_000_000, "\u{a0}"),
+        (60_000_000, "t"),
+        (70_000_000, "w"),
+        (80_000_000, "o"),
+        (100_000_000, "\n"),
+        (120_000_000, "x"),
+        (870_000_000, "y"),
+        (900_000_000, "z"),
+    ] {
+        tree.sample_frame_time(time);
+        commit(&mut tree, id, text);
+    }
+    assert_eq!(draft(&tree, id), "one\u{a0}two\nxyz");
+    for expected in [
+        "one\u{a0}two\nx",
+        "one\u{a0}two\n",
+        "one\u{a0}two",
+        "one\u{a0}",
+        "one",
+        "",
+    ] {
+        undo(&mut tree, id);
+        assert_eq!(draft(&tree, id), expected);
+    }
+    for expected in [
+        "one",
+        "one\u{a0}",
+        "one\u{a0}two",
+        "one\u{a0}two\n",
+        "one\u{a0}two\nx",
+        "one\u{a0}two\nxyz",
+    ] {
+        redo(&mut tree, id);
+        assert_eq!(draft(&tree, id), expected);
+    }
+}
+
+#[test]
 fn control_y_redoes_only_on_the_control_platform() {
     for platform in [ShortcutPlatform::MacOs, ShortcutPlatform::Control] {
         let mut tree = UiTree::new();

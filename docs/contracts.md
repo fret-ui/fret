@@ -203,8 +203,10 @@ which mount and tooling paths have adopted those APIs.
   retained layout types. The six v1 topologies use a single `Size` slot per axis.
   `.contents` preserves lexical ownership while splicing flow children into the
   effective layout parent. `@container`, `split_scope`, and `@portal` have bounded
-  layout proofs. `dp` scales with density and `rem` also follows accessibility
-  text scaling. The 64-bit 10,000-node heap limits are 8,350,000 B before layout
+  layout proofs. Exact container size reads use only axes whose settled extent
+  was assigned independently of descendant content. `dp` scales with density
+  and `rem` follows accessibility text scaling. The 64-bit 10,000-node heap
+  limits are 8,350,000 B before layout
   and 8,600,000 B after layout. The v1 SoA and scope-pool addition stays within
   200 KiB. Warmed no-op frames and steady-state update paths reuse storage.
 
@@ -282,8 +284,10 @@ which mount and tooling paths have adopted those APIs.
 - `VirtualRowPool` reuses retained slots around a bounded visible window. Adapter
   keys identify items and surviving keys retain their state. `for item in
   @virtual(adapter, ...)` reads a host-injected `VirtualAdapter<T>` under a bounded
-  viewport. The viewport and loop share the adapter revision. Include pinned,
-  visible, and overscan occupants in capacity. A reused slot retires its prior
+  viewport. The viewport and loop share the adapter revision. Visible items,
+  adapter pins, and overscan share the provider capacity. For each active seat,
+  the mount can hold one focused occupant and one pending IME occupant through
+  window changes. A reused slot retires its prior
   routes and semantic IDs. Capture a `SlotToken` for deferred work and validate it
   immediately before delivery. Two-dimensional grids retain the
   `(row_key, col_key)` pair. [Virtualization ADR](adr/0014-keyed-virtualization.md)

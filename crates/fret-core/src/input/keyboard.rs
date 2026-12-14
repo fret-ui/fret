@@ -74,19 +74,24 @@ fn composition_key(stroke: &KeyStroke) -> bool {
 impl UiTree {
     /// Returns the editors with outstanding dispatched IME work on this tree.
     pub fn active_ime_editors(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.active_ime_editors_by_seat().map(|(_, editor)| editor)
+    }
+
+    /// Returns the seats and editors that own outstanding IME work.
+    pub fn active_ime_editors_by_seat(&self) -> impl Iterator<Item = (SeatId, NodeId)> + '_ {
         self.input
             .ime
             .dispatched
             .iter()
-            .map(|(_, stamp)| stamp.editor())
+            .map(|(_, stamp)| (stamp.seat(), stamp.editor()))
             .chain(
                 self.input
                     .ime
                     .ending
                     .iter()
-                    .map(|ending| ending.editor.node),
+                    .map(|ending| (ending.session.1, ending.editor.node)),
             )
-            .filter(|&editor| self.text_commit_is_ime(editor))
+            .filter(|&(_, editor)| self.text_commit_is_ime(editor))
     }
 
     pub(crate) fn finish_dispatched_composition(&mut self, editor: NodeId) {

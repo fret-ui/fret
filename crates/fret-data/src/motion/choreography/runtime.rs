@@ -1,10 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use fret_core::NodeId;
 use fret_core::input::{ChangeSource, SeatId};
+use fret_core::{
+    ClockDomain, NodeId, WakeDemand,
+    behaviors::{CurveTrack, MotionSample, TransitionSpec},
+};
 
 use super::*;
-use crate::blueprint::SpanCheck;
+use crate::{blueprint::SpanCheck, motion::FINITE_MOTION_SECONDS};
 
 /// A channel in the paint player's sample space (premultiplied for colors).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -19,13 +22,11 @@ impl Pose {
         self.0
     }
 
-    fn mix(self, to: Self, progress: f32) -> Self {
-        Self(std::array::from_fn(|index| {
-            let from = f64::from(self.0[index]);
-            let to = f64::from(to.0[index]);
-            (from + (to - from) * f64::from(progress))
-                .clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32
-        }))
+    fn rest(self) -> MotionSample {
+        MotionSample {
+            position: self.0,
+            velocity: [0.0; 4],
+        }
     }
 }
 
@@ -171,6 +172,8 @@ struct Scheduled {
     markers: VecDeque<PendingMarker>,
     exits: Vec<(Generation, Duration)>,
     enters: Vec<Generation>,
+    handoff: Handoff,
+    exit_cap: Duration,
 }
 
 struct Playback {
@@ -187,6 +190,8 @@ struct PendingMarker {
     at: Duration,
     event: AuthoredMarkerEvent,
     terminal: bool,
+    track: Option<usize>,
+    enter: bool,
 }
 
 struct BoundTrack {
@@ -205,11 +210,35 @@ struct BoundChannel {
 struct PoseStop {
     offset: f32,
     pose: Pose,
-    curve: Option<Curve>,
+}
+
+#[derive(Debug)]
+struct Segment {
+    at: Duration,
+    target: Pose,
+    curve: Option<CurveTrack>,
+}
+
+impl Segment {
+    fn sample(&self, elapsed: Duration) -> MotionSample {
+        self.curve.as_ref().map_or_else(
+            || self.target.rest(),
+            |curve| curve.sample_at(elapsed.saturating_sub(self.at)),
+        )
+    }
+
+    fn end(&self) -> Duration {
+        self.at.saturating_add(
+            self.curve
+                .as_ref()
+                .map_or(Duration::ZERO, CurveTrack::duration),
+        )
+    }
 }
 
 #[derive(Debug)]
 struct Running {
+    source: usize,
     phase: Phase,
     generation: Generation,
     interrupted: Option<Generation>,
@@ -220,11 +249,44 @@ struct Running {
     curve: Curve,
     initial: Option<Pose>,
     frames: Box<[PoseStop]>,
+    segments: Vec<Segment>,
 }
 
 impl Runtime {
     pub(crate) fn busy(&self) -> bool {
         self.active.is_some()
+    }
+
+    pub(crate) fn wake(&self, clock: ClockDomain, host_now: u64) -> WakeDemand {
+        let Some(active) = &self.active else {
+            return WakeDemand::Parked;
+        };
+        if clock == ClockDomain::Sim {
+            return WakeDemand::ContinuousFrame;
+        }
+        let elapsed = self.now.saturating_sub(active.start);
+        let schedule = &active.schedule;
+        let marker = schedule.markers.front().map(|marker| marker.at);
+        if marker.is_some_and(|at| at <= elapsed) {
+            // The cue queue rejected a due marker. Retry after the host drains it.
+            return WakeDemand::ContinuousFrame;
+        }
+        let mut next = marker
+            .into_iter()
+            .chain(schedule.exits.iter().map(|&(_, at)| at))
+            .min();
+        for track in &schedule.tracks {
+            let Some(at) = track.next_wake(elapsed) else {
+                return WakeDemand::ContinuousFrame;
+            };
+            next = Some(next.map_or(at, |pending| pending.min(at)));
+        }
+        next.map_or(WakeDemand::Parked, |at| {
+            let delay = at.saturating_sub(elapsed).as_nanos();
+            WakeDemand::OneShotDeadline {
+                deadline_ns: host_now.saturating_add(delay.min(u128::from(u64::MAX)) as u64),
+            }
+        })
     }
 
     pub(crate) fn bound_generations(&self) -> impl Iterator<Item = Generation> + '_ {
@@ -322,13 +384,14 @@ impl Runtime {
         let Some(mut schedule) = prepared.transition else {
             return true;
         };
+        let Some(from) = previous else { return false };
+        let mut sampled = BTreeMap::new();
         if let Some(active) = self.active.take() {
             let elapsed = self.now.max(previous_now).saturating_sub(active.start);
-            let mut sampled = BTreeMap::new();
             for track in active.schedule.tracks {
                 if !reduced {
-                    for (lane, pose) in sample_channels(track.property, track.pose(elapsed)) {
-                        sampled.insert((track.generation, lane), pose);
+                    for (lane, sample) in sample_channels(track.property, track.sample(elapsed)) {
+                        sampled.insert((track.generation, lane), sample);
                     }
                 }
                 track.release(self.epoch, &mut emit);
@@ -346,36 +409,12 @@ impl Runtime {
                     });
                 }
             }
-            for track in &mut schedule.tracks {
-                let sample = |lane| {
-                    sampled
-                        .get(&(track.generation, lane))
-                        .or_else(|| sampled.get(&(track.interrupted?, lane)))
-                };
-                let lanes = track.property.writer_channels();
-                if lanes.len() == 1 {
-                    if let Some(pose) = sample(track.property) {
-                        track.initial = Some(*pose);
-                    }
-                } else {
-                    let mut initial = track.initial.unwrap_or(track.frames[0].pose);
-                    let mut interrupted = false;
-                    for (index, lane) in lanes.into_iter().enumerate() {
-                        if let Some(pose) = sample(lane) {
-                            initial.0[index] = pose.0[0];
-                            interrupted = true;
-                        }
-                    }
-                    if interrupted {
-                        track.initial = Some(initial);
-                    }
-                }
-            }
         }
+        schedule.start(&sampled, reduced);
         self.now = now;
         self.epoch += 1;
         self.active = Some(Playback {
-            from: previous.expect("a transition has a previous observation"),
+            from,
             start: now,
             origin,
             schedule,
@@ -384,16 +423,16 @@ impl Runtime {
         true
     }
 
-    /// Advances visual effects with the same frame clock as commits. Reports remaining work.
+    /// Advances visual effects with the same frame clock as commits.
     pub(crate) fn advance(
         &mut self,
         now: Duration,
         reduced: bool,
         mut emit: impl FnMut(Event<'_>) -> bool,
-    ) -> bool {
+    ) {
         let now = self.monotonic(now);
         let Some(active) = &mut self.active else {
-            return false;
+            return;
         };
         let elapsed = now.saturating_sub(active.start);
         let epoch = self.epoch;
@@ -404,7 +443,7 @@ impl Runtime {
                     phase: track.phase,
                     generation: track.generation,
                     property: track.property,
-                    pose: track.pose(elapsed),
+                    pose: Pose(track.sample(elapsed).position),
                 });
             }
             let keep = !reduced && elapsed < track.until;
@@ -446,7 +485,6 @@ impl Runtime {
             self.active = None;
             emit(Event::Settled { epoch });
         }
-        pending
     }
 
     /// Releases the active epoch's visual leases and discards its unpublished outputs.
@@ -522,7 +560,6 @@ impl Program {
         let mut exits = BTreeMap::<Generation, Duration>::new();
         let mut generations = BTreeMap::new();
         let mut writers = BTreeSet::new();
-        let mut exit_end = Duration::ZERO;
         for track in &self.tracks[indices.clone()] {
             let admitted = track.phase == Phase::Enter || track.at <= exit_cap;
             let target = admitted
@@ -554,7 +591,6 @@ impl Program {
                         frames: Box::new([PoseStop {
                             offset: 1.0,
                             pose: values.resting,
-                            curve: None,
                         }]),
                     });
                 }
@@ -574,26 +610,14 @@ impl Program {
                             initial,
                             frames: stops
                                 .iter()
-                                .map(|&(offset, pose)| PoseStop {
-                                    offset,
-                                    pose,
-                                    curve: None,
-                                })
+                                .map(|&(offset, pose)| PoseStop { offset, pose })
                                 .collect(),
                         });
                     }
                 }
             }
             if track.phase == Phase::Exit {
-                let end = exit_cap.min(track.at.saturating_add(track.duration));
-                exit_end = exit_end.max(end);
-                let until = if matches!(handoff, Handoff::Overlap(_)) {
-                    exit_cap
-                } else {
-                    end
-                };
-                let retained = exits.entry(generation).or_default();
-                *retained = (*retained).max(until);
+                exits.entry(generation).or_default();
             }
             bound.push(Some(BoundTrack {
                 generation,
@@ -603,29 +627,20 @@ impl Program {
                 channels,
             }));
         }
-        let enter_origin = match handoff {
-            Handoff::WaitExit => exit_end,
-            _ => Duration::ZERO,
-        };
         let mut markers = Vec::new();
         for marker in &self.markers[self.edge_markers[edge].clone()] {
-            let (target, at) = if let Some(index) = marker.track {
+            let (target, at, enter) = if let Some(index) = marker.track {
                 let Some(target) = &bound[index - indices.start] else {
                     continue;
                 };
                 let track = &self.tracks[index];
-                let offset = track.at.saturating_add(marker.at);
-                if track.phase == Phase::Exit && offset > exit_cap {
+                let offset = self.add_time(track.at, marker.at)?;
+                if track.phase == Phase::Exit && offset > exit_cap && !marker.terminal {
                     continue;
                 }
-                let origin = if track.phase == Phase::Enter {
-                    enter_origin
-                } else {
-                    Duration::ZERO
-                };
-                (Some(target.generation), self.add_time(origin, offset)?)
+                (Some(target.generation), offset, track.phase == Phase::Enter)
             } else {
-                (None, self.add_time(enter_origin, marker.at)?)
+                (None, marker.at, true)
             };
             markers.push(PendingMarker {
                 id: marker.id,
@@ -633,40 +648,31 @@ impl Program {
                 at,
                 event: marker.event.clone(),
                 terminal: marker.terminal,
+                track: marker.track.map(|index| index - indices.start),
+                enter,
             });
         }
-        markers.sort_unstable_by_key(|marker| (marker.at, marker.id));
         let mut tracks = Vec::new();
-        for (track, target) in self.tracks[indices].iter().zip(bound) {
+        for (source, (track, target)) in self.tracks[indices].iter().zip(bound).enumerate() {
             let Some(target) = target else { continue };
-            let origin = if track.phase == Phase::Enter {
-                enter_origin
-            } else {
-                Duration::ZERO
-            };
-            let at = self.add_time(origin, track.at)?;
-            let end = self.add_time(at, track.duration)?;
-            let until = match (track.phase, handoff) {
-                (Phase::Enter, _) => end,
-                (Phase::Exit, Handoff::Overlap(_)) => exit_cap,
-                (Phase::Exit, _) => end.min(exit_cap),
-            };
             tracks.extend(target.channels.into_iter().map(
                 |BoundChannel {
                      property,
                      initial,
                      frames,
                  }| Running {
+                    source,
                     phase: track.phase,
                     generation: target.generation,
                     interrupted: target.interrupted,
                     property,
-                    at,
+                    at: track.at,
                     duration: track.duration,
-                    until,
+                    until: Duration::ZERO,
                     curve: track.curve,
                     initial,
                     frames,
+                    segments: Vec::new(),
                 },
             ));
         }
@@ -678,6 +684,8 @@ impl Program {
                 .into_iter()
                 .filter_map(|(generation, phase)| (phase == Phase::Enter).then_some(generation))
                 .collect(),
+            handoff,
+            exit_cap,
         })
     }
 
@@ -705,59 +713,213 @@ impl Track {
     }
 }
 
-fn sample_channels(property: MotionProperty, pose: Pose) -> SmallVec<[(MotionProperty, Pose); 4]> {
+impl Scheduled {
+    fn extend_exit(exits: &mut [(Generation, Duration)], target: Generation, until: Duration) {
+        if let Ok(index) = exits.binary_search_by_key(&target, |&(generation, _)| generation) {
+            exits[index].1 = exits[index].1.max(until);
+        }
+    }
+
+    fn start(
+        &mut self,
+        sampled: &BTreeMap<(Generation, MotionProperty), MotionSample>,
+        reduced: bool,
+    ) {
+        let mut ends = vec![Duration::ZERO; self.tracks.last().map_or(0, |track| track.source + 1)];
+        let motion_limit = Duration::from_secs(FINITE_MOTION_SECONDS);
+        for track in &mut self.tracks {
+            let end = if reduced {
+                track.at.saturating_add(track.duration)
+            } else {
+                track.start(sampled)
+            };
+            track.until = if track.phase == Phase::Exit {
+                let until = match self.handoff {
+                    Handoff::Overlap(_) => self.exit_cap,
+                    _ => end.min(self.exit_cap),
+                };
+                Self::extend_exit(&mut self.exits, track.generation, until);
+                until
+            } else {
+                end.min(motion_limit)
+            };
+            ends[track.source] = ends[track.source].max(end.min(track.until));
+        }
+        for marker in &mut self.markers {
+            if marker.terminal
+                && let Some(end) = marker.track.and_then(|index| ends.get(index))
+            {
+                marker.at = marker.at.max(*end);
+            }
+            if marker.enter {
+                marker.at = marker.at.min(motion_limit);
+            } else if let Some(target) = marker.target {
+                marker.at = marker.at.min(self.exit_cap);
+                let until = match self.handoff {
+                    Handoff::Overlap(_) => self.exit_cap,
+                    _ => marker.at,
+                };
+                Self::extend_exit(&mut self.exits, target, until);
+            }
+        }
+        let enter_origin = if matches!(self.handoff, Handoff::WaitExit) {
+            self.exits
+                .iter()
+                .map(|&(_, until)| until)
+                .max()
+                .unwrap_or_default()
+        } else {
+            Duration::ZERO
+        };
+        for track in self
+            .tracks
+            .iter_mut()
+            .filter(|track| track.phase == Phase::Enter)
+        {
+            track.at = track.at.saturating_add(enter_origin);
+            track.until = track.until.saturating_add(enter_origin);
+        }
+        for marker in self.markers.iter_mut().filter(|marker| marker.enter) {
+            marker.at = marker.at.saturating_add(enter_origin);
+        }
+        self.markers
+            .make_contiguous()
+            .sort_unstable_by_key(|marker| (marker.at, marker.id));
+    }
+}
+
+fn sample_channels(
+    property: MotionProperty,
+    sample: MotionSample,
+) -> SmallVec<[(MotionProperty, MotionSample); 4]> {
     let lanes = property.writer_channels();
     if lanes.len() == 1 {
-        return smallvec::smallvec![(property, pose)];
+        return smallvec::smallvec![(property, sample)];
     }
     lanes
         .into_iter()
-        .zip(pose.0)
-        .map(|(lane, value)| (lane, Pose([value, 0.0, 0.0, 0.0])))
+        .zip(sample.position.into_iter().zip(sample.velocity))
+        .map(|(lane, (position, velocity))| {
+            (
+                lane,
+                MotionSample {
+                    position: [position, 0.0, 0.0, 0.0],
+                    velocity: [velocity, 0.0, 0.0, 0.0],
+                },
+            )
+        })
         .collect()
 }
 
 impl Running {
-    fn pose(&self, elapsed: Duration) -> Pose {
-        let first = self.frames[0];
-        let initial = self.initial.unwrap_or(first.pose);
-        let elapsed = elapsed.min(self.until);
+    fn start(
+        &mut self,
+        sampled: &BTreeMap<(Generation, MotionProperty), MotionSample>,
+    ) -> Duration {
+        let frames = std::mem::take(&mut self.frames);
+        let Some(first) = frames.first() else {
+            return self.at;
+        };
+        let mut from = self.initial.unwrap_or(first.pose).rest();
+        let mut carried = false;
+        let lanes = self.property.writer_channels();
+        let compound = lanes.len() > 1;
+        for (index, lane) in lanes.into_iter().enumerate() {
+            let prior = sampled
+                .get(&(self.generation, lane))
+                .or_else(|| sampled.get(&(self.interrupted?, lane)));
+            if let Some(prior) = prior {
+                if compound {
+                    from.position[index] = prior.position[0];
+                    from.velocity[index] = prior.velocity[0];
+                } else {
+                    from = *prior;
+                }
+                carried = true;
+            }
+        }
+        self.initial = Some(Pose(from.position));
+        let skip = usize::from(frames.len() > 1 && first.offset == 0.0);
+        let mut at = Duration::ZERO;
+        for stop in &frames[skip..] {
+            let boundary = if stop.offset == 0.0 {
+                self.duration
+            } else {
+                self.duration.mul_f32(stop.offset)
+            };
+            let duration = boundary.saturating_sub(at);
+            let curve = (!duration.is_zero())
+                .then(|| {
+                    CurveTrack::segment(
+                        self.property,
+                        TransitionSpec {
+                            duration: duration.as_secs_f32(),
+                            curve: self.curve,
+                        },
+                        from.position,
+                        stop.pose.0,
+                        carried.then_some(from.velocity),
+                    )
+                })
+                .flatten();
+            let segment = Segment {
+                at,
+                target: stop.pose,
+                curve,
+            };
+            // Interior keyframes keep their authored times. A spring picks up the
+            // next target at that time with its live position and tangent.
+            carried = matches!(self.curve, Curve::Spring { .. }) && segment.end() > boundary;
+            from = if carried {
+                segment.sample(boundary)
+            } else {
+                stop.pose.rest()
+            };
+            self.segments.push(segment);
+            at = boundary;
+        }
+        let end = self
+            .segments
+            .last()
+            .map_or(self.duration, |segment| segment.end().max(self.duration));
+        self.at.saturating_add(end)
+    }
+
+    fn next_wake(&self, elapsed: Duration) -> Option<Duration> {
         if elapsed < self.at {
-            return initial;
+            return Some(self.at.min(self.until));
         }
-        let elapsed = elapsed.saturating_sub(self.at);
-        if elapsed >= self.duration {
-            return self.frames[self.frames.len() - 1].pose;
+        let local = elapsed.saturating_sub(self.at);
+        let index = self.segments.partition_point(|segment| segment.at <= local);
+        if index
+            .checked_sub(1)
+            .is_some_and(|index| local < self.segments[index].end())
+        {
+            return None;
         }
-        if elapsed.is_zero() {
-            return initial;
+        Some(self.segments.get(index).map_or(self.until, |segment| {
+            self.until.min(self.at.saturating_add(segment.at))
+        }))
+    }
+
+    fn sample(&self, elapsed: Duration) -> MotionSample {
+        let initial = self.initial.unwrap_or(Pose(self.property.default_sample()));
+        let local = elapsed.min(self.until).saturating_sub(self.at);
+        if elapsed < self.at {
+            return initial.rest();
         }
-        let progress = (elapsed.as_secs_f64() / self.duration.as_secs_f64()) as f32;
-        let index = self.frames.partition_point(|stop| stop.offset <= progress);
-        let mut from = index.checked_sub(1).map_or(
-            PoseStop {
-                offset: 0.0,
-                pose: initial,
-                curve: None,
-            },
-            |index| self.frames[index],
+        let index = self.segments.partition_point(|segment| segment.at <= local);
+        let mut sample = index.checked_sub(1).map_or_else(
+            || initial.rest(),
+            |index| self.segments[index].sample(local),
         );
-        if index == 1 && from.offset == 0.0 {
-            from.pose = initial;
+        if local.is_zero() && !self.duration.is_zero() {
+            sample.position = initial.0;
         }
-        let curve = from.curve.unwrap_or(self.curve);
-        let seconds = self.duration.as_secs_f32();
-        if let Some(to) = self.frames.get(index) {
-            let span = to.offset - from.offset;
-            return from.pose.mix(
-                to.pose,
-                curve.sample_with_duration((progress - from.offset) / span, seconds * span),
-            );
+        if elapsed >= self.until {
+            sample.velocity = [0.0; 4];
         }
-        if self.frames.len() == 1 && from.offset == 0.0 {
-            return initial.mix(first.pose, curve.sample_with_duration(progress, seconds));
-        }
-        from.pose
+        sample
     }
 
     fn release(&self, epoch: u64, emit: &mut impl FnMut(Event<'_>) -> bool) {

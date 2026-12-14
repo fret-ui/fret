@@ -90,10 +90,10 @@ macro_rules! query_layout {
 }
 
 query_layout! {
-    w: AxisSizing => "Preferred inline sizing slot of a descendant.",
-    h: AxisSizing => "Preferred block sizing slot of a descendant.",
+    w: AxisSizing => "Preferred inline sizing slot of a descendant, using the normal layout sizing algebra.",
+    h: AxisSizing => "Preferred block sizing slot of a descendant, using the normal layout sizing algebra.",
     display: DisplayMode => "Visibility of a descendant. `Contents` is fixed at mount time.",
-    flow_axis: LayoutAxis => "Main axis of a flow container.",
+    flow_axis: LayoutAxis => "Row or column direction of a flow container, resolved with its inherited writing direction.",
     wrap: FlexWrap => "Flex line wrapping policy.",
     gap: Length => "Fallback gap for both axes.",
     column_gap: Length => "Gap between columns.",
@@ -104,7 +104,7 @@ query_layout! {
     justify_content: JustifyContent => "Distribution along the flex main or grid inline axis.",
 }
 
-/// A layout update on a scope host or a lexical descendant.
+/// A layout update on a scope host or a descendant in its layout tree.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ContainerQueryRule {
     /// Zero-based index into the scope's breakpoint list.
@@ -209,7 +209,13 @@ impl ContainerQueries {
         self.set_value(node, self.active_value(nodes, node))
     }
 
-    pub(super) fn evaluate(&mut self, host: NodeId, size: [Option<f32>; 2], nodes: &LayoutNodes) {
+    pub(super) fn evaluate(
+        &mut self,
+        host: NodeId,
+        size: [Option<f32>; 2],
+        settled: bool,
+        nodes: &LayoutNodes,
+    ) {
         let Some(scope) = self.scopes.get_mut(host) else {
             return;
         };
@@ -228,11 +234,12 @@ impl ContainerQueries {
             let bit = 1 << index;
             evaluated |= matches.is_some();
             // Intrinsic probes can precede the assigned size of a fractional axis.
-            if matches.unwrap_or_else(|| scope.active.is_some_and(|mask| mask & bit != 0)) {
+            // In final layout an absent external size makes that breakpoint inactive.
+            if matches.unwrap_or_else(|| !settled && scope.active.is_some_and(|m| m & bit != 0)) {
                 mask |= bit;
             }
         }
-        if !evaluated && !scope.definition.breakpoints.is_empty()
+        if !settled && !evaluated && !scope.definition.breakpoints.is_empty()
             || scope.active.replace(mask) == Some(mask)
         {
             return;
@@ -274,7 +281,7 @@ impl ContainerQueries {
 }
 
 impl UiTree {
-    /// Replaces a container's breakpoint registration. Rule targets must be in its lexical
+    /// Replaces a container's breakpoint registration. Rule targets must be in its retained
     /// subtree and share its layout root. Self queries can only change child arrangement.
     pub fn set_container_query_scope(
         &mut self,
@@ -367,5 +374,22 @@ impl UiTree {
     /// Returns the last evaluated breakpoint mask. Bit zero corresponds to the first breakpoint.
     pub fn container_query_matches(&self, host: NodeId) -> Option<u8> {
         self.layout.queries.scopes.get(host)?.active
+    }
+
+    /// Returns settled border-box extents on axes whose sizes were assigned independently of
+    /// descendant content. Other axes are unavailable to size queries.
+    pub fn container_query_extents(&self, host: NodeId) -> [Option<f32>; 2] {
+        let Some(bounds) = self.local_bounds(host) else {
+            return [None; 2];
+        };
+        let flags = self.layout.nodes[host].flags;
+        [
+            flags
+                .contains(LayoutFlags::EXTRINSIC_WIDTH)
+                .then_some(bounds.width),
+            flags
+                .contains(LayoutFlags::EXTRINSIC_HEIGHT)
+                .then_some(bounds.height),
+        ]
     }
 }

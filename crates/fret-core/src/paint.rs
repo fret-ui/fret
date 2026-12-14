@@ -1117,6 +1117,10 @@ fn extract_impl<const PUBLIC: bool>(
         };
         let clips = clip_axes != [false; 2];
         let path = has_clip_paths.then(|| styles.box_clip_path(id)).flatten();
+        if path.is_some_and(|path| path.is_empty()) {
+            index = end;
+            continue;
+        }
         let layout_origin = Some([bounds.x, bounds.y]);
         let color_matrix = has_color_matrices.then(|| tree.color_matrix(id)).flatten();
         let text_allowed = !PUBLIC || !tree.text_presentation(id).is_masked();

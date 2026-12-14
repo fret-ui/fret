@@ -17,6 +17,7 @@ use crate::{
 
 const DECAY: f32 = 7.5;
 const FLING_STOP_SPEED: f32 = 8.0;
+const MAX_FLING_SPEED: f32 = 2400.0;
 const SPRING: f32 = 19.0;
 const WHEEL_GLIDE_SPRING: f64 = 24.0;
 const MAX_OVERSHOOT: f32 = 36.0;
@@ -185,6 +186,25 @@ impl Rebound {
         )
         .0 as f32
     }
+
+    fn step(mut self, dt: f32) -> ScrollMode {
+        if ![self.start, self.velocity, self.elapsed, dt]
+            .into_iter()
+            .all(f32::is_finite)
+        {
+            return ScrollMode::Idle;
+        }
+        self.elapsed += dt;
+        let displacement = self.displacement();
+        if self.elapsed >= 1.0
+            || !displacement.is_finite()
+            || self.elapsed > SPRING.recip() && displacement.abs() < 0.05
+        {
+            ScrollMode::Idle
+        } else {
+            ScrollMode::Rebound(self)
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -212,7 +232,14 @@ impl ScrollMode {
     fn overshoot(self) -> f32 {
         match self {
             Self::Held { overshoot } => overshoot,
-            Self::Rebound(rebound) => rebound.displacement().clamp(-MAX_OVERSHOOT, MAX_OVERSHOOT),
+            Self::Rebound(rebound) => {
+                let displacement = rebound.displacement();
+                if displacement.is_finite() {
+                    displacement.clamp(-MAX_OVERSHOOT, MAX_OVERSHOOT)
+                } else {
+                    0.0
+                }
+            }
             _ => 0.0,
         }
     }
@@ -263,16 +290,7 @@ impl ScrollMode {
                 let (mode, next) = tick_wheel_glide(target, velocity, offset, limit, dt);
                 (mode, next, None)
             }
-            Self::Rebound(mut rebound) => {
-                rebound.elapsed = (rebound.elapsed + dt).min(1.0);
-                let mode =
-                    if rebound.elapsed > SPRING.recip() && rebound.displacement().abs() < 0.05 {
-                        Self::Idle
-                    } else {
-                        Self::Rebound(rebound)
-                    };
-                (mode, offset, None)
-            }
+            Self::Rebound(rebound) => (rebound.step(dt), offset, None),
         }
     }
 }
@@ -1206,11 +1224,26 @@ impl UiTree {
     /// anchoring disabled when the caller owns the keyed content anchor.
     #[must_use]
     pub fn compensate_prepend(&mut self, id: NodeId, delta: [f32; 2]) -> bool {
-        self.measured_scroll_limit(id).is_some() && self.write_anchored_scroll(id, delta)
+        self.compensate_prepend_f64(id, delta.map(f64::from))
+    }
+
+    /// Compensates a caller-positioned, potentially rebased viewport at full precision.
+    #[must_use]
+    pub fn compensate_prepend_f64(&mut self, id: NodeId, delta: [f64; 2]) -> bool {
+        self.measured_scroll_limit(id)
+            .is_some_and(|limit| self.write_anchored_scroll_with_limit(id, delta, limit))
     }
 
     pub(super) fn write_anchored_scroll(&mut self, id: NodeId, delta: [f32; 2]) -> bool {
-        let limit = self.scroll_limit(id);
+        self.write_anchored_scroll_with_limit(id, delta.map(f64::from), self.scroll_limit(id))
+    }
+
+    fn write_anchored_scroll_with_limit(
+        &mut self,
+        id: NodeId,
+        delta: [f64; 2],
+        limit: [f32; 2],
+    ) -> bool {
         let before = self.scroll_offset_f64(id);
         let mut offset = before;
         for axis in 0..2 {
@@ -1218,19 +1251,19 @@ impl UiTree {
             if wheel.is_none() && self.scroll_write_lease(id, axis as u8).is_some() {
                 continue;
             }
-            let next = axis_step(limit[axis], before[axis], 0.0, delta[axis], false).offset;
+            let limit = f64::from(limit[axis]);
+            let clamp = |value: f64| value.clamp(limit.min(0.0), limit.max(0.0));
+            let delta = if delta[axis].is_finite() {
+                delta[axis]
+            } else {
+                0.0
+            };
+            let next = clamp(before[axis] + delta);
             offset[axis] = next;
             if let Some(target) = wheel
                 && let Some(track) = self.scroll_motion.tracks.get_mut(&id)
             {
-                let target = axis_step(
-                    limit[axis],
-                    target,
-                    0.0,
-                    (next - before[axis]) as f32,
-                    false,
-                )
-                .offset;
+                let target = clamp(target + (next - before[axis]));
                 track.axes[axis].mode = track.axes[axis].mode.wheel_to(target);
             }
         }
@@ -2264,7 +2297,8 @@ impl UiTree {
             if seconds > 0.1 {
                 0.0
             } else {
-                (pan.velocity[axis] * 0.28 + delta[axis] / dt * 0.72).clamp(-2400.0, 2400.0)
+                (pan.velocity[axis] * 0.28 + delta[axis] / dt * 0.72)
+                    .clamp(-MAX_FLING_SPEED, MAX_FLING_SPEED)
             }
         });
         pan.last_input = now;
@@ -2326,7 +2360,7 @@ impl UiTree {
                             .lease
                             .is_some_and(|lease| epoch == Some(lease.owner.occupant))
                     {
-                        let released = motion.mode.release(std::mem::take(delta));
+                        let released = motion.mode.release(fling_velocity(std::mem::take(delta)));
                         if matches!(released, ScrollMode::Idle) {
                             *motion = AxisMotion::default();
                         } else {
@@ -2576,7 +2610,9 @@ impl UiTree {
         let mut ancestor = self.route_parent(from);
         while let Some(id) = ancestor {
             if self.valid_smooth_wheel_target(root, id) {
-                let mut local = self.scroll_local_delta(id, Some(point), velocity);
+                let mut local = self
+                    .scroll_local_delta(id, Some(point), velocity)
+                    .map(fling_velocity);
                 let steps = self.scroll_steps(id, local, None);
                 let offset = self.scroll_offset_f64(id);
                 for axis in 0..2 {
@@ -2680,6 +2716,14 @@ fn affine_delta(transform: fret_render::Affine2d, [x, y]: [f32; 2]) -> [f32; 2] 
     clean_delta([a * x + c * y, b * x + d * y])
 }
 
+fn fling_velocity(velocity: f32) -> f32 {
+    if velocity.is_finite() {
+        velocity.clamp(-MAX_FLING_SPEED, MAX_FLING_SPEED)
+    } else {
+        0.0
+    }
+}
+
 fn tick_fling_axis(
     velocity: f32,
     limit: f32,
@@ -2687,12 +2731,23 @@ fn tick_fling_axis(
     dt: f32,
 ) -> (ScrollMode, f64, Option<AxisImpact>) {
     let speed = velocity.abs();
+    if !speed.is_finite() || speed <= FLING_STOP_SPEED || !dt.is_finite() {
+        return (ScrollMode::Idle, offset, None);
+    }
     let active_dt = dt.min((speed / FLING_STOP_SPEED).ln().max(0.0) / DECAY);
     let delta = velocity * -(-DECAY * active_dt).exp_m1() / DECAY;
     let step = axis_step(limit, offset, 0.0, delta, false);
     if step.residual != 0.0 {
-        let distance = (step.offset - offset).abs() as f32;
-        let collision = (-DECAY * distance / speed).ln_1p() / -DECAY;
+        let distance = (step.offset - offset) * f64::from(velocity.signum());
+        let collision = if distance <= 0.0 {
+            0.0
+        } else {
+            let ratio = -f64::from(DECAY) * distance / f64::from(speed);
+            if !ratio.is_finite() || ratio <= -1.0 {
+                return (ScrollMode::Idle, step.offset, None);
+            }
+            (ratio.ln_1p() / -f64::from(DECAY)) as f32
+        };
         (
             ScrollMode::Idle,
             step.offset,
@@ -2810,6 +2865,97 @@ mod tests {
         assert!(matches!(stopped, ScrollMode::Idle));
         assert_eq!(offset, 50.0);
         assert!(impact.is_some_and(|hit| hit.velocity > 0.0 && hit.time_left > 0.0));
+    }
+
+    #[test]
+    fn transformed_touch_release_clamps_local_fling_and_settles() {
+        let (mut tree, root) = page();
+        layout(&mut tree);
+        assert!(tree.set_scroll_offset(root, [0.0, 50.0]));
+        tree.set_transform(
+            root,
+            crate::Transform2d {
+                scale: [0.002; 2],
+                rotation: std::f32::consts::FRAC_PI_4,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut sample = ScrollSample {
+            source: source(4),
+            phase: ScrollPhase::Started,
+            point: [50.0; 2],
+            delta: [0.0; 2],
+            time_ns: 0,
+        };
+        tree.start_touch_pan(root, root, sample);
+        sample.phase = ScrollPhase::Moved;
+        sample.delta = [0.0, 0.1];
+        sample.time_ns = 8_000_000;
+        tree.move_touch_pan(root, sample);
+        tree.finish_touch_pan(root, sample.source, sample.time_ns);
+
+        assert!(matches!(
+            tree.scroll_motion.tracks[&root].axes[1].mode,
+            ScrollMode::Coast { velocity } if velocity == MAX_FLING_SPEED
+        ));
+        for _ in 0..120 {
+            let _ = tree.tick_scroll_motion(1.0 / 60.0);
+            assert!(
+                tree.visual_scroll_offset(root)
+                    .into_iter()
+                    .all(f32::is_finite)
+            );
+        }
+        assert_eq!(tree.scroll_offset(root), [0.0, 200.0]);
+        assert_eq!(
+            tree.surface_wake_demand(root, 2_000_000_000).demand,
+            crate::WakeDemand::Parked
+        );
+    }
+
+    #[test]
+    fn fling_at_or_past_the_boundary_impacts_immediately() {
+        for (offset, limit, velocity) in [
+            (50.0, 50.0, 200.0),
+            (55.0, 50.0, 200.0),
+            (-55.0, -50.0, -200.0),
+        ] {
+            let (mode, next, impact) = tick_fling_axis(velocity, limit, offset, 0.1);
+            assert!(matches!(mode, ScrollMode::Idle));
+            assert_eq!(next, f64::from(limit));
+            let impact = impact.unwrap();
+            assert_eq!(impact.velocity, velocity);
+            assert_eq!(impact.time_left, 0.1);
+        }
+    }
+
+    #[test]
+    fn nonfinite_rebound_state_settles_without_publishing_overshoot() {
+        for rebound in [
+            Rebound {
+                start: f32::NAN,
+                velocity: 0.0,
+                elapsed: 0.0,
+            },
+            Rebound {
+                start: 10.0,
+                velocity: f32::INFINITY,
+                elapsed: 0.0,
+            },
+            Rebound {
+                start: 10.0,
+                velocity: 0.0,
+                elapsed: f32::NAN,
+            },
+        ] {
+            let mode = ScrollMode::Rebound(rebound);
+            assert!(mode.overshoot().is_finite());
+            let (next, offset, impact) = mode.tick(20.0, 20.0, 0.01, false);
+            assert!(matches!(next, ScrollMode::Idle));
+            assert_eq!(offset, 20.0);
+            assert!(impact.is_none());
+        }
     }
 
     #[test]

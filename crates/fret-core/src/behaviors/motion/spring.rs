@@ -91,7 +91,7 @@ pub(super) struct Oscillator {
 
 impl Oscillator {
     pub(super) fn new(response: f32, damping: f32) -> Option<Self> {
-        (response.is_finite() && response > 0.0 && damping.is_finite() && damping >= 0.0).then(
+        (response.is_finite() && response > 0.0 && damping.is_finite() && damping > 0.0).then(
             || Self {
                 frequency: std::f64::consts::TAU / f64::from(response).max(0.0001),
                 damping: f64::from(damping),
@@ -219,6 +219,18 @@ fn settle_time(within: impl Fn(f64) -> bool) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nonpositive_damping_settles_a_direct_oscillator() {
+        for damping in [0.0, -0.0, -0.2] {
+            assert!(super::Oscillator::new(0.5, damping).is_none());
+            let mut spring = super::SpringState::new(10.0, 20.0);
+            spring.vel = 100.0;
+            spring.advance(0.016, 0.5, damping);
+            assert_eq!(spring, super::SpringState::new(20.0, 20.0));
+            assert!(spring.settled());
+        }
+    }
+
     #[test]
     fn an_unprovable_envelope_has_a_bounded_search() {
         let probes = std::cell::Cell::new(0);

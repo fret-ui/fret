@@ -6,6 +6,7 @@ use parley::Affinity;
 
 const MAX_ENTRIES: usize = 128;
 const MAX_BYTES: usize = 1024 * 1024;
+const COALESCE_PAUSE_NS: u64 = 750_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct EditSelection {
@@ -183,6 +184,7 @@ pub(super) struct EditHistory {
     applied: usize,
     bytes: usize,
     group: Option<EditKind>,
+    last_edit_ns: u64,
     explicit: Option<UndoGroup>,
 }
 
@@ -230,6 +232,7 @@ impl EditHistory {
         selection: [EditSelection; 2],
         kind: EditKind,
         draft: &str,
+        time_ns: u64,
     ) -> bool {
         if edit.removed == edit.inserted {
             self.stop_coalescing();
@@ -243,7 +246,16 @@ impl EditHistory {
             .sum::<usize>();
         let [before, after] = selection;
         let explicit = self.explicit.as_ref().is_some_and(|group| group.recorded);
-        let coalesce = self.group == Some(kind);
+        let boundary = edit
+            .removed
+            .chars()
+            .chain(edit.inserted.chars())
+            .any(char::is_whitespace);
+        let coalesce = self.group == Some(kind)
+            && !boundary
+            && time_ns
+                .checked_sub(self.last_edit_ns)
+                .is_some_and(|gap| gap < COALESCE_PAUSE_NS);
         let mut edit = Some(edit);
         if let Some(transaction) = self.edits.back_mut() {
             let old_bytes = transaction.bytes;
@@ -291,7 +303,8 @@ impl EditHistory {
         if let Some(group) = &mut self.explicit {
             group.recorded = true;
         }
-        self.group = (kind != EditKind::Isolated).then_some(kind);
+        self.group = (kind != EditKind::Isolated && !boundary).then_some(kind);
+        self.last_edit_ns = time_ns;
         true
     }
 
@@ -337,7 +350,8 @@ mod tests {
             Edit::new(2, "字", "😀"),
             [before, after],
             EditKind::Typing,
-            "é😀"
+            "é😀",
+            0,
         ));
         for draft in ["é", "a界xy", "é😃"] {
             assert!(history.step(Undo, draft).is_none(), "{draft:?}");
@@ -357,12 +371,19 @@ mod tests {
         let mut history = EditHistory::default();
         let caret = EditSelection::at(0);
         assert!(history.begin_group());
-        assert!(history.record(Edit::new(0, "a", "é"), [caret; 2], EditKind::Isolated, "éb"));
+        assert!(history.record(
+            Edit::new(0, "a", "é"),
+            [caret; 2],
+            EditKind::Isolated,
+            "éb",
+            0
+        ));
         assert!(history.record(
             Edit::new(2, "b", "字"),
             [caret; 2],
             EditKind::Isolated,
-            "é字"
+            "é字",
+            0,
         ));
         assert!(history.end_group());
         assert!(history.step(HistoryDirection::Undo, "û字").is_none());
@@ -391,7 +412,8 @@ mod tests {
                 Edit::new(start, "a", "b"),
                 [caret; 2],
                 EditKind::Isolated,
-                ""
+                "",
+                0,
             ));
         }
         assert!(history.end_group());
@@ -424,13 +446,15 @@ mod tests {
             Edit::new(1, "é", &large),
             [caret, other],
             EditKind::Isolated,
-            &post
+            &post,
+            0,
         ));
         assert!(history.record(
             Edit::new(1, large.as_str(), "字"),
             [other; 2],
             EditKind::Isolated,
-            "a字b"
+            "a字b",
+            0,
         ));
         assert!(history.end_group());
         assert_eq!(history.bytes, "é字".len());
@@ -456,13 +480,15 @@ mod tests {
             Edit::new(0, "a", &large),
             [start, end],
             EditKind::Isolated,
-            &large
+            &large,
+            0,
         ));
         assert!(history.record(
             Edit::new(0, large.as_str(), "a"),
             [end; 2],
             EditKind::Isolated,
-            "a"
+            "a",
+            0,
         ));
         assert!(history.end_group());
         assert_eq!(history.bytes, 0);

@@ -116,7 +116,7 @@ struct EagerSnapshot {
     lookup: FxHashMap<ValueKey, usize>,
     visible: Range<usize>,
     sizes: VirtualRowSize,
-    offsets: Box<[f32]>,
+    offsets: Box<[f64]>,
 }
 
 impl VirtualAdapterSnapshot {
@@ -160,7 +160,7 @@ impl VirtualAdapterSnapshot {
                 let mut total = 0.0;
                 offsets.push(total);
                 for size in sizes.iter().copied() {
-                    total += size;
+                    total += f64::from(size);
                     offsets.push(total);
                 }
                 offsets.into_boxed_slice()

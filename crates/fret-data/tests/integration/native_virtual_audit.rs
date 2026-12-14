@@ -757,12 +757,13 @@ export component Main() {
 }
 
 #[test]
-fn focused_row_reclaims_overscan_but_yields_to_a_full_visible_window() {
+fn edit_reservations_reclaim_overscan_and_survive_a_full_visible_window() {
+    use fret_core::{InputEvent, SeatId, text::TextLayoutCache};
     let (mut tree, mut store, mut mounted) = mount_binary_rows(
         r#"@fret(1)
 extern readonly rows: VirtualAdapter<Int>
 export component Main() {
-    scroll_view &list(w: 120px, h: 20px) {
+    scroll_view &list(w: 120px, h: 40px) {
         for item in @virtual(rows, extent: 20px, capacity: 2, overscan: 1) {
             text_input(key: f"{item}", value: f"Row {item}")
         }
@@ -773,11 +774,30 @@ export component Main() {
     );
     let list = mounted.named_node("list").unwrap();
     let editor = tree.find_by_key(list, "0").unwrap();
+    let other = tree.find_by_key(list, "1").unwrap();
     let first = tree.occupant_id(editor).unwrap();
-    tree.layout(LayoutPass::new(ViewportMetrics::new([120.0, 20.0])));
+    let second = tree.occupant_id(other).unwrap();
+    let layout = || LayoutPass::new(ViewportMetrics::new([120.0, 40.0]));
+    let mut text = TextLayoutCache::new();
+    tree.layout(layout());
     assert!(tree.set_focus_in(mounted.root(), editor));
-    tree.set_text_authoritative(editor, "Unpublished edit")
-        .unwrap();
+    assert!(tree.set_focus_for_seat(mounted.root(), SeatId(1), other));
+    tree.set_text_authoritative(editor, "Edit").unwrap();
+    assert!(
+        tree.dispatch(
+            mounted.root(),
+            InputEvent::ImePreedit {
+                text: "Draft".into(),
+                selection_utf16: None
+            },
+            Default::default(),
+        )
+        .consumed
+    );
+    let before = tree.ime_query(mounted.root(), &mut text).unwrap();
+    assert!(!before.clipped);
+    assert!(before.marked_range_utf16.is_some());
+    let draft = tree.text_edit(editor).unwrap().draft().to_owned();
 
     mounted
         .set_virtual_adapter(
@@ -788,10 +808,11 @@ export component Main() {
         )
         .unwrap();
     assert!(first.is_live_in(&tree));
+    assert!(second.is_live_in(&tree));
     assert!(tree.find_by_key(list, "4").is_some());
     assert!(tree.find_by_key(list, "3").is_none());
     assert!(tree.find_by_key(list, "5").is_none());
-    assert_eq!(tree.text_edit(editor).unwrap().draft(), "Unpublished edit");
+    assert_eq!(tree.text_edit(editor).unwrap().draft(), draft);
 
     mounted
         .set_virtual_adapter(
@@ -801,10 +822,126 @@ export component Main() {
             window(1, 3, 0..8, 4..6, vec![], vec![]),
         )
         .unwrap();
-    assert!(!first.is_live_in(&tree));
-    assert!(tree.find_by_key(list, "0").is_none());
+    tree.layout(layout());
+    assert!(tree.set_scroll_offset(list, [0.0, 80.0]));
+    mounted.flush(&mut tree, &mut store).unwrap();
+    tree.layout(layout());
+    assert!(first.is_live_in(&tree));
+    assert!(second.is_live_in(&tree));
+    assert_eq!(tree.focused_for_seat(SeatId(1)), Some(other));
+    assert!(tree.find_by_key(list, "4").is_some());
     let next = tree.find_by_key(list, "5").unwrap();
     assert_eq!(tree.text_edit(next).unwrap().draft(), "Row 5");
+    let clipped = tree.ime_query(mounted.root(), &mut text).unwrap();
+    assert_eq!(clipped.node, editor);
+    assert_eq!(clipped.marked_range_utf16, before.marked_range_utf16);
+    assert!(clipped.clipped);
+    assert_eq!(
+        (clipped.cursor_area.width, clipped.cursor_area.height),
+        (0.0, 0.0)
+    );
+
+    assert!(
+        tree.dispatch(
+            mounted.root(),
+            InputEvent::TextCommit("Draft".into()),
+            Default::default()
+        )
+        .consumed
+    );
+    tree.clear_focus_for_seat(SeatId::PRIMARY);
+    tree.clear_focus_for_seat(SeatId(1));
+    mounted.flush(&mut tree, &mut store).unwrap();
+    assert!(!first.is_live_in(&tree));
+    assert!(!second.is_live_in(&tree));
+    assert!(tree.find_by_key(list, "0").is_none());
+    assert!(tree.find_by_key(list, "1").is_none());
+    assert_eq!(tree.text_edit(next).unwrap().draft(), "Row 5");
+}
+
+#[test]
+fn both_editors_on_one_virtual_row_hold_its_reservation_until_the_last_seat_blurs() {
+    use fret_core::{
+        InputDeviceId, InputEvent, PointerDispatchOptions, SeatId, text::TextLayoutCache,
+    };
+
+    let (mut tree, mut store, mut mounted) = mount_binary_rows(
+        r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>
+export component Main() {
+    scroll_view &list(w: 120px, h: 40px) {
+        for item in @virtual(rows, extent: 20px, capacity: 2, overscan: 0) {
+            row(key: f"{item}") {
+                text_input(w: 60px, value: "Left")
+                text_input(w: 60px, value: "Right")
+            }
+        }
+    }
+}
+"#,
+        window(1, 1, 0..8, 0..1, vec![], vec![]),
+    );
+    let list = mounted.named_node("list").unwrap();
+    let row = tree.find_by_key(list, "0").unwrap();
+    let [left, right] = tree.children(row).try_into().unwrap();
+    let occupants = [row, left, right].map(|node| tree.occupant_id(node).unwrap());
+    let layout = || LayoutPass::new(ViewportMetrics::new([120.0, 40.0]));
+    tree.layout(layout());
+    let seat = SeatId(1);
+    let device = InputDeviceId(2);
+    tree.set_pointer_device_seat(device, seat);
+    assert!(tree.set_focus_in(mounted.root(), left));
+    assert!(tree.set_focus_for_seat(mounted.root(), seat, right));
+    let root = mounted.root();
+    let dispatch = |tree: &mut UiTree, event| {
+        tree.dispatch_with_pointer_options(
+            root,
+            event,
+            Default::default(),
+            PointerDispatchOptions {
+                device: Some(device),
+                ..Default::default()
+            },
+        )
+        .consumed
+    };
+    assert!(dispatch(
+        &mut tree,
+        InputEvent::ImePreedit {
+            text: "編集中".into(),
+            selection_utf16: None
+        }
+    ));
+    let marked = tree.marked_range_utf16(right);
+    assert!(marked.is_some());
+
+    mounted
+        .set_virtual_adapter(
+            &mut tree,
+            &mut store,
+            "rows",
+            window(1, 2, 0..8, 4..6, vec![], vec![]),
+        )
+        .unwrap();
+    assert!(tree.set_scroll_offset_for_reveal_f64(list, [0.0, 80.0]));
+    mounted.flush(&mut tree, &mut store).unwrap();
+    tree.layout(layout());
+    assert!(occupants.iter().all(|id| id.is_live_in(&tree)));
+    let mut text = TextLayoutCache::new();
+    assert!(tree.ime_query(root, &mut text).unwrap().clipped);
+    assert!(tree.find_by_key(list, "4").is_some() && tree.find_by_key(list, "5").is_some());
+
+    tree.clear_focus_for_seat(SeatId::PRIMARY);
+    mounted.flush(&mut tree, &mut store).unwrap();
+    assert!(occupants.iter().all(|id| id.is_live_in(&tree)));
+    assert_eq!(tree.focused_for_seat(seat), Some(right));
+    assert_eq!(tree.marked_range_utf16(right), marked);
+    assert!(dispatch(&mut tree, InputEvent::TextCommit("完了".into())));
+    assert!(tree.text_edit(right).unwrap().draft().ends_with("完了"));
+
+    tree.clear_focus_for_seat(seat);
+    mounted.flush(&mut tree, &mut store).unwrap();
+    assert!(occupants.iter().all(|id| !id.is_live_in(&tree)));
 }
 
 #[test]
@@ -1349,6 +1486,231 @@ export component Main() {
             tree.scroll_limit(list)[1],
             4.0 * height + 8.0 * 32.0 - 100.0
         );
+    }
+}
+
+#[test]
+fn estimated_heights_follow_keys_and_evict_away_from_the_reading_window() {
+    let oracle = Arc::new(AdvancingKeys {
+        current: Mutex::new(Keys(
+            VirtualRevision {
+                generation: 1,
+                revision: 1,
+            },
+            (0..24).collect(),
+        )),
+        reads: AtomicUsize::new(0),
+    });
+    let snapshot = |start| {
+        sparse_rows(
+            oracle.clone(),
+            start..start + 2,
+            vec![],
+            VirtualAxisSize::Estimated {
+                estimate: 20.0,
+                measured: Default::default(),
+            },
+        )
+    };
+    let (mut tree, mut store, mut mounted) = mount_binary_rows(
+        r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>
+export component Main() {
+    scroll_view &list(w: 120px, h: 40px) {
+        for item in @virtual(rows, capacity: 2, overscan: 0) {
+            row(key: f"{item}", h: item % 2 == 0 ? 28px : 32px)
+        }
+    }
+}
+"#,
+        snapshot(10),
+    );
+    let list = mounted.named_node("list").unwrap();
+    let layout = || LayoutPass::new(ViewportMetrics::new([120.0, 40.0]));
+    for _ in 0..3 {
+        tree.layout(layout());
+        mounted.flush(&mut tree, &mut store).unwrap();
+    }
+    assert_eq!(tree.scroll_limit(list)[1], 460.0);
+    for (revision, start, offset, cached) in [
+        (2, 12, 260.5, 4),
+        (3, 14, 320.5, 6),
+        (4, 16, 380.5, 8),
+        (5, 8, 160.5, 8),
+    ] {
+        assert!(tree.set_scroll_offset_for_reveal_f64(list, [0.0, offset]));
+        oracle.current.lock().unwrap().0.revision = revision;
+        mounted
+            .set_virtual_adapter(&mut tree, &mut store, "rows", snapshot(start))
+            .unwrap();
+        for _ in 0..3 {
+            tree.layout(layout());
+            mounted.flush(&mut tree, &mut store).unwrap();
+        }
+        assert_eq!(tree.scroll_offset_f64(list)[1], offset);
+        assert_eq!(tree.scroll_limit(list)[1], 440.0 + 10.0 * cached as f32);
+        let first = tree.find_by_key(list, &start.to_string()).unwrap();
+        let second = tree.find_by_key(list, &(start + 1).to_string()).unwrap();
+        assert_eq!(tree.visual_bounds(first).unwrap().y, -0.5);
+        assert_eq!(tree.visual_bounds(second).unwrap().y, 27.5);
+    }
+
+    // Revisiting 14 before any fresh measurement sees its retained prefix. The
+    // two farthest rows, 16 and 17, supplied the only discarded measurements.
+    assert!(tree.set_scroll_offset_for_reveal_f64(list, [0.0, 340.5]));
+    oracle.current.lock().unwrap().0.revision = 6;
+    mounted
+        .set_virtual_adapter(&mut tree, &mut store, "rows", snapshot(14))
+        .unwrap();
+    tree.layout(layout());
+    let next = tree.find_by_key(list, "15").unwrap();
+    assert_eq!(tree.visual_bounds(next).unwrap().y, 27.5);
+}
+
+#[derive(Debug)]
+struct IndexKeys(VirtualRevision, usize);
+
+impl VirtualKeyOracle for IndexKeys {
+    fn revision(&self) -> VirtualRevision {
+        self.0
+    }
+
+    fn key_at(
+        &self,
+        revision: VirtualRevision,
+        axis: VirtualAxis,
+        index: usize,
+    ) -> Result<Option<ValueKey>, VirtualAdapterError> {
+        assert_eq!((revision, axis), (self.0, VirtualAxis::Row));
+        Ok((index < self.1).then_some(ValueKey::U64(index as u64)))
+    }
+
+    fn index_of(
+        &self,
+        revision: VirtualRevision,
+        axis: VirtualAxis,
+        key: &ValueKey,
+    ) -> Result<Option<usize>, VirtualAdapterError> {
+        assert_eq!((revision, axis), (self.0, VirtualAxis::Row));
+        Ok(match key {
+            ValueKey::U64(index) => usize::try_from(*index).ok().filter(|&index| index < self.1),
+            _ => None,
+        })
+    }
+}
+
+#[test]
+fn large_virtual_scroll_projects_fractional_rows_and_scroll_steps() {
+    let start = 420_001;
+    let count = start + 100;
+    let height = 40.125_f32;
+    let snapshot = |revision, height| {
+        let revision = VirtualRevision {
+            generation: 1,
+            revision,
+        };
+        VirtualWindowSnapshot::new(
+            revision,
+            Arc::new(IndexKeys(revision, count)),
+            VirtualAxisWindow {
+                count,
+                visible: start..start + 3,
+                sticky: vec![],
+                pinned: vec![],
+                sizes: VirtualAxisSize::Fixed(height),
+            },
+            None,
+            (start..start + 3).map(|row| VirtualWindowItem {
+                row,
+                column: None,
+                value: (row as i64).into(),
+                fields: vec![],
+            }),
+        )
+        .unwrap()
+    };
+    let (mut tree, mut store, mut mounted) = mount_binary_rows(
+        r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>
+export component Main() {
+    scroll_view &list(w: 120px, h: 82px) {
+        for item in @virtual(rows, capacity: 3, overscan: 0) { text(f"{item}") }
+    }
+}
+"#,
+        snapshot(1, height),
+    );
+    let list = mounted.named_node("list").unwrap();
+    let layout = || LayoutPass::new(ViewportMetrics::new([120.0, 82.0]));
+    tree.layout(layout());
+    let logical = f64::from(height) * start as f64;
+    assert!(logical > f64::from(1 << 24));
+    let placed = rows(&tree, list);
+    for shift in [0.25, 0.5, 0.75] {
+        assert!(tree.set_scroll_offset_for_reveal_f64(list, [0.0, logical + shift]));
+        mounted.flush(&mut tree, &mut store).unwrap();
+        tree.layout(layout());
+        assert_eq!(tree.scroll_offset_f64(list)[1], logical + shift);
+        for (index, &(_, node)) in placed.iter().enumerate() {
+            assert!(tree.local_bounds(node).unwrap().y.abs() < 4190.0);
+            assert_eq!(
+                tree.visual_bounds(node).unwrap().y,
+                index as f32 * height - shift as f32
+            );
+        }
+    }
+    // Publish the new axis before flushing this subpixel scroll step. The
+    // reading anchor must use the latest offset even when both round equally.
+    assert!(tree.set_scroll_offset_for_reveal_f64(list, [0.0, logical + 0.875]));
+    let resized = 40.25;
+    mounted
+        .set_virtual_adapter(&mut tree, &mut store, "rows", snapshot(2, resized))
+        .unwrap();
+    for _ in 0..3 {
+        tree.layout(layout());
+        mounted.flush(&mut tree, &mut store).unwrap();
+    }
+    assert_eq!(
+        tree.scroll_offset_f64(list)[1],
+        f64::from(resized) * start as f64 + 0.875
+    );
+    assert_eq!(tree.visual_bounds(placed[0].1).unwrap().y, -0.875);
+}
+
+#[test]
+fn a_nonvirtual_scroll_sibling_keeps_its_world_position_across_the_rebase_threshold() {
+    let start = 6_554;
+    let count = start + 8;
+    let (mut tree, mut store, mut mounted) = mount_binary_rows(
+        r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>
+export component Main() {
+    scroll_view &list(w: 120px, h: 40px) {
+        frame &sibling(w: 20px, h: 14px)
+        for item in @virtual(rows, extent: 20px, capacity: 2, overscan: 0) { text(f"{item}") }
+    }
+}
+"#,
+        window(1, 1, 0..count as u64, start..start + 2, vec![], vec![]),
+    );
+    let list = mounted.named_node("list").unwrap();
+    let sibling = mounted.named_node("sibling").unwrap();
+    assert_eq!(tree.parent(sibling), Some(list));
+    let layout = || LayoutPass::new(ViewportMetrics::new([120.0, 40.0]));
+    tree.layout(layout());
+    let sibling_bounds = tree.local_bounds(sibling).unwrap();
+    assert_eq!(sibling_bounds.height, 14.0);
+    let offset = start as f64 * 20.0;
+    let row = rows(&tree, list)[0].1;
+    for scroll in [offset - 16.0, offset, offset + 0.25, offset - 16.0] {
+        assert!(tree.set_scroll_offset_for_reveal_f64(list, [0.0, scroll]));
+        mounted.flush(&mut tree, &mut store).unwrap();
+        tree.layout(layout());
+        assert_eq!(
+            tree.visual_bounds(sibling).unwrap().y,
+            sibling_bounds.y - scroll as f32
+        );
+        assert_eq!(tree.visual_bounds(row).unwrap().y, (offset - scroll) as f32);
     }
 }
 

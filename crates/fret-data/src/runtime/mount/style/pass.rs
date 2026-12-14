@@ -1622,7 +1622,7 @@ impl<'a> Projection<'a> {
             },
             hidden: false,
             parent_rtl: tree
-                .parent(node.node)
+                .layout_box_parent(node.node)
                 .is_some_and(|parent| layout_direction(tree, parent).is_rtl()),
             border_width_order: [0; 4],
             border_color_order: [0; 4],
