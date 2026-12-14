@@ -20,6 +20,80 @@ use crate::{
 };
 
 #[test]
+fn asset_picker_inline_rows_resolve_the_same_height_as_the_tree_view() {
+    for (font_scale, height) in [(1.0, 28.4), (2.0, 50.8)] {
+        for (windowed, body) in [
+            (
+                false,
+                r#"AssetPickerPopover(open: true, items: [{ id: 1u64, label: "First mesh" }, { id: 2u64, label: "Second mesh" }])"#,
+            ),
+            (true, "AssetPickerPopover(open: true)"),
+        ] {
+            let mut ui = mount(
+                "studio",
+                "dark",
+                r#"import { AssetPickerPopover } from "@fret_ui/studio""#,
+                body,
+                DataStore::new(),
+            );
+            let env = fret_data::SurfaceEnvironment::new(
+                fret_core::layout::ViewportMetrics::new([360.0, 420.0]),
+                1.0,
+                1.0,
+            )
+            .with_font_scale(font_scale);
+            ui.store.set_surface_environment(&ui.tree, ui.root(), env);
+            ui.pump(Duration::from_millis(200)).unwrap();
+            let results = keyed(&ui, "asset_picker_results");
+            let control = ui.base.control(results).unwrap();
+            let items = [(1, "First mesh"), (2, "Second mesh")];
+            if windowed {
+                ui.with_mount(|tree, store, base, _| {
+                    base.set_tree_view_rows_by_key(
+                        tree,
+                        store,
+                        control,
+                        items.map(|(id, label)| {
+                            fret_base::TreeRow::new_typed(fret_base::RowKey::Uint(id), label)
+                        }),
+                    )
+                    .unwrap();
+                })
+                .unwrap();
+                ui.pump(Duration::ZERO).unwrap();
+                ui.pump(Duration::ZERO).unwrap();
+            }
+            let [first, second] = items.map(|(id, label)| {
+                let node = if windowed {
+                    ui.base
+                        .tree_view(control)
+                        .unwrap()
+                        .row_node_by_key(&fret_base::RowKey::Uint(id))
+                        .unwrap()
+                } else {
+                    only(
+                        &ui,
+                        Finder::Label(label)
+                            .and(Finder::Key("asset-picker-option"))
+                            .within(Finder::Id(results)),
+                    )
+                };
+                ui.tree.visual_bounds(node).unwrap()
+            });
+            assert!((first.height - height).abs() < 0.02, "{windowed} {first:?}");
+            assert!(
+                (second.height - height).abs() < 0.02,
+                "{windowed} {second:?}"
+            );
+            assert!(
+                (second.y - first.y - height).abs() < 0.02,
+                "{first:?} {second:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn studio_split_panel_caps_both_panes() {
     let mut ui = mount(
         "studio",

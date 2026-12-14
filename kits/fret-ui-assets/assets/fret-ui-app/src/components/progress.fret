@@ -7,7 +7,7 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 skin ProgressTrackSkin {
     h: 6dp
-    radius: $AppTokens.radius.pill
+    radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill)
     bg: $AppTokens.surface.elevated
     overflow: .clip
 }
@@ -53,7 +53,7 @@ export component ProgressBar(
                 frame(
                     w: 32%,
                     h: 100%,
-                    radius: $AppTokens.radius.pill,
+                    radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
                     bg: $AppTokens.accent.primary,
                     a11y: .decorative,
                 )
@@ -69,7 +69,7 @@ export component ProgressBar(
                 frame(
                     w: pct(fraction * 100.0),
                     h: 100%,
-                    radius: $AppTokens.radius.pill,
+                    radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
                     bg: $AppTokens.accent.primary,
                     a11y: .decorative,
                 ) as export part fill: Skin<Paint>
@@ -172,7 +172,7 @@ export component Meter(
                 w: 100%,
                 h: 100%,
                 bg: $AppTokens.accent.primary,
-                radius: $AppTokens.radius.pill,
+                radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
                 scale_x: 0.0,
                 origin_x: 0.0,
                 a11y: .decorative,
@@ -213,7 +213,7 @@ export component SparkBar(
             frame(
                 w: pct(fraction * 100.0),
                 h: 100%,
-                radius: $AppTokens.radius.pill,
+                radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
                 bg: ink,
                 a11y: .decorative,
             ) as export part fill: Skin<Paint>

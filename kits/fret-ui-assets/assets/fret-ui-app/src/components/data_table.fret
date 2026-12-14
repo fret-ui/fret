@@ -1,4 +1,6 @@
 @fret(1)
+import { AppDensityTokens } from "../themes/comfortable.fret"
+
 import { AppTokens } from "../themes/light.fret"
 
 import { FocusSkin } from "./button.fret"
@@ -41,7 +43,10 @@ export skin TableCellSkin {
     when .hover && !.selected { bg: $AppTokens.surface.hover }
 }
 
-fn table_row_extent(row_height: Int) -> Length = max(1, row_height) * 1dp
+fn table_row_extent(row_height: Int) -> Length = max(
+    max(row_height * 1dp, $AppDensityTokens.control.row_height),
+    $AppTokens.font.size_md * 1.4 + 8dp,
+)
 
 component TableViewport(
     row_height: Int,
@@ -54,7 +59,11 @@ component TableViewport(
         h: viewport_height * 1dp,
         ...root,
         axis: .y,
-        row_height: table_row_extent(row_height),
+        // DataTable's host kit consumes logical pixels for its row estimate.
+        row_height: max(
+            max(row_height, $AppDensityTokens.control.row_height / 1dp),
+            ($AppTokens.font.size_md / 1rem) * 1.4 * 16 * $view.text_a11y_scale + 8,
+        ) * $view.hud_scale * 1px,
         overscroll: .contain,
         role: .box,
     ) as export part viewport: Skin<Paint> {

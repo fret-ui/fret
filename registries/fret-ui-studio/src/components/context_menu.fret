@@ -301,6 +301,7 @@ component MenuFlyout(
             w: clamp(176dp, .fit, 320dp),
             h: clamp(0dp, .fit, 296dp),
             axis: .y,
+            overscroll: .contain,
             skin: StudioPopupSkin,
             a11y_label: label,
         ) as export part content: Skin<Paint> {
@@ -406,6 +407,8 @@ export component Submenu(
 
 export component ContextMenu(
     label: String = "Context menu",
+    show_trigger: Bool = true,
+    placement_point: (Number, Number)? = null,
     menu_group: String? = null,
     disabled: Bool = false,
     inout open: Bool,
@@ -418,17 +421,26 @@ export component ContextMenu(
     event check(request: MenuCheckRequest)
     event dismiss()
 
-    col(w: .fit, ...root, open <=>? open, disabled: disabled, menu_group: menu_group) {
-        row(skin: StudioButtonSkin, align_y: .center, a11y_label: label, disabled: disabled)
-            as export part trigger: Skin<Paint> {
-            on context_menu => {
-                if !disabled {
-                    emit self::open()
+    col(
+        w: .fit,
+        ...root,
+        open <=>? open,
+        disabled: disabled,
+        menu_group: menu_group,
+        placement_point: placement_point,
+    ) {
+        if show_trigger {
+            row(skin: StudioButtonSkin, align_y: .center, a11y_label: label, disabled: disabled)
+                as export part trigger: Skin<Paint> {
+                on context_menu => {
+                    if !disabled {
+                        emit self::open()
+                    }
                 }
-            }
-            slot target {
-                text(label, color: $StudioTokens.text.primary, selectable: false) {
-                    when .disabled { color: $StudioTokens.text.disabled }
+                slot target {
+                    text(label, color: $StudioTokens.text.primary, selectable: false) {
+                        when .disabled { color: $StudioTokens.text.disabled }
+                    }
                 }
             }
         }
@@ -437,6 +449,7 @@ export component ContextMenu(
             w: clamp(176dp, .fit, 320dp),
             h: clamp(0dp, .fit, 296dp),
             axis: .y,
+            overscroll: .contain,
             focusable: false,
             skin: StudioPopupSkin,
             a11y_label: label,

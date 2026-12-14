@@ -17,6 +17,10 @@ mod app;
 fn main() -> app::Result<()> {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
+        if arg == "--capture-ux" {
+            let dir = args.next().ok_or("capture requires an output directory")?;
+            return app::capture_ux(std::path::Path::new(&dir));
+        }
         if arg == "--capture" {
             let dir = args
                 .next()

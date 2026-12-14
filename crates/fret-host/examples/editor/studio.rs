@@ -46,6 +46,7 @@ pub(super) struct Studio {
     context_panel: NodeId,
     menu_scope: NodeId,
     can_undo: Arc<AtomicBool>,
+    can_redo: Arc<AtomicBool>,
     icons: CommandIcons,
 }
 
@@ -148,6 +149,10 @@ impl Command {
 }
 
 impl Studio {
+    pub fn context_menu_mounted(&self, tree: &UiTree) -> bool {
+        tree.layers().contains(self.context_panel)
+    }
+
     pub fn seed(store: &mut DataStore, blueprint: &UiBlueprint) -> Result<CommandIcons> {
         for command in COMMANDS {
             store.action_interner_mut().intern(command.name);
@@ -192,6 +197,7 @@ impl Studio {
 
     pub fn new(ui: &mut HostedSurface, document: &Document, icons: CommandIcons) -> Result<Self> {
         let can_undo = Arc::new(AtomicBool::new(document.history.undo_len() != 0));
+        let can_redo = Arc::new(AtomicBool::new(document.history.redo_entry().is_some()));
         for command in COMMANDS {
             let action = ui.store.action_interner_mut().intern(command.name);
             let descriptor = CommandDescriptor::new(action, command.label);
@@ -212,21 +218,14 @@ impl Studio {
                 None => descriptor,
             };
             let descriptor = match command.name {
-                "editor.rename" | "editor.delete" => {
-                    descriptor.with_argument_resolver(move |tree, context| {
-                        let row = find_role(tree, context.target(), SemanticsRole::TreeItem)?;
-                        let key = fret_base::RowKey::from_focus_key(tree.key(row)?)?.to_value();
-                        Some(if command.name == DELETE.name {
-                            list([key])
-                        } else {
-                            key
-                        })
-                    })
-                }
-                "editor.undo" => {
-                    let can_undo = Arc::clone(&can_undo);
+                "editor.undo" | "editor.redo" => {
+                    let available = Arc::clone(if command.name == UNDO.name {
+                        &can_undo
+                    } else {
+                        &can_redo
+                    });
                     descriptor.with_availability(move |_, _, _| {
-                        if can_undo.load(Ordering::Relaxed) {
+                        if available.load(Ordering::Relaxed) {
                             CommandAvailability::Enabled
                         } else {
                             CommandAvailability::Disabled {
@@ -244,6 +243,7 @@ impl Studio {
             context_panel: find(ui, "context_panel")?,
             menu_scope: find(ui, "menu_bar")?,
             can_undo,
+            can_redo,
             icons,
         };
         studio.refresh_menu_bar(ui, false);
@@ -251,8 +251,12 @@ impl Studio {
         Ok(studio)
     }
 
-    pub fn update_history_availability(&self, undo_count: usize) {
-        self.can_undo.store(undo_count != 0, Ordering::Relaxed);
+    pub fn update_history_availability(&self, document: &Document) -> bool {
+        let undo = document.history.undo_len() != 0;
+        let redo = document.history.redo_entry().is_some();
+        let undo_changed = self.can_undo.swap(undo, Ordering::Relaxed) != undo;
+        let redo_changed = self.can_redo.swap(redo, Ordering::Relaxed) != redo;
+        undo_changed || redo_changed
     }
 
     pub fn refresh_toolbar(&self, ui: &mut HostedSurface) {
@@ -361,23 +365,21 @@ impl Studio {
                         continue;
                     }
                     if !items.is_empty() {
-                        items.push(menu_entry(
-                            [
-                                ("id", (u64::MAX - items.len() as u64).into()),
-                                ("label", "".into()),
-                                ("shortcut", UiValue::Null),
-                                ("disabled", false.into()),
-                                ("checked", UiValue::Null),
-                                ("icon", UiValue::Null),
-                            ],
-                            true,
-                        ));
+                        items.push(
+                            MenuEntry::Separator(u64::MAX - items.len() as u64)
+                                .value(primary, &self.icons),
+                        );
                     }
                     let enabled = availability == CommandAvailability::Enabled;
-                    items.push(menu_entry(
-                        command.fields(action, !enabled, None, primary, &self.icons),
-                        false,
-                    ));
+                    items.push(
+                        MenuEntry::Action {
+                            command,
+                            action,
+                            disabled: !enabled,
+                            checked: None,
+                        }
+                        .value(primary, &self.icons),
+                    );
                 }
                 if !ui
                     .tree
@@ -408,6 +410,7 @@ impl Studio {
             Some("editor.menu_command") => {
                 // Base closes the menu before delivery, expiring the layer's opening context.
                 if let Some((id, context)) = command.zip(command_context.as_deref())
+                    && Some(id) != action_id(ui, SNAP.name)
                     && context.surface_origin() == ui.surface_origin()
                     && let Some(context) =
                         ui.tree
@@ -417,7 +420,7 @@ impl Studio {
                 }
             }
             Some("editor.toolbar_command") => {
-                self.update_history_availability(document.history.undo_len());
+                self.update_history_availability(document);
                 if let Some(id) = command
                     && let Some(context) = toolbar_context(ui, *seat)
                 {
@@ -462,6 +465,10 @@ fn toolbar_context(ui: &HostedSurface, seat: SeatId) -> Option<CommandContext> {
         .capture_command_context(ui.root, seat, Some(ui.root))
 }
 
+pub(super) fn snap_action(ui: &HostedSurface) -> Option<ActionId> {
+    action_id(ui, SNAP.name)
+}
+
 fn action_id(ui: &HostedSurface, name: &str) -> Option<ActionId> {
     let action = ui.store.action_interner().lookup(name)?;
     ui.tree.commands().get(action).map(|_| action)
@@ -469,7 +476,7 @@ fn action_id(ui: &HostedSurface, name: &str) -> Option<ActionId> {
 
 fn find_role(tree: &UiTree, node: NodeId, role: SemanticsRole) -> Option<NodeId> {
     successors(Some(node), |&node| tree.parent(node)).find(|&node| {
-        tree.authored_semantics(node)
+        tree.semantic_node(node)
             .is_some_and(|semantics| semantics.role == role)
     })
 }
@@ -516,19 +523,16 @@ fn menu_bar(
                     list(commands.iter().filter_map(|&command| {
                         let available = availability(command);
                         (available != CommandAvailability::Hidden).then(|| {
-                            menu_entry(
-                                command.fields(
-                                    store
-                                        .action_interner()
-                                        .lookup(command.name)
-                                        .expect("registered command"),
-                                    available != CommandAvailability::Enabled,
-                                    (command.name == SNAP.name).then_some(snap),
-                                    primary,
-                                    icons,
-                                ),
-                                false,
-                            )
+                            MenuEntry::Action {
+                                command,
+                                action: store
+                                    .action_interner()
+                                    .lookup(command.name)
+                                    .expect("registered command"),
+                                disabled: available != CommandAvailability::Enabled,
+                                checked: (command.name == SNAP.name).then_some(snap),
+                            }
+                            .value(primary, icons)
                         })
                     })),
                 ),
@@ -553,16 +557,53 @@ fn toolbar_rows(
     }))
 }
 
-fn menu_entry(fields: [(&str, UiValue); 6], separator: bool) -> UiValue {
-    record(fields.into_iter().chain([
-        ("separator", separator.into()),
-        ("destructive", false.into()),
-        ("kind", 0_u64.into()),
-        ("group", "".into()),
-        ("default_checked", false.into()),
-        ("close_on_select", UiValue::Null),
-        ("items", list([])),
-    ]))
+enum MenuEntry {
+    Action {
+        command: Command,
+        action: ActionId,
+        disabled: bool,
+        checked: Option<bool>,
+    },
+    Separator(u64),
+}
+
+impl MenuEntry {
+    fn value(self, primary: &str, icons: &CommandIcons) -> UiValue {
+        let (fields, separator, kind) = match self {
+            Self::Action {
+                command,
+                action,
+                disabled,
+                checked,
+            } => (
+                command.fields(action, disabled, checked, primary, icons),
+                false,
+                // Studio MenuEntryKind declares Command followed by Checkbox.
+                u64::from(checked.is_some()),
+            ),
+            Self::Separator(id) => (
+                [
+                    ("id", id.into()),
+                    ("label", "".into()),
+                    ("shortcut", UiValue::Null),
+                    ("disabled", false.into()),
+                    ("checked", UiValue::Null),
+                    ("icon", UiValue::Null),
+                ],
+                true,
+                0,
+            ),
+        };
+        record(fields.into_iter().chain([
+            ("separator", separator.into()),
+            ("destructive", false.into()),
+            ("kind", kind.into()),
+            ("group", "".into()),
+            ("default_checked", false.into()),
+            ("close_on_select", UiValue::Null),
+            ("items", list([])),
+        ]))
+    }
 }
 
 fn context_point(point: [f32; 2]) -> UiValue {
@@ -701,7 +742,8 @@ pub(super) struct Preview {
     pub mount: MountedBlueprint,
     skin: MountedBlueprint,
     inspector: InspectorController,
-    picker: AssetPicker,
+    pub(super) picker: AssetPicker,
+    browser_row_height: f32,
     field: FieldKind,
     pub(super) trigger: NodeId,
     panel: NodeId,
@@ -753,13 +795,16 @@ impl Preview {
             }),
         );
         ui.controls.attach(&mut ui.tree, &mut ui.store, &skin)?;
+        let browser_row_height = preview_browser_row_height(&ui);
+        let mut picker_config = AssetPickerConfig::default();
+        picker_config.browser_row_height = browser_row_height;
         let picker = AssetPicker::attach(
             &mut ui.tree,
             &mut ui.store,
             &mut ui.controls,
             &skin,
             panel,
-            AssetPickerConfig::default(),
+            picker_config,
         )?;
         let search = ui
             .controls
@@ -787,6 +832,7 @@ impl Preview {
             skin,
             inspector,
             picker,
+            browser_row_height,
             field,
             trigger,
             panel,
@@ -861,6 +907,22 @@ impl Preview {
         catalog: &AssetCatalog,
         document: &Document,
     ) -> Result<()> {
+        let browser_row_height = preview_browser_row_height(ui);
+        if browser_row_height != self.browser_row_height {
+            self.close_picker(ui);
+            let mut picker_config = AssetPickerConfig::default();
+            picker_config.browser_row_height = browser_row_height;
+            self.picker = AssetPicker::attach(
+                &mut ui.tree,
+                &mut ui.store,
+                &mut ui.controls,
+                &self.skin,
+                self.panel,
+                picker_config,
+            )?;
+            self.browser_row_height = browser_row_height;
+            self.refresh_assets(ui, catalog)?;
+        }
         if self.revision != document.targets.preview.mesh_revision {
             self.refresh_reference(ui, catalog, document)?;
         }
@@ -1039,4 +1101,19 @@ impl Preview {
             .into();
         Ok(())
     }
+}
+
+fn preview_browser_row_height(ui: &HostedSurface) -> f32 {
+    let read = |name, fallback: f32| {
+        ui.store
+            .surface_environment_path(ui.tree.id(), ui.root, name)
+            .and_then(|path| ui.store.get(path))
+            .and_then(UiValue::as_f64)
+            .map(|value| value as f32)
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .unwrap_or(fallback)
+    };
+    let text_scale = read("$env.font-scale", 1.0);
+    let hud_scale = read("$env.scale", 1.0);
+    24.0 * text_scale * hud_scale
 }

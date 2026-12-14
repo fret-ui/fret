@@ -49,7 +49,10 @@ component TableWindowViewport(height: Size, row_height: Length, label: String) w
 export component DataTable(
     label: String = "Studio data table",
     variant: StudioDataTableVariant = .Default,
-    row_height: Length = $StudioDensityTokens.density.row,
+    row_height: Length = max(
+        $StudioDensityTokens.density.row / 1dp,
+        1.4 * 16 * $view.text_a11y_scale + 6,
+    ) * $view.hud_scale * 1px,
     viewport_height: Size = 120dp,
     columns: List<StudioDataTableColumn> = [],
     rows: List<StudioDataTableRow>? = null,
@@ -114,8 +117,13 @@ export component DataTable(
             }
         }
         if loading || empty || (rows != null && len(rows ?? []) == 0) {
-            scroll_view(w: 1fr, h: viewport_height, axis: .y, a11y_label: label)
-                as export part viewport: Skin<Layout, Paint> {
+            scroll_view(
+                w: 1fr,
+                h: viewport_height,
+                axis: .y,
+                overscroll: .contain,
+                a11y_label: label,
+            ) as export part viewport: Skin<Layout, Paint> {
                 if loading {
                     slot loading {
                         TableStatus(label: loading_label)
@@ -127,8 +135,13 @@ export component DataTable(
                 }
             }
         } else if let inline_rows = rows {
-            scroll_view(w: 1fr, h: viewport_height, axis: .y, a11y_label: label)
-                as export part viewport: Skin<Layout, Paint> {
+            scroll_view(
+                w: 1fr,
+                h: viewport_height,
+                axis: .y,
+                overscroll: .contain,
+                a11y_label: label,
+            ) as export part viewport: Skin<Layout, Paint> {
                 col(w: 1fr, h: .fit) {
                     slot rows {
                         for item in inline_rows key item.id {

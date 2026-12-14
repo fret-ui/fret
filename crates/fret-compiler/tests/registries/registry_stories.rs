@@ -57,7 +57,7 @@ struct Story {
     fixture: Option<&'static str>,
 }
 
-const STORIES: [Story; 23] = [
+const STORIES: [Story; 24] = [
     Story {
         path: "app/collections.fret",
         id: "app.collections",
@@ -435,6 +435,15 @@ const STORIES: [Story; 23] = [
         fixture: None,
     },
     Story {
+        path: "studio/gallery.fret",
+        id: "studio.gallery",
+        alias: "StudioGallery",
+        title: "Studio component gallery",
+        symbols: &["Gallery"],
+        viewport: [1152, 820],
+        fixture: None,
+    },
+    Story {
         path: "studio/workspace.fret",
         id: "studio.workspace",
         alias: "StudioWorkspace",
@@ -734,7 +743,7 @@ fn story_inventory_exports_metadata_and_format_are_canonical() {
                 .map(|path| (path, None)),
         )
         .collect::<BTreeMap<_, _>>();
-    assert_eq!(sources.len(), 30);
+    assert_eq!(sources.len(), 31);
     let expected_modules = sources
         .keys()
         .map(|path| format!("src/{path}"))

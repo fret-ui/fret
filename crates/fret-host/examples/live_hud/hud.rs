@@ -280,6 +280,14 @@ impl Hud {
         self.dispatch(event, now).map(|(_, action)| action)
     }
 
+    pub fn can_quit_on_escape(&self) -> bool {
+        !self.tools.is_open()
+            && self
+                .tree
+                .focused()
+                .is_none_or(|node| self.tree.text_edit(node).is_none())
+    }
+
     pub fn key(
         &mut self,
         key: NativeKey<'_>,
@@ -312,6 +320,33 @@ impl Hud {
         now: Instant,
         clipboard: Option<&mut dyn TextClipboard>,
     ) -> Result<(InputResponse, Option<UiAction>)> {
+        let event = match event {
+            InputEvent::GamepadButton {
+                seat,
+                button: KeyCode::GamepadEast,
+                pressed: true,
+                repeat: false,
+            } => InputEvent::Cancel {
+                seat,
+                device: ActiveInputDevice::Gamepad,
+            },
+            InputEvent::GamepadButton {
+                button: KeyCode::GamepadStart,
+                pressed: true,
+                repeat: false,
+                ..
+            } => {
+                self.toggle_inspector()?;
+                return Ok((
+                    InputResponse {
+                        consumed: true,
+                        ..Default::default()
+                    },
+                    None,
+                ));
+            }
+            event => event,
+        };
         let monotonic_ns = self.sample_motion(now, Duration::ZERO);
         self.controls.sample_timer_time(&self.tree, monotonic_ns);
         let _ = self.tree.resolve_keymap_deadlines();

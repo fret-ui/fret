@@ -15,7 +15,7 @@ export(package) skin ChoiceControlSkin(invalid: Bool = false) {
     text_style: $AppTokens.font.body
     line_height: 1.4x
     color: $AppTokens.text.primary
-    cursor: .pointer
+    cursor: .default
     @transition(prop: .bg, duration: 80ms, curve: .ease_out)
     when .hover && !.disabled { bg: $AppTokens.surface.hover }
     when .pressed && !.disabled {

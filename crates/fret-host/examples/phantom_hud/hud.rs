@@ -104,6 +104,7 @@ struct Paths {
     sentinel_bar: PathId,
     filter: PathId,
     cooldown_label: PathId,
+    finisher_ready: PathId,
     skill_label: PathId,
     hold_bar: PathId,
     dialogue: PathId,
@@ -175,6 +176,7 @@ impl Hud {
             ),
             filter: set(&mut store, "hud.filter", "none"),
             cooldown_label: set(&mut store, "hud.cooldown_label", "Recharging"),
+            finisher_ready: set(&mut store, "hud.finisher_ready", false),
             skill_label: set(&mut store, "hud.skill_label", "RIFT / EDGE"),
             hold_bar: set(&mut store, "hud.hold_bar", UiValue::F64(0.0)),
             dialogue: set(&mut store, "hud.dialogue", UiValue::Bool(false)),
@@ -186,7 +188,11 @@ impl Hud {
                 "hud.input_prompt",
                 "ARROWS MOVE   /   ENTER SELECT   /   R RELAY",
             ),
-            charge_prompt: set(&mut store, "hud.charge_prompt", "HOLD  SPACE  /  ULTIMATE"),
+            charge_prompt: set(
+                &mut store,
+                "hud.charge_prompt",
+                "FOCUS FINISHER  /  HOLD SPACE",
+            ),
         };
         extern_paths.extend([
             paths.hp_bar,
@@ -194,6 +200,7 @@ impl Hud {
             paths.sentinel_bar,
             paths.filter,
             paths.cooldown_label,
+            paths.finisher_ready,
             paths.skill_label,
             paths.hold_bar,
             paths.dialogue,
@@ -336,6 +343,7 @@ impl Hud {
                 update_charge = true;
                 if self.charge == 1.0 {
                     let _ = self.store.set(self.paths.cooldown_label, "Ready".into());
+                    let _ = self.store.set(self.paths.finisher_ready, true.into());
                 }
             }
         }
@@ -368,11 +376,11 @@ impl Hud {
             let (input, charge) = match device {
                 ActiveInputDevice::Gamepad => (
                     "LS MOVE   /   RS AIM   /   A SELECT",
-                    "HOLD  A  /  ULTIMATE",
+                    "FOCUS FINISHER  /  HOLD A",
                 ),
                 _ => (
                     "ARROWS MOVE   /   ENTER SELECT   /   R RELAY",
-                    "HOLD  SPACE  /  ULTIMATE",
+                    "FOCUS FINISHER  /  HOLD SPACE",
                 ),
             };
             let _ = self.store.set(self.paths.input_prompt, input.into());
@@ -440,12 +448,9 @@ impl Hud {
             } if !stroke.modifiers.shortcut() => Some(stroke.key.clone()),
             _ => None,
         };
-        if key == Some(KeyCode::Space) && !self.wheel {
-            let _ = self.tree.set_focus_in(root, self.ultimate);
-        }
         let confirm = matches!(key, Some(KeyCode::Enter | KeyCode::GamepadSouth))
             || matches!(event, InputEvent::Confirm { .. });
-        let confirming_wheel = confirm && self.wheel;
+        let confirming_wheel = confirm && self.wheel && !self.paused;
         let right_stick = matches!(
             event,
             InputEvent::GamepadAxis {
@@ -568,7 +573,7 @@ impl Hud {
             Some(KeyCode::Escape | KeyCode::GamepadStart) => self.toggle_pause(),
             _ => {}
         }
-        if right_stick {
+        if right_stick && !self.paused {
             self.aim_right_stick(seat)?;
         }
         self.drain_actions()?;
@@ -616,6 +621,7 @@ impl Hud {
         }
         // The radial control can accept an unbound selection without publishing a store write.
         if self.wheel
+            && !self.paused
             && let Some(choice) = self
                 .node("wheel")
                 .and_then(|node| self.base.control(node))
@@ -659,7 +665,7 @@ impl Hud {
                 continue;
             };
             match self.store.action_interner().resolve(action) {
-                Some("phantom.strike") => {
+                Some("phantom.strike") if !self.paused => {
                     self.hp = if self.hp == 0 {
                         87
                     } else {
@@ -677,9 +683,9 @@ impl Hud {
                     self.reset_cooldown();
                 }
                 Some("phantom.relay") => self.toggle_dialogue(),
-                Some("phantom.wheel") => self.set_wheel(!self.wheel),
+                Some("phantom.wheel") if !self.paused => self.set_wheel(!self.wheel),
                 Some("phantom.pause") => self.toggle_pause(),
-                Some("phantom.ultimate") => {
+                Some("phantom.ultimate") if !self.paused && self.charge >= 1.0 => {
                     self.ultimates += 1;
                     self.cutin_time = Some(0.0);
                     let _ = self.store.set(self.paths.cutin, UiValue::Bool(true));
@@ -735,6 +741,7 @@ impl Hud {
         self.paused = !self.paused;
         if self.paused {
             self.active_drag = None;
+            self.set_wheel(false);
         }
         let _ = self
             .store
@@ -753,6 +760,15 @@ impl Hud {
 
     fn reset_cooldown(&mut self) {
         self.charge = 0.02;
+        let _ = self.store.set(self.paths.finisher_ready, false.into());
+        let _ = self.tree.set_sprite_radial_fill(
+            self.cooldown,
+            Some(SpriteRadialFill {
+                amount: self.charge,
+                start_angle: 0.0,
+                clockwise: true,
+            }),
+        );
         let _ = self
             .store
             .set(self.paths.cooldown_label, "Recharging".into());

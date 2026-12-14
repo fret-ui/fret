@@ -159,7 +159,12 @@ component SelectControl<K>(
                 }
                 if virtualized {
                     if let window = adapter {
-                        for item in @virtual(window, extent: 28dp, capacity: 64, overscan: 4) {
+                        for item in @virtual(
+                            window,
+                            extent: max($AppDensityTokens.control.row_height, 1.4rem + 8dp),
+                            capacity: 64,
+                            overscan: 4,
+                        ) {
                             ChoiceRow(
                                 key_value: item.id,
                                 label: item.label,

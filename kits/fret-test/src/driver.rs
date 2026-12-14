@@ -23,7 +23,7 @@ pub use fret_a11y::accesskit::Role;
 pub use input::CapturedInput;
 pub use selector::Selector;
 
-use crate::{FretTester, TestError};
+use crate::{ClickOptions, FretTester, TestError};
 
 const PRIVATE_ELEMENT: SemanticsFlags = SemanticsFlags::SECRET
     .union(SemanticsFlags::AGENT_HIDDEN)
@@ -65,6 +65,7 @@ pub struct SurfaceElement {
     pub active_descendant: Option<ElementToken>,
     pub key: Option<String>,
     pub test_id: Option<String>,
+    visible: bool,
     core_role: SemanticsRole,
     part: Option<(String, &'static str)>,
 }
@@ -318,6 +319,12 @@ impl FretTester {
                     state: self.tree.pseudo_state(node),
                     flags: semantic.flags,
                     bounds: bounded,
+                    visible: crate::semantics::visible_in(
+                        &self.tree,
+                        node,
+                        bounded,
+                        self.viewport.size,
+                    ),
                     scroll_offset: self.tree.scroll_offset(node),
                     active_descendant: None,
                     key,
@@ -516,6 +523,48 @@ pub struct SemanticLocator<'a> {
 }
 
 impl SemanticLocator<'_> {
+    /// Restricts this locator to descendants of an existing scope.
+    pub fn within(mut self, scope: Selector) -> Self {
+        self.selector = scope.then(self.selector);
+        self
+    }
+
+    pub fn find_all(&mut self) -> Result<Vec<SurfaceElement>, TestError> {
+        let surface = self.tester.get_semantic_state()?;
+        Ok(surface
+            .find_all(&self.selector)
+            .into_iter()
+            .cloned()
+            .collect())
+    }
+
+    pub fn click(self) -> Result<(), TestError> {
+        let root = self.tester.root();
+        let options = ClickOptions::default().with_modifiers(
+            self.tester
+                .tree
+                .input_modifiers_for_seat(root, SeatId::PRIMARY),
+        );
+        self.click_with_options(options)
+    }
+
+    pub fn click_with_options(mut self, options: ClickOptions) -> Result<(), TestError> {
+        let token = self.resolve()?.element_token;
+        let target = self
+            .tester
+            .capture
+            .as_ref()
+            .and_then(|lease| lease.targets.get(token.index))
+            .ok_or(TestError::StaleCapture)?
+            .node;
+        let center =
+            self.tester
+                .gesture_point_for_node(target, PointerId::Mouse, options.warn_if_missed)?;
+        self.tester
+            .input(token.capture)
+            .click_with_options(center, options)
+    }
+
     pub fn resolve(&mut self) -> Result<SurfaceElement, TestError> {
         self.tester
             .get_semantic_state()?

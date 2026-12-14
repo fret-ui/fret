@@ -1,6 +1,10 @@
 //! Deterministic state machine, spring choreography, and Three Kingdoms party roster
 //! for the P5R-style `three_kingdoms_menu` showcase.
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "../support/ux_smoke.rs"]
+mod ux_smoke;
+
 use std::{sync::Arc, time::Duration};
 
 use fret_base::{BaseRuntime, UiSurfaceRuntime};
@@ -77,6 +81,7 @@ struct EquipEntry {
     desc: &'static str,
     icon: TextureId,
     str_bonus: i32,
+    leadership_bonus: i32,
     agi_bonus: i32,
 }
 
@@ -122,6 +127,19 @@ struct HeroProfile {
     skills: [SkillEntry; 4],
 }
 
+const MAX_STAT: i32 = 130;
+
+fn effective_stats(hero: &HeroProfile, equipment: &EquipEntry) -> [i32; 5] {
+    let [strength, leadership, intelligence, speed, charisma] = hero.base_stats;
+    [
+        (strength + equipment.str_bonus).min(MAX_STAT),
+        (leadership + equipment.leadership_bonus).min(MAX_STAT),
+        intelligence,
+        (speed + equipment.agi_bonus).min(MAX_STAT),
+        charisma,
+    ]
+}
+
 fn default_roster() -> [HeroProfile; 4] {
     [
         HeroProfile {
@@ -155,6 +173,7 @@ fn default_roster() -> [HeroProfile; 4] {
                     desc: "百炼玄银枪锋，贯甲破阵如电光掣影。",
                     icon: art::TEX_FX_PIERCE,
                     str_bonus: 26,
+                    leadership_bonus: 0,
                     agi_bonus: 8,
                 },
                 EquipEntry {
@@ -163,6 +182,7 @@ fn default_roster() -> [HeroProfile; 4] {
                     desc: "削铁如泥的破阵利器，无视重甲格挡。",
                     icon: art::TEX_FX_THUNDER,
                     str_bonus: 22,
+                    leadership_bonus: 0,
                     agi_bonus: 12,
                 },
                 EquipEntry {
@@ -171,15 +191,17 @@ fn default_roster() -> [HeroProfile; 4] {
                     desc: "童渊所传枪道宗师兵刃，出手快绝无影。",
                     icon: art::TEX_FX_SWIFT,
                     str_bonus: 20,
+                    leadership_bonus: 0,
                     agi_bonus: 16,
                 },
                 EquipEntry {
                     name: "常山银龙甲",
-                    meta: "统帅 +14 · 减伤 +22%",
+                    meta: "统帅 +14",
                     desc: "山文龙鳞银甲，枪阵突击中稳若磐石。",
                     icon: art::TEX_FX_GUARD,
-                    str_bonus: 10,
-                    agi_bonus: 6,
+                    str_bonus: 0,
+                    leadership_bonus: 14,
+                    agi_bonus: 0,
                 },
             ],
             skills: [
@@ -244,6 +266,7 @@ fn default_roster() -> [HeroProfile; 4] {
                     desc: "双月赤金画戟，一挥可裂山海。",
                     icon: art::TEX_FX_FIRE,
                     str_bonus: 34,
+                    leadership_bonus: 0,
                     agi_bonus: 4,
                 },
                 EquipEntry {
@@ -252,6 +275,7 @@ fn default_roster() -> [HeroProfile; 4] {
                     desc: "缠绕修罗烈焰的重戟，横扫之处焦土千里。",
                     icon: art::TEX_FX_FIRE,
                     str_bonus: 30,
+                    leadership_bonus: 0,
                     agi_bonus: 2,
                 },
                 EquipEntry {
@@ -260,6 +284,7 @@ fn default_roster() -> [HeroProfile; 4] {
                     desc: "百步穿杨的神射宝弓，精准瓦解敌军士气。",
                     icon: art::TEX_FX_PIERCE,
                     str_bonus: 24,
+                    leadership_bonus: 0,
                     agi_bonus: 14,
                 },
                 EquipEntry {
@@ -268,6 +293,7 @@ fn default_roster() -> [HeroProfile; 4] {
                     desc: "赤金兽面玄铁重甲，免疫击退与打断。",
                     icon: art::TEX_FX_GUARD,
                     str_bonus: 14,
+                    leadership_bonus: 0,
                     agi_bonus: -2,
                 },
             ],
@@ -333,6 +359,7 @@ fn default_roster() -> [HeroProfile; 4] {
                     desc: "轻摇即可引动风雷奇门的传世羽扇。",
                     icon: art::TEX_FX_THUNDER,
                     str_bonus: 6,
+                    leadership_bonus: 0,
                     agi_bonus: 10,
                 },
                 EquipEntry {
@@ -341,6 +368,7 @@ fn default_roster() -> [HeroProfile; 4] {
                     desc: "刻有天地风云四阵的玄玉军令。",
                     icon: art::TEX_FX_GUARD,
                     str_bonus: 4,
+                    leadership_bonus: 0,
                     agi_bonus: 8,
                 },
                 EquipEntry {
@@ -349,6 +377,7 @@ fn default_roster() -> [HeroProfile; 4] {
                     desc: "映照星宿轨迹的秘宝，维系全军生机。",
                     icon: art::TEX_FX_HEAL,
                     str_bonus: 2,
+                    leadership_bonus: 0,
                     agi_bonus: 6,
                 },
                 EquipEntry {
@@ -357,6 +386,7 @@ fn default_roster() -> [HeroProfile; 4] {
                     desc: "水墨鹤纹法袍，免疫敌方奇谋干扰。",
                     icon: art::TEX_FX_SWIFT,
                     str_bonus: 0,
+                    leadership_bonus: 0,
                     agi_bonus: 14,
                 },
             ],
@@ -422,6 +452,7 @@ fn default_roster() -> [HeroProfile; 4] {
                     desc: "新月弧锋轻刃，随舞步连斩不绝。",
                     icon: art::TEX_FX_SWIFT,
                     str_bonus: 18,
+                    leadership_bonus: 0,
                     agi_bonus: 28,
                 },
                 EquipEntry {
@@ -430,6 +461,7 @@ fn default_roster() -> [HeroProfile; 4] {
                     desc: "丝绸中织入天蚕银丝，刚柔并济。",
                     icon: art::TEX_FX_HEAL,
                     str_bonus: 12,
+                    leadership_bonus: 0,
                     agi_bonus: 22,
                 },
                 EquipEntry {
@@ -438,6 +470,7 @@ fn default_roster() -> [HeroProfile; 4] {
                     desc: "流苏微晃间动摇敌将心神。",
                     icon: art::TEX_FX_THUNDER,
                     str_bonus: 8,
+                    leadership_bonus: 0,
                     agi_bonus: 16,
                 },
                 EquipEntry {
@@ -446,6 +479,7 @@ fn default_roster() -> [HeroProfile; 4] {
                     desc: "藏于霓裳袖底的破甲短刃。",
                     icon: art::TEX_FX_PIERCE,
                     str_bonus: 22,
+                    leadership_bonus: 0,
                     agi_bonus: 20,
                 },
             ],
@@ -1132,8 +1166,12 @@ impl Showcase {
         if motion {
             self.advance_motion(if self.slow_mo { raw_dt / 2.4 } else { raw_dt });
         }
+        let previous_focus = self.tree.focused();
         self.base
             .advance(&mut self.tree, &mut self.store, self.frame, dt);
+        if self.tree.focused() != previous_focus {
+            self.sync_focused_selection(SeatId::PRIMARY);
+        }
         let _ = self
             .tree
             .tick_animations_domains_for_frame(self.frame, dt.as_secs_f32(), raw_dt);
@@ -1482,21 +1520,14 @@ impl Showcase {
                 .set(self.paths.hero_active[i], UiValue::Bool(self.hero_idx == i));
         }
 
-        // Effective stats including equipped weapon bonuses
         let eq = hero.equips[hero.equipped_idx];
-        let effective_stats = [
-            (hero.base_stats[0] + eq.str_bonus / 4).min(100),
-            hero.base_stats[1],
-            hero.base_stats[2],
-            (hero.base_stats[3] + eq.agi_bonus / 4).min(100),
-            hero.base_stats[4],
-        ];
-        for i in 0..5 {
-            let v = effective_stats[i];
-            let _ = self
-                .store
-                .set(self.paths.stat_val[i], format!("{v}").as_str().into());
-            let _ = self.store.set(self.paths.stat_bar[i], percent(v as f32));
+        let equipped_stats = effective_stats(hero, &eq);
+        for (i, v) in equipped_stats.into_iter().enumerate() {
+            let _ = self.store.set(self.paths.stat_val[i], v.to_string().into());
+            let _ = self.store.set(
+                self.paths.stat_bar[i],
+                percent(v as f32 * 100.0 / MAX_STAT as f32),
+            );
         }
 
         // Sub-screen rows & labels
@@ -1526,14 +1557,16 @@ impl Showcase {
         match sub_idx {
             0 => {
                 let sel_eq = hero.equips[self.sub_row_idx.min(3)];
-                let d_str = sel_eq.str_bonus - eq.str_bonus;
-                let d_agi = sel_eq.agi_bonus - eq.agi_bonus;
+                let preview = effective_stats(hero, &sel_eq);
+                let d_str = preview[0] - equipped_stats[0];
+                let d_leadership = preview[1] - equipped_stats[1];
+                let d_agi = preview[3] - equipped_stats[3];
                 let hint = if self.sub_row_idx == hero.equipped_idx {
                     format!("当前已装备：{}（{}）", sel_eq.name, sel_eq.meta)
                 } else {
                     format!(
-                        "换装预览：{}  |  武力 {:+}  ·  速度 {:+}",
-                        sel_eq.name, d_str, d_agi
+                        "换装预览：{}  |  武力 {:+}  ·  统帅 {:+}  ·  速度 {:+}",
+                        sel_eq.name, d_str, d_leadership, d_agi
                     )
                 };
                 let _ = self
@@ -1623,14 +1656,29 @@ impl Showcase {
                 !stroke.modifiers.shortcut()
                     && matches!(stroke.key, KeyCode::Arrow(_) | KeyCode::Tab)
             }
-            InputEvent::Navigate { .. } => true,
+            InputEvent::Navigate { .. }
+            | InputEvent::GamepadAxis { .. }
+            | InputEvent::GamepadNavigationHold { .. } => true,
             _ => false,
         };
+        let starting_hold = matches!(
+            event,
+            InputEvent::GamepadNavigationHold {
+                direction: Some(_),
+                ..
+            }
+        );
         let key = match &event {
             InputEvent::KeyDown {
                 stroke,
                 repeat: false,
             } if !stroke.modifiers.shortcut() => Some(stroke.key.clone()),
+            InputEvent::GamepadButton {
+                button,
+                pressed: true,
+                repeat: false,
+                ..
+            } => Some(button.clone()),
             _ => None,
         };
 
@@ -1642,6 +1690,17 @@ impl Showcase {
             DispatchOptions::default(),
         );
 
+        if starting_hold && !response.suppressed {
+            // Route the first D-pad step while the press is still live. The next
+            // event in the same pump may release it before a frame runs.
+            let (base, store) = (&mut self.base, &mut self.store);
+            self.tree.route_gamepad_navigation_before_motion(
+                Duration::ZERO,
+                |tree, surface, event| {
+                    base.dispatch(tree, store, surface, event, DispatchOptions::default())
+                },
+            );
+        }
         response.consumed |= self.drain_actions()?;
         if !response.ime_owned && !response.suppressed {
             if navigation {
@@ -1714,13 +1773,15 @@ impl Showcase {
                 Screen::SubMenu(0..=2) => self.select_sub_row((self.sub_row_idx + 1) % 4),
                 _ => {}
             },
-            KeyCode::Enter | KeyCode::Space => match self.screen {
-                Screen::Overworld => self.start_opening(),
-                Screen::Opening => self.enter_main_menu_settled(),
-                Screen::MainMenu => self.open_subscreen(self.menu_idx),
-                Screen::SubMenu(_) => self.confirm_subscreen(),
-            },
-            KeyCode::Escape | KeyCode::Backspace => match self.screen {
+            KeyCode::GamepadStart | KeyCode::Enter | KeyCode::Space | KeyCode::GamepadSouth => {
+                match self.screen {
+                    Screen::Overworld => self.start_opening(),
+                    Screen::Opening => self.enter_main_menu_settled(),
+                    Screen::MainMenu => self.open_subscreen(self.menu_idx),
+                    Screen::SubMenu(_) => self.confirm_subscreen(),
+                }
+            }
+            KeyCode::Escape | KeyCode::Backspace | KeyCode::GamepadEast => match self.screen {
                 Screen::SubMenu(_) => self.enter_main_menu_settled(),
                 Screen::MainMenu | Screen::Opening => self.enter_overworld(),
                 Screen::Overworld => {}
@@ -1905,6 +1966,179 @@ mod tests {
                 .consumed
         );
         showcase.dispatch(InputEvent::KeyUp { stroke })?;
+        Ok(())
+    }
+
+    #[test]
+    fn flagship_live_click_and_gamepad_at_minimum_size() -> Result<()> {
+        use fret_core::{PointerButton, PointerId, input::PointerPhase};
+        let screen = UiSurface::Offscreen {
+            width: 960.0,
+            height: 540.0,
+            scale_factor: 1.0,
+        };
+        let mut showcase = Showcase::new()?;
+        showcase.enter_overworld();
+        showcase.advance(screen, Duration::ZERO)?;
+        let open = showcase
+            .tree
+            .find_by_key(showcase.root(), "overworld-open")
+            .unwrap();
+        let stroke = KeyStroke::logical(KeyCode::Tab, Default::default());
+        showcase.dispatch(InputEvent::KeyDown {
+            stroke: stroke.clone(),
+            repeat: false,
+        })?;
+        showcase.dispatch(InputEvent::KeyUp { stroke })?;
+        assert_eq!(showcase.tree.focused(), Some(open));
+        assert!(
+            showcase
+                .tree
+                .pseudo_state(open)
+                .contains(fret_core::PseudoState::FOCUS_VISIBLE)
+        );
+        showcase.enter_main_menu_settled();
+        showcase.advance(screen, Duration::ZERO)?;
+        let root = showcase.root();
+        let buttons =
+            MENU_TITLES.map(|(label, _)| named_button(&showcase.tree, root, label).unwrap());
+        for [a, b] in buttons.windows(2).map(|pair| [pair[0], pair[1]]) {
+            let a = showcase.tree.visual_bounds(a).unwrap();
+            let b = showcase.tree.visual_bounds(b).unwrap();
+            assert!(a.y + a.height <= b.y, "menu hitboxes overlap: {a:?}, {b:?}");
+        }
+        press(&mut showcase, KeyCode::Tab)?;
+        for node in buttons {
+            assert!(showcase.tree.set_accessibility_focus(root, node));
+            assert!(
+                showcase
+                    .tree
+                    .pseudo_state(node)
+                    .contains(fret_core::PseudoState::FOCUS_VISIBLE)
+            );
+        }
+        showcase.select_menu(0);
+        showcase.advance(screen, Duration::ZERO)?;
+        let button =
+            named_button(&showcase.tree, showcase.root(), "兵装").ok_or("equipment button")?;
+        let bounds = showcase
+            .tree
+            .visual_bounds(button)
+            .ok_or("equipment has no bounds")?;
+        let point = [
+            bounds.x + bounds.width / 2.0,
+            bounds.y + bounds.height / 2.0,
+        ];
+        for phase in [
+            PointerPhase::Down(PointerButton::Primary),
+            PointerPhase::Up(PointerButton::Primary),
+        ] {
+            showcase.dispatch(phase.at(PointerId::Mouse, point))?;
+        }
+        assert_eq!(showcase.screen, Screen::SubMenu(0));
+        showcase.advance(screen, Duration::from_millis(16))?;
+        ux_smoke::assert_no_origin_ghost_buttons(&showcase.tree);
+        press(&mut showcase, KeyCode::Tab)?;
+        let confirm = showcase.tree.find_by_key(root, "sub-confirm").unwrap();
+        assert!(showcase.tree.set_accessibility_focus(root, confirm));
+        assert!(
+            showcase
+                .tree
+                .pseudo_state(confirm)
+                .contains(fret_core::PseudoState::FOCUS_VISIBLE)
+        );
+        let button = |button, pressed| InputEvent::GamepadButton {
+            seat: SeatId::PRIMARY,
+            button,
+            pressed,
+            repeat: false,
+        };
+        showcase.dispatch(button(KeyCode::GamepadEast, true))?;
+        showcase.dispatch(button(KeyCode::GamepadEast, false))?;
+        assert_eq!(showcase.screen, Screen::MainMenu);
+        showcase.advance(screen, Duration::from_millis(16))?;
+        let [equipment, skills, items, _] =
+            MENU_TITLES.map(|(label, _)| named_button(&showcase.tree, root, label).unwrap());
+        assert!(showcase.tree.set_focus_in(root, equipment));
+        let stick = |value| InputEvent::GamepadAxis {
+            seat: SeatId::PRIMARY,
+            axis: fret_core::input::GamepadAxis::LeftStickY,
+            value,
+        };
+        showcase.dispatch(stick(1.0))?;
+        showcase.advance(screen, Duration::from_millis(16))?;
+        assert_eq!(showcase.tree.focused(), Some(skills));
+        assert_eq!(showcase.menu_idx, 1);
+        assert_eq!(
+            showcase
+                .store
+                .get(showcase.paths.footer_quote)
+                .and_then(UiValue::as_str),
+            Some(showcase.roster[0].menu_quotes[1])
+        );
+        showcase.dispatch(stick(0.0))?;
+        let hold = |direction| InputEvent::GamepadNavigationHold {
+            seat: SeatId::PRIMARY,
+            direction,
+        };
+        showcase.dispatch(hold(Some(NavDirection::Down)))?;
+        showcase.dispatch(hold(None))?;
+        showcase.advance(screen, Duration::from_millis(16))?;
+        assert_eq!(showcase.tree.focused(), Some(items));
+        assert_eq!(showcase.menu_idx, 2);
+        assert_eq!(
+            showcase
+                .store
+                .get(showcase.paths.footer_quote)
+                .and_then(UiValue::as_str),
+            Some(showcase.roster[0].menu_quotes[2])
+        );
+        showcase.dispatch(button(KeyCode::GamepadSouth, true))?;
+        showcase.dispatch(button(KeyCode::GamepadSouth, false))?;
+        assert_eq!(showcase.screen, Screen::SubMenu(2));
+        Ok(())
+    }
+
+    #[test]
+    fn equipment_preview_matches_the_applied_stats() -> Result<()> {
+        let mut showcase = Showcase::new()?;
+        showcase.open_subscreen(0);
+        let stats = |showcase: &Showcase| {
+            showcase.paths.stat_val.map(|path| {
+                showcase
+                    .store
+                    .get(path)
+                    .and_then(UiValue::as_str)
+                    .unwrap()
+                    .parse::<i32>()
+                    .unwrap()
+            })
+        };
+        showcase.advance(SURFACE, Duration::ZERO)?;
+        for (item, expected) in [(2, [-6, 0, 0, 8, 0]), (3, [-20, 14, 0, -16, 0])] {
+            let before = stats(&showcase);
+            showcase.select_sub_row(item);
+            showcase.advance(SURFACE, Duration::ZERO)?;
+            let hint = showcase
+                .store
+                .get(showcase.paths.stat_delta_hint)
+                .and_then(UiValue::as_str)
+                .unwrap();
+            assert!(
+                hint.contains(&format!(
+                    "武力 {:+}  ·  统帅 {:+}  ·  速度 {:+}",
+                    expected[0], expected[1], expected[3]
+                )),
+                "{hint}"
+            );
+            showcase.confirm_subscreen();
+            showcase.advance(SURFACE, Duration::ZERO)?;
+            let after = stats(&showcase);
+            assert_eq!(
+                std::array::from_fn(|index| after[index] - before[index]),
+                expected
+            );
+        }
         Ok(())
     }
 

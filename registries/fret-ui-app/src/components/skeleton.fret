@@ -10,7 +10,7 @@ export component Skeleton(
     frame(
         w: 100%,
         h: $AppDensityTokens.control.height,
-        radius: round ? $AppTokens.radius.pill : $AppTokens.radius.sm,
+        radius: round ? ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill) : $AppTokens.radius.sm,
         bg: $AppTokens.surface.elevated,
         ...root,
         hit: .none,

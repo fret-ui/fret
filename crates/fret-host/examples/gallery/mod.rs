@@ -1,3 +1,7 @@
+#[cfg(test)]
+#[path = "../support/ux_smoke.rs"]
+mod ux_smoke;
+
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     fs,
@@ -31,11 +35,15 @@ use fret_host::{
         HostSession, HostedSurface, RedrawPolicy,
     },
 };
-use fret_render::{Color, UiSurface};
+#[cfg(test)]
+use fret_render::Color;
+use fret_render::UiSurface;
 use fret_table::DATA_TABLE_TAG;
 use winit::window::Theme;
 
 mod collections;
+mod color;
+mod datetime;
 #[path = "../support/package.rs"]
 mod package;
 mod settings;
@@ -171,6 +179,7 @@ fn seed_gallery_store() -> DataStore {
             menu_item(7, "Archive", [("disabled", true.into())]),
         ],
     );
+    set_str(&mut store, "showcase.export_query", "");
     store
 }
 
@@ -208,6 +217,7 @@ fn custom_tags() -> Vec<CustomTagSpec> {
             DATA_TABLE_TAG,
             DATA_GRID_TAG,
             fret_inspector::ModelInspectorParts::TAG_SPEC,
+            fret_inspector::color::ColorPickerParts::STUDIO_TAG,
             fret_inspector::color::ColorPickerParts::tag("hdr_color_picker"),
             fret_inspector::asset::ASSET_PICKER_TAG,
         ],
@@ -393,12 +403,63 @@ impl GalleryTheme {
     }
 }
 
-const SWATCHES: [(&str, [u8; 4]); 4] = [
-    ("Cool blue", [76, 154, 255, 255]),
-    ("Nara teal", [94, 200, 191, 255]),
-    ("Warm amber", [234, 179, 8, 255]),
-    ("Coral rose", [244, 63, 94, 255]),
-];
+const STUDIO_PREVIEW_MATCHES: &str = "studio.gallery.preview.matches";
+const WORKSPACE_PREVIEW_MATCHES: &str = "studio.workspace.preview.matches";
+
+fn preview_inventory(tree: &UiTree, root: NodeId) -> (&'static str, [(u64, &'static str); 2]) {
+    if find_node_by_key(tree, root, "workspace-preview").is_some() {
+        (WORKSPACE_PREVIEW_MATCHES, [(1, "Stage"), (2, "Camera rig")])
+    } else {
+        (STUDIO_PREVIEW_MATCHES, [(1, "Telescope"), (2, "Camera")])
+    }
+}
+
+fn sync_preview_results(
+    tree: &mut UiTree,
+    store: &mut DataStore,
+    controls: &mut fret_base::BaseRuntime,
+    root: NodeId,
+) -> Result<()> {
+    let Some(control) = find_node_by_key(tree, root, "asset_picker_results")
+        .and_then(|node| controls.control(node))
+    else {
+        return Ok(());
+    };
+    let (path, assets) = preview_inventory(tree, root);
+    let matches = store
+        .find_path(path)
+        .and_then(|path| store.get(path))
+        .and_then(UiValue::as_list);
+    let rows = assets.map(|(id, label)| {
+        matches
+            .is_none_or(|items| {
+                items.iter().any(|item| {
+                    item.as_object()
+                        .and_then(|item| item.get("id"))
+                        .and_then(UiValue::as_u64)
+                        == Some(id)
+                })
+            })
+            .then_some((id, label))
+    });
+    if controls.tree_view(control).is_some_and(|view| {
+        view.visible_typed_keys().cloned().eq(rows
+            .iter()
+            .flatten()
+            .map(|(id, _)| fret_base::RowKey::Uint(*id)))
+    }) {
+        return Ok(());
+    }
+    controls.set_tree_view_rows_by_key(
+        tree,
+        store,
+        control,
+        rows.into_iter()
+            .flatten()
+            .map(|(id, label)| fret_base::TreeRow::new_typed(fret_base::RowKey::Uint(id), label)),
+    )?;
+    Ok(())
+}
 
 struct GalleryApp {
     mounts: BTreeMap<SurfaceId, MountedBlueprint>,
@@ -411,6 +472,8 @@ struct GalleryApp {
     toast_viewport: Option<fret_base::ControlId>,
     story_viewports: BTreeMap<SurfaceId, fret_base::ControlId>,
     motion: BTreeMap<SurfaceId, StoryMotion>,
+    gallery_tints: BTreeMap<SurfaceId, color::GalleryTint>,
+    date_times: BTreeMap<SurfaceId, datetime::ScheduleMount>,
     story_surfaces: BTreeMap<String, SurfaceId>,
     catalog_surface: Option<SurfaceId>,
     #[cfg(test)]
@@ -421,6 +484,37 @@ impl GalleryApp {
     fn sync_shared_paths(&mut self, id: SurfaceId, ui: &mut HostedSurface) {
         set_str(&mut ui.store, "showcase.theme", self.theme.name());
         set_str(&mut ui.store, "showcase.status", &self.status);
+        if let Some(selection) = ui.store.find_path(OUTLINER_SELECTION) {
+            let selected = ui
+                .store
+                .get(selection)
+                .and_then(UiValue::as_list)
+                .and_then(|keys| keys.first())
+                .and_then(UiValue::as_u64);
+            let row = StoryFixture::outliner_rows()
+                .into_iter()
+                .find(|row| selected.is_some_and(|key| row.key == fret_base::RowKey::Uint(key)));
+            let label = if selected == Some(stories::CAMERA) {
+                "Camera Rig / 50 mm"
+            } else {
+                row.as_ref()
+                    .map_or("Camera Rig / 50 mm", |row| row.label.as_str())
+            };
+            let live = self
+                .local_path(id, ui, "live_sync")
+                .and_then(|path| ui.store.get(path))
+                .and_then(UiValue::as_bool)
+                != Some(false);
+            if live {
+                let current = self
+                    .get_local_str(id, ui, "preview_mesh")
+                    .filter(|mesh| !mesh.is_empty())
+                    .unwrap_or(label)
+                    .to_owned();
+                set_str(&mut ui.store, "gallery.paused_preview_label", &current);
+            }
+            set_str(&mut ui.store, "gallery.outliner_preview_label", label);
+        }
         if let Some(motion) = self.motion.get(&id) {
             motion.publish(&mut ui.store);
         }
@@ -599,8 +693,34 @@ impl HostApp for GalleryApp {
         if id == DUAL_SURFACE && !runtime.is_layout_feedback() {
             self.settings.refresh(runtime.frame.store, mount);
         }
+        if id == APP_SURFACE && !runtime.is_layout_feedback() {
+            let store = &mut *runtime.frame.store;
+            let query = store
+                .find_path("showcase.export_query")
+                .and_then(|path| store.get(path))
+                .and_then(UiValue::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_lowercase();
+            for ((_, name, _), path) in collections::EXPORTS
+                .into_iter()
+                .zip(["showcase.export_review", "showcase.export_draft"])
+            {
+                let path = store.path(path);
+                let _ = store.set(path, name.to_lowercase().contains(&query).into());
+            }
+        }
+        if !runtime.is_layout_feedback()
+            && let Some(tint) = self.gallery_tints.get_mut(&id)
+        {
+            tint.capture(runtime.frame.tree, runtime.frame.store);
+        }
         let mut collection_error = None;
+        let mut schedule = self.date_times.get_mut(&id);
         runtime.flush_with_mount_deltas([&mut *mount], |tree, store, mount, delta| {
+            if let Some(schedule) = schedule.as_deref_mut() {
+                schedule.sync(tree, mount, delta);
+            }
             if id == APP_SURFACE
                 && let Err(error) = self.collections.apply_delta(tree, store, mount, delta)
             {
@@ -608,6 +728,16 @@ impl HostApp for GalleryApp {
             }
         })?;
         if runtime.has_flushed() {
+            if let Some(schedule) = schedule {
+                schedule.project(runtime.frame.tree, runtime.frame.store, mount);
+            }
+            sync_preview_results(
+                runtime.frame.tree,
+                runtime.frame.store,
+                runtime.controls,
+                mount.root(),
+            )
+            .map_err(|error| BlueprintError::new(Default::default(), error.to_string()))?;
             let _ = runtime.controls.take_delta();
         }
         if let Some(error) = collection_error {
@@ -654,6 +784,21 @@ impl HostApp for GalleryApp {
             ui.tree.request_anim_frame(ui.root);
             return true;
         }
+        if matches!(event, InputEvent::KeyDown { stroke, .. }
+            if stroke.key == fret_core::KeyCode::Arrow(fret_core::NavDirection::Down) && !stroke.modifiers.shortcut())
+            && let Some(focused) = ui
+                .tree
+                .focused_for_seat(event.explicit_seat().unwrap_or(fret_core::SeatId::PRIMARY))
+            && ui
+                .tree
+                .authored_semantics(focused)
+                .and_then(|node| node.label.as_deref())
+                == Some("Search assets")
+            && let Some(results) = find_node_by_key(&ui.tree, ui.root, "asset_picker_results")
+        {
+            let seat = event.explicit_seat().unwrap_or(fret_core::SeatId::PRIMARY);
+            let _ = ui.tree.navigate_focus_for_seat(ui.root, seat, results);
+        }
         if matches!(event, InputEvent::KeyDown { .. })
             && let Some(focused) = ui
                 .tree
@@ -680,6 +825,18 @@ impl HostApp for GalleryApp {
         ui: &mut HostedSurface,
         request: fret_core::semantics::SemanticActionRequest,
     ) -> bool {
+        if let Some(tint) = self.gallery_tints.get_mut(&id) {
+            match tint.semantic(ui, request) {
+                Ok(true) => return true,
+                Ok(false) => {}
+                Err(error) => self.status = error.to_string(),
+            }
+        }
+        if let Some(schedule) = self.date_times.get_mut(&id)
+            && schedule.semantic(ui, &self.mounts[&id], request)
+        {
+            return true;
+        }
         if id == APP_SURFACE
             && self
                 .collections
@@ -707,11 +864,29 @@ impl HostApp for GalleryApp {
             self.collections
                 .input_after(&mut ui.tree, ui.root, event, response);
         }
+        if let Some(schedule) = self.date_times.get_mut(&id)
+            && let Some(event) = event
+        {
+            schedule.input(ui, &self.mounts[&id], event, response);
+        }
+        if let Some(tint) = self.gallery_tints.get_mut(&id)
+            && let Some(event) = event
+            && let Err(error) = tint.input(ui, event, response)
+        {
+            self.status = error.to_string();
+        }
         for published in ui.take_published_actions() {
             if !published.is_deliverable_in(&ui.tree) {
                 continue;
             }
             let action = published.action;
+            if let Some(tint) = self.gallery_tints.get_mut(&id) {
+                match tint.action(ui, &self.mounts[&id], &action) {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(error) => self.status = error.to_string(),
+                }
+            }
             if let UiAction::SetPath {
                 path,
                 mode,
@@ -719,17 +894,17 @@ impl HostApp for GalleryApp {
                 channel: None,
                 ..
             } = &action
-                && let Some(name @ (OUTLINER_SELECTION | RENDER_QUALITY)) =
+                && let Some(name @ (OUTLINER_SELECTION | RENDER_QUALITY | "showcase.export_query")) =
                     ui.store.resolve_path(*path)
             {
                 let proposed = ui
                     .store
                     .public_value(*path)
                     .and_then(|baseline| mode.apply_to(baseline));
-                let selection = if name == OUTLINER_SELECTION {
-                    "Scene object selection"
-                } else {
-                    "Render quality"
+                let selection = match name {
+                    OUTLINER_SELECTION => "Scene object selection",
+                    RENDER_QUALITY => "Render quality",
+                    _ => "Export search",
                 };
                 let outcome = proposed
                     .filter(|value| {
@@ -776,7 +951,56 @@ impl HostApp for GalleryApp {
             if let Some(motion) = self.motion.get_mut(&id) {
                 motion.apply_action(&name, arg);
             }
+            if let Some(schedule) = self.date_times.get_mut(&id)
+                && schedule.action(&mut ui.store, &name, arg)
+            {
+                continue;
+            }
             match name.as_str() {
+                "studio.gallery.tint.open" => {
+                    let mut open = || -> Result<()> {
+                        let tint = self
+                            .gallery_tints
+                            .get_mut(&id)
+                            .ok_or("Missing tint controller")?;
+                        let scope = find_node_by_key(&ui.tree, ui.root, "color-picker-controls")
+                            .ok_or("Missing color picker")?;
+                        let color = payload
+                            .as_ref()
+                            .and_then(UiValue::as_color)
+                            .ok_or("Missing color picker value")?;
+                        tint.open(ui, &self.mounts[&id], scope, color)
+                    };
+                    self.status = match open() {
+                        Ok(()) => "Color picker opened".into(),
+                        Err(error) => error.to_string(),
+                    };
+                }
+                "studio.gallery.tint.close" => {
+                    if let Some(tint) = self.gallery_tints.get_mut(&id)
+                        && let Err(error) = tint.close(ui)
+                    {
+                        self.status = error.to_string();
+                    }
+                }
+                "studio.gallery.preview.search" | "studio.workspace.preview.search" => {
+                    let query = arg.trim().to_lowercase();
+                    let (path, assets) = preview_inventory(&ui.tree, ui.root);
+                    set_list(
+                        &mut ui.store,
+                        path,
+                        assets
+                            .into_iter()
+                            .filter(|(_, label)| label.to_lowercase().contains(&query))
+                            .map(|(id, label)| {
+                                record([
+                                    ("id", id.into()),
+                                    ("label", text(label)),
+                                    ("disabled", false.into()),
+                                ])
+                            }),
+                    );
+                }
                 story if story.starts_with(OPEN_STORY) => {
                     if let Some(&target) = self.story_surfaces.get(story) {
                         self.status = format!("Story -> {}", story.trim_start_matches(OPEN_STORY));
@@ -973,22 +1197,6 @@ impl HostApp for GalleryApp {
                         "Copy requested for 'camera.fret'".into()
                     };
                 }
-                "fret-ui-studio.color.edit" => {
-                    let index = ui
-                        .store
-                        .find_path("gallery.tint_label")
-                        .and_then(|path| ui.store.get(path))
-                        .and_then(UiValue::as_str)
-                        .and_then(|label| SWATCHES.iter().position(|(swatch, _)| *swatch == label))
-                        .unwrap_or(0);
-                    let (label, [r, g, b, a]) = SWATCHES[(index + 1) % SWATCHES.len()];
-                    let swatch_path = ui.store.path("gallery.tint");
-                    let _ = ui
-                        .store
-                        .set(swatch_path, UiValue::Color(Color::from_srgb8(r, g, b, a)));
-                    set_str(&mut ui.store, "gallery.tint_label", label);
-                    self.status = format!("Tint -> {label}");
-                }
                 "fret-ui-studio.asset.choose" => {
                     self.status = format!("Asset picker clicked: {arg}");
                 }
@@ -1031,6 +1239,11 @@ impl HostApp for GalleryApp {
                     };
                 }
             }
+        }
+        if let Some(tint) = self.gallery_tints.get_mut(&id)
+            && let Err(error) = tint.settle(ui, &self.mounts[&id])
+        {
+            self.status = error.to_string();
         }
         self.sync_shared_paths(id, ui);
         commands
@@ -1105,6 +1318,11 @@ fn gallery_app(
         toast_viewport: Some(toast_viewport),
         story_viewports: BTreeMap::new(),
         motion: BTreeMap::from([(APP_SURFACE, StoryMotion::default())]),
+        gallery_tints: BTreeMap::from([
+            (STUDIO_SURFACE, Default::default()),
+            (DUAL_SURFACE, Default::default()),
+        ]),
+        date_times: BTreeMap::new(),
         story_surfaces: BTreeMap::new(),
         catalog_surface: None,
         #[cfg(test)]
@@ -1202,6 +1420,10 @@ fn story_surface(story: &stories::Story) -> Result<Box<HostedSurface>> {
     let mut store = DataStore::new();
     seed_showcase_chrome(&mut store);
     story.seed(&mut store)?;
+    if story.header.id == "studio.gallery" {
+        store.path("studio.gallery.tint");
+        store.path(STUDIO_PREVIEW_MATCHES);
+    }
     Ok(new_gallery_surface(store))
 }
 
@@ -1254,13 +1476,23 @@ fn mount_stories<'a>(
     let mut views = Vec::new();
     for (index, story) in stories {
         let id = story_surface_id(index).ok_or("gallery story surface ID overflow")?;
-        let (ui, mount) = mount(id, story).map_err(|error| {
+        let (mut ui, mount) = mount(id, story).map_err(|error| {
             format!(
                 "story `{}` ({}): {error}",
                 story.header.id,
                 story.uri.as_str()
             )
         })?;
+        if matches!(
+            story.header.id.as_str(),
+            "studio.gallery" | "studio.workspace"
+        ) {
+            app.gallery_tints.insert(id, Default::default());
+        }
+        if story.header.id == "app.datetime" {
+            app.date_times
+                .insert(id, datetime::ScheduleMount::new(&mut ui.tree, &mount)?);
+        }
         let action = format!("{OPEN_STORY}{}", story.header.id);
         app.story_surfaces.insert(action, id);
         if story.header.fixture == Some(StoryFixture::AppCraft) {
@@ -1476,6 +1708,7 @@ struct HeadlessGallery {
     app: Box<GalleryApp>,
     text_cache: Box<TextLayoutCache>,
     frame_times: BTreeMap<SurfaceId, Instant>,
+    text_scale: f32,
 }
 
 impl HeadlessGallery {
@@ -1485,6 +1718,7 @@ impl HeadlessGallery {
             app,
             text_cache: headless_fonts(),
             frame_times: BTreeMap::new(),
+            text_scale: 1.0,
         };
         Ok((gallery, surfaces))
     }
@@ -1730,13 +1964,17 @@ fn prepare_headless_frame(
     id: SurfaceId,
     ui: &mut HostedSurface,
     input: SurfaceFrameInput,
+    text_scale: f32,
 ) {
     let scheme = match app.theme.system_theme() {
         Theme::Dark => ColorScheme::Dark,
         Theme::Light => ColorScheme::Light,
     };
     let scale = input.render_surface().scale_factor();
-    let mut environment = SurfaceEnvironment::new(input.viewport, scale, scale);
+    let mut viewport = input.viewport;
+    viewport.root_font_size /= text_scale;
+    let mut environment =
+        SurfaceEnvironment::new(viewport, scale, scale).with_font_scale(text_scale);
     environment.color_scheme = Some(scheme);
     environment.high_contrast = app.theme == GalleryTheme::HighContrast;
     ui.store
@@ -1760,13 +1998,14 @@ fn step_headless(
     screen: UiSurface,
 ) -> Result<()> {
     let mut input = headless_frame_input(ui.root, screen);
+    input.viewport.root_font_size *= gallery.text_scale;
     // The first frame places overlays. The next advances their motion and dwell together.
     for elapsed in [Duration::ZERO, Duration::from_millis(200)] {
         let now = gallery.frame_times.entry(id).or_insert_with(Instant::now);
         *now += elapsed;
         let now = *now;
         input.delta_seconds = elapsed.as_secs_f32();
-        prepare_headless_frame(&mut gallery.app, id, ui, input);
+        prepare_headless_frame(&mut gallery.app, id, ui, input, gallery.text_scale);
         if ui.store.has_pending_publication(&ui.tree) {
             let mut response = InputResponse::default();
             gallery.settle_input(id, ui, None, &mut response);
@@ -1878,6 +2117,31 @@ fn verify_headless(
                 }
             }
         }
+    }
+    if let Some(dir) = &dump_dir {
+        gallery.app.theme = GalleryTheme::Dark;
+        gallery.app.rtl = false;
+        gallery.text_scale = 2.0;
+        for (id, ui) in &mut *surfaces {
+            if *id == APP_SURFACE || *id == STUDIO_SURFACE {
+                step_headless(gallery, *id, ui, screen)?;
+                let name = if *id == APP_SURFACE {
+                    "app-2x.png"
+                } else {
+                    "studio-2x.png"
+                };
+                render_png(
+                    &device,
+                    &queue,
+                    &mut renderer,
+                    ui,
+                    &gallery.text_cache,
+                    screen,
+                    &dir.join(name),
+                )?;
+            }
+        }
+        gallery.text_scale = 1.0;
     }
     gallery.app.theme = GalleryTheme::Dark;
     gallery.app.rtl = false;
@@ -2238,6 +2502,358 @@ mod tests {
     };
     const STACK_BYTES: usize = 1024 * 1024;
 
+    fn headless_story(story_id: &str) -> Result<(HeadlessGallery, SurfaceId, Box<HostedSurface>)> {
+        let (mut gallery, mut showcases) = HeadlessGallery::new()?;
+        let catalog = StoryCatalog::discover()?;
+        let entries = catalog
+            .iter()
+            .enumerate()
+            .filter(|(_, story)| story.header.id == story_id);
+        let mut surfaces = mount_stories(
+            &mut gallery.app,
+            &mut showcases,
+            &catalog,
+            entries,
+            mount_story,
+        )?;
+        let (id, ui) = surfaces
+            .pop()
+            .ok_or_else(|| format!("missing story {story_id}"))?;
+        Ok((gallery, id, ui))
+    }
+
+    fn press_key(
+        gallery: &mut HeadlessGallery,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        code: KeyCode,
+    ) -> InputResponse {
+        let stroke = KeyStroke::logical(code, Default::default());
+        let response = dispatch_gallery_event(
+            gallery,
+            id,
+            ui,
+            InputEvent::KeyDown {
+                stroke: stroke.clone(),
+                repeat: false,
+            },
+        )
+        .0;
+        dispatch_gallery_event(gallery, id, ui, InputEvent::KeyUp { stroke });
+        response
+    }
+
+    fn replace_text(
+        gallery: &mut HeadlessGallery,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        node: NodeId,
+        text: &str,
+    ) -> Result<()> {
+        assert!(ui.tree.set_focus_in(ui.root, node));
+        let units = ui
+            .tree
+            .text_edit(node)
+            .ok_or("Missing text editor")?
+            .draft()
+            .encode_utf16()
+            .count();
+        assert!(ui.tree.set_text_selection_utf16(node, [0, units]));
+        assert!(
+            dispatch_gallery_event(gallery, id, ui, InputEvent::TextCommit(text.into()))
+                .0
+                .consumed
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn flagship_live_click_changes_the_schedule() -> Result<()> {
+        use verification::by_label;
+        let (mut gallery, id, mut ui) = headless_story("app.datetime")?;
+        let screen = UiSurface::Offscreen {
+            width: 748.0,
+            height: 720.0,
+            scale_factor: 1.0,
+        };
+        step_headless(&mut gallery, id, &mut ui, screen)?;
+        let calendar = ui
+            .store
+            .find_path("datetime.story.calendar")
+            .ok_or("calendar view")?;
+        let before = ui.store.get(calendar).cloned();
+        let month = by_label(&ui, "Next month")?;
+        let rect = ui.tree.visual_bounds(month).unwrap();
+        let origin = [rect.x + rect.width / 2.0, rect.y + rect.height / 2.0];
+        let outside = [rect.x - 25.0, origin[1]];
+        let primary = PointerButton::Primary;
+        for (phase, point) in [
+            (PointerPhase::Up(primary), origin),
+            (PointerPhase::Down(primary), outside),
+            (PointerPhase::Up(primary), origin),
+            (PointerPhase::Down(primary), origin),
+            (PointerPhase::Move([outside[0] - origin[0], 0.0]), outside),
+            (PointerPhase::Up(primary), origin),
+        ] {
+            dispatch_gallery_event(&mut gallery, id, &mut ui, phase.at(PointerId::Mouse, point));
+            assert_eq!(ui.store.get(calendar), before.as_ref());
+        }
+        click_node(&mut gallery, id, &mut ui, month, screen)?;
+        step_headless(&mut gallery, id, &mut ui, screen)?;
+        assert_ne!(ui.store.get(calendar), before.as_ref());
+        let previous = by_label(&ui, "Previous month")?;
+        let order = ui
+            .tree
+            .sequential_focus_order(ui.root, fret_core::SeatId::PRIMARY);
+        let index = order
+            .iter()
+            .position(|node| *node == previous)
+            .ok_or("Calendar navigation missing from Tab order")?;
+        assert!(
+            ui.tree
+                .set_focus_in(ui.root, order[(index + order.len() - 1) % order.len()])
+        );
+        assert!(press_key(&mut gallery, id, &mut ui, KeyCode::Tab).consumed);
+        assert_eq!(ui.tree.focused(), Some(previous));
+        assert!(press_key(&mut gallery, id, &mut ui, KeyCode::Enter).consumed);
+        step_headless(&mut gallery, id, &mut ui, screen)?;
+        verification::by_role_label(&ui, SemanticsRole::Grid, "February 2026")?;
+        assert!(press_key(&mut gallery, id, &mut ui, KeyCode::Space).consumed);
+        step_headless(&mut gallery, id, &mut ui, screen)?;
+        let grid = verification::by_role_label(&ui, SemanticsRole::Grid, "January 2026")?;
+        assert!(ui.tree.set_focus_in(ui.root, grid));
+        let before = ui.store.get(calendar).cloned();
+        let stroke = KeyStroke::logical(
+            KeyCode::Arrow(fret_core::NavDirection::Right),
+            Default::default(),
+        );
+        dispatch_gallery_event(
+            &mut gallery,
+            id,
+            &mut ui,
+            InputEvent::KeyDown {
+                stroke: stroke.clone(),
+                repeat: false,
+            },
+        );
+        dispatch_gallery_event(&mut gallery, id, &mut ui, InputEvent::KeyUp { stroke });
+        step_headless(&mut gallery, id, &mut ui, screen)?;
+        assert_ne!(ui.store.get(calendar), before.as_ref());
+        ux_smoke::assert_no_origin_ghost_buttons(&ui.tree);
+        Ok(())
+    }
+
+    #[test]
+    fn schedule_arrows_move_real_segment_focus_and_blur_commits() -> Result<()> {
+        use fret_core::NavDirection::{Down, Left, Right, Up};
+        let (mut gallery, id, mut ui) = headless_story("app.datetime")?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        let control = |tag| {
+            gallery.app.mounts[&id]
+                .live_nodes()
+                .find(|&node| gallery.app.mounts[&id].tag(node) == Some(tag))
+                .unwrap()
+        };
+        let field = control("date_field");
+        let time = control("time_picker");
+        let composite = control("date_time_picker");
+        let segments = |ui: &HostedSurface, owner, labels: [&str; 2]| {
+            labels.map(|label| verification::descendant_with_label(ui, owner, label).unwrap())
+        };
+        for ([first, second], path, expected) in [
+            (
+                segments(&ui, field, ["Year", "Month"]),
+                "datetime.story.field",
+                "2026-03-14",
+            ),
+            (
+                segments(&ui, time, ["Hours", "Minutes"]),
+                "datetime.story.time",
+                "09:31:00",
+            ),
+            (
+                segments(&ui, composite, ["Year", "Month"]),
+                "datetime.story.composite",
+                "2026-03-14T09:30:00",
+            ),
+        ] {
+            assert!(ui.tree.set_focus_in(ui.root, first));
+            assert!(press_key(&mut gallery, id, &mut ui, KeyCode::Arrow(Right)).consumed);
+            assert_eq!(ui.tree.focused(), Some(second));
+            assert!(press_key(&mut gallery, id, &mut ui, KeyCode::Arrow(Left)).consumed);
+            assert_eq!(ui.tree.focused(), Some(first));
+            press_key(&mut gallery, id, &mut ui, KeyCode::Arrow(Right));
+            press_key(&mut gallery, id, &mut ui, KeyCode::Arrow(Up));
+            let root = verification::by_label(&ui, "Next month")?;
+            assert!(ui.tree.set_focus_in(ui.root, root));
+            assert!(press_key(&mut gallery, id, &mut ui, KeyCode::Arrow(Down)).consumed);
+            let value = ui
+                .store
+                .get(ui.store.find_path(path).unwrap())
+                .and_then(UiValue::as_object)
+                .and_then(|view| view.get("value"))
+                .and_then(UiValue::as_str);
+            assert_eq!(value, Some(expected), "{path}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn studio_gallery_edits_tint_and_preview_mesh() -> Result<()> {
+        use verification::by_label;
+        let (mut gallery, id, mut ui) = headless_story("studio.gallery")?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        let tint = by_label(&ui, "Tint")?;
+        click_node(&mut gallery, id, &mut ui, tint, SCREEN)?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        let plane = verification::required(&ui, "color-picker-sv")?;
+        click_node(&mut gallery, id, &mut ui, plane, SCREEN)?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        let color = ui.store.path("studio.gallery.tint");
+        assert!(
+            matches!(ui.store.get(color), Some(UiValue::Color(value))
+            if *value != Color::from_srgb8(0x80, 0xac, 0xde, 0xff)),
+            "{}",
+            gallery.app.status
+        );
+        let hex = verification::by_role_label(&ui, SemanticsRole::TextInput, "Hex color")?;
+        replace_text(&mut gallery, id, &mut ui, hex, "#339966")?;
+        press_key(&mut gallery, id, &mut ui, KeyCode::Enter);
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        let valid = ui.store.get(color).cloned().unwrap();
+        let value = valid.as_color().unwrap();
+        let expected = Color::from_srgb8(0x33, 0x99, 0x66, 0xff);
+        assert!(
+            (value.r - expected.r).abs() < 0.0001
+                && (value.g - expected.g).abs() < 0.0001
+                && (value.b - expected.b).abs() < 0.0001,
+            "{value:?}"
+        );
+        replace_text(&mut gallery, id, &mut ui, hex, "invalid")?;
+        press_key(&mut gallery, id, &mut ui, KeyCode::Enter);
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        assert!(
+            ui.tree
+                .semantic_flags(hex)
+                .contains(SemanticsFlags::INVALID)
+        );
+        assert_eq!(ui.store.get(color), Some(&valid));
+        press_key(&mut gallery, id, &mut ui, KeyCode::Escape);
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        assert_eq!(ui.store.get(color), Some(&valid));
+        if by_label(&ui, "Close color picker").is_err() {
+            click_node(&mut gallery, id, &mut ui, tint, SCREEN)?;
+            step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        }
+        let close = by_label(&ui, "Close color picker")?;
+        click_node(&mut gallery, id, &mut ui, close, SCREEN)?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        assert!(by_label(&ui, "Close color picker").is_err());
+        click_node(&mut gallery, id, &mut ui, tint, SCREEN)?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        let hex = verification::by_role_label(&ui, SemanticsRole::TextInput, "Hex color")?;
+        assert_eq!(ui.tree.text_edit(hex).unwrap().draft(), "#339966");
+        assert!(
+            !ui.tree
+                .semantic_flags(hex)
+                .contains(SemanticsFlags::INVALID)
+        );
+        use fret_core::semantics::{SemanticActionRequest, SemanticsActions};
+        let saturation = verification::by_role_label(&ui, SemanticsRole::SpinButton, "Saturation")?;
+        let request = SemanticActionRequest::new(
+            &ui.tree,
+            saturation,
+            SemanticsActions::SET_VALUE,
+            Some(0.1),
+        );
+        assert!(gallery.app.handle_semantic_action(id, &mut ui, request));
+        let committed = ui.store.get(color).cloned().unwrap();
+        assert_ne!(committed, valid);
+        let plane = verification::required(&ui, "color-picker-sv")?;
+        let bounds = ui.tree.visual_bounds(plane).unwrap();
+        let start = [
+            bounds.x + bounds.width * 0.85,
+            bounds.y + bounds.height * 0.2,
+        ];
+        let down = PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, start);
+        assert!(
+            dispatch_gallery_event(&mut gallery, id, &mut ui, down)
+                .0
+                .consumed
+        );
+        assert_ne!(ui.store.get(color), Some(&committed));
+        gallery
+            .app
+            .gallery_tints
+            .get_mut(&id)
+            .unwrap()
+            .close(&mut ui)?;
+        assert_eq!(ui.store.get(color), Some(&committed));
+        let close = by_label(&ui, "Close color picker")?;
+        click_node(&mut gallery, id, &mut ui, close, SCREEN)?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        let choose = by_label(&ui, "Choose Preview Mesh")?;
+        click_node(&mut gallery, id, &mut ui, choose, SCREEN)?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        let panel = verification::required(&ui, "asset-picker-panel")?;
+        let search = verification::by_role_label(&ui, SemanticsRole::TextInput, "Search assets")?;
+        replace_text(&mut gallery, id, &mut ui, search, "CAM")?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        assert!(verification::descendant_with_label(&ui, panel, "Telescope").is_err());
+        verification::descendant_with_label(&ui, panel, "Camera")?;
+        replace_text(&mut gallery, id, &mut ui, search, "none")?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        assert!(verification::descendant_with_label(&ui, panel, "Camera").is_err());
+        assert!(
+            ui.tree
+                .snapshot(SnapshotMode::Public)
+                .nodes
+                .iter()
+                .any(|node| ui
+                    .tree
+                    .text_content(node.id)
+                    .is_some_and(|text| text.as_str() == "No matching assets")
+                    && ui.tree.eligibility(node.id).is_painted())
+        );
+        let units = ui
+            .tree
+            .text_edit(search)
+            .unwrap()
+            .draft()
+            .encode_utf16()
+            .count();
+        assert!(ui.tree.set_text_selection_utf16(search, [0, units]));
+        assert!(press_key(&mut gallery, id, &mut ui, KeyCode::Backspace).consumed);
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        verification::descendant_with_label(&ui, panel, "Telescope")?;
+        verification::descendant_with_label(&ui, panel, "Camera")?;
+        replace_text(&mut gallery, id, &mut ui, search, "cam")?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        assert!(
+            press_key(
+                &mut gallery,
+                id,
+                &mut ui,
+                KeyCode::Arrow(fret_core::NavDirection::Down)
+            )
+            .consumed
+        );
+        assert_ne!(ui.tree.focused(), Some(search));
+        assert!(press_key(&mut gallery, id, &mut ui, KeyCode::Enter).consumed);
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        assert!(
+            ui.tree
+                .text_content(choose)
+                .is_some_and(|text| text.as_str() == "Camera")
+                || ui.tree.children(choose).iter().any(|&node| ui
+                    .tree
+                    .text_content(node)
+                    .is_some_and(|text| text.as_str() == "Camera"))
+        );
+        ux_smoke::assert_no_origin_ghost_buttons(&ui.tree);
+        Ok(())
+    }
+
     #[test]
     fn registry_directory_override_applies_to_package_loading_and_story_discovery() -> Result<()> {
         const CHILD: &str = "FRET_GALLERY_REGISTRIES_TEST_CHILD";
@@ -2451,7 +3067,7 @@ mod tests {
                 let ui = host.surface_mut(id).ok_or("Gallery surface missing")?;
                 let mut input = headless_frame_input(ui.root, SCREEN);
                 input.delta_seconds = interval.as_secs_f32();
-                prepare_headless_frame(&mut gallery.app, id, ui, input);
+                prepare_headless_frame(&mut gallery.app, id, ui, input, gallery.text_scale);
                 let frame = ui.step_with_app_at(
                     id,
                     input,
@@ -2578,7 +3194,7 @@ mod tests {
                     format!("showcases painted on a 1 MiB stack, catalog mount: {error}")
                 })?;
                 assert_eq!(stories.len(), catalog.iter().count());
-                assert_eq!(stories.len(), 23);
+                assert_eq!(stories.len(), 24);
                 for ((id, ui), story) in stories.iter_mut().zip(catalog.iter()) {
                     let [width, height] = story.header.viewport;
                     let screen = UiSurface::Offscreen {
@@ -3645,6 +4261,117 @@ mod tests {
             );
             assert!(ui.tree.pseudo_state(row).contains(PseudoState::SELECTED));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn dual_preview_keeps_the_last_stage_label_while_sync_is_paused() -> Result<()> {
+        let (mut gallery, [_, _, (id, mut ui)]) = HeadlessGallery::new()?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        let outline = verification::required(&ui, "outline")?;
+        let control = ui.controls.control(outline).unwrap();
+        let stage_key = StoryFixture::outliner_rows()
+            .into_iter()
+            .find(|row| row.label == "Stage")
+            .unwrap()
+            .key;
+        let stage = ui
+            .controls
+            .tree_view(control)
+            .unwrap()
+            .row_node_by_key(&stage_key)
+            .unwrap();
+        click_node(&mut gallery, id, &mut ui, stage, SCREEN)?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        let preview = |ui: &HostedSurface, text| -> Result<()> {
+            let card = verification::required(ui, "workspace-preview")?;
+            assert!(
+                ui.tree.node_ids().any(|node| ui
+                    .tree
+                    .text_content(node)
+                    .is_some_and(|value| value.as_str() == text)
+                    && std::iter::successors(Some(node), |&node| ui.tree.parent(node))
+                        .any(|node| node == card)),
+                "preview must show {text}"
+            );
+            Ok(())
+        };
+        preview(&ui, "Stage")?;
+        let sync = verification::by_role_label(&ui, SemanticsRole::Switch, "Live preview sync")?;
+        click_node(&mut gallery, id, &mut ui, sync, SCREEN)?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        let light = ui
+            .controls
+            .tree_view(control)
+            .unwrap()
+            .row_node_by_key(&fret_base::RowKey::Uint(stories::KEY_LIGHT))
+            .unwrap();
+        click_node(&mut gallery, id, &mut ui, light, SCREEN)?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        assert!(ui.tree.pseudo_state(light).contains(PseudoState::SELECTED));
+        preview(&ui, "PREVIEW PAUSED")?;
+        preview(&ui, "Stage")?;
+        click_node(&mut gallery, id, &mut ui, sync, SCREEN)?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        preview(&ui, "Key light")?;
+        Ok(())
+    }
+
+    #[test]
+    fn workspace_asset_tile_captions_stay_inside_their_tiles_at_double_text_scale() -> Result<()> {
+        let (mut gallery, id, mut ui) = headless_story("studio.workspace")?;
+        gallery.text_scale = 2.0;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        for label in ["Optics", "Key light", "Stage"] {
+            let tile = verification::by_label(&ui, label)?;
+            assert_eq!(ui.tree.key(tile), Some("tile"));
+            let caption = ui
+                .tree
+                .node_ids()
+                .find(|&node| {
+                    ui.tree
+                        .text_content(node)
+                        .is_some_and(|text| text.as_str() == label)
+                        && std::iter::successors(ui.tree.parent(node), |&parent| {
+                            ui.tree.parent(parent)
+                        })
+                        .any(|parent| parent == tile)
+                })
+                .ok_or("missing tile caption")?;
+            let tile = ui.tree.visual_bounds(tile).unwrap();
+            let caption = ui.tree.visual_bounds(caption).unwrap();
+            assert!(
+                caption.height >= 24.0 && caption.width > 0.0,
+                "{label}: {caption:?}"
+            );
+            let visible = tile.intersection(caption).unwrap();
+            assert!(
+                (visible.width - caption.width).abs() < 0.01
+                    && (visible.height - caption.height).abs() < 0.01,
+                "{label}: {caption:?} in {tile:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn workspace_export_filter_can_be_seen_and_cleared_in_collections() -> Result<()> {
+        let (mut gallery, [(id, mut ui), _, _]) = HeadlessGallery::new()?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        let search = verification::by_role_label(&ui, SemanticsRole::TextInput, "Find exports")?;
+        replace_text(&mut gallery, id, &mut ui, search, "png")?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        select_page(&mut gallery, &mut ui, SCREEN, "Collections")?;
+        let search = verification::by_role_label(&ui, SemanticsRole::TextInput, "Find exports")?;
+        assert_eq!(ui.tree.text_edit(search).unwrap().draft(), "png");
+        verification::text_node(&ui, "Review.png")?;
+        assert!(verification::text_node(&ui, "Draft.jpeg").is_err());
+        let clear = verification::by_label(&ui, "Clear export filter")?;
+        click_node(&mut gallery, id, &mut ui, clear, SCREEN)?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        verification::text_node(&ui, "Review.png")?;
+        verification::text_node(&ui, "Draft.jpeg")?;
+        assert!(verification::by_label(&ui, "Clear export filter").is_err());
         Ok(())
     }
 

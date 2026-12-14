@@ -74,7 +74,7 @@ export component Badge(
         align_y: .center,
         bg: status_tint(tone),
         border: { width: 1px, color: status_border(tone) },
-        radius: pill ? $AppTokens.radius.pill : $AppTokens.radius.xs,
+        radius: pill ? ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill) : $AppTokens.radius.xs,
         color: status_ink(tone),
         font_size: $AppTokens.font.size_xs,
         font_weight: 500,

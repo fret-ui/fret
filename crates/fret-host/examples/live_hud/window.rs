@@ -3,8 +3,6 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use fret_core::input::PointerPhase;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-use fret_core::{ActiveInputDevice, NavDirection};
 use fret_core::{InputEvent, Modifiers, PointerButton, PointerId, WakeDemand};
 use fret_host::session::{ClipboardService, NativeKey, SurfaceCoordinates};
 use winit::application::ApplicationHandler;
@@ -22,9 +20,10 @@ use winit::window::{
 };
 
 use super::gpu::{Gpu, ShaderChange, adapter};
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-use super::hud::Pad;
 use super::{Live, Result};
+
+#[path = "../support/native_gamepad.rs"]
+mod native_gamepad;
 
 pub(super) fn run(root: PathBuf) -> Result<()> {
     let mut event_loop = EventLoop::new()?;
@@ -58,8 +57,7 @@ struct Windowed {
     clipboard: ClipboardService,
     cursor: Option<PhysicalPosition<f64>>,
     modifiers: NativeModifiers,
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    gamepads: Option<gilrs::Gilrs>,
+    gamepads: native_gamepad::Gamepads,
 }
 
 impl ApplicationHandler for App {
@@ -231,7 +229,8 @@ impl ApplicationHandler for App {
                         if !response.consumed
                             && event.state.is_pressed()
                             && !event.repeat
-                            && event.logical_key == Key::Named(NamedKey::Escape) =>
+                            && event.logical_key == Key::Named(NamedKey::Escape)
+                            && state.live.hud.can_quit_on_escape() =>
                     {
                         event_loop.exit()
                     }
@@ -267,19 +266,16 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         let Some(state) = &mut self.state else { return };
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
-        state.poll_gamepads();
+        while let Some(input) = state.gamepads.next_input() {
+            if state.window.has_focus() {
+                state.dispatch(input);
+            }
+        }
         let now = Instant::now();
         let deadline = state.redraw_deadline(now);
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
         let deadline = deadline
             .into_iter()
-            .chain(
-                state
-                    .gamepads
-                    .as_ref()
-                    .map(|_| now + std::time::Duration::from_millis(8)),
-            )
+            .chain(state.gamepads.poll_deadline(now))
             .min();
         event_loop.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
@@ -308,16 +304,6 @@ impl Windowed {
         surface.configure(&gpu.device, &config);
         watch_gpu(&gpu, proxy.clone());
         let live = Live::new(gpu, root, wake_loop(proxy.clone()))?;
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
-        let gamepads = match gilrs::Gilrs::new() {
-            Ok(gamepads) => Some(gamepads),
-            Err(error) => {
-                eprintln!(
-                    "Gamepad initialization failed ({error}). Arrow keys and Enter are available."
-                );
-                None
-            }
-        };
         window.request_redraw();
         let coordinates = SurfaceCoordinates::new([width, height], window.scale_factor(), 1.0);
         Ok(Self {
@@ -333,29 +319,8 @@ impl Windowed {
             clipboard: ClipboardService::default(),
             cursor: None,
             modifiers: NativeModifiers::default(),
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
-            gamepads,
+            gamepads: native_gamepad::Gamepads::new(),
         })
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    fn poll_gamepads(&mut self) {
-        use gilrs::{Button, EventType};
-
-        while let Some(event) = self.gamepads.as_mut().and_then(gilrs::Gilrs::next_event) {
-            if !self.window.has_focus() {
-                continue;
-            }
-            let input = match event.event {
-                EventType::ButtonPressed(Button::DPadUp, _) => Pad::Move(NavDirection::Up),
-                EventType::ButtonPressed(Button::DPadDown, _) => Pad::Move(NavDirection::Down),
-                EventType::ButtonPressed(Button::DPadLeft, _) => Pad::Move(NavDirection::Left),
-                EventType::ButtonPressed(Button::DPadRight, _) => Pad::Move(NavDirection::Right),
-                EventType::ButtonPressed(Button::South, _) => Pad::Confirm,
-                _ => continue,
-            };
-            self.input(input, ActiveInputDevice::Gamepad);
-        }
     }
 
     fn redraw_deadline(&self, now: Instant) -> Option<Instant> {
@@ -402,14 +367,6 @@ impl Windowed {
         self.window.request_redraw();
         self.proxy.wake_up();
         Ok(())
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    fn input(&mut self, input: Pad, device: ActiveInputDevice) {
-        if let Err(error) = self.live.hud.input(input, device, Instant::now()) {
-            eprintln!("HUD input failed ({error})");
-        }
-        self.window.request_redraw();
     }
 
     fn logical(&self, position: PhysicalPosition<f64>) -> [f32; 2] {

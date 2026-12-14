@@ -2,11 +2,6 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 use fret_base::{RowKey, TreeRow};
 use fret_data::{DataStore, UiValue, asset::AssetUri, blueprint::parse_story_id};
-use fret_datetime::{
-    CalendarLocaleLabels, CalendarOptions, CalendarState, Date, DateFormatSpec, DatePickerState,
-    Time, TimePickerOptions, TimePickerState,
-    mount::{publish_calendar, publish_date_picker, publish_time_picker},
-};
 
 use super::{Result, package, record, set_list, set_str, text};
 
@@ -84,8 +79,7 @@ impl StoryFixture {
             );
             let tool = store.path("gallery.active_tool");
             assert!(store.set(tool, 3u64.into()));
-            store.path("gallery.tint");
-            set_str(store, "gallery.tint_label", "Cool blue");
+            store.path("studio.gallery.tint");
             set_str(store, "gallery.log_count", "003");
             set_list(store, "gallery.outliner_selection", [CAMERA.into()]);
             set_list(store, "gallery.log", Self::log_rows());
@@ -201,22 +195,7 @@ impl Story {
             fixture.seed(store);
         }
         if self.header.id == "app.datetime" {
-            let day = Date::new(2026, 2, 14)?;
-            let labels = CalendarLocaleLabels::default();
-            let month = CalendarState::new(day, CalendarOptions::default());
-            let date = DatePickerState::new(
-                CalendarState::new(day, CalendarOptions::default()),
-                DateFormatSpec::ISO,
-            );
-            let time = TimePickerState::new(Time::new(9, 30, 0, 0)?, TimePickerOptions::default())?;
-            let calendar = store.path("datetime.story.calendar");
-            let popup = store.path("datetime.story.popup");
-            let date_field = store.path("datetime.story.date");
-            let time_field = store.path("datetime.story.time");
-            publish_calendar(store, calendar, &month, &labels);
-            publish_calendar(store, popup, date.calendar(), &labels);
-            publish_date_picker(store, date_field, &date);
-            publish_time_picker(store, time_field, &time);
+            super::datetime::Schedule::new()?.publish(store);
         }
         Ok(())
     }

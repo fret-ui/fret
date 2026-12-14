@@ -942,12 +942,7 @@ impl<A: HostApp> Driver<A> {
     }
 
     fn make_close_plan(&mut self, window: HostWindowId, surfaces: Vec<SurfaceId>) -> ClosePlan {
-        self.session.next_close += 1;
-        ClosePlan {
-            window,
-            generation: self.session.next_close,
-            surfaces,
-        }
+        self.session.plan_close(window, surfaces)
     }
 
     fn close_tab(

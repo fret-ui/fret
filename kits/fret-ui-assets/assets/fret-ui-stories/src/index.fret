@@ -43,4 +43,6 @@ export { Story as StudioTools } from "./studio/tools.fret"
 
 export { Story as StudioVectorScrub } from "./studio/vector_scrub.fret"
 
+export { Story as StudioGallery } from "./studio/gallery.fret"
+
 export { Story as StudioWorkspace } from "./studio/workspace.fret"

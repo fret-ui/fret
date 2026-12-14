@@ -11,6 +11,7 @@ role = "library"
 "@fret_ui/studio" = { path = "../fret-ui-studio" }
 
 [exports]
+"./studio/gallery.fret" = "src/studio/gallery.fret"
 "." = "src/index.fret"
 "./index.fret" = "src/index.fret"
 "./app/_collections_page.fret" = "src/app/support/collections_page/index.fret"

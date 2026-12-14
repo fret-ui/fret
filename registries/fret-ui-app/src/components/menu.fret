@@ -41,7 +41,7 @@ skin MenuEntrySkin(selected: Bool = false, validates: Bool = true) {
     gap: $AppTokens.space.sm
     radius: $AppTokens.radius.xs
     color: $AppTokens.text.primary
-    cursor: .pointer
+    cursor: .default
     @transition(prop: .bg, duration: 80ms, curve: .ease_out)
     when .hover && !.disabled && !selected { bg: $AppTokens.surface.hover }
     when selected { bg: $AppTokens.accent.selection_subtle }
@@ -201,7 +201,7 @@ component MenuRadio(
             frame(
                 w: 8dp,
                 h: 8dp,
-                radius: $AppTokens.radius.pill,
+                radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
                 anchor: .center,
                 bg: item.disabled ? $AppTokens.text.disabled : $AppTokens.accent.selection,
                 a11y: .decorative,

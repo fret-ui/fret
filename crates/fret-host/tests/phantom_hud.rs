@@ -2,14 +2,16 @@
 
 #[path = "../examples/phantom_hud/art.rs"]
 mod art;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 #[path = "../examples/phantom_hud/gpu.rs"]
 mod gpu;
 #[path = "../examples/phantom_hud/hud.rs"]
 mod hud;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 #[path = "../examples/phantom_hud/mesh.rs"]
 mod mesh;
+#[path = "../examples/support/ux_smoke.rs"]
+mod ux_smoke;
 
 use std::time::{Duration, Instant};
 
@@ -40,6 +42,26 @@ fn hold_frames(hud: &mut Hud, mut ms: u64) {
         step(hud, frame);
         ms -= frame;
     }
+}
+
+fn advance_to_ready(hud: &mut Hud, surface: UiSurface) -> hud::Result<()> {
+    let finisher = hud.node("ult-trigger").unwrap();
+    let disabled = |hud: &Hud| {
+        hud.tree
+            .semantic_flags(finisher)
+            .contains(fret_core::semantics::SemanticsFlags::DISABLED)
+    };
+    for _ in 0..250 {
+        if !disabled(hud) {
+            return Ok(());
+        }
+        hud.advance(surface, Duration::from_millis(16))?;
+    }
+    assert!(
+        !disabled(hud),
+        "finisher remains disabled after the full cooldown"
+    );
+    Ok(())
 }
 
 fn key(hud: &mut Hud, key: KeyCode, pressed: bool) {
@@ -129,7 +151,7 @@ fn gamepad_focus(hud: &mut Hud) {
             .contains(PseudoState::FOCUS_VISIBLE)
     );
     assert!(text(hud, "input-prompt").starts_with("LS MOVE"));
-    assert!(text(hud, "charge-prompt").starts_with("HOLD  A"));
+    assert!(text(hud, "charge-prompt").ends_with("HOLD A"));
 }
 
 fn check_filter(hud: &Hud, expected: ColorMatrix) {
@@ -300,8 +322,21 @@ fn deterministic_smoke() {
     );
     assert!(hud.node("wheel").is_none());
 
-    // A tap cancels; only a caller-clocked hold reaching 700 ms confirms.
+    // Recharging keeps the finisher out of the focus order and cannot activate it.
     let trigger = hud.node("ult-trigger").unwrap();
+    assert!(!hud.tree.set_focus_in(hud.root(), trigger));
+    let position = self::center(&hud, trigger);
+    pointer(
+        &mut hud,
+        position,
+        PointerPhase::Down(PointerButton::Primary),
+    );
+    hold_frames(&mut hud, 700);
+    pointer(&mut hud, position, PointerPhase::Up(PointerButton::Primary));
+    assert_eq!(hud.ultimates, 0);
+    hold_frames(&mut hud, 3_000);
+
+    // A tap cancels; only a caller-clocked hold reaching 700 ms confirms.
     assert!(hud.tree.set_focus_in(hud.root(), trigger));
     key(&mut hud, KeyCode::GamepadSouth, true);
     hold_frames(&mut hud, 450);
@@ -374,6 +409,10 @@ fn deterministic_smoke() {
     );
     assert_ne!(hud.yaw, yaw);
     pointer(&mut hud, corner, PointerPhase::Up(PointerButton::Primary));
+    assert!(
+        hud.node("dialogue-copy").is_some(),
+        "transparent crest corner dismissed the transmission"
+    );
     click(&mut hud, "crest");
     step(&mut hud, 0);
     assert!(hud.node("dialogue-copy").is_none());
@@ -389,6 +428,7 @@ fn deterministic_smoke() {
     assert!(hud.node("pause-banner").is_some());
     check_filter(&hud, ColorMatrix::grayscale(1.0));
     click(&mut hud, "pause");
+    step(&mut hud, 0);
     click(&mut hud, "strike");
     step(&mut hud, 16);
     assert!(hud.node("pause-banner").is_none());
@@ -451,21 +491,30 @@ fn arena_shader_validates_without_an_adapter() {
         .unwrap();
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 #[test]
-fn metal_offscreen_capture() -> hud::Result<()> {
+fn gpu_offscreen_capture() -> hud::Result<()> {
     use std::{fs, path::Path, sync::mpsc};
 
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+    #[cfg(target_os = "macos")]
+    let (backends, backend) = (wgpu::Backends::METAL, wgpu::Backend::Metal);
+    #[cfg(target_os = "windows")]
+    let (backends, backend) = (wgpu::Backends::DX12, wgpu::Backend::Dx12);
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::METAL,
+        backends,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
+    let folder = std::env::var_os("FRET_PHANTOM_HUD_CAPTURE_DIR");
     let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
-        eprintln!("Skipping Phantom HUD PNG captures: Metal adapter unavailable");
+        assert!(
+            folder.is_none(),
+            "no {backend:?} adapter for the requested capture"
+        );
+        eprintln!("Skipping Phantom HUD PNG captures: {backend:?} adapter unavailable");
         return Ok(());
     };
-    assert_eq!(adapter.get_info().backend, wgpu::Backend::Metal);
+    assert_eq!(adapter.get_info().backend, backend);
     let mut hud = Hud::new()?;
     let mut gpu = gpu::Gpu::new(&adapter, FORMAT, &hud)?;
     let [width, height] = SIZE;
@@ -493,7 +542,6 @@ fn metal_offscreen_capture() -> hud::Result<()> {
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    let folder = std::env::var_os("FRET_PHANTOM_HUD_CAPTURE_DIR");
     let mut capture = |hud: &mut Hud, name: &str| -> hud::Result<Vec<u8>> {
         gpu.draw(hud, &view, SURFACE)?;
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -569,14 +617,33 @@ fn metal_offscreen_capture() -> hud::Result<()> {
     click(&mut hud, "relay");
     step(&mut hud, 690);
     let dialogue = capture(&mut hud, "dialogue_typewriter")?;
+    let copy = hud
+        .tree
+        .visual_bounds(hud.node("dialogue-copy").unwrap())
+        .unwrap();
+    let crop = |top: f32, bottom: f32| {
+        [
+            copy.x.floor() as u32,
+            (copy.y + copy.height * top).floor() as u32,
+            (copy.x + copy.width).ceil() as u32,
+            (copy.y + copy.height * bottom).ceil() as u32,
+        ]
+    };
     let cream = |[r, g, b, _]: [u8; 4]| r > 215 && g > 200 && b > 145;
     assert!(
-        region(&dialogue, [426, 548, 750, 590], cream) > 120,
+        region(&dialogue, crop(0.0, 0.67), cream) > 120,
         "revealed dialogue glyphs"
     );
+    let hidden = crop(0.67, 1.0);
     assert!(
-        region(&dialogue, [426, 607, 750, 627], cream) < 75,
+        region(&dialogue, hidden, cream) < 75,
         "unrevealed dialogue stays empty"
+    );
+    hold_frames(&mut hud, 2_000);
+    let revealed = capture(&mut hud, "dialogue_revealed")?;
+    assert!(
+        region(&revealed, hidden, cream) >= 75,
+        "the same crop contains the completed dialogue"
     );
     key(&mut hud, KeyCode::Character("r".into()), true);
     step(&mut hud, 0);
@@ -598,6 +665,11 @@ fn metal_offscreen_capture() -> hud::Result<()> {
     );
     assert!(hud.node("wheel").is_none());
     let control = hud.node("ult-trigger").unwrap();
+    assert!(
+        !hud.tree.set_focus_in(hud.root(), control),
+        "TRACE resets the finisher cooldown"
+    );
+    advance_to_ready(&mut hud, SURFACE)?;
     assert!(hud.tree.set_focus_in(hud.root(), control));
     key(&mut hud, KeyCode::GamepadSouth, true);
     hold_frames(&mut hud, 700);
@@ -642,7 +714,7 @@ fn metal_offscreen_capture() -> hud::Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn region(
     pixels: &[u8],
     [left, top, right, bottom]: [u32; 4],
@@ -654,4 +726,76 @@ fn region(
         .flat_map(|y| (left..right).map(move |x| (y * width + x) as usize * 4))
         .filter(|&i| matches(pixels[i..i + 4].try_into().unwrap()))
         .count()
+}
+
+#[test]
+fn flagship_live_click_at_minimum_size() -> hud::Result<()> {
+    let screen = UiSurface::Offscreen {
+        width: 960.0,
+        height: 640.0,
+        scale_factor: 1.0,
+    };
+    let mut hud = Hud::new()?;
+    hud.advance(screen, Duration::ZERO)?;
+    click(&mut hud, "relay");
+    hud.advance(screen, Duration::from_millis(16))?;
+    let panel = hud
+        .tree
+        .visual_bounds(hud.node("transmission").unwrap())
+        .unwrap();
+    for name in ["strike", "relay", "pause", "ult-trigger"] {
+        let button = hud.tree.visual_bounds(hud.node(name).unwrap()).unwrap();
+        assert!(
+            panel.y + panel.height <= button.y,
+            "{name} overlaps the transmission"
+        );
+    }
+    let relay = hud.node("relay");
+    let step_here = |hud: &mut Hud, duration| hud.advance(screen, Duration::from_millis(duration));
+    advance_to_ready(&mut hud, screen)?;
+    assert_eq!(hud.tree.focused(), relay);
+    key(&mut hud, KeyCode::Space, true);
+    key(&mut hud, KeyCode::Space, false);
+    hud.advance(screen, Duration::ZERO)?;
+    assert!(hud.node("transmission").is_none());
+    assert_eq!(hud.tree.focused(), relay);
+    let finisher = hud.node("ult-trigger").unwrap();
+    assert!(hud.tree.set_focus_in(hud.root(), finisher));
+    key(&mut hud, KeyCode::GamepadSouth, true);
+    for dt in std::iter::repeat_n(16, 43).chain([11]) {
+        step_here(&mut hud, dt)?;
+    }
+    let charge = hud
+        .tree
+        .state_attr(finisher, "data-progress")
+        .unwrap()
+        .parse::<f64>()?;
+    assert!((charge - 699.0 / 700.0).abs() < 0.001);
+    click(&mut hud, "pause");
+    hud.advance(screen, Duration::ZERO)?;
+    assert!(hud.node("pause-banner").is_some());
+    let hp = text(&hud, "hp-number").to_owned();
+    let strike = center(&hud, hud.node("strike").unwrap());
+    pointer(&mut hud, strike, PointerPhase::Down(PointerButton::Primary));
+    pointer(&mut hud, strike, PointerPhase::Up(PointerButton::Primary));
+    axis(&mut hud, GamepadAxis::RightStickX, 0.9);
+    hud.advance(screen, Duration::ZERO)?;
+    assert_eq!(text(&hud, "hp-number"), hp);
+    assert!(hud.node("wheel").is_none());
+    step_here(&mut hud, 40)?;
+    assert_eq!(hud.ultimates, 0);
+    click(&mut hud, "pause");
+    step_here(&mut hud, 40)?;
+    assert!(hud.node("pause-banner").is_none());
+    assert_eq!(hud.ultimates, 0);
+    assert_eq!(
+        hud.tree
+            .state_attr(finisher, "data-progress")
+            .unwrap()
+            .parse::<f64>()?,
+        0.0
+    );
+    key(&mut hud, KeyCode::GamepadSouth, false);
+    ux_smoke::assert_no_origin_ghost_buttons(&hud.tree);
+    Ok(())
 }

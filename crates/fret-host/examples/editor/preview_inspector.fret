@@ -72,7 +72,7 @@ component MeshSearch(options: List<MeshOption>, ...root: Props<Layout, Paint, A1
                     item_key: mesh.id,
                     skin: MeshEntry,
                     w: .fill,
-                    h: 24dp,
+                    h: 1.5rem * $view.hud_scale,
                     a11y_label: mesh.label,
                 ) as part option
             }
@@ -132,13 +132,14 @@ export component PreviewInspector() {
                                 w: .fill,
                                 h: 96dp,
                                 axis: .y,
+                                overscroll: .contain,
                                 bg: $StudioTokens.surface.input,
                                 a11y_label: "Matching meshes",
                             ) as part results {
                                 stack(w: .fill, h: inventory.result_extent) as part result_rows {
                                     for mesh in @virtual(
                                         asset_picker_rows,
-                                        extent: 24dp,
+                                        extent: 1.5rem,
                                         capacity: 8,
                                         overscan: 1,
                                         when: inventory.result_extent > 0dp,

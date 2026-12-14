@@ -16,7 +16,8 @@ action showcase_palette_dismiss() = "showcase.palette.dismiss"
 action showcase_palette_pick(RowKey) = "showcase.palette.pick"
 
 keymap GalleryShortcuts {
-    @shortcut("Primary+Shift+P", showcase_palette_open)
+    @shortcut("Primary+Shift+P", showcase_palette_open, allow_in_text_input: true)
+    @shortcut("Ctrl+K", showcase_palette_open, allow_in_text_input: true)
 }
 
 export component GalleryCommandPalette(show_trigger: Bool = false) {

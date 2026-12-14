@@ -16,52 +16,6 @@ mod art {
 }
 mod state {
     include!(concat!(env!("OUT_DIR"), "/kingdoms_state.rs"));
-
-    impl Showcase {
-        pub(super) fn browser_keyboard(&mut self, event: InputEvent) -> Result<bool> {
-            let stroke = match &event {
-                InputEvent::KeyDown { stroke, .. } | InputEvent::KeyUp { stroke } => stroke,
-                _ => return self.dispatch(event).map(|response| response.consumed),
-            };
-            let menu_key = match &stroke.key {
-                KeyCode::Arrow(NavDirection::Up | NavDirection::Down)
-                | KeyCode::Enter
-                | KeyCode::Space
-                | KeyCode::Escape
-                | KeyCode::Backspace => true,
-                KeyCode::Character(key) => matches!(
-                    key.as_str(),
-                    "m" | "M"
-                        | "r"
-                        | "R"
-                        | "s"
-                        | "S"
-                        | "q"
-                        | "Q"
-                        | "e"
-                        | "E"
-                        | "1"
-                        | "2"
-                        | "3"
-                        | "4"
-                ),
-                _ => false,
-            };
-            if menu_key && !stroke.modifiers.shortcut() {
-                // A command must not also activate a previously focused canvas button.
-                if let InputEvent::KeyDown {
-                    stroke,
-                    repeat: false,
-                } = event
-                {
-                    self.handle_key(stroke.key);
-                }
-                Ok(true)
-            } else {
-                self.dispatch(event).map(|response| response.consumed)
-            }
-        }
-    }
 }
 mod gpu {
     include!(concat!(env!("OUT_DIR"), "/kingdoms_gpu.rs"));
@@ -156,7 +110,8 @@ impl BrowserKingdoms {
         repeat: bool,
     ) -> Result<bool, JsError> {
         self.0
-            .browser_keyboard(game_input::keyboard(key, code, modifiers, down, repeat))
+            .dispatch(game_input::keyboard(key, code, modifiers, down, repeat))
+            .map(|response| response.consumed)
             .map_err(error)
     }
 

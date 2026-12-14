@@ -121,7 +121,14 @@ pub(super) fn refresh(ui: &mut HostedSurface) {
                     ("id".into(), u64::from(id.0).into()),
                     ("label".into(), label.into()),
                     ("disabled".into(), (!enabled).into()),
-                    ("shortcut".into(), UiValue::Null),
+                    (
+                        "shortcut".into(),
+                        ui.tree
+                            .effective_command_shortcut(id, &context)
+                            .map_or(UiValue::Null, |chord| {
+                                chord.label(ui.tree.shortcut_platform()).as_str().into()
+                            }),
+                    ),
                 ]
                 .into_iter()
                 .collect(),

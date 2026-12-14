@@ -64,7 +64,6 @@ export component SearchInput(
                 align_x: .center,
                 align_y: .center,
                 radius: $AppTokens.radius.xs,
-                cursor: disabled ? .auto : .pointer,
                 hit: .opaque,
                 a11y_label: clear_label,
                 disabled: disabled,

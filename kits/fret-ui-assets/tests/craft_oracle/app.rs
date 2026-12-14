@@ -98,7 +98,7 @@ export component Scene() {
             .contains(SemanticsFlags::DISABLED)
     );
     assert!(disabled_style.opacity < enabled_style.opacity);
-    assert_eq!(enabled_style.cursor, Some(CursorIcon::Pointer));
+    assert_eq!(enabled_style.cursor, Some(CursorIcon::Default));
     assert_ne!(disabled_style.cursor, Some(CursorIcon::Pointer));
 
     let destructive = only(

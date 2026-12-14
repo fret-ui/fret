@@ -13,8 +13,8 @@ use std::{
 
 use fret_base::{BaseRuntime, UiSurfaceRuntime};
 use fret_core::{
-    FrameClockSample, InputEvent, InputResponse, NodeId, PointerButton, PointerId, SeatId,
-    UiAction, UiTree,
+    FrameClockSample, InputEvent, InputResponse, KeyCode, KeyStroke, Modifiers, NodeId,
+    PointerButton, PointerId, SeatId, UiAction, UiTree,
     input::{PointerPhase, UiCue},
     layout::{LayoutPass, ViewportMetrics},
     observe::{CoreFrameStats, SnapshotMode, UiObserver, UiSnapshot},
@@ -123,6 +123,36 @@ pub enum TestError {
         actual: u64,
         limit: u64,
     },
+}
+
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct ClickOptions {
+    pub button: PointerButton,
+    pub modifiers: Modifiers,
+    pub warn_if_missed: bool,
+}
+
+impl Default for ClickOptions {
+    fn default() -> Self {
+        Self {
+            button: PointerButton::Primary,
+            modifiers: Modifiers::default(),
+            warn_if_missed: true,
+        }
+    }
+}
+
+impl ClickOptions {
+    pub fn with_button(mut self, button: PointerButton) -> Self {
+        self.button = button;
+        self
+    }
+
+    pub fn with_modifiers(mut self, modifiers: Modifiers) -> Self {
+        self.modifiers = modifiers;
+        self
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -680,7 +710,52 @@ impl FretTester {
     }
 
     pub fn click(&mut self, finder: &Finder<'_>, warn_if_missed: bool) -> Result<(), TestError> {
-        self.drag_steps(finder, &[], warn_if_missed)
+        let root = self.root();
+        self.click_with_options(
+            finder,
+            ClickOptions {
+                warn_if_missed,
+                modifiers: self.tree.input_modifiers_for_seat(root, SeatId::PRIMARY),
+                ..ClickOptions::default()
+            },
+        )
+    }
+
+    pub fn find_all(&self, finder: &Finder<'_>) -> Vec<NodeId> {
+        finder.find_all(&self.snapshot())
+    }
+
+    pub fn click_with_options(
+        &mut self,
+        finder: &Finder<'_>,
+        options: ClickOptions,
+    ) -> Result<(), TestError> {
+        let point = self.gesture_point(finder, options.warn_if_missed)?;
+        self.click_at(point, options);
+        Ok(())
+    }
+
+    fn click_at(&mut self, point: [f32; 2], options: ClickOptions) {
+        let root = self.root();
+        let previous = self.tree.input_modifiers_for_seat(root, SeatId::PRIMARY);
+        let set_modifiers = |this: &mut Self, modifiers| {
+            this.dispatch(InputEvent::KeyUp {
+                stroke: KeyStroke::logical(KeyCode::Modifier, modifiers),
+            });
+        };
+        if options.modifiers != previous {
+            set_modifiers(self, options.modifiers);
+        }
+        for phase in [
+            PointerPhase::Move([0.0, 0.0]),
+            PointerPhase::Down(options.button),
+            PointerPhase::Up(options.button),
+        ] {
+            self.dispatch(phase.at(PointerId::Mouse, point));
+        }
+        if options.modifiers != previous {
+            set_modifiers(self, previous);
+        }
     }
 
     pub fn drag(
@@ -718,10 +793,13 @@ impl FretTester {
     }
 
     fn gesture_point(&self, finder: &Finder<'_>, check: bool) -> Result<[f32; 2], TestError> {
-        let matches = finder.find(&self.snapshot());
+        let snapshot = self.snapshot();
+        let matches = finder.find_all(&snapshot);
         let [target] = matches.as_slice() else {
+            let visible =
+                semantics::visible_paths(&snapshot, &self.tree, self.viewport.size, &matches);
             return Err(TestError::Ambiguous {
-                finder: format!("{finder:?}"),
+                finder: format!("{visible}\n{finder:?}"),
                 matches: matches.len(),
             });
         };
@@ -740,27 +818,34 @@ impl FretTester {
             bounds.y + bounds.height * 0.5,
         ];
         let start = [x, y];
+        if !semantics::has_area(bounds) || !start.into_iter().all(f32::is_finite) {
+            return Err(TestError::Missed {
+                node: target,
+                point: start,
+                hit: None,
+            });
+        }
+        // An active drag keeps routing pointer events after it releases pointer capture.
+        if self
+            .tree
+            .drag_session()
+            .is_some_and(|drag| drag.pointer() == pointer)
+        {
+            return Err(TestError::Missed {
+                node: target,
+                point: start,
+                hit: self.tree.drag_over().map(|(node, _)| node),
+            });
+        }
+        // A new press cannot take over an existing gesture, even on the same node.
+        if let Some(capture) = self.tree.pointer_capture(pointer) {
+            return Err(TestError::Missed {
+                node: target,
+                point: start,
+                hit: Some(capture.target),
+            });
+        }
         if check {
-            // An active drag keeps routing pointer events after it releases pointer capture.
-            if self
-                .tree
-                .drag_session()
-                .is_some_and(|drag| drag.pointer() == pointer)
-            {
-                return Err(TestError::Missed {
-                    node: target,
-                    point: start,
-                    hit: self.tree.drag_over().map(|(node, _)| node),
-                });
-            }
-            // A new press cannot take over an existing gesture, even on the same node.
-            if let Some(capture) = self.tree.pointer_capture(pointer) {
-                return Err(TestError::Missed {
-                    node: target,
-                    point: start,
-                    hit: Some(capture.target),
-                });
-            }
             let [width, height] = self.viewport.size;
             let hit = ((0.0..width).contains(&x) && (0.0..height).contains(&y))
                 .then(|| self.tree.hit_test(self.root, [x, y]))
@@ -771,7 +856,7 @@ impl FretTester {
                     .filter(|_| id != self.root && !self.tree.layers().is_layer_root(id))
             })
             .any(|id| id == target);
-            if bounds.width <= 0.0 || bounds.height <= 0.0 || !hits_target {
+            if !hits_target {
                 return Err(TestError::Missed {
                     node: target,
                     point: start,

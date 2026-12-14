@@ -174,7 +174,7 @@ export component DualShowcase() {
                 border: { width: 1dp, color: $StudioTokens.border.subtle },
                 radius: $StudioTokens.radius.sm,
             ) {
-                StudioGallery()
+                StudioGallery(live_sync: live_sync, project_name: committed_settings.name)
             }
         }
         GalleryCommandPalette()

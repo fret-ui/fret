@@ -96,8 +96,13 @@ export component CommandPalette(
             ) as export part input: Skin<Paint, Typography> {
                 on submit => emit self::submit()
             }
-            scroll_view(w: 1fr, h: clamp(24dp, .fit, 176dp), axis: .y, focusable: false)
-                as export part results: Skin<Paint> {
+            scroll_view(
+                w: 1fr,
+                h: clamp(24dp, .fit, 176dp),
+                axis: .y,
+                overscroll: .contain,
+                focusable: false,
+            ) as export part results: Skin<Paint> {
                 if let items = commands {
                     for command in items key command.id {
                         row &option(

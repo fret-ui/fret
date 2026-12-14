@@ -16,6 +16,66 @@ use super::{
 use crate::{craft_harness::only, fixtures::keyed, palette::registry_palette};
 
 #[test]
+fn visual_qa_switch_radii_follow_theme_and_inset() {
+    let mut ui = mount_with_declarations(
+        "app",
+        "light",
+        &["Switch"],
+        "theme square for AppTokens { radius { md = 0dp } }",
+        r#"
+        Switch(key: "rounded", label: "Rounded switch")
+        Switch(key: "square", label: "Square switch") @theme(apply: square)
+        "#,
+        DataStore::new(),
+    );
+    settle(&mut ui);
+    let radii = |key| {
+        let root = keyed(&ui, key);
+        ["switch_track", "switch_thumb"].map(|part| {
+            let node = ui.tree.find_by_key(root, part).unwrap();
+            let rect = visual(&ui, node);
+            let radius = quad(&ui, rect)
+                .2
+                .map_or(0.0, |paint| paint.corners.top_left);
+            (rect, radius)
+        })
+    };
+    let [(track, outer), (thumb, inner)] = radii("rounded");
+    let inset = thumb.x - track.x;
+    assert!(outer > 0.0 && inner > 0.0 && inset > 0.0);
+    assert!(inner <= (outer - inset).max(0.0) + 0.01);
+    let [(_, outer), (_, inner)] = radii("square");
+    assert_eq!([outer, inner], [0.0; 2]);
+}
+
+#[test]
+fn imported_pill_theme_keeps_explicit_overrides_and_respects_square_corners() {
+    let mut ui = mount_with_declarations(
+        "app",
+        "light",
+        &["Avatar"],
+        r#"
+        theme square for AppTokens { radius { md = 0dp } }
+        theme custom_pill for AppTokens { radius { pill = 3dp } }
+        "#,
+        r#"
+        Avatar(key: "rounded", label: "Rounded", initials: "R")
+        Avatar(key: "square", label: "Square", initials: "S") @theme(apply: square)
+        Avatar(key: "custom", label: "Custom", initials: "C") @theme(apply: custom_pill)
+        "#,
+        DataStore::new(),
+    );
+    settle(&mut ui);
+    let radius = |key| {
+        let rect = visual(&ui, keyed(&ui, key));
+        quad(&ui, rect).2.map_or(0.0, |ink| ink.corners.top_left)
+    };
+    assert!(radius("rounded") > 3.0 * SCALE);
+    assert_eq!(radius("square"), 0.0);
+    assert_eq!(radius("custom"), 3.0 * SCALE);
+}
+
+#[test]
 fn visual_qa_rounded_corner_clearance_data_table_and_grid() {
     const BODY: &str = r#"
 DataTable(

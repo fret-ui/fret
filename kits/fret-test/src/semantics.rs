@@ -1,10 +1,11 @@
 use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
+    fmt::Write as _,
     iter::successors,
 };
 
 use fret_core::{
-    NodeId, PseudoState,
+    NodeId, PseudoState, UiTree,
     observe::{SnapshotNode, UiSnapshot},
     semantics::{SemanticsActions, SemanticsFlags, SemanticsRole},
 };
@@ -43,6 +44,23 @@ impl Finder<'_> {
             .collect()
     }
 
+    /// Finds nodes in visual reading order, with preorder breaking equal-position ties.
+    pub fn find_all(&self, snapshot: &UiSnapshot) -> Vec<NodeId> {
+        let nodes: HashMap<_, _> = snapshot.nodes.iter().map(|node| (node.id, node)).collect();
+        let mut matches: Vec<_> = snapshot
+            .nodes
+            .iter()
+            .filter(|node| self.matches(node, &nodes))
+            .collect();
+        matches.sort_by(|a, b| {
+            a.bounds
+                .y
+                .total_cmp(&b.bounds.y)
+                .then_with(|| a.bounds.x.total_cmp(&b.bounds.x))
+        });
+        matches.into_iter().map(|node| node.id).collect()
+    }
+
     fn matches(&self, node: &SnapshotNode, nodes: &HashMap<NodeId, &SnapshotNode>) -> bool {
         match self {
             Self::Id(id) => node.id == *id,
@@ -62,6 +80,120 @@ impl Finder<'_> {
             }
         }
     }
+}
+
+pub(crate) fn has_area(bounds: Rect) -> bool {
+    [bounds.x, bounds.y, bounds.width, bounds.height]
+        .into_iter()
+        .all(f32::is_finite)
+        && bounds.width > 0.0
+        && bounds.height > 0.0
+}
+
+pub(crate) fn visible_in(tree: &UiTree, node: NodeId, bounds: Rect, [w, h]: [f32; 2]) -> bool {
+    if !has_area(bounds) || !tree.eligibility(node).is_painted() {
+        return false;
+    }
+    let Some(mut bounds) = bounds.intersection(Rect::new(0.0, 0.0, w, h)) else {
+        return false;
+    };
+    let mut current = node;
+    while !tree.layers().is_layer_root(current) {
+        let Some(parent) = tree.parent(current) else {
+            break;
+        };
+        let axes = tree.clip_axes(parent);
+        if axes != [false; 2] {
+            let clip = tree.layout_box_model(parent).and_then(|boxes| {
+                let border = boxes.border;
+                let padding = boxes.padding;
+                tree.visual_rect(
+                    parent,
+                    Rect::new(
+                        padding.x - border.x,
+                        padding.y - border.y,
+                        padding.width,
+                        padding.height,
+                    ),
+                )
+            });
+            let Some(mut clip) = clip else { return false };
+            // A one-axis clip leaves the other dimension of the subject intact.
+            if !axes[0] {
+                clip.x = bounds.x;
+                clip.width = bounds.width;
+            }
+            if !axes[1] {
+                clip.y = bounds.y;
+                clip.height = bounds.height;
+            }
+            let Some(visible) = bounds.intersection(clip) else {
+                return false;
+            };
+            bounds = visible;
+        }
+        current = parent;
+    }
+    has_area(bounds)
+}
+
+pub(crate) fn visible_paths(
+    snapshot: &UiSnapshot,
+    tree: &UiTree,
+    viewport: [f32; 2],
+    matches: &[NodeId],
+) -> String {
+    let nodes: HashMap<_, _> = snapshot.nodes.iter().map(|node| (node.id, node)).collect();
+    let name = |node: &SnapshotNode| {
+        node.key
+            .as_deref()
+            .or(node.semantics.test_id.as_deref())
+            .or(node.semantics.label.as_deref())
+            .unwrap_or_default()
+            .chars()
+            .take(48)
+            .collect::<String>()
+    };
+    let mut details = String::from("Visible labels and paths:\n");
+    for node in snapshot
+        .nodes
+        .iter()
+        .filter(|node| {
+            (visible_in(tree, node.id, node.bounds, viewport) || matches.contains(&node.id))
+                && (node.semantics.label.is_some()
+                    || node.key.is_some()
+                    || node.semantics.test_id.is_some())
+        })
+        .take(24)
+    {
+        let mut path: Vec<_> = successors(Some(node), |node| nodes.get(&node.parent?).copied())
+            .take(nodes.len())
+            .map(name)
+            .filter(|name| !name.is_empty())
+            .take(8)
+            .collect();
+        path.reverse();
+        let label: String = node
+            .semantics
+            .label
+            .as_deref()
+            .unwrap_or_default()
+            .chars()
+            .take(48)
+            .collect();
+        let _ = writeln!(
+            details,
+            "{:?} {label:?} /{}{}",
+            node.semantics.role,
+            path.join("/"),
+            if visible_in(tree, node.id, node.bounds, viewport) {
+                ""
+            } else {
+                " (matched, hidden)"
+            },
+        );
+    }
+    details
 }
 
 /// Checks structure, focus, relationships, test IDs, numeric ranges, and redaction in a public snapshot.

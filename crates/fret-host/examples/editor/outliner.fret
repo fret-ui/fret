@@ -1,7 +1,7 @@
 @fret(1)
 import { Icon, Icons } from "@fret_ui/icons"
 
-import { StudioTokens } from "@fret_ui/studio/themes"
+import { StudioDensityTokens, StudioTokens } from "@fret_ui/studio/themes"
 
 export {
     studio_dark as dark,
@@ -18,6 +18,8 @@ struct RenameRequest {
     label: String
 }
 
+action editor_context(String) = "editor.context"
+
 action commit_rename(RenameRequest) = "editor.outliner_commit"
 
 action visibility(String) = "editor.outliner_eye"
@@ -25,6 +27,10 @@ action visibility(String) = "editor.outliner_eye"
 action lock(String) = "editor.outliner_lock"
 
 action layer(String) = "editor.outliner_layer"
+
+fn outliner_row_height(density: Length, text_scale: Number, hud_scale: Number) -> Number {
+    max(density / 1dp, 1.4 * 16 * text_scale + 6) * hud_scale
+}
 
 skin RowSkin {
     color: $StudioTokens.text.primary
@@ -74,7 +80,11 @@ component Outline() wraps headless::TreeView {
         value <=> outliner_selection,
         selection_mode: "multiple",
         row_template: "EditorOutlinerRow",
-        row_height: 22,
+        row_height: outliner_row_height(
+            $StudioDensityTokens.density.row,
+            $view.text_a11y_scale,
+            $view.hud_scale,
+        ),
         row_capacity: 160,
         drag_kind: 1179796820,
     ) {
@@ -102,7 +112,11 @@ component Outline() wraps headless::TreeView {
                 "",
                 key: "outline-sticky",
                 w: .fill,
-                h: 22dp,
+                h: outliner_row_height(
+                    $StudioDensityTokens.density.row,
+                    $view.text_a11y_scale,
+                    $view.hud_scale,
+                ) * 1px,
                 anchor: .top_start,
                 bg: $StudioTokens.surface.section,
                 font_weight: 600,
@@ -118,8 +132,19 @@ export component EditorOutlinerRow() {
     state row_key: String = ""
     state label: String = ""
 
-    row(key: "outline-row", w: .fill, h: 22dp, align_y: .center, skin: RowSkin, a11y_label: label)
-        as export part item: Skin<Paint> {
+    row(
+        key: "outline-row",
+        w: .fill,
+        h: outliner_row_height(
+            $StudioDensityTokens.density.row,
+            $view.text_a11y_scale,
+            $view.hud_scale,
+        ) * 1px,
+        align_y: .center,
+        skin: RowSkin,
+        a11y_label: label,
+    ) as export part item: Skin<Paint> {
+        on context_menu => emit editor_context("outliner")
         stack(w: 0dp, h: .fill, hit: .none, a11y: .decorative) as export part indent: Skin<Paint> {
             frame(key: "indent-guides", w: .fill, h: .fill, hit: .none, a11y: .decorative)
         }
@@ -133,7 +158,10 @@ export component EditorOutlinerRow() {
                 a11y: .decorative,
                 hit: .none,
             ) @visual_from(&fold, .open) {
-                when .open { rotate: 90deg }
+                when .open {
+                    rotate: 90deg
+                    when .rtl { rotate: -90deg }
+                }
             }
         }
         stack(w: 1fr, h: .fill) {

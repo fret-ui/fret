@@ -221,7 +221,8 @@ mod tests {
                         node("details-toggle"),
                         node("details-status"),
                     );
-                    let label = ui.tree.children(toggle)[0];
+                    let track = node("details-track");
+                    let label = node("details-label");
                     let page = mount.named_node("settings_page").unwrap();
 
                     for checked in [false, true] {
@@ -237,6 +238,7 @@ mod tests {
                             (heading, page),
                             (trigger, page),
                             (status, page),
+                            (bounds(track), label_box),
                             (bounds(label), label_box),
                         ] {
                             assert!(

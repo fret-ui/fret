@@ -30,6 +30,14 @@ use super::{
 };
 
 pub fn capture_headless_suite(out_dir: &Path) -> Result<()> {
+    capture_suite(out_dir, SIZE, false)
+}
+
+pub fn capture_ux(out_dir: &Path) -> Result<()> {
+    capture_suite(out_dir, [960, 540], true)
+}
+
+fn capture_suite(out_dir: &Path, size: [u32; 2], compact: bool) -> Result<()> {
     std::fs::create_dir_all(out_dir)?;
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -42,18 +50,25 @@ pub fn capture_headless_suite(out_dir: &Path) -> Result<()> {
     let mut gpu = Gpu::new(&adapter, wgpu::TextureFormat::Rgba8UnormSrgb, &app)?;
 
     let surface = UiSurface::Offscreen {
-        width: SIZE[0] as f32,
-        height: SIZE[1] as f32,
+        width: size[0] as f32,
+        height: size[1] as f32,
         scale_factor: 1.0,
     };
 
     let mut snap = |app: &mut Showcase, name: &str| -> Result<()> {
         app.advance(surface, Duration::from_millis(16))?;
         let path = out_dir.join(name);
-        gpu.render_to_png(app, SIZE, 1.0, &path)?;
+        gpu.render_to_png(app, size, 1.0, &path)?;
         eprintln!("Captured {}", path.display());
         Ok(())
     };
+
+    if compact {
+        app.enter_main_menu_settled();
+        snap(&mut app, "three-kingdoms-menu.png")?;
+        app.open_subscreen(0);
+        return snap(&mut app, "three-kingdoms-equipment.png");
+    }
 
     // 1. Overworld map
     app.enter_overworld();
@@ -268,6 +283,9 @@ impl App {
     }
 }
 
+#[path = "../support/native_gamepad.rs"]
+mod native_gamepad;
+
 impl ApplicationHandler for App {
     fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
         if self.window.is_none() {
@@ -302,10 +320,26 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
-        let deadline = self
-            .window
-            .as_ref()
-            .and_then(|window| window.redraw_deadline(Instant::now()));
+        let Some(window) = &mut self.window else {
+            return;
+        };
+        for _ in 0..32 {
+            let Some(event) = window.gamepads.next_input() else {
+                break;
+            };
+            if window.window.has_focus()
+                && let Err(error) = window.dispatch(event)
+            {
+                self.stop(event_loop, error);
+                return;
+            }
+        }
+        let now = Instant::now();
+        let deadline = window
+            .redraw_deadline(now)
+            .into_iter()
+            .chain(window.gamepads.poll_deadline(now))
+            .min();
         event_loop.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
@@ -357,6 +391,7 @@ struct MenuWindow {
     present: PresentSchedule,
     cursor: Option<[f32; 2]>,
     modifiers: Modifiers,
+    gamepads: native_gamepad::Gamepads,
 }
 
 impl MenuWindow {
@@ -408,6 +443,7 @@ impl MenuWindow {
             present: PresentSchedule::default(),
             cursor: None,
             modifiers: Modifiers::default(),
+            gamepads: native_gamepad::Gamepads::new(),
         })
     }
 

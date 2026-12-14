@@ -1,7 +1,7 @@
 @fret(1)
 import { StudioTokens } from "../themes/dark.fret"
 
-import { AssetPickerPopover, AssetPickerRow } from "./asset_picker_popover.fret"
+import { AssetPickerItem, AssetPickerPopover, AssetPickerRow } from "./asset_picker_popover.fret"
 
 import { PropertyGroup, PropertyRow } from "./property_row.fret"
 
@@ -21,6 +21,7 @@ export struct PreviewInventory {
     status: PreviewAssetStatus = .Empty
     can_clear: Bool = false
     options: List<PreviewAsset> = []
+    inline_items: List<AssetPickerItem>? = null
 }
 
 export component PreviewAssetRow(
@@ -59,7 +60,8 @@ export component PreviewInspector(
                         label: "Preview Mesh",
                         reference: inventory.label,
                         can_clear: inventory.can_clear,
-                        empty: len(inventory.options) == 0,
+                        empty: len(inventory.options) == 0 && len(inventory.inline_items ?? []) == 0,
+                        items: inventory.inline_items,
                     ) as export part picker = content: Skin<Paint> {
                         on open => emit self::open()
                         on dismiss => emit self::dismiss()
@@ -67,8 +69,20 @@ export component PreviewInspector(
                         on clear => emit self::clear()
                         on search(query) => emit self::search(query)
                         fill results {
+                            for item in inventory.inline_items ?? [] key item.id {
+                                AssetPickerRow(
+                                    row_key: item.id,
+                                    label: item.label,
+                                    disabled: item.disabled,
+                                ) as part option = item {
+                                    on choose(key) => emit self::pick(key)
+                                }
+                            }
                             for asset in inventory.options key asset.id {
-                                PreviewAssetRow(asset: asset) as part option
+                                AssetPickerRow(row_key: asset.id, label: asset.label)
+                                    as part option = item {
+                                    on choose(key) => emit self::pick(key)
+                                }
                             }
                         }
                     }

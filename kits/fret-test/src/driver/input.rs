@@ -1,10 +1,10 @@
 use fret_core::{
-    InputEvent, InputResponse, KeyCode, KeyStroke, Modifiers, PointerId, input::PointerPhase,
-    text::Utf16Range,
+    InputEvent, InputResponse, KeyCode, KeyStroke, Modifiers, PointerId, SeatId,
+    input::PointerPhase, text::Utf16Range,
 };
 
 use super::CaptureId;
-use crate::{FretTester, TestError};
+use crate::{ClickOptions, FretTester, TestError};
 
 /// Coordinate and keyboard operations sharing one single-use capture lease.
 #[derive(Debug)]
@@ -30,7 +30,24 @@ impl FretTester {
 
 impl CapturedInput<'_> {
     pub fn click(self, point: [f32; 2]) -> Result<(), TestError> {
-        self.drag(point, &[])
+        let root = self.tester.root();
+        let options = ClickOptions::default().with_modifiers(
+            self.tester
+                .tree
+                .input_modifiers_for_seat(root, SeatId::PRIMARY),
+        );
+        self.click_with_options(point, options)
+    }
+
+    pub fn click_with_options(
+        self,
+        point: [f32; 2],
+        options: ClickOptions,
+    ) -> Result<(), TestError> {
+        self.tester.claim_capture(self.id)?;
+        self.check_point(point)?;
+        self.tester.click_at(point, options);
+        Ok(())
     }
 
     /// Applies logical deltas within one gesture. A captured pointer can leave the surface.

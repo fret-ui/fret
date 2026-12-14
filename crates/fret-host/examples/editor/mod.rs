@@ -64,13 +64,12 @@ use vector::CanvasEditors;
 
 pub(super) type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-#[cfg(test)]
-fn with_workbench_stack(test: fn() -> Result<()>) -> Result<()> {
-    // Debug builds of the nested workbench blueprints can exhaust libtest's 2 MiB stack.
+fn with_workbench_stack(run: impl FnOnce() -> Result<()> + Send + 'static) -> Result<()> {
+    // Debug builds of the nested workbench blueprints need more than the default stack.
     let thread = std::thread::Builder::new()
         .name("editor-workbench".into())
         .stack_size(8 * 1024 * 1024)
-        .spawn(move || test().map_err(|error| error.to_string()))?;
+        .spawn(move || run().map_err(|error| error.to_string()))?;
     match thread.join() {
         Ok(result) => Ok(result?),
         Err(panic) => std::panic::resume_unwind(panic),
@@ -246,7 +245,8 @@ struct Workspace {
     selected: Vec<TargetId>,
     outliner_selection: Option<UiValue>,
     active: usize,
-    undo_count: usize,
+    pending_rename: Option<RowKey>,
+    close_decision: Option<CloseDecision>,
     preview_replays: VecDeque<HistoryDirection>,
     refresh_after_preview_replay: bool,
     studio: Studio,
@@ -368,6 +368,7 @@ impl Workspace {
         let UiAction::Trigger {
             action,
             payload,
+            command_context,
             source,
             source_kind,
             ..
@@ -376,6 +377,13 @@ impl Workspace {
             return Ok(());
         };
         let outliner_key = || RowKey::from_focus_key(payload.as_ref()?.as_str()?);
+        let context_row = || {
+            let view = self.hierarchy.view();
+            std::iter::successors(Some(command_context.as_ref()?.target()), |&node| {
+                ui.tree.parent(node)
+            })
+            .find_map(|node| view.row_typed_key(node).cloned())
+        };
         match ui.store.action_interner().resolve(action) {
             Some("editor.outliner_commit") => {
                 if let Some(fields) = payload.as_ref().and_then(UiValue::as_object)
@@ -391,17 +399,25 @@ impl Workspace {
                 }
             }
             Some("editor.rename") => {
-                if let Some(key) = payload.as_ref().and_then(RowKey::from_value) {
-                    self.hierarchy.start_rename(ui, &key);
+                if let Some(key) = payload
+                    .as_ref()
+                    .and_then(RowKey::from_value)
+                    .or_else(context_row)
+                {
+                    if self.studio.context_menu_mounted(&ui.tree) {
+                        self.pending_rename = Some(key);
+                    } else {
+                        self.hierarchy.start_rename(ui, &key);
+                    }
                 }
             }
-            Some("editor.delete") => self.delete(
-                ui,
-                payload
-                    .as_ref()
-                    .and_then(UiValue::as_list)
-                    .unwrap_or_default(),
-            )?,
+            Some("editor.delete") => {
+                if let Some(keys) = payload.as_ref().and_then(UiValue::as_list) {
+                    self.delete(ui, keys)?;
+                } else if let Some(key) = context_row() {
+                    self.delete(ui, &[key.to_value()])?;
+                }
+            }
             Some("editor.outliner_eye") => {
                 if let Some(index) = outliner_key().as_ref().and_then(lists::object_index)
                     && self.document.toggle_visibility(index)?
@@ -429,6 +445,33 @@ impl Workspace {
                 self.camera = Camera::default();
                 self.camera.snap = self.snap(ui);
                 self.scene_dirty = true;
+            }
+            Some("editor.menu_check") => {
+                if let Some(fields) = payload.as_ref().and_then(UiValue::as_object)
+                    && let Some(id) = studio::snap_action(ui)
+                    && fields.get("key").and_then(UiValue::as_u64) == Some(u64::from(id.0))
+                    && let Some(checked) = fields.get("checked").and_then(UiValue::as_bool)
+                    && let Some(path) = self
+                        .mount
+                        .local_path(self.mount.root_instance(), "editor_snap")
+                {
+                    let canonical = UiValue::Bool(checked);
+                    let _ = ui.store.set(path, canonical.clone());
+                    self.update_snap(ui);
+                    if let Some(key) = edit_key
+                        && let Some(revision) = ui.store.revision(path)
+                    {
+                        ui.controls.acknowledge_write(
+                            &mut ui.tree,
+                            &mut ui.store,
+                            key,
+                            fret_base::WriteOutcome::Accepted {
+                                canonical,
+                                revision,
+                            },
+                        );
+                    }
+                }
             }
             Some("editor.toggle_snap") => {
                 let value = !self.snap(ui);
@@ -493,6 +536,24 @@ impl Workspace {
                                 revision,
                             },
                         );
+                    }
+                }
+            }
+            Some("editor.resolve_close") => {
+                if ui
+                    .store
+                    .find_path("editor.close_pending")
+                    .and_then(|path| ui.store.get(path))
+                    .and_then(UiValue::as_bool)
+                    == Some(true)
+                {
+                    self.close_decision = match payload.as_ref().and_then(UiValue::as_str) {
+                        Some("discard") => Some(CloseDecision::Allow),
+                        Some("cancel") => Some(CloseDecision::Cancel),
+                        _ => None,
+                    };
+                    if self.close_decision.is_some() {
+                        set_value(&mut ui.store, "editor.close_pending", false.into());
                     }
                 }
             }
@@ -627,12 +688,9 @@ impl Workspace {
     }
 
     fn update_history_label(&mut self, ui: &mut HostedSurface) {
-        let count = self.document.history.undo_len();
-        self.studio.update_history_availability(count);
-        if self.undo_count == count {
+        if !self.studio.update_history_availability(&self.document) {
             return;
         }
-        self.undo_count = count;
         self.studio.refresh_menu_bar(ui, self.camera.snap);
         self.studio.refresh_toolbar(ui);
     }
@@ -743,6 +801,9 @@ struct Editor {
     preview_floating: bool,
     dock_items: Option<docking::PaneItems>,
     proxy: Option<HostEventProxy>,
+    pending_close: Option<ClosePlan>,
+    #[cfg(test)]
+    close_events: Vec<HostEvent>,
     smoke: Option<SmokeRun>,
     popup_in_owner: bool,
     frame_started: Option<Instant>,
@@ -818,7 +879,8 @@ impl Editor {
             selected,
             outliner_selection: None,
             active: 0,
-            undo_count: 0,
+            pending_rename: None,
+            close_decision: None,
             preview_replays: VecDeque::new(),
             refresh_after_preview_replay: false,
             studio,
@@ -869,6 +931,9 @@ impl Editor {
             preview_floating: false,
             dock_items: None,
             proxy: None,
+            pending_close: None,
+            #[cfg(test)]
+            close_events: Vec::new(),
             smoke: None,
             popup_in_owner: false,
             frame_started: None,
@@ -920,6 +985,11 @@ impl Editor {
         input: SurfaceFrameInput,
         text: &mut TextLayoutCache,
     ) -> Result<()> {
+        set_value(
+            &mut ui.store,
+            "editor.close_pending",
+            self.pending_close.is_some().into(),
+        );
         self.workspace.update_snap(ui);
         self.workspace.update_history_label(ui);
         if ui.tree.bounds(ui.root).is_none_or(|bounds| {
@@ -930,6 +1000,11 @@ impl Editor {
         self.workspace.assets.cancel_lost_marquee(&mut ui.tree);
         let elapsed = Duration::from_secs_f32(input.delta_seconds.max(0.0));
         self.workspace.hierarchy.prepare(ui, elapsed)?;
+        if !self.workspace.studio.context_menu_mounted(&ui.tree)
+            && let Some(key) = self.workspace.pending_rename.take()
+        {
+            self.workspace.hierarchy.start_rename(ui, &key);
+        }
         Ok(())
     }
 
@@ -967,8 +1042,7 @@ impl Editor {
             eprintln!("editor: the Scene pane stays open while the editor is running");
             CloseDecision::Cancel
         } else if dirty && (reason == CloseReason::SessionExit || closes_document) {
-            eprintln!("editor: close canceled; use File > Set save point first");
-            CloseDecision::Cancel
+            CloseDecision::Defer
         } else {
             CloseDecision::Allow
         }
@@ -1318,8 +1392,19 @@ impl HostApp for Editor {
         let mut commands = Vec::new();
         match id {
             SCENE => {
-                return report(self.workspace.actions(ui, event, response, clipboard))
+                commands = report(self.workspace.actions(ui, event, response, clipboard))
                     .unwrap_or_default();
+                if let Some(decision) = self.workspace.close_decision.take()
+                    && let Some(plan) = self.pending_close.take()
+                {
+                    let event = HostEvent::ResolveClose { plan, decision };
+                    if let Some(proxy) = &self.proxy {
+                        let _ = proxy.send_event(event);
+                    } else {
+                        #[cfg(test)]
+                        self.close_events.push(event);
+                    }
+                }
             }
             PREVIEW => {
                 report(
@@ -1498,7 +1583,24 @@ impl HostApp for Editor {
     }
 
     fn on_close(&mut self, plan: &ClosePlan, reason: CloseReason) -> CloseDecision {
-        self.close_decision(plan.surfaces(), reason)
+        let decision = self.close_decision(plan.surfaces(), reason);
+        if decision == CloseDecision::Defer {
+            if let Some(pending) = &self.pending_close {
+                return if pending == plan {
+                    CloseDecision::Defer
+                } else {
+                    CloseDecision::Cancel
+                };
+            }
+            self.pending_close = Some(plan.clone());
+            if let Some(proxy) = &self.proxy {
+                let _ = proxy.send_event(HostEvent::Commands(vec![
+                    HostCommand::Show(SCENE),
+                    HostCommand::Redraw(SCENE),
+                ]));
+            }
+        }
+        decision
     }
 }
 
@@ -1599,7 +1701,6 @@ fn route_editor_binding(
     Some(path)
 }
 
-const STUDIO_REGISTRY: &[(&str, &str)] = &[("studio", "fret-ui-studio")];
 const EDITOR_REGISTRIES: &[(&str, &str)] = &[
     ("app", "fret-ui-app"),
     ("studio", "fret-ui-studio"),
@@ -1609,7 +1710,7 @@ fn compile_editor(source: &str) -> Result<UiBlueprint> {
     package::compile(
         "editor.fret",
         &[("editor.fret", source)],
-        STUDIO_REGISTRY,
+        EDITOR_REGISTRIES,
         &[fret_grid::DATA_GRID_TAG],
     )
 }
@@ -1828,10 +1929,10 @@ pub(super) fn run() -> Result<()> {
         return Err(USAGE.into());
     }
     if let Some(dir) = reel_dir {
-        return headless::capture_reel(&dir);
+        return with_workbench_stack(move || headless::capture_reel(&dir));
     }
     if headless {
-        return headless::run(enforce, dump_dir);
+        return with_workbench_stack(move || headless::run(enforce, dump_dir));
     }
     let mut text = editor_fonts(true);
     let (mut editor, primary, mut console, preview) = Editor::new(&mut text)?;
