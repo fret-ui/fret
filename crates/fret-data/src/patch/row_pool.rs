@@ -465,6 +465,8 @@ struct WindowScratch {
     retained: SmallVec<[bool; 32]>,
     seen: FxHashMap<u64, usize>,
     assignments: SmallVec<[WindowAssignment; 32]>,
+    ordered: SmallVec<[usize; 32]>,
+    child_order: SmallVec<[NodeId; 32]>,
 }
 
 #[derive(Debug)]
@@ -1360,7 +1362,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             let slot = &mut self.slots[index];
             let root = slot.mount.root();
             slot.epoch = tree
-                .retire_occupant(root)
+                .retire_reset_occupant(root)
                 .ok_or(VirtualRowPoolError::Detached)?;
             if let Some(key) = slot.current_key.take() {
                 self.live.remove(&key);
@@ -1368,12 +1370,10 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             slot.mount.record_session_reset(store);
         }
 
-        let mut ordered = SmallVec::<[usize; 32]>::new();
+        self.window_scratch.ordered.clear();
         for change in changes {
-            match change {
-                SlotChange::New(slot) => {
-                    ordered.push(self.publish_new_slot(tree, store, container, *slot)?)
-                }
+            let index = match change {
+                SlotChange::New(slot) => self.publish_new_slot(tree, store, container, *slot)?,
                 SlotChange::Existing {
                     key,
                     index,
@@ -1394,19 +1394,29 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                         self.live.insert(key.clone(), index);
                         slot.current_key = Some(key);
                     }
-                    ordered.push(index);
+                    index
                 }
-            }
+            };
+            self.window_scratch.ordered.push(index);
         }
         for &index in &parked {
             let slot = &self.slots[index];
             set_visible(tree, slot.mount.root(), false)?;
         }
-        let mut ordered = ordered.into_iter().chain(parked);
-        let order: SmallVec<[_; 32]> = tree
-            .children(container)
-            .iter()
-            .map(|&child| {
+        self.reorder_resident_slots(tree, container, parked)
+    }
+
+    fn reorder_resident_slots(
+        &mut self,
+        tree: &mut UiTree,
+        container: NodeId,
+        parked: impl IntoIterator<Item = usize>,
+    ) -> Result<(), VirtualRowPoolError> {
+        let mut ordered = self.window_scratch.ordered.iter().copied().chain(parked);
+        self.window_scratch.child_order.clear();
+        self.window_scratch
+            .child_order
+            .extend(tree.children(container).iter().map(|&child| {
                 if self.roots.contains_key(&child) {
                     ordered
                         .next()
@@ -1414,9 +1424,8 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                 } else {
                     child
                 }
-            })
-            .collect();
-        tree.reorder_children(container, &order)?;
+            }));
+        tree.reorder_children(container, &self.window_scratch.child_order)?;
         Ok(())
     }
 
@@ -2092,6 +2101,39 @@ fn set_visible(tree: &mut UiTree, root: NodeId, visible: bool) -> Result<(), Tre
 mod tests {
     use super::*;
     use fret_core::{NodeKind, NodeStyle};
+
+    #[test]
+    fn warm_large_resident_order_is_allocation_free() {
+        let module = crate::parse_blueprint("@fret(1)\nexport component Row() { frame }")
+            .unwrap()
+            .compile(&[])
+            .unwrap();
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let count = 128;
+        let mut pool = VirtualRowPool::new(module, "Row", count, [] as [&str; 0]);
+        pool.reconcile(
+            &mut tree,
+            &mut store,
+            root,
+            (0..count).map(|key| (key, [].as_slice())),
+        )
+        .unwrap();
+        let initial = tree.children(root).to_vec();
+        pool.window_scratch.ordered.clear();
+        pool.window_scratch.ordered.extend((0..count).rev());
+        pool.reorder_resident_slots(&mut tree, root, []).unwrap();
+        let allocations = allocation_counter::measure(|| {
+            for step in 0..count {
+                pool.window_scratch.ordered.rotate_left(1);
+                pool.reorder_resident_slots(&mut tree, root, []).unwrap();
+                let expected = initial[count - 1 - (step + 1) % count];
+                assert_eq!(tree.children(root)[0], expected);
+            }
+        });
+        assert_eq!(allocations.bytes_total, 0);
+    }
 
     #[test]
     fn occupant_retirement_between_staging_and_publication_rejects_the_entire_batch() {

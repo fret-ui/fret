@@ -800,19 +800,14 @@ impl Session {
     }
 
     pub(crate) fn locate(&self, key: &str) -> Option<NodeId> {
-        self.ui
-            .app
-            .as_ref()?
-            .mount
+        let app = self.ui.app.as_ref()?;
+        let tree = &self.ui.tree;
+        app.mount
             .named_node(key)
-            .filter(|&node| {
-                self.ui.tree.kind(node).is_some() && !self.ui.tree.is_exiting_snapshot(node)
-            })
+            .filter(|&node| tree.kind(node).is_some() && !tree.is_exiting_snapshot(node))
             .or_else(|| {
-                self.ui
-                    .tree
-                    .find_by_key(self.ui.root, key)
-                    .filter(|&node| !self.ui.tree.is_exiting_snapshot(node))
+                tree.find_by_key(self.ui.root, key)
+                    .filter(|&node| !tree.is_exiting_snapshot(node))
             })
     }
 

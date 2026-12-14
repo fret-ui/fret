@@ -15,7 +15,7 @@ use fret_render::{
     SpriteRadialFill, StrokeLineCap, StrokeLineJoin, TextureFit, TextureId, TexturePaint, UvRect,
     map_sprite_local_to_uv,
 };
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use slotmap::{Key, SecondaryMap, SlotMap, SparseSecondaryMap, new_key_type};
 use smallvec::SmallVec;
 use smol_str::{SmolStr, format_smolstr};
@@ -649,6 +649,12 @@ macro_rules! records {
 }
 pub(crate) use records;
 
+#[derive(Debug)]
+struct KeyEntry {
+    name: SmolStr,
+    slot: usize,
+}
+
 // Declare node columns and subtree cleanup together.
 macro_rules! tree_columns {
     (
@@ -685,6 +691,7 @@ macro_rules! tree_columns {
             $($(#[doc = $doc] pub fn $get(&self, id: NodeId) -> $out { self.$map.get(id)$($(.$method())+)? })?)*
             fn clear_columns(&mut self, id: NodeId) {
                 self.styles.remove(id);
+                self.remove_key_index(id);
                 $(self.$map.remove(id);)*
                 $(self.$set.remove(&id);)*
             }
@@ -706,7 +713,7 @@ macro_rules! tree_columns {
 tree_columns! {
     maps {
         pub(crate) kinds: KindColumn,
-        keys: SparseSecondaryMap<NodeId, SmolStr>,
+        keys: SparseSecondaryMap<NodeId, KeyEntry>,
         pub(crate) child_lists: SparseSecondaryMap<NodeId, SmallVec<[NodeId; 4]>>,
         pub(crate) text_styles: SparseSecondaryMap<NodeId, TextStyle>
             => "Borrows the node's explicit text style, when one is set." text_style -> Option<&TextStyle>,
@@ -755,6 +762,8 @@ tree_columns! {
     sets { pub(crate) pseudo_dirty, pub(crate) state_attr_dirty, pub(crate) finished_editing, pub(crate) text_effect_nodes, anim_frame_requests, }
     fields {
         pub(crate) links: SlotMap<NodeId, NodeLinks>,
+        keyed_nodes: FxHashMap<SmolStr, SmallVec<[NodeId; 1]>>,
+        child_order_scratch: FxHashSet<NodeId>,
         frame_scratch: crate::runtime::FrameScratchBytes,
         prepared_frame_epoch: Option<u64>,
         active_frame_epoch: Option<u64>,
@@ -952,7 +961,7 @@ impl UiTree {
                     .unwrap_or(self.styles.flags[id].display)
             });
         /// Borrows the key stored on this node, if a key was assigned.
-        pub fn key(&self, id: NodeId) -> Option<&str> = self.keys.get(id).map(SmolStr::as_str);
+        pub fn key(&self, id: NodeId) -> Option<&str> = self.keys.get(id).map(|key| key.name.as_str());
         /// Copies an authored style value from the retained columns.
         pub fn style(&self, id: NodeId) -> Option<NodeStyle> = {
             let mut style = self.styles.snapshot(id)?;
@@ -1190,29 +1199,74 @@ impl UiTree {
 
     /// Finds the first keyed node in subtree order starting at `root`.
     pub fn find_by_key(&self, root: NodeId, key: &str) -> Option<NodeId> {
-        self.kind(root)?;
-        let mut pending: SmallVec<[_; 16]> = smallvec::smallvec![root];
-        while let Some(id) = pending.pop() {
-            if self.key(id) == Some(key) {
-                return Some(id);
+        if self.key(root) == Some(key) {
+            return Some(root);
+        }
+        let candidates = self.keyed_nodes.get(key)?;
+        if candidates.len() <= 8 {
+            let mut within = candidates
+                .iter()
+                .copied()
+                .filter(|&id| self.is_lexically_within(id, root));
+            let first = within.next()?;
+            if within.next().is_none() {
+                return Some(first);
             }
-            pending.extend(self.children(id).iter().rev().copied());
+        }
+        let mut pending: SmallVec<[_; 16]> = smallvec::smallvec![self.children(root).iter()];
+        while let Some(children) = pending.last_mut() {
+            if let Some(&id) = children.next() {
+                if self.key(id) == Some(key) {
+                    return Some(id);
+                }
+                if !self.children(id).is_empty() {
+                    pending.push(self.children(id).iter());
+                }
+            } else {
+                pending.pop();
+            }
         }
         None
     }
     pub(crate) fn set_key(&mut self, id: NodeId, key: impl Into<SmolStr>) -> Result<(), TreeError> {
         self.kind(id).ok_or(TreeError::MissingNode)?;
-        if update_sparse(&mut self.keys, id, Some(key.into())) {
+        let key = key.into();
+        if self.key(id) != Some(key.as_str()) {
+            self.remove_key_index(id);
+            let nodes = self.keyed_nodes.entry(key.clone()).or_default();
+            let slot = nodes.len();
+            nodes.push(id);
+            self.keys.insert(id, KeyEntry { name: key, slot });
             self.mark_semantics(id);
         }
         Ok(())
     }
     pub(crate) fn clear_key(&mut self, id: NodeId) -> Result<(), TreeError> {
         self.kind(id).ok_or(TreeError::MissingNode)?;
-        if update_sparse(&mut self.keys, id, None) {
+        if self.remove_key_index(id) {
             self.mark_semantics(id);
         }
         Ok(())
+    }
+
+    fn remove_key_index(&mut self, id: NodeId) -> bool {
+        let Some(KeyEntry { name, slot }) = self.keys.remove(id) else {
+            return false;
+        };
+        if let std::collections::hash_map::Entry::Occupied(mut bucket) =
+            self.keyed_nodes.entry(name)
+        {
+            let nodes = bucket.get_mut();
+            debug_assert_eq!(nodes[slot], id);
+            nodes.swap_remove(slot);
+            if let Some(&moved) = nodes.get(slot) {
+                self.keys[moved].slot = slot;
+            }
+            if nodes.is_empty() {
+                bucket.remove();
+            }
+        }
+        true
     }
     /// Reparents a live node to the end of `parent`'s child list, rejecting cycles.
     pub fn append_child(&mut self, parent: NodeId, child: NodeId) -> Result<(), TreeError> {
@@ -1504,8 +1558,26 @@ impl UiTree {
         if children == order {
             return Ok(());
         }
-        let mut ids: FxHashSet<_> = children.iter().copied().collect();
-        if children.len() != order.len() || !order.iter().all(|id| ids.remove(id)) {
+        if children.len() != order.len() {
+            return Err(TreeError::InvalidChildOrder);
+        }
+        let is_child = |id| {
+            self.links
+                .get(id)
+                .is_some_and(|links| links.parent == Some(parent))
+        };
+        let valid = if order.len() <= 16 {
+            order
+                .iter()
+                .enumerate()
+                .all(|(index, &id)| is_child(id) && !order[..index].contains(&id))
+        } else {
+            self.child_order_scratch.clear();
+            order
+                .iter()
+                .all(|&id| is_child(id) && self.child_order_scratch.insert(id))
+        };
+        if !valid {
             return Err(TreeError::InvalidChildOrder);
         }
         self.child_lists[parent].copy_from_slice(order);
@@ -2729,4 +2801,37 @@ fn viewport_uv(bounds: Rect, uv: UvRect, [x, y]: [f32; 2]) -> [f32; 2] {
         uv.u0 + (uv.u1 - uv.u0) * ((x - bounds.x) / bounds.width),
         uv.v0 + (uv.v1 - uv.v0) * ((y - bounds.y) / bounds.height),
     ]
+}
+
+#[cfg(test)]
+#[test]
+fn small_child_reorders_leave_large_validation_scratch_untouched() -> Result<(), TreeError> {
+    let mut tree = UiTree::new();
+    let large = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let mut reversed: Vec<_> = (0..512)
+        .map(|_| tree.spawn_child(large, NodeKind::Box, NodeStyle::default()))
+        .collect::<Result<_, _>>()?;
+    reversed.reverse();
+    tree.reorder_children(large, &reversed)?;
+    assert_eq!(tree.child_order_scratch.len(), reversed.len());
+
+    let small = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let first = tree.spawn_child(small, NodeKind::Box, NodeStyle::default())?;
+    let second = tree.spawn_child(small, NodeKind::Box, NodeStyle::default())?;
+    tree.reorder_children(small, &[second, first])?;
+    assert_eq!(tree.children(small), [second, first]);
+    for invalid in [[second, second], [first, reversed[0]]] {
+        assert!(matches!(
+            tree.reorder_children(small, &invalid),
+            Err(TreeError::InvalidChildOrder)
+        ));
+        assert_eq!(tree.children(small), [second, first]);
+    }
+    assert_eq!(tree.child_order_scratch.len(), reversed.len());
+    assert!(
+        reversed
+            .iter()
+            .all(|child| tree.child_order_scratch.contains(child))
+    );
+    Ok(())
 }

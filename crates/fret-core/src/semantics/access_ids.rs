@@ -73,7 +73,23 @@ impl UiTree {
         self.invalidate_command_scope(root);
         self.cancel_key_chord_in_route(root);
         self.break_click_sequence_in(root);
-        let mut retired = self.has_input_output().then(rustc_hash::FxHashSet::default);
+        self.rotate_recycled_occupants(root, true)
+    }
+
+    /// Rotates occupant identities after the caller has reset this subtree in a recycling batch.
+    #[doc(hidden)]
+    pub fn retire_reset_occupant(&mut self, root: NodeId) -> Option<OccupantEpoch> {
+        self.kind(root)?;
+        self.rotate_recycled_occupants(root, false)
+    }
+
+    fn rotate_recycled_occupants(
+        &mut self,
+        root: NodeId,
+        filter_output: bool,
+    ) -> Option<OccupantEpoch> {
+        let mut retired =
+            (filter_output && self.has_input_output()).then(rustc_hash::FxHashSet::default);
         let root_epoch = self.retire_node_occupant(root);
         if let Some(retired) = &mut retired {
             retired.insert(root);

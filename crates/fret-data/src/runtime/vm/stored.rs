@@ -148,6 +148,16 @@ impl<'a, T: ResolveText> Encoder<'_, 'a, T> {
         Ok(list([self.text(span.text)?, a, b, size]))
     }
 
+    // Keep the inline span stack out of recursive value frames.
+    #[inline(never)]
+    fn rich(&mut self, slot: ValSlot<'a>, depth: usize) -> VmResult<UiValue> {
+        let mut spans = self.read.spans(slot);
+        self.items(self.read.rich_len(slot)?, |this, _| {
+            this.remaining = this.remaining.checked_sub(1).ok_or(VmFault::Bounds)?;
+            this.span(spans.next().ok_or(VmFault::Bounds)??, depth)
+        })
+    }
+
     fn value(&mut self, slot: ValSlot<'a>, depth: usize) -> VmResult<UiValue> {
         if !self.allow_secret && slot.ty.taint != TAINT_PUBLIC {
             return Err(VmFault::Type);
@@ -197,10 +207,7 @@ impl<'a, T: ResolveText> Encoder<'_, 'a, T> {
             Payload::Track(track) => encode_track(track.project(read)?),
             Payload::Gradient(gradient) => encode_gradient(gradient.project(read)?),
             Payload::Span(span) => self.span(span, next)?,
-            Payload::Rich(_) => self.items(read.rich_len(slot)?, |this, index| {
-                this.remaining = this.remaining.checked_sub(1).ok_or(VmFault::Bounds)?;
-                this.span(read.span(slot, index)?, next)
-            })?,
+            Payload::Rich(_) => self.rich(slot, next)?,
             Payload::Collection(Collection::Ui(value))
                 if !action && value.as_vector().is_some() =>
             {

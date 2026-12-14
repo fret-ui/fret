@@ -1199,6 +1199,10 @@ impl Grid {
             primary,
             swap,
         } = movement;
+        let matrix_cell = |place| match place {
+            Place::Matrix(cell) => Some(cell),
+            _ => None,
+        };
         if let Some(origin) = source {
             let source_edits: Vec<_> = items.iter().map(|(_, from, _)| (*from, -1)).collect();
             let target_edits: Vec<_> = items.iter().map(|(_, _, to)| (*to, 1)).collect();
@@ -1206,22 +1210,26 @@ impl Grid {
             let target_geometry = self.geometry_after_edits(&target_edits)?;
             let emptied = origin.locations.len() == items.len();
             let filled = self.locations.is_empty();
+            let transferring: HashSet<_> = items.iter().map(|(key, _, _)| key).collect();
+            let source_cells: HashSet<_> = items
+                .iter()
+                .filter_map(|(_, from, _)| matrix_cell(*from))
+                .collect();
+            let target_cells: HashSet<_> = items
+                .iter()
+                .filter_map(|(_, _, to)| matrix_cell(*to))
+                .collect();
             origin.change_drop_occupancies(|slot| match slot {
                 None => emptied,
-                Some(GridSlot::Item(key)) => items.iter().any(|(moved, _, _)| moved == key),
-                Some(GridSlot::Empty(cell)) => items
-                    .iter()
-                    .any(|(_, from, _)| *from == Place::Matrix(*cell)),
+                Some(GridSlot::Item(key)) => transferring.contains(key),
+                Some(GridSlot::Empty(cell)) => source_cells.contains(cell),
                 _ => false,
             });
             self.change_drop_occupancies(|slot| match slot {
                 None => filled,
-                Some(GridSlot::Empty(cell)) => {
-                    items.iter().any(|(_, _, to)| *to == Place::Matrix(*cell))
-                }
+                Some(GridSlot::Empty(cell)) => target_cells.contains(cell),
                 _ => false,
             });
-            let transferring: HashSet<_> = items.iter().map(|(key, _, _)| key).collect();
             let selected: Vec<_> = items
                 .iter()
                 .map(|(key, _, _)| key)
@@ -1230,7 +1238,7 @@ impl Grid {
             let primary = &items[primary].0;
             let primary_selected = origin.selected().contains(primary);
             origin.prepare_selection_removal(|key| transferring.contains(key));
-            let mut moved = origin.take_items(&items);
+            let mut moved = origin.take_items(&items, &transferring);
             origin.order_revision = origin.order_revision.wrapping_add(1);
             self.item_generation += 1;
             for (_, location) in moved.values_mut() {
@@ -1270,8 +1278,16 @@ impl Grid {
             } else {
                 self.geometry_after_edits(&edits)?
             };
-            self.change_drop_occupancies(|slot| matches!(slot, Some(GridSlot::Empty(cell)) if items.iter().any(|(_, from, to)| *from == Place::Matrix(*cell) || *to == Place::Matrix(*cell))));
-            let moved = self.take_items(&items);
+            let changed_cells: HashSet<_> = items
+                .iter()
+                .flat_map(|(_, from, to)| [*from, *to])
+                .filter_map(matrix_cell)
+                .collect();
+            self.change_drop_occupancies(
+                |slot| matches!(slot, Some(GridSlot::Empty(cell)) if changed_cells.contains(cell)),
+            );
+            let moving = items.iter().map(|(key, _, _)| key).collect();
+            let moved = self.take_items(&items, &moving);
             if swap && let Some((displaced, location)) = self.take_item(items[0].2) {
                 self.put_item(items[0].1, displaced, location);
             }
@@ -1770,6 +1786,7 @@ impl Grid {
     fn take_items(
         &mut self,
         moves: &[(RowKey, Place, Place)],
+        moving: &HashSet<&RowKey>,
     ) -> HashMap<RowKey, (GridItem, ItemLocation)> {
         match &mut self.data {
             Data::Matrix(cells) => moves
@@ -1785,7 +1802,6 @@ impl Grid {
                 })
                 .collect(),
             Data::Flow { sections, .. } => {
-                let moving: HashSet<_> = moves.iter().map(|(key, _, _)| key).collect();
                 let mut touched = HashMap::new();
                 for (_, from, _) in moves {
                     if let Place::Flow { section, index } = *from {
@@ -2016,6 +2032,50 @@ mod tests {
         grid.set_sections(vec![section(keys)]).unwrap();
         grid.set_viewport([80.0, 20.0]).unwrap();
         grid
+    }
+
+    #[test]
+    fn wide_cross_grid_drop_retires_only_moved_occupancies() {
+        let names: Vec<_> = (0..512).map(|index| format!("key-{index}")).collect();
+        let keys: Vec<_> = names.iter().map(String::as_str).collect();
+        let mut source = flow(&keys);
+        let mut target = flow(&[]);
+        let mut items = Vec::new();
+        for (index, key) in keys.into_iter().enumerate() {
+            let key = RowKey::from(key);
+            source
+                .slots
+                .occupancies
+                .insert(GridSlot::Item(key.clone()), 0);
+            if index % 2 == 0 {
+                items.push((
+                    key,
+                    Place::Flow { section: 0, index },
+                    Place::Flow {
+                        section: 0,
+                        index: index / 2,
+                    },
+                ));
+            }
+        }
+        assert!(
+            target
+                .apply_move(
+                    ItemMove {
+                        items,
+                        primary: 0,
+                        swap: false
+                    },
+                    Some(&mut source)
+                )
+                .unwrap()
+        );
+        assert_eq!(target.locations.len(), 256);
+        assert_eq!(source.locations.len(), 256);
+        for (index, name) in names.iter().enumerate() {
+            let slot = GridSlot::Item(RowKey::from(name.as_str()));
+            assert_eq!(source.slots.occupancies[&slot] > 0, index % 2 == 0);
+        }
     }
 
     #[test]

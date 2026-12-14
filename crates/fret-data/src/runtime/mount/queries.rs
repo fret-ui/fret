@@ -29,6 +29,7 @@ pub(super) struct Queries {
     layout_revision: u64,
     needs_refresh: bool,
     staged_extents: FxHashMap<NodeId, StagedExtents>,
+    definition_scratch: Definition,
 }
 
 struct StagedExtents {
@@ -368,7 +369,7 @@ impl Queries {
         mount: &MountedBundle,
         index: usize,
         mut link: impl FnMut(usize, u32),
-    ) -> Option<SmallVec<[pools::Address; 2]>> {
+    ) -> Option<(SmallVec<[pools::Address; 2]>, u8)> {
         let subscriber = self.subscribers.get(&index)?;
         let node = &mount.nodes[index];
         let mut alignment = false;
@@ -402,17 +403,24 @@ impl Queries {
                 }
             }
         }
-        Some(
-            subscriber
-                .declarations
-                .iter()
-                .flat_map(|declaration| &declaration.tests)
-                .filter_map(|test| match test.threshold {
-                    Threshold::Token { schema, slot } => Some((schema, slot)),
-                    _ => None,
-                })
-                .collect(),
-        )
+        let mut tokens = SmallVec::new();
+        let mut units = 0;
+        for test in subscriber
+            .declarations
+            .iter()
+            .flat_map(|declaration| &declaration.tests)
+        {
+            match test.threshold {
+                Threshold::Literal(bits) => units |= dirty::length_units(bits),
+                Threshold::Token { schema, slot } => {
+                    tokens.push((schema, slot));
+                    if schema >= 2 {
+                        units |= dirty::ALL_UNITS;
+                    }
+                }
+            }
+        }
+        Some((tokens, units))
     }
 
     pub(super) fn invalidate_definitions(&mut self, index: usize) {
@@ -433,8 +441,12 @@ impl Queries {
         store: &DataStore,
         host: NodeId,
         scope: &Scope,
-    ) -> Result<Definition, BundleError> {
-        let mut next = Definition::default();
+        next: &mut Definition,
+    ) -> Result<(), BundleError> {
+        next.scope.breakpoints.clear();
+        next.scope.rules.clear();
+        next.subscriptions.clear();
+        next.projections.clear();
         let (view, density) = query_units(mount.environment);
         for subscription in &scope.subscribers {
             let index = subscription.node;
@@ -510,7 +522,7 @@ impl Queries {
             }
             next.subscriptions.push(bits);
         }
-        Ok(next)
+        Ok(())
     }
 }
 
@@ -916,29 +928,61 @@ impl MountedBundle {
             return Ok(());
         }
         let mut scopes = std::mem::take(&mut self.queries.scopes);
+        let mut definition = std::mem::take(&mut self.queries.definition_scratch);
         let result = (|| {
             for (&host, scope) in scopes.iter_mut().filter(|(_, scope)| scope.needs_refresh) {
                 if tree.kind(host).is_none() {
                     continue;
                 }
-                let Definition {
-                    scope: definition,
-                    subscriptions,
-                    projections,
-                } = self.queries.define_scope(self, tree, store, host, scope)?;
-                if scope.definition.as_ref() != Some(&definition) {
-                    tree.set_container_query_scope(host, Some(definition.clone()))
-                        .map_err(tree_error)?;
-                    scope.definition = Some(definition);
-                    scope.mask = None;
-                    for subscriber in &scope.subscribers {
-                        mark(subscriber.node);
+                self.queries
+                    .define_scope(self, tree, store, host, scope, &mut definition)?;
+                if scope.definition.as_ref() != Some(&definition.scope) {
+                    let retained = match &mut scope.definition {
+                        Some(previous)
+                            if previous.rules == definition.scope.rules
+                                && scope
+                                    .subscribers
+                                    .iter()
+                                    .map(|sub| sub.bits)
+                                    .eq(definition.subscriptions.iter().copied()) =>
+                        {
+                            let updated = tree
+                                .update_container_query_breakpoints(
+                                    host,
+                                    &definition.scope.breakpoints,
+                                )
+                                .map_err(tree_error)?;
+                            if updated {
+                                previous
+                                    .breakpoints
+                                    .clone_from(&definition.scope.breakpoints);
+                            }
+                            updated
+                        }
+                        _ => false,
+                    };
+                    if !retained {
+                        tree.set_container_query_scope(host, Some(definition.scope.clone()))
+                            .map_err(tree_error)?;
+                        let previous = scope
+                            .definition
+                            .get_or_insert_with(ContainerQueryScope::default);
+                        previous.rules.clone_from(&definition.scope.rules);
+                        previous
+                            .breakpoints
+                            .clone_from(&definition.scope.breakpoints);
+                        scope.mask = None;
+                        for subscriber in &scope.subscribers {
+                            mark(subscriber.node);
+                        }
                     }
                 }
-                for (subscriber, bits) in scope.subscribers.iter_mut().zip(subscriptions) {
+                for (subscriber, &bits) in
+                    scope.subscribers.iter_mut().zip(&definition.subscriptions)
+                {
                     subscriber.bits = bits;
                 }
-                for (index, ordinal, projection) in projections {
+                for &(index, ordinal, projection) in &definition.projections {
                     if let Some(declaration) = self
                         .queries
                         .subscribers
@@ -955,6 +999,7 @@ impl MountedBundle {
             Ok(())
         })();
         self.queries.scopes = scopes;
+        self.queries.definition_scratch = definition;
         self.queries.needs_refresh = result.is_err();
         result
     }

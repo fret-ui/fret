@@ -759,16 +759,26 @@ pub fn compile_project_with_source_budget(
     );
     compiler_output.fretpak = None;
     let manifest_uri = source_uri(&package_root.join(MANIFEST_FILENAME));
+    let mut diagnostic_sources = BTreeMap::new();
     let mut diagnostics = compiler_output
         .diagnostics
         .iter()
         .cloned()
         .map(|diagnostic| {
-            let uri = source_uri(&path(&diagnostic.path));
-            let source = fs
-                .read_utf8(&diagnostic.path)
-                .map(|text| Source::new(&uri, text));
-            Diagnostic::from_compiler(diagnostic, &uri, source.as_ref())
+            let physical = path(&diagnostic.path);
+            if let Some(source) = sources.borrow().get(&physical) {
+                return Diagnostic::from_compiler(diagnostic, source.uri(), Some(source));
+            }
+            let (uri, source) = diagnostic_sources
+                .entry(physical.clone())
+                .or_insert_with(|| {
+                    let uri = source_uri(&physical);
+                    let source = fs
+                        .read_utf8(&diagnostic.path)
+                        .map(|text| Source::new(&uri, text));
+                    (uri, source)
+                });
+            Diagnostic::from_compiler(diagnostic, uri, source.as_ref())
         })
         .collect::<Vec<_>>();
     let bundle = compiler_output.fretb.as_deref().and_then(|bytes| {
@@ -845,6 +855,37 @@ fn bundle_diagnostic(uri: &str, error: BundleError) -> Diagnostic {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn many_diagnostics_reuse_the_compiler_source_snapshot() {
+        let mut fs = MemoryPackageFs::new();
+        fs.insert_text(
+            "app/fret.toml",
+            "[package]\nname = 'app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n",
+        );
+        let mut text = String::from("@fret(1)\nexport component Main() {\n");
+        for _ in 0..128 {
+            text.push_str("frame(min_w: 1px)\n");
+        }
+        text.push_str("}\n");
+        fs.insert_text("app/src/main.fret", &text);
+        let file_visits = std::cell::Cell::new(0);
+        let project = compile_project(&fs, Path::new("app"), |path| {
+            if path.ends_with("main.fret") {
+                file_visits.set(file_visits.get() + 1);
+            }
+            path.display().to_string()
+        })
+        .unwrap();
+        assert!(project.diagnostics.len() >= 64, "{:?}", project.diagnostics);
+        assert_eq!(file_visits.get(), 1);
+        assert!(project.diagnostics.iter().all(|diagnostic| {
+            diagnostic
+                .to_string()
+                .lines()
+                .any(|line| line == "frame(min_w: 1px)")
+        }));
+    }
 
     #[test]
     fn manifest_app_accepts_registered_extension_tags() {

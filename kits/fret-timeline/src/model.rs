@@ -392,9 +392,21 @@ impl TimelineTrack {
     ) -> Result<(), TimelineError> {
         match &mut self.content {
             TrackContent::Curve(track) => {
-                for (time, value) in keys {
-                    let id = value
-                        .insert_curve(track, time)
+                let keys: Vec<_> = keys.collect();
+                let positions = keys
+                    .iter()
+                    .map(|&(time, value)| match value {
+                        TimelineKeyValue::Curve { value, .. } => Ok([time, f64::from(*value)]),
+                        TimelineKeyValue::Event { .. } => Err(TimelineError::InvalidPosition),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let ids = track
+                    .curve
+                    .insert_keys_f64(positions)
+                    .ok_or(TimelineError::InvalidPosition)?;
+                for (id, (_, value)) in ids.into_iter().zip(keys) {
+                    value
+                        .apply_curve_metadata(track, id)
                         .ok_or(TimelineError::InvalidPosition)?;
                     inserted.push(TimelineSelectId::Key(self.id, id.into()));
                 }
@@ -667,5 +679,45 @@ impl TimelineSnapshot {
             SizeModel::Variable(SegmentTree::new(heights)?),
         )?;
         Some((rows, indices, axis))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn numeric_tail_inserts_keep_input_order_and_key_metadata() {
+    let track_id = TrackId(1);
+    let mut curve = BezierCurve::new(0.0..=10.0, 0.0..=1.0).unwrap();
+    let first = curve.add_key_f64([1.0, 0.1]).unwrap();
+    let mut track = TimelineTrack::numeric(track_id, "Value", curve);
+    let draft = |value, held| TimelineKeyValue::Curve {
+        value,
+        held,
+        mode: TangentMode::Auto,
+        in_tangent: [0.0; 2],
+        out_tangent: [0.0; 2],
+    };
+    let held = draft(0.1, true);
+    let smooth = draft(0.9, false);
+    let mut inserted = Vec::new();
+    track
+        .insert_keys([(2.0, &smooth)].into_iter(), &mut inserted)
+        .unwrap();
+    track
+        .insert_keys([(4.0, &held), (3.0, &smooth)].into_iter(), &mut inserted)
+        .unwrap();
+    assert_eq!(track.key_index(first.into()), Some(0));
+    assert_eq!(inserted.len(), 3);
+    for (selection, (time, value, index)) in
+        inserted
+            .into_iter()
+            .zip([(2.0, &smooth, 1), (4.0, &held, 3), (3.0, &smooth, 2)])
+    {
+        let TimelineSelectId::Key(id, key) = selection else {
+            panic!("expected key selection")
+        };
+        assert_eq!(id, track_id);
+        assert_eq!(track.key_index(key), Some(index));
+        assert_eq!(track.key_position(key).unwrap()[0], time);
+        assert_eq!(track.key_value_at(index).as_ref(), Some(value));
     }
 }

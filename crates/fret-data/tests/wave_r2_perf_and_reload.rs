@@ -569,6 +569,98 @@ export component Main() { col {
 }
 
 #[test]
+fn fixed_pixel_skin_blur_tracks_reduced_transparency_both_ways() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+skin Glass { backdrop_blur: 6px }
+export component Main() { frame &glass(skin: Glass) }
+"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, BundleMountOptions::default())
+        .unwrap();
+    let glass = mount.named_node("glass").unwrap();
+    let mut environment = SurfaceEnvironment::new(ViewportMetrics::new([800.0, 600.0]), 96.0, 1.0);
+    for (reduced, blur) in [(false, 6.0), (true, 0.0), (false, 6.0)] {
+        environment.reduced_transparency = reduced;
+        mount.set_surface_environment(environment);
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(tree.style(glass).unwrap().backdrop_blur, blur);
+    }
+}
+
+#[test]
+fn first_zero_width_viewport_rechecks_unit_comparison() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+export component Main() {
+    col {
+        text &condition(1vw < 2vw ? "yes" : "no")
+        frame(w: 5px)
+    }
+}
+"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, BundleMountOptions::default())
+        .unwrap();
+    let condition = mount.named_node("condition").unwrap();
+    assert_eq!(text(&tree, condition), "yes");
+    mount.set_surface_environment(SurfaceEnvironment::new(
+        ViewportMetrics::new([0.0, 600.0]),
+        96.0,
+        1.0,
+    ));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(text(&tree, condition), "no");
+    assert_eq!(mount.last_flush_node_count(), 1);
+}
+
+#[test]
+fn viewport_flush_skips_wide_fixed_pixel_bindings() {
+    let mut source =
+        String::from("@fret(1)\nextern readonly wide: Bool\nexport component Main() { col {\n");
+    for _ in 0..512 {
+        source.push_str("frame(w: wide ? 20px : 10px, h: 10px)\n");
+    }
+    source.push_str("frame &responsive(w: wide ? 50vw : 25vw, h: 10px)\n}}\n");
+    let bundle = FretBundle::compile_single_module(&source).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let wide = store.path("wide");
+    assert!(store.set(wide, UiValue::Bool(true)));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                extern_paths: &[wide],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let environment =
+        |width| SurfaceEnvironment::new(ViewportMetrics::new([width, 600.0]), 96.0, 1.0);
+    mount.set_surface_environment(environment(400.0));
+    mount.flush(&mut tree, &mut store).unwrap();
+    for width in [800.0, 600.0] {
+        mount.set_surface_environment(environment(width));
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(mount.last_flush_node_count(), 1);
+    }
+    mount.set_surface_environment(environment(600.0).with_font_scale(1.5));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(mount.last_flush_node_count(), 0);
+    tree.layout(LayoutPass::new(ViewportMetrics::new([600.0, 600.0])));
+    let responsive = mount.named_node("responsive").unwrap();
+    assert_eq!(tree.bounds(responsive).unwrap().width, 300.0);
+}
+
+#[test]
 fn flush_follows_component_values_local_state_pseudo_and_surface_inputs() {
     let source = r##"@fret(1)
 export enum Mode { Quiet, Loud }

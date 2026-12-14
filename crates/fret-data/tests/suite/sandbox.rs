@@ -293,6 +293,34 @@ fn restricted_source_mount_admits_the_app_entry_and_rejects_unknown_entries() {
 }
 
 #[test]
+fn fixed_pixel_mod_outline_tracks_density_clamp_both_ways() {
+    use fret_core::layout::ViewportMetrics;
+    use fret_data::SurfaceEnvironment;
+
+    let profile = MountProfile::default();
+    let decoration = archive(
+        "@mod override Main { part card { outline: { color: #ffffff, width: 8px } } }",
+        &profile,
+    );
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut host = mount_host(&mut tree, &mut store, profile);
+    host.mount_mod(&decoration, &mut tree, &mut store).unwrap();
+    let card = host.named_node("card").unwrap();
+    for (scale, width) in [(1.0, 8.0), (0.5, 4.0), (1.0, 8.0)] {
+        host.set_surface_environment(SurfaceEnvironment::new(
+            ViewportMetrics::new([800.0, 600.0]),
+            96.0,
+            scale,
+        ));
+        host.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(
+            tree.style(card).unwrap().decoration.unwrap().ring_width,
+            width
+        );
+    }
+}
+
+#[test]
 fn mount_profile_tightened_is_monotonic_and_never_weakens_sandbox_to_trusted() {
     use fret_data::{GpuSurfaceBounds, MountProfile};
     use std::num::NonZeroU32;

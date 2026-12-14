@@ -1,5 +1,6 @@
 use std::{
     borrow::Cow,
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::Arc,
@@ -12,7 +13,7 @@ use fret_data::{
 use fret_tooling::{
     ByteSpan, Diagnostic as Issue, Severity, Source, TextEdit,
     diagnostics::DiagnosticTag as IssueTag,
-    semantic::{DocumentIndex, RenameDocument, RenameError, plan_rename_with_catalog},
+    semantic::{RenameDocument, RenameError, plan_rename_with_catalog},
 };
 use serde_json::json;
 use tower_lsp_server::{
@@ -27,7 +28,7 @@ use tower_lsp_server::{
 };
 
 use crate::{
-    bindings::read_indexes,
+    bindings::{BindingSymbols, read_indexes},
     files::{
         BuiltinSources, canonical_path, catalog_path, is_rust_source, is_source, lock_path,
         project_manifest, raw_file_path, read_text,
@@ -78,6 +79,7 @@ pub(crate) struct Workspace {
     engine_manifest: Option<EngineSchemaManifest>,
     generation: u64,
     capabilities: EditCapabilities,
+    binding_symbols: RefCell<Option<(Source, Arc<BindingSymbols>)>>,
 }
 
 #[derive(Debug, Default)]
@@ -113,6 +115,7 @@ impl Workspace {
             engine_manifest: None,
             generation: 0,
             capabilities: EditCapabilities::default(),
+            binding_symbols: RefCell::default(),
         }
     }
 
@@ -525,10 +528,35 @@ impl Workspace {
         let mut documents = BTreeMap::new();
         for index in read_indexes(path, root, boundary) {
             let mut locate = |path: &Path, query: BindingQuery| {
-                index.locate(|binding| {
-                    if matches!(query, BindingQuery::Rust { line, .. } if line != binding.rust_line) {
-                        return None;
+                let document_at = |path: &Path, documents: &mut BTreeMap<_, _>| {
+                    if !documents.contains_key(path) {
+                        let (uri, source) = self.binding_source(boundary, path)?;
+                        let mut cache = self.binding_symbols.borrow_mut();
+                        let document = if let Some((previous, symbols)) = cache.as_ref()
+                            && previous.uri() == source.uri()
+                            && previous.version() == source.version()
+                        {
+                            Arc::clone(symbols)
+                        } else {
+                            let symbols = Arc::new(BindingSymbols::new(&source));
+                            *cache = Some((source.as_ref().clone(), Arc::clone(&symbols)));
+                            symbols
+                        };
+                        documents.insert(path.to_owned(), (uri, source, document));
                     }
+                    Some(())
+                };
+                let fret_candidates;
+                let candidates = match query {
+                    BindingQuery::Fret(span) => {
+                        document_at(path, &mut documents)?;
+                        fret_candidates =
+                            index.fret_candidates(span, &documents[path].2.declarations(span));
+                        fret_candidates.as_slice()
+                    }
+                    BindingQuery::Rust { line, .. } => index.rust_candidates(line),
+                };
+                index.locate(candidates, |binding| {
                     let (fret, rust) = index.paths(binding, boundary)?;
                     let selected = match query {
                         BindingQuery::Fret(_) => &fret,
@@ -537,11 +565,7 @@ impl Workspace {
                     if selected != path {
                         return None;
                     }
-                    if !documents.contains_key(&fret) {
-                        let (uri, source) = self.binding_source(boundary, &fret)?;
-                        let document = DocumentIndex::new(source.uri(), source.text());
-                        documents.insert(fret.clone(), (uri, source, document));
-                    }
+                    document_at(&fret, &mut documents)?;
                     let (uri, source, document) = &documents[&fret];
                     let symbol = binding.fret_symbol(document)?;
                     let fret_span = symbol.span.bytes;
@@ -549,7 +573,7 @@ impl Workspace {
                         return None;
                     }
                     let (rust_uri, rust_source) = self.binding_source(boundary, &rust)?;
-                    let rust_span = binding.rust_span(document, symbol, &rust_source)?;
+                    let rust_span = binding.rust_span(&document.document, symbol, &rust_source)?;
                     if matches!(query, BindingQuery::Rust { byte, .. } if !(rust_span.start..rust_span.end).contains(&byte)) {
                         return None;
                     }

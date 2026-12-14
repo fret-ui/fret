@@ -31,25 +31,22 @@ impl TimelineKeyValue {
         }
     }
 
-    pub(crate) fn insert_curve(&self, track: &mut NumericTrack, time: f64) -> Option<CurveKeyId> {
+    pub(crate) fn apply_curve_metadata(
+        &self,
+        track: &mut NumericTrack,
+        id: CurveKeyId,
+    ) -> Option<()> {
         let Self::Curve {
-            value,
             mode,
             in_tangent,
             out_tangent,
             held,
+            ..
         } = *self
         else {
             return None;
         };
         let curve = &mut track.curve;
-        let id = curve.add_key_f64([time, f64::from(value)])?;
-        // Canvas also serves direct manipulation callers that want clamping. An authored batch
-        // must keep its requested times and values across every channel.
-        let key = &curve.keys()[curve.key_index(id)?];
-        if key.position_f64() != [time, f64::from(value)] {
-            return None;
-        }
         if in_tangent != [0.0; 2]
             || out_tangent != [0.0; 2]
             || matches!(mode, TangentMode::Broken | TangentMode::Linked)
@@ -67,7 +64,7 @@ impl TimelineKeyValue {
         if held {
             track.held.insert(id);
         }
-        Some(id)
+        Some(())
     }
 }
 

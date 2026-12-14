@@ -1772,6 +1772,24 @@ impl GraphController {
                     return None;
                 }
                 let (_, distance) = wire.nearest(center, bounds.width.hypot(bounds.height))?;
+                let mut outputs = node
+                    .ports
+                    .iter()
+                    .filter(|port| port.direction != PortDirection::Input)
+                    .filter(|port| {
+                        validator
+                            .can_connect(
+                                &self.snapshot,
+                                EdgeDraft {
+                                    from: PortRef::new(node.id, port.key),
+                                    to: edge.to(),
+                                    replacing: Some(id),
+                                },
+                            )
+                            .is_ok()
+                    });
+                let mut first = None;
+                let mut alternate = None;
                 for input in node
                     .ports
                     .iter()
@@ -1785,32 +1803,22 @@ impl GraphController {
                     if validator.can_connect(&self.snapshot, incoming).is_err() {
                         continue;
                     }
-                    if let Some(output) = node
-                        .ports
-                        .iter()
-                        .filter(|port| {
-                            port.key != input.key && port.direction != PortDirection::Input
-                        })
-                        .find(|port| {
-                            validator
-                                .can_connect(
-                                    &self.snapshot,
-                                    EdgeDraft {
-                                        from: PortRef::new(node.id, port.key),
-                                        to: edge.to(),
-                                        replacing: Some(id),
-                                    },
-                                )
-                                .is_ok()
-                        })
-                    {
+                    let output = *first.get_or_insert_with(|| outputs.next().map(|port| port.key));
+                    let output = match output {
+                        Some(key) if key == input.key => *alternate.get_or_insert_with(|| {
+                            outputs.find(|port| port.key != key).map(|port| port.key)
+                        }),
+                        Some(key) => Some(key),
+                        None => break,
+                    };
+                    if let Some(output) = output {
                         return Some((
                             distance,
                             GraphEdit::SpliceNodeOnEdge {
                                 node: node.id,
                                 edge: id,
                                 in_port: input.key,
-                                out_port: output.key,
+                                out_port: output,
                             },
                         ));
                     }

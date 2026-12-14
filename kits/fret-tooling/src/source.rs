@@ -116,6 +116,17 @@ impl Source {
         Some(Position { line, character })
     }
 
+    pub(crate) fn diagnostic_line(&self, byte: usize) -> Option<(usize, usize, &str)> {
+        let line = self.lines.partition_point(|line| line.start <= byte) - 1;
+        let bounds = &self.lines[line];
+        if byte > bounds.end {
+            return None;
+        }
+        let prefix = self.text.get(bounds.start..byte)?;
+        let snippet = self.text.get(bounds.start..bounds.end)?;
+        Some((line + 1, prefix.chars().count() + 1, snippet))
+    }
+
     /// Returns `None` for out-of-range positions or positions inside a surrogate pair.
     pub fn byte_offset(&self, position: Position) -> Option<usize> {
         self.offset(position, false)

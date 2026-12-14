@@ -397,7 +397,8 @@ pub struct MountedTable {
     semantic_root: Option<NodeId>,
     defaulted_role: bool,
     header_height: Option<(NodeId, Option<AxisSizing>, AxisSizing)>,
-    hidden_headers: Vec<NodeId>,
+    hidden_headers: HashSet<NodeId>,
+    previous_hidden_headers: HashSet<NodeId>,
     /// Authored RowKeys encoded as column addresses, the same way as logical focus keys.
     header_keys: HashMap<NodeId, ColumnKey>,
     header_targets: HashMap<NodeId, ColumnKey>,
@@ -443,7 +444,8 @@ impl MountedTable {
             semantic_root: None,
             defaulted_role: false,
             header_height: None,
-            hidden_headers: Vec::new(),
+            hidden_headers: HashSet::new(),
+            previous_hidden_headers: HashSet::new(),
             header_keys: HashMap::new(),
             header_targets: HashMap::new(),
             resize_targets: HashMap::new(),
@@ -2060,14 +2062,16 @@ impl MountedTable {
         sem.size_of_set = Some(count);
         tree.node_mut(root)?.set_semantics(Some(sem))?;
         let previous_targets = std::mem::take(&mut self.header_targets);
-        let previous_hidden = std::mem::take(&mut self.hidden_headers);
+        self.hidden_headers
+            .extend(self.previous_hidden_headers.drain());
+        std::mem::swap(&mut self.previous_hidden_headers, &mut self.hidden_headers);
         self.resize_targets.clear();
         let Some(header) = header else {
             self.restore_header_height(tree)?;
             for node in previous_targets.into_keys() {
                 clear_header_activation(tree, node);
             }
-            for node in previous_hidden {
+            for node in self.previous_hidden_headers.drain() {
                 tree.set_control_hidden(node, false);
             }
             return Ok(0);
@@ -2128,7 +2132,7 @@ impl MountedTable {
                     }
                     tree.set_control_hidden(divider, !self.resize_targets.contains_key(&divider));
                 } else {
-                    self.hidden_headers.push(clip);
+                    self.hidden_headers.insert(clip);
                 }
                 let interactive = geometry.is_some();
                 sem.actions.set(SemanticsActions::ACTIVATE, interactive);
@@ -2140,7 +2144,7 @@ impl MountedTable {
                 );
             } else if keyed && rank.is_none() {
                 tree.set_control_hidden(column, true);
-                self.hidden_headers.push(column);
+                self.hidden_headers.insert(column);
             }
             if keyed {
                 let sort = key
@@ -2168,11 +2172,10 @@ impl MountedTable {
                 clear_header_activation(tree, node);
             }
         }
-        for node in previous_hidden {
-            if !self.hidden_headers.contains(&node) {
-                tree.set_control_hidden(node, false);
-            }
+        for node in revealed_headers(&self.previous_hidden_headers, &self.hidden_headers) {
+            tree.set_control_hidden(node, false);
         }
+        self.previous_hidden_headers.clear();
         if keyed {
             order_header_columns(tree, header, &ranks)?;
         }
@@ -2295,7 +2298,11 @@ impl MountedTable {
 
     fn clear_collection_semantics(&mut self, tree: &mut UiTree, keep_role: bool) {
         self.restore_header_height(tree).unwrap_or_default();
-        for node in self.hidden_headers.drain(..) {
+        for node in self
+            .hidden_headers
+            .drain()
+            .chain(self.previous_hidden_headers.drain())
+        {
             tree.set_control_hidden(node, false);
         }
         for (node, _) in self.header_targets.drain() {
@@ -2608,6 +2615,33 @@ impl MountedTable {
             let _ = tree.remove_subtree(band);
         }
     }
+}
+
+fn revealed_headers<'a>(
+    previous: &'a HashSet<NodeId>,
+    hidden: &'a HashSet<NodeId>,
+) -> impl Iterator<Item = NodeId> + 'a {
+    previous.difference(hidden).copied()
+}
+
+#[cfg(test)]
+#[test]
+fn wide_header_diff_reports_only_revealed_nodes() {
+    let mut tree = UiTree::new();
+    let mut previous = HashSet::new();
+    let mut current = HashSet::new();
+    for _ in 0..2048 {
+        let header = tree.spawn(NodeKind::Box, NodeStyle::default());
+        previous.insert(header);
+        current.insert(header);
+    }
+    assert_eq!(revealed_headers(&previous, &current).count(), 0);
+    let revealed = tree.spawn(NodeKind::Box, NodeStyle::default());
+    previous.insert(revealed);
+    assert_eq!(
+        revealed_headers(&previous, &current).collect::<Vec<_>>(),
+        [revealed]
+    );
 }
 
 struct ResidentSlots<'a> {

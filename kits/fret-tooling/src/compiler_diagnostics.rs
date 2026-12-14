@@ -265,15 +265,10 @@ impl Diagnostic {
     }
 
     fn locate(&mut self, source: &Source) {
-        if let Some(prefix) = source.text().get(..self.span.start) {
-            self.line = prefix.bytes().filter(|&byte| byte == b'\n').count() + 1;
-            let line = prefix.rsplit('\n').next().unwrap_or_default();
-            self.column = line.chars().count() + 1;
-            let suffix = &source.text()[self.span.start..];
-            self.snippet = Some(format!(
-                "{line}{}",
-                suffix.lines().next().unwrap_or_default()
-            ));
+        if let Some((line, column, snippet)) = source.diagnostic_line(self.span.start) {
+            self.line = line;
+            self.column = column;
+            self.snippet = Some(snippet.to_owned());
         }
     }
 }
