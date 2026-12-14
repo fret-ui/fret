@@ -98,7 +98,7 @@ component InspectorCheckbox(label: String, value: Bool?, disabled: Bool, reason:
             a11y_description: reason,
             border: { width: 1px, color: $StudioTokens.border.control },
         ) as part trigger {
-            when value == true { bg: $StudioTokens.accent.primary }
+            when .checked || value == true { bg: $StudioTokens.accent.primary }
             when .focus_visible {
                 outline: {
                     width: 2px,
