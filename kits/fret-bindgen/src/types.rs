@@ -43,6 +43,10 @@ impl Codec {
         self.decoder("false")
     }
 
+    pub fn storage_eq(&self) -> String {
+        format!("fret_storage_eq_{}", self.index)
+    }
+
     pub(super) fn decoder(&self, wire: &str) -> String {
         self.function("decode", wire)
     }
@@ -72,6 +76,7 @@ pub(super) struct Codecs<'a> {
     next_index: usize,
     signatures: BTreeMap<String, String>,
     code: String,
+    comparisons: BTreeMap<usize, (String, Vec<usize>)>,
 }
 
 impl<'a> Codecs<'a> {
@@ -106,12 +111,73 @@ impl<'a> Codecs<'a> {
             next_index: 0,
             signatures: BTreeMap::new(),
             code: String::new(),
+            comparisons: BTreeMap::new(),
         }
     }
 
-    pub fn finish(self, manifest: &mut BindingManifest) -> String {
+    pub fn finish(
+        mut self,
+        manifest: &mut BindingManifest,
+        paths: &[crate::paths::PathHandle],
+    ) -> String {
+        let mut pending: Vec<_> = paths
+            .iter()
+            .filter_map(|path| match &path.ty {
+                crate::paths::PathType::Schema(codec) => Some(codec.index),
+                crate::paths::PathType::Stored(_) => None,
+            })
+            .collect();
+        let mut used = BTreeMap::new();
+        while let Some(index) = pending.pop() {
+            if let Some((body, children)) = self.comparisons.remove(&index) {
+                used.insert(index, body);
+                pending.extend(children);
+            }
+        }
+        for body in used.into_values() {
+            self.code.push_str(&body);
+        }
         manifest.type_signatures = self.signatures;
         self.code
+    }
+
+    fn compare<'b>(
+        &mut self,
+        codec: &Codec,
+        body: &str,
+        children: impl IntoIterator<Item = &'b Codec>,
+    ) {
+        let name = codec.storage_eq();
+        let slice = codec
+            .rust
+            .strip_prefix("::std::vec::Vec<")
+            .and_then(|element| element.strip_suffix('>'))
+            .map(|element| format!("[{element}]"));
+        let rust = slice.as_deref().unwrap_or(&codec.rust);
+        let mut code =
+            format!("\nfn {name}(left: &{rust}, right: &{rust}) -> ::core::primitive::bool {{\n");
+        for line in body.lines() {
+            let _ = writeln!(code, "    {line}");
+        }
+        code.push_str("}\n");
+        self.comparisons.insert(
+            codec.index,
+            (
+                code,
+                children.into_iter().map(|child| child.index).collect(),
+            ),
+        );
+    }
+
+    fn compare_scalar(&mut self, codec: &Codec) {
+        self.compare(
+            codec,
+            &format!(
+                "<{} as ::fret_data::UiValueCodec>::storage_eq(left, right)",
+                codec.rust
+            ),
+            [],
+        );
     }
 
     pub fn scalar_kind(&self, id: u16) -> Option<ValueKind> {
@@ -166,6 +232,7 @@ impl<'a> Codecs<'a> {
         let decode = format!("{check_kind}{validate}(value)?;\n{storage}::decode(value)");
         let codec = self.allocate(rust, schema.signature, false);
         self.render_codec(&codec, &encode, &decode);
+        self.compare_scalar(&codec);
         Ok(if nullable {
             self.nullable(&codec)
         } else {
@@ -227,14 +294,16 @@ impl<'a> Codecs<'a> {
                     format!("{codec}::decode(value)"),
                 )
             };
-            return Ok(self.emit(
+            let codec = self.emit(
                 id,
                 rust.to_owned(),
                 signature.to_owned(),
                 matches!(kind, ValueKind::Length | ValueKind::Color),
                 &encode,
                 &decode,
-            ));
+            );
+            self.compare_scalar(&codec);
+            return Ok(codec);
         }
         if let Some((authored, cases)) = view.cases() {
             let source = authored
@@ -264,14 +333,16 @@ impl<'a> Codecs<'a> {
                 })
                 .unwrap_or_else(|| hint.to_owned());
             let elem = self.codec(elem_id, &elem_hint)?;
-            return Ok(self.emit(
+            let codec = self.emit(
                 id,
                 VALUE.to_owned(),
                 format!("VirtualAdapter<{}>", elem.signature),
                 false,
                 &format!("{OPTION}::Some(value)"),
                 &format!("{OPTION}::Some(::core::clone::Clone::clone(value))"),
-            ));
+            );
+            self.compare(&codec, "left == right", []);
+            return Ok(codec);
         }
         if let Some((fields, _)) = view.fields() {
             let source = view
@@ -296,7 +367,9 @@ impl<'a> Codecs<'a> {
                 "let {VALUE}::List(values) = value else {{ return {OPTION}::None }};\nvalues.iter().map({}).collect()",
                 elem.decoder("WIRE")
             );
-            return Ok(self.emit(id, rust, signature, elem.wire, &encode, &decode));
+            let codec = self.emit(id, rust, signature, elem.wire, &encode, &decode);
+            self.compare(&codec, &format!("left.len() == right.len() && left.iter().zip(right).all(|(left, right)| {}(left, right))", elem.storage_eq()), [&elem]);
+            return Ok(codec);
         }
         if let Some(count) = self.bundle.child_count(id) {
             let mut codecs = Vec::with_capacity(count.into());
@@ -309,14 +382,16 @@ impl<'a> Codecs<'a> {
             }
             return Ok(self.render_tuple(id, hint, &codecs));
         }
-        Ok(self.emit(
+        let codec = self.emit(
             id,
             VALUE.to_owned(),
             primitive_name(id).to_owned(),
             false,
             &format!("{OPTION}::Some(value)"),
             &format!("{OPTION}::Some(::core::clone::Clone::clone(value))"),
-        ))
+        );
+        self.compare(&codec, "left == right", []);
+        Ok(codec)
     }
 
     fn render_tuple(&mut self, id: u16, hint: &str, children: &[Codec]) -> Codec {
@@ -330,6 +405,7 @@ impl<'a> Codecs<'a> {
         };
         let mut signature = String::from("(");
         let mut members = String::new();
+        let mut comparisons = Vec::with_capacity(count);
         let mut encode = format!("{OPTION}::Some({VALUE}::List([");
         let mut decode = format!(
             "let {VALUE}::List(fields) = value else {{ return {OPTION}::None }};\nif fields.len() != {count} {{ return {OPTION}::None; }}\n{OPTION}::Some("
@@ -357,6 +433,10 @@ impl<'a> Codecs<'a> {
             };
             let _ = write!(encode, "{}(value.{member})?, ", child.encoder("WIRE"));
             let _ = write!(decode, "{}(&fields[{index}])?, ", child.decoder("WIRE"));
+            comparisons.push(format!(
+                "{}(&left.{member}, &right.{member})",
+                child.storage_eq()
+            ));
         }
         signature.push(')');
         if named {
@@ -375,14 +455,16 @@ impl<'a> Codecs<'a> {
             }
         }
         encode.push_str("].into()))");
-        self.emit(
+        let codec = self.emit(
             id,
             rust,
             signature,
             children.iter().any(|codec| codec.wire),
             &encode,
             &decode,
-        )
+        );
+        self.compare(&codec, &conjunction(&comparisons), children);
+        codec
     }
 
     fn nominal_name(&mut self, hint: &str) -> String {
@@ -420,6 +502,7 @@ impl<'a> Codecs<'a> {
         );
         let codec = self.allocate(rust, signature, inner.wire);
         self.render_codec(&codec, &encode, &decode);
+        self.compare(&codec, &format!("match (left, right) {{\n    ({OPTION}::Some(left), {OPTION}::Some(right)) => {}(left, right),\n    ({OPTION}::None, {OPTION}::None) => true,\n    _ => false,\n}}", inner.storage_eq()), [inner]);
         codec
     }
 
@@ -538,6 +621,22 @@ impl<'a> Codecs<'a> {
         decode_fields(&mut decode, &fields, rust, "", "WIRE");
         self.signatures.insert(rust.clone(), signature);
         self.render_codec(codec, &encode, &decode);
+        let comparisons = fields
+            .iter()
+            .map(|field| {
+                format!(
+                    "{}(&left.{}, &right.{})",
+                    field.ty.storage_eq(),
+                    field.ident,
+                    field.ident
+                )
+            })
+            .collect::<Vec<_>>();
+        self.compare(
+            codec,
+            &conjunction(&comparisons),
+            fields.iter().map(|field| &field.ty),
+        );
         self.render_conversions(codec);
         Ok(())
     }
@@ -556,6 +655,8 @@ impl<'a> Codecs<'a> {
             .collect::<Result<Vec<_>, Error>>()?;
         let mut signature = String::new();
         let mut encode = String::from("match value {\n");
+        let mut comparison = String::from("match (left, right) {\n");
+        let mut compared_children = Vec::new();
         let mut decode =
             String::from("let tag_for = |name: &::core::primitive::str| match name {\n");
         for (tag, (label, _, _)) in cases.iter().enumerate() {
@@ -601,6 +702,7 @@ match (tag, payload) {{
             let _ = writeln!(signature, "{label}={variant}:{:?}", payload.signature());
             match payload {
                 Payload::Unit => {
+                    let _ = writeln!(comparison, "    ({constructor}, {constructor}) => true,");
                     let _ = writeln!(
                         encode,
                         "    {constructor} => {OPTION}::Some(if WIRE {{ {VALUE}::from({label:?}) }} else {{ {VALUE}::U64({tag}) }}),"
@@ -611,6 +713,12 @@ match (tag, payload) {{
                     );
                 }
                 Payload::Tuple { ty, .. } => {
+                    let _ = writeln!(
+                        comparison,
+                        "    ({constructor}(left), {constructor}(right)) => {}(left, right),",
+                        ty.storage_eq()
+                    );
+                    compared_children.push(ty);
                     let _ = writeln!(
                         encode,
                         "    {constructor}(value) => {{\n        let payload = {}(value)?;\n        {OPTION}::Some(if WIRE {{ {named_case} }} else {{ {VALUE}::List([{VALUE}::U64({tag}), payload].into()) }})\n    }}",
@@ -623,6 +731,29 @@ match (tag, payload) {{
                     );
                 }
                 Payload::NamedFields(fields) => {
+                    let pattern_for = |side| {
+                        fields
+                            .iter()
+                            .enumerate()
+                            .map(|(index, field)| format!("{}: {side}_{index}", field.ident))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    };
+                    let checks = fields
+                        .iter()
+                        .enumerate()
+                        .map(|(index, field)| {
+                            format!("{}(left_{index}, right_{index})", field.ty.storage_eq())
+                        })
+                        .collect::<Vec<_>>();
+                    let _ = writeln!(
+                        comparison,
+                        "    ({constructor} {{ {} }}, {constructor} {{ {} }}) => {},",
+                        pattern_for("left"),
+                        pattern_for("right"),
+                        conjunction(&checks)
+                    );
+                    compared_children.extend(fields.iter().map(|field| &field.ty));
                     let pattern = field_pattern(fields);
                     let _ = writeln!(
                         encode,
@@ -649,6 +780,15 @@ match (tag, payload) {{
         let _ = write!(decode, "    _ => {OPTION}::None,\n}}");
         self.signatures.insert(rust.clone(), signature);
         self.render_codec(codec, &encode, &decode);
+        if compared_children.is_empty() {
+            self.compare(codec, "left == right", []);
+        } else {
+            if cases.len() != 1 {
+                comparison.push_str("    _ => false,\n");
+            }
+            comparison.push('}');
+            self.compare(codec, &comparison, compared_children);
+        }
         self.render_conversions(codec);
         Ok(())
     }
@@ -661,6 +801,14 @@ match (tag, payload) {{
             self.code,
             "\n#[allow(dead_code)]\nimpl {rust} {{\n    pub fn from_ui_value(value: &{VALUE}) -> {OPTION}<Self> {{ {decode}(value) }}\n    pub fn into_ui_value(self) -> {OPTION}<{VALUE}> {{ {encode}(self) }}\n}}"
         );
+    }
+}
+
+fn conjunction(checks: &[String]) -> String {
+    if checks.is_empty() {
+        "left == right".to_owned()
+    } else {
+        checks.join(" && ")
     }
 }
 

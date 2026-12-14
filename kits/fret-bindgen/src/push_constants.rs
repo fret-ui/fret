@@ -164,10 +164,12 @@ impl Field {
             _ => "",
         };
         let changed = match self.kind {
-            ValueKind::F64 => format!("{stored}.to_bits() != value.to_bits()"),
-            ValueKind::Color => format!(
-                "{stored}.map(::core::primitive::f32::to_bits) != value.map(::core::primitive::f32::to_bits)"
-            ),
+            ValueKind::F64 => {
+                format!("::fret_data::UiValue::F64({stored}) != ::fret_data::UiValue::F64(value)")
+            }
+            ValueKind::Color => {
+                format!("::fret_data::UiValue::Vec4({stored}) != ::fret_data::UiValue::Vec4(value)")
+            }
             _ => format!("{stored} != value"),
         };
         let mask = 1_u64 << bit;

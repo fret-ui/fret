@@ -26,7 +26,7 @@ locale-ar-eg = []
 [dependencies]
 fluent-bundle = "0.16"
 fluent-langneg = "0.13"
-fluent-syntax = "0.12"
+fluent-syntax = { workspace = true }
 fret-core = { workspace = true }
 fret-data = { workspace = true }
 intl-memoizer = "0.5"

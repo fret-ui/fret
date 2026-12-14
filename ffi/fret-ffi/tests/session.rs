@@ -514,6 +514,40 @@ export component Main() {
 }
 
 #[test]
+fn numeric_patch_receipts_preserve_signed_zero_and_reject_nan() {
+    let asset = Asset::compile_source(EDIT_SOURCE, &["host.amount"], &[]);
+    let mut host = Host::new(FretSessionDesc::default());
+    assert_eq!(host.load(&asset), FRET_OK);
+    let path = host.intern("host.amount");
+    let mut tape = Vec::new();
+    for value in [0.0_f64, -0.0, -0.0, 0.0, 0.0] {
+        record(&mut tape, FRET_PATCH_F64, path, &value.to_le_bytes());
+    }
+    assert_eq!(host.patch(&tape), FRET_OK);
+    let (receipts, _) = host.actions();
+    assert_eq!(receipts.len(), 5);
+    let initial = receipts[0].revision;
+    for (receipt, delta) in receipts.iter().zip([0, 1, 1, 2, 2]) {
+        assert_eq!(receipt.kind, FRET_ACTION_PATCH_RESULT);
+        assert_eq!(receipt.status, FRET_OK);
+        assert_eq!(receipt.revision, initial + delta);
+    }
+
+    tape.clear();
+    record(&mut tape, FRET_PATCH_F64, path, &(-0.0_f64).to_le_bytes());
+    record(&mut tape, FRET_PATCH_F64, path, &f64::NAN.to_le_bytes());
+    assert_eq!(host.patch(&tape), FRET_ERR_INVALID_ARGUMENT);
+    assert!(host.actions().0.is_empty());
+    tape.clear();
+    record(&mut tape, FRET_PATCH_F64, path, &0.0_f64.to_le_bytes());
+    assert_eq!(host.patch(&tape), FRET_OK);
+    let (receipts, _) = host.actions();
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].status, FRET_OK);
+    assert_eq!(receipts[0].revision, initial + 2);
+}
+
+#[test]
 fn null_patches_validate_uninitialized_extern_contracts() {
     let asset = Asset::compile_source(
         r#"@fret(1)

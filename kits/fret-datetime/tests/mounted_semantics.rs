@@ -2516,6 +2516,40 @@ fn mounted_composite_routes_date_and_time_errors_to_the_focused_subfield() {
             .unwrap()
     );
     assert_eq!(state.value(), home.value);
+
+    for (draft, step, bound) in [
+        (50.0, Action::Increment, 45),
+        (10.0, Action::Increment, 15),
+        (50.0, Action::Decrement, 45),
+        (10.0, Action::Decrement, 15),
+    ] {
+        for (action, data) in [
+            (Action::SetValue, Some(ActionData::NumericValue(draft))),
+            (step, None),
+        ] {
+            let request = request(lookup(&bridge, &live, minute), action, data);
+            let request = widget(bridge.action(&mut tester.tree, request));
+            let update = tester
+                .with_mount(|tree, store, _, mount| {
+                    mounted.date_time_picker_action(tree, store, mount, &mut state, request)
+                })
+                .unwrap();
+            assert!(update.handled);
+            if action == Action::SetValue {
+                assert_eq!(
+                    state.validation(),
+                    Some(DateTimePickerError::TimeOutOfRange)
+                );
+                project(&mut tester, &mut mounted, &state);
+                apply(&mut tester, &mut bridge, &mut live);
+            } else {
+                let expected = date(29).to_datetime(clock(bound));
+                assert_eq!(state.displayed(), Some(expected));
+                assert_eq!(state.validation(), None);
+                assert!(update.edits().any(|edit| edit.value == expected));
+            }
+        }
+    }
 }
 
 #[test]

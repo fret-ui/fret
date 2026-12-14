@@ -19,7 +19,7 @@ thiserror.workspace = true
 fret-data = { workspace = true, features = ["source"] }
 fret-render.workspace = true
 fret-inspector.workspace = true
-fret-table = { path = "../fret-table" }
+fret-table = { workspace = true }
 
 [lints]
 workspace = true

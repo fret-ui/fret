@@ -38,16 +38,20 @@ fret-a11y = { version = "0.1.0", path = "../crates/fret-a11y" }
 fret-canvas = { version = "0.1.0", path = "../crates/fret-canvas" }
 fret-cpu = { version = "0.1.0", path = "../crates/fret-cpu" }
 fret-base = { version = "0.1.0", path = "../crates/fret-base" }
+fret-bindgen = { version = "0.1.0", path = "fret-bindgen" }
 fret-compiler = { version = "0.1.0", path = "../crates/fret-compiler" }
 fret-core = { version = "0.1.0", path = "../crates/fret-core" }
 fret-data = { version = "0.1.0", path = "../crates/fret-data", default-features = false }
+fret-datetime = { version = "0.1.0", path = "fret-datetime" }
 fret-syntax = { version = "0.1.0", path = "../crates/fret-syntax" }
 fret-devtools = { version = "0.1.0", path = "../crates/fret-devtools" }
 fret-inspector = { version = "0.1.0", path = "../crates/fret-inspector" }
 fret-render = { version = "0.1.0", path = "../crates/fret-render" }
+fret-game = { path = "fret-game" }
+fret-graph = { path = "fret-graph" }
 fret-grid = { version = "0.1.0", path = "fret-grid" }
 fret-table = { version = "0.1.0", path = "fret-table" }
-fret-test = { version = "0.1.0", path = "fret-test", default-features = false, features = ["cpu-golden"] }
+fret-test = { version = "0.1.0", path = "fret-test", default-features = false }
 fret-tooling = { version = "0.1.0", path = "fret-tooling" }
 fret-ui-assets = { version = "0.1.0", path = "fret-ui-assets" }
 fret-wgpu = { version = "0.1.0", path = "../crates/fret-wgpu" }
@@ -57,6 +61,7 @@ arbitrary = "1.5"
 base64 = "0.23"
 bitflags = "2"
 dunce = "1"
+fluent-syntax = "0.12"
 jiff = { version = "1.1", default-features = false, features = ["alloc"] }
 png = "0.18"
 pollster = "1"
@@ -70,6 +75,8 @@ smol_str = "0.3"
 syn = "3"
 thiserror = "2"
 tempfile = "3"
+tokio = "1"
+toml = "1.2"
 ttf-noto-sans = "0.1"
 wgpu = "30.0.2"
 

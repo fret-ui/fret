@@ -30,19 +30,19 @@ fret-tooling.workspace = true
 fret-wgpu = { workspace = true, optional = true }
 png.workspace = true
 pollster = { workspace = true, optional = true }
-tempfile = "3"
+tempfile = { workspace = true }
 ttf-noto-sans.workspace = true
 wgpu = { workspace = true, optional = true }
-fluent-syntax = "0.12"
+fluent-syntax = { workspace = true }
 fret-base.workspace = true
-fret-bindgen = { version = "0.1.0", path = "../fret-bindgen" }
+fret-bindgen = { workspace = true }
 fret-data = { workspace = true, features = ["source"] }
 fret-ui-assets.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-toml = "1.2"
+toml = { workspace = true }
 
 [dev-dependencies]
-accesskit_consumer = "0.39.2"
+accesskit_consumer = { workspace = true }
 fret-table.workspace = true

@@ -22,9 +22,9 @@ rustc-hash = { workspace = true }
 slotmap = { workspace = true }
 smallvec = { workspace = true }
 smol_str = { workspace = true }
-unicode-segmentation = "1"
+unicode-segmentation = { workspace = true }
 
 [dev-dependencies]
-allocation-counter = "0.8"
+allocation-counter = { workspace = true }
 fret-data = { workspace = true, features = ["hot-reload"] }
 ttf-noto-sans.workspace = true

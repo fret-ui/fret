@@ -175,6 +175,44 @@ export component Main() {{
 }
 
 #[test]
+fn world_marker_detach_restores_authored_slot_opacity_after_rebinding() {
+    let mut ui = pooled_text_hud("game_world_markers");
+    let hidden = node(&ui, "active");
+    let faded = node(&ui, "faded");
+    let mut mount = attach(&mut ui, "pool");
+    for _ in 0..2 {
+        assert_eq!(ui.tree.style(hidden).unwrap().opacity, 0.0);
+        assert_eq!(ui.tree.style(faded).unwrap().opacity, 0.25);
+        assert!(mount.project_world_markers(&mut ui.tree, &[]));
+        assert_eq!(ui.tree.style(faded).unwrap().opacity, 0.0);
+        ui.with_mount(|tree, store, _, mounted| {
+            mount
+                .sync(
+                    tree,
+                    store,
+                    mounted,
+                    &MountDelta {
+                        props_changed: vec![faded],
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        })
+        .unwrap();
+        mount.detach(&mut ui.tree);
+        assert_eq!(ui.tree.style(hidden).unwrap().opacity, 0.0);
+        assert_eq!(ui.tree.style(faded).unwrap().opacity, 0.25);
+        mount = attach(&mut ui, "pool");
+    }
+
+    assert!(mount.project_world_markers(&mut ui.tree, &[]));
+    assert!(ui.tree.retire_occupant(faded).is_some());
+    ui.tree.node_mut(faded).unwrap().set_opacity(0.75).unwrap();
+    mount.detach(&mut ui.tree);
+    assert_eq!(ui.tree.style(faded).unwrap().opacity, 0.75);
+}
+
+#[test]
 fn damage_numbers_detach_clears_active_and_expired_slots() {
     let mut ui = pooled_text_hud("game_damage_numbers");
     let mut mount = attach(&mut ui, "pool");

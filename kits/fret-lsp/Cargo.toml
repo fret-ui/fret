@@ -17,14 +17,14 @@ fret-syntax.workspace = true
 fret-tooling.workspace = true
 fret-ui-assets.workspace = true
 serde_json.workspace = true
-tempfile = "3"
-tokio = { version = "1", features = ["io-std", "macros", "rt-multi-thread", "sync"] }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["io-std", "macros", "rt-multi-thread", "sync"] }
 tower-lsp-server = "0.23"
 
 [dev-dependencies]
-fret-bindgen = { path = "../fret-bindgen" }
-tokio = { version = "1", features = ["io-util", "time"] }
-toml = "1.2"
+fret-bindgen = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "time"] }
+toml = { workspace = true }
 
 [lints]
 workspace = true

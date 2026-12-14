@@ -15,7 +15,7 @@ fret-base.workspace = true
 fret-compiler.workspace = true
 fret-core.workspace = true
 fret-data = { workspace = true, features = ["hot-reload"] }
-fret-datetime = { version = "0.1.0", path = "../fret-datetime" }
+fret-datetime = { workspace = true }
 fret-devtools.workspace = true
 fret-grid.workspace = true
 fret-inspector.workspace = true
@@ -26,7 +26,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
 thiserror.workspace = true
-toml = "1.2"
+toml = { workspace = true }
 
 [lints]
 workspace = true

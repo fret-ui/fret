@@ -190,23 +190,21 @@ impl ViewModel {
         self.state = ::core::default::Default::default();
     }
     pub fn set_host_count(&mut self, value: ::core::primitive::i64) {
-        let value = ::core::option::Option::Some(value);
-        if self.state.host_count == value {
+        if self.state.host_count.as_ref().is_some_and(|saved| <::core::primitive::i64 as ::fret_data::UiValueCodec>::storage_eq(saved, &value)) {
             self.pending.host_count = ::core::option::Option::None;
             self.dirty_words[0] &= !0x1;
-        } else if self.pending.host_count != value {
-            self.pending.host_count = value;
+        } else if !self.pending.host_count.as_ref().is_some_and(|pending| <::core::primitive::i64 as ::fret_data::UiValueCodec>::storage_eq(pending, &value)) {
+            self.pending.host_count = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x1;
         }
     }
 
     pub fn set_host_title(&mut self, value: ::std::sync::Arc<::core::primitive::str>) {
-        let value = ::core::option::Option::Some(value);
-        if self.state.host_title == value {
+        if self.state.host_title.as_ref().is_some_and(|saved| <::std::sync::Arc<::core::primitive::str> as ::fret_data::UiValueCodec>::storage_eq(saved, &value)) {
             self.pending.host_title = ::core::option::Option::None;
             self.dirty_words[0] &= !0x2;
-        } else if self.pending.host_title != value {
-            self.pending.host_title = value;
+        } else if !self.pending.host_title.as_ref().is_some_and(|pending| <::std::sync::Arc<::core::primitive::str> as ::fret_data::UiValueCodec>::storage_eq(pending, &value)) {
+            self.pending.host_title = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x2;
         }
     }

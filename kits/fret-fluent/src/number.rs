@@ -126,6 +126,15 @@ pub(crate) enum Number {
 }
 
 impl Number {
+    fn is_wide_integer(self) -> bool {
+        const EXACT_INTEGER_LIMIT: u64 = 1_u64 << f64::MANTISSA_DIGITS;
+        match self {
+            Self::Integer(value) => value.unsigned_abs() > EXACT_INTEGER_LIMIT,
+            Self::Unsigned(value) => value > EXACT_INTEGER_LIMIT,
+            Self::Float(_) => false,
+        }
+    }
+
     pub(crate) fn format(self, options: &FluentNumberOptions) -> String {
         let mut out = String::new();
         self.write(&mut out, options)
@@ -135,12 +144,13 @@ impl Number {
 
     pub(crate) fn into_fluent(self, mut options: FluentNumberOptions) -> FluentValue<'static> {
         bound_fraction_options(&mut options);
+        let wide = self.is_wide_integer();
         match self {
-            Self::Integer(value) if value.unsigned_abs() > 1_u64 << f64::MANTISSA_DIGITS => {
+            Self::Integer(value) if wide => {
                 FluentValue::Custom(Box::new(FluentInteger { value, options }))
             }
             Self::Integer(value) => FluentNumber::new(value as f64, options).into(),
-            Self::Unsigned(value) if value > 1_u64 << f64::MANTISSA_DIGITS => {
+            Self::Unsigned(value) if wide => {
                 FluentValue::Custom(Box::new(FluentUnsignedInteger { value, options }))
             }
             Self::Unsigned(value) => FluentNumber::new(value as f64, options).into(),

@@ -357,3 +357,51 @@ impl DateTimePickerState {
 fn plain(modifiers: Modifiers) -> bool {
     !(modifiers.alt || modifiers.ctrl || modifiers.meta)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fret_core::EditPhase;
+
+    #[test]
+    fn an_hour_step_recovers_the_nearest_bound_of_an_invalid_time_draft() {
+        let date = Date::new(2024, 2, 29).unwrap();
+        let clock = |minute| Time::new(9, minute, 0, 0).unwrap();
+        let baseline = date.to_datetime(clock(30));
+        for (draft, forward, bound) in [(10, true, 15), (50, false, 45)] {
+            let mut picker = DateTimePickerState::new(
+                baseline,
+                DateFieldOptions::default(),
+                CalendarOptions::default(),
+                TimePickerOptions {
+                    min_time: Some(clock(15)),
+                    max_time: Some(clock(45)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            picker.apply_time_segment(
+                |time| time.set_segment_value(TimeSegment::Minute, draft),
+                false,
+            );
+            assert_eq!(picker.displayed(), Some(date.to_datetime(clock(draft))));
+            assert_eq!(
+                picker.validation(),
+                Some(DateTimePickerError::TimeOutOfRange)
+            );
+
+            let update = picker.apply_time_segment(
+                |time| time.step_segment(TimeSegment::Hour, forward, false),
+                false,
+            );
+            let expected = date.to_datetime(clock(bound));
+            let edits = update
+                .edits()
+                .map(|edit| (edit.phase, edit.value))
+                .collect::<Vec<_>>();
+            assert_eq!(edits, [(EditPhase::Live, expected)]);
+            assert_eq!(picker.displayed(), Some(expected));
+            assert_eq!(picker.validation(), None);
+        }
+    }
+}

@@ -104,6 +104,10 @@ impl ViewModel {{
 
     for (index, (path, ty)) in fields.iter().enumerate() {
         let name = &path.name.ident;
+        let compare = match ty {
+            PathType::Stored(ty) => format!("<{ty} as ::fret_data::UiValueCodec>::storage_eq"),
+            PathType::Schema(codec) => codec.storage_eq(),
+        };
         let ty = ty.rust();
         let word = index / 64;
         let bit = 1_u64 << (index % 64);
@@ -111,12 +115,11 @@ impl ViewModel {{
         let _ = writeln!(
             out,
             r#"    pub fn set_{name}(&mut self, value: {ty}) {{
-        let value = ::core::option::Option::Some(value);
-        if self.state.{name} == value {{
+        if self.state.{name}.as_ref().is_some_and(|saved| {compare}(saved, &value)) {{
             self.pending.{name} = ::core::option::Option::None;
             self.dirty_words[{word}] &= !{bit:#x};
-        }} else if self.pending.{name} != value {{
-            self.pending.{name} = value;
+        }} else if !self.pending.{name}.as_ref().is_some_and(|pending| {compare}(pending, &value)) {{
+            self.pending.{name} = ::core::option::Option::Some(value);
             self.dirty_words[{word}] |= {bit:#x};
         }}
     }}

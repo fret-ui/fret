@@ -28,11 +28,11 @@ fret-data = { workspace = true }
 fret-render = { workspace = true }
 fret-wgpu = { workspace = true, optional = true }
 thiserror = { workspace = true }
-wgpu = { workspace = true, optional = true }
+wgpu = { workspace = true, features = ["default"], optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pollster = { workspace = true, optional = true }
-raw-window-handle = { version = "0.6", optional = true }
+raw-window-handle = { workspace = true, optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 web-time = "1"

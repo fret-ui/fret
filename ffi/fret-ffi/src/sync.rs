@@ -593,7 +593,7 @@ pub(crate) fn apply_patch(
         {
             let unchanged = match (&value, current) {
                 (PatchValue::Str(new), UiValue::Str(old)) => *new == &**old,
-                (PatchValue::Scalar(new), old) => *new != UiValue::Null && new == old,
+                (PatchValue::Scalar(new), old) => !matches!(new, UiValue::Null) && new == old,
                 _ => false,
             };
             let same_null =

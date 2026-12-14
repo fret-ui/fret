@@ -29,6 +29,10 @@ pub mod bindings {
         <::fret_core::layout::Length as ::fret_data::UiValueCodec>::decode(value)
     }
 
+    fn fret_storage_eq_1(left: &::fret_core::layout::Length, right: &::fret_core::layout::Length) -> ::core::primitive::bool {
+        <::fret_core::layout::Length as ::fret_data::UiValueCodec>::storage_eq(left, right)
+    }
+
     #[allow(dead_code)]
     pub const HOST_SCHEMA_HASH: HostSchemaHash = [106, 229, 46, 217, 233, 49, 134, 121, 129, 0, 100, 129, 164, 85, 2, 180];
 
@@ -338,90 +342,82 @@ pub mod bindings {
             self.state = ::core::default::Default::default();
         }
         pub fn set_card_tint(&mut self, value: ::fret_render::Color) {
-            let value = ::core::option::Option::Some(value);
-            if self.state.card_tint == value {
+            if self.state.card_tint.as_ref().is_some_and(|saved| <::fret_render::Color as ::fret_data::UiValueCodec>::storage_eq(saved, &value)) {
                 self.pending.card_tint = ::core::option::Option::None;
                 self.dirty_words[0] &= !0x1;
-            } else if self.pending.card_tint != value {
-                self.pending.card_tint = value;
+            } else if !self.pending.card_tint.as_ref().is_some_and(|pending| <::fret_render::Color as ::fret_data::UiValueCodec>::storage_eq(pending, &value)) {
+                self.pending.card_tint = ::core::option::Option::Some(value);
                 self.dirty_words[0] |= 0x1;
             }
         }
 
         pub fn set_card_width(&mut self, value: ::fret_core::layout::Length) {
-            let value = ::core::option::Option::Some(value);
-            if self.state.card_width == value {
+            if self.state.card_width.as_ref().is_some_and(|saved| fret_storage_eq_1(saved, &value)) {
                 self.pending.card_width = ::core::option::Option::None;
                 self.dirty_words[0] &= !0x2;
-            } else if self.pending.card_width != value {
-                self.pending.card_width = value;
+            } else if !self.pending.card_width.as_ref().is_some_and(|pending| fret_storage_eq_1(pending, &value)) {
+                self.pending.card_width = ::core::option::Option::Some(value);
                 self.dirty_words[0] |= 0x2;
             }
         }
 
         pub fn set_hud_zoom(&mut self, value: :: core :: primitive :: f32) {
-            let value = ::core::option::Option::Some(value);
-            if self.state.hud_zoom == value {
+            if self.state.hud_zoom.as_ref().is_some_and(|saved| <:: core :: primitive :: f32 as ::fret_data::UiValueCodec>::storage_eq(saved, &value)) {
                 self.pending.hud_zoom = ::core::option::Option::None;
                 self.dirty_words[0] &= !0x4;
-            } else if self.pending.hud_zoom != value {
-                self.pending.hud_zoom = value;
+            } else if !self.pending.hud_zoom.as_ref().is_some_and(|pending| <:: core :: primitive :: f32 as ::fret_data::UiValueCodec>::storage_eq(pending, &value)) {
+                self.pending.hud_zoom = ::core::option::Option::Some(value);
                 self.dirty_words[0] |= 0x4;
             }
         }
 
         /// Current hit points supplied by the host.
         pub fn set_player_health(&mut self, value: ::core::primitive::f64) {
-            let value = ::core::option::Option::Some(value);
-            if self.state.player_health == value {
+            if self.state.player_health.as_ref().is_some_and(|saved| <::core::primitive::f64 as ::fret_data::UiValueCodec>::storage_eq(saved, &value)) {
                 self.pending.player_health = ::core::option::Option::None;
                 self.dirty_words[0] &= !0x8;
-            } else if self.pending.player_health != value {
-                self.pending.player_health = value;
+            } else if !self.pending.player_health.as_ref().is_some_and(|pending| <::core::primitive::f64 as ::fret_data::UiValueCodec>::storage_eq(pending, &value)) {
+                self.pending.player_health = ::core::option::Option::Some(value);
                 self.dirty_words[0] |= 0x8;
             }
         }
 
         pub fn set_player_level(&mut self, value: crate :: Level) {
-            let value = ::core::option::Option::Some(value);
-            if self.state.player_level == value {
+            if self.state.player_level.as_ref().is_some_and(|saved| <crate :: Level as ::fret_data::UiValueCodec>::storage_eq(saved, &value)) {
                 self.pending.player_level = ::core::option::Option::None;
                 self.dirty_words[0] &= !0x10;
-            } else if self.pending.player_level != value {
-                self.pending.player_level = value;
+            } else if !self.pending.player_level.as_ref().is_some_and(|pending| <crate :: Level as ::fret_data::UiValueCodec>::storage_eq(pending, &value)) {
+                self.pending.player_level = ::core::option::Option::Some(value);
                 self.dirty_words[0] |= 0x10;
             }
         }
 
         pub fn set_player_name(&mut self, value: ::std::sync::Arc<::core::primitive::str>) {
-            let value = ::core::option::Option::Some(value);
-            if self.state.player_name == value {
+            if self.state.player_name.as_ref().is_some_and(|saved| <::std::sync::Arc<::core::primitive::str> as ::fret_data::UiValueCodec>::storage_eq(saved, &value)) {
                 self.pending.player_name = ::core::option::Option::None;
                 self.dirty_words[0] &= !0x20;
-            } else if self.pending.player_name != value {
-                self.pending.player_name = value;
+            } else if !self.pending.player_name.as_ref().is_some_and(|pending| <::std::sync::Arc<::core::primitive::str> as ::fret_data::UiValueCodec>::storage_eq(pending, &value)) {
+                self.pending.player_name = ::core::option::Option::Some(value);
                 self.dirty_words[0] |= 0x20;
             }
         }
 
         pub fn set_player_score(&mut self, value: :: core :: primitive :: i32) {
-            let value = ::core::option::Option::Some(value);
-            if self.state.player_score == value {
+            if self.state.player_score.as_ref().is_some_and(|saved| <:: core :: primitive :: i32 as ::fret_data::UiValueCodec>::storage_eq(saved, &value)) {
                 self.pending.player_score = ::core::option::Option::None;
                 self.dirty_words[0] &= !0x40;
-            } else if self.pending.player_score != value {
-                self.pending.player_score = value;
+            } else if !self.pending.player_score.as_ref().is_some_and(|pending| <:: core :: primitive :: i32 as ::fret_data::UiValueCodec>::storage_eq(pending, &value)) {
+                self.pending.player_score = ::core::option::Option::Some(value);
                 self.dirty_words[0] |= 0x40;
             }
         }
 
         pub fn set_ready(&mut self, value: ::core::primitive::bool) {
-            let value = ::core::option::Option::Some(value);
-            if self.state.ready == value {
+            if self.state.ready.as_ref().is_some_and(|saved| <::core::primitive::bool as ::fret_data::UiValueCodec>::storage_eq(saved, &value)) {
                 self.pending.ready = ::core::option::Option::None;
                 self.dirty_words[0] &= !0x80;
-            } else if self.pending.ready != value {
-                self.pending.ready = value;
+            } else if !self.pending.ready.as_ref().is_some_and(|pending| <::core::primitive::bool as ::fret_data::UiValueCodec>::storage_eq(pending, &value)) {
+                self.pending.ready = ::core::option::Option::Some(value);
                 self.dirty_words[0] |= 0x80;
             }
         }

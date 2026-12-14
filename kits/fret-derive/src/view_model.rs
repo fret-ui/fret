@@ -263,7 +263,7 @@ fn helpers(data: &Path) -> TokenStream {
             current: &T,
         ) -> ::core::result::Result<::core::primitive::bool, &'static ::core::primitive::str> {
             let bound = match previous.as_ref() {
-                ::core::option::Option::Some((_, saved)) if saved == current => {
+                ::core::option::Option::Some((_, saved)) if <T as #data::UiValueCodec>::storage_eq(saved, current) => {
                     return ::core::result::Result::Ok(false);
                 }
                 ::core::option::Option::Some((bound, _)) => *bound,

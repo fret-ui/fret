@@ -6,11 +6,20 @@ use super::{
 };
 
 const SELECTOR: &str = "FRET_INTERNAL_NUMBER_SELECT";
+const INTEGER: &str = "FRET_INTERNAL_NUMBER_INTEGER";
 
-pub(crate) fn add_number_selector(
+pub(crate) fn add_number_helpers(
     bundle: &mut FluentBundle<FluentResource>,
     rules: NumberRules,
 ) -> Result<(), FluentError> {
+    bundle.add_function(INTEGER, |args, _| match args {
+        [FluentValue::String(value)] => NumericLiteral::parse(value)
+            .filter(|literal| literal.number.is_wide_integer())
+            .map_or(FluentValue::None, |literal| {
+                literal.number.into_fluent(literal.options)
+            }),
+        _ => FluentValue::None,
+    })?;
     bundle.add_function(SELECTOR, move |args, _| select(args, &rules))
 }
 
@@ -51,9 +60,8 @@ fn select<'a>(args: &[FluentValue<'a>], rules: &NumberRules) -> FluentValue<'a> 
     FluentValue::None
 }
 
-/// Routes NUMBER selectors through the same matching rules as compiled patterns.
-/// The upstream resolver still evaluates the original NUMBER call and the selected branch.
-pub(crate) fn rewrite_number_selectors(resource: &FluentResource) -> Option<String> {
+/// Preserves wide NUMBER literals and routes selectors through the compiled matching rules.
+pub(crate) fn rewrite_numbers(resource: &FluentResource) -> Option<String> {
     if !resource.source().contains("NUMBER") {
         return None;
     }
@@ -121,7 +129,27 @@ fn rewrite_expression(expression: &mut ast::Expression<String>) -> bool {
 fn rewrite_inline(inline: &mut ast::InlineExpression<String>) -> bool {
     use ast::InlineExpression::*;
 
+    let mut changed = false;
     let arguments = match inline {
+        FunctionReference { id, arguments } if id.name == "NUMBER" => {
+            if let Some(NumberLiteral { value }) = arguments.positional.first_mut()
+                && NumericLiteral::parse(value)
+                    .is_some_and(|literal| literal.number.is_wide_integer())
+            {
+                let value = std::mem::take(value);
+                arguments.positional[0] = FunctionReference {
+                    id: ast::Identifier {
+                        name: INTEGER.into(),
+                    },
+                    arguments: ast::CallArguments {
+                        positional: vec![StringLiteral { value }],
+                        named: Vec::new(),
+                    },
+                };
+                changed = true;
+            }
+            arguments
+        }
         FunctionReference { arguments, .. }
         | TermReference {
             arguments: Some(arguments),
@@ -130,7 +158,6 @@ fn rewrite_inline(inline: &mut ast::InlineExpression<String>) -> bool {
         Placeable { expression } => return rewrite_expression(expression),
         _ => return false,
     };
-    let mut changed = false;
     for argument in &mut arguments.positional {
         changed |= rewrite_inline(argument);
     }

@@ -37,11 +37,11 @@ smol_str = { workspace = true, features = ["serde"] }
 taffy = { workspace = true, features = ["content_size"] }
 thiserror = { workspace = true }
 ttf-noto-sans = { workspace = true, optional = true }
-unicode-segmentation = "1"
+unicode-segmentation = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
-allocation-counter = "0.8"
+allocation-counter = { workspace = true }
 font-test-data = { workspace = true }
 fret-render = { workspace = true, features = ["raster-png"] }
 ttf-noto-sans = { workspace = true }

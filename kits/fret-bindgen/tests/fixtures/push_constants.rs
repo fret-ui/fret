@@ -102,6 +102,30 @@ impl Telemetry {
     pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_0::<false>(self) }
 }
 
+fn fret_storage_eq_0(left: &Telemetry, right: &Telemetry) -> ::core::primitive::bool {
+    fret_storage_eq_1(&left.ready, &right.ready) && fret_storage_eq_2(&left.counter, &right.counter) && fret_storage_eq_3(&left.tint, &right.tint) && fret_storage_eq_4(&left.weight, &right.weight) && fret_storage_eq_5(&left.value, &right.value)
+}
+
+fn fret_storage_eq_1(left: &::core::primitive::bool, right: &::core::primitive::bool) -> ::core::primitive::bool {
+    <::core::primitive::bool as ::fret_data::UiValueCodec>::storage_eq(left, right)
+}
+
+fn fret_storage_eq_2(left: &::core::primitive::u64, right: &::core::primitive::u64) -> ::core::primitive::bool {
+    <::core::primitive::u64 as ::fret_data::UiValueCodec>::storage_eq(left, right)
+}
+
+fn fret_storage_eq_3(left: &::fret_render::Color, right: &::fret_render::Color) -> ::core::primitive::bool {
+    <::fret_render::Color as ::fret_data::UiValueCodec>::storage_eq(left, right)
+}
+
+fn fret_storage_eq_4(left: &::core::primitive::f64, right: &::core::primitive::f64) -> ::core::primitive::bool {
+    <::core::primitive::f64 as ::fret_data::UiValueCodec>::storage_eq(left, right)
+}
+
+fn fret_storage_eq_5(left: &::core::primitive::i64, right: &::core::primitive::i64) -> ::core::primitive::bool {
+    <::core::primitive::i64 as ::fret_data::UiValueCodec>::storage_eq(left, right)
+}
+
 #[allow(dead_code)]
 pub const HOST_SCHEMA_HASH: HostSchemaHash = [61, 169, 243, 251, 125, 170, 218, 98, 77, 50, 106, 160, 216, 0, 254, 218];
 
@@ -212,7 +236,7 @@ pub mod push_constants {
             pub fn set_tint(&mut self, value: ::fret_render::Color, dirty: &mut ::core::primitive::u64) {
                 let [red, green, blue, alpha] = value.to_array();
                 let value = [red * alpha, green * alpha, blue * alpha, alpha];
-                if self.tint.map(::core::primitive::f32::to_bits) != value.map(::core::primitive::f32::to_bits) {
+                if ::fret_data::UiValue::Vec4(self.tint) != ::fret_data::UiValue::Vec4(value) {
                     self.tint = value;
                     *dirty |= 0x4;
                 }
@@ -225,7 +249,7 @@ pub mod push_constants {
             }
 
             pub fn set_weight(&mut self, value: ::core::primitive::f64, dirty: &mut ::core::primitive::u64) {
-                if self.weight.to_bits() != value.to_bits() {
+                if ::fret_data::UiValue::F64(self.weight) != ::fret_data::UiValue::F64(value) {
                     self.weight = value;
                     *dirty |= 0x8;
                 }
@@ -370,12 +394,11 @@ impl ViewModel {
         self.state = ::core::default::Default::default();
     }
     pub fn set_telemetry(&mut self, value: Telemetry) {
-        let value = ::core::option::Option::Some(value);
-        if self.state.telemetry == value {
+        if self.state.telemetry.as_ref().is_some_and(|saved| fret_storage_eq_0(saved, &value)) {
             self.pending.telemetry = ::core::option::Option::None;
             self.dirty_words[0] &= !0x1;
-        } else if self.pending.telemetry != value {
-            self.pending.telemetry = value;
+        } else if !self.pending.telemetry.as_ref().is_some_and(|pending| fret_storage_eq_0(pending, &value)) {
+            self.pending.telemetry = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x1;
         }
     }

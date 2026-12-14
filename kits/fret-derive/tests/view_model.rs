@@ -102,6 +102,42 @@ fn initial_sync_publishes_zero_and_null_then_skips_equal_fields() {
 }
 
 #[test]
+fn snapshot_tracks_both_signed_zero_transitions_and_retries_rejected_nan() {
+    #[derive(UiViewModel)]
+    #[view_model(prefix = "meter")]
+    struct Meter {
+        level: f32,
+    }
+    let mut model = Meter { level: 0.0 };
+    let mut previous = MeterSnapshot::default();
+    let mut store = DataStore::new();
+    let level = store.key::<f32>("meter.level");
+    for (value, changes, revision) in [
+        (0.0_f32, 1, 1),
+        (-0.0, 1, 2),
+        (-0.0, 0, 2),
+        (0.0, 1, 3),
+        (0.0, 0, 3),
+    ] {
+        model.level = value;
+        assert_eq!(model.sync_to_store(&mut store, &mut previous), Ok(changes));
+        assert_eq!(store.revision(level.id()), Some(revision));
+        assert_eq!(store.get_typed(level).unwrap().to_bits(), value.to_bits());
+    }
+    model.level = f32::NAN;
+    for _ in 0..2 {
+        assert_eq!(
+            model.sync_to_store(&mut store, &mut previous),
+            Err("meter.level")
+        );
+        assert_eq!(store.revision(level.id()), Some(3));
+    }
+    model.level = -0.0;
+    assert_eq!(model.sync_to_store(&mut store, &mut previous), Ok(1));
+    assert_eq!(store.revision(level.id()), Some(4));
+}
+
+#[test]
 fn snapshot_rebinds_when_store_identity_changes() {
     let hud = Hud {
         hp: 7,

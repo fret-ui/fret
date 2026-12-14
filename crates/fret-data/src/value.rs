@@ -10,7 +10,6 @@ use smol_str::{SmolStr, format_smolstr};
 use std::{
     hash::{Hash, Hasher},
     marker::PhantomData,
-    mem::discriminant,
     sync::Arc,
 };
 use thiserror::Error;
@@ -352,20 +351,6 @@ pub(crate) fn values_equal(left: &UiValue, right: &UiValue) -> bool {
     pending.push((left, right));
     while let Some((left, right)) = pending.pop() {
         let equal = match (left, right) {
-            (F64(left), F64(right)) => left.to_bits() == right.to_bits(),
-            (Vec2(left), Vec2(right)) => left.map(f32::to_bits) == right.map(f32::to_bits),
-            (Vec3(left), Vec3(right)) => left.map(f32::to_bits) == right.map(f32::to_bits),
-            (Vec4(left), Vec4(right)) => left.map(f32::to_bits) == right.map(f32::to_bits),
-            (Color(left), Color(right)) => {
-                left.to_array().map(f32::to_bits) == right.to_array().map(f32::to_bits)
-            }
-            (Length(left), Length(right)) => {
-                let (left_edge, left_amount) = length_payload(*left);
-                let (right_edge, right_amount) = length_payload(*right);
-                discriminant(left) == discriminant(right)
-                    && left_edge == right_edge
-                    && left_amount.to_bits() == right_amount.to_bits()
-            }
             (List(left), List(right)) if !Arc::ptr_eq(left, right) => {
                 if left.len() != right.len() {
                     return false;
@@ -554,6 +539,20 @@ pub trait UiValueCodec: private::Sealed + Sized {
     fn decode(value: &UiValue) -> Option<Self>;
     /// Borrows the value in the codec's native representation.
     fn borrow(value: &UiValue) -> Option<Self::Borrowed<'_>>;
+
+    /// Compares typed values using the same identity as the reactive store.
+    fn storage_eq(&self, other: &Self) -> bool
+    where
+        Self: Clone + PartialEq,
+    {
+        if Self::KIND == ValueKind::Str {
+            return self == other;
+        }
+        match (self.clone().encode(), other.clone().encode()) {
+            (Some(left), Some(right)) => values_equal(&left, &right),
+            _ => false,
+        }
+    }
 }
 
 pub(crate) fn borrow_stored_text<T: UiValueCodec>(text: &str) -> Option<T::Borrowed<'_>> {

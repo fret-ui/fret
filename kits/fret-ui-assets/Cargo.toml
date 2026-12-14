@@ -19,8 +19,8 @@ registry-goldens = ["fret-test/golden"]
 [dependencies]
 fret-base = { workspace = true, optional = true }
 fret-data.workspace = true
-serde = { version = "1", features = ["derive"], optional = true }
-serde_json = { version = "1", optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [build-dependencies]
 fret-data.workspace = true
@@ -28,27 +28,27 @@ fret-syntax.workspace = true
 
 [dev-dependencies]
 fret-base.workspace = true
-fret-bindgen = { path = "../fret-bindgen" }
-fret-core = { path = "../../crates/fret-core" }
+fret-bindgen = { workspace = true }
+fret-core = { workspace = true }
 fret-data = { workspace = true, features = ["hot-reload"] }
-fret-datetime = { path = "../fret-datetime" }
+fret-datetime = { workspace = true }
 fret-devtools.workspace = true
-fret-game = { path = "../fret-game" }
-fret-graph = { path = "../fret-graph" }
-fret-grid = { path = "../fret-grid" }
+fret-game = { workspace = true }
+fret-graph = { workspace = true }
+fret-grid = { workspace = true }
 fret-inspector.workspace = true
-fret-render = { path = "../../crates/fret-render" }
+fret-render = { workspace = true }
 fret-syntax.workspace = true
-fret-table = { path = "../fret-table" }
-fret-test = { workspace = true, features = ["surface-audit"] }
+fret-table = { workspace = true }
+fret-test = { workspace = true, features = ["cpu-golden", "surface-audit"] }
 fret-timeline = { path = "../fret-timeline" }
 fret-tooling.workspace = true
 skrifa = "0.50"
 zeno = "0.3"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-accesskit_consumer = "0.39.2"
-fret-a11y = { path = "../../crates/fret-a11y" }
+accesskit_consumer = { workspace = true }
+fret-a11y = { workspace = true }
 
 [lints]
 workspace = true

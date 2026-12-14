@@ -56,6 +56,19 @@ fn generated_block_matches_the_verified_extern_layout_and_tracks_dirty_fields() 
     block.set_ready(true, &mut dirty);
     block.set_weight(-0.0, &mut dirty);
     assert_eq!(dirty, 0b1000);
+    for (value, expected) in [
+        (-0.0_f64, 0),
+        (0.0, 0b1000),
+        (0.0, 0),
+        (f64::NAN, 0b1000),
+        (f64::NAN, 0),
+        (f64::from_bits(f64::NAN.to_bits() | 1), 0b1000),
+    ] {
+        dirty = 0;
+        block.set_weight(value, &mut dirty);
+        assert_eq!(dirty, expected);
+        assert_eq!(block.get_weight().to_bits(), value.to_bits());
+    }
 }
 
 #[test]

@@ -201,6 +201,26 @@ fn fret_decode_6<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiVal
     values.iter().map(fret_decode_5::<WIRE>).collect()
 }
 
+fn fret_storage_eq_0(left: &Model, right: &Model) -> ::core::primitive::bool {
+    fret_storage_eq_1(&left.mode, &right.mode) && fret_storage_eq_3(&left.value, &right.value)
+}
+
+fn fret_storage_eq_1(left: &LocalMode, right: &LocalMode) -> ::core::primitive::bool {
+    match (left, right) {
+        (LocalMode::Normal, LocalMode::Normal) => true,
+        (LocalMode::Compact { value: left_0 }, LocalMode::Compact { value: right_0 }) => fret_storage_eq_2(left_0, right_0),
+        _ => false,
+    }
+}
+
+fn fret_storage_eq_2(left: &::core::primitive::i64, right: &::core::primitive::i64) -> ::core::primitive::bool {
+    <::core::primitive::i64 as ::fret_data::UiValueCodec>::storage_eq(left, right)
+}
+
+fn fret_storage_eq_3(left: &::core::primitive::f64, right: &::core::primitive::f64) -> ::core::primitive::bool {
+    <::core::primitive::f64 as ::fret_data::UiValueCodec>::storage_eq(left, right)
+}
+
 #[allow(dead_code)]
 pub const HOST_SCHEMA_HASH: HostSchemaHash = [91, 75, 2, 65, 196, 73, 185, 167, 240, 142, 128, 113, 179, 117, 58, 89];
 
@@ -439,34 +459,31 @@ impl ViewModel {
         self.state = ::core::default::Default::default();
     }
     pub fn set_hud_energy(&mut self, value: ::core::primitive::f64) {
-        let value = ::core::option::Option::Some(value);
-        if self.state.hud_energy == value {
+        if self.state.hud_energy.as_ref().is_some_and(|saved| <::core::primitive::f64 as ::fret_data::UiValueCodec>::storage_eq(saved, &value)) {
             self.pending.hud_energy = ::core::option::Option::None;
             self.dirty_words[0] &= !0x1;
-        } else if self.pending.hud_energy != value {
-            self.pending.hud_energy = value;
+        } else if !self.pending.hud_energy.as_ref().is_some_and(|pending| <::core::primitive::f64 as ::fret_data::UiValueCodec>::storage_eq(pending, &value)) {
+            self.pending.hud_energy = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x1;
         }
     }
 
     pub fn set_hud_gain(&mut self, value: ::core::primitive::f64) {
-        let value = ::core::option::Option::Some(value);
-        if self.state.hud_gain == value {
+        if self.state.hud_gain.as_ref().is_some_and(|saved| <::core::primitive::f64 as ::fret_data::UiValueCodec>::storage_eq(saved, &value)) {
             self.pending.hud_gain = ::core::option::Option::None;
             self.dirty_words[0] &= !0x2;
-        } else if self.pending.hud_gain != value {
-            self.pending.hud_gain = value;
+        } else if !self.pending.hud_gain.as_ref().is_some_and(|pending| <::core::primitive::f64 as ::fret_data::UiValueCodec>::storage_eq(pending, &value)) {
+            self.pending.hud_gain = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x2;
         }
     }
 
     pub fn set_model(&mut self, value: Model) {
-        let value = ::core::option::Option::Some(value);
-        if self.state.model == value {
+        if self.state.model.as_ref().is_some_and(|saved| fret_storage_eq_0(saved, &value)) {
             self.pending.model = ::core::option::Option::None;
             self.dirty_words[0] &= !0x4;
-        } else if self.pending.model != value {
-            self.pending.model = value;
+        } else if !self.pending.model.as_ref().is_some_and(|pending| fret_storage_eq_0(pending, &value)) {
+            self.pending.model = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x4;
         }
     }

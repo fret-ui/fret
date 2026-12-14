@@ -132,23 +132,24 @@ impl PaintParts {
             let carrier = tree
                 .occupant_id(node)
                 .ok_or(HudMountError::InvalidSlot(node))?;
-            let (release_opacity, text) = if projects_text {
-                let opacity = match mounted
-                    .active_prop(store, node, "opacity")
-                    .and_then(|value| value.length())
-                {
-                    Some(Length::Px(value)) => value.clamp(0.0, 1.0),
-                    _ => 1.0,
-                };
-                let text = find_slot_text(tree, mounted, node)
+            // Use the active authored property even when a retained carrier is
+            // being rebound with the controller's last projection still applied.
+            let release_opacity = match mounted
+                .active_prop(store, node, "opacity")
+                .and_then(|value| value.length())
+            {
+                Some(Length::Px(value)) => value.clamp(0.0, 1.0),
+                _ => 1.0,
+            };
+            let text = if projects_text {
+                find_slot_text(tree, mounted, node)
                     .and_then(|text| tree.occupant_id(text))
                     .map(|occupant| SlotText {
                         occupant,
                         written: AtomicBool::new(false),
-                    });
-                (opacity, text)
+                    })
             } else {
-                (1.0, None)
+                None
             };
             slots.push(SlotPart {
                 index,

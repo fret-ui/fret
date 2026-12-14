@@ -807,6 +807,125 @@ impl Clone {
     pub fn into_ui_value(self) -> ::core::option::Option<::fret_data::UiValue> { fret_encode_32::<false>(self) }
 }
 
+fn fret_storage_eq_1(left: &super :: NarrowRatio, right: &super :: NarrowRatio) -> ::core::primitive::bool {
+    <super :: NarrowRatio as ::fret_data::UiValueCodec>::storage_eq(left, right)
+}
+
+fn fret_storage_eq_2(left: &super :: NarrowRatio, right: &super :: NarrowRatio) -> ::core::primitive::bool {
+    <super :: NarrowRatio as ::fret_data::UiValueCodec>::storage_eq(left, right)
+}
+
+fn fret_storage_eq_3(left: &::core::option::Option<super :: NarrowRatio>, right: &::core::option::Option<super :: NarrowRatio>) -> ::core::primitive::bool {
+    match (left, right) {
+        (::core::option::Option::Some(left), ::core::option::Option::Some(right)) => fret_storage_eq_2(left, right),
+        (::core::option::Option::None, ::core::option::Option::None) => true,
+        _ => false,
+    }
+}
+
+fn fret_storage_eq_5(left: &:: core :: primitive :: f32, right: &:: core :: primitive :: f32) -> ::core::primitive::bool {
+    <:: core :: primitive :: f32 as ::fret_data::UiValueCodec>::storage_eq(left, right)
+}
+
+fn fret_storage_eq_6(left: &::core::option::Option<:: core :: primitive :: f32>, right: &::core::option::Option<:: core :: primitive :: f32>) -> ::core::primitive::bool {
+    match (left, right) {
+        (::core::option::Option::Some(left), ::core::option::Option::Some(right)) => fret_storage_eq_5(left, right),
+        (::core::option::Option::None, ::core::option::Option::None) => true,
+        _ => false,
+    }
+}
+
+fn fret_storage_eq_7(left: &Status, right: &Status) -> ::core::primitive::bool {
+    match (left, right) {
+        (Status::Ready, Status::Ready) => true,
+        (Status::Failed(left), Status::Failed(right)) => fret_storage_eq_8(left, right),
+        (Status::Note(left), Status::Note(right)) => fret_storage_eq_10(left, right),
+        _ => false,
+    }
+}
+
+fn fret_storage_eq_8(left: &::core::primitive::u64, right: &::core::primitive::u64) -> ::core::primitive::bool {
+    <::core::primitive::u64 as ::fret_data::UiValueCodec>::storage_eq(left, right)
+}
+
+fn fret_storage_eq_9(left: &::std::sync::Arc<::core::primitive::str>, right: &::std::sync::Arc<::core::primitive::str>) -> ::core::primitive::bool {
+    <::std::sync::Arc<::core::primitive::str> as ::fret_data::UiValueCodec>::storage_eq(left, right)
+}
+
+fn fret_storage_eq_10(left: &::core::option::Option<::std::sync::Arc<::core::primitive::str>>, right: &::core::option::Option<::std::sync::Arc<::core::primitive::str>>) -> ::core::primitive::bool {
+    match (left, right) {
+        (::core::option::Option::Some(left), ::core::option::Option::Some(right)) => fret_storage_eq_9(left, right),
+        (::core::option::Option::None, ::core::option::Option::None) => true,
+        _ => false,
+    }
+}
+
+fn fret_storage_eq_11(left: &::core::option::Option<Status>, right: &::core::option::Option<Status>) -> ::core::primitive::bool {
+    match (left, right) {
+        (::core::option::Option::Some(left), ::core::option::Option::Some(right)) => fret_storage_eq_7(left, right),
+        (::core::option::Option::None, ::core::option::Option::None) => true,
+        _ => false,
+    }
+}
+
+fn fret_storage_eq_12(left: &PlayerStats, right: &PlayerStats) -> ::core::primitive::bool {
+    fret_storage_eq_13(&left.measure, &right.measure) && fret_storage_eq_18(&left.sizes, &right.sizes)
+}
+
+fn fret_storage_eq_13(left: &Measurement, right: &Measurement) -> ::core::primitive::bool {
+    match (left, right) {
+        (Measurement::Idle, Measurement::Idle) => true,
+        (Measurement::Track(left), Measurement::Track(right)) => fret_storage_eq_14(left, right),
+        (Measurement::Area { width: left_0, id: left_1 }, Measurement::Area { width: right_0, id: right_1 }) => fret_storage_eq_15(left_0, right_0) && fret_storage_eq_8(left_1, right_1),
+        (Measurement::Offset(left), Measurement::Offset(right)) => fret_storage_eq_16(left, right),
+        _ => false,
+    }
+}
+
+fn fret_storage_eq_14(left: &::fret_core::layout::Length, right: &::fret_core::layout::Length) -> ::core::primitive::bool {
+    <::fret_core::layout::Length as ::fret_data::UiValueCodec>::storage_eq(left, right)
+}
+
+fn fret_storage_eq_15(left: &::fret_core::layout::Length, right: &::fret_core::layout::Length) -> ::core::primitive::bool {
+    <::fret_core::layout::Length as ::fret_data::UiValueCodec>::storage_eq(left, right)
+}
+
+fn fret_storage_eq_16(left: &::core::option::Option<::fret_core::layout::Length>, right: &::core::option::Option<::fret_core::layout::Length>) -> ::core::primitive::bool {
+    match (left, right) {
+        (::core::option::Option::Some(left), ::core::option::Option::Some(right)) => fret_storage_eq_14(left, right),
+        (::core::option::Option::None, ::core::option::Option::None) => true,
+        _ => false,
+    }
+}
+
+fn fret_storage_eq_17(left: &::core::option::Option<::fret_core::layout::Length>, right: &::core::option::Option<::fret_core::layout::Length>) -> ::core::primitive::bool {
+    match (left, right) {
+        (::core::option::Option::Some(left), ::core::option::Option::Some(right)) => fret_storage_eq_15(left, right),
+        (::core::option::Option::None, ::core::option::Option::None) => true,
+        _ => false,
+    }
+}
+
+fn fret_storage_eq_18(left: &[::core::option::Option<::fret_core::layout::Length>], right: &[::core::option::Option<::fret_core::layout::Length>]) -> ::core::primitive::bool {
+    left.len() == right.len() && left.iter().zip(right).all(|(left, right)| fret_storage_eq_17(left, right))
+}
+
+fn fret_storage_eq_19(left: &:: core :: primitive :: f32, right: &:: core :: primitive :: f32) -> ::core::primitive::bool {
+    <:: core :: primitive :: f32 as ::fret_data::UiValueCodec>::storage_eq(left, right)
+}
+
+fn fret_storage_eq_20(left: &super :: LayoutSize, right: &super :: LayoutSize) -> ::core::primitive::bool {
+    <super :: LayoutSize as ::fret_data::UiValueCodec>::storage_eq(left, right)
+}
+
+fn fret_storage_eq_21(left: &Report, right: &Report) -> ::core::primitive::bool {
+    fret_storage_eq_8(&left.sequence, &right.sequence) && fret_storage_eq_7(&left.status, &right.status) && fret_storage_eq_10(&left.note, &right.note) && fret_storage_eq_22(&left.aliases, &right.aliases)
+}
+
+fn fret_storage_eq_22(left: &[::core::option::Option<::std::sync::Arc<::core::primitive::str>>], right: &[::core::option::Option<::std::sync::Arc<::core::primitive::str>>]) -> ::core::primitive::bool {
+    left.len() == right.len() && left.iter().zip(right).all(|(left, right)| fret_storage_eq_10(left, right))
+}
+
 #[allow(dead_code)]
 pub const ENGINE_SCHEMA_DIGEST: &::core::primitive::str = "dce7d5738fb16fa94c56a6c804e5d3ca540d806ddceb1dd23a78fe20abe9f499";
 
@@ -1125,89 +1244,81 @@ impl ViewModel {
         self.state = ::core::default::Default::default();
     }
     pub fn set_hud_alpha(&mut self, value: super :: NarrowRatio) {
-        let value = ::core::option::Option::Some(value);
-        if self.state.hud_alpha == value {
+        if self.state.hud_alpha.as_ref().is_some_and(|saved| fret_storage_eq_1(saved, &value)) {
             self.pending.hud_alpha = ::core::option::Option::None;
             self.dirty_words[0] &= !0x1;
-        } else if self.pending.hud_alpha != value {
-            self.pending.hud_alpha = value;
+        } else if !self.pending.hud_alpha.as_ref().is_some_and(|pending| fret_storage_eq_1(pending, &value)) {
+            self.pending.hud_alpha = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x1;
         }
     }
 
     pub fn set_hud_optional_alpha(&mut self, value: ::core::option::Option<super :: NarrowRatio>) {
-        let value = ::core::option::Option::Some(value);
-        if self.state.hud_optional_alpha == value {
+        if self.state.hud_optional_alpha.as_ref().is_some_and(|saved| fret_storage_eq_3(saved, &value)) {
             self.pending.hud_optional_alpha = ::core::option::Option::None;
             self.dirty_words[0] &= !0x2;
-        } else if self.pending.hud_optional_alpha != value {
-            self.pending.hud_optional_alpha = value;
+        } else if !self.pending.hud_optional_alpha.as_ref().is_some_and(|pending| fret_storage_eq_3(pending, &value)) {
+            self.pending.hud_optional_alpha = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x2;
         }
     }
 
     pub fn set_hud_optional_scale(&mut self, value: ::core::option::Option<:: core :: primitive :: f32>) {
-        let value = ::core::option::Option::Some(value);
-        if self.state.hud_optional_scale == value {
+        if self.state.hud_optional_scale.as_ref().is_some_and(|saved| fret_storage_eq_6(saved, &value)) {
             self.pending.hud_optional_scale = ::core::option::Option::None;
             self.dirty_words[0] &= !0x4;
-        } else if self.pending.hud_optional_scale != value {
-            self.pending.hud_optional_scale = value;
+        } else if !self.pending.hud_optional_scale.as_ref().is_some_and(|pending| fret_storage_eq_6(pending, &value)) {
+            self.pending.hud_optional_scale = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x4;
         }
     }
 
     pub fn set_hud_pending(&mut self, value: ::core::option::Option<Status>) {
-        let value = ::core::option::Option::Some(value);
-        if self.state.hud_pending == value {
+        if self.state.hud_pending.as_ref().is_some_and(|saved| fret_storage_eq_11(saved, &value)) {
             self.pending.hud_pending = ::core::option::Option::None;
             self.dirty_words[0] &= !0x8;
-        } else if self.pending.hud_pending != value {
-            self.pending.hud_pending = value;
+        } else if !self.pending.hud_pending.as_ref().is_some_and(|pending| fret_storage_eq_11(pending, &value)) {
+            self.pending.hud_pending = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x8;
         }
     }
 
     pub fn set_hud_player(&mut self, value: PlayerStats) {
-        let value = ::core::option::Option::Some(value);
-        if self.state.hud_player == value {
+        if self.state.hud_player.as_ref().is_some_and(|saved| fret_storage_eq_12(saved, &value)) {
             self.pending.hud_player = ::core::option::Option::None;
             self.dirty_words[0] &= !0x10;
-        } else if self.pending.hud_player != value {
-            self.pending.hud_player = value;
+        } else if !self.pending.hud_player.as_ref().is_some_and(|pending| fret_storage_eq_12(pending, &value)) {
+            self.pending.hud_player = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x10;
         }
     }
 
     pub fn set_hud_scale(&mut self, value: :: core :: primitive :: f32) {
-        let value = ::core::option::Option::Some(value);
-        if self.state.hud_scale == value {
+        if self.state.hud_scale.as_ref().is_some_and(|saved| fret_storage_eq_19(saved, &value)) {
             self.pending.hud_scale = ::core::option::Option::None;
             self.dirty_words[0] &= !0x20;
-        } else if self.pending.hud_scale != value {
-            self.pending.hud_scale = value;
+        } else if !self.pending.hud_scale.as_ref().is_some_and(|pending| fret_storage_eq_19(pending, &value)) {
+            self.pending.hud_scale = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x20;
         }
     }
 
     pub fn set_hud_width(&mut self, value: super :: LayoutSize) {
-        let value = ::core::option::Option::Some(value);
-        if self.state.hud_width == value {
+        if self.state.hud_width.as_ref().is_some_and(|saved| fret_storage_eq_20(saved, &value)) {
             self.pending.hud_width = ::core::option::Option::None;
             self.dirty_words[0] &= !0x40;
-        } else if self.pending.hud_width != value {
-            self.pending.hud_width = value;
+        } else if !self.pending.hud_width.as_ref().is_some_and(|pending| fret_storage_eq_20(pending, &value)) {
+            self.pending.hud_width = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x40;
         }
     }
 
     pub fn set_report(&mut self, value: Report) {
-        let value = ::core::option::Option::Some(value);
-        if self.state.report == value {
+        if self.state.report.as_ref().is_some_and(|saved| fret_storage_eq_21(saved, &value)) {
             self.pending.report = ::core::option::Option::None;
             self.dirty_words[0] &= !0x80;
-        } else if self.pending.report != value {
-            self.pending.report = value;
+        } else if !self.pending.report.as_ref().is_some_and(|pending| fret_storage_eq_21(pending, &value)) {
+            self.pending.report = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x80;
         }
     }

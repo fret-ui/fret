@@ -33,7 +33,7 @@ thiserror.workspace = true
 fret-data = { workspace = true, features = ["source"] }
 accesskit_consumer.workspace = true
 fret-a11y.workspace = true
-fret-test.workspace = true
+fret-test = { workspace = true, features = ["cpu-golden"] }
 
 [lints]
 workspace = true

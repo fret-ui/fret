@@ -175,11 +175,10 @@ impl ValueColumns {
             (Location::Bool(slot), UiValue::Bool(value)) => self.bools.get(slot) == value,
             (Location::Int(slot), UiValue::I64(value)) => self.ints.get(slot) == value,
             (Location::Float(slot), UiValue::F64(value)) => {
-                self.floats.get(slot).to_bits() == value.to_bits()
+                UiValue::F64(*self.floats.get(slot)) == UiValue::F64(*value)
             }
             (Location::Color(slot), UiValue::Color(value)) => {
-                self.colors.get(slot).to_array().map(f32::to_bits)
-                    == value.to_array().map(f32::to_bits)
+                UiValue::Color(*self.colors.get(slot)) == UiValue::Color(*value)
             }
             (Location::Format(slot), UiValue::Str(value)) => {
                 self.formats.get(slot).text == value.as_ref()

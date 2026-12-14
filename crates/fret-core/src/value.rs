@@ -166,14 +166,6 @@ pub enum UiValue {
     U64(#[serde(with = "decimal_u64")] u64),
 }
 
-// Float identity normalizes signed zero and preserves the bit pattern of NaNs.
-fn f32_key(value: f32) -> u32 {
-    if value == 0.0 { 0 } else { value.to_bits() }
-}
-fn f64_key(value: f64) -> u64 {
-    if value == 0.0 { 0 } else { value.to_bits() }
-}
-
 fn length_key(value: Length) -> (Option<crate::layout::SafeEdge>, u32) {
     match value {
         Length::Px(v)
@@ -182,12 +174,13 @@ fn length_key(value: Length) -> (Option<crate::layout::SafeEdge>, u32) {
         | Length::Vh(v)
         | Length::Vmin(v)
         | Length::Vmax(v)
-        | Length::Rem(v) => (None, f32_key(v)),
-        Length::SafeInset(edge, v) => (Some(edge), f32_key(v)),
+        | Length::Rem(v) => (None, v.to_bits()),
+        Length::SafeInset(edge, v) => (Some(edge), v.to_bits()),
         _ => (None, 0),
     }
 }
 
+/// Storage equality compares floating-point bit patterns, including signed zero and NaN payloads.
 impl PartialEq for UiValue {
     fn eq(&self, other: &Self) -> bool {
         use UiValue::*;
@@ -196,11 +189,13 @@ impl PartialEq for UiValue {
             (Bool(a), Bool(b)) => a == b,
             (I64(a), I64(b)) => a == b,
             (U64(a), U64(b)) => a == b,
-            (F64(a), F64(b)) => f64_key(*a) == f64_key(*b),
-            (Vec2(a), Vec2(b)) => a.map(f32_key) == b.map(f32_key),
-            (Vec3(a), Vec3(b)) => a.map(f32_key) == b.map(f32_key),
-            (Vec4(a), Vec4(b)) => a.map(f32_key) == b.map(f32_key),
-            (Color(a), Color(b)) => a.to_array().map(f32_key) == b.to_array().map(f32_key),
+            (F64(a), F64(b)) => a.to_bits() == b.to_bits(),
+            (Vec2(a), Vec2(b)) => a.map(f32::to_bits) == b.map(f32::to_bits),
+            (Vec3(a), Vec3(b)) => a.map(f32::to_bits) == b.map(f32::to_bits),
+            (Vec4(a), Vec4(b)) => a.map(f32::to_bits) == b.map(f32::to_bits),
+            (Color(a), Color(b)) => {
+                a.to_array().map(f32::to_bits) == b.to_array().map(f32::to_bits)
+            }
             (Length(a), Length(b)) => match (a, b) {
                 (crate::layout::Length::Calc(a), crate::layout::Length::Calc(b)) => a == b,
                 _ => discriminant(a) == discriminant(b) && length_key(*a) == length_key(*b),
@@ -222,11 +217,11 @@ impl Hash for UiValue {
             Self::Bool(value) => value.hash(state),
             Self::I64(value) => value.hash(state),
             Self::U64(value) => value.hash(state),
-            Self::F64(value) => f64_key(*value).hash(state),
-            Self::Vec2(value) => value.map(f32_key).hash(state),
-            Self::Vec3(value) => value.map(f32_key).hash(state),
-            Self::Vec4(value) => value.map(f32_key).hash(state),
-            Self::Color(value) => value.to_array().map(f32_key).hash(state),
+            Self::F64(value) => value.to_bits().hash(state),
+            Self::Vec2(value) => value.map(f32::to_bits).hash(state),
+            Self::Vec3(value) => value.map(f32::to_bits).hash(state),
+            Self::Vec4(value) => value.map(f32::to_bits).hash(state),
+            Self::Color(value) => value.to_array().map(f32::to_bits).hash(state),
             Self::Length(value) => {
                 discriminant(value).hash(state);
                 if let Length::Calc(id) = value {
@@ -240,6 +235,27 @@ impl Hash for UiValue {
             Self::List(value) => value.hash(state),
             Self::Object(value) => value.hash(state),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::UiValue;
+    use std::collections::HashSet;
+
+    #[test]
+    fn float_identity_preserves_signed_zero_and_nan_payloads() {
+        let nan = UiValue::F64(f64::NAN);
+        let distinct_nan = UiValue::F64(f64::from_bits(f64::NAN.to_bits() | 1));
+        let values = HashSet::from([
+            UiValue::F64(0.0),
+            UiValue::F64(-0.0),
+            nan.clone(),
+            distinct_nan.clone(),
+        ]);
+        assert_eq!(values.len(), 4);
+        assert!(values.contains(&nan));
+        assert!(values.contains(&distinct_nan));
     }
 }
 

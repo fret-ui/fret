@@ -598,6 +598,47 @@ full-exact = { exact }
 }
 
 #[test]
+fn wide_number_literals_keep_their_exact_value_in_both_resolvers() {
+    for (value, neighbor) in [
+        ("9007199254740993", "9007199254740992"),
+        ("-9007199254740993", "-9007199254740992"),
+        ("-9223372036854775808", "-9223372036854775807"),
+        ("18446744073709551615", "18446744073709551614"),
+    ] {
+        let source = format!(
+            r#"
+literal = {{ NUMBER({value}, minimumFractionDigits: 2) }}
+selected = {{ NUMBER({value}) ->
+    [{neighbor}] Neighbor
+    [{value}] Exact
+   *[other] Other
+}}
+full = {{ literal }} {{ selected }}
+"#
+        );
+        let mut catalog = FluentCatalog::with_full_resolver("en", [source]).unwrap();
+        catalog.set_use_isolating(false);
+        let localizer = FluentLocalizer::new(catalog);
+        let mut out = String::with_capacity(32);
+        for (key, expected) in [
+            ("literal", format!("{value}.00")),
+            ("selected", "Exact".into()),
+        ] {
+            out.clear();
+            let measured = allocation_counter::measure(|| {
+                write(&localizer, message(key), &[], &mut out).unwrap();
+            });
+            assert_eq!(measured.count_total, 0, "{key} {value}");
+            assert_eq!(out, expected);
+        }
+        assert_eq!(
+            render(&localizer, message("full"), &[]),
+            format!("{value}.00 Exact")
+        );
+    }
+}
+
+#[test]
 fn number_passes_the_original_value_and_options_to_custom_formatters() {
     fn formatter<M: MemoizerKind>(value: &FluentValue<'_>, _: &M) -> Option<String> {
         let FluentValue::Number(number) = value else {

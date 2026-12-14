@@ -74,6 +74,18 @@ fn fret_decode_4<const WIRE: ::core::primitive::bool>(value: &::fret_data::UiVal
     ::core::option::Option::Some((fret_decode_3(&fields[0])?, fret_decode_2::<WIRE>(&fields[1])?, ))
 }
 
+fn fret_storage_eq_0(left: &::core::primitive::i64, right: &::core::primitive::i64) -> ::core::primitive::bool {
+    <::core::primitive::i64 as ::fret_data::UiValueCodec>::storage_eq(left, right)
+}
+
+fn fret_storage_eq_1(left: &::fret_core::layout::Length, right: &::fret_core::layout::Length) -> ::core::primitive::bool {
+    <::fret_core::layout::Length as ::fret_data::UiValueCodec>::storage_eq(left, right)
+}
+
+fn fret_storage_eq_2(left: &SamplesTuple, right: &SamplesTuple) -> ::core::primitive::bool {
+    fret_storage_eq_0(&left.field_0, &right.field_0) && fret_storage_eq_0(&left.field_1, &right.field_1) && fret_storage_eq_0(&left.field_2, &right.field_2) && fret_storage_eq_0(&left.field_3, &right.field_3) && fret_storage_eq_0(&left.field_4, &right.field_4) && fret_storage_eq_0(&left.field_5, &right.field_5) && fret_storage_eq_0(&left.field_6, &right.field_6) && fret_storage_eq_0(&left.field_7, &right.field_7) && fret_storage_eq_0(&left.field_8, &right.field_8) && fret_storage_eq_0(&left.field_9, &right.field_9) && fret_storage_eq_0(&left.field_10, &right.field_10) && fret_storage_eq_0(&left.field_11, &right.field_11) && fret_storage_eq_1(&left.field_12, &right.field_12)
+}
+
 pub const HOST_SCHEMA_HASH: HostSchemaHash = [227, 93, 101, 48, 156, 0, 185, 157, 94, 181, 32, 17, 101, 156, 187, 241];
 
 /// Fingerprint of all five verified ABI v1 host bus tables.
@@ -247,12 +259,11 @@ impl ViewModel {
         self.state = ::core::default::Default::default();
     }
     pub fn set_samples(&mut self, value: SamplesTuple) {
-        let value = ::core::option::Option::Some(value);
-        if self.state.samples == value {
+        if self.state.samples.as_ref().is_some_and(|saved| fret_storage_eq_2(saved, &value)) {
             self.pending.samples = ::core::option::Option::None;
             self.dirty_words[0] &= !0x1;
-        } else if self.pending.samples != value {
-            self.pending.samples = value;
+        } else if !self.pending.samples.as_ref().is_some_and(|pending| fret_storage_eq_2(pending, &value)) {
+            self.pending.samples = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x1;
         }
     }

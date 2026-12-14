@@ -167,12 +167,11 @@ impl ViewModel {
         self.state = ::core::default::Default::default();
     }
     pub fn set_player_mana(&mut self, value: ::core::primitive::i64) {
-        let value = ::core::option::Option::Some(value);
-        if self.state.player_mana == value {
+        if self.state.player_mana.as_ref().is_some_and(|saved| <::core::primitive::i64 as ::fret_data::UiValueCodec>::storage_eq(saved, &value)) {
             self.pending.player_mana = ::core::option::Option::None;
             self.dirty_words[0] &= !0x1;
-        } else if self.pending.player_mana != value {
-            self.pending.player_mana = value;
+        } else if !self.pending.player_mana.as_ref().is_some_and(|pending| <::core::primitive::i64 as ::fret_data::UiValueCodec>::storage_eq(pending, &value)) {
+            self.pending.player_mana = ::core::option::Option::Some(value);
             self.dirty_words[0] |= 0x1;
         }
     }

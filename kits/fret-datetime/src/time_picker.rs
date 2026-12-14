@@ -284,6 +284,7 @@ impl TimePickerState {
 
     /// Steps the active segment. Minute and second steps carry across clock fields.
     /// A bounded wrap goes to the opposite inclusive bound when the step crosses a limit.
+    /// A clamped step first brings an out-of-range draft to the nearest bound.
     pub fn step(&mut self, forward: bool) -> PickerUpdate<Time> {
         self.step_segment(self.active, forward, false)
     }
@@ -299,22 +300,26 @@ impl TimePickerState {
         }
         self.reset_digits();
         let time = self.displayed();
+        let wrap = self.options.step_policy == TimeStepPolicy::Wrap;
+        let (min, max) = self.editing_bounds(time);
+        if !wrap && !(min..=max).contains(&time) {
+            return self.stage(time.clamp(min, max), commit);
+        }
         let seconds = match segment {
             TimeSegment::Hour => 3_600,
             TimeSegment::Minute => 60 * u64::from(self.options.step_minutes),
             TimeSegment::Second => u64::from(self.options.step_seconds),
             TimeSegment::Meridiem => {
-                let pm = time.hour() >= 12;
-                let next = if self.options.step_policy == TimeStepPolicy::Wrap {
-                    !pm
-                } else {
-                    forward
+                if wrap {
+                    return self.apply_segment(time, segment, i8::from(time.hour() < 12), commit);
+                }
+                let Some(candidate) = self.with_segment(time, segment, i8::from(forward)) else {
+                    return PickerUpdate::ignored();
                 };
-                return self.apply_segment(time, segment, i8::from(next), commit);
+                return self.stage(candidate.clamp(min, max), commit);
             }
         };
         let duration = Duration::from_secs(seconds);
-        let wrap = self.options.step_policy == TimeStepPolicy::Wrap;
         if wrap && self.options.min_time.is_none() && self.options.max_time.is_none() {
             let next = if forward {
                 time.wrapping_add(duration)
@@ -323,16 +328,20 @@ impl TimePickerState {
             };
             return self.stage(next, commit);
         }
-        let (min, max) = self.editing_bounds(time);
         let next = if forward {
             time.checked_add(duration)
         } else {
             time.checked_sub(duration)
         };
-        let next = next
-            .ok()
-            .filter(|value| (min..=max).contains(value))
-            .unwrap_or(if forward == wrap { min } else { max });
+        let next = if wrap {
+            next.ok()
+                .filter(|value| (min..=max).contains(value))
+                .unwrap_or(if forward { min } else { max })
+        } else {
+            next.map_or(if forward { max } else { min }, |value| {
+                value.clamp(min, max)
+            })
+        };
         self.stage(next, commit)
     }
 

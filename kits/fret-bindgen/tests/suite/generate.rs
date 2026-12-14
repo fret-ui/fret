@@ -212,6 +212,40 @@ fn view_model_syncs_pending_values_and_resumes_after_a_rejected_write() {
 }
 
 #[test]
+fn view_model_tracks_signed_zero_and_deduplicates_pending_values() {
+    let bundle = support::bundle(&parse_blueprint(SOURCE).unwrap().compile(&[]).unwrap());
+    let mut store = DataStore::new();
+    let mut model = ViewModel::bind(&bundle, &mut store).unwrap();
+    let health = store.key::<f64>("player.health");
+    for (value, changes, revision) in [
+        (0.0_f64, 1, 1),
+        (-0.0, 1, 2),
+        (-0.0, 0, 2),
+        (0.0, 1, 3),
+        (0.0, 0, 3),
+    ] {
+        model.set_player_health(value);
+        model.set_player_health(value);
+        assert_eq!(model.sync_to_store(&mut store), Ok(changes));
+        assert_eq!(store.revision(health.id()), Some(revision));
+        assert_eq!(store.get_typed(health).unwrap().to_bits(), value.to_bits());
+    }
+    model.set_player_health(-0.0);
+    model.set_player_health(0.0);
+    assert_eq!(model.sync_to_store(&mut store), Ok(0));
+    model.set_player_health(f64::NAN);
+    model.set_player_health(f64::NAN);
+    assert_eq!(
+        model.sync_to_store(&mut store),
+        Err(ViewModelSyncError::Rejected(health.id()))
+    );
+    assert_eq!(store.revision(health.id()), Some(3));
+    model.set_player_health(-0.0);
+    assert_eq!(model.sync_to_store(&mut store), Ok(1));
+    assert_eq!(store.revision(health.id()), Some(4));
+}
+
+#[test]
 fn virtual_slice_oracle_borrows_rows_and_parallel_host_columns() {
     use generated::bindings::VirtualSliceOracle;
 

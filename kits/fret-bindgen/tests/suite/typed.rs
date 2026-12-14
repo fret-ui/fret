@@ -793,6 +793,41 @@ fn view_model_resyncs_external_writes_and_validates_top_level_ratios() {
 }
 
 #[test]
+fn view_model_detects_signed_zero_in_nullable_paths_and_nested_records() {
+    let bundle = support::bundle(&parse_blueprint(SOURCE).unwrap().compile(&[]).unwrap());
+    let mut store = DataStore::new();
+    let bindings = Bindings::bind(&bundle, &mut store).unwrap();
+    let mut model = ViewModel::bind(&bundle, &mut store).unwrap();
+    for (zero, changed) in [(0.0_f32, 2), (-0.0, 2), (-0.0, 0), (0.0, 2), (0.0, 0)] {
+        model.set_hud_optional_scale(Some(zero));
+        model.set_hud_player(PlayerStats {
+            measure: Measurement::Area {
+                width: Length::Px(zero),
+                id: 1,
+            },
+            sizes: vec![Some(Length::Px(zero))],
+        });
+        assert_eq!(model.sync_to_store(&mut store), Ok(changed));
+        let scale = bindings
+            .paths
+            .hud_optional_scale
+            .get(&store)
+            .flatten()
+            .unwrap();
+        assert_eq!(scale.to_bits(), zero.to_bits());
+        let player = bindings.paths.hud_player.get(&store).unwrap();
+        let Measurement::Area {
+            width: Length::Px(width),
+            ..
+        } = player.measure
+        else {
+            panic!("expected a pixel width");
+        };
+        assert_eq!(width.to_bits(), zero.to_bits());
+    }
+}
+
+#[test]
 fn ratio_overrides_keep_the_authored_domain_before_and_after_mount() {
     let module = parse_blueprint(SOURCE).unwrap().compile(&[]).unwrap();
     let bundle = support::bundle(&module);

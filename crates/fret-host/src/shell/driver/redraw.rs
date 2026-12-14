@@ -2,10 +2,10 @@
 
 use std::time::{Duration, Instant};
 
-use fret_core::WakeDemand;
-use fret_core::text::TextLayoutCache;
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
-use fret_core::{FrameClockSample, InputResponse};
+use fret_core::FrameClockSample;
+use fret_core::text::TextLayoutCache;
+use fret_core::{InputResponse, WakeDemand};
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 use fret_data::frame::{SurfaceFrameInput, SurfaceFrameResult};
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
@@ -25,7 +25,9 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use super::super::docking::DockContainer;
 #[cfg(feature = "vello")]
 use super::super::gpu::VectorFrame;
-use super::super::window::{NativeWindow, PLATFORM_RETRY_DELAY, live_window};
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+use super::super::window::NativeWindow;
+use super::super::window::{PLATFORM_RETRY_DELAY, live_window};
 #[cfg(feature = "backend-wgpu")]
 use super::super::{
     DeviceErrorState,
@@ -33,8 +35,8 @@ use super::super::{
     window::{SurfaceSchedule, WindowGpu},
 };
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
-use super::super::{FrameRequests, SurfacePaintIdentity};
-use super::super::{HostApp, HostError, HostSession, HostedSurface, Surfaces};
+use super::super::{FrameRequests, SurfacePaintIdentity, Surfaces};
+use super::super::{HostApp, HostError, HostSession, HostedSurface};
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 use super::super::{HostCommand, RedrawPolicy};
 use super::Driver;

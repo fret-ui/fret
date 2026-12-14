@@ -45,8 +45,8 @@ allocation-counter.workspace = true
 arbitrary.workspace = true
 fret-canvas.workspace = true
 fret-dockspace = { path = "../fret-dockspace" }
-fret-game = { path = "../fret-game" }
-fret-graph = { path = "../fret-graph" }
+fret-game = { workspace = true }
+fret-graph = { workspace = true }
 fret-table.workspace = true
 fret-ui-assets.workspace = true
 tempfile.workspace = true

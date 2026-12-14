@@ -606,6 +606,7 @@ fn has_active_overlay(ui: &HostedSurface) -> bool {
     })
 }
 
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 pub(super) const MOUSE_CANCEL: InputEvent = InputEvent::PointerCancel {
     id: PointerId::Mouse,
 };

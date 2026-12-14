@@ -377,7 +377,7 @@ fn prepare(compiled: &CompiledModule, options: &Options) -> Result<Prepared, Err
     manifest.schema_hash = bundle.header().binding_hash;
     manifest.engine_schema_digest = engine_digest;
     manifest.entry_ports = bus.entry_ports;
-    let codec_code = codecs.finish(&mut manifest);
+    let codec_code = codecs.finish(&mut manifest, &paths);
     Ok(Prepared {
         manifest,
         paths,
