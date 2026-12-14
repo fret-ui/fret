@@ -1921,6 +1921,7 @@ impl MountedBundle {
                 .map(|name| name.as_str())
                 .collect::<Vec<_>>(),
             tags: &self.tags,
+            allow_incomplete_parameters: self.entry.allow_incomplete_parameters,
             parameters: &self
                 .entry
                 .parameters

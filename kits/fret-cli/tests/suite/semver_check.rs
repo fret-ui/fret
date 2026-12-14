@@ -23,12 +23,17 @@ fn fret() -> Command {
 }
 
 fn write_app(root: &Path, source: &str, lints: &str) {
-    fs::create_dir_all(root).unwrap();
-    fs::write(root.join("main.fret"), source).unwrap();
+    write_app_entry(root, "main.fret", source, lints);
+}
+
+fn write_app_entry(root: &Path, entry: &str, source: &str, lints: &str) {
+    let entry_path = root.join(entry);
+    fs::create_dir_all(entry_path.parent().unwrap()).unwrap();
+    fs::write(entry_path, source).unwrap();
     fs::write(
         root.join("fret.toml"),
         format!(
-            "[package]\nname = 'app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'main.fret'\n{lints}"
+            "[package]\nname = 'app'\nversion = '1.0.0'\nrole = 'app'\nentry = '{entry}'\n{lints}"
         ),
     )
     .unwrap();
@@ -60,6 +65,135 @@ fn semver_check_help_lists_baseline_and_snapshot_modes() {
     ] {
         assert!(help.contains(example), "{help}");
     }
+}
+
+#[test]
+fn zero_port_entry_rename_fails_and_a_public_alias_preserves_the_contract() {
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("old");
+    let new = temp.path().join("new");
+    let entry = "src/main.fret";
+    write_app_entry(
+        &old,
+        entry,
+        "@fret(1)\nexport component Main() { frame }\n",
+        "",
+    );
+    write_app_entry(
+        &new,
+        entry,
+        "@fret(1)\nexport component Details() { frame }\n",
+        "",
+    );
+    let check = || {
+        fret()
+            .args([&old, &new])
+            .args(["--format", "json"])
+            .output()
+            .unwrap()
+    };
+    let breaking = json_output(&check(), false);
+    let [item] = breaking.as_array().unwrap().as_slice() else {
+        panic!("{breaking}");
+    };
+    assert_eq!(item["code"], "app_breaking_entry_removed");
+    assert_eq!(item["severity"], "error");
+    assert!(item["message"].as_str().unwrap().contains("`Main`"));
+
+    fs::rename(new.join(entry), new.join("src/details.fret")).unwrap();
+    write_app_entry(
+        &new,
+        entry,
+        "@fret(1)\nexport { Details as Main } from \"./details.fret\"\n",
+        "",
+    );
+    assert_eq!(json_output(&check(), true), json!([]));
+    write_app_entry(
+        &new,
+        entry,
+        "@fret(1)\nexport { Details as Main } from \"./details.fret\"\nexport component More() { frame }\n",
+        "",
+    );
+    assert_eq!(json_output(&check(), true), json!([]));
+    let emitted = json_output(
+        &fret().arg(&new).arg("--emit-snapshot").output().unwrap(),
+        true,
+    );
+    assert_eq!(emitted["public_entries"], json!(["Main", "More"]));
+}
+
+#[test]
+fn removing_a_zero_port_app_subpath_entry_fails_semver_check() {
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("old");
+    let new = temp.path().join("new");
+    for (root, panels) in [
+        (&old, "@fret(1)\nexport component QuickView() { frame }\n"),
+        (&new, "@fret(1)\ncomponent PrivatePanel() { frame }\n"),
+    ] {
+        write_app(
+            root,
+            "@fret(1)\nexport component Main() { frame }\n",
+            "[exports]\n'./panels' = 'panels.fret'\n",
+        );
+        fs::write(root.join("panels.fret"), panels).unwrap();
+    }
+    let emitted = json_output(
+        &fret().arg(&old).arg("--emit-snapshot").output().unwrap(),
+        true,
+    );
+    assert_eq!(emitted["public_entries"], json!(["Main", "QuickView"]));
+    let breaking = json_output(
+        &fret()
+            .args([&old, &new])
+            .args(["--format", "json"])
+            .output()
+            .unwrap(),
+        false,
+    );
+    let [item] = breaking.as_array().unwrap().as_slice() else {
+        panic!("{breaking}");
+    };
+    assert_eq!(item["code"], "app_breaking_entry_removed");
+    assert_eq!(item["severity"], "error");
+    assert!(item["message"].as_str().unwrap().contains("`QuickView`"));
+}
+
+#[test]
+fn legacy_entry_snapshot_warns_and_reports_a_known_host_slot_break() {
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("old");
+    let new = temp.path().join("new");
+    write_app(&old, SOURCE, "");
+    write_app(&new, &SOURCE.replace("sidebar", "details"), "");
+    let mut snapshot = json_output(
+        &fret().arg(&old).arg("--emit-snapshot").output().unwrap(),
+        true,
+    );
+    let fields = snapshot.as_object_mut().unwrap();
+    fields.remove("public_entries");
+    fields.remove("materials");
+    let baseline = temp.path().join("old.json");
+    fs::write(&baseline, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+    let check = || {
+        fret()
+            .arg(&new)
+            .arg("--baseline")
+            .arg(&baseline)
+            .args(["--format", "json"])
+            .output()
+            .unwrap()
+    };
+    let output = json_output(&check(), false);
+    let [legacy, attachment] = output.as_array().unwrap().as_slice() else {
+        panic!("{output}");
+    };
+    assert_eq!(legacy["code"], "app_entry_snapshot_incomplete");
+    assert_eq!(legacy["severity"], "warning");
+    assert_eq!(attachment["code"], "app_breaking_host_slot_removed");
+    assert_eq!(attachment["severity"], "error");
+    write_app(&new, SOURCE, "");
+    assert_eq!(json_output(&check(), true), json!([legacy]));
 }
 
 #[test]

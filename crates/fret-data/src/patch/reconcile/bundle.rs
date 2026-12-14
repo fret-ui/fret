@@ -578,6 +578,7 @@ impl MountedBlueprint {
             environment,
             input,
             materials,
+            allow_incomplete_parameters,
         } = initial;
         let roles = input
             .as_ref()
@@ -596,6 +597,7 @@ impl MountedBlueprint {
                     presentation_seat: seat,
                     virtual_adapters: Some(&self.virtual_adapters),
                     materials: &materials,
+                    allow_incomplete_parameters,
                     capture_properties,
                     ..Default::default()
                 },
@@ -692,6 +694,7 @@ impl MountedBlueprint {
                     presentation_seat: store.mount_presentation_seat(self.token),
                     virtual_adapters: Some(&self.virtual_adapters),
                     materials: &materials,
+                    allow_incomplete_parameters: mount.allows_incomplete_parameters(),
                     capture_properties: store
                         .mount_changes(self.token)
                         .is_some_and(|changes| changes.track_changes),

@@ -53,6 +53,33 @@ pub struct DagSource {
     pub ty: u16,
 }
 
+/// Why an argument supplied to a dynamic App entry was rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryParameterError {
+    /// The compiled entry requires an argument with this name.
+    MissingRequired,
+    /// The entry has no input parameter with this name.
+    Unknown,
+    /// The host supplied the same name more than once.
+    Duplicate,
+    /// The argument disagrees with the reflected parameter type.
+    TypeMismatch,
+    /// The compiled ABI does not prove that this parameter accepts explicit null.
+    UnverifiedNull,
+}
+
+impl fmt::Display for EntryParameterError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::MissingRequired => "missing required argument",
+            Self::Unknown => "unknown parameter",
+            Self::Duplicate => "duplicate argument",
+            Self::TypeMismatch => "value does not match the declared type",
+            Self::UnverifiedNull => "explicit null requires a reflected nullable type",
+        })
+    }
+}
+
 /// Failure while loading or using a Fret bundle.
 #[derive(Debug)]
 pub enum BundleError {
@@ -67,6 +94,15 @@ pub enum BundleError {
         code: &'static str,
         /// Description of the failed check.
         message: &'static str,
+    },
+    /// The host passed invalid arguments to a named App entry.
+    EntryParameter {
+        /// Name the host used to select the entry.
+        entry: smol_str::SmolStr,
+        /// Parameter name on the declaration or in the host's argument list.
+        parameter: smol_str::SmolStr,
+        /// Reason the argument was rejected.
+        issue: EntryParameterError,
     },
     /// An authored extern disagrees with its host path's value or active contract.
     ExternConflict(smol_str::SmolStr),
@@ -107,6 +143,7 @@ impl BundleError {
                 .find(|diag| diag.severity == fret_compiler::Severity::Error)
                 .map_or("E507", |diag| diag.code.as_str()),
             Self::Mount { code, .. } | Self::Runtime { code, .. } => code,
+            Self::EntryParameter { .. } => "E408",
             Self::ControlProperty { .. } | Self::ControlPart(_) => "E205",
             Self::VirtualAdapter(_) => "E307",
             Self::ExternConflict(_) | Self::Sandbox(_) => "E410",
@@ -138,6 +175,13 @@ impl fmt::Display for BundleError {
             },
             Self::Mount { code, message } | Self::Runtime { code, message } => {
                 write!(f, "{code}: {message}")
+            }
+            Self::EntryParameter {
+                entry,
+                parameter,
+                issue,
+            } => {
+                write!(f, "E408: entry `{entry}` parameter `{parameter}`: {issue}")
             }
             Self::ExternConflict(path) => write!(
                 f,

@@ -16,13 +16,39 @@ pub struct ComponentContract {
     pub parts: BTreeMap<String, u8>,
 }
 
-/// A checked slot payload in positional binding order.
+/// A slot's checked payload and call-site constraints.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct SlotContract {
     /// Name targeted by a fill.
     pub name: String,
     /// Payload fields in declaration order.
     pub fields: Vec<SlotField>,
+    /// Whether callers must supply a fill.
+    pub required: bool,
+    /// Whether at least one declaration branch supplies a fallback body.
+    pub has_fallback: bool,
+    /// Flow roots allowed in a fill, including constraints inherited through relays.
+    pub cardinality: SlotCardinality,
+    /// Whether this slot is anchored directly or through a relay.
+    pub anchored: bool,
+    /// Whether the fill can be instantiated for multiple loop iterations.
+    pub repeatable: bool,
+    /// Part attached to the fill root when it has a single possible name.
+    pub part: Option<String>,
+    /// Parts the fill root can receive across its declaration and relay sites.
+    pub parts: BTreeSet<String>,
+    /// Style capabilities the fill's root component must grant via `...root`.
+    pub capability_mask: u8,
+}
+
+/// Flow root cardinality accepted at a slot fill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlotCardinality {
+    /// The fill can have zero, one, or multiple flow roots.
+    Any,
+    /// The fill must produce exactly one flow root.
+    ExactOne,
 }
 
 /// A named field and its resolved type in a slot payload.

@@ -9,6 +9,11 @@ use fret_tooling::{
 };
 use serde_json::{Value, json};
 
+fn slot_signature(name: &str, fields: Value, has_fallback: bool) -> Value {
+    json!({"name": name, "fields": fields, "required": false, "has_fallback": has_fallback,
+        "cardinality": "any", "anchored": false, "repeatable": false, "part": null, "parts": [], "capability_mask": 0})
+}
+
 fn provider(sources: &[(&str, &'static str)]) -> MemoryAssetProvider {
     let mut roots = PackageRoots::new();
     roots.insert("@example/widgets").unwrap();
@@ -76,11 +81,14 @@ export component Card() { frame @material("glow", params: {strength: 1.0, offset
         panic!("{json}")
     };
     assert_eq!(shader["name"], "glow");
+    let reflected = &project.material_shaders()[0];
+    assert_eq!(shader["param_schema_hash"], reflected.param_schema_hash);
+    assert_eq!(shader["byte_size"], 32);
     assert_eq!(
         shader["params"],
         json!([
-            {"name": "offset", "type": "Vec2", "nullable": false, "has_default": false},
-            {"name": "strength", "type": "Number", "nullable": false, "has_default": false},
+            {"name": "offset", "type": "Vec2", "wire_type": "(Number, Number)", "nullable": false, "has_default": false},
+            {"name": "strength", "type": "Number", "wire_type": "Number", "nullable": false, "has_default": false},
         ])
     );
     let sites = shader["sites"].as_array().unwrap();
@@ -320,7 +328,11 @@ export component App() { row { PackageCard(); PublicCard() } }
             assert_eq!(card["source_uri"], "@example/widgets/src/index.fret");
             assert_eq!(
                 card["slot_signatures"],
-                json!([{"name": "editor", "fields": [{"name": "label", "type": "String"}]}])
+                json!([slot_signature(
+                    "editor",
+                    json!([{"name": "label", "type": "String"}]),
+                    true
+                )])
             );
             assert_eq!(
                 card["part_contracts"],
@@ -358,10 +370,14 @@ export component Panel() {
     assert_eq!(schema["components"][0]["source_uri"], uri);
     assert_eq!(
         schema["components"][0]["slot_signatures"],
-        json!([{"name": "body", "fields": [
-            {"name": "z_label", "type": "String"},
-            {"name": "a_count", "type": "Int"}
-        ]}])
+        json!([slot_signature(
+            "body",
+            json!([
+                {"name": "z_label", "type": "String"},
+                {"name": "a_count", "type": "Int"}
+            ]),
+            false
+        )])
     );
     assert_eq!(
         schema["components"][0]["part_contracts"],
@@ -427,10 +443,14 @@ export component Main() {
     assert_eq!(field["slots"], json!(["body"]));
     assert_eq!(
         field["slot_signatures"],
-        json!([{"name": "body", "fields": [
-            {"name": "z_caption", "type": "String?"},
-            {"name": "a_count", "type": "Int"}
-        ]}])
+        json!([slot_signature(
+            "body",
+            json!([
+                {"name": "z_caption", "type": "String?"},
+                {"name": "a_count", "type": "Int"}
+            ]),
+            false
+        )])
     );
     let wrapper = components
         .iter()
@@ -510,10 +530,14 @@ export component Editor(count: Count = 5) {
     assert_eq!(editor["source_uri"], "src/editor.fret");
     assert_eq!(
         editor["slot_signatures"],
-        json!([{"name": "body", "fields": [
-            {"name": "count", "type": "Int"},
-            {"name": "label", "type": "String"}
-        ]}])
+        json!([slot_signature(
+            "body",
+            json!([
+                {"name": "count", "type": "Int"},
+                {"name": "label", "type": "String"}
+            ]),
+            false
+        )])
     );
     assert_eq!(
         editor["part_contracts"],
@@ -525,6 +549,10 @@ export component Editor(count: Count = 5) {
 }
 
 fn library_schema(source: &str) -> Value {
+    serde_json::from_str(&library_schema_json(source)).unwrap()
+}
+
+fn library_schema_json(source: &str) -> String {
     let mut files = MemoryPackageFs::new();
     files.insert_text(
         "widgets/fret.toml",
@@ -538,7 +566,159 @@ fn library_schema(source: &str) -> Value {
     assert!(project.diagnostics.is_empty(), "{:#?}", project.diagnostics);
     let mut schema = ProjectSchema::new(&[]);
     schema.add_project(&project, None).unwrap();
-    serde_json::from_str(&schema.to_json().unwrap()).unwrap()
+    schema.to_json().unwrap()
+}
+
+#[test]
+fn checked_schema_reports_slot_fallback_and_forwarded_call_site_constraints() {
+    let source = r#"@fret(1)
+skin Decorated { part content { bg: #fff } }
+component Body(flag: Bool) {
+    row(skin: Decorated) {
+        for item in [1, 2] key item {
+            if flag { slot body }
+            else { slot body }
+        }
+    }
+}
+export component Panel(flag: Bool = false) {
+    Body(flag: flag) {
+        fill body(relay: true) { slot editor(label: "Title") { text("Default") } }
+    }
+}
+"#;
+    let signature = |source| {
+        let schema = library_schema(source);
+        let panel = schema["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|component| component["name"] == "Panel")
+            .unwrap();
+        panel["slot_signatures"][0].clone()
+    };
+    let loose = signature(source);
+    let tightened = source.replace("slot body", "slot body(anchor: true, part: content)");
+    let tight = signature(&tightened);
+    let required_source = tightened.replace(" { text(\"Default\") }", "");
+    let required = signature(&required_source);
+    let fields = json!([{"name": "label", "type": "String"}]);
+    assert_eq!(
+        loose,
+        json!({
+            "name": "editor", "fields": fields, "required": false, "has_fallback": true,
+            "cardinality": "any", "anchored": false, "repeatable": true, "part": null, "parts": [], "capability_mask": 0
+        })
+    );
+    assert_eq!(
+        tight,
+        json!({
+            "name": "editor", "fields": fields, "required": false, "has_fallback": true,
+            "cardinality": "exact_one", "anchored": true, "repeatable": true, "part": "content", "parts": ["content"], "capability_mask": 2
+        })
+    );
+    let mut expected = tight;
+    expected["required"] = true.into();
+    expected["has_fallback"] = false.into();
+    assert_eq!(required, expected);
+}
+
+#[test]
+fn checked_schema_serializes_relay_targets_in_the_same_order_for_either_branch_order() {
+    let source = r#"@fret(1)
+skin ChromeSkin { part chrome { bg: #fff } }
+skin ContentSkin { part content { color: #fff } }
+component Chrome() { row(skin: ChromeSkin) { slot body(part: chrome) } }
+component Content() { row(skin: ContentSkin) { slot body(part: content) } }
+export component Panel(flag: Bool = false) {
+    if flag { FIRST() { fill body(relay: true) { slot editor { frame } } } }
+    else { SECOND() { fill body(relay: true) { slot editor { frame } } } }
+}
+"#;
+    let forward = library_schema_json(
+        &source
+            .replace("FIRST", "Chrome")
+            .replace("SECOND", "Content"),
+    );
+    let reverse = library_schema_json(
+        &source
+            .replace("FIRST", "Content")
+            .replace("SECOND", "Chrome"),
+    );
+    assert_eq!(forward, reverse);
+    let forward: Value = serde_json::from_str(&forward).unwrap();
+    let panel = forward["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|component| component["name"] == "Panel")
+        .unwrap();
+    let [slot] = panel["slot_signatures"].as_array().unwrap().as_slice() else {
+        panic!("expected one Panel slot signature: {panel}");
+    };
+    assert_eq!(slot["name"], "editor");
+    assert_eq!(slot["part"], Value::Null);
+    assert_eq!(slot["parts"], json!(["chrome", "content"]));
+    assert_eq!(slot["capability_mask"], 10);
+}
+
+#[test]
+fn checked_schema_distinguishes_material_wire_shapes_and_ignores_value_edits() {
+    let shader = |params| {
+        let source = format!(
+            "@fret(1)\nexport component Panel() {{ frame @material(\"glow\", params: {{ {params} }}) }}\n"
+        );
+        let mut shader = library_schema(&source)["material_shaders"][0].clone();
+        shader.as_object_mut().unwrap().remove("sites");
+        shader
+    };
+    let original = shader("axis: (1.0, 2.0), gain: 0.9");
+    let integer = shader("axis: (1, 2), gain: 0.9");
+    let record = shader("axis: { x: 1.0, y: 2.0 }, gain: 0.9");
+    let mut hashes = std::collections::BTreeSet::new();
+    for (shader, wire_type) in [
+        (&original, "(Number, Number)"),
+        (&integer, "(Int, Int)"),
+        (&record, "{x: Number, y: Number}"),
+    ] {
+        assert_eq!(shader["name"], "glow");
+        assert_eq!(shader["byte_size"], 32);
+        assert_eq!(shader["params"][0]["type"], "Vec2");
+        assert_eq!(shader["params"][0]["wire_type"], wire_type);
+        assert!(hashes.insert(shader["param_schema_hash"].as_u64().unwrap()));
+    }
+    assert_eq!(shader("gain: 0.9, axis: (1.0, 2.0)"), original);
+    assert_eq!(shader("axis: (3.0, 4.0), gain: 0.55"), original);
+    assert_eq!(shader("axis: { y: 2.0, x: 1.0 }, gain: 0.9"), record);
+}
+
+#[test]
+fn checked_schema_shows_nullable_enum_variant_and_payload_changes() {
+    let mut hashes = std::collections::BTreeSet::new();
+    for (variants, wire_type) in [
+        ("Off, Level(Int)", "enum widgets::Mode {Off, Level: Int}?"),
+        ("Level(Int), Off", "enum widgets::Mode {Level: Int, Off}?"),
+        (
+            "Off, Level(Number)",
+            "enum widgets::Mode {Off, Level: Number}?",
+        ),
+    ] {
+        let source = format!(
+            r#"@fret(1)
+enum Mode {{ {variants} }}
+struct Settings {{ mode: Mode? }}
+const settings: Settings = {{ mode: .Off }}
+export component Panel() {{ frame @material("glow", params: {{ settings: settings }}) }}
+"#
+        );
+        let schema = library_schema(&source);
+        let shader = &schema["material_shaders"][0];
+        assert!(hashes.insert(shader["param_schema_hash"].as_u64().unwrap()));
+        assert_eq!(
+            shader["params"][0]["wire_type"],
+            format!("widgets::Settings {{mode: {wire_type}}}")
+        );
+    }
 }
 
 #[test]
@@ -563,10 +743,14 @@ export component Field<T>(value: T, hint: T? = null) {
             .unwrap();
         assert_eq!(
             field["slot_signatures"],
-            json!([{"name": "editor", "fields": [
-                {"name": "z_value", "type": "T"},
-                {"name": "a_hint", "type": "T?"}
-            ]}]),
+            json!([slot_signature(
+                "editor",
+                json!([
+                    {"name": "z_value", "type": "T"},
+                    {"name": "a_hint", "type": "T?"}
+                ]),
+                true
+            )]),
             "{examples}"
         );
         if let Some(previous) = previous.replace(field.clone()) {
@@ -592,10 +776,14 @@ export component Field<T>(value: T) {
             .unwrap();
         assert_eq!(
             field["slot_signatures"],
-            json!([{"name": "editor", "fields": [
-                {"name": "inverse", "type": "<unresolved>"},
-                {"name": "original", "type": "T"}
-            ]}]),
+            json!([slot_signature(
+                "editor",
+                json!([
+                    {"name": "inverse", "type": "<unresolved>"},
+                    {"name": "original", "type": "T"}
+                ]),
+                true
+            )]),
             "{usage}"
         );
     }
@@ -619,15 +807,19 @@ export component Gallery(
     );
     assert_eq!(
         schema["components"][0]["slot_signatures"],
-        json!([{"name": "resources", "fields": [
-            {"name": "icon", "type": "AssetRef<Icon>"},
-            {"name": "image", "type": "AssetRef<Image>"},
-            {"name": "cue", "type": "AssetRef<Cue>"},
-            {"name": "font", "type": "AssetRef<Font>"},
-            {"name": "cursor", "type": "AssetRef<Cursor>"},
-            {"name": "optional_image", "type": "AssetRef<Image>?"},
-            {"name": "icons", "type": "List<AssetRef<Icon>>"}
-        ]}])
+        json!([slot_signature(
+            "resources",
+            json!([
+                {"name": "icon", "type": "AssetRef<Icon>"},
+                {"name": "image", "type": "AssetRef<Image>"},
+                {"name": "cue", "type": "AssetRef<Cue>"},
+                {"name": "font", "type": "AssetRef<Font>"},
+                {"name": "cursor", "type": "AssetRef<Cursor>"},
+                {"name": "optional_image", "type": "AssetRef<Image>?"},
+                {"name": "icons", "type": "List<AssetRef<Icon>>"}
+            ]),
+            true
+        )])
     );
 }
 
@@ -645,10 +837,14 @@ export component Collection(a: VirtualAdapter<RowA>, b: VirtualAdapter<RowB>, op
     assert_eq!(schema["components"][0]["name"], "Collection");
     assert_eq!(
         schema["components"][0]["slot_signatures"],
-        json!([{"name": "editor", "fields": [
-            {"name": "z_first", "type": "VirtualAdapter<widgets::RowA>"},
-            {"name": "b_second", "type": "VirtualAdapter<widgets::RowB>"},
-            {"name": "a_optional", "type": "VirtualAdapter<widgets::RowA>?"}
-        ]}])
+        json!([slot_signature(
+            "editor",
+            json!([
+                {"name": "z_first", "type": "VirtualAdapter<widgets::RowA>"},
+                {"name": "b_second", "type": "VirtualAdapter<widgets::RowB>"},
+                {"name": "a_optional", "type": "VirtualAdapter<widgets::RowA>?"}
+            ]),
+            true
+        )])
     );
 }

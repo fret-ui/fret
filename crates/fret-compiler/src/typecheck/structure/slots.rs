@@ -1,12 +1,13 @@
 //! Slot interfaces, fill validation, and layout cardinality.
 
 use super::*;
+use crate::SlotCardinality;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct SlotConfig {
     anchor: bool,
     handle: Option<String>,
-    pub(super) part: Option<String>,
+    part: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -16,8 +17,41 @@ pub(super) struct Slot {
     repeated: bool,
     exact: bool,
     can_omit: bool,
+    has_fallback: bool,
+    pub(super) parts: BTreeMap<u32, BTreeSet<String>>,
     pub(super) part_caps: u8,
     pub(super) fallback: Cardinality,
+}
+
+impl Slot {
+    fn required(&self) -> bool {
+        self.exact && !self.can_omit
+    }
+
+    pub(super) fn contract(&self, name: &str, fields: Vec<SlotField>) -> SlotContract {
+        let parts: BTreeSet<_> = self.parts.values().flatten().cloned().collect();
+        let part = if parts.len() == 1 {
+            parts.first().cloned()
+        } else {
+            None
+        };
+        SlotContract {
+            name: name.to_owned(),
+            fields,
+            required: self.required(),
+            has_fallback: self.has_fallback,
+            cardinality: if self.exact {
+                SlotCardinality::ExactOne
+            } else {
+                SlotCardinality::Any
+            },
+            anchored: self.config.anchor,
+            repeatable: self.repeated,
+            part,
+            parts,
+            capability_mask: self.part_caps,
+        }
+    }
 }
 
 pub(super) type Slots = BTreeMap<String, Slot>;
@@ -275,12 +309,25 @@ fn slot_from_decl(
         }
     }
     let exact = config.anchor || config.handle.is_some() || config.part.is_some();
+    let has_fallback = declaration.body().is_some();
+    let parts = config
+        .part
+        .iter()
+        .map(|part| {
+            (
+                declaration.syntax().range().start,
+                BTreeSet::from([part.clone()]),
+            )
+        })
+        .collect();
     Slot {
         config,
         params,
         exact,
         repeated: false,
-        can_omit: declaration.body().is_some(),
+        can_omit: has_fallback,
+        has_fallback,
+        parts,
         part_caps: 0,
         fallback: Cardinality::ZERO,
     }
@@ -321,6 +368,8 @@ fn merge_slots(
             known.repeated |= incoming.repeated;
             known.exact |= incoming.exact;
             known.can_omit &= incoming.can_omit;
+            known.has_fallback |= incoming.has_fallback;
+            known.parts.append(&mut incoming.parts);
         } else {
             slots.insert(name, incoming);
         }
@@ -422,7 +471,7 @@ pub(super) fn check_slot_root(
             "this slot requires exactly one flow root",
         );
     }
-    if slot.config.part.is_some() {
+    if !slot.parts.is_empty() {
         for child in nodes {
             for root in flow_roots(child) {
                 if let Some(callee) = flow
@@ -511,7 +560,7 @@ pub(super) fn check_fills(
         check_slot_root(flow, slot, report, &fill.nodes, diagnostics);
     }
     for (name, slot) in &callee.slots {
-        if slot.exact && !slot.can_omit && !supplied.contains(name) {
+        if slot.required() && !supplied.contains(name) {
             flow.source.error(
                 diagnostics,
                 "E410",
@@ -583,9 +632,13 @@ pub(super) fn repeated_fills(
                             slot.repeated |= destination.repeated;
                             if fill.relay() {
                                 slot.exact |= destination.exact;
+                                slot.config.anchor |= destination.config.anchor;
                                 slot.part_caps |= destination.part_caps;
-                                if slot.config.part.is_none() {
-                                    slot.config.part.clone_from(&destination.config.part);
+                                if !destination.parts.is_empty() {
+                                    slot.parts
+                                        .entry(upstream.syntax().range().start)
+                                        .or_default()
+                                        .extend(destination.parts.values().flatten().cloned());
                                 }
                             }
                         }

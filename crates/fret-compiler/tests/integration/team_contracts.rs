@@ -1,6 +1,7 @@
 use crate::support::{Bundle, compile};
 use fret_compiler::{
-    CompileOutput, HostSlotPresence, MemoryPackageFs, ResolvedLintConfig, Severity, diff_app_abi,
+    CompileOutput, HostSlotPresence, MemoryPackageFs, ResolvedLintConfig, Severity,
+    SlotCardinality, SlotContract, compile_package_with_contracts, diff_app_abi,
 };
 use fret_loader::{BundleRole, RomRecordTag, SafeBytes, SectionKind};
 
@@ -262,4 +263,244 @@ fn omitted_and_explicitly_empty_caption_bodies_stay_distinct_in_the_bundle() {
             );
         }
     }
+}
+
+#[test]
+fn public_entry_rename_is_breaking_even_without_ports_or_attachments() {
+    let library = r#"@fret(1)
+component InternalRow() { frame }
+component Preview(row_template: String) { frame }
+export component Panel() { Preview(row_template: "InternalRow") }
+"#;
+    let source = r#"@fret(1)
+export { Panel as Sidebar } from "widgets"
+export component Main() { frame }
+export(package) component LocalPreview() { frame }
+export component Generic<T>(value: T) { frame }
+component Local() { frame }
+"#;
+    let compiled = app(source, library);
+    assert_eq!(compiled.internal_row_entries, ["widgets::InternalRow"]);
+    let old = compiled.abi_snapshot.unwrap();
+    assert_eq!(
+        old.public_entries,
+        Some(["Main".to_owned(), "Sidebar".to_owned()].into())
+    );
+    for name in ["Main", "Sidebar"] {
+        let new = app(&source.replace(name, "Details"), library)
+            .abi_snapshot
+            .unwrap();
+        assert_eq!(old.host_schema_hash, new.host_schema_hash);
+        let diagnostics = diff_app_abi(&old, &new, &ResolvedLintConfig::default(), "app/fret.toml");
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].code, "app_breaking_entry_removed");
+        assert_eq!(diagnostics[0].severity, Severity::Error);
+        assert!(diagnostics[0].message.contains(name));
+    }
+    let new = app(&source.replace("Local", "Helper"), library)
+        .abi_snapshot
+        .unwrap();
+    assert!(diff_app_abi(&old, &new, &ResolvedLintConfig::default(), "app/fret.toml").is_empty());
+    let alias_kept = app(
+        &source.replace("Panel as Sidebar", "Details as Sidebar"),
+        &library.replace("Panel", "Details"),
+    )
+    .abi_snapshot
+    .unwrap();
+    assert_eq!(old.public_entries, alias_kept.public_entries);
+    assert!(
+        diff_app_abi(
+            &old,
+            &alias_kept,
+            &ResolvedLintConfig::default(),
+            "app/fret.toml"
+        )
+        .is_empty()
+    );
+    let added = app(
+        &format!("{source}export component More() {{ frame }}\n"),
+        library,
+    )
+    .abi_snapshot
+    .unwrap();
+    assert!(
+        diff_app_abi(
+            &old,
+            &added,
+            &ResolvedLintConfig::default(),
+            "app/fret.toml"
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn removing_a_zero_port_subpath_entry_breaks_the_app_contract() {
+    let compile_subpath = |subpath: &str| {
+        let mut fs = MemoryPackageFs::new();
+        fs.insert_text("fret.toml", "[package]\nname = 'app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n[exports]\n'./panels' = 'src/panels.fret'\n");
+        fs.insert_text(
+            "src/main.fret",
+            "@fret(1)\nexport component Main() { frame }\n",
+        );
+        fs.insert_text(
+            "src/panel.fret",
+            "@fret(1)\nexport component Panel() { frame }\n",
+        );
+        fs.insert_text("src/panels.fret", subpath);
+        compile(&fs, "", None).abi_snapshot.unwrap()
+    };
+    let source = r#"@fret(1)
+export { Panel as Sidebar } from "./panel.fret"
+export component QuickView() { frame }
+component PrivatePanel() { frame }
+export component Generic<T>(value: T) { frame }
+"#;
+    let old = compile_subpath(source);
+    let new = compile_subpath(&source.replace("export component QuickView() { frame }\n", ""));
+    assert_eq!(
+        old.public_entries,
+        Some(["Main", "QuickView", "Sidebar"].map(str::to_owned).into())
+    );
+    assert_eq!(
+        new.public_entries,
+        Some(["Main", "Sidebar"].map(str::to_owned).into())
+    );
+    assert_eq!(old.host_schema_hash, new.host_schema_hash);
+    let diagnostics = diff_app_abi(&old, &new, &ResolvedLintConfig::default(), "fret.toml");
+    let [diagnostic] = diagnostics.as_slice() else {
+        panic!("{diagnostics:#?}");
+    };
+    assert_eq!(diagnostic.code, "app_breaking_entry_removed");
+    assert_eq!(diagnostic.severity, Severity::Error);
+    assert!(diagnostic.message.contains("`QuickView`"));
+}
+
+#[test]
+fn snapshots_without_public_entry_coverage_still_report_other_breaks() {
+    let library = "@fret(1)\nexport component Panel() { frame }\n";
+    let source = "@fret(1)\nexport component Main() { host_slot(key: \"fields\") }\n";
+    let old = app(source, library).abi_snapshot.unwrap();
+    let new = app(&source.replace("fields", "tools"), library)
+        .abi_snapshot
+        .unwrap();
+    let mut old = old;
+    old.public_entries = None;
+    let diagnostics = diff_app_abi(&old, &new, &ResolvedLintConfig::default(), "app/fret.toml");
+    assert_eq!(diagnostics.len(), 2);
+    assert_eq!(diagnostics[0].code, "app_entry_snapshot_incomplete");
+    assert_eq!(diagnostics[0].severity, Severity::Warning);
+    assert_eq!(diagnostics[1].code, "app_breaking_host_slot_removed");
+}
+
+fn library(source: &str) -> CompileOutput {
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text("fret.toml", "[package]\nname = 'widgets'\nversion = '1.0.0'\nrole = 'library'\n[exports]\n'.' = 'widgets.fret'\n");
+    fs.insert_text("widgets.fret", source);
+    let output = compile_package_with_contracts(&fs, "", None, &Default::default());
+    assert!(
+        output
+            .diagnostics
+            .iter()
+            .all(|d| d.severity != Severity::Error),
+        "{:?}",
+        output.diagnostics
+    );
+    output
+}
+
+fn editor_slot(output: &CompileOutput) -> &SlotContract {
+    output.component_contracts["widgets.fret"]
+        .values()
+        .flat_map(|component| &component.slots)
+        .find(|slot| slot.name == "editor")
+        .unwrap()
+}
+
+#[test]
+fn slot_contract_detects_removing_a_fallback_from_an_anchored_slot() {
+    let source = r#"@fret(1)
+export component Panel() {
+    row { slot editor(anchor: true, label: "Title") { text("Default") } }
+}
+"#;
+    let old = library(source);
+    let new = library(&source.replace(" { text(\"Default\") }", ""));
+    let (before, after) = (editor_slot(&old), editor_slot(&new));
+    assert_eq!(before.fields, after.fields);
+    assert_eq!(before.fields[0].ty, "String");
+    for slot in [before, after] {
+        assert_eq!(slot.cardinality, SlotCardinality::ExactOne);
+        assert!(slot.anchored);
+        assert!(!slot.repeatable);
+    }
+    assert!(!before.required && before.has_fallback);
+    assert!(after.required && !after.has_fallback);
+}
+
+#[test]
+fn slot_contract_inherits_call_constraints_through_branches_loops_and_relays() {
+    let source = r#"@fret(1)
+skin Decorated { part target { bg: #fff } }
+component Inner(flag: Bool) {
+    row {
+        for item in [1, 2] key item {
+            if flag { row { slot body { frame } } }
+            else { row { slot body { frame } } }
+        }
+    }
+}
+export component Outer(flag: Bool = false) {
+    Inner(flag: flag) { fill body(relay: true) { slot editor { frame } } }
+}
+"#;
+    let tight = source
+        .replace("slot body", "slot body(anchor: true, part: target)")
+        .replace("if flag { row {", "if flag { row(skin: Decorated) {");
+    let old = library(source);
+    let new = library(&tight);
+    let (before, after) = (editor_slot(&old), editor_slot(&new));
+    assert_eq!(before.cardinality, SlotCardinality::Any);
+    assert_eq!(before.capability_mask, 0);
+    assert!(!before.anchored);
+    assert_eq!(after.cardinality, SlotCardinality::ExactOne);
+    assert_eq!(after.capability_mask, fret_loader::schema::CAP_PAINT);
+    assert_eq!(after.part.as_deref(), Some("target"));
+    assert!(after.anchored);
+    for slot in [before, after] {
+        assert!(slot.repeatable && slot.has_fallback && !slot.required);
+    }
+}
+
+#[test]
+fn relayed_slot_parts_are_independent_of_branch_order() {
+    let source = r#"@fret(1)
+skin ChromeSkin { part chrome { bg: #fff } }
+skin ContentSkin { part content { color: #fff } }
+component Chrome() { row(skin: ChromeSkin) { slot body(part: chrome) } }
+component Content() { row(skin: ContentSkin) { slot body(part: content) } }
+export component Panel(flag: Bool = false) {
+    if flag { FIRST() { fill body(relay: true) { slot editor { frame } } } }
+    else { SECOND() { fill body(relay: true) { slot editor { frame } } } }
+}
+"#;
+    let forward = library(
+        &source
+            .replace("FIRST", "Chrome")
+            .replace("SECOND", "Content"),
+    );
+    let reverse = library(
+        &source
+            .replace("FIRST", "Content")
+            .replace("SECOND", "Chrome"),
+    );
+    let slot = editor_slot(&forward);
+    assert_eq!(slot.part, None);
+    assert_eq!(slot.parts, ["chrome", "content"].map(str::to_owned).into());
+    assert_eq!(slot.cardinality, SlotCardinality::ExactOne);
+    assert_eq!(
+        slot.capability_mask,
+        fret_loader::schema::CAP_PAINT | fret_loader::schema::CAP_TYPOGRAPHY
+    );
+    assert_eq!(slot, editor_slot(&reverse));
 }

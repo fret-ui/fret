@@ -4,8 +4,8 @@ use std::{
 };
 
 use fret_compiler::{
-    CompileOptions, CompileOutput, ComponentContract, MaterialShaderParam, MaterialShaderRef,
-    MemoryPackageFs,
+    CompileOptions, CompileOutput, ComponentContract, MaterialAbi, MaterialShaderParam,
+    MaterialShaderRef, MemoryPackageFs,
 };
 use fret_data::{
     BlueprintError, UiBlueprint,
@@ -80,10 +80,11 @@ pub struct ProjectSchema {
         serialize_with = "map_values",
         skip_serializing_if = "BTreeMap::is_empty"
     )]
-    material_shaders: BTreeMap<(String, Vec<MaterialShaderParam>), MaterialShaderRef>,
+    material_shaders: BTreeMap<MaterialSignature, MaterialShaderRef>,
 }
 
 type Declarations = BTreeMap<(String, Option<String>, u32), Value>;
+type MaterialSignature = (String, MaterialAbi, Vec<MaterialShaderParam>);
 
 #[derive(Debug, Default, Serialize)]
 struct Token {
@@ -274,9 +275,11 @@ impl ProjectSchema {
         for shader in shaders {
             let entry = self
                 .material_shaders
-                .entry((shader.name.clone(), shader.params.clone()))
+                .entry((shader.name.clone(), shader.abi(), shader.params.clone()))
                 .or_insert_with(|| MaterialShaderRef {
                     name: shader.name.clone(),
+                    param_schema_hash: shader.param_schema_hash,
+                    byte_size: shader.byte_size,
                     params: shader.params.clone(),
                     sites: BTreeSet::new(),
                 });

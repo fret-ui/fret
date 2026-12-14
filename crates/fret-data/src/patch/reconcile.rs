@@ -178,6 +178,7 @@ struct InitialMount {
     environment: Option<crate::SurfaceEnvironment>,
     input: Option<(SeatId, Vec<(SmolStr, SeatId)>)>,
     materials: Vec<crate::runtime::BundleMaterialBinding>,
+    allow_incomplete_parameters: bool,
 }
 
 struct PreparedApply {
@@ -1199,6 +1200,7 @@ accessors! {
             input: (options.presentation_seat != SeatId::PRIMARY || !options.input_roles.is_empty())
                 .then_some((options.presentation_seat, options.input_roles)),
             materials: Vec::new(),
+            allow_incomplete_parameters: options.allow_incomplete_parameters,
         };
         let mut mounted = empty_mount(tree.id(), store.id(), program, token, namespace);
         mounted.surface = surface;

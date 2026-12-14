@@ -64,6 +64,7 @@ impl Checker<'_> {
                 .map(|(name, field_ty)| MaterialShaderParam {
                     name: name.clone(),
                     ty: parameter_type(&self.checked.types, *field_ty),
+                    wire_type: self.checked.types.wire_type_label(*field_ty),
                     nullable: optional(*field_ty),
                     has_default: self
                         .struct_field(ty, name)
@@ -115,6 +116,8 @@ impl Checker<'_> {
                     name.clone(),
                     MaterialShaderRef {
                         name,
+                        param_schema_hash: layout.param_schema_hash,
+                        byte_size: layout.byte_size,
                         params: fields.clone(),
                         sites: BTreeSet::from([origin.clone()]),
                     },

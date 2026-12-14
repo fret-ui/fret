@@ -433,7 +433,8 @@ fn check_emits_deterministic_shared_descriptors_and_declarations() {
     assert_eq!(panel["parts"][0], "surface");
     assert_eq!(
         panel["slot_signatures"],
-        serde_json::json!([{"name": "body", "fields": []}])
+        serde_json::json!([{"name": "body", "fields": [], "required": false, "has_fallback": false,
+            "cardinality": "any", "anchored": false, "repeatable": false, "part": null, "parts": [], "capability_mask": 0}])
     );
     assert_eq!(
         panel["part_contracts"],
@@ -755,7 +756,9 @@ fn schema_preserves_imported_slot_contracts_in_workspace_members() {
         .expect("imported Field component");
     assert_eq!(
         field["slot_signatures"],
-        serde_json::json!([{"name": "editor", "fields": [{"name": "label", "type": "String"}]}])
+        serde_json::json!([{"name": "editor", "fields": [{"name": "label", "type": "String"}],
+            "required": false, "has_fallback": false, "cardinality": "any", "anchored": false,
+            "repeatable": false, "part": null, "parts": [], "capability_mask": 0}])
     );
 }
 
@@ -767,9 +770,12 @@ fn app_schema_resolves_its_dependency_facade_independently_of_cli_root() {
     assert_eq!(
         component["slot_signatures"],
         serde_json::json!([
-            {"name": "", "fields": []},
-            {"name": "label", "fields": []},
-            {"name": "submit", "fields": []}
+            {"name": "", "fields": [], "required": false, "has_fallback": false,
+                "cardinality": "any", "anchored": false, "repeatable": false, "part": null, "parts": [], "capability_mask": 0},
+            {"name": "label", "fields": [], "required": false, "has_fallback": false,
+                "cardinality": "any", "anchored": false, "repeatable": false, "part": null, "parts": [], "capability_mask": 0},
+            {"name": "submit", "fields": [], "required": false, "has_fallback": true,
+                "cardinality": "any", "anchored": false, "repeatable": false, "part": null, "parts": [], "capability_mask": 0}
         ])
     );
     let assets = schema["assets"].as_array().unwrap();

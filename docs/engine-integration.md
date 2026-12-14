@@ -4,7 +4,7 @@ An engine can use `fret-render`, `fret-core`,
 `fret-data`, `fret-base`, and `fret-wgpu` directly. For workbenches, compose the hostless
 `fret-dockspace`, `fret-canvas`, `fret-inspector`, and `fret-devtools` on the same UI.
 `fret-host` supplies an optional stock `winit` shell with primary-window docking and AccessKit.
-[Examples](../examples/README.md) | [Contracts](contracts.md)
+[Examples](../examples/README.md) | [Contracts](contracts.md) | [Team contracts](team-contracts.md)
 
 ## Lifetime and frame ownership
 

@@ -223,22 +223,31 @@ pub(crate) fn encode(
     } else {
         Vec::new()
     };
-    let host_slots = if role == BundleRole::App {
-        crate::typecheck::structure::host_slot_contracts(program, &checked)
+    let entries = if role == BundleRole::App {
+        crate::typecheck::structure::entry_contracts(&checked)
     } else {
-        BTreeMap::new()
+        Default::default()
     };
     let internal_row_entries = if role == BundleRole::App {
         checked.structure.internal_row_entries.into_iter().collect()
     } else {
         Vec::new()
     };
-    let snapshot = (role == BundleRole::App).then_some(AbiSnapshot {
+    let snapshot = (role == BundleRole::App).then(|| AbiSnapshot {
         host_schema_hash: binding_hash,
         presentation_hash,
         export_parts: checked.structure.export_parts,
         exported_tokens: checked.tokens.exported,
-        host_slots,
+        public_entries: Some(entries.names),
+        host_slots: entries.host_slots,
+        materials: Some(
+            checked
+                .bus
+                .materials
+                .iter()
+                .map(|(name, &layout)| (name.clone(), layout.into()))
+                .collect(),
+        ),
     });
     let icon_assets: Vec<_> = checked
         .resources

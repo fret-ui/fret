@@ -90,6 +90,7 @@ impl AutoMock {
             template,
             MountOptions {
                 track_changes: true,
+                allow_incomplete_parameters: true,
                 environment: EnvironmentScope::Initial(environment),
                 ..Default::default()
             },

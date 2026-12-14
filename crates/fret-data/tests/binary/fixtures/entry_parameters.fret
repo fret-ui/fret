@@ -1,0 +1,13 @@
+@fret(1)
+
+struct Details { count: Int }
+
+export component Panel(title: String, subtitle: String?, detail: Details? = null) {
+    state draft: String = "Original"
+    col {
+        text &caption(title)
+        text &subheading(subtitle ?? "No subtitle")
+        text &count(f"{detail?.count ?? 0}")
+        text_input &editor(value <=> draft using .enter)
+    }
+}

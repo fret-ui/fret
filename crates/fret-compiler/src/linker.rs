@@ -125,6 +125,13 @@ impl LinkedProgram {
         self.facades.get(package)?.get(subpath).copied()
     }
 
+    pub(crate) fn facade_modules(&self, package: usize) -> impl Iterator<Item = usize> + '_ {
+        self.facades
+            .get(package)
+            .into_iter()
+            .flat_map(|facade| facade.values().copied())
+    }
+
     /// Iterates public declaration bindings, including the visible names of re-exports.
     pub(crate) fn module_exports(&self, module: usize) -> impl Iterator<Item = (&str, &Symbol)> {
         self.scopes
