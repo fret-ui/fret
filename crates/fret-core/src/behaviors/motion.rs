@@ -28,7 +28,7 @@ use crate::{
 };
 
 mod curve;
-use curve::CurveTrack;
+pub use curve::{CurveTrack, MotionSample};
 mod flip;
 pub use flip::FlipState;
 mod marker;
@@ -337,7 +337,7 @@ impl Curve {
                     && y2.is_finite()
             }
             Self::Spring { response, damping } => {
-                response.is_finite() && response > 0.0 && damping.is_finite() && damping >= 0.0
+                spring::Oscillator::new(response, damping).is_some()
             }
             Self::Steps(count, _) => count != 0,
         }

@@ -444,6 +444,7 @@ records! {
         /// Collapses the selection when the editor loses focus.
         pub deselect_on_focus_loss: bool,
         /// Maximum number of Unicode scalar values after a user replacement.
+        /// A replacement is shortened at a complete grapheme boundary.
         pub max_length: Option<usize>,
         /// Allows middle-button paste from the host's primary selection.
         pub middle_mouse_paste: bool,

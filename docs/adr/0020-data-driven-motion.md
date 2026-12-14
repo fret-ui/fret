@@ -23,7 +23,13 @@ At commit, `phase: .enter` tracks bind the incoming generation and finite
 and edge cues until the last participating exit ends. `handoff: .overlap(40ms)`
 starts enter tracks at commit and retains outgoing paint for the specified
 duration. Input and semantic retirement still occur at commit. Interruption
-cancels pending cues, and reduced motion skips decorative cues.
+cancels pending cues and carries the live position and velocity into the next
+writer. Authored keyframe times schedule new spring targets. An enter track's
+delay and spring tail share the finite playback budget. Exit leases include
+marker-only tracks and deliver terminal emits by the lease cap. A real-clock
+delay schedules a deadline for the next track or marker. Simulation playback
+continues on simulation frames through its delay. Marker crossings use the playback
+clock, and reduced motion skips decorative cues.
 
 Motion updates presented values while the cascade and bindings own their resolved
 targets. A redirected transition starts from the current presented value. Finite

@@ -924,6 +924,11 @@ impl UiTree {
         pub fn parent(&self, id: NodeId) -> Option<NodeId> = self.links.get(id).and_then(|l| l.parent);
         /// Returns the node's parent for layout. Placed layers solve as independent roots.
         pub fn layout_parent(&self, id: NodeId) -> Option<NodeId> = self.layout.parent(id);
+        /// Returns the parent that lays out this node's box, skipping contents wrappers.
+        pub fn layout_box_parent(&self, id: NodeId) -> Option<NodeId> = {
+            std::iter::successors(self.layout_parent(id), |&node| self.layout_parent(node))
+                .find(|&node| self.styles.flags[node].display() != Display::Contents)
+        };
         /// Enumerates nodes solved independently of their logical parents.
         pub fn layout_roots(&self) -> impl Iterator<Item = NodeId> + '_ = self.layout.root_ids();
         /// Returns the authored layout direction before inheritance.
@@ -2334,8 +2339,14 @@ impl UiTree {
             if extent.into_iter().any(|size| !size.is_finite() || size < 0.0) {
                 return Err(TreeError::InvalidGeometry);
             }
-            let extent = (extent != [0.0; 2]).then_some(extent);
-            if update_sparse(&mut self.scroll_content_extents, id, extent) {
+            let previous = self.scroll_content_extents.get(id).copied().unwrap_or_default();
+            if update_sparse(&mut self.scroll_content_extents, id, (extent != [0.0; 2]).then_some(extent)) {
+                if let Some(origin) = self.scroll_scene_origins.get(id).copied() {
+                    let next = std::array::from_fn(|axis| {
+                        if previous[axis] > 0.0 && extent[axis] == 0.0 { 0.0 } else { origin[axis] }
+                    });
+                    self.set_scroll_scene_origin(id, next);
+                }
                 self.mark_dirty(id, Dirty::LAYOUT | PAINT_HIT);
             }
             Ok(())

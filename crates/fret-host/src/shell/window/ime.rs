@@ -324,6 +324,12 @@ impl ImeCache {
         if self.replacement_blocked() {
             return;
         }
+        if query.clipped {
+            // Keep a live composition, and wait for a visible area before opening or moving it.
+            self.enable_retry_at = None;
+            self.last_sent_ime_area = None;
+            return;
+        }
         let rect = query.cursor_area;
         let area = ImeArea {
             physical: [rect.x, rect.y, rect.width, rect.height.max(1.0)],

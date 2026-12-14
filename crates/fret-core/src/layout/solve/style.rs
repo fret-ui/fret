@@ -6,10 +6,9 @@ use taffy::geometry::{Line, Point, Rect, Size};
 use taffy::prelude::{Style as TaffyStyle, TaffyFitContent};
 use taffy::style::{
     AlignContent, AlignItems, AlignSelf, BoxGenerationMode, CalcHandle, CompactLength, Contain,
-    Dimension, Direction, Display, FlexDirection, FlexWrap, GenericGridTemplateComponent,
-    GenericRepetition, GridAutoFlow, GridPlacement, GridTemplateComponent, LengthPercentage,
-    LengthPercentageAuto, MaxTrackSizingFunction, OofItemStyle, Overflow, Position,
-    RepetitionCount, TrackSizingFunction,
+    Dimension, Direction, Display, FlexDirection, FlexWrap, GenericRepetition, GridAutoFlow,
+    GridPlacement, GridTemplateComponent, LengthPercentage, LengthPercentageAuto,
+    MaxTrackSizingFunction, OofItemStyle, Overflow, Position, RepetitionCount, TrackSizingFunction,
 };
 use taffy::{CoreStyle, FlexboxContainerStyle, FlexboxItemStyle, GridItemStyle};
 use taffy::{MaybeResolve, ResolveOrZero};
@@ -173,17 +172,6 @@ impl From<GridTemplateComponent<String>> for TemplateTrack {
                 tracks: repeat.tracks.into_iter().map(Track::from).collect(),
                 line_names: repeat.line_names,
             }),
-        }
-    }
-}
-
-impl TemplateTrack {
-    pub(in crate::layout) fn materialize(
-        &self,
-    ) -> GenericGridTemplateComponent<String, &Repetition> {
-        match self {
-            Self::Single(track) => GenericGridTemplateComponent::Single(track.materialize()),
-            Self::Repeat(repeat) => GenericGridTemplateComponent::Repeat(repeat),
         }
     }
 }

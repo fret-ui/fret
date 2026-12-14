@@ -104,6 +104,58 @@ fn fixed_prefix_crosses_contents_and_mirrors_at_logical_inline_start() {
 }
 
 #[test]
+fn row_reverse_uses_its_logical_prefix_and_releases_an_unproven_lead_width() {
+    use fret_core::layout::{AxisSizing, JustifyContent};
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|style| {
+            style.width = Length::Px(200.0);
+            style.height = Length::Px(60.0);
+            style.flex_direction = FlexDirection::RowReverse;
+            style.justify_content = JustifyContent::START;
+            style.gap = Length::Px(6.0);
+        }),
+    );
+    child(&mut tree, root, |style| style.w = Some(AxisSizing::Fit));
+    let lead = child(&mut tree, root, |style| {
+        style.width = Length::Px(12.0);
+        style.margin.start = Length::Px(5.0);
+    });
+    let prefix = child(&mut tree, root, |style| {
+        style.width = Length::Px(24.0);
+        style.flex_shrink = 0.0;
+    });
+    child(&mut tree, prefix, |style| style.width = Length::Px(18.0));
+    tree.set_split_scope(root, Some(scope(0.5))).unwrap();
+    tree.set_split_lead(lead, true).unwrap();
+    for (direction, x) in [(Direction::Ltr, 35.0), (Direction::Rtl, 100.0)] {
+        tree.set_root_language(direction, None);
+        layout(&mut tree);
+        let bounds = tree.local_bounds(lead).unwrap();
+        assert_eq!((bounds.x, bounds.width), (x, 65.0));
+    }
+
+    for sizing in [AxisSizing::Fit, AxisSizing::Auto] {
+        tree.node_mut(prefix)
+            .unwrap()
+            .edit_style(|style| style.w = Some(sizing))
+            .unwrap();
+        layout(&mut tree);
+        assert_eq!(tree.local_bounds(prefix).unwrap().width, 18.0);
+        assert_eq!(tree.local_bounds(lead).unwrap().width, 12.0);
+    }
+
+    tree.node_mut(prefix)
+        .unwrap()
+        .edit_style(|style| style.w = Some(AxisSizing::Length(Length::Px(30.0))))
+        .unwrap();
+    layout(&mut tree);
+    assert_eq!(tree.local_bounds(lead).unwrap().width, 59.0);
+}
+
+#[test]
 fn grid_tracks_see_the_split_lead_before_measuring_children() {
     let mut tree = UiTree::new();
     let root = tree.spawn(

@@ -425,6 +425,31 @@ fn isolated_mask_and_filter_changes_cover_composite_extent() {
 }
 
 #[test]
+fn an_empty_clip_on_a_destination_mask_leaves_overlapping_content_intact() {
+    let mut tree = UiTree::new();
+    let root = panel(&mut tree, None, SURFACE, Color::WHITE);
+    let region = Rect::new(20.0, 20.0, 36.0, 32.0);
+    panel(&mut tree, Some(root), region, Color::BLACK);
+    let mut frame = Frame::default();
+    frame.extract(&tree, root);
+    let visible = frame.list.commands().to_vec();
+    assert!(visible.iter().any(|command| matches!(command,
+        DrawCmd::SdfQuad { bounds, fill: Color::BLACK, .. } if *bounds == region
+    )));
+
+    let mask = panel(&mut tree, Some(root), region, Color::WHITE);
+    tree.node_mut(mask)
+        .unwrap()
+        .edit_style(|style| {
+            style.blend_mode = BlendMode::DstIn;
+            style.clip_path = Some(ClipPath::empty());
+        })
+        .unwrap();
+    frame.extract(&tree, root);
+    assert_eq!(frame.list.commands(), visible);
+}
+
+#[test]
 fn alpha_bias_damages_newly_exposed_space_between_isolated_children() {
     let mut tree = UiTree::new();
     let root = panel(&mut tree, None, SURFACE, Color::WHITE);

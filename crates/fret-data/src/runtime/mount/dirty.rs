@@ -162,6 +162,7 @@ fn reduced_motion(environment: Option<SurfaceEnvironment>) -> Option<bool> {
 
 struct Link<'a> {
     mount: &'a MountedBundle,
+    tree: Option<&'a UiTree>,
     slots: FxHashMap<ports::ProbeSlot, usize>,
     readers: Readers,
     virtual_rows: BTreeSet<usize>,
@@ -287,6 +288,14 @@ impl Link<'_> {
         match binding.key {
             PropKey::Builtin(Direction) => {
                 self.readers.direction_writers.insert(subject);
+            }
+            PropKey::Builtin(Anchor) => {
+                if let Some(parent) = self
+                    .tree
+                    .and_then(|tree| tree.layout_box_parent(self.mount.nodes[subject].node))
+                {
+                    push(self.readers.direction.entry(parent).or_default(), target);
+                }
             }
             PropKey::Builtin(
                 LabelledBy | AriaLabelledBy | AriaLabelledby | DescribedBy | AriaDescribedBy
@@ -973,6 +982,7 @@ impl BranchInputs {
     ) -> Self {
         let mut link = Link {
             mount,
+            tree: Some(tree),
             slots: steps
                 .iter()
                 .enumerate()
@@ -1443,6 +1453,7 @@ impl AdmissionInputs {
     ) -> Self {
         let mut link = Link {
             mount,
+            tree: None,
             slots: slots.clone(),
             readers: Readers {
                 outputs: vec![Edges::new(); steps.len()],
@@ -1607,6 +1618,7 @@ impl Invalidation {
         let steps = mount.value_steps();
         let mut link = Link {
             mount,
+            tree: Some(tree),
             slots: steps
                 .iter()
                 .enumerate()

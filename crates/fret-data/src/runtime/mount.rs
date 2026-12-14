@@ -964,7 +964,7 @@ pub struct MountedBundle {
     virtual_revisions: BTreeMap<SmolStr, Option<VirtualRevision>>,
     virtual_windows: BTreeMap<SmolStr, SmallVec<[build::VirtualWindow; 1]>>,
     virtual_placements: FxHashMap<NodeId, virtual_window::Placement>,
-    virtual_scrolls: FxHashMap<NodeId, [f32; 2]>,
+    virtual_scrolls: FxHashMap<NodeId, virtual_window::ScrollGeometry>,
     structural_virtual_rows: BTreeSet<usize>,
     virtual_budgets: BTreeMap<usize, BTreeMap<SmolStr, crate::patch::WindowBudget>>,
     virtual_row_roots: BTreeMap<usize, build::VirtualRowRoot>,

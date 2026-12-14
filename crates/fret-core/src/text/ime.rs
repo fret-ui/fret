@@ -106,6 +106,8 @@ records! {
         pub purpose: ImePurpose,
         /// Clipped caret or marked-text rectangle for candidate placement.
         pub cursor_area: Rect,
+        /// The candidate area is fully clipped while the editor still owns the IME session.
+        pub clipped: bool,
         /// Active marked text, in UTF-16 code units of the current draft.
         pub marked_range_utf16: Option<Utf16Range>,
     }
@@ -279,7 +281,7 @@ impl TextEditState {
         true
     }
 
-    pub(super) fn commit_mark(&mut self, text: Option<&str>) -> Option<bool> {
+    pub(super) fn commit_mark(&mut self, text: Option<&str>, time_ns: u64) -> Option<bool> {
         let range = self.marked_range()?;
         let mark = self.document.composition.take()?;
         let start = range.start;
@@ -294,6 +296,7 @@ impl TextEditState {
                 [mark.selection, after],
                 EditKind::Isolated,
                 &self.document.draft,
+                time_ns,
             )
         } else {
             self.document.history.stop_coalescing();
@@ -559,10 +562,16 @@ impl UiTree {
                 || Rect::new(area.x, area.y, 0.0, 0.0),
                 |clip| clip_cursor_area(area, clip),
             );
-            cursor_area.height = cursor_area.height.max(1.0);
+            let clipped = cursor_area.width <= 0.0 || cursor_area.height <= 0.0;
+            if clipped {
+                cursor_area.width = 0.0;
+                cursor_area.height = 0.0;
+            } else {
+                cursor_area.height = cursor_area.height.max(1.0);
+            }
             let purpose = if self.secret_text(node) { ImePurpose::Password }
                 else { edit.config().map_or(ImePurpose::Normal, |config| config.ime_purpose) };
-            Some(ImeQuery { node, purpose, cursor_area, marked_range_utf16: marked.map(|range| edit.to_utf16(range)) })
+            Some(ImeQuery { node, purpose, cursor_area, clipped, marked_range_utf16: marked.map(|range| edit.to_utf16(range)) })
         };
         /// Reveals the focused editor after a viewport change. For a multiline editor, reveal
         /// the caret so a keyboard occlusion can leave part of the editor outside the viewport.

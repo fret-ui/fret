@@ -23,7 +23,7 @@ use taffy::{
 };
 
 use super::cache::{LayoutCache, NO_SLOT, Pool, normalize_available};
-use super::grid::GridStyleRef;
+use super::grid::{GridStyleRef, RepeatBudget};
 use super::node::{
     BorderBoxConstraints, sanitize_input, sanitize_output, sanitize_overflow, solver_length,
 };
@@ -581,7 +581,7 @@ impl From<Layout> for ScrollGeometry {
 
 bitflags::bitflags! {
     #[derive(Debug, Default, Clone, Copy)]
-    pub(super) struct LayoutFlags: u8 {
+    pub(super) struct LayoutFlags: u16 {
         const PARENT_WIDTH = 1;
         const PARENT_HEIGHT = 2;
         const BASELINE = 4;
@@ -590,6 +590,8 @@ bitflags::bitflags! {
         const LEAF_PROBES = 32;
         const EXITING = 64;
         const HIDDEN = 128;
+        const EXTRINSIC_WIDTH = 256;
+        const EXTRINSIC_HEIGHT = 512;
     }
 }
 
@@ -964,6 +966,7 @@ pub(super) struct Solve<'a> {
     pub(super) active_axes: [bool; 2],
     pub(super) active_cell: Option<[&'static [super::TrackSize]; 2]>,
     pub(super) active_grid_auto_fit: bool,
+    pub(super) grid_repeat_budgets: [RepeatBudget; 2],
     pub(super) layout_calcs: &'a SparseSecondaryMap<NodeId, CalcLengths>,
     pub(super) natural_node: Option<NodeId>,
     pub(super) natural_boxes: &'a mut SparseSecondaryMap<NodeId, RevealBox>,
@@ -1098,17 +1101,25 @@ impl Solve<'_> {
         } else {
             0.0
         };
-        let mut prefix = 0.0;
-        let mut preceding = 0;
-        for &child in solver_children(self.children, self.flattened, node) {
+        let reverse = row && style.flex_direction == taffy::FlexDirection::RowReverse;
+        let mut prefix = Some(0.0);
+        let mut children = solver_children(self.children, self.flattened, node).iter();
+        while let Some(&child) = if reverse {
+            children.next_back()
+        } else {
+            children.next()
+        } {
             let style = self.outer_style(child);
-            if style.display == TaffyDisplay::None || style.position.is_out_of_flow() {
+            if style.display == TaffyDisplay::None
+                || style.position.is_out_of_flow()
+                || self.nodes[child].flags.contains(LayoutFlags::EXITING)
+            {
                 continue;
             }
             let calc = |handle, basis| self.styles.calc(self.layout_calcs, handle, basis);
             if self.split.is_lead(child) {
-                let width = frame.map(|active| {
-                    let offset = prefix + preceding as f32 * gap + active.margin_start(style, calc);
+                let width = frame.zip(prefix).map(|(active, prefix)| {
+                    let offset = prefix + active.margin_start(style, calc);
                     active.frame.resolve_lead_width(offset)
                 });
                 if self
@@ -1121,8 +1132,23 @@ impl Solve<'_> {
                     break;
                 }
             } else if row && frame.is_some() {
-                prefix += fixed_outer_width(style, calc);
-                preceding += 1;
+                let sizing = self.authored.axis_sizing(child, self.queries.value(child))[0];
+                if matches!(
+                    sizing,
+                    Some(
+                        AxisSizing::Auto
+                            | AxisSizing::Fit
+                            | AxisSizing::BoundedFit { .. }
+                            | AxisSizing::ShrinkableFit { .. }
+                            | AxisSizing::FlexFit(_)
+                    )
+                ) || style.size.width.dimension().is_sizing_keyword()
+                {
+                    // A content-sized prefix has no stable width at this point in flex layout.
+                    prefix = None;
+                } else {
+                    prefix = prefix.map(|prefix| prefix + fixed_outer_width(style, calc) + gap);
+                }
             }
         }
     }
@@ -1186,8 +1212,13 @@ impl Solve<'_> {
         changed
     }
 
-    fn evaluate_container_queries(&mut self, host: NodeId, size: [Option<f32>; 2]) -> bool {
-        self.queries.evaluate(host, size, self.nodes);
+    fn evaluate_container_queries(
+        &mut self,
+        host: NodeId,
+        size: [Option<f32>; 2],
+        settled: bool,
+    ) -> bool {
+        self.queries.evaluate(host, size, settled, self.nodes);
         let mut updates = std::mem::take(&mut self.queries.updates);
         let mut changed = false;
         for node in updates.drain(..) {
@@ -1237,10 +1268,10 @@ impl Solve<'_> {
         &self,
         node: NodeId,
         style: &Style,
+        sizing: [Option<AxisSizing>; 2],
         constraints: &BorderBoxConstraints,
         input: &mut LayoutInput,
     ) -> ([bool; 2], [bool; 2], [bool; 2]) {
-        let sizing = self.authored.axis_sizing(node, self.queries.value(node));
         let parent = self.box_parent(node);
         let parent_axes = self.parent_supplies(node, parent);
         let main = parent
@@ -1284,8 +1315,10 @@ impl Solve<'_> {
             let extrinsic = sizing.map_or(!percent || parent_axes[axis], |sizing| {
                 sizing.is_extrinsic(parent_axes[axis], |_| percent)
             });
-            let accepts_definite =
-                sizing.is_none_or(|sizing| sizing == AxisSizing::Auto && supplied);
+            // A flex item's auto basis can come from its children even when the
+            // flex algorithm subsequently treats the assigned size as definite.
+            let accepts_definite = main != Some(axis)
+                && sizing.is_none_or(|sizing| sizing == AxisSizing::Auto && supplied);
             constraints.preferred[axis].is_some() && extrinsic
                 || fractional && supplied
                 || accepts_definite && definite[axis] && known[axis].is_some()
@@ -1311,6 +1344,9 @@ impl Solve<'_> {
             if self.nodes[node].flags.contains(LayoutFlags::EXITING) {
                 continue;
             }
+            self.nodes[node]
+                .flags
+                .remove(LayoutFlags::EXTRINSIC_WIDTH | LayoutFlags::EXTRINSIC_HEIGHT);
             self.natural_boxes.remove(node);
             self.cache_clear(id);
             self.set_unrounded_layout(id, &Layout::with_order(0));
@@ -1352,7 +1388,19 @@ impl Solve<'_> {
                                 && child.grid_row == Default::default()
                         });
                 self.active_grid_auto_fit = auto_fits;
-                compute_grid_layout(self, id, input)
+                let budgets = if self.flags[node].topology == Some(ContainerTopology::Grid) {
+                    super::grid::repeat_budgets(
+                        self.container_style(node),
+                        input,
+                        |handle, basis| self.resolve_calc_value(handle, basis),
+                    )
+                } else {
+                    [RepeatBudget::Native; 2]
+                };
+                let previous = std::mem::replace(&mut self.grid_repeat_budgets, budgets);
+                let result = compute_grid_layout(self, id, input);
+                self.grid_repeat_budgets = previous;
+                result
             }
             (_, false) if contents => LayoutOutput::HIDDEN,
             _ => {
@@ -1722,16 +1770,32 @@ impl Solve<'_> {
         let mut on_split_spine = self.split.contains(node);
         let style = self.style(node);
         let visible = style.display != TaffyDisplay::None;
+        let sizing = self.authored.axis_sizing(node, self.queries.value(node));
         let calc = |handle, basis| self.resolve_calc_value(handle, basis);
         let mut constraints = BorderBoxConstraints::resolve(style, input, calc);
         let (axes, parent_axes, derived) =
-            self.resolve_axis_dimensions(node, style, &constraints, &mut input);
+            self.resolve_axis_dimensions(node, style, sizing, &constraints, &mut input);
+        let dimensions = [style.size.width.dimension(), style.size.height.dimension()];
+        let query_axes: [bool; 2] = std::array::from_fn(|axis| {
+            axes[axis]
+                && sizing[axis].map_or_else(
+                    || !dimensions[axis].is_auto() && !dimensions[axis].is_sizing_keyword(),
+                    |sizing| sizing != AxisSizing::Auto,
+                )
+        });
+        let settled = input.run_mode == RunMode::PerformLayout;
+        if settled {
+            let has_box = visible && !self.nodes[node].contents;
+            let flags = &mut self.nodes[node].flags;
+            flags.set(LayoutFlags::EXTRINSIC_WIDTH, has_box && query_axes[0]);
+            flags.set(LayoutFlags::EXTRINSIC_HEIGHT, has_box && query_axes[1]);
+        }
         if visible && self.queries.is_host(node) {
             let known = [input.known_dimensions.width, input.known_dimensions.height];
             let available = [input.available_space.width, input.available_space.height]
                 .map(AvailableSpace::into_option);
             let size = std::array::from_fn(|axis| {
-                axes[axis]
+                query_axes[axis]
                     .then(|| constraints.query_dimension(axis, known[axis], available[axis]))
                     .flatten()
             });
@@ -1740,12 +1804,12 @@ impl Solve<'_> {
                 std::array::from_fn(|axis| size[axis].or(known[axis]));
             input.known_dimensions_are_definite.width |= size[0].is_some();
             input.known_dimensions_are_definite.height |= size[1].is_some();
-            if self.evaluate_container_queries(node, size) {
+            if self.evaluate_container_queries(node, size, settled) {
                 let calc = |handle, basis| self.resolve_calc_value(handle, basis);
                 constraints = BorderBoxConstraints::resolve(self.style(node), input, calc);
                 on_split_spine = self.split.contains(node);
             }
-            if input.run_mode == RunMode::PerformLayout {
+            if settled {
                 let calc = |handle, basis| self.resolve_calc_value(handle, basis);
                 let padding = self
                     .style(node)
@@ -1955,6 +2019,8 @@ impl LayoutGridContainer for Solve<'_> {
         GridStyleRef {
             style: self.container_style(node_id(id)),
             cell: self.active_cell,
+            budgets: self.grid_repeat_budgets,
+            tracks_counted: std::cell::Cell::new(false),
         }
     }
 

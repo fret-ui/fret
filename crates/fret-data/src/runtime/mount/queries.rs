@@ -1,4 +1,4 @@
-//! Lexical container dependencies and their retained style subscriptions.
+//! Rendered ancestor container dependencies and their retained style subscriptions.
 
 use std::collections::BTreeMap;
 
@@ -28,7 +28,12 @@ pub(super) struct Queries {
     scopes: BTreeMap<NodeId, Scope>,
     layout_revision: u64,
     needs_refresh: bool,
-    staged_extents: FxHashMap<NodeId, [Option<f32>; 2]>,
+    staged_extents: FxHashMap<NodeId, StagedExtents>,
+}
+
+struct StagedExtents {
+    axes: [bool; 2],
+    size: [Option<f32>; 2],
 }
 
 struct Subscriber {
@@ -59,30 +64,15 @@ struct Scope {
     definition: Option<ContainerQueryScope>,
     subscribers: Vec<Subscription>,
     mask: Option<u8>,
-    settled: Option<[f32; 2]>,
+    settled: [Option<f32>; 2],
     exact_readers: Vec<(usize, u8)>,
-    geometry_revision: u64,
     needs_refresh: bool,
 }
 
 impl Scope {
-    fn exact_sample(&self, tree: &UiTree, host: NodeId) -> Option<(u64, Option<[f32; 2]>)> {
-        if self.exact_readers.is_empty() {
-            return None;
-        }
-        let geometry = tree.surface_geometry_revision(host);
-        (self.geometry_revision != geometry || self.settled.is_none()).then(|| {
-            let size = tree
-                .local_bounds(host)
-                .map(|bounds| [bounds.width, bounds.height]);
-            (geometry, size)
-        })
-    }
-
-    fn changed_axes(&self, next: Option<[f32; 2]>) -> u8 {
+    fn changed_axes(&self, next: [Option<f32>; 2]) -> u8 {
         [0, 1].into_iter().fold(0u8, |bits, axis| {
-            bits | (u8::from(self.settled.map(|size| size[axis]) != next.map(|size| size[axis]))
-                << axis)
+            bits | (u8::from(self.settled[axis] != next[axis]) << axis)
         })
     }
 
@@ -91,8 +81,8 @@ impl Scope {
     }
 
     fn has_pending_readers(&self, tree: &UiTree, host: NodeId) -> bool {
-        self.exact_sample(tree, host).is_some_and(|(_, next)| {
-            let axes = self.changed_axes(next);
+        (!self.exact_readers.is_empty() && {
+            let axes = self.changed_axes(tree.container_query_extents(host));
             self.exact_readers.iter().any(|&(_, mask)| mask & axes != 0)
         }) || tree.container_query_matches(host).is_some_and(|mask| {
             let changed = self.changed_breakpoints(mask);
@@ -166,7 +156,6 @@ impl Queries {
             }
             if let Some(prior) = previous.scopes.get(&host) {
                 scope.settled = prior.settled;
-                scope.geometry_revision = prior.geometry_revision;
                 if scope.definition == prior.definition {
                     scope.mask = prior.mask;
                     self.scopes.insert(host, scope);
@@ -206,10 +195,7 @@ impl Queries {
         for (&host, scope) in &mut self.scopes {
             scope.mask = tree.container_query_matches(host);
             if !scope.exact_readers.is_empty() {
-                scope.geometry_revision = tree.surface_geometry_revision(host);
-                scope.settled = tree
-                    .local_bounds(host)
-                    .map(|bounds| [bounds.width, bounds.height]);
+                scope.settled = tree.container_query_extents(host);
             }
         }
     }
@@ -310,8 +296,7 @@ impl Queries {
         };
         std::array::from_fn(|axis| {
             let host = subscriber.hosts[axis]?;
-            let bounds = tree.local_bounds(host)?;
-            Some([bounds.width, bounds.height][axis])
+            tree.container_query_extents(host)[axis]
         })
     }
 
@@ -322,9 +307,9 @@ impl Queries {
         }
         self.layout_revision = revision;
         for (&host, scope) in &mut self.scopes {
-            if let Some((geometry, next)) = scope.exact_sample(tree, host) {
+            if !scope.exact_readers.is_empty() {
+                let next = tree.container_query_extents(host);
                 let axes = scope.changed_axes(next);
-                scope.geometry_revision = geometry;
                 scope.settled = next;
                 for &(node, mask) in &scope.exact_readers {
                     if axes & mask != 0 {
@@ -660,31 +645,33 @@ impl MountedBundle {
             return;
         }
         let node = &self.nodes[index];
-        let bounds = prior
+        let size = prior
             .node(node)
             .filter(|&id| live.key(id) == tree.key(node.node))
-            .and_then(|id| live.local_bounds(id))
+            .map(|id| live.container_query_extents(id))
             .unwrap_or_default();
-        let size = [bounds.width, bounds.height];
-        self.queries.staged_extents.insert(
-            node.node,
-            std::array::from_fn(|axis| axes[axis].then_some(size[axis])),
-        );
+        self.queries
+            .staged_extents
+            .insert(node.node, StagedExtents { axes, size });
     }
 
     pub(super) fn query_extents(&self, index: usize, tree: &UiTree) -> [Option<f32>; 2] {
         if self.queries.staged_extents.is_empty() {
             return self.queries.extents(index, tree);
         }
-        // During expansion, the candidate's lexical hosts are available before
+        // During expansion, the candidate's enclosing hosts are available before
         // their subscribers have been installed.
         let mut extents = [None; 2];
-        for index in self.lexical_query_ancestors(index) {
+        let mut resolved = [false; 2];
+        for index in self.query_ancestors(index) {
             if let Some(sample) = self.queries.staged_extents.get(&self.nodes[index].node) {
-                for (extent, sample) in extents.iter_mut().zip(sample) {
-                    *extent = extent.or(*sample);
+                for axis in 0..2 {
+                    if !resolved[axis] && sample.axes[axis] {
+                        resolved[axis] = true;
+                        extents[axis] = sample.size[axis];
+                    }
                 }
-                if extents.iter().all(Option::is_some) {
+                if resolved == [true; 2] {
                     break;
                 }
             }
@@ -749,7 +736,7 @@ impl MountedBundle {
                 for test in &tests {
                     if hosts[test.axis].is_none() {
                         hosts[test.axis] =
-                            Some(self.lexical_container(index, test.axis, tree, store)?);
+                            Some(self.enclosing_container(index, test.axis, tree, store)?);
                     }
                     if hosts[test.axis] == Some(node.node)
                         && self
@@ -784,7 +771,7 @@ impl MountedBundle {
                     let bit = 1 << axis;
                     if exact & bit != 0 {
                         if host.is_none() {
-                            *host = Some(self.lexical_container(index, axis, tree, store)?);
+                            *host = Some(self.enclosing_container(index, axis, tree, store)?);
                         }
                         if let Some(host) = *host {
                             queries
@@ -825,7 +812,6 @@ impl MountedBundle {
                 scope.definition = previous.definition.clone();
                 scope.mask = previous.mask;
                 scope.settled = previous.settled;
-                scope.geometry_revision = previous.geometry_revision;
             } else if previous.definition.is_some() && tree.kind(host).is_some() {
                 tree.set_container_query_scope(host, None)
                     .map_err(tree_error)?;
@@ -894,21 +880,20 @@ impl MountedBundle {
         result
     }
 
-    fn lexical_container(
+    fn enclosing_container(
         &self,
         index: usize,
         axis: usize,
         tree: &mut UiTree,
         store: &DataStore,
     ) -> Result<NodeId, BundleError> {
-        self.lexical_query_ancestors(index)
+        self.query_ancestors(index)
             .find(|&index| self.container_axes_at(index, tree, store)[axis])
             .map(|index| self.nodes[index].node)
             .ok_or_else(missing_scope)
     }
 
-    fn lexical_query_ancestors(&self, index: usize) -> impl Iterator<Item = usize> + '_ {
-        let owner = self.instances[self.nodes[index].instance].state_scope;
+    fn query_ancestors(&self, index: usize) -> impl Iterator<Item = usize> + '_ {
         std::iter::successors(Some(index), move |&index| {
             if self.portal_sites.binary_search(&index).is_ok() {
                 None
@@ -916,7 +901,6 @@ impl MountedBundle {
                 self.nodes[index].parent
             }
         })
-        .take_while(move |&index| self.instances[self.nodes[index].instance].state_scope == owner)
     }
 
     fn container_axes_at(&self, index: usize, tree: &mut UiTree, store: &DataStore) -> [bool; 2] {
@@ -934,7 +918,7 @@ impl MountedBundle {
 fn missing_scope() -> BundleError {
     mount_error(
         "E306",
-        "container predicate has no compatible lexical scope",
+        "container predicate has no compatible enclosing scope",
     )
 }
 

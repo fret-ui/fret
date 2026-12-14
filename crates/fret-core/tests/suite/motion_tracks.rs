@@ -100,6 +100,48 @@ fn critically_damped_color_transition_sanitizes_all_channels() {
 }
 
 #[test]
+fn invalid_or_extremely_low_spring_damping_cannot_hold_a_frame_wake() {
+    for damping in [0.0, -0.1, f32::MIN_POSITIVE] {
+        let mut tree = UiTree::new();
+        let node = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let curve = Curve::Spring {
+            response: 0.5,
+            damping,
+        };
+        tree.set_transitions(
+            node,
+            &[(
+                MotionProperty::Opacity,
+                TransitionSpec {
+                    duration: 0.1,
+                    curve,
+                },
+            )],
+        );
+        tree.node_mut(node)
+            .unwrap()
+            .edit_style(|style| style.opacity = 0.0)
+            .unwrap();
+        if damping > 0.0 {
+            assert_eq!(
+                tree.surface_wake_demand(node, 0).demand,
+                WakeDemand::ContinuousFrame
+            );
+        } else {
+            assert!(!curve.is_valid());
+            assert_eq!(opacity(&tree, node), 0.0);
+            assert_eq!(tree.surface_wake_demand(node, 0).demand, WakeDemand::Parked);
+        }
+        let _ = tree.tick_animations(60.0);
+        assert_eq!(opacity(&tree, node), 0.0);
+        assert_eq!(
+            tree.surface_wake_demand(node, 60_000_000_000).demand,
+            WakeDemand::Parked
+        );
+    }
+}
+
+#[test]
 fn real_timeline_wakes_once_at_the_delay_boundary() {
     for exiting in [false, true] {
         let mut tree = UiTree::new();

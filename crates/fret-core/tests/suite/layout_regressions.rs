@@ -148,6 +148,212 @@ fn composite_lengths_reject_dimension_changing_operations() {
 }
 
 #[test]
+fn explicit_grid_auto_repeats_expand_and_only_auto_fit_collapses_empty_tracks() {
+    use fret_core::layout::{
+        AxisSizing, ContainerTopology, GridMax, GridMin, GridTrack, RepetitionCount, TrackSize,
+    };
+
+    for (count, wide_column) in [
+        (RepetitionCount::AutoFill, 50.),
+        (RepetitionCount::AutoFit, 75.),
+    ] {
+        let mut tree = UiTree::new();
+        let grid = tree.spawn(
+            NodeKind::Box,
+            fixed(150., 40.).with(|style| {
+                style.topology = Some(ContainerTopology::Grid);
+                style.grid_template_columns = vec![GridTrack::Repeat {
+                    count,
+                    tracks: vec![TrackSize {
+                        min: GridMin::Length(Length::Px(40.)),
+                        max: GridMax::Fraction(1.),
+                    }],
+                    line_names: Vec::new(),
+                }];
+                style.grid_auto_rows = vec![TrackSize {
+                    min: GridMin::Length(Length::Px(20.)),
+                    max: GridMax::Length(Length::Px(20.)),
+                }];
+            }),
+        );
+        let [first, second] = [(); 2].map(|()| {
+            tree.spawn_child(grid, NodeKind::Box, fixed(10., 10.))
+                .unwrap()
+        });
+        tree.layout(pass());
+        assert_eq!(tree.bounds(first), Some(Rect::new(0., 0., 10., 10.)));
+        assert_eq!(
+            tree.bounds(second),
+            Some(Rect::new(wide_column, 0., 10., 10.)),
+            "{count:?}"
+        );
+
+        tree.node_mut(grid)
+            .unwrap()
+            .edit_style(|style| style.w = Some(AxisSizing::Fixed(Length::Px(70.))))
+            .unwrap();
+        tree.layout(pass());
+        assert_eq!(
+            tree.bounds(second),
+            Some(Rect::new(0., 20., 10., 10.)),
+            "{count:?}"
+        );
+    }
+}
+
+#[test]
+fn wide_explicit_auto_repeat_wraps_at_track_64_and_auto_fit_collapses_empty_tracks() {
+    use fret_core::layout::{
+        ContainerTopology, GridMax, GridMin, GridTrack, RepetitionCount, TrackSize,
+    };
+
+    for count in [RepetitionCount::AutoFill, RepetitionCount::AutoFit] {
+        let mut tree = UiTree::new();
+        let grid = tree.spawn(
+            NodeKind::Box,
+            fixed(2_560.0, 80.0).with(|style| {
+                style.topology = Some(ContainerTopology::Grid);
+                style.grid_template_columns = vec![GridTrack::Repeat {
+                    count,
+                    tracks: vec![TrackSize {
+                        min: GridMin::Length(Length::Px(2.0)),
+                        max: GridMax::Fraction(1.0),
+                    }],
+                    line_names: Vec::new(),
+                }];
+                style.grid_auto_rows = vec![TrackSize {
+                    min: GridMin::Length(Length::Px(20.0)),
+                    max: GridMax::Length(Length::Px(20.0)),
+                }];
+            }),
+        );
+        let children: Vec<_> = (0..65)
+            .map(|_| {
+                tree.spawn_child(grid, NodeKind::Box, fixed(1.0, 10.0))
+                    .unwrap()
+            })
+            .collect();
+        tree.layout(pass());
+        assert_eq!(
+            tree.local_bounds(children[63]).unwrap().x,
+            2_520.0,
+            "{count:?}"
+        );
+        let wrapped = tree.local_bounds(children[64]).unwrap();
+        assert_eq!([wrapped.x, wrapped.y], [0.0, 20.0], "{count:?}");
+
+        for &child in &children[2..] {
+            assert!(tree.remove_subtree(child));
+        }
+        tree.layout(pass());
+        let second_x = if count == RepetitionCount::AutoFit {
+            1_280.0
+        } else {
+            40.0
+        };
+        assert_eq!(
+            tree.local_bounds(children[1]).unwrap().x,
+            second_x,
+            "{count:?}"
+        );
+    }
+}
+
+#[test]
+fn capped_auto_fit_preserves_fixed_lengths_fraction_weights_and_gaps() {
+    use fret_core::layout::{
+        ContainerTopology, GridMax, GridMin, GridTrack, RepetitionCount, TrackSize,
+    };
+
+    for (tail, full_second_x, sparse_second_x) in [
+        (GridMax::Length(Length::Px(6.0)), 6.0, 6.0),
+        (GridMax::Fraction(3.0), 28.0, 834.0),
+    ] {
+        let mut tree = UiTree::new();
+        let grid = tree.spawn(
+            NodeKind::Box,
+            fixed(3_324.0, 80.0).with(|style| {
+                style.topology = Some(ContainerTopology::Grid);
+                style.column_gap = Some(Length::Px(4.0));
+                style.grid_template_columns = vec![GridTrack::Repeat {
+                    count: RepetitionCount::AutoFit,
+                    tracks: vec![
+                        TrackSize {
+                            min: GridMin::Length(Length::Px(2.0)),
+                            max: if matches!(tail, GridMax::Fraction(_)) {
+                                GridMax::Fraction(1.0)
+                            } else {
+                                GridMax::Length(Length::Px(2.0))
+                            },
+                        },
+                        TrackSize {
+                            min: GridMin::Length(Length::Px(6.0)),
+                            max: tail,
+                        },
+                    ],
+                    line_names: Vec::new(),
+                }];
+                style.grid_auto_rows = vec![TrackSize {
+                    min: GridMin::Length(Length::Px(20.0)),
+                    max: GridMax::Length(Length::Px(20.0)),
+                }];
+            }),
+        );
+        let children: Vec<_> = (0..65)
+            .map(|_| {
+                tree.spawn_child(grid, NodeKind::Box, fixed(1.0, 10.0))
+                    .unwrap()
+            })
+            .collect();
+        tree.layout(pass());
+        assert_eq!(tree.local_bounds(children[64]).unwrap().y, 20.0);
+        assert_eq!(tree.local_bounds(children[1]).unwrap().x, full_second_x);
+
+        for &child in &children[2..] {
+            assert!(tree.remove_subtree(child));
+        }
+        tree.layout(pass());
+        assert_eq!(tree.local_bounds(children[1]).unwrap().x, sparse_second_x);
+    }
+}
+
+#[test]
+fn mixed_auto_repeat_keeps_intrinsic_prefix_and_fixed_suffix_tracks() {
+    use fret_core::layout::{
+        ContainerTopology, GridMax, GridMin, GridTrack, RepetitionCount, TrackSize,
+    };
+
+    for count in [RepetitionCount::AutoFill, RepetitionCount::AutoFit] {
+        let mut tree = UiTree::new();
+        let grid = tree.spawn(
+            NodeKind::Box,
+            fixed(300.0, 60.0).with(|style| {
+                style.topology = Some(ContainerTopology::Grid);
+                style.grid_template_columns = vec![
+                    GridTrack::length(Length::MaxContent),
+                    GridTrack::Repeat {
+                        count,
+                        tracks: vec![TrackSize {
+                            min: GridMin::Length(Length::Px(12.0)),
+                            max: GridMax::Length(Length::Px(12.0)),
+                        }],
+                        line_names: Vec::new(),
+                    },
+                    GridTrack::length(Length::Px(24.0)),
+                ];
+            }),
+        );
+        let children = [32.0, 6.0, 8.0].map(|w| {
+            tree.spawn_child(grid, NodeKind::Box, fixed(w, 10.0))
+                .unwrap()
+        });
+        tree.layout(pass());
+        let xs = children.map(|child| tree.local_bounds(child).unwrap().x);
+        assert_eq!(xs, [0.0, 32.0, 44.0], "{count:?}");
+    }
+}
+
+#[test]
 fn composite_grid_tracks_use_the_corresponding_axis_for_percentages() {
     let mut tree = UiTree::new();
     let mut style = fixed(200.0, 100.0);

@@ -280,7 +280,13 @@ impl TextEditState {
         }
     }
 
-    fn replace_recorded(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> bool {
+    fn replace_recorded(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        kind: EditKind,
+        time_ns: u64,
+    ) -> bool {
         let removed = &self.document.draft[range.clone()];
         let before = self.document.selection;
         let start = range.start;
@@ -289,9 +295,13 @@ impl TextEditState {
         let after = replacement_caret(self.draft(), start, text);
         if let Some(edit) = edit {
             self.document.share_source = false;
-            self.document
-                .history
-                .record(edit, [before, after], kind, &self.document.draft);
+            self.document.history.record(
+                edit,
+                [before, after],
+                kind,
+                &self.document.draft,
+                time_ns,
+            );
         } else {
             self.document.history.stop_coalescing();
         }
@@ -312,7 +322,14 @@ impl TextEditState {
             .char_indices()
             .nth(maximum - retained)
             .map_or(text.len(), |(byte, _)| byte);
-        &text[..end]
+        if end == 0 || end == text.len() {
+            return &text[..end];
+        }
+        // Regional indicators and combining sequences can join text already in the draft.
+        let mut candidate = self.document.draft.clone();
+        candidate.replace(range.clone(), text);
+        let boundary = grapheme_floor(&candidate, range.start + end);
+        &text[..boundary.saturating_sub(range.start)]
     }
 
     fn replay_history(&mut self, direction: HistoryDirection) -> Option<bool> {
@@ -625,11 +642,12 @@ impl UiTree {
         let discard = commit.is_none()
             || commit == Some(CommitPolicy::Blur)
                 && binding.is_some_and(|b| b.commit == CommitPolicy::Enter);
+        let time_ns = self.frame_monotonic_ns();
         let Some(edit) = self.text_edit_mut(id) else {
             return false;
         };
         if !discard && edit.composing() {
-            let Some(changed) = edit.commit_mark(None) else {
+            let Some(changed) = edit.commit_mark(None, time_ns) else {
                 return false;
             };
             self.publish_text_change(id, changed, source, ChangeReason::ImeCommit);
@@ -938,6 +956,7 @@ impl UiTree {
         {
             return false;
         }
+        let time_ns = self.frame_monotonic_ns();
         let Some(edit) = self.text_edit_mut(id).filter(|edit| edit.is_editing()) else {
             return false;
         };
@@ -950,7 +969,7 @@ impl UiTree {
             if reason != ChangeReason::ImeCommit || edit.marked_range().as_ref() != Some(&range) {
                 return false;
             }
-            let Some(changed) = edit.commit_mark(Some(text)) else {
+            let Some(changed) = edit.commit_mark(Some(text), time_ns) else {
                 return false;
             };
             changed
@@ -960,7 +979,7 @@ impl UiTree {
             {
                 return false;
             }
-            edit.replace_recorded(range, text, kind)
+            edit.replace_recorded(range, text, kind, time_ns)
         };
         if reason == ChangeReason::ImeCommit {
             edit.ime_commit = ImeCommitState::Idle;

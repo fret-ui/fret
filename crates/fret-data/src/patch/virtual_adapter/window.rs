@@ -418,10 +418,10 @@ impl AxisOffsets {
     }
 
     fn at(&self, index: usize, measured: bool) -> Option<f32> {
-        self.with_estimate(index, measured, None)
+        Some(self.with_estimate(index, measured, None)? as f32)
     }
 
-    fn with_estimate(&self, index: usize, measured: bool, estimate: Option<f32>) -> Option<f32> {
+    fn with_estimate(&self, index: usize, measured: bool, estimate: Option<f32>) -> Option<f64> {
         let count = self
             .adjustments
             .partition_point(|&(measured, _)| measured < index);
@@ -432,8 +432,8 @@ impl AxisOffsets {
                 + self.adjustments[count - 1].1
         } else {
             estimate * index as f64
-        } as f32;
-        (offset.is_finite() && offset >= 0.0).then_some(offset)
+        };
+        ((offset as f32).is_finite() && offset >= 0.0).then_some(offset)
     }
 }
 
@@ -452,17 +452,19 @@ impl VirtualAdapterSnapshot {
         index: usize,
         measured: bool,
         estimate: Option<f32>,
-    ) -> Option<f32> {
+    ) -> Option<f64> {
         match &self.data {
             SnapshotData::Window(window) => {
                 window.offset_with_estimate(axis, index, measured, estimate)
             }
             SnapshotData::Eager(data) if axis == VirtualAxis::Row && index <= data.rows.len() => {
                 let offset = match &data.sizes {
-                    super::VirtualRowSize::Fixed(size) => estimate.unwrap_or(*size) * index as f32,
+                    super::VirtualRowSize::Fixed(size) => {
+                        f64::from(estimate.unwrap_or(*size)) * index as f64
+                    }
                     super::VirtualRowSize::Measured(_) => *data.offsets.get(index)?,
                 };
-                offset.is_finite().then_some(offset)
+                (offset as f32).is_finite().then_some(offset)
             }
             SnapshotData::Eager(_) => None,
         }
@@ -754,7 +756,7 @@ impl VirtualWindowSnapshot {
     /// Returns the logical start of an item, or total content extent at `count`.
     /// Pass `false` when measurements from this snapshot were made with stale constraints.
     pub fn axis_offset(&self, axis: VirtualAxis, index: usize, measured: bool) -> Option<f32> {
-        self.offset_with_estimate(axis, index, measured, None)
+        Some(self.offset_with_estimate(axis, index, measured, None)? as f32)
     }
 
     fn offset_with_estimate(
@@ -763,7 +765,7 @@ impl VirtualWindowSnapshot {
         index: usize,
         measured: bool,
         estimate: Option<f32>,
-    ) -> Option<f32> {
+    ) -> Option<f64> {
         let offsets = match axis {
             VirtualAxis::Row => &self.data.row_offsets,
             VirtualAxis::Column => self.data.column_offsets.as_ref()?,

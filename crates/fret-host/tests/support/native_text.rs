@@ -42,6 +42,7 @@ fn native_ime_sends_only_changes_to_the_window() {
     let query = ImeQuery {
         node: Default::default(),
         cursor_area: Rect::new(4.0, 8.0, 1.0, 12.0),
+        clipped: false,
         purpose: ImePurpose::Password,
         marked_range_utf16: None,
     };
@@ -287,6 +288,7 @@ fn native_ime_fences_events_when_the_editor_changes_in_the_same_pane() {
             Some(ImeQuery {
                 node,
                 cursor_area: Rect::new(x, 8.0, 1.0, 12.0),
+                clipped: false,
                 purpose: ImePurpose::Normal,
                 marked_range_utf16: None,
             }),
@@ -337,6 +339,7 @@ fn native_ime_clamps_empty_cursor_height_and_debounces_subpixel_jitter() {
     let query = |x, purpose| ImeQuery {
         node: Default::default(),
         cursor_area: Rect::new(x, 8.0, 0.0, 0.0),
+        clipped: false,
         purpose,
         marked_range_utf16: None,
     };
@@ -359,6 +362,43 @@ fn native_ime_clamps_empty_cursor_height_and_debounces_subpixel_jitter() {
     );
     assert_eq!(sync(query(5.0, ImePurpose::Password)), [Disable]);
     assert!(sync(query(6.0, ImePurpose::Password)).is_empty());
+}
+
+#[test]
+fn native_ime_defers_clipped_placement_and_keeps_accepting_the_live_composition() {
+    let mut cache = ImeCache::default();
+    let sync = |cache: &mut ImeCache, clipped| {
+        let mut updates = Vec::new();
+        let dimensions = if clipped { [0.0; 2] } else { [1.0, 12.0] };
+        cache.sync(
+            Some(ImeQuery {
+                node: Default::default(),
+                purpose: ImePurpose::Normal,
+                cursor_area: Rect::new(4.0, 8.0, dimensions[0], dimensions[1]),
+                clipped,
+                marked_range_utf16: None,
+            }),
+            1.0,
+            |update| {
+                updates.push(update);
+                true
+            },
+        );
+        updates
+    };
+    assert!(sync(&mut cache, true).is_empty());
+    assert_eq!(
+        sync(&mut cache, false),
+        [ImeUpdate::Enable([4.0, 8.0, 1.0, 12.0])]
+    );
+    assert!(cache.accepts_event(&Ime::Enabled));
+    assert!(cache.accepts_event(&Ime::Preedit("li".into(), None)));
+    assert!(sync(&mut cache, true).is_empty());
+    assert!(cache.accepts_event(&Ime::Commit("live".into())));
+    assert_eq!(
+        sync(&mut cache, false),
+        [ImeUpdate::CursorArea([4.0, 8.0, 1.0, 12.0])]
+    );
 }
 
 #[test]
