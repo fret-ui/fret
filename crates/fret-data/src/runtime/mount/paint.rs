@@ -386,6 +386,13 @@ fn span_style(
             {
                 style.font_family = Some(family.into());
             }
+            if let Some(lang) = value
+                .field(fields::LANG)
+                .and_then(vm::ValueRef::as_text)
+                .and_then(|text| text.resolve(tree, bundle.text_bytes()))
+            {
+                style.lang = Some(lang.into());
+            }
             if let Some(numeric) = value
                 .field(fields::FONT_NUMERIC)
                 .and_then(vm::ValueRef::as_u64)

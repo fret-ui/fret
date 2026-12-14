@@ -490,11 +490,10 @@ impl MountedBundle {
             }
         });
         if let Some(owner) = self.binding_owner()
-            && store
-                .mount_changes(owner)
-                .is_some_and(|changes| !changes.resumed_bindings.is_empty())
+            && let Some(changes) = store.mount_changes_mut(owner)
+            && !changes.resumed_bindings.is_empty()
         {
-            for node in std::mem::take(&mut store.mount_changes_mut(owner).resumed_bindings) {
+            for node in std::mem::take(&mut changes.resumed_bindings) {
                 let Some(index) = self.node_index(node) else {
                     continue;
                 };

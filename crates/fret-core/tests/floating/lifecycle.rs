@@ -475,3 +475,53 @@ fn seeded_lifecycle_keeps_openings_scopes_and_placement_consistent() {
     }
     assert_eq!(saw, [true; 8]);
 }
+
+#[test]
+fn reversing_exit_retains_each_seats_original_command_route_and_queued_opener() {
+    let mut tree = UiTree::new();
+    let root = surface(&mut tree);
+    let first = child(&mut tree, root, [0.0, 0.0, 10.0, 10.0]);
+    let second = child(&mut tree, root, [20.0, 0.0, 10.0, 10.0]);
+    let popup = child(&mut tree, root, [0.0, 20.0, 20.0, 20.0]);
+    let seats = [SeatId::PRIMARY, SeatId(2)];
+    for seat in seats {
+        assert!(tree.set_focus_for_seat(root, seat, first));
+    }
+    let layer = Layer::new(popup, LayerKind::Popover);
+    let original = tree
+        .open_presentation(OpenPresentation::surface(root, layer))
+        .unwrap();
+    let old = tree.layer_command_context(popup, seats[0]).unwrap().clone();
+    assert_eq!(old.target(), first);
+    tree.set_exit_animation(popup, Some(Arc::new(Animation::default())));
+    assert!(tree.retire_layer(popup));
+    for seat in seats {
+        assert!(tree.set_focus_for_seat(root, seat, second));
+    }
+    let queued = Arc::new(
+        tree.capture_command_context(root, seats[0], Some(second))
+            .unwrap(),
+    );
+    assert!(tree.set_next_layer_command_context(popup, Arc::clone(&queued)));
+    let reopened = tree.reopen_presentation(original).unwrap();
+    assert_ne!(original, reopened);
+    assert!(!old.is_valid_in(&tree));
+    for seat in seats {
+        let context = tree.layer_command_context(popup, seat).unwrap();
+        assert!(context.is_valid_in(&tree));
+        assert_eq!(context.target(), first);
+    }
+    assert!(Arc::ptr_eq(
+        tree.peek_next_layer_command_context(popup).unwrap(),
+        &queued
+    ));
+    assert!(tree.close_presentation(reopened));
+    tree.open_layer(root, layer).unwrap();
+    assert_eq!(
+        tree.layer_command_context(popup, seats[0])
+            .unwrap()
+            .target(),
+        second
+    );
+    assert!(tree.peek_next_layer_command_context(popup).is_none());
+}

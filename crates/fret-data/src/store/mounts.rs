@@ -62,7 +62,7 @@ impl DroppedMounts {
 impl DataStore {
     accessors! {
         pub(crate) fn mount_changes(&self, token: MountToken) -> Option<&MountChanges> = Some(&self.mounts.get(&token)?.changes);
-        pub(crate) fn mount_changes_mut(&mut self, token: MountToken) -> &mut MountChanges = &mut self.mounts.get_mut(&token).expect("active mount").changes;
+        pub(crate) fn mount_changes_mut(&mut self, token: MountToken) -> Option<&mut MountChanges> = Some(&mut self.mounts.get_mut(&token)?.changes);
         pub(crate) fn has_structural_reads(&self, token: MountToken) -> bool = self.mounts.get(&token)
             .is_some_and(|mount| !mount.watched.is_empty() || !mount.watched_rows.is_empty());
     }
@@ -173,7 +173,9 @@ impl DataStore {
     }
 
     pub(crate) fn set_mount_root(&mut self, token: MountToken, root: NodeId) {
-        let mount = self.mounts.get_mut(&token).expect("active mount");
+        let Some(mount) = self.mounts.get_mut(&token) else {
+            return;
+        };
         if mount.root != NodeId::default() {
             self.mount_roots.remove(&(mount.tree, mount.root));
         }
@@ -182,10 +184,9 @@ impl DataStore {
     }
 
     pub(crate) fn set_bundle_publication_root(&mut self, token: MountToken, root: NodeId) {
-        self.mounts
-            .get_mut(&token)
-            .expect("active event scope")
-            .root = root;
+        if let Some(mount) = self.mounts.get_mut(&token) {
+            mount.root = root;
+        }
     }
 
     pub(crate) fn retain_published_mount(&mut self, token: MountToken) {
@@ -204,14 +205,16 @@ impl DataStore {
         node: NodeId,
         host_container: bool,
     ) {
-        self.mounts
-            .get_mut(&token)
-            .expect("active mount")
-            .tracked_nodes
-            .insert(node, host_container);
+        if let Some(mount) = self.mounts.get_mut(&token) {
+            mount.tracked_nodes.insert(node, host_container);
+        }
     }
 
-    pub(crate) fn allocate_bundle_state(&mut self, token: MountToken, value: UiValue) -> PathId {
+    pub(crate) fn allocate_bundle_state(
+        &mut self,
+        token: MountToken,
+        value: UiValue,
+    ) -> Option<PathId> {
         self.allocate_bundle_sample_slot(token, Some(value))
     }
 
@@ -219,8 +222,10 @@ impl DataStore {
         &mut self,
         token: MountToken,
         value: UiValue,
-    ) -> PathId {
+    ) -> Option<PathId> {
+        let mount = self.mounts.get_mut(&token)?;
         let (path, index) = self.state.interner.insert_anonymous();
+        mount.owned_paths.insert(path);
         self.init_path_slot(
             path,
             index,
@@ -232,23 +237,22 @@ impl DataStore {
             },
             UiValue::Null,
         );
-        self.mounts
-            .get_mut(&token)
-            .expect("active event scope")
-            .owned_paths
-            .insert(path);
-        path
+        Some(path)
     }
 
     pub(crate) fn allocate_bundle_sample_slot(
         &mut self,
         token: MountToken,
         value: Option<UiValue>,
-    ) -> PathId {
+    ) -> Option<PathId> {
         self.allocate_bundle_path(token, value, Local)
     }
 
-    pub(crate) fn allocate_bundle_readback(&mut self, token: MountToken, value: UiValue) -> PathId {
+    pub(crate) fn allocate_bundle_readback(
+        &mut self,
+        token: MountToken,
+        value: UiValue,
+    ) -> Option<PathId> {
         self.allocate_bundle_path(token, Some(value), Token)
     }
 
@@ -257,8 +261,10 @@ impl DataStore {
         token: MountToken,
         value: Option<UiValue>,
         origin: PathOrigin,
-    ) -> PathId {
+    ) -> Option<PathId> {
+        let mount = self.mounts.get_mut(&token)?;
         let (path, index) = self.state.interner.insert_anonymous();
+        mount.owned_paths.insert(path);
         self.init_path_slot(
             path,
             index,
@@ -270,12 +276,7 @@ impl DataStore {
             },
             value.unwrap_or_default(),
         );
-        self.mounts
-            .get_mut(&token)
-            .expect("active event scope")
-            .owned_paths
-            .insert(path);
-        path
+        Some(path)
     }
 
     pub(crate) fn set_bundle_sample_slot(&mut self, path: PathId, value: Option<UiValue>) -> bool {
@@ -303,26 +304,21 @@ impl DataStore {
         new: MountToken,
         path: PathId,
     ) -> bool {
-        if !self
-            .mounts
-            .get_mut(&old)
-            .is_some_and(|mount| mount.owned_paths.remove(&path))
+        if !self.mounts.contains_key(&new)
+            || !self
+                .mounts
+                .get_mut(&old)
+                .is_some_and(|mount| mount.owned_paths.remove(&path))
         {
             return false;
         }
-        self.mounts
-            .get_mut(&new)
-            .expect("active event scope")
-            .owned_paths
-            .insert(path);
+        if let Some(mount) = self.mounts.get_mut(&new) {
+            mount.owned_paths.insert(path);
+        }
         if let Some(lens) = self.value_lenses.get_mut(&path) {
             lens.owner = Some(new);
             if let Some((base, channel, owner)) = self.state.channels.get_mut(&path) {
-                let readers = self
-                    .state
-                    .channel_readers
-                    .get_mut(base)
-                    .expect("live channel");
+                let readers = self.state.channel_readers.entry(*base).or_default();
                 readers.remove(&(*channel, *owner));
                 readers.insert((*channel, new), path);
                 *owner = new;
@@ -392,9 +388,7 @@ impl DataStore {
     pub(crate) fn untrack_mount_node(&mut self, token: MountToken, node: NodeId) -> bool {
         self.mounts
             .get_mut(&token)
-            .expect("active mount")
-            .tracked_nodes
-            .remove(node)
+            .and_then(|mount| mount.tracked_nodes.remove(node))
             .unwrap_or(false)
     }
 
@@ -402,13 +396,11 @@ impl DataStore {
         &mut self,
         token: MountToken,
     ) -> SparseSecondaryMap<NodeId, bool> {
-        mem::take(
-            &mut self
-                .mounts
-                .get_mut(&token)
-                .expect("active mount")
-                .tracked_nodes,
-        )
+        self.mounts
+            .get_mut(&token)
+            .map_or_else(SparseSecondaryMap::new, |mount| {
+                mem::take(&mut mount.tracked_nodes)
+            })
     }
 
     pub(crate) fn retire_instance_path(&mut self, token: MountToken, path: PathId) {
@@ -469,13 +461,15 @@ impl DataStore {
     pub(crate) fn retire_removed_mount(&mut self, tree: &UiTree, root: NodeId, token: MountToken) {
         debug_assert!(tree.kind(root).is_none());
         let nodes = self.take_tracked_mount_nodes(token);
-        let changes = self.mount_changes_mut(token);
-        for (node, host_container) in nodes {
-            changes.remove(node, host_container);
+        if let Some(changes) = self.mount_changes_mut(token) {
+            for (node, host_container) in nodes {
+                changes.remove(node, host_container);
+            }
         }
         self.preserve_unmount_edits(tree, token);
-        let mut changes = self.remove_mount(token).expect("registered mount root");
-        self.record_retired_delta(token, changes.take_delta());
+        if let Some(mut changes) = self.remove_mount(token) {
+            self.record_retired_delta(token, changes.take_delta());
+        }
         self.remove_surface_environment(tree.id(), root);
     }
 

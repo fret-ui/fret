@@ -205,18 +205,20 @@ pub(super) struct FontRange<'a> {
     pub range: Range<usize>,
     pub family: Option<&'a str>,
     pub features: Option<&'a FontFeatureSettings>,
+    pub language: Option<Language>,
 }
 
 impl<'a> FontRange<'a> {
     pub(super) fn for_text(len: usize, spans: &[LayoutSpan<'a>]) -> SmallVec<[Self; 4]> {
         let mut ranges = SmallVec::new();
         let mut end = 0;
-        let mut push = |range: Range<usize>, family, features| {
+        let mut push = |range: Range<usize>, family, features, language| {
             if end < range.start {
                 ranges.push(Self {
                     range: end..range.start,
                     family: None,
                     features: None,
+                    language: None,
                 });
             }
             end = range.end;
@@ -224,16 +226,25 @@ impl<'a> FontRange<'a> {
                 range,
                 family,
                 features,
+                language,
             });
         };
         span_segments(
             spans.iter().map(|span| (span.range.clone(), span)),
-            |span| [span.family.is_some(), span.features.is_some()],
-            |range, [family, features]| {
+            |span| {
+                [
+                    span.family.is_some(),
+                    span.features.is_some(),
+                    span.lang.is_some(),
+                ]
+            },
+            |range, [family, features, lang]| {
                 push(
                     range,
                     family.and_then(|span| span.family),
                     features.and_then(|span| span.features),
+                    lang.and_then(|span| span.lang)
+                        .and_then(|lang| lang.parse().ok()),
                 )
             },
         );
@@ -242,6 +253,7 @@ impl<'a> FontRange<'a> {
                 range: end..len,
                 family: None,
                 features: None,
+                language: None,
             });
         }
         ranges
@@ -320,30 +332,44 @@ impl TextShaper {
         budget: &mut StyleBudget,
     ) -> RangedBuilder<'a, Brush> {
         let language = style.locale.and_then(|tag| tag.parse::<Language>().ok());
+        let mut preferred = [false; 4];
+        for language in language
+            .into_iter()
+            .chain(regions.iter().filter_map(|region| region.language))
+        {
+            if let Some(locale) = CjkLocale::from_language(language) {
+                preferred[locale as usize] = true;
+            }
+        }
         let routes = &mut self.fallbacks.routes;
-        scan_routes(
-            routes,
-            text,
-            language.and_then(CjkLocale::from_language).is_some(),
-        );
+        scan_routes(routes, text, preferred.contains(&true));
         let general =
             self.fallbacks
                 .general
                 .available(&[], &mut self.fonts.collection, self.font_db_rev);
-        let regional = match language.and_then(CjkLocale::from_language) {
-            Some(locale) if routes.iter().any(|(_, route)| *route == Route::Cjk) => {
-                self.fallbacks.regional[locale as usize].available(
+        let has_cjk = routes.iter().any(|(_, route)| *route == Route::Cjk);
+        let [hans, hant, ja, ko] = self.fallbacks.regional.each_mut();
+        let regional = [
+            (CjkLocale::ZhHans, hans),
+            (CjkLocale::ZhHant, hant),
+            (CjkLocale::Ja, ja),
+            (CjkLocale::Ko, ko),
+        ]
+        .map(|(locale, chain)| {
+            if has_cjk && preferred[locale as usize] {
+                chain.available(
                     locale.defaults(),
                     &mut self.fonts.collection,
                     self.font_db_rev,
                 )
+            } else {
+                &[]
             }
-            _ => &[],
-        };
+        });
         let stack = FallbackStack {
             authored: style.font_family,
             general,
-            regional,
+            regional: &[],
         };
         let mut builder = self
             .scratch
@@ -360,6 +386,21 @@ impl TextShaper {
             if budget.0 == 0 {
                 break;
             }
+            if let Some(lang) = region.language {
+                budget.push(
+                    &mut builder,
+                    StyleProperty::Locale(Some(lang)),
+                    region.range.clone(),
+                );
+            }
+            let stack = FallbackStack {
+                regional: region
+                    .language
+                    .or(language)
+                    .and_then(CjkLocale::from_language)
+                    .map_or(&[], |locale| regional[locale as usize]),
+                ..stack
+            };
             let mut start = region.range.start;
             while let Some((range, route)) = routes
                 .peek()

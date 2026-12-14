@@ -267,7 +267,11 @@ impl Default for Placement {
 impl Placement {
     /// Returns the maximum width and height for an intrinsic popup in this viewport.
     pub fn max_size(self, viewport: Rect) -> [Option<f32>; 2] {
-        geometry::legacy_max_size(self.adjustments, viewport, self.margin)
+        geometry::viewport_axis_caps(
+            pipeline::AxisStages::from_adjustments(self.adjustments),
+            viewport,
+            self.margin,
+        )
     }
 }
 
@@ -278,8 +282,7 @@ pub fn compute_placement(
     viewport: Rect,
     placement: Placement,
 ) -> (Rect, PlacementSide) {
-    let pipeline =
-        PlacementPipeline::from_legacy_placement(placement, PlacementSize::empty(), false);
+    let pipeline = PlacementPipeline::from_placement(placement, PlacementSize::empty(), false);
     let input = GeometryInput::new(
         NodeId::default(),
         PlacementTarget::Rect(anchor),
@@ -543,7 +546,7 @@ impl UiTree {
             spec.policy
                 .resolve(layer.placement, layer.placement_size, anchored)
         } else if !unanchored {
-            PlacementPipeline::from_legacy_placement(
+            PlacementPipeline::from_placement(
                 layer.placement.unwrap_or_default(),
                 layer.placement_size,
                 anchored,

@@ -1,11 +1,16 @@
 //! Expression evaluation, checked faults, and derived work.
 
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
+
 use super::subscriptions::binding_can_run;
 use super::*;
 
 data_records! {
     [PartialEq] pub(crate) struct Computed {
-        pub expr: Expr, pub max_string_bytes: usize, pub span: SourceSpan, pub authored: bool,
+        pub expr: Expr, pub max_string_bytes: usize, pub authored: bool,
         pub(super) buffered: Option<BufferedFormat>,
     }
 }
@@ -40,22 +45,6 @@ impl EvaluationFaultCounts {
     }
 }
 
-pub(crate) fn eval_issue(
-    error: EvalError,
-    max_bytes: usize,
-    span: SourceSpan,
-) -> crate::ValidationIssue {
-    match error {
-        EvalError::StringLimit => SandboxLimit::StringBytes.issue(max_bytes, span),
-        EvalError::Arithmetic(fault) => crate::ValidationIssue {
-            kind: crate::ValidationKind::Arithmetic(fault),
-            span,
-            message: fault.to_string(),
-        },
-        _ => crate::blueprint::invalid(span, error.to_string()).into(),
-    }
-}
-
 #[derive(Default)]
 pub(super) struct ParkedReaders {
     work: SmallVec<[PathId; 4]>,
@@ -70,10 +59,9 @@ enum DerivedValue {
 
 impl Computed {
     accessors! {
-        pub(crate) fn new(expr: Expr, limit: Option<usize>, span: SourceSpan) -> Self = Self {
+        pub(crate) fn new(expr: Expr, limit: Option<usize>) -> Self = Self {
             buffered: BufferedFormat::compile(&expr),
             expr, max_string_bytes: limit.unwrap_or(usize::MAX),
-            span: limit.map_or(SourceSpan::default(), |_| span),
             authored: false,
         };
     }
@@ -101,7 +89,7 @@ impl DataStore {
         pub fn replace_computed(&mut self, replacements: impl IntoIterator<Item = (PathId, Option<Expr>)>) -> Result<(), StoreError> = {
             self.reap_dropped_mounts();
             self.replace_computed_internal(replacements.into_iter().map(|(path, expr)| {
-                (path, expr.map(|expr| Computed::new(expr, None, SourceSpan::default())))
+                (path, expr.map(|expr| Computed::new(expr, None)))
             }))
         };
     }
@@ -153,9 +141,9 @@ impl DataStore {
             let mut visited = 0;
             while let Some(path) = ready.pop() {
                 visited += 1;
-                let rank = ranks[&path].0 + 1;
+                let rank = ranks.get(&path).ok_or(StoreError::InvalidPath(path))?.0 + 1;
                 for next in graph.get(&path).into_iter().flatten() {
-                    let (target, remaining) = ranks.get_mut(next).expect("computed dependent");
+                    let (target, remaining) = ranks.get_mut(next).ok_or(StoreError::InvalidPath(*next))?;
                     *target = (*target).max(rank);
                     *remaining -= 1;
                     if *remaining == 0 { ready.push(*next); }
@@ -172,7 +160,7 @@ impl DataStore {
             let paths: Vec<_> = order.into_iter().map(|(_, path)| path).collect();
             let work = RankedWork::new(paths, |index_in_rank, path| {
                 self.touch(path);
-                let index = self.state.interner.index(path).expect("live computed path");
+                let Some(index) = self.state.interner.index(path) else { return false; };
                 let slot = &mut self.state.paths[index];
                 slot.rank_index = index_in_rank as u32;
                 if let Some(computed) = changes.remove(&path).flatten() {
@@ -188,7 +176,7 @@ impl DataStore {
             if let Some(journal) = &mut self.journal { journal.topology.get_or_insert(old); }
             for path in changes.into_keys() {
                 self.reset_source(path);
-                let index = self.state.interner.index(path).expect("live computed path");
+                let Some(index) = self.state.interner.index(path) else { continue };
                 let slot = &mut self.state.paths[index];
                 slot.computed = None;
                 slot.queued = false;
@@ -214,7 +202,7 @@ impl DataStore {
             self.sync_mount_input(tree);
             self.sync_localizer();
             self.sync_tree_language(tree);
-            self.settle_on(None, Some(tree)).expect("reactive settling retains bounded values")
+            self.settle_on(Some(tree))
         };
         /// Settles shared derived values and patches pending bindings for this tree.
         pub fn flush(&mut self, tree: &mut UiTree) -> FlushStats = {
@@ -233,11 +221,7 @@ impl DataStore {
 }
 
 impl DataStore {
-    pub(crate) fn settle_on(
-        &mut self,
-        validate: Option<&FxHashSet<PathId>>,
-        tree: Option<&UiTree>,
-    ) -> Checked<usize> {
+    pub(crate) fn settle_on(&mut self, tree: Option<&UiTree>) -> usize {
         let mut count = 0;
         let mut next = 0;
         while let Some((bit, path)) = self.state.derived_work.next(next) {
@@ -247,13 +231,16 @@ impl DataStore {
             }
             self.touch(path);
             self.state.derived_work.set(bit, false);
-            let index = self.state.interner.index(path).expect("live computed path");
+            let Some(index) = self.state.interner.index(path) else {
+                continue;
+            };
             self.state.paths[index].queued = false;
             let state = &self.state;
             let slot = &state.paths[index];
-            let computed = slot.computed.as_ref().expect("queued expression");
-            let (span, max_bytes, authored) =
-                (computed.span, computed.max_string_bytes, computed.authored);
+            let Some(computed) = slot.computed.as_ref() else {
+                continue;
+            };
+            let (max_bytes, authored) = (computed.max_string_bytes, computed.authored);
             let value = if let Some(format) = &computed.buffered
                 && slot.can_buffer_format()
             {
@@ -261,7 +248,10 @@ impl DataStore {
                     .write(state.value_slots(), &mut self.formatted, max_bytes)
                     .map(|()| DerivedValue::Formatted)
             } else {
-                let previous = state.values.text(index).map(|_| &state.values[index]);
+                let previous = state
+                    .values
+                    .text(index)
+                    .and_then(|_| state.values.get(index));
                 state
                     .eval(&computed.expr, &mut self.scratch, previous, max_bytes)
                     .map(DerivedValue::Value)
@@ -284,15 +274,12 @@ impl DataStore {
                 Err(EvalError::Arithmetic(fault)) if authored => {
                     self.set_path_fault(path, Some(fault));
                 }
-                Err(error) if validate.is_some_and(|paths| paths.contains(&path)) => {
-                    return Err(eval_issue(error, max_bytes, span));
-                }
                 // Reactive host updates keep the last successful result and retry on the next change.
                 Err(_) => {}
             }
             count += 1;
         }
-        Ok(count)
+        count
     }
 
     fn write_formatted(
@@ -449,9 +436,10 @@ impl DataStore {
         }
         let state = &mut self.state;
         let mut attributions = self.attributions.as_mut().zip(cause);
-        if let Some((attributions, cause)) = &mut attributions {
-            cause.revision =
-                state.paths[state.interner.index(path).expect("changed path")].revision;
+        if let Some((attributions, cause)) = &mut attributions
+            && let Some(index) = state.interner.index(path)
+        {
+            cause.revision = state.paths[index].revision;
             attributions.record(
                 path,
                 (self.privacy_generation, *cause),
@@ -466,7 +454,9 @@ impl DataStore {
             .into_iter()
             .flat_map(DependentList::iter)
         {
-            let idx = state.interner.index(next).expect("live computed reader");
+            let Some(idx) = state.interner.index(next) else {
+                continue;
+            };
             if let Some((attributions, cause)) = &mut attributions {
                 attributions.queue(
                     next,

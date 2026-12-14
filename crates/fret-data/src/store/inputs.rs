@@ -102,12 +102,10 @@ impl DataStore {
                 },
                 value,
             );
-            if self.journal.is_none() {
-                self.mounts
-                    .get_mut(&token)
-                    .expect("active mount")
-                    .owned_paths
-                    .insert(path);
+            if self.journal.is_none()
+                && let Some(mount) = self.mounts.get_mut(&token)
+            {
+                mount.owned_paths.insert(path);
             }
             path
         };
@@ -128,7 +126,10 @@ impl DataStore {
                 seat_generation: tree.input_seat_generation(*seat),
             })
             .collect();
-        self.mounts.get_mut(&token).expect("active mount").input = Some(MountInput {
+        let Some(mount) = self.mounts.get_mut(&token) else {
+            return;
+        };
+        mount.input = Some(MountInput {
             surface,
             surface_generation: Arc::default(),
             seat,
@@ -324,11 +325,9 @@ impl DataStore {
     }
 
     fn update_input_path(&mut self, path: PathId, value: UiValue, generation: u64, changed: bool) {
-        let index = self
-            .state
-            .interner
-            .index(path)
-            .expect("live input projection");
+        let Some(index) = self.state.interner.index(path) else {
+            return;
+        };
         let changed = changed || self.state.paths[index].input_generation != generation;
         if changed {
             self.touch(path);
@@ -337,7 +336,7 @@ impl DataStore {
         if !self.set_source(path, value) && changed {
             self.state.paths[index].revision = self.state.paths[index].revision.wrapping_add(1);
             let old = self.state.values.owned(index);
-            self.value_changed(path, Some(&old), None);
+            self.value_changed(path, old.as_ref(), None);
         }
     }
 
@@ -444,26 +443,23 @@ impl DataStore {
                 self.set_source(path, value);
             }
         }
-        let published = self
-            .surface_env
-            .get_mut(&key)
-            .expect("registered surface environment");
-        published.last = Some(environment);
-        published.metrics_published = true;
-        published.preferences_published |= preferences;
+        if let Some(published) = self.surface_env.get_mut(&key) {
+            published.last = Some(environment);
+            published.metrics_published = true;
+            published.preferences_published |= preferences;
+        }
     }
 
     pub(super) fn touch_surface(&mut self, surface: (TreeId, NodeId)) {
         if let Some(journal) = &mut self.journal
+            && let Some(published) = self.surface_env.get(&surface)
             && !journal.surfaces.contains(&surface)
             && !journal
                 .surface_updates
                 .iter()
                 .any(|(key, _)| *key == surface)
         {
-            journal
-                .surface_updates
-                .push((surface, self.surface_env[&surface]));
+            journal.surface_updates.push((surface, *published));
         }
     }
 

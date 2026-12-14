@@ -64,6 +64,16 @@ pub trait MountPublication {
     ) {
     }
 
+    fn try_publish_resident_mounts(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &MountedBlueprint,
+    ) -> Result<()> {
+        self.publish_resident_mounts(tree, store, mount);
+        Ok(())
+    }
+
     fn commit(
         &mut self,
         _tree: &mut UiTree,
@@ -72,6 +82,18 @@ pub trait MountPublication {
         _retirements: &[NodeId],
         _settlements: &[crate::frame::EditSettlement],
     ) {
+    }
+
+    fn try_commit(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &mut MountedBlueprint,
+        retirements: &[NodeId],
+        settlements: &[crate::frame::EditSettlement],
+    ) -> Result<()> {
+        self.commit(tree, store, mount, retirements, settlements);
+        Ok(())
     }
 
     fn stage_bundle(

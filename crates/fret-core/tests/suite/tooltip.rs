@@ -253,6 +253,57 @@ fn an_interactive_tooltip_keeps_its_layer_when_its_body_is_pressed() {
 }
 
 #[test]
+fn a_hover_tooltip_only_treats_its_own_pointer_press_as_inside() {
+    use fret_core::InputDeviceId;
+
+    let mut tree = UiTree::new();
+    let root = box_at(&mut tree, None, Rect::new(0.0, 0.0, 140.0, 100.0), false);
+    let (anchor, content) = tooltip(&mut tree, root, 24.0);
+    let mut spec = Tooltip::new(content);
+    spec.interactive = true;
+    tree.set_tooltip(anchor, Some(spec)).unwrap();
+    let owner = InputDeviceId(7);
+    let dispatch = |tree: &mut UiTree, device, phase: PointerPhase, point| {
+        let event = phase.at(PointerId::Mouse, point);
+        let context = tree.input_context(root, &event, device, None);
+        tree.dispatch_input_with_context(context, event.into(), None, None, None)
+    };
+
+    assert_eq!(
+        dispatch(
+            &mut tree,
+            owner,
+            PointerPhase::Move([8.0, 0.0]),
+            [35.0, 20.0]
+        )
+        .target,
+        Some(anchor)
+    );
+    assert!(tree.tick_tooltips(root, 0.46));
+    tree.layout(LayoutPass::new(ViewportMetrics::new([140.0, 100.0])));
+    let bounds = tree.visual_bounds(content).unwrap();
+    let point = [bounds.x + 5.0, bounds.y + 5.0];
+    let primary = PointerButton::Primary;
+    assert_eq!(
+        dispatch(&mut tree, owner, PointerPhase::Down(primary), point).target,
+        Some(content)
+    );
+    assert!(tree.layers().contains(content));
+    let _ = dispatch(&mut tree, owner, PointerPhase::Up(primary), point);
+    assert_eq!(
+        dispatch(
+            &mut tree,
+            InputDeviceId(8),
+            PointerPhase::Down(primary),
+            point
+        )
+        .target,
+        Some(content)
+    );
+    assert!(!tree.layers().contains(content));
+}
+
+#[test]
 fn touching_a_focusable_tooltip_button_completes_its_click_without_mouse_hover() {
     let mut tree = UiTree::new();
     let root = box_at(&mut tree, None, Rect::new(0.0, 0.0, 140.0, 100.0), false);

@@ -177,11 +177,27 @@ impl UiTree {
         down: [f32; 2],
         time_ns: u64,
     ) -> Result<GestureId, GestureAdmissionError> {
-        if !self.is_available(root) {
+        if key.sequence.is_synthetic() {
+            return Err(GestureAdmissionError::Unavailable);
+        }
+        self.begin_admitted_pointer_sequence(root, self.seat_stamp(seat), key, down, time_ns)
+    }
+
+    pub(super) fn begin_admitted_pointer_sequence(
+        &mut self,
+        root: NodeId,
+        seat: SeatStamp,
+        key: PointerSequenceKey,
+        down: [f32; 2],
+        time_ns: u64,
+    ) -> Result<GestureId, GestureAdmissionError> {
+        if !self.is_available(root) || !self.is_seat_stamp_live(seat) {
             return Err(GestureAdmissionError::Unavailable);
         }
         let slop = self.tap_slop(key.pointer);
-        self.input.arena.begin(key, seat, root, down, time_ns, slop)
+        self.input
+            .arena
+            .begin_admitted(key, seat, root, down, time_ns, slop)
     }
 
     /// Registers a live occupant on the sequence's surface during candidate collection.
@@ -201,7 +217,7 @@ impl UiTree {
         pointer: PointerId,
         button: super::PointerButton,
     ) -> Option<GestureId> {
-        self.input.arena.legacy_id(surface, pointer, button)
+        self.pointer_gesture_for_device(surface, InputDeviceId::DEFAULT, pointer, button)
     }
 
     /// Identifies an arena sequence opened by dispatch for a specific physical device.
@@ -212,9 +228,8 @@ impl UiTree {
         pointer: PointerId,
         button: PointerButton,
     ) -> Option<GestureId> {
-        self.input
-            .arena
-            .legacy_id_for(surface, device, pointer, button)
+        let key = self.dispatched_press_key(surface, device, pointer, button)?;
+        self.input.arena.active_id(key)
     }
 
     /// Registers a controller during collection or immediately after a dispatched press.
@@ -243,11 +258,12 @@ impl UiTree {
         }
         if !immediate
             && matches!(spec, GestureSpec::AxisDrag { .. })
-            && self.input.arena.is_legacy(id)
             && let Some(sequence) = self.input.arena.sequence(id)
             && matches!(sequence.key.pointer, PointerId::Touch(_))
             && !self.input.arena.has_scroll_candidate(id)
-            && let Some(capture) = self.capture_for(sequence.key.device, sequence.key.pointer)
+            && let Some(capture) = self
+                .capture_for(sequence.key.device, sequence.key.pointer)
+                .filter(|capture| capture.sequence_key() == sequence.key)
         {
             // An editor normally reserves touch for selection. Its axis drag shares
             // the same press with ancestor pans so cross-axis motion can scroll.
@@ -401,6 +417,10 @@ impl UiTree {
                 && match candidate.spec {
                     GestureSpec::TransferDrag { kind, .. } => {
                         attached || tree.transfer_candidate_live(owner, kind)
+                    }
+                    GestureSpec::ScrollPan { .. } => {
+                        tree.is_seat_stamp_live(sequence.seat_stamp)
+                            && tree.pointer_device_seat(sequence.key.device) == sequence.seat
                     }
                     _ => true,
                 }
@@ -652,31 +672,18 @@ impl UiTree {
         let root = capture.surface;
         let device = capture.device;
         let pointer = capture.spec.id;
-        let button = capture.spec.button;
-        if let Some(old) = self
-            .input
-            .arena
-            .legacy_id_for(root, device, pointer, button)
-        {
-            let _ = self.cancel_gesture(old);
-        }
-        let sequence = self
-            .input
-            .buttons
-            .iter()
-            .find(|press| press.device == device && press.key == (pointer, button))
-            .and_then(|press| press.sequence);
+        let key = capture.sequence_key();
         let seat = capture.seat.seat;
-        let Ok(id) = self.input.arena.begin_legacy(
-            (root, seat),
-            (device, pointer, button),
+        let Ok(id) = self.begin_admitted_pointer_sequence(
+            root,
+            capture.seat,
+            key,
             point,
             self.input_time_ns(),
-            self.tap_slop(pointer),
-            sequence,
         ) else {
             return false;
         };
+        self.input.arena.open_dispatch_registration(id);
         let target = capture.spec.target;
         let depth = self.routed_ancestors(root, target).count();
         if let Some(press) = capture.press
@@ -933,8 +940,7 @@ impl UiTree {
                             );
                         }
                     }
-                    let touch_lease = matches!(pointer, PointerId::Touch(_))
-                        && self.input.arena.is_legacy(event.gesture);
+                    let touch_lease = matches!(pointer, PointerId::Touch(_));
                     let owner = (event.gesture, event.owner.node);
                     if self
                         .input
@@ -967,7 +973,7 @@ impl UiTree {
                     }
                 }
                 SuppressClick => {
-                    self.clear_gesture_press(event.gesture, sequence);
+                    self.clear_gesture_press(sequence);
                     self.break_pointer_clicks(
                         sequence.surface,
                         sequence.key.device,
@@ -981,6 +987,7 @@ impl UiTree {
                 Begin { .. } if pan => self.start_touch_pan(
                     sequence.surface,
                     event.owner.node,
+                    sequence.seat_stamp,
                     ScrollSample {
                         source,
                         phase: ScrollPhase::Started,
@@ -1011,15 +1018,13 @@ impl UiTree {
         }
     }
 
-    fn clear_gesture_press(&mut self, id: GestureId, sequence: super::arena::PointerSequence) {
+    fn clear_gesture_press(&mut self, sequence: super::arena::PointerSequence) {
         let key = sequence.key;
-        if self.input.arena.is_legacy(id)
-            && let Some(mut capture) = self.capture_for(key.device, key.pointer).filter(|capture| {
-                capture.surface == sequence.surface
-                    && capture.spec.button == key.button
-                    && capture.press.is_some()
-            })
-        {
+        if let Some(mut capture) = self.capture_for(key.device, key.pointer).filter(|capture| {
+            capture.surface == sequence.surface
+                && capture.sequence_key() == key
+                && capture.press.is_some()
+        }) {
             capture.press = None;
             self.set_capture_for(key.device, key.pointer, Some(capture));
         }

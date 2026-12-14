@@ -82,6 +82,9 @@ impl PlacementPolicy {
             Stage::SHIFT | Stage::ALONG_EDGE | Stage::NORMAL_TO_EDGE,
             shift,
         );
+        self.pipeline
+            .axes
+            .remove(AxisStages::FLIP | AxisStages::SHIFT | AxisStages::SHIFT_VIEWPORT);
         self.pipeline.fallback = Fallback::OppositeOnly;
         self.pipeline.shift_padding = 0.0;
         self
@@ -99,10 +102,12 @@ impl PlacementPolicy {
         if self.placement.is_some() {
             pipeline.stages.remove(Stage::PHYSICAL_SIDE);
         }
-        if let Some(base) = base.filter(|_| !pipeline.stages.contains(Stage::LEGACY)) {
-            let base = PlacementPipeline::from_legacy_placement(base, size, anchored);
+        if let Some(base) =
+            base.filter(|_| !pipeline.stages.contains(Stage::EXPLICIT_REFERENCE_CLIP))
+        {
+            let base = PlacementPipeline::from_placement(base, size, anchored);
             pipeline.stages.insert(base.stages - Stage::PHYSICAL_SIDE);
-            pipeline.legacy = base.legacy;
+            pipeline.axes = base.axes;
             if pipeline.preferred.is_none() {
                 pipeline.preferred = base.preferred;
                 pipeline.stages.set(
@@ -121,9 +126,15 @@ impl PlacementPolicy {
             .stages
             .intersects(Stage::COLLISION_OVERRIDE | Stage::FLIP)
         {
+            pipeline.axes.remove(AxisStages::FLIP);
+        }
+        if pipeline
+            .stages
+            .intersects(Stage::COLLISION_OVERRIDE | Stage::SHIFT)
+        {
             pipeline
-                .legacy
-                .remove(PlacementAdjustments::FLIP_X | PlacementAdjustments::FLIP_Y);
+                .axes
+                .remove(AxisStages::SHIFT | AxisStages::SHIFT_VIEWPORT);
         }
         pipeline
     }
@@ -204,11 +215,26 @@ bitflags! {
         const ALONG_EDGE = 1 << 7;
         const NORMAL_TO_EDGE = 1 << 8;
         const LIMIT_TO_ANCHOR = 1 << 9;
-        const LEGACY = 1 << 10;
+        const EXPLICIT_REFERENCE_CLIP = 1 << 10;
         const UNCLIPPED_ATTACHMENT = 1 << 11;
         const PHYSICAL_SIDE = 1 << 12;
         const MARGIN = 1 << 13;
         const COLLISION_OVERRIDE = 1 << 14;
+        const REFERENCE_ORIGIN = 1 << 15;
+    }
+
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub(super) struct AxisStages: u8 {
+        const FLIP_X = 1 << 0;
+        const FLIP_Y = 1 << 1;
+        const SHIFT_X = 1 << 2;
+        const SHIFT_Y = 1 << 3;
+        const FIT_X = 1 << 4;
+        const FIT_Y = 1 << 5;
+        const SHIFT_VIEWPORT = 1 << 6;
+        const FLIP = Self::FLIP_X.bits() | Self::FLIP_Y.bits();
+        const SHIFT = Self::SHIFT_X.bits() | Self::SHIFT_Y.bits();
+        const FIT = Self::FIT_X.bits() | Self::FIT_Y.bits();
     }
 
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -218,6 +244,23 @@ bitflags! {
         const HIDE_OFFSCREEN = 1 << 2;
         const CLAMP_RECT = 1 << 3;
         const CLAMP_ELLIPSE = 1 << 4;
+    }
+}
+
+impl AxisStages {
+    pub(super) fn from_adjustments(adjustments: PlacementAdjustments) -> Self {
+        let mut axes = Self::SHIFT_VIEWPORT;
+        for (stage, adjustment) in [
+            (Self::FLIP_X, PlacementAdjustments::FLIP_X),
+            (Self::FLIP_Y, PlacementAdjustments::FLIP_Y),
+            (Self::SHIFT_X, PlacementAdjustments::SLIDE_X),
+            (Self::SHIFT_Y, PlacementAdjustments::SLIDE_Y),
+            (Self::FIT_X, PlacementAdjustments::RESIZE_X),
+            (Self::FIT_Y, PlacementAdjustments::RESIZE_Y),
+        ] {
+            axes.set(stage, adjustments.contains(adjustment));
+        }
+        axes
     }
 }
 
@@ -239,7 +282,7 @@ pub struct PlacementPipeline {
     pub(super) arrow_padding: f32,
     pub(super) stages: Stage,
     pub(super) size: PlacementSize,
-    pub(super) legacy: PlacementAdjustments,
+    pub(super) axes: AxisStages,
     pub(super) preferred: Option<AnchorPlacement>,
     pub(super) fallback: Fallback,
     pub(super) projection: Projection,
@@ -256,7 +299,7 @@ impl Default for PlacementPipeline {
             arrow_padding: 0.0,
             stages: Stage::empty(),
             size: PlacementSize::empty(),
-            legacy: PlacementAdjustments::empty(),
+            axes: AxisStages::empty(),
             preferred: None,
             fallback: Fallback::default(),
             projection: Projection::empty(),
@@ -388,13 +431,22 @@ impl PlacementPipeline {
         size: PlacementSize,
         anchored: bool,
     ) -> Self {
-        let mut stages = Stage::LEGACY;
+        Self::from_placement(placement, size, anchored)
+    }
+
+    pub(super) fn from_placement(
+        placement: Placement,
+        size: PlacementSize,
+        anchored: bool,
+    ) -> Self {
+        let mut stages = Stage::EXPLICIT_REFERENCE_CLIP;
+        stages.set(Stage::REFERENCE_ORIGIN, !anchored);
         stages.set(Stage::PHYSICAL_SIDE, placement.side.axis() == 0);
         stages.set(Stage::ARROW, anchored);
         Self {
             stages,
             size,
-            legacy: placement.adjustments,
+            axes: AxisStages::from_adjustments(placement.adjustments),
             preferred: Some(AnchorPlacement::from_side_align(
                 placement.side,
                 placement.align,

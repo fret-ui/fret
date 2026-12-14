@@ -32,73 +32,7 @@ pub use curve::{CurveTrack, MotionSample};
 mod flip;
 pub use flip::FlipState;
 mod marker;
-mod material {
-    include!("motion/material.rs");
-
-    impl AnimationPlayer {
-        pub(super) fn compose_material(
-            &mut self,
-            tree: &mut UiTree,
-            id: NodeId,
-            fills: &[(MotionProperty, Sample)],
-        ) -> bool {
-            if self.material.is_none() {
-                self.capture_material_base(tree, id);
-                if self.material.is_none()
-                    && (self.manual.iter().any(|entry| {
-                        entry.sample.is_some()
-                            && matches!(entry.property, MotionProperty::MaterialParam(_))
-                    }) || self
-                        .timelines
-                        .iter()
-                        .filter_map(super::AnimationSlot::playing)
-                        .chain(&self.exits)
-                        .any(|timeline| {
-                            timeline.animation.tracks.iter().any(|track| {
-                                matches!(track.property, MotionProperty::MaterialParam(_))
-                            })
-                        }))
-                {
-                    tree.prepare_material_payload(id);
-                    self.material = Some(Box::new(MaterialPlayback {
-                        base: tree.material_parameters[id],
-                        channels: 0,
-                    }));
-                }
-            }
-            let Some(state) = &mut self.material else {
-                let mut changed = false;
-                for &(property, value) in fills {
-                    if let MotionProperty::MaterialParam(param) = property {
-                        changed |= tree.write_material_sample(id, param, value);
-                    }
-                }
-                return changed;
-            };
-            for &(property, value) in fills {
-                if let MotionProperty::MaterialParam(param) = property {
-                    param.write(&mut state.base, value);
-                }
-            }
-            let mut payload = state.base;
-            state.channels = 0;
-            for channel in &self.animation.tracks {
-                if let (MotionProperty::MaterialParam(param), Some(sample)) =
-                    (channel.property, channel.next)
-                {
-                    state.channels |= param.channel_mask();
-                    param.write(&mut payload, sample);
-                }
-            }
-            self.sampled = (state.channels != 0).then_some(());
-            if state.channels == 0 {
-                return tree.restore_material_payload(id, state);
-            }
-            let changed = update(&mut tree.material_parameters[id], payload);
-            tree.mark_material_payload_changed(id, changed)
-        }
-    }
-}
+mod material;
 mod spring;
 pub use marker::{AnimationMarker, MarkerEvent};
 use marker::{MarkerBudget, MarkerCursor, MarkerWindow};
@@ -3365,10 +3299,9 @@ impl UiTree {
     pub fn cancel_exit(&mut self, id: NodeId) {
         self.retire_explicit_exit_ticket(id);
         if self.pseudo_state(id).contains(PseudoState::EXITING)
-            && let Some(surface) = self.layer_surface(id)
-            && let Some(layer) = self.layers.layer(id)
+            && let Some(opening) = self.retained_opening_id(id)
         {
-            if self.reopen_exiting_layer(surface, layer).is_err() {
+            if self.reopen_presentation(opening).is_err() {
                 let _ = self.close_layer(id);
             }
         } else {

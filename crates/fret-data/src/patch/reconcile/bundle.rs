@@ -321,9 +321,9 @@ impl MountedBlueprint {
         settle: Option<&mut PresenceSettlement<'_>>,
     ) -> Checked<FlushStats> {
         self.ensure_root(tree)?;
-        let mut publication = store.begin_publication();
+        let mut publication = store.begin_publication()?;
         let prepared = publication.prepare_mount(self.token, |store| {
-            let derived = store.settle_on(None, Some(tree))?;
+            let derived = store.settle_on(Some(tree));
             let mut bundle = self.prepare_bundle_update(
                 tree,
                 store,
@@ -339,7 +339,10 @@ impl MountedBlueprint {
             )?;
             let mut closing = SmallVec::new();
             if let Some(PreparedBundleUpdate::Structure(structure)) = &mut bundle {
-                let mount = self.mounted_bundle.as_ref().expect("mounted bundle");
+                let mount = self
+                    .mounted_bundle
+                    .as_ref()
+                    .ok_or_else(|| invalid(Span::default(), "bundle mount was retired"))?;
                 mount
                     .admit_mount_reconciliation(
                         tree,
@@ -408,7 +411,10 @@ impl MountedBlueprint {
         store: &mut DataStore,
         names: &[SmolStr],
     ) -> Result<()> {
-        let mount = self.mounted_bundle.as_ref().expect("mounted bundle");
+        let mount = self
+            .mounted_bundle
+            .as_ref()
+            .ok_or_else(|| invalid(Span::default(), "bundle mount was retired"))?;
         let hashes = crate::runtime::mount::row_pool::theme_hashes(names);
         for (name, &hash) in names.iter().zip(&hashes) {
             if !mount.has_bundle_theme(hash) {
@@ -497,10 +503,9 @@ impl MountedBlueprint {
             self.mounted_bundle = Some(mounted);
             self.track_bundle_nodes(store);
             self.record_bundle_updates(store);
-            self.mounted_bundle
-                .as_mut()
-                .expect("mounted bundle")
-                .take_presence_changes();
+            if let Some(mount) = &mut self.mounted_bundle {
+                mount.take_presence_changes();
+            }
             Ok::<_, crate::sandbox::ValidationIssue>(())
         });
         tree.flush_observer_invalidations();
@@ -517,7 +522,10 @@ impl MountedBlueprint {
         let surface = store
             .mount_presentation_surface(self.token)
             .unwrap_or(self.surface);
-        let mount = self.mounted_bundle.as_ref().expect("mounted bundle");
+        let mount = self
+            .mounted_bundle
+            .as_ref()
+            .ok_or_else(|| invalid(Span::default(), "bundle mount was retired"))?;
         let environment = mount.presentation_environment(tree, store, surface);
         let sandbox = match replacement {
             Some(next) => Sandbox::for_reload(mount.sandbox(), next.sandbox.as_ref())?,
@@ -546,7 +554,7 @@ impl MountedBlueprint {
             let bundle = replacement
                 .bundle
                 .as_ref()
-                .expect("admitted replacement bundle");
+                .ok_or_else(|| invalid(Span::default(), "replacement bundle is unavailable"))?;
             with_options(
                 replacement,
                 store,
@@ -616,14 +624,21 @@ impl MountedBlueprint {
                 return true;
             }
             store.untrack_mount_node(self.token, id);
-            store.mount_changes_mut(self.token).forget_node(id);
+            if let Some(changes) = store.mount_changes_mut(self.token) {
+                changes.forget_node(id);
+            }
             false
         });
     }
 
     pub(super) fn record_bundle_updates(&mut self, store: &mut DataStore) {
-        let mount = self.mounted_bundle.as_mut().expect("mounted bundle");
-        let changes = store.mount_changes_mut(self.token);
+        let Some((mount, changes)) = self
+            .mounted_bundle
+            .as_mut()
+            .zip(store.mount_changes_mut(self.token))
+        else {
+            return;
+        };
         let (spawned, removed, removed_host_attachments) = mount.take_control_membership();
         let structure = mount.take_structure_changes();
         if changes.track_changes {
@@ -814,7 +829,9 @@ impl MountedBlueprint {
             return Err(self.bundle_runtime_issue(source, error));
         }
         self.virtual_dirty = false;
-        store.mount_changes_mut(self.token).structural_dirty = false;
+        if let Some(changes) = store.mount_changes_mut(self.token) {
+            changes.structural_dirty = false;
+        }
         mount.publish_sandbox_surface(store, tree, surface);
         if let Some(program) = replacement {
             if let Some(bundle) = program.bundle() {
@@ -844,15 +861,17 @@ impl MountedBlueprint {
         tree: &mut UiTree,
         store: &mut DataStore,
     ) -> MountDelta {
-        let mount = self.mounted_bundle.take().expect("mounted bundle");
+        let Some(mount) = self.mounted_bundle.take() else {
+            return MountDelta::default();
+        };
         let root = std::mem::take(&mut self.root);
         store.preserve_unmount_edits(tree, self.token);
         self.bundle_projection_error = mount.unmount(tree, store).err();
         for node in self.bundle_nodes.drain() {
             let host_container = store.untrack_mount_node(self.token, node);
-            store
-                .mount_changes_mut(self.token)
-                .remove(node, host_container);
+            if let Some(changes) = store.mount_changes_mut(self.token) {
+                changes.remove(node, host_container);
+            }
         }
         let delta = store
             .remove_mount(self.token)

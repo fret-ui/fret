@@ -1288,7 +1288,7 @@ pub(in crate::runtime::mount) fn spacer_horizontal(node: NodeId, tree: &UiTree) 
 }
 
 pub(in crate::runtime::mount) fn spacer_parent_horizontal(tree: &UiTree, parent: NodeId) -> bool {
-    tree.authored_flow_axis(parent) != Some(fret_core::layout::LayoutAxis::Y)
+    tree.effective_flow_axis(parent) != Some(fret_core::layout::LayoutAxis::Y)
 }
 
 pub(in crate::runtime::mount) fn validate_override(

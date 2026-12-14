@@ -117,7 +117,11 @@ impl DataStore {
                 (
                     id,
                     name,
-                    (!self.is_diagnostic_redacted(id)).then(|| &self.state.values[index]),
+                    if self.is_diagnostic_redacted(id) {
+                        None
+                    } else {
+                        self.state.values.get(index)
+                    },
                 )
             })
     }
@@ -149,7 +153,7 @@ impl DataStore {
         let value = if redacted {
             InspectedValue::Redacted
         } else if slot.initialized {
-            InspectedValue::Public(&self.state.values[index])
+            InspectedValue::Public(self.state.values.get(index)?)
         } else {
             InspectedValue::Uninitialized
         };

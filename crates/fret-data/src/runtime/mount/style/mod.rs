@@ -375,12 +375,7 @@ impl vm::VmInputs for Inputs<'_> {
                 }
             }
             OP_LOAD_PSEUDO_STATE => vm::Input::Bits(u64::from(self.pseudo & a == a)),
-            OP_LOAD_CONTAINER => {
-                let extent = self.container.get(usize::from(a)).copied().flatten()?;
-                vm::Input::Bits(
-                    u64::from(fret_loader::LEN_TAG_PX) << 32 | u64::from(extent.to_bits()),
-                )
-            }
+            OP_LOAD_CONTAINER => super::queries::extent_input(self.container, a)?,
             OP_LOAD_I18N => return None,
             _ => return None,
         };
@@ -400,10 +395,7 @@ impl vm::VmInputs for Inputs<'_> {
     }
 
     fn viewport(&self) -> Option<fret_core::layout::ViewportMetrics> {
-        self.environment.map(|env| env.viewport).or_else(|| {
-            (self.container_units || self.container.iter().any(Option::is_some))
-                .then(|| super::queries::query_units(None).0)
-        })
+        super::queries::extent_viewport(self.environment, self.container, self.container_units)
     }
 
     fn localize(

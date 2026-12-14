@@ -1,5 +1,10 @@
 //! Fine-grained reactive [`DataStore`] (`ADR-0006`).
 
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
+
 mod attribution;
 pub(crate) mod bundle_changes;
 mod columns;
@@ -69,7 +74,7 @@ use crate::{
         GpuAdmissionBudget, MountChanges, PublicationStage, PublishBatchId,
         events::RegisteredEvents,
     },
-    sandbox::{Checked, GpuAdmissionLimits, SandboxLimit, ValidationIssue},
+    sandbox::{Checked, GpuAdmissionLimits, ValidationIssue},
     value::{
         MountId, PathId, PathInterner, PathKey, PathOrigin,
         PathOrigin::{Asset, Host, Local, Token},
@@ -300,7 +305,10 @@ impl DataStore {
             return Err(MaterialRegistryError::InvalidSource);
         }
         let changed = self.set(path, value);
-        let revision = self.slot(path).expect("validated host path").revision;
+        let revision = self
+            .slot(path)
+            .ok_or(MaterialRegistryError::InvalidSource)?
+            .revision;
         let previous = self.material_sources.insert(path, (revision, generation));
         let generation_changed = previous != Some((revision, generation));
         if generation_changed && !changed {
@@ -360,8 +368,10 @@ impl DataStore {
         }
         match (privacy, slot.secret.as_ref()) {
             (PathPrivacy::Secret, None) => {
+                let Some(value) = self.state.values.owned(index) else {
+                    return false;
+                };
                 self.touch(path);
-                let value = self.state.values.owned(index);
                 if !self.write(path, Null) {
                     let slot = &mut self.state.paths[index];
                     slot.revision = slot.revision.wrapping_add(1);
@@ -442,13 +452,14 @@ impl DataStore {
                 }
             }
             let index = self.state.interner.index(path)?;
-            Some(self.state.paths[index].secret.as_ref().unwrap_or_else(|| &self.state.values[index]))
+            self.state.paths[index].secret.as_ref().or_else(|| self.state.values.get(index))
         };
         /// Reads a path through the same privacy boundary as a declarative binding.
         pub fn public_value(&self, path: PathId) -> Option<&UiValue> = {
             if self.value_lenses.contains_key(&path) { return self.get(path); }
             let index = self.state.interner.index(path)?;
-            self.state.paths[index].secret.is_none().then(|| &self.state.values[index])
+            if self.state.paths[index].secret.is_some() { return None; }
+            self.state.values.get(index)
         };
         /// Returns the observation policy of a live path.
         pub fn privacy(&self, path: PathId) -> Option<PathPrivacy> = Some(match self.slot(path)?.secret {
@@ -504,7 +515,7 @@ impl DataStore {
             let index = self.state.interner.index(key.id())?;
             if let Some(secret) = &self.state.paths[index].secret { return T::decode(secret); }
             if let Some(value) = self.state.values.unboxed(index) { return T::decode(&value); }
-            T::decode(&self.state.values[index])
+            T::decode(self.state.values.get(index)?)
         };
         /// Reads through a typed key without cloning or allocating an owned value.
         pub fn get_typed_ref<T: UiValueCodec>(&self, key: PathKey<T>) -> Option<T::Borrowed<'_>> = {
@@ -514,7 +525,7 @@ impl DataStore {
             if let Some(value) = values.unboxed(index) { return borrow_stored_scalar::<T>(value); }
             match values.text(index) {
                 Some(text) => borrow_stored_text::<T>(text),
-                None => T::borrow(&values[index]),
+                None => T::borrow(values.get(index)?),
             }
         };
         /// A recoverable fault on a public path, independent of the last successful value.
@@ -606,12 +617,13 @@ impl DataStore {
         path: PathId,
         contract: Extern,
     ) {
+        let Some(index) = self.state.interner.index(path) else {
+            return;
+        };
+        if !self.mounts.contains_key(&token) {
+            return;
+        }
         self.touch(path);
-        let index = self
-            .state
-            .interner
-            .index(path)
-            .expect("admitted extern path");
         let (active, refs) = self.state.paths[index]
             .extern_refs
             .get_or_insert_with(|| (contract.clone(), 0));
@@ -620,11 +632,9 @@ impl DataStore {
             *active = contract;
         }
         *refs += 1;
-        self.mounts
-            .get_mut(&token)
-            .expect("active mount")
-            .externs
-            .push(path);
+        if let Some(mount) = self.mounts.get_mut(&token) {
+            mount.externs.push(path);
+        }
     }
 
     fn prepare_write_value<'a>(
@@ -689,9 +699,10 @@ impl DataStore {
             && let Some((&key, _)) = self.surface_env.iter().find(|(_, entry)| entry.paths.contains(&path))
         {
             self.touch_surface(key);
-            let published = self.surface_env.get_mut(&key).expect("registered surface environment");
-            published.metrics_published = false;
-            published.preferences_published = false;
+            if let Some(published) = self.surface_env.get_mut(&key) {
+                published.metrics_published = false;
+                published.preferences_published = false;
+            }
         }
         changed
     };

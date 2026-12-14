@@ -15,6 +15,7 @@ use crate::{DirtyFlags, NodeId, NodeKind, UiTree};
 pub(super) struct LayoutSpan<'a> {
     pub range: Range<usize>,
     pub family: Option<&'a str>,
+    pub lang: Option<&'a str>,
     pub style: Option<FontStyle>,
     pub size: Option<f32>,
     pub letter_spacing: Option<f32>,
@@ -55,6 +56,7 @@ impl RichText {
             let shape = LayoutSpan {
                 range,
                 family: span.font_family.as_deref(),
+                lang: span.lang.as_deref(),
                 style: span.font_style,
                 size: span.size.filter(|size| size.is_finite() && *size > 0.0),
                 letter_spacing: span.letter_spacing.filter(|spacing| spacing.is_finite()),
@@ -63,6 +65,7 @@ impl RichText {
                 features: span.font_features.as_ref(),
             };
             (shape.family.is_some()
+                || shape.lang.is_some()
                 || shape.style.is_some()
                 || shape.size.is_some()
                 || shape.letter_spacing.is_some()

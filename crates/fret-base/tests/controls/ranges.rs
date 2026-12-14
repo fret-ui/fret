@@ -1692,7 +1692,7 @@ fn split_dispatch_preserves_a_number_grab_when_a_second_mouse_releases() {
 }
 
 #[test]
-fn number_wheel_guard_preserves_scroll_even_with_focus_and_accepts_modifier() {
+fn number_wheel_guard_preserves_scroll_even_with_focus_and_modifiers() {
     let mut ui = Surface::new(&number_source("default_value: 20", BOUNDS), &[]);
     let scroller = ui.node("case");
     let point = ui.center("knurl");
@@ -1719,28 +1719,36 @@ fn number_wheel_guard_preserves_scroll_even_with_focus_and_accepts_modifier() {
         modifiers: Modifiers::default(),
         phase: ScrollPhase::Cancelled,
     });
-    let _ = ui.tree.set_scroll_offset(scroller, [0.0; 2]);
-    let point = ui.center("knurl");
-    assert!(ui.dispatch(InputEvent::Wheel {
-        id: PointerId::Mouse,
-        point,
-        delta: [0.0, -20.0],
-        modifiers: Modifiers {
-            shift: true,
-            ..Modifiers::default()
-        }
-    }));
-    near(ui.state("caliper").accepted_value().as_f64().unwrap(), 20.2);
-    assert_eq!(ui.tree.scroll_offset(scroller), [0.0; 2]);
     ui.focus("dial");
-    assert!(ui.dispatch(InputEvent::Wheel {
-        id: PointerId::Mouse,
-        point,
-        delta: [0.0, 20.0],
-        modifiers: Modifiers::default()
-    }));
-    near(ui.state("caliper").accepted_value().as_f64().unwrap(), 20.2);
-    assert!(ui.tree.scroll_offset(scroller)[1] > 0.0);
+    for modifiers in [
+        Modifiers::default(),
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+        Modifiers {
+            ctrl: true,
+            ..Default::default()
+        },
+        Modifiers {
+            meta: true,
+            ..Default::default()
+        },
+    ] {
+        let _ = ui.tree.set_scroll_offset(scroller, [0.0; 2]);
+        let point = ui.center("knurl");
+        let consumed = ui.dispatch(InputEvent::Wheel {
+            id: PointerId::Mouse,
+            point,
+            delta: [0.0, 20.0],
+            modifiers,
+        });
+        assert_eq!(ui.state("caliper").accepted_value(), &UiValue::I64(20));
+        if modifiers == Modifiers::default() {
+            assert!(consumed);
+            assert!(ui.tree.scroll_offset(scroller)[1] > 0.0);
+        }
+    }
 }
 
 #[test]
@@ -1785,7 +1793,10 @@ fn number_wheel_respects_a_latched_scroll_and_wheel_capture() {
 
 #[test]
 fn native_number_wheel_keeps_its_physical_source_until_cancel() {
-    let source = number_source("default_value: 20, wheel_adjust: true", BOUNDS);
+    let source = number_source(
+        "default_value: 20, wheel_adjust: true, wheel_focus_required: false",
+        BOUNDS,
+    );
     let mut ui = Surface::new(&source, &[]);
     let surface = ui.mount.root();
     let scroller = ui.node("case");
@@ -2007,7 +2018,10 @@ fn rejected_number_scrub_restarts_from_the_accepted_value() {
 #[test]
 fn number_wheel_can_be_explicitly_enabled_without_a_modifier() {
     let mut ui = Surface::new(
-        &number_source("default_value: 20, wheel_adjust: true", BOUNDS),
+        &number_source(
+            "default_value: 20, wheel_adjust: true, wheel_focus_required: false",
+            BOUNDS,
+        ),
         &[],
     );
     let point = ui.center("knurl");
@@ -2024,10 +2038,7 @@ fn number_wheel_can_be_explicitly_enabled_without_a_modifier() {
 #[test]
 fn number_wheel_focus_gate_preserves_outer_scroll_until_editor_focus() {
     let mut ui = Surface::new(
-        &number_source(
-            "default_value: 20, wheel_adjust: true, wheel_focus_required: true",
-            BOUNDS,
-        ),
+        &number_source("default_value: 20, wheel_adjust: true", BOUNDS),
         &[],
     );
     let scroller = ui.node("case");
@@ -2044,6 +2055,16 @@ fn number_wheel_focus_gate_preserves_outer_scroll_until_editor_focus() {
 
     ui.focus("dial");
     let point = ui.center("knurl");
+    ui.dispatch(InputEvent::Wheel {
+        id: PointerId::Mouse,
+        point,
+        delta: [0.0, -20.0],
+        modifiers: Modifiers {
+            ctrl: true,
+            ..Default::default()
+        },
+    });
+    assert_eq!(ui.state("caliper").accepted_value(), &before);
     assert!(ui.dispatch(InputEvent::Wheel {
         id: PointerId::Mouse,
         point,
@@ -2490,4 +2511,76 @@ export component Main() {
         UiAction::SetPath { source, path, phase: EditPhase::Commit, .. }
             if source == slider && path == value
     )));
+}
+
+#[test]
+fn scrollbar_lease_follows_the_dispatch_seat_and_device() {
+    use fret_core::InputRoutePolicy;
+
+    let mut ui = Surface::new(SCROLL, &[]);
+    let viewport = ui.node("shelf");
+    let surface = ui.mount.root();
+    let a = SeatId::PRIMARY;
+    let b = SeatId(2);
+    let device = InputDeviceId(21);
+    let start = ui.center("longitude-grip");
+    let end = [start[0] + 30.0, start[1]];
+    let drag = |ui: &mut Surface| {
+        for (phase, point) in [
+            (PointerPhase::Down(PointerButton::Primary), start),
+            (PointerPhase::Move([30.0, 0.0]), end),
+        ] {
+            assert!(
+                ui.runtime
+                    .dispatch_for_pointer(
+                        &mut ui.tree,
+                        &mut ui.store,
+                        surface,
+                        phase.at(PointerId::Mouse, point),
+                        Default::default(),
+                        (Some(device), None),
+                    )
+                    .consumed
+            );
+        }
+        ui.tree.scroll_write_lease(viewport, 0).unwrap()
+    };
+    ui.tree.set_pointer_device_seat(device, b);
+    ui.tree
+        .set_active_stack_scope(surface, Some(InputRoutePolicy::UiThenEngine));
+    assert!(ui.tree.set_active_stack_policy_for_seat(
+        surface,
+        a,
+        Some(InputRoutePolicy::EngineOnly)
+    ));
+    assert!(
+        ui.tree
+            .acquire_scroll_write_lease_for_seat(surface, viewport, 0, a, None)
+            .is_none()
+    );
+    assert!(
+        ui.tree
+            .acquire_scroll_write_lease_for_seat(surface, viewport, 0, a, Some(device))
+            .is_none()
+    );
+    let lease = drag(&mut ui);
+    ui.tree.retire_input_seat(a);
+    assert_eq!(ui.tree.scroll_write_lease(viewport, 0), Some(lease));
+    ui.tree.set_pointer_device_seat(device, a);
+    assert!(!ui.tree.write_leased_scroll(lease, 50.0));
+    let _ = ui.runtime.dispatch_for_pointer(
+        &mut ui.tree,
+        &mut ui.store,
+        surface,
+        PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, end),
+        Default::default(),
+        (Some(device), None),
+    );
+    assert!(ui.tree.set_scroll_offset(viewport, [0.0, 0.0]));
+    ui.layout();
+
+    ui.tree.set_pointer_device_seat(device, b);
+    let lease = drag(&mut ui);
+    ui.tree.retire_input_seat(b);
+    assert!(!ui.tree.write_leased_scroll(lease, 50.0));
 }

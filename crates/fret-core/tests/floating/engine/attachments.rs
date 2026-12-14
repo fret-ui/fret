@@ -670,3 +670,39 @@ fn legacy_resize_maps_collision_axes_and_scale_to_local_caps() {
         assert_eq!(plan.constraints().max, max);
     }
 }
+
+#[test]
+fn direct_engine_collision_override_clears_legacy_flip_and_shift_but_keeps_fit() {
+    use fret_core::behaviors::{CollisionPolicy, PlacementPolicy};
+
+    let input = virtual_input(Rect::new(180.0, 135.0, 10.0, 10.0), VIEWPORT, [240.0, 24.0]);
+    let collision = Adjust::FLIP_Y | Adjust::SLIDE_X | Adjust::SLIDE_Y;
+    let placement = |adjustments| Placement {
+        adjustments,
+        ..Placement::default()
+    };
+    let pipeline = |adjustments| {
+        PlacementPipeline::from_legacy_placement(
+            placement(adjustments),
+            PlacementSize::empty(),
+            true,
+        )
+    };
+    let inherited = pipeline(collision | Adjust::RESIZE_X);
+    let expected = place(input, &pipeline(Adjust::RESIZE_X));
+    assert_ne!(place(input, &inherited).bounds, expected.bounds);
+    let policy = PlacementPolicy {
+        pipeline: inherited,
+        placement: None,
+    }
+    .with_collision(CollisionPolicy::None);
+    assert_eq!(place(input, &policy.pipeline), expected);
+    assert_eq!(
+        FloatingEngine::resolve(input, &policy.pipeline).constraints(),
+        FloatingEngine::resolve(input, &pipeline(Adjust::RESIZE_X)).constraints(),
+    );
+    assert_ne!(
+        FloatingEngine::resolve(input, &policy.pipeline).constraints(),
+        FloatingEngine::resolve(input, &pipeline(Adjust::empty())).constraints(),
+    );
+}

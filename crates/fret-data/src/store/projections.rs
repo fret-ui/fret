@@ -1,5 +1,10 @@
 //! Keyed rows, value lenses, and projected paths.
 
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
+
 use super::*;
 
 pub(super) type ProjectionUpdates = SmallVec<[(PathId, UiValue, PathId); 4]>;
@@ -387,7 +392,9 @@ impl DataStore {
             }
         }
         self.state.topology.remove(&path);
-        let index = self.state.interner.remove(path, true);
+        let Some(index) = self.state.interner.remove(path, true) else {
+            return;
+        };
         self.state.paths[index] = PathState::default();
         self.state.values.replace(index, Null);
         if let Some(attributions) = &mut self.attributions {
@@ -438,7 +445,9 @@ impl DataStore {
             let rekeyed = projected_keys
                 .chain(watched_keys)
                 .any(|field| row_key(row, field) != row_key(&edited, field));
-            let slot = self.state.interner.index(list).expect("live row list");
+            let Some(slot) = self.state.interner.index(list) else {
+                return false;
+            };
             self.touch(list);
             let Some(UiValue::List(rows)) = self.state.values.dynamic_mut(slot) else {
                 return false;
@@ -526,20 +535,21 @@ impl StoreState {
     pub(super) fn detach_projection_owner(&mut self, path: PathId) {
         let detached = MountToken(next_id());
         if let Some((base, channel, owner)) = self.channels.get_mut(&path) {
-            let readers = self
-                .channel_readers
-                .get_mut(base)
-                .expect("live vector projection");
+            let Some(readers) = self.channel_readers.get_mut(base) else {
+                return;
+            };
             readers.remove(&(*channel, *owner));
             readers.insert((*channel, detached), path);
             *owner = detached;
         } else if let Some(projection) = self.projections.get_mut(&path) {
-            let fields = self
+            let Some(fields) = self
                 .rows
                 .get_mut(&projection.list)
                 .and_then(|lists| lists.get_mut(&projection.key_field))
                 .and_then(|keys| keys.get_mut(&projection.key))
-                .expect("live row projection");
+            else {
+                return;
+            };
             fields
                 .paths
                 .remove(&(projection.owner, projection.field.clone()));
@@ -600,27 +610,26 @@ impl StoreState {
 
     pub(super) fn forget_projection(&mut self, path: PathId) {
         if let Some((base, channel, owner)) = self.channels.remove(&path) {
-            let readers = self
-                .channel_readers
-                .get_mut(&base)
-                .expect("live vector projection");
-            readers.remove(&(channel, owner));
-            if readers.is_empty() {
-                self.channel_readers.remove(&base);
+            if let Some(readers) = self.channel_readers.get_mut(&base) {
+                readers.remove(&(channel, owner));
+                if readers.is_empty() {
+                    self.channel_readers.remove(&base);
+                }
             }
             return;
         }
         let Some(projection) = self.projections.remove(&path) else {
             return;
         };
-        let lists = self
-            .rows
-            .get_mut(&projection.list)
-            .expect("row projections");
-        let keys = lists
-            .get_mut(&projection.key_field)
-            .expect("projected key field");
-        let row = keys.get_mut(&projection.key).expect("projected row");
+        let Some(lists) = self.rows.get_mut(&projection.list) else {
+            return;
+        };
+        let Some(keys) = lists.get_mut(&projection.key_field) else {
+            return;
+        };
+        let Some(row) = keys.get_mut(&projection.key) else {
+            return;
+        };
         row.paths.remove(&(projection.owner, projection.field));
         if row.paths.is_empty() {
             keys.remove(&projection.key);
@@ -642,11 +651,19 @@ impl StoreState {
         let Some(lists) = self.rows.get_mut(&list) else {
             return updates;
         };
-        let slot = self.interner.index(list).expect("row source path");
-        let rows = self.values[slot].as_list().unwrap_or_default();
+        let Some(slot) = self.interner.index(list) else {
+            return updates;
+        };
+        let rows = self
+            .values
+            .get(slot)
+            .and_then(UiValue::as_list)
+            .unwrap_or_default();
         for (key_field, keys) in lists {
             if let Some(index) = index {
-                let row = &rows[index];
+                let Some(row) = rows.get(index) else {
+                    return updates;
+                };
                 if let Some(fields) = row_key(row, key_field).and_then(|key| keys.get(&key))
                     && fields.index == Some(index)
                 {

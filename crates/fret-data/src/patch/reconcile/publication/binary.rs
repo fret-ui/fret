@@ -31,12 +31,12 @@ impl DataStore {
             });
         }
         mount.check_control_owner(tree, self)?;
-        let mut store = self.begin_publication();
+        let mut store = self.begin_publication().map_err(BundleError::Sandbox)?;
         let result = tree.defer_observer_invalidations(|tree| {
             store
                 .prepare_mount(MountToken::default(), |store| {
                     store.sync_localizer();
-                    store.settle_on(None, Some(tree))
+                    Ok(store.settle_on(Some(tree)))
                 })
                 .map_err(BundleError::Sandbox)?;
             let surface = mount.sandbox_presentation_surface(tree);
@@ -174,7 +174,11 @@ impl DataStore {
             },
             controllers,
         )
-        .map(|mut batches| batches.pop().expect("one tree published"))
+        .and_then(|mut batches| {
+            batches
+                .pop()
+                .ok_or_else(|| invalid(Span::default(), "missing tree publication"))
+        })
     }
 
     /// Reconciles a published bundle group against settled layout within the current frame.
@@ -208,7 +212,12 @@ impl DataStore {
             },
             controllers,
         )
-        .map(|mut batches| batches.pop().expect("one tree published").id)
+        .and_then(|mut batches| {
+            batches
+                .pop()
+                .map(|batch| batch.id)
+                .ok_or_else(|| invalid(Span::default(), "missing tree publication"))
+        })
     }
 }
 
@@ -299,12 +308,12 @@ fn prepare_bundle_candidate(
     ) -> std::result::Result<Option<PreparedBundleUpdate>, BundleError>,
 ) -> std::result::Result<Option<PreparedBundleUpdate>, BundleError> {
     let owner = mount.publication_owner().unwrap_or_default();
-    store.prepare_mount_result(owner, |store| {
-        controllers.stage_bundle(tree, store, mount, settlements);
-        store
-            .settle_on(None, Some(tree))
-            .map_err(BundleError::Sandbox)
-    })?;
+    store
+        .prepare_mount(owner, |store| {
+            controllers.stage_bundle(tree, store, mount, settlements);
+            Ok(store.settle_on(Some(tree)))
+        })
+        .map_err(BundleError::Sandbox)?;
     let mut dormant = None;
     let mut outputs = crate::runtime::mount::ControllerOutputs::default();
     for _ in 0..96 {
@@ -334,9 +343,7 @@ fn prepare_bundle_candidate(
                         controllers.prepare_bundle_controller(tree, store, mount, candidate, edits);
                     });
                 if store.value_revision() != revision {
-                    store
-                        .settle_on(None, Some(tree))
-                        .map_err(BundleError::Sandbox)?;
+                    store.settle_on(Some(tree));
                 }
                 Ok::<_, BundleError>(candidate)
             })?;

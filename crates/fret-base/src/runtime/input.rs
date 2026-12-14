@@ -2820,9 +2820,9 @@ impl BaseRuntime {
             _ => return None,
         };
         let [horizontal, vertical] = event.scroll_delta()?;
-        if vertical.abs() <= horizontal.abs()
-            || matches!(event, InputEvent::TrackpadScroll { .. })
-                && (modifiers.ctrl || modifiers.shift)
+        if modifiers.ctrl
+            || vertical.abs() <= horizontal.abs()
+            || matches!(event, InputEvent::TrackpadScroll { .. }) && modifiers.shift
         {
             return None;
         }
@@ -2834,7 +2834,7 @@ impl BaseRuntime {
             return None;
         };
         let input = control.part(INPUT)?;
-        if !(number.wheel_adjust || modifiers.shortcut() || modifiers.shift)
+        if !number.wheel_adjust
             || number.wheel_focus_required && tree.focused_for_seat(seat) != Some(input)
             || control.draft_phase().is_some()
             || number.pressed.is_some()

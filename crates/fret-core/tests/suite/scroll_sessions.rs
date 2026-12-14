@@ -1,7 +1,7 @@
 use fret_core::{
     CaptureIntercept, CaptureRule, InputDeviceId, InputEvent, InputResponse, InputRoutingVerdict,
     NodeId, NodeKind, NodeStyle, OverscanPrewarmBudget, PhysicalSequenceId, PointerButton,
-    PointerId, ScrollPhase, ScrollSample, ScrollSessionState, ScrollSourceId, UiTree,
+    PointerId, ScrollPhase, ScrollSample, ScrollSessionState, ScrollSourceId, SeatId, UiTree,
     project_fling_snap_target,
 };
 use fret_core::{Modifiers, diagnostics::WakeSourceKind};
@@ -74,6 +74,53 @@ fn wheel(tree: &mut UiTree, root: NodeId, delta: f32) -> bool {
         Default::default(),
     )
     .consumed
+}
+
+#[test]
+fn reassigning_the_device_retires_scroll_until_a_fresh_start() {
+    use fret_core::input::PointerDispatchOptions;
+
+    for keyed in [false, true] {
+        let (mut tree, root) = page();
+        layout(&mut tree);
+        let first = source(3);
+        tree.set_pointer_device_seat(first.device, SeatId(2));
+        let route = |tree: &mut UiTree, source: ScrollSourceId, phase, time| {
+            if keyed {
+                scroll(tree, root, source, phase, [0.0, 20.0], time)
+            } else {
+                tree.dispatch_with_pointer_options(
+                    root,
+                    PointerPhase::TrackpadScroll([0.0, 20.0], Modifiers::default(), phase)
+                        .at(source.pointer, [20.0; 2]),
+                    Default::default(),
+                    PointerDispatchOptions {
+                        device: Some(source.device),
+                        ..Default::default()
+                    },
+                )
+            }
+        };
+        let initial = route(&mut tree, first, ScrollPhase::Started, 1);
+        assert!(initial.consumed);
+        assert_eq!(initial.seat, SeatId(2));
+        assert_eq!(tree.scroll_offset(root), [0.0, 20.0]);
+
+        tree.set_pointer_device_seat(first.device, SeatId(3));
+        let tail = route(&mut tree, first, ScrollPhase::Moved, 2);
+        assert_eq!(tail.verdict, InputRoutingVerdict::CleanupOnly);
+        assert_eq!((tail.seat, tail.pointer_device), (SeatId(3), first.device));
+        assert_eq!(tree.scroll_offset(root), [0.0, 20.0]);
+
+        let next = ScrollSourceId {
+            sequence: PhysicalSequenceId(2),
+            ..first
+        };
+        let fresh = route(&mut tree, next, ScrollPhase::Started, 3);
+        assert!(fresh.consumed);
+        assert_eq!(fresh.seat, SeatId(3));
+        assert_eq!(tree.scroll_offset(root), [0.0, 40.0]);
+    }
 }
 
 #[test]
@@ -629,4 +676,86 @@ fn wheel_glide_partitions_ticks_and_settles_when_motion_is_reduced() {
         sampled
     };
     assert!((sample(&[0.032]) - sample(&[0.008; 4])).abs() < 0.0001);
+}
+
+#[test]
+fn explicit_pan_uses_its_seat_and_rejects_a_conflicting_device_mapping() {
+    use fret_core::{
+        GestureRegistration, GestureSpec, InputRoutePolicy, OwnerStamp, PointerSequenceKey,
+    };
+
+    let (mut tree, root) = page();
+    layout(&mut tree);
+    let a = SeatId::PRIMARY;
+    let b = SeatId(2);
+    let device = InputDeviceId(11);
+    let candidate = GestureRegistration {
+        owner: OwnerStamp {
+            node: root,
+            occupant: tree.occupant_epoch(root).unwrap(),
+            registration_gen: 0,
+        },
+        spec: GestureSpec::ScrollPan {
+            horizontal: false,
+            vertical: true,
+        },
+        depth: 0,
+        immediate: false,
+        strict_tap: false,
+    };
+    let start = |tree: &mut UiTree, seat, serial| {
+        let key = PointerSequenceKey {
+            device,
+            pointer: PointerId::Touch(9),
+            button: PointerButton::Primary,
+            sequence: PhysicalSequenceId(serial),
+        };
+        let id = tree
+            .begin_pointer_sequence(root, seat, key, [30.0, 50.0], 1)
+            .unwrap();
+        (key, id)
+    };
+    let pan = |tree: &mut UiTree, key, id| {
+        tree.register_gesture_candidate(id, candidate).unwrap();
+        let _ = tree.seal_pointer_sequence(id);
+        let _ = tree.advance_pointer_sequence(key, [30.0, 25.0], 2);
+    };
+
+    tree.set_active_stack_scope(root, Some(InputRoutePolicy::UiThenEngine));
+    assert!(tree.set_active_stack_policy_for_seat(root, b, Some(InputRoutePolicy::EngineOnly)));
+    let (denied, id) = start(&mut tree, b, 1);
+    assert!(tree.register_gesture_candidate(id, candidate).is_err());
+    let _ = tree.cancel_pointer_sequence(denied);
+    assert!(tree.set_active_stack_policy_for_seat(root, b, None));
+
+    // Explicit B cannot publish a pan through a device still assigned to A.
+    let (conflict, id) = start(&mut tree, b, 2);
+    pan(&mut tree, conflict, id);
+    assert_eq!(tree.scroll_offset(root), [0.0, 0.0]);
+    assert_eq!(tree.scroll_write_lease(root, 1), None);
+    let _ = tree.cancel_pointer_sequence(conflict);
+
+    tree.set_pointer_device_seat(device, b);
+    assert!(tree.set_active_stack_policy_for_seat(root, a, Some(InputRoutePolicy::EngineOnly)));
+    let (valid, id) = start(&mut tree, b, 3);
+    pan(&mut tree, valid, id);
+    let lease = tree.scroll_write_lease(root, 1).unwrap();
+    assert!(tree.scroll_offset(root)[1] > 0.0);
+    tree.retire_input_seat(a);
+    assert_eq!(tree.scroll_write_lease(root, 1), Some(lease));
+    tree.retire_input_seat(b);
+    assert_eq!(tree.scroll_write_lease(root, 1), None);
+
+    tree.set_pointer_device_seat(device, b);
+    let (live, id) = start(&mut tree, b, 4);
+    pan(&mut tree, live, id);
+    assert!(tree.scroll_write_lease(root, 1).is_some());
+    let before = tree.scroll_offset(root);
+    tree.set_pointer_device_seat(device, a);
+    assert_eq!(tree.scroll_write_lease(root, 1), None);
+    assert!(
+        tree.advance_pointer_sequence(live, [30.0, 10.0], 3)
+            .is_empty()
+    );
+    assert_eq!(tree.scroll_offset(root), before);
 }

@@ -91,6 +91,8 @@ records! {
         pub decoration_color: Option<Color>,
         /// Font family list override in fallback order.
         pub font_family: Option<SmolStr>,
+        /// BCP 47 language used for shaping and regional font fallback.
+        pub lang: Option<SmolStr>,
         /// Upright, italic, or oblique style override.
         pub font_style: Option<FontStyle>,
         /// Optional fill under the span's shaped fragments.

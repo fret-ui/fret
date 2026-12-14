@@ -27,8 +27,9 @@ fn physical_key(device: u64, serial: u64) -> PointerSequenceKey {
 }
 
 fn start_transfer(tree: &mut UiTree, root: NodeId, key: PointerSequenceKey) {
+    let seat = tree.pointer_device_seat(key.device);
     let id = tree
-        .begin_pointer_sequence(root, SeatId::PRIMARY, key, [10.0; 2], 1)
+        .begin_pointer_sequence(root, seat, key, [10.0; 2], 1)
         .unwrap();
     tree.register_transfer_drag_candidate(id, root, 0, 6.0, false)
         .unwrap();
@@ -286,4 +287,64 @@ fn child_source_transfer_survives_preview_layer_open_on_foreign_tree() {
             ..
         }] if *drop_target == target
     ));
+}
+
+#[test]
+fn reassigning_a_source_device_revokes_only_its_cross_tree_drag() {
+    let (mut origin, source) = transfer_tree();
+    let (mut receiver, target) = transfer_tree();
+    origin.set_drag_source(
+        source,
+        Some(DragPayload::with_handles(TRANSFER_KIND, HANDLES)),
+    );
+    receiver.set_drop_target(target, Some(DropTarget::new(TRANSFER_KIND)));
+    let a = SeatId(1);
+    let b = SeatId(2);
+    let [first, second] = [physical_key(1, 7), physical_key(2, 7)];
+    for key in [first, second] {
+        origin.set_pointer_device_seat(key.device, a);
+        start_transfer(&mut origin, source, key);
+        let (handoff, drag) = origin.take_transfer_drag(key).unwrap();
+        receiver
+            .resume_transfer_drag(target, handoff, drag, [16.0; 2])
+            .unwrap();
+    }
+    origin.set_pointer_device_seat(first.device, b);
+    let release = |tree: &mut UiTree, key: PointerSequenceKey| {
+        tree.dispatch_transfer_drag(
+            target,
+            key,
+            PointerPhase::Up(key.button),
+            [16.0; 2],
+            Default::default(),
+        )
+    };
+    let revoked = release(&mut receiver, first);
+    assert_eq!(revoked.seat, a);
+    assert_eq!(revoked.verdict, fret_core::InputRoutingVerdict::CleanupOnly);
+    assert!(receiver.transfer_drag(first).is_none());
+    assert!(
+        receiver
+            .drain_actions()
+            .all(|action| !matches!(action, UiAction::DragDrop { .. }))
+    );
+    assert!(
+        origin
+            .drain_actions()
+            .any(|action| matches!(action, UiAction::DragCancel { .. }))
+    );
+    assert_eq!(origin.pointer_device_seat(second.device), a);
+    assert_eq!(release(&mut receiver, second).target, Some(target));
+    assert_eq!(
+        receiver
+            .drain_actions()
+            .filter(|action| matches!(action, UiAction::DragDrop { .. }))
+            .count(),
+        1
+    );
+    assert!(
+        origin
+            .drain_actions()
+            .any(|action| matches!(action, UiAction::DragEnd { .. }))
+    );
 }

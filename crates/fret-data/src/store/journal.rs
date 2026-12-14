@@ -1,5 +1,10 @@
 //! Atomic publication, rollback checkpoints, and staged writes.
 
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
+
 use super::projections::refresh_row_indices;
 use super::*;
 
@@ -51,6 +56,8 @@ pub(super) struct PublicationBatch {
     overlays: FxHashMap<(TreeId, NodeId), OverlayReservation>,
     joint_resources: bool,
     row_themes: FxHashMap<TreeId, RowThemeReservations>,
+    row_owners: Vec<(OccupantId, Option<(NodeId, MountToken)>)>,
+    row_publication_error: Option<crate::BlueprintError>,
     pub(super) action_projections: FxHashSet<PathId>,
     pub(super) closing_layers: SmallVec<[NodeId; 4]>,
 }
@@ -73,6 +80,12 @@ pub(crate) enum OverlayRelease {
     Close,
 }
 
+impl PublicationBatch {
+    pub(super) fn defers_notifications(&self) -> bool {
+        self.stage == PublicationStage::PhaseBAtomicPublish && !self.inputs_committed
+    }
+}
+
 impl Default for PublicationBatch {
     fn default() -> Self {
         Self {
@@ -88,6 +101,8 @@ impl Default for PublicationBatch {
             overlays: FxHashMap::default(),
             joint_resources: false,
             row_themes: FxHashMap::default(),
+            row_owners: Vec::new(),
+            row_publication_error: None,
             action_projections: FxHashSet::default(),
             closing_layers: SmallVec::new(),
         }
@@ -122,15 +137,21 @@ impl DataStore {
         self.batch.as_ref().map(|batch| (batch.id, batch.stage))
     }
 
-    pub(crate) fn begin_publication(&mut self) -> Publication<'_> {
-        assert!(self.batch.is_none(), "nested frame publication");
+    pub(crate) fn begin_publication(&mut self) -> Checked<Publication<'_>> {
+        if self.batch.is_some() {
+            return Err(ValidationIssue {
+                kind: crate::sandbox::ValidationKind::Blueprint,
+                span: SourceSpan::default(),
+                message: "nested frame publication".into(),
+            });
+        }
         self.reap_dropped_mounts();
         let mut batch = mem::take(&mut self.batch_buffer);
         batch.id = PublishBatchId(next_id());
         batch.stage = PublicationStage::PhaseAStaging;
         batch.inputs_committed = false;
         self.batch = Some(batch);
-        Publication(self)
+        Ok(Publication(self))
     }
 
     pub(crate) fn admit_overlay_growth(
@@ -239,17 +260,19 @@ impl DataStore {
     }
 
     pub(crate) fn admit_joint_resources(&mut self) {
-        self.batch
-            .as_mut()
-            .expect("staged publication")
-            .joint_resources = true;
+        if let Some(batch) = &mut self.batch {
+            batch.joint_resources = true;
+        }
     }
 
     pub(crate) fn validate_overlay_reservations(
         &self,
         tree: &UiTree,
     ) -> Result<(), fret_core::TreeError> {
-        let batch = self.batch.as_ref().expect("staged publication");
+        let batch = self
+            .batch
+            .as_ref()
+            .ok_or(fret_core::TreeError::MountRetired)?;
         for (&(tree_id, scope), reservation) in &batch.overlays {
             let growth = reservation
                 .openings
@@ -262,7 +285,7 @@ impl DataStore {
     }
 
     pub(crate) fn release_reserved_overlays(&self, tree: &mut UiTree) {
-        let batch = self.batch.as_ref().expect("publishing batch");
+        let Some(batch) = &self.batch else { return };
         if batch.overlays.is_empty() {
             return;
         }
@@ -304,7 +327,9 @@ impl DataStore {
         if count == 0 {
             return Ok(());
         }
-        let batch = self.batch.as_mut().expect("staged row publication");
+        let batch = self.batch.as_mut().ok_or_else(|| {
+            crate::BlueprintError::new(SourceSpan::default(), "row publication is no longer live")
+        })?;
         let reservation = batch.row_themes.entry(tree.id()).or_default();
         let total = reservation.count.saturating_add(count);
         if !batch.joint_resources {
@@ -329,28 +354,71 @@ impl DataStore {
     pub(crate) fn row_theme_reservations(&self, tree: TreeId) -> (usize, &[NodeId]) {
         self.batch
             .as_ref()
-            .expect("staged row publication")
-            .row_themes
-            .get(&tree)
+            .and_then(|batch| batch.row_themes.get(&tree))
             .map_or((0, &[]), |rows| (rows.count, rows.containers.as_slice()))
     }
 
-    pub(crate) fn start_atomic_publish(
+    pub(crate) fn stage_row_owners(
         &mut self,
-        closing_layers: impl IntoIterator<Item = NodeId>,
+        anchor: OccupantId,
+        rows: impl IntoIterator<Item = (OccupantId, MountToken)>,
     ) {
-        self.start_projection(closing_layers);
-        self.commit_publication_inputs();
+        if let Some(batch) = &mut self.batch {
+            batch.row_owners.push((anchor, None));
+            batch.row_owners.extend(
+                rows.into_iter()
+                    .map(|(row, token)| (row, Some((anchor.node, token)))),
+            );
+        }
+    }
+
+    pub(crate) fn validate_row_owners(&self, tree: &UiTree) -> Checked<()> {
+        let Some(batch) = &self.batch else {
+            return Ok(());
+        };
+        if batch.row_owners.iter().any(|(occupant, attachment)| {
+            occupant.tree == tree.id()
+                && (!occupant.is_live_in(tree)
+                    || attachment.is_some_and(|(parent, token)| {
+                        tree.parent(occupant.node) != Some(parent)
+                            || self.mount_changes(token).is_none()
+                    }))
+        }) {
+            return Err(crate::BlueprintError::new(
+                SourceSpan::default(),
+                crate::patch::VirtualRowPoolError::Detached.to_string(),
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn record_row_publication_error(&mut self, error: crate::BlueprintError) {
+        if let Some(batch) = &mut self.batch {
+            batch.row_publication_error.get_or_insert(error);
+        }
+    }
+
+    pub(crate) fn take_row_publication_error(&mut self) -> Checked<()> {
+        match self
+            .batch
+            .as_mut()
+            .and_then(|batch| batch.row_publication_error.take())
+        {
+            Some(error) => Err(error.into()),
+            None => Ok(()),
+        }
     }
 
     pub(crate) fn start_projection(&mut self, closing_layers: impl IntoIterator<Item = NodeId>) {
-        let batch = self.batch.as_mut().expect("staged frame publication");
-        batch.stage = PublicationStage::PhaseBAtomicPublish;
-        batch.closing_layers.extend(closing_layers);
+        if let Some(batch) = &mut self.batch {
+            batch.stage = PublicationStage::PhaseBAtomicPublish;
+            batch.closing_layers.extend(closing_layers);
+        }
     }
 
     pub(crate) fn commit_publication_inputs(&mut self) {
-        let batch = self.batch.as_mut().expect("publishing batch");
+        let Some(batch) = &mut self.batch else { return };
         batch.inputs_committed = true;
         let mut checkpoints = mem::take(&mut batch.checkpoints);
         let mut notifications = mem::take(&mut batch.notifications);
@@ -360,9 +428,10 @@ impl DataStore {
         for (path, (old, changed)) in notifications.drain() {
             self.notify(path, Some(&old), changed);
         }
-        let batch = self.batch.as_mut().expect("publishing batch");
-        batch.checkpoints = checkpoints;
-        batch.notifications = notifications;
+        if let Some(batch) = &mut self.batch {
+            batch.checkpoints = checkpoints;
+            batch.notifications = notifications;
+        }
     }
 
     pub(crate) fn closing_layers(&self) -> &[NodeId] {
@@ -372,24 +441,21 @@ impl DataStore {
     }
 
     pub(crate) fn set_closing_layers(&mut self, layers: impl IntoIterator<Item = NodeId>) {
-        let closing = &mut self
-            .batch
-            .as_mut()
-            .expect("active publication")
-            .closing_layers;
-        closing.clear();
-        closing.extend(layers);
+        if let Some(batch) = &mut self.batch {
+            batch.closing_layers.clear();
+            batch.closing_layers.extend(layers);
+        }
     }
 
-    pub(crate) fn finish_publication(&mut self, tree: &mut UiTree) -> PublishBatchId {
-        self.finish_publication_for([tree])
+    pub(crate) fn finish_publication(&mut self, tree: &mut UiTree) {
+        self.finish_publication_for([tree]);
     }
 
     pub(crate) fn finish_publication_for<'tree>(
         &mut self,
         trees: impl IntoIterator<Item = &'tree mut UiTree>,
-    ) -> PublishBatchId {
-        let mut batch = self.batch.take().expect("active frame publication");
+    ) -> Option<PublishBatchId> {
+        let mut batch = self.batch.take()?;
         for mount in batch.new_mounts.drain() {
             self.remove_mount(mount);
         }
@@ -405,7 +471,7 @@ impl DataStore {
         }
         let id = batch.id;
         self.recycle_batch(batch);
-        id
+        Some(id)
     }
 
     pub(crate) fn reject_publication(&mut self, tree: &mut UiTree) {
@@ -416,7 +482,9 @@ impl DataStore {
         &mut self,
         trees: impl IntoIterator<Item = &'tree mut UiTree>,
     ) {
-        let batch = self.discard_publication().expect("staged publication");
+        let Some(batch) = self.discard_publication() else {
+            return;
+        };
         for tree in trees {
             tree.record_diagnostic(FrameDiagnosticRecord::PublicationBatch {
                 batch_id: batch.0,
@@ -452,6 +520,8 @@ impl DataStore {
         batch.overlays.clear();
         batch.joint_resources = false;
         batch.row_themes.clear();
+        batch.row_owners.clear();
+        batch.row_publication_error = None;
         batch.action_projections.clear();
         batch.closing_layers.clear();
         batch.revision = 0;
@@ -548,14 +618,16 @@ impl DataStore {
     }
 
     pub(crate) fn staged_revision(&self) -> u64 {
-        self.batch.as_ref().expect("staged publication").revision
+        self.batch.as_ref().map_or(0, |batch| batch.revision)
     }
 
     pub(crate) fn restart_mount_admission(&mut self) {
-        let batch = self.batch.as_mut().expect("staged publication");
-        batch.gpu.clear();
-        batch.overlays.clear();
-        batch.row_themes.clear();
+        if let Some(batch) = &mut self.batch {
+            batch.gpu.clear();
+            batch.overlays.clear();
+            batch.row_themes.clear();
+            batch.row_owners.clear();
+        }
     }
 
     pub(crate) fn staged_paths_since(&self, revision: u64) -> impl Iterator<Item = PathId> + '_ {
@@ -574,9 +646,9 @@ impl DataStore {
     }
 
     pub(crate) fn defers_publication_notifications(&self) -> bool {
-        self.batch.as_ref().is_some_and(|batch| {
-            batch.stage == PublicationStage::PhaseBAtomicPublish && !batch.inputs_committed
-        })
+        self.batch
+            .as_ref()
+            .is_some_and(PublicationBatch::defers_notifications)
     }
 
     pub(crate) fn with_event_action_checkpoint<T>(
@@ -731,11 +803,7 @@ impl DataStore {
             .0
             .into_iter()
             .filter_map(|(path, value)| {
-                let index = self
-                    .state
-                    .interner
-                    .index(path)
-                    .expect("validated event path");
+                let index = self.state.interner.index(path)?;
                 let cause = self.source_write_attribution(path, None);
                 self.publish_source(path, index, value, cause)
                     .then(|| self.state.paths[index].revision)
@@ -776,8 +844,9 @@ impl DataStore {
         let parent = self.journal.take();
         self.journal = Some(self.checkpoint(MountToken::default()));
         let result = edit(self);
-        let mut checkpoint =
-            mem::replace(&mut self.journal, parent).expect("local edit checkpoint");
+        let Some(mut checkpoint) = mem::replace(&mut self.journal, parent) else {
+            return Err(SettlementOutcome::Retired);
+        };
         if result.is_err() {
             self.rollback_checkpoint(checkpoint);
         } else if let Some(parent) = &mut self.journal {
@@ -911,11 +980,10 @@ impl DataStore {
     }
 
     fn rollback_checkpoint(&mut self, mut journal: Journal) {
-        if journal.input_registered {
-            self.mounts
-                .get_mut(&journal.mount)
-                .expect("active mount")
-                .input = None;
+        if journal.input_registered
+            && let Some(mount) = self.mounts.get_mut(&journal.mount)
+        {
+            mount.input = None;
         }
         for (key, before) in &journal.surface_updates {
             self.surface_env.insert(*key, *before);
@@ -991,13 +1059,19 @@ impl DataStore {
         });
         self.journal = Some(self.checkpoint(mount));
         let result = operation(self);
-        let journal = self.journal.take().expect("active store transaction");
-        let result = match result {
-            Err(error) => {
-                self.rollback_checkpoint(journal);
+        let result = match (result, self.journal.take()) {
+            (Err(error), journal) => {
+                if let Some(journal) = journal {
+                    self.rollback_checkpoint(journal);
+                }
                 Err(error)
             }
-            Ok(value) => Ok((value, self.finish_mount_preparation(journal))),
+            (Ok(value), journal) => Ok((
+                value,
+                journal.map_or_else(MountNotifications::default, |journal| {
+                    self.finish_mount_preparation(journal)
+                }),
+            )),
         };
         self.journal = resume.map(|owner| self.checkpoint(owner));
         result
@@ -1011,9 +1085,11 @@ impl Journal {
         attributions: Option<&mut Attributions>,
     ) -> TouchedPaths {
         for path in self.added.into_iter().rev() {
-            let index = state.interner.index(path).expect("new path");
+            let Some(index) = state.interner.index(path) else {
+                continue;
+            };
             state.forget_projection(path);
-            state.interner.remove(path, index < self.paths);
+            let _ = state.interner.remove(path, index < self.paths);
             if index < self.paths {
                 state.paths[index] = PathState::default();
                 state.values.replace(index, Null);
@@ -1029,7 +1105,9 @@ impl Journal {
         }
         let mut restore_rows = SmallVec::<[_; 4]>::new();
         for (path, (slot, value)) in self.touched.drain() {
-            let index = state.interner.index(path).expect("existing path");
+            let Some(index) = state.interner.index(path) else {
+                continue;
+            };
             if slot.computed.is_some() {
                 state
                     .derived_work
@@ -1042,8 +1120,14 @@ impl Journal {
             }
         }
         for path in restore_rows {
-            let slot = state.interner.index(path).expect("live row list");
-            let rows = state.values[slot].as_list().unwrap_or_default();
+            let Some(slot) = state.interner.index(path) else {
+                continue;
+            };
+            let rows = state
+                .values
+                .get(slot)
+                .and_then(UiValue::as_list)
+                .unwrap_or_default();
             for (field, fields) in state.rows.get_mut(&path).into_iter().flatten() {
                 refresh_row_indices(rows, field, fields);
             }
@@ -1056,11 +1140,15 @@ impl Journal {
     }
 
     pub(super) fn save(&mut self, state: &StoreState, path: PathId) {
-        let index = state.interner.index(path).expect("touched path");
-        if index < self.paths && !PathInterner::temporary_since(path, self.temporary_cursor) {
-            self.touched
-                .entry(path)
-                .or_insert_with(|| (state.paths[index].clone(), state.values.save(index)));
+        let Some(index) = state.interner.index(path) else {
+            return;
+        };
+        if index < self.paths
+            && !PathInterner::temporary_since(path, self.temporary_cursor)
+            && let Entry::Vacant(entry) = self.touched.entry(path)
+            && let Some(value) = state.values.save(index)
+        {
+            entry.insert((state.paths[index].clone(), value));
         }
     }
 }
@@ -1099,7 +1187,7 @@ mod tests {
             .unwrap();
         assert!(store.set(pending, 1.into()));
         let mut tree = UiTree::new();
-        let mut publication = store.begin_publication();
+        let mut publication = store.begin_publication().unwrap();
         publication
             .prepare_mount(MountToken::default(), |store| {
                 assert!(store.set(pending, 2.into()));
@@ -1116,7 +1204,7 @@ mod tests {
         assert_eq!(store.get(pending), Some(&1.into()));
         assert_eq!(store.get(speculative), Some(&UiValue::Null));
 
-        let mut publication = store.begin_publication();
+        let mut publication = store.begin_publication().unwrap();
         publication
             .prepare_mount(MountToken::default(), |store| {
                 assert!(store.set(speculative, 4.into()));
@@ -1156,7 +1244,7 @@ mod tests {
         store.set_localizer(Some(Box::new(Locale)));
         store.sync_localizer();
         let revision = store.state.environment.locale_revision;
-        let mut publication = store.begin_publication();
+        let mut publication = store.begin_publication().unwrap();
         publication
             .prepare_mount(MountToken::default(), |store| {
                 store.set_system_locale(Some("ar-EG"), Direction::Rtl);

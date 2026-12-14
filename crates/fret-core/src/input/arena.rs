@@ -6,7 +6,7 @@ use super::{
     DragEffect, DragKindId, InputDeviceId, PenSample, PhysicalSequenceId, PointerButton, PointerId,
     drag::ActiveTransfer,
 };
-use crate::{NodeId, OccupantEpoch, OccupantId, SeatId, spatial::TransformSpace};
+use crate::{NodeId, OccupantEpoch, OccupantId, SeatId, SeatStamp, spatial::TransformSpace};
 
 const SEQUENCE_CAPACITY: usize = 16;
 const CANDIDATE_CAPACITY: usize = 16;
@@ -208,6 +208,7 @@ pub struct PointerSequence {
     pub key: PointerSequenceKey,
     /// Seat whose pointer route owns the sequence.
     pub seat: SeatId,
+    pub(super) seat_stamp: SeatStamp,
     /// Presenting root that admitted the press.
     pub surface: NodeId,
     /// Initial press point in surface-local logical pixels.
@@ -361,12 +362,20 @@ struct SequenceSlot {
     sequence: PointerSequence,
     down_time_ns: u64,
     tap_slop: f32,
-    legacy: bool,
-    sampled: bool,
+    registration: RegistrationWindow,
     last_sample: Option<GestureEvent>,
     candidates: SmallVec<[Candidate; CANDIDATE_CAPACITY]>,
     axis_drags: SmallVec<[AxisDragPolicy; 2]>,
     transfer: Option<ActiveTransfer>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RegistrationWindow {
+    Collecting,
+    Dispatch,
+    Controllers,
+    Sealed,
+    Sampled,
 }
 
 impl SequenceSlot {
@@ -378,7 +387,7 @@ impl SequenceSlot {
     }
 
     fn observe(&mut self, point: [f32; 2], time_ns: u64) {
-        self.sampled = true;
+        self.registration = RegistrationWindow::Sampled;
         if point.into_iter().all(f32::is_finite) {
             self.sequence.last = point;
             self.observe_excursion(point);
@@ -529,7 +538,6 @@ impl SequenceSlot {
 pub struct GestureArena {
     slots: Vec<SequenceSlot>,
     generation: u32,
-    legacy_sequence: u64,
     pub(super) strict_taps: slotmap::SparseSecondaryMap<NodeId, OccupantEpoch>,
 }
 
@@ -542,6 +550,31 @@ impl GestureArena {
         &mut self,
         key: PointerSequenceKey,
         seat: SeatId,
+        surface: NodeId,
+        down: [f32; 2],
+        time_ns: u64,
+        slop: f32,
+    ) -> Result<GestureId, GestureAdmissionError> {
+        if key.sequence.is_synthetic() {
+            return Err(GestureAdmissionError::Unavailable);
+        }
+        self.begin_admitted(
+            key,
+            SeatStamp {
+                seat,
+                generation: 0,
+            },
+            surface,
+            down,
+            time_ns,
+            slop,
+        )
+    }
+
+    pub(super) fn begin_admitted(
+        &mut self,
+        key: PointerSequenceKey,
+        seat: SeatStamp,
         surface: NodeId,
         down: [f32; 2],
         time_ns: u64,
@@ -570,7 +603,8 @@ impl GestureArena {
             id,
             sequence: PointerSequence {
                 key,
-                seat,
+                seat: seat.seat,
+                seat_stamp: seat,
                 surface,
                 down,
                 last: down,
@@ -582,8 +616,7 @@ impl GestureArena {
             },
             down_time_ns: time_ns,
             tap_slop: slop.max(0.0),
-            legacy: false,
-            sampled: false,
+            registration: RegistrationWindow::Collecting,
             last_sample: None,
             candidates: SmallVec::new(),
             axis_drags: SmallVec::new(),
@@ -597,66 +630,12 @@ impl GestureArena {
         Ok(id)
     }
 
-    pub(super) fn begin_legacy(
-        &mut self,
-        (surface, seat): (NodeId, SeatId),
-        pointer: (InputDeviceId, PointerId, PointerButton),
-        point: [f32; 2],
-        time_ns: u64,
-        slop: f32,
-        sequence: Option<PhysicalSequenceId>,
-    ) -> Result<GestureId, GestureAdmissionError> {
-        let sequence = sequence.unwrap_or_else(|| {
-            self.legacy_sequence = self.legacy_sequence.wrapping_add(1);
-            PhysicalSequenceId(self.legacy_sequence)
-        });
-        let key = PointerSequenceKey {
-            device: pointer.0,
-            pointer: pointer.1,
-            button: pointer.2,
-            sequence,
-        };
-        self.begin(key, seat, surface, point, time_ns, slop)
-            .inspect(|&id| self.set_legacy(id))
-    }
-
-    pub(super) fn set_legacy(&mut self, id: GestureId) {
-        if let Some(slot) = self.slot_mut(id) {
-            slot.legacy = true;
+    pub(super) fn open_dispatch_registration(&mut self, id: GestureId) {
+        if let Some(slot) = self.slot_mut(id)
+            && slot.registration == RegistrationWindow::Collecting
+        {
+            slot.registration = RegistrationWindow::Dispatch;
         }
-    }
-
-    pub(super) fn is_legacy(&self, id: GestureId) -> bool {
-        self.slot(id).is_some_and(|slot| slot.legacy)
-    }
-
-    pub(super) fn legacy_id(
-        &self,
-        surface: NodeId,
-        pointer: PointerId,
-        button: PointerButton,
-    ) -> Option<GestureId> {
-        self.legacy_id_for(surface, InputDeviceId::DEFAULT, pointer, button)
-    }
-
-    pub(super) fn legacy_id_for(
-        &self,
-        surface: NodeId,
-        device: InputDeviceId,
-        pointer: PointerId,
-        button: PointerButton,
-    ) -> Option<GestureId> {
-        self.slots
-            .iter()
-            .find(|slot| {
-                slot.legacy
-                    && slot.active()
-                    && slot.sequence.surface == surface
-                    && slot.sequence.key.device == device
-                    && slot.sequence.key.pointer == pointer
-                    && slot.sequence.key.button == button
-            })
-            .map(|slot| slot.id)
     }
 
     /// Looks up an active gesture by its full physical press credential.
@@ -752,7 +731,12 @@ impl GestureArena {
         let slot = self
             .slot_mut(id)
             .ok_or(GestureAdmissionError::Unavailable)?;
-        if slot.sequence.phase != SequencePhase::Collecting {
+        if slot.sequence.phase != SequencePhase::Collecting
+            || !matches!(
+                slot.registration,
+                RegistrationWindow::Collecting | RegistrationWindow::Dispatch
+            )
+        {
             return Err(GestureAdmissionError::Sealed);
         }
         slot.register(registration)
@@ -821,7 +805,10 @@ impl GestureArena {
         space: TransformSpace,
     ) -> bool {
         let index = candidate.0 as usize;
-        let Some(slot) = self.slot_mut(id).filter(|slot| !slot.sampled) else {
+        let Some(slot) = self
+            .slot_mut(id)
+            .filter(|slot| slot.registration != RegistrationWindow::Sampled)
+        else {
             return false;
         };
         let Some(candidate) = slot.candidates.get(index) else {
@@ -880,14 +867,15 @@ impl GestureArena {
         let slot = self
             .slot_mut(id)
             .ok_or(GestureAdmissionError::Unavailable)?;
-        if slot.sampled {
-            return Err(GestureAdmissionError::Sealed);
-        }
-        if slot.sequence.phase == SequencePhase::Collecting {
-            return slot.register(registration).map(|id| (id, false));
-        }
-        if !slot.legacy || slot.sequence.phase != SequencePhase::Pending {
-            return Err(GestureAdmissionError::Sealed);
+        match (slot.registration, slot.sequence.phase) {
+            (
+                RegistrationWindow::Collecting | RegistrationWindow::Dispatch,
+                SequencePhase::Collecting,
+            ) => {
+                return slot.register(registration).map(|id| (id, false));
+            }
+            (RegistrationWindow::Controllers, SequencePhase::Pending) => {}
+            _ => return Err(GestureAdmissionError::Sealed),
         }
         let candidate = slot.register(registration)?;
         if matches!(
@@ -900,19 +888,24 @@ impl GestureArena {
                 }
             }
         }
-        if registration.immediate {
-            slot.sequence.phase = SequencePhase::Collecting;
-        }
         Ok((candidate, registration.immediate))
     }
 
     /// Closes collection and immediately resolves any ready explicit handle.
     pub fn seal(&mut self, id: GestureId) -> GestureEvents {
         let mut events = GestureEvents::new();
-        if let Some(slot) = self
-            .slot_mut(id)
-            .filter(|slot| slot.sequence.phase == SequencePhase::Collecting)
-        {
+        if let Some(slot) = self.slot_mut(id).filter(|slot| {
+            matches!(
+                slot.sequence.phase,
+                SequencePhase::Collecting | SequencePhase::Pending
+            )
+        }) {
+            match slot.registration {
+                RegistrationWindow::Collecting => slot.registration = RegistrationWindow::Sealed,
+                RegistrationWindow::Dispatch => slot.registration = RegistrationWindow::Controllers,
+                RegistrationWindow::Controllers => {}
+                RegistrationWindow::Sealed | RegistrationWindow::Sampled => return events,
+            }
             slot.sequence.phase = SequencePhase::Pending;
             if let Some((index, delta)) = slot.choose(|_, candidate| {
                 (candidate.immediate && candidate.spec != GestureSpec::Tap).then_some([0.0; 2])
@@ -1075,6 +1068,7 @@ impl GestureArena {
         let mut events = GestureEvents::new();
         if let Some(slot) = self.slot_mut(id).filter(|slot| slot.active()) {
             slot.sequence.phase = SequencePhase::Cancelled;
+            slot.registration = RegistrationWindow::Sealed;
             for index in 0..slot.candidates.len() {
                 slot.reject(index, &mut events, true);
             }
@@ -1176,6 +1170,7 @@ impl GestureArena {
 
     pub(super) fn adopt_transfer(&mut self, id: GestureId) {
         if let Some(slot) = self.slot_mut(id) {
+            slot.registration = RegistrationWindow::Sealed;
             slot.sequence.phase = SequencePhase::Won;
             slot.sequence.winner = Some(ArenaCandidateId(0));
             slot.sequence.click_suppressed = true;
@@ -1183,15 +1178,16 @@ impl GestureArena {
         }
     }
 
-    pub(super) fn refresh_legacy_transfer_candidate(
+    pub(super) fn refresh_transfer_candidate(
         &mut self,
         node: NodeId,
         occupant: OccupantEpoch,
         registration_gen: u32,
         kind: DragKindId,
+        is_dispatched: impl Fn(&PointerSequence) -> bool,
     ) {
         for slot in &mut self.slots {
-            if !slot.legacy
+            if !is_dispatched(&slot.sequence)
                 || !matches!(
                     slot.sequence.phase,
                     SequencePhase::Collecting | SequencePhase::Pending

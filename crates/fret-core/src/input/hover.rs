@@ -291,7 +291,7 @@ impl UiTree {
                 .capture_for(device, id)
                 .filter(|capture| capture.surface == root);
             if self
-                .legacy_transfer_for(device, id)
+                .pointer_transfer_for(device, id)
                 .is_some_and(|(_, transfer)| transfer.root == root)
                 || capture.is_some_and(|c| c.press.is_none())
             {
@@ -562,7 +562,7 @@ impl UiTree {
     pub(crate) fn hovered_trigger(
         &self,
         root: NodeId,
-        accepts: impl Fn(NodeId) -> bool,
+        accepts: impl Fn(NodeId, SeatId) -> bool,
     ) -> Option<(InputDeviceId, PointerId, NodeId, [f32; 2])> {
         self.input
             .pointer_positions
@@ -575,16 +575,12 @@ impl UiTree {
                     .hovers
                     .iter()
                     .find(|(pointer, _)| *pointer == p.key())?;
-                let id = path.iter().copied().find(|&id| accepts(id))?;
+                let seat = self.pointer_device_seat(p.device);
+                let id = path.iter().copied().find(|&id| accepts(id, seat))?;
                 Some((p.device, p.id, id, p.point))
             })
     }
 
-    pub(crate) fn pointer_hits_layer(&self, root: NodeId, id: PointerId, layer: NodeId) -> bool {
-        self.input.pointer_positions.iter().any(|p| {
-            p.root == root && p.id == id && p.hit.is_some_and(|hit| self.is_within(hit, layer))
-        })
-    }
     fn pointer_cursor(
         &self,
         device: InputDeviceId,
@@ -593,7 +589,7 @@ impl UiTree {
         resolver: Option<&CursorResolver<'_>>,
     ) -> CursorIcon {
         use CursorIcon::{Crosshair, Default, Grabbing, Pointer, Text};
-        if self.legacy_transfer_for(device, id).is_some() {
+        if self.pointer_transfer_for(device, id).is_some() {
             return Grabbing;
         }
         let resolve = |node, point| {

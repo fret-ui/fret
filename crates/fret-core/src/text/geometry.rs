@@ -338,17 +338,27 @@ impl MaskMap {
         let mut offsets = Vec::new();
         for (byte, grapheme) in text.grapheme_indices(true) {
             offsets.push([byte, visual.len()]);
-            if !single_line && matches!(grapheme, "\n" | "\r" | "\r\n") {
-                visual.push('\n');
-            } else {
-                visual.push(mask);
-            }
+            visual.push(mask_grapheme(grapheme, mask, single_line));
         }
         offsets.push([text.len(), visual.len()]);
         Self {
             text: visual,
             offsets,
         }
+    }
+
+    pub(super) fn matches(&self, text: &str, mask: char, single_line: bool) -> bool {
+        self.offsets
+            .last()
+            .is_some_and(|offset| offset[0] == text.len())
+            && text
+                .grapheme_indices(true)
+                .map(|(index, grapheme)| (index, mask_grapheme(grapheme, mask, single_line)))
+                .eq(self
+                    .offsets
+                    .iter()
+                    .map(|offset| offset[0])
+                    .zip(self.text.chars()))
     }
 
     pub(super) fn text(&self) -> &str {
@@ -365,6 +375,14 @@ impl MaskMap {
             .partition_point(|offset| offset[from] <= byte)
             .saturating_sub(1);
         self.offsets[index][1 - from]
+    }
+}
+
+fn mask_grapheme(grapheme: &str, mask: char, single_line: bool) -> char {
+    if !single_line && matches!(grapheme, "\n" | "\r" | "\r\n") {
+        '\n'
+    } else {
+        mask
     }
 }
 

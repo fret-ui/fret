@@ -1,6 +1,10 @@
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
+
 use std::{
     mem,
-    ops::Index,
     sync::{Arc, OnceLock},
 };
 
@@ -132,13 +136,13 @@ impl ValueColumns {
             Location::Format(slot) => self.formats.get(slot).view(),
             scalar => self.views[index / VIEW_PAGE]
                 .get_or_init(|| Box::new(ScalarViews::default()))[index % VIEW_PAGE]
-                .get_or_init(|| self.scalar(scalar).expect("scalar column")),
+                .get_or_init(|| self.scalar(scalar).unwrap_or_default()),
         })
     }
 
-    pub(crate) fn owned(&self, index: usize) -> UiValue {
-        self.scalar(self.locations[index])
-            .unwrap_or_else(|| self[index].clone())
+    pub(crate) fn owned(&self, index: usize) -> Option<UiValue> {
+        self.scalar(*self.locations.get(index)?)
+            .or_else(|| self.get(index).cloned())
     }
 
     pub(crate) fn text(&self, index: usize) -> Option<&str> {
@@ -256,6 +260,10 @@ impl ValueColumns {
     }
 
     pub(super) fn set_text(&mut self, index: usize, text: &str) {
+        self.write_text(index, text);
+    }
+
+    fn write_text(&mut self, index: usize, text: &str) -> &mut Formatted {
         let slot = match self.locations[index] {
             Location::Format(slot) => slot,
             old => {
@@ -270,42 +278,34 @@ impl ValueColumns {
         formatted.view.take();
         formatted.text.clear();
         formatted.text.push_str(text);
+        formatted
     }
 
-    pub(super) fn save(&self, index: usize) -> SavedValue {
-        SavedValue {
-            value: self.owned(index),
+    pub(super) fn save(&self, index: usize) -> Option<SavedValue> {
+        Some(SavedValue {
+            value: self.owned(index)?,
             formatted: matches!(self.locations[index], Location::Format(_)),
-        }
+        })
     }
 
     pub(super) fn restore(&mut self, index: usize, saved: SavedValue) {
-        if saved.formatted {
-            self.set_text(index, saved.value.as_str().expect("saved format"));
-            let Location::Format(slot) = self.locations[index] else {
-                unreachable!("restored format")
-            };
-            self.formats.get_mut(slot).view = OnceLock::from(saved.value);
+        if saved.formatted
+            && let Some(text) = saved.value.as_str()
+        {
+            let stored = self.write_text(index, text);
+            stored.view = OnceLock::from(saved.value);
         } else {
             self.replace(index, saved.value);
         }
     }
 
     pub(super) fn truncate(&mut self, count: usize) {
-        while self.len() > count {
-            let index = self.len() - 1;
-            self.invalidate_view(index);
-            let location = self.locations.pop().expect("truncated slot");
+        while self.len() > count
+            && let Some(location) = self.locations.pop()
+        {
+            self.invalidate_view(self.len());
             self.remove(location);
         }
         self.views.truncate(count.div_ceil(VIEW_PAGE));
-    }
-}
-
-impl Index<usize> for ValueColumns {
-    type Output = UiValue;
-
-    fn index(&self, index: usize) -> &Self::Output {
-        self.get(index).expect("live value slot")
     }
 }

@@ -324,13 +324,13 @@ impl Queries {
     }
 
     pub(super) fn extents(&self, index: usize, tree: &UiTree) -> [Option<f32>; 2] {
-        let Some(subscriber) = self.subscribers.get(&index) else {
-            return [None; 2];
-        };
-        std::array::from_fn(|axis| {
-            let host = subscriber.hosts[axis]?;
-            tree.container_query_extents(host)[axis]
-        })
+        read_extents(tree, self.hosts(index))
+    }
+
+    pub(super) fn hosts(&self, index: usize) -> [Option<NodeId>; 2] {
+        self.subscribers
+            .get(&index)
+            .map_or([None; 2], |subscriber| subscriber.hosts)
     }
 
     pub(super) fn collect_matches(&mut self, tree: &UiTree, dirty: &mut dirty::Invalidation) {
@@ -375,8 +375,9 @@ impl Queries {
         for declaration in &subscriber.declarations {
             let prop = &node.props[declaration.property];
             let name = mount.bundle.string(prop.binding.name).unwrap_or_default();
-            let native =
-                declaration.conjunction_host.is_some() && style::is_query_layout(name, &node.tag);
+            let native = declaration.conjunction_host.is_some()
+                && style::is_query_layout(name, &node.tag)
+                && container_axes(&mount.bundle, prop.binding.dag) == 0;
             alignment |= native && matches!(name, "align_x" | "align_y");
             if native {
                 link(prop.instance, prop.binding.dag);
@@ -465,7 +466,16 @@ impl Queries {
                         })?;
                         let layout = layouts.get(ordinal).copied().unwrap_or_default();
                         let native_layout = layout != ContainerQueryLayout::default();
-                        if !native_layout {
+                        // Spacer sizing is published by the mount after native layout
+                        // resolves the parent's flow axis.
+                        if !native_layout
+                            || layout.flow_axis.is_some()
+                                && tree.children(node.node).iter().any(|&child| {
+                                    mount
+                                        .node_index(child)
+                                        .is_some_and(|child| mount.nodes[child].tag == "spacer")
+                                })
+                        {
                             bits |= 1 << breakpoint;
                         }
                         if native_layout
@@ -545,6 +555,7 @@ impl Subscriber {
                     && !(partial_padding && matches!(name, "pad" | "padding"))
                     && !mount.caller_styles.contains_key(&index)
                     && prop.binding.taint == TAINT_PUBLIC
+                    && container_axes(&mount.bundle, prop.binding.dag) == 0
                 {
                     let base =
                         base.get_or_insert_with(|| tree.style(node.node).unwrap_or_default());
@@ -630,6 +641,27 @@ fn size_axes(name: &str) -> u8 {
         "size" => 3,
         _ => 0,
     }
+}
+
+pub(super) fn read_extents(tree: &UiTree, hosts: [Option<NodeId>; 2]) -> [Option<f32>; 2] {
+    std::array::from_fn(|axis| tree.container_query_extents(hosts[axis]?)[axis])
+}
+
+pub(super) fn extent_input(extents: [Option<f32>; 2], axis: u16) -> Option<vm::Input<'static>> {
+    let extent = extents.get(usize::from(axis)).copied().flatten()?;
+    Some(vm::Input::Bits(
+        u64::from(fret_loader::LEN_TAG_PX) << 32 | u64::from(extent.to_bits()),
+    ))
+}
+
+pub(super) fn extent_viewport(
+    environment: Option<crate::SurfaceEnvironment>,
+    extents: [Option<f32>; 2],
+    query_guard: bool,
+) -> Option<ViewportMetrics> {
+    environment.map(|env| env.viewport).or_else(|| {
+        (query_guard || extents.iter().any(Option::is_some)).then(|| query_units(None).0)
+    })
 }
 
 fn container_axes(bundle: &FretBundle, dag: u32) -> u8 {
@@ -743,6 +775,16 @@ impl MountedBundle {
                 }
             }
         }
+        let mut event_sites = FxHashMap::<usize, ()>::default();
+        let event_axes = if self.event_sites.is_empty() {
+            0
+        } else {
+            (0..self.bundle.dag_count() as u32)
+                .fold(0, |axes, dag| axes | container_axes(&self.bundle, dag))
+        };
+        if event_axes != 0 {
+            event_sites.extend(self.event_sites.iter().map(|site| (site.node, ())));
+        }
         for (index, node) in self.nodes.iter().enumerate() {
             let mut hosts = [None; 2];
             let mut declarations = Vec::new();
@@ -799,7 +841,12 @@ impl MountedBundle {
                     projection: None,
                 });
             }
-            if !declarations.is_empty() || exact != 0 {
+            let event_axes = if event_sites.contains_key(&index) {
+                event_axes
+            } else {
+                0
+            };
+            if !declarations.is_empty() || exact != 0 || event_axes != 0 {
                 for (axis, host) in hosts.iter_mut().enumerate() {
                     let bit = 1 << axis;
                     if exact & bit != 0 {
@@ -813,6 +860,12 @@ impl MountedBundle {
                                 .or_default()
                                 .exact_readers
                                 .push((index, bit));
+                        }
+                    } else if event_axes & bit != 0 {
+                        *host = host
+                            .or_else(|| self.enclosing_container(index, axis, tree, store).ok());
+                        if let Some(host) = *host {
+                            queries.scopes.entry(host).or_default();
                         }
                     }
                 }
@@ -941,7 +994,7 @@ impl MountedBundle {
             return [false; 2];
         };
         self.evaluate_directive(prop, index, tree, store, |value| {
-            let both = style::variant(value, "both");
+            let both = style::variant(value, "size") || style::variant(value, "both");
             Some(["inline", "block"].map(|axis| both || style::variant(value, axis)))
         })
         .unwrap_or_default()
@@ -1116,6 +1169,65 @@ pub(super) fn query_units(
     environment.map_or((ViewportMetrics::new([0.0; 2]), 1.0), |env| {
         (env.viewport, env.scale)
     })
+}
+
+#[cfg(all(test, feature = "source"))]
+#[test]
+fn structural_reload_keeps_container_values_live_and_spacers_follow_the_flow_axis() {
+    use fret_core::layout::LayoutPass;
+
+    let source = r#"@fret(1)
+export component Main() {
+    col &host(w: 100vw, h: 100px) @container(axis: .inline) {
+        flow &fields(dir: .row, w: 80px, h: 80px) {
+            when container.w > 100px { dir: .col }
+            frame(w: 10px, h: 10px)
+            spacer &gap
+            frame &last(w: 10px, h: 10px)
+        }
+        frame &probe(w: 10px, h: 10px) {
+            when container.w > 100px { w: container.w / 2 }
+        }
+    }
+}
+"#;
+    let bundle = FretBundle::compile_single_module(source).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    let [fields, last, probe] =
+        ["fields", "last", "probe"].map(|name| mount.named_node(name).unwrap());
+    let revision = mount.structure_generation();
+    let check = |mount: &mut MountedBundle,
+                 tree: &mut UiTree,
+                 store: &mut DataStore,
+                 width,
+                 expected_width,
+                 position| {
+        let pass = || LayoutPass::new(ViewportMetrics::new([width, 100.0]));
+        tree.layout(pass());
+        mount.flush(tree, store).unwrap();
+        tree.layout(pass());
+        let field = tree.local_bounds(fields).unwrap();
+        let last = tree.local_bounds(last).unwrap();
+        assert_eq!([last.x - field.x, last.y - field.y], position);
+        assert_eq!(tree.local_bounds(probe).unwrap().width, expected_width);
+    };
+    check(&mut mount, &mut tree, &mut store, 180.0, 90.0, [0.0, 70.0]);
+    let changed = source.replace(
+        "frame &probe",
+        "frame(w: 1px, h: 1px)\n        frame &probe",
+    );
+    let changed = FretBundle::compile_single_module(&changed).unwrap();
+    mount
+        .reload(&changed, "Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    assert_ne!(mount.structure_generation(), revision);
+    assert_eq!(mount.named_node("probe"), Some(probe));
+    check(&mut mount, &mut tree, &mut store, 140.0, 70.0, [0.0, 70.0]);
+    check(&mut mount, &mut tree, &mut store, 90.0, 10.0, [70.0, 0.0]);
+    check(&mut mount, &mut tree, &mut store, 160.0, 80.0, [0.0, 70.0]);
 }
 
 impl Test {

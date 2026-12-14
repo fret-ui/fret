@@ -1,5 +1,10 @@
 //! Interned paths, typed handles, and value keys for reactive bindings.
 
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
+
 use crate::macros::{accessors, data_records};
 use crate::store::{PathState, ValueColumns};
 use fret_core::layout::Length;
@@ -87,7 +92,7 @@ impl<'a> ValueSlots<'a> {
                     return Ok(&UiValue::Null);
                 };
                 paths[index].check_read_fault()?;
-                &values[index]
+                values.get(index).unwrap_or(&UiValue::Null)
             }
         })
     }
@@ -103,7 +108,7 @@ impl<'a> ValueSlots<'a> {
                     return Ok(UiValue::Null);
                 };
                 paths[index].check_read_fault()?;
-                values.owned(index)
+                values.owned(index).unwrap_or_default()
             }
         })
     }
@@ -212,16 +217,16 @@ impl PathInterner {
         (id, index)
     }
 
-    pub(crate) fn remove(&mut self, id: PathId, recycle: bool) -> usize {
-        let index = self.index(id).expect("live interned path");
-        let (_, name) = self.names[index - 1].take().expect("live path name");
+    pub(crate) fn remove(&mut self, id: PathId, recycle: bool) -> Option<usize> {
+        let index = self.index(id)?;
+        let (_, name) = self.names.get_mut(index.checked_sub(1)?)?.take()?;
         if let Some(name) = name {
             self.ids.remove(&name);
         }
         if self.temporary.remove(&id).is_some() && recycle {
             self.free.push(index);
         }
-        index
+        Some(index)
     }
 
     accessors! {

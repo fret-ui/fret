@@ -3,9 +3,9 @@
 use fret_render::{Homography2d, Rect};
 
 use super::{
-    PlacedLayer, PlacementAdjustments, PlacementAlign, PlacementConstraints, PlacementPipeline,
-    PlacementSide, PlacementSize, PlacementTarget,
-    pipeline::{Fallback, Stage},
+    PlacedLayer, PlacementAlign, PlacementConstraints, PlacementPipeline, PlacementSide,
+    PlacementSize, PlacementTarget,
+    pipeline::{AxisStages, Fallback, Stage},
 };
 use crate::{
     NodeId,
@@ -123,6 +123,7 @@ pub struct FitPlan {
     fit_status: FitStatus,
     clipping: ReferenceClip,
     computed_viewport: bool,
+    computed_center: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -156,7 +157,7 @@ impl FitPlan {
         self.attachment.resolve_side_align(self.input.rtl).0
     }
 
-    /// Resolved logical alignment. Legacy cross-axis flip is settled after measurement.
+    /// Resolved logical alignment before the measured cross-axis flip.
     pub fn align(&self) -> PlacementAlign {
         self.attachment.logical_align()
     }
@@ -212,7 +213,7 @@ impl FloatingEngine {
     ) -> PlacementConstraints {
         let axes = measurement_axes(input);
         let view = inset(rect_axes(clean_rect(input.viewport)), pipeline.margin);
-        let max = local_legacy_caps(pipeline.legacy, view, axes);
+        let max = local_axis_caps(pipeline.axes, view, axes);
         let width = if single_pass && pipeline.size.contains(PlacementSize::MATCH_ANCHOR_WIDTH) {
             let inverse = input.local_to_collision.and_then(Homography2d::inverse);
             reference_width(input, inverse).map(|width| width.min(max[0].unwrap_or(f32::MAX)))
@@ -245,7 +246,6 @@ impl FloatingEngine {
         input.reference = raw;
         let view = inset(rect_axes(input.viewport), pipeline.margin);
         let mut attachment = pipeline.preferred.unwrap_or(input.placement);
-        let legacy = pipeline.stages.contains(Stage::LEGACY);
         if pipeline.stages.contains(Stage::PHYSICAL_SIDE) {
             let (side, align) = attachment.resolve_side_align(false);
             attachment = AnchorPlacement::from_side_align(side, align, input.rtl);
@@ -261,7 +261,7 @@ impl FloatingEngine {
                 return None;
             }
             input.visible_reference.map(clean_rect).or_else(|| {
-                if legacy {
+                if pipeline.stages.contains(Stage::EXPLICIT_REFERENCE_CLIP) {
                     None
                 } else {
                     overlap(raw, reference_clip(&input))
@@ -278,15 +278,12 @@ impl FloatingEngine {
             flip_reference
         };
         let fit_axes = measurement_axes(&input);
-        let base = local_legacy_caps(pipeline.legacy, view, fit_axes);
+        let base = local_axis_caps(pipeline.axes, view, fit_axes);
         let natural = cap_size(input.natural_local, base);
         let inverse = input.local_to_collision.and_then(Homography2d::inverse);
         if !viewport_target
             && let Some(reference) = flip_reference
-            && (pipeline.stages.contains(Stage::FLIP)
-                || pipeline
-                    .legacy
-                    .intersects(PlacementAdjustments::FLIP_X | PlacementAdjustments::FLIP_Y))
+            && (pipeline.stages.contains(Stage::FLIP) || pipeline.axes.intersects(AxisStages::FLIP))
             && let Some(sample) = PlacementSample::new(
                 &input,
                 inverse,
@@ -334,6 +331,7 @@ impl FloatingEngine {
             fit_status,
             clipping,
             computed_viewport,
+            computed_center,
         }
     }
 
@@ -400,7 +398,7 @@ impl FitPlan {
         let axes = shifts(pipeline, base_side, input.target);
         let sample = PlacementSample::new(input, self.inverse, measured, shift, axes)?;
         let size = sample.size;
-        let placement = legacy_cross_flip(
+        let placement = flip_cross_attachment(
             self.attachment,
             input.rtl,
             reference,
@@ -456,12 +454,13 @@ impl FitPlan {
             None => quad,
         };
         let surface_bounds = surface_quad.map_or(bounds, |quad| quad.bounds);
-        let anchor_point =
-            if !pipeline.stages.contains(Stage::LEGACY) || pipeline.stages.contains(Stage::ARROW) {
-                attachment_point(reference, side, physical_align.fraction())
-            } else {
-                [reference.x, reference.y]
-            };
+        let anchor_point = if pipeline.stages.contains(Stage::REFERENCE_ORIGIN)
+            && !pipeline.stages.contains(Stage::ARROW)
+        {
+            [reference.x, reference.y]
+        } else {
+            attachment_point(reference, side, physical_align.fraction())
+        };
         let arrow = pipeline.stages.contains(Stage::ARROW).then(|| {
             let aim = attachment_point(reference, side, 0.5);
             projected_arrow(
@@ -505,7 +504,14 @@ impl FitPlan {
             side,
             align: placement.logical_align(),
             arrow,
-            available_size: self.available_size,
+            available_size: available_space(
+                reference,
+                view,
+                placement,
+                input,
+                pipeline,
+                self.computed_center,
+            ),
             bounds,
             local_bounds: local,
             surface_bounds,
@@ -621,27 +627,23 @@ fn shift_view(view: Axes, pipeline: &PlacementPipeline) -> Rect {
     Rect::new(x, y, width, height)
 }
 
-pub(super) fn legacy_max_size(
-    adjustments: PlacementAdjustments,
+pub(super) fn viewport_axis_caps(
+    axes: AxisStages,
     viewport: Rect,
     margin: f32,
 ) -> [Option<f32>; 2] {
-    local_legacy_caps(
-        adjustments,
+    local_axis_caps(
+        axes,
         inset(rect_axes(clean_rect(viewport)), margin),
         Some(IDENTITY_AXES),
     )
 }
 
-fn local_legacy_caps(
-    adjustments: PlacementAdjustments,
-    view: Axes,
-    axes: Option<FitAxes>,
-) -> [Option<f32>; 2] {
+fn local_axis_caps(stages: AxisStages, view: Axes, axes: Option<FitAxes>) -> [Option<f32>; 2] {
     axes.map_or([None; 2], |axes| {
         axes.map(|(collision_axis, scale)| {
-            adjustments
-                .contains(RESIZE_AXES[collision_axis])
+            stages
+                .contains([AxisStages::FIT_X, AxisStages::FIT_Y][collision_axis])
                 .then(|| local_length(view[collision_axis][1], scale))
         })
     })
@@ -804,17 +806,12 @@ fn flip(
         let wanted = position(candidate, rtl, reference, sample.size, pipeline);
         sample.overflow(wanted, view, axes)
     };
-    if !pipeline.stages.contains(Stage::FLIP) {
-        let axes = std::array::from_fn(|axis| axis == main);
-        return if pipeline
-            .legacy
-            .contains([PlacementAdjustments::FLIP_X, PlacementAdjustments::FLIP_Y][main])
-            && score(opposite, axes) < score(preferred, axes)
-        {
-            opposite
-        } else {
-            preferred
-        };
+    if !pipeline.stages.contains(Stage::FLIP)
+        && !pipeline
+            .axes
+            .contains([AxisStages::FLIP_X, AxisStages::FLIP_Y][main])
+    {
+        return preferred;
     }
     let candidate_score = |candidate: AnchorPlacement| {
         let main = candidate.resolve_side_align(rtl).0.axis();
@@ -847,7 +844,7 @@ fn flip(
     best
 }
 
-fn legacy_cross_flip(
+fn flip_cross_attachment(
     preferred: AnchorPlacement,
     rtl: bool,
     reference: Rect,
@@ -858,8 +855,8 @@ fn legacy_cross_flip(
     let (side, align) = preferred.resolve_side_align(rtl);
     let cross = 1 - side.axis();
     if !pipeline
-        .legacy
-        .contains([PlacementAdjustments::FLIP_X, PlacementAdjustments::FLIP_Y][cross])
+        .axes
+        .contains([AxisStages::FLIP_X, AxisStages::FLIP_Y][cross])
         || align == PlacementAlign::Center
     {
         return preferred;
@@ -876,30 +873,20 @@ fn legacy_cross_flip(
     }
 }
 
-fn legacy_shift(pipeline: &PlacementPipeline) -> bool {
-    pipeline.stages.contains(Stage::LEGACY)
-        && !pipeline
-            .stages
-            .intersects(Stage::SHIFT | Stage::COLLISION_OVERRIDE)
-}
-
 fn shifts(pipeline: &PlacementPipeline, side: PlacementSide, target: PlacementTarget) -> [bool; 2] {
-    if legacy_shift(pipeline) {
-        if is_viewport_target(target) {
-            [true; 2]
-        } else {
-            [PlacementAdjustments::SLIDE_X, PlacementAdjustments::SLIDE_Y]
-                .map(|flag| pipeline.legacy.contains(flag))
-        }
-    } else {
-        std::array::from_fn(|axis| {
-            pipeline.stages.contains(if axis == side.axis() {
+    if is_viewport_target(target) && pipeline.axes.contains(AxisStages::SHIFT_VIEWPORT) {
+        return [true; 2];
+    }
+    std::array::from_fn(|axis| {
+        pipeline
+            .axes
+            .contains([AxisStages::SHIFT_X, AxisStages::SHIFT_Y][axis])
+            || pipeline.stages.contains(if axis == side.axis() {
                 Stage::NORMAL_TO_EDGE
             } else {
                 Stage::ALONG_EDGE
             })
-        })
-    }
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -951,11 +938,7 @@ fn available_space(
     let cross = 1 - main;
     let axes = rect_axes(reference);
     let shift = shifts(pipeline, side, input.target);
-    let boundary = if legacy_shift(pipeline) {
-        view
-    } else {
-        rect_axes(shift_view(view, pipeline))
-    };
+    let boundary = inset(view, pipeline.shift_padding);
     if matches!(input.target, PlacementTarget::ViewportCenter) {
         let center = viewport_position(input, reference, [0.0; 2], pipeline, false);
         let [inline, block] = pipeline.reference_offset;
@@ -1074,9 +1057,7 @@ fn measurement(
     let status = if unsupported_width
         || axes.is_none()
             && (size.intersects(Size::FIT_AVAILABLE_MAIN | Size::FIT_AVAILABLE_CROSS)
-                || pipeline
-                    .legacy
-                    .intersects(PlacementAdjustments::RESIZE_X | PlacementAdjustments::RESIZE_Y))
+                || pipeline.axes.intersects(AxisStages::FIT))
     {
         FitStatus::UnsupportedProjection
     } else if width.is_some() || max != [None; 2] {
@@ -1088,10 +1069,6 @@ fn measurement(
 }
 
 const IDENTITY_AXES: FitAxes = [(0, 1.0), (1, 1.0)];
-const RESIZE_AXES: [PlacementAdjustments; 2] = [
-    PlacementAdjustments::RESIZE_X,
-    PlacementAdjustments::RESIZE_Y,
-];
 
 fn reference_width(input: &GeometryInput, inverse: Option<Homography2d>) -> Option<f32> {
     input
@@ -2701,4 +2678,36 @@ fn interpolate(start: Point, end: Point, fraction: f64) -> Point {
         (start, end, fraction)
     };
     std::array::from_fn(|axis| start[axis] + fraction * (end[axis] - start[axis]))
+}
+
+#[cfg(test)]
+#[test]
+fn final_available_size_follows_the_measured_cross_axis_flip() {
+    use super::super::{Placement, PlacementAdjustments};
+
+    let pipeline = PlacementPipeline::from_placement(
+        Placement {
+            adjustments: PlacementAdjustments::FLIP_X,
+            ..Placement::default()
+        },
+        PlacementSize::empty(),
+        true,
+    );
+    let input = GeometryInput::new(
+        NodeId::default(),
+        PlacementTarget::Rect(Rect::new(70.0, 20.0, 20.0, 10.0)),
+        Rect::new(0.0, 0.0, 100.0, 100.0),
+        [20.0, 10.0],
+    );
+    let plan = FloatingEngine::resolve(input, &pipeline);
+    assert_eq!(plan.align(), PlacementAlign::Start);
+    assert_eq!(plan.available_size(), [30.0, 70.0]);
+
+    let placed = FloatingEngine::finish(&plan, [45.0, 10.0])
+        .placed()
+        .unwrap();
+    assert_eq!(placed.side, PlacementSide::Below);
+    assert_eq!(placed.align, PlacementAlign::End);
+    assert_eq!(placed.bounds, Rect::new(45.0, 30.0, 45.0, 10.0));
+    assert_eq!(placed.available_size, [90.0, 70.0]);
 }

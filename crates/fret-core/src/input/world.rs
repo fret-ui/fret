@@ -272,7 +272,7 @@ impl UiTree {
                 self.capture(id)
                     .is_some_and(|capture| capture.surface == root)
                     || self
-                        .legacy_transfer(id)
+                        .pointer_transfer(id)
                         .is_some_and(|(_, transfer)| transfer.root == root)
             }
             PointerPhase::TrackpadScroll(_, _, ScrollPhase::Ended | ScrollPhase::Cancelled) => true,
@@ -353,19 +353,19 @@ impl UiTree {
         if !response.consumed
             && let Some((id, phase)) = pointer
         {
-            if let PointerPhase::Down(button) = phase {
-                self.input.buttons.retain(|press| {
-                    press.device != InputDeviceId::DEFAULT
-                        || press.key != (id, button)
-                        || press.surface != Some(root)
-                });
-                self.clear_outside_press(root, id, button);
-            }
-            if matches!(
-                phase,
-                PointerPhase::Move(_) | PointerPhase::Down(PointerButton::Primary)
-            ) {
-                self.forget_pointer_in(root, id);
+            match phase {
+                PointerPhase::Down(button) => {
+                    if let Some(key) =
+                        self.dispatched_press_key(root, InputDeviceId::DEFAULT, id, button)
+                    {
+                        let _ = self.cancel_dispatched_press(root, key);
+                    } else if button == PointerButton::Primary {
+                        self.forget_pointer_in(root, id);
+                    }
+                    self.clear_outside_press(root, id, button);
+                }
+                PointerPhase::Move(_) => self.forget_pointer_in(root, id),
+                _ => {}
             }
         }
         response

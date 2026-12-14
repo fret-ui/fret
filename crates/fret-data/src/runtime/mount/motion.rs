@@ -124,6 +124,7 @@ struct CacheKey {
     generation: u64,
     density: f32,
     font: f32,
+    viewport: [f32; 2],
     timing: Timing,
 }
 
@@ -210,6 +211,7 @@ impl Projection {
             generation: input.mount.motion_generation,
             density,
             font,
+            viewport: vm::VmInputs::viewport(input).map_or([0.0; 2], |view| view.size),
             timing,
         };
         let previous = node
@@ -362,6 +364,7 @@ pub(super) fn choreography_animation(
         generation: 0,
         density,
         font,
+        viewport: vm::VmInputs::viewport(input).map_or([0.0; 2], |view| view.size),
         timing,
     };
     let mut animation = animation(bundle, frames, track, &key, input, tree)?;
@@ -505,8 +508,7 @@ fn animation(
     let mut samples = BTreeMap::<MotionProperty, Vec<(f32, UiValue)>>::new();
     let mut markers = Vec::new();
     let is_mod = bundle.header().role == BundleRole::Mod;
-    let mut view = vm::VmInputs::viewport(input)
-        .unwrap_or_else(|| fret_core::layout::ViewportMetrics::new([0.0; 2]));
+    let mut view = fret_core::layout::ViewportMetrics::new(key.viewport);
     view.root_font_size = key.font;
     let units = PixelUnits {
         density: key.density,
@@ -592,7 +594,11 @@ fn animation(
         iterations: if iterations.is_infinite() && !snap {
             AnimationIterations::Infinite
         } else {
-            let count = if snap { 1 } else { iterations.max(1.0) as u32 };
+            let count = if iterations.is_infinite() {
+                1
+            } else {
+                iterations.max(1.0) as u32
+            };
             AnimationIterations::Count(NonZeroU32::new(count).ok_or(rom::INVALID)?)
         },
         curve,
@@ -614,6 +620,58 @@ fn verify_frame_value(bundle: &FretBundle, binding: rom::Binding) -> Result<(), 
         return Err(LoadError::ModPolicyOrBoundsViolation);
     }
     Ok(())
+}
+
+#[cfg(all(test, feature = "source"))]
+#[test]
+fn reduced_surface_motion_keeps_the_final_direction_and_resolves_viewport_units_again() {
+    use fret_core::{UiTree, layout::ViewportMetrics};
+
+    use crate::{DataStore, SurfaceEnvironment};
+
+    let source = r#"@fret(1)
+keyframes slide {
+    from { x: 10vw; y: 10vh; opacity: 0.25 }
+    to { x: 20vw; y: 20vh; opacity: 0.75 }
+}
+export component Main() {
+    col {
+        row &alternate @animation(track: "slide", frames: slide, duration: 1s, iterations: 2, direction: .alternate, fill: .forwards)
+        row &reverse @animation(track: "slide", frames: slide, duration: 1s, iterations: 2, direction: .alternate_reverse, fill: .forwards)
+    }
+}
+"#;
+    let bundle = FretBundle::compile_single_module(source).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let environment = |size| {
+        let mut environment = SurfaceEnvironment::new(ViewportMetrics::new(size), 96.0, 1.0);
+        environment.reduced_motion = Some(true);
+        environment
+    };
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            crate::runtime::BundleMountOptions {
+                environment: Some(environment([200.0, 300.0])),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let [alternate, reverse] = ["alternate", "reverse"].map(|name| mount.named_node(name).unwrap());
+    let check = |tree: &UiTree, low, high| {
+        for (node, point, opacity) in [(alternate, low, 0.25), (reverse, high, 0.75)] {
+            assert_eq!(tree.transform(node).unwrap().translate, point);
+            assert_eq!(tree.style(node).unwrap().opacity, opacity);
+            assert!(!tree.animation_running(node));
+        }
+    };
+    check(&tree, [20.0, 30.0], [40.0, 60.0]);
+
+    mount.set_surface_environment(environment([400.0, 500.0]));
+    mount.flush(&mut tree, &mut store).unwrap();
+    check(&tree, [40.0, 50.0], [80.0, 100.0]);
 }
 
 // Core playheads repeat whole iterations. Lay out the complete cycles and the

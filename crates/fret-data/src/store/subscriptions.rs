@@ -1,5 +1,10 @@
 //! Binding subscriptions, layout feedback, and structural readers.
 
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
+
 use super::*;
 
 new_key_type! { pub(super) struct BindingId; }
@@ -176,9 +181,13 @@ impl Subscriptions {
         }
     }
     fn remove_binding(&mut self, id: BindingId) {
-        let binding = self.bindings.remove(id).expect("registered binding");
+        let Some(binding) = self.bindings.remove(id) else {
+            return;
+        };
         for (path, &index) in binding.expr.dependencies().zip(&binding.readers) {
-            let readers = self.paths.get_mut(&path).expect("indexed path");
+            let Some(readers) = self.paths.get_mut(&path) else {
+                continue;
+            };
             readers.swap_remove(index);
             if let Some(&(moved, back)) = readers.get(index) {
                 self.bindings[moved].readers[back] = index;
@@ -265,8 +274,8 @@ impl DataStore {
             mount.watched_rows = next;
         };
         pub(super) fn notify(&mut self, path: PathId, old: Option<&UiValue>, rows_changed: bool) -> () = {
-            if self.defers_publication_notifications() {
-                self.batch.as_mut().expect("projecting batch").notifications.entry(path)
+            if let Some(batch) = self.batch.as_mut().filter(|batch| batch.defers_notifications()) {
+                batch.notifications.entry(path)
                     .and_modify(|(_, changed)| *changed |= rows_changed)
                     .or_insert_with(|| (old.cloned().unwrap_or(Null), rows_changed));
                 return;
@@ -498,11 +507,8 @@ impl DataStore {
         let mut previous = replaced.into_iter().peekable();
         for (_, (property, expr, seed)) in incoming {
             let expr = expr.into();
-            while previous
-                .peek()
-                .is_some_and(|&id| subs.bindings[id].prop < property)
-            {
-                subs.remove_binding(previous.next().expect("peeked binding"));
+            while let Some(id) = previous.next_if(|&id| subs.bindings[id].prop < property) {
+                subs.remove_binding(id);
             }
             let old = previous.next_if(|&id| subs.bindings[id].prop == property);
             let retained = old.filter(|&id| {

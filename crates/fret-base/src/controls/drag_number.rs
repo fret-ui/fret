@@ -353,7 +353,7 @@ impl Default for DragNumber {
             scrub_input: false,
             scrub_group: SmolStr::default(),
             wheel_adjust: false,
-            wheel_focus_required: false,
+            wheel_focus_required: true,
             allow_empty: false,
             pressed: None,
             precision: None,
@@ -427,7 +427,7 @@ impl DragNumber {
             scrub_input: prop("scrub-input") == UiValue::Bool(true),
             scrub_group: prop("scrub-group").as_str().unwrap_or_default().into(),
             wheel_adjust: prop("wheel-adjust") == UiValue::Bool(true),
-            wheel_focus_required: prop("wheel-focus-required") == UiValue::Bool(true),
+            wheel_focus_required: prop("wheel-focus-required") != UiValue::Bool(false),
             allow_empty: prop("allow-empty") == UiValue::Bool(true),
             pressed: None,
             precision: prop("precision")
@@ -639,11 +639,11 @@ impl DragNumber {
         modifiers: Modifiers,
     ) -> Option<EditProposal> {
         let baseline = self.scrub_baseline(current)?;
-        if !steps.is_finite() || steps == 0.0 {
+        if !self.wheel_adjust || modifiers.ctrl || !steps.is_finite() || steps == 0.0 {
             return None;
         }
         let travel = ((steps * step_factor(modifiers)) * self.step).clamp(-f64::MAX, f64::MAX);
-        let value = self.scrub_value(baseline, baseline, travel, modifiers.ctrl)?;
+        let value = self.scrub_value(baseline, baseline, travel, false)?;
         if scalar(&value) == scalar(current) {
             return None;
         }
