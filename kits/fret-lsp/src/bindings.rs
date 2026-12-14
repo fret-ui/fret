@@ -24,6 +24,8 @@ use crate::{
 pub(crate) struct Binding {
     fret_uri: String,
     fret_offset: usize,
+    fret_name: Option<String>,
+    host_name: Option<String>,
     symbol: String,
     kind: String,
     rust_path: PathBuf,
@@ -181,10 +183,16 @@ impl Binding {
             let value = entry.get(field)?.as_str()?;
             (!value.is_empty()).then(|| value.to_owned())
         };
+        let optional_string = |field: &str| match entry.get(field) {
+            Some(value) => value.as_str().map(|value| Some(value.to_owned())),
+            None => Some(None),
+        };
         let integer = |field: &str| usize::try_from(entry.get(field)?.as_u64()?).ok();
         Some(Self {
             fret_uri: string("fret_uri")?,
             fret_offset: integer("fret_offset")?,
+            fret_name: optional_string("fret_name")?,
+            host_name: optional_string("host_name")?,
             symbol: string("symbol")?,
             kind: string("kind")?,
             rust_path: PathBuf::from(string("rust_path")?),
@@ -242,6 +250,10 @@ impl Binding {
             (self.fret_offset == symbol.declaration.bytes.start
                 || (name.start..name.end).contains(&self.fret_offset))
                 && self.kind_matches(symbol.kind)
+                && self
+                    .fret_name
+                    .as_deref()
+                    .is_none_or(|name| symbol.name == name)
         });
         let symbol = symbols.next()?;
         symbols.next().is_none().then_some(symbol)
@@ -290,23 +302,31 @@ impl Binding {
         })?;
         let line = rust.text()[start..].split(['\r', '\n']).next()?;
         let (name, column) = rust_declaration(line)?;
-        let wire_name = wire_name(index, symbol);
         let indexed_name = self.symbol.rsplit("::").next()?;
-        // Bindgen derives identifiers from authored names, or from the wire path for externs.
-        // An overridden path constant still carries the source wire name in its initializer.
-        let wire_value = wire_name.as_ref().and_then(|_| constant_value(line));
-        let same_wire_value = wire_value.is_some() && wire_value == wire_name;
-        let derived_name = same_binding_name(name, &symbol.name)
-            || wire_name
-                .as_deref()
-                .is_some_and(|wire| same_binding_name(name, wire));
-        let fret_matches = indexed_name == symbol.name
-            || wire_name.as_deref() == Some(self.symbol.as_str())
-            || indexed_name == name && (derived_name || same_wire_value);
-        let rust_matches = wire_value
-            .as_ref()
-            .map_or(derived_name, |_| same_wire_value);
-        (fret_matches && rust_matches).then_some(ByteSpan {
+        let matches = if self.fret_name.is_some() {
+            indexed_name == name
+                && self
+                    .host_name
+                    .as_ref()
+                    .is_none_or(|host| wire_name(index, symbol).as_ref() == Some(host))
+        } else {
+            // Older indexes may identify a Fret name or a wire name instead of the Rust identifier.
+            let wire_name = wire_name(index, symbol);
+            let wire_value = wire_name.as_ref().and_then(|_| constant_value(line));
+            let same_wire_value = wire_value.is_some() && wire_value == wire_name;
+            let derived_name = same_binding_name(name, &symbol.name)
+                || wire_name
+                    .as_deref()
+                    .is_some_and(|wire| same_binding_name(name, wire));
+            let fret_matches = indexed_name == symbol.name
+                || wire_name.as_deref() == Some(self.symbol.as_str())
+                || indexed_name == name && (derived_name || same_wire_value);
+            let rust_matches = wire_value
+                .as_ref()
+                .map_or(derived_name, |_| same_wire_value);
+            fret_matches && rust_matches
+        };
+        matches.then_some(ByteSpan {
             start: start + column,
             end: start + column + name.len(),
         })

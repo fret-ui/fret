@@ -1,21 +1,41 @@
+mod package_fs;
+
 use std::{cell::RefCell, fmt, sync::Arc};
 
-use fret_compiler::{CompileOptions, MemoryPackageFs, PackageFs};
+use fret_compiler::CompileOptions;
 use fret_syntax::ParseLimits;
 use rustc_hash::FxHashMap;
 
 use super::{
-    AssetDependency, AssetProvider, AssetStatus, AssetUri, ImportProjection, LoadOutcome,
-    poll_asset,
+    AssetDirectory, AssetDiscovery, AssetProvider, AssetStatus, AssetUri, AssetWatches,
+    LoadOutcome, PackageRoots,
 };
 use crate::SandboxPolicy;
 use crate::blueprint::{
-    BlueprintError, BlueprintNode, SourceSnapshot, SourceSpan, SourceStore, UiBlueprint, invalid,
-    source_compile::{document_manifest, finish_compilation, globals, source_metadata},
+    BlueprintError, SourceSpan, SourceStore, UiBlueprint, invalid,
+    source_compile::finish_compilation,
 };
 use crate::expr::LocalizationProfile;
 use crate::patch::CustomTagSpec;
 use crate::sandbox::intersect_parse_limits;
+
+use package_fs::{
+    MANIFEST_FILENAME, PackageMode, ProviderPackage, ProviderReads, manifest_case_error,
+};
+
+/// How a provider-backed source load selects its compilation root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AssetLoadMode {
+    /// Search for a real App manifest within the source's logical scope. The manifest selects
+    /// the entry and supplies dependencies, exports, catalogs, and resources. A provider without
+    /// discovery, or authoritative absence throughout the search, permits a standalone document.
+    /// Once a live mount adopts a manifest, it keeps that package until document mode is selected.
+    #[default]
+    Discover,
+    /// Compile the supplied document and its relative imports with a synthetic App manifest.
+    /// Use this for standalone drafts and explicit previews of library sources.
+    Document,
+}
 
 /// Reusable options for loading a source graph and its subsequent revisions.
 #[derive(Clone, Default)]
@@ -24,9 +44,25 @@ pub struct AssetLoaderConfig {
     custom_tags: Arc<[CustomTagSpec]>,
     localization: Option<Arc<FxHashMap<AssetUri, Arc<LocalizationProfile>>>>,
     strict_catalogs: bool,
+    mode: AssetLoadMode,
+    discovery_ceiling: Option<AssetDirectory>,
 }
 
 impl AssetLoaderConfig {
+    /// Selects package discovery or deliberate standalone document loading.
+    pub fn with_load_mode(mut self, mode: AssetLoadMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Narrows discovery and workspace reads to an ancestor of the requested source.
+    /// The default ceiling is the source's logical workspace, package, or scheme root.
+    /// Explicitly mapped dependencies remain subject to the provider and sandbox policies.
+    pub fn with_discovery_ceiling(mut self, directory: AssetDirectory) -> Self {
+        self.discovery_ceiling = Some(directory);
+        self
+    }
+
     /// Sets the source parser limits for each physical document, including imports.
     pub fn with_parse_limits(mut self, limits: ParseLimits) -> Self {
         self.limits = limits;
@@ -95,6 +131,8 @@ impl fmt::Debug for AssetLoaderConfig {
                     .map_or(0, |profiles| profiles.len()),
             )
             .field("strict_catalogs", &self.strict_catalogs)
+            .field("mode", &self.mode)
+            .field("discovery_ceiling", &self.discovery_ceiling)
             .finish_non_exhaustive()
     }
 }
@@ -157,7 +195,18 @@ impl<'a> AssetLoader<'a> {
 
     /// Resolves the import graph from the entry URI in authored order.
     pub fn load(&mut self, uri: &AssetUri) -> Result<LoadOutcome, BlueprintError> {
-        self.provenance.load(self.provider, uri, self.sources, None)
+        self.load_with_watches(uri, &mut AssetWatches::default())
+    }
+
+    /// Loads a source graph and replaces `watches` with inputs observed during this attempt,
+    /// including directory membership and negative metadata probes on pending or failed loads.
+    pub fn load_with_watches(
+        &mut self,
+        uri: &AssetUri,
+        watches: &mut AssetWatches,
+    ) -> Result<LoadOutcome, BlueprintError> {
+        self.provenance
+            .load(self.provider, uri, self.sources, None, watches)
     }
 }
 
@@ -174,6 +223,7 @@ impl fmt::Debug for AssetLoader<'_> {
 pub(crate) struct LoadProvenance {
     pub(crate) config: AssetLoaderConfig,
     policy: Option<Arc<SandboxPolicy>>,
+    manifest: Option<AssetUri>,
 }
 
 impl LoadProvenance {
@@ -183,6 +233,7 @@ impl LoadProvenance {
         uri: &AssetUri,
         sources: &mut SourceStore,
         mount_policy: Option<&SandboxPolicy>,
+        watches: &mut AssetWatches,
     ) -> Result<LoadOutcome, BlueprintError> {
         let policies = SourcePolicies {
             initial: self.policy.as_deref(),
@@ -191,7 +242,20 @@ impl LoadProvenance {
         let limits = policies.iter().fold(self.config.limits, |limits, policy| {
             intersect_parse_limits(limits, policy.parse_limits())
         });
-        let mut outcome = load(provider, uri, sources, policies, limits)?;
+        let mut outcome = load(
+            provider,
+            uri,
+            sources,
+            LoadOptions {
+                policies,
+                limits,
+                mode: self.config.mode,
+                manifest: self.manifest.as_ref(),
+                ceiling: self.config.discovery_ceiling.as_ref(),
+                custom_tags: &self.config.custom_tags,
+            },
+            watches,
+        )?;
         if let LoadOutcome::Ready(blueprint) = &mut outcome {
             for component in blueprint.declarations("component") {
                 let name = component.name()?;
@@ -203,7 +267,10 @@ impl LoadProvenance {
                 }
             }
             self.config.apply_localization(blueprint);
-            blueprint.load_config = Arc::new(self.clone());
+            blueprint.load_config = Arc::new(Self {
+                manifest: blueprint.package_manifest.clone(),
+                ..self.clone()
+            });
         }
         Ok(outcome)
     }
@@ -215,6 +282,7 @@ impl fmt::Debug for LoadProvenance {
             .debug_struct("LoadProvenance")
             .field("config", &self.config)
             .field("has_policy", &self.policy.is_some())
+            .field("manifest", &self.manifest)
             .finish_non_exhaustive()
     }
 }
@@ -245,52 +313,59 @@ impl<'a> SourcePolicies<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct LoadOptions<'a> {
+    policies: SourcePolicies<'a>,
+    limits: ParseLimits,
+    mode: AssetLoadMode,
+    manifest: Option<&'a AssetUri>,
+    ceiling: Option<&'a AssetDirectory>,
+    custom_tags: &'a [CustomTagSpec],
+}
+
 fn load(
     provider: &mut dyn AssetProvider,
     uri: &AssetUri,
     sources: &mut SourceStore,
-    policies: SourcePolicies<'_>,
-    limits: ParseLimits,
+    options: LoadOptions<'_>,
+    watches: &mut AssetWatches,
 ) -> Result<LoadOutcome, BlueprintError> {
+    *watches = AssetWatches::default();
     let roots = provider.package_roots().clone();
     let uri = roots
         .canonicalize(uri)
         .map_err(|error| invalid(SourceSpan::default(), format!("{uri}: {error}")))?;
-    let relative = uri
-        .scheme_path()
-        .and_then(|path| path.split_once('/').map(|(_, relative)| relative))
-        .or_else(|| uri.scheme_path())
-        .unwrap_or_else(|| uri.rel_path());
-    let prefix = &uri.as_str()[..uri.as_str().len() - relative.len()];
-    let entry = format!("src/{relative}");
+    options.policies.check_asset(&uri, SourceSpan::default())?;
     sources.prune();
-    let fs = ProviderPackage {
-        prefix,
-        manifest: document_manifest(&entry),
-        policies,
-        limits,
-        state: RefCell::new(ProviderReads {
-            provider,
-            sources,
-            files: FxHashMap::default(),
-            ready: Vec::new(),
-            pending: Vec::new(),
-            error: None,
-        }),
+    let mut state = ProviderReads::new(provider, sources, watches, &roots, options);
+    let Some(mode) = select_mode(&uri, &roots, options, &mut state)? else {
+        return Ok(state.into_pending());
     };
-    let output = fret_compiler::compile_package(&fs, "", None, &CompileOptions::default());
-    let ProviderReads {
-        files,
-        ready,
-        pending,
-        error,
-        ..
-    } = fs.state.into_inner();
-    let compilation = finish_compilation(&output, output.fretb.as_deref(), |path| {
-        let file = ready.get((*files.get(path)?)?)?;
-        Some((file.dependency.file_id, &file.snapshot))
+    let package_manifest = mode.manifest_uri().cloned();
+    let fs = ProviderPackage {
+        mode,
+        roots: &roots,
+        state: RefCell::new(state),
+    };
+    let host_tags = crate::blueprint::source_compile::host_tag_names(options.custom_tags);
+    let host_tags: Vec<_> = host_tags.iter().map(String::as_str).collect();
+    let output = fret_compiler::compile_package_with_host_tags(
+        &fs,
+        fs.mode.compiler_root(),
+        None,
+        &CompileOptions {
+            pack_mod: false,
+            ..CompileOptions::default()
+        },
+        &host_tags,
+    );
+    let ProviderPackage { mode, state, .. } = fs;
+    let mut state = state.into_inner();
+    let bytes = output.abi_snapshot.as_ref().and(output.fretb.as_deref());
+    let compilation = finish_compilation(&output, bytes, |path| {
+        state.diagnostic_source(&mode.file(&roots, path)?)
     });
-    if let Some(mut error) = error {
+    if let Some(mut error) = state.error.take() {
         if error.diagnostics.is_empty()
             && let Err(compiler_error) = compilation
             && let Some(mut import) = compiler_error.diagnostics.into_iter().next()
@@ -301,31 +376,17 @@ fn load(
         }
         return Err(error);
     }
-    if !pending.is_empty() {
-        return Ok(LoadOutcome::Pending {
-            uris: pending,
-            dependencies: ready.into_iter().map(|file| file.dependency).collect(),
-        });
+    if !state.pending.is_empty() {
+        return Ok(state.into_pending());
     }
     let mut compilation = compilation?;
-    // The provenance probe uses the same source revisions as the admitted image.
-    let mut snapshots = MemoryPackageFs::new();
-    snapshots.insert_text(fret_compiler::MANIFEST_FILENAME, fs.manifest);
-    let module_paths = files
-        .iter()
-        .filter_map(|(path, index)| {
-            let file = &ready[(*index)?];
-            snapshots.insert_bytes(path.clone(), file.snapshot.bytes().to_vec());
-            Some(path.as_str())
-        })
-        .collect::<Vec<_>>();
-    compilation.global_sources =
-        globals::collect(&snapshots, "", &compilation.bytes, module_paths)?;
     let mut blueprint = UiBlueprint {
-        package_roots: roots,
+        package_roots: roots.clone(),
+        package_manifest,
+        asset_watches: Arc::new(state.watches.clone()),
         ..UiBlueprint::default()
     };
-    for file in ready {
+    for file in state.ready {
         blueprint.dependencies.push(file.dependency);
         blueprint.source_snapshots.push(file.snapshot);
         blueprint.declarations.extend(file.declarations);
@@ -335,111 +396,132 @@ fn load(
     Ok(LoadOutcome::Ready(blueprint))
 }
 
-struct ProviderPackage<'a, 'policy> {
-    prefix: &'a str,
-    manifest: String,
-    policies: SourcePolicies<'policy>,
-    limits: ParseLimits,
-    state: RefCell<ProviderReads<'a>>,
-}
-
-struct ProviderReads<'a> {
-    provider: &'a mut dyn AssetProvider,
-    sources: &'a mut SourceStore,
-    files: FxHashMap<String, Option<usize>>,
-    ready: Vec<ReadySource>,
-    pending: Vec<AssetUri>,
-    error: Option<BlueprintError>,
-}
-
-struct ReadySource {
-    dependency: AssetDependency,
-    snapshot: Arc<SourceSnapshot>,
-    declarations: Vec<BlueprintNode>,
-}
-
-impl PackageFs for ProviderPackage<'_, '_> {
-    fn list_dir(&self, dir: &str) -> Option<Vec<String>> {
-        dir.is_empty().then(|| {
-            vec![
-                fret_compiler::MANIFEST_FILENAME.to_owned(),
-                "src".to_owned(),
-            ]
-        })
+fn select_mode(
+    uri: &AssetUri,
+    roots: &PackageRoots,
+    options: LoadOptions<'_>,
+    state: &mut ProviderReads<'_, '_>,
+) -> Result<Option<PackageMode>, BlueprintError> {
+    if let Some(ceiling) = options.ceiling
+        && ceiling.child_containing(uri).is_none()
+    {
+        return Err(invalid(
+            SourceSpan::default(),
+            format!("asset `{uri}` is outside discovery ceiling `{ceiling}`"),
+        ));
     }
-
-    fn read_bytes(&self, path: &str) -> Option<Vec<u8>> {
-        if path == fret_compiler::MANIFEST_FILENAME {
-            return Some(self.manifest.as_bytes().to_vec());
+    let document = || Some(PackageMode::document(uri, options.ceiling));
+    if options.mode == AssetLoadMode::Document {
+        return Ok(document());
+    }
+    let start = options.manifest.unwrap_or(uri);
+    let Some(start) = AssetDirectory::of(start) else {
+        return Ok(document());
+    };
+    let ceiling = options.ceiling.cloned().unwrap_or_else(|| start.root());
+    if !start.is_within(&ceiling) {
+        return Err(invalid(
+            SourceSpan::default(),
+            format!("asset `{uri}` is outside discovery ceiling `{ceiling}`"),
+        ));
+    }
+    let mut next = Some(start);
+    let mut depth = 0;
+    let mut incomplete = None;
+    while let Some(directory) = next {
+        depth += 1;
+        if depth > 64 {
+            return Err(invalid(
+                SourceSpan::default(),
+                "package discovery ancestor limit exceeded",
+            ));
         }
-        let name = path.strip_prefix("src/")?.strip_suffix(".fret")?;
-        let mut state = self.state.borrow_mut();
-        if let Some(index) = state.files.get(path) {
-            return Some(state.ready.get((*index)?)?.snapshot.bytes().to_vec());
-        }
-        if state.error.is_some() {
-            return None;
-        }
-        let result = self.read_source(&mut state, name);
-        let index = match result {
-            Ok(index) => index,
-            Err(error) => {
-                state.error = Some(error);
-                None
+        let manifest = directory
+            .file(roots, MANIFEST_FILENAME)
+            .map_err(|error| invalid(SourceSpan::default(), format!("{directory}: {error}")))?;
+        next = (directory != ceiling).then(|| directory.parent()).flatten();
+        // An exact source grant still permits a standalone document. These probes may
+        // only enter directories whose manifest the caller would be allowed to open.
+        if let Err(error) = options
+            .policies
+            .check_asset(&manifest, SourceSpan::default())
+        {
+            if options.manifest.is_some() {
+                return Err(error);
             }
+            continue;
+        }
+        let absent = || {
+            invalid(
+                SourceSpan::default(),
+                format!("E601: active package manifest `{manifest}` is unavailable"),
+            )
         };
-        state.files.insert(path.to_owned(), index);
-        Some(state.ready.get(index?)?.snapshot.bytes().to_vec())
-    }
-}
-
-impl ProviderPackage<'_, '_> {
-    fn read_source(
-        &self,
-        state: &mut ProviderReads<'_>,
-        name: &str,
-    ) -> Result<Option<usize>, BlueprintError> {
-        const MAX_SOURCE_FILES: usize = 256;
-        let span = SourceSpan::default();
-        if state.files.len() >= MAX_SOURCE_FILES {
-            return Err(invalid(span, "source file limit exceeded"));
+        let discovery = state.discover(&directory);
+        state.watch_manifest(&directory, &manifest, &discovery);
+        match discovery {
+            AssetDiscovery::Unsupported if options.manifest.is_none() && incomplete.is_none() => {
+                break;
+            }
+            AssetDiscovery::Unsupported if options.manifest.is_none() => continue,
+            AssetDiscovery::Unsupported => return Err(absent()),
+            AssetDiscovery::Pending => {
+                state.note_pending(manifest);
+                return Ok(None);
+            }
+            AssetDiscovery::Entries(entries) => {
+                if let Some(error) = manifest_case_error(&directory, &entries) {
+                    return Err(error);
+                }
+                if entries.iter().any(|entry| entry == MANIFEST_FILENAME) {
+                    match state.fetch(&manifest)? {
+                        AssetStatus::Ready { .. } => {
+                            return Ok(Some(PackageMode::package(
+                                directory, ceiling, manifest, roots,
+                            )));
+                        }
+                        AssetStatus::Pending => return Ok(None),
+                        AssetStatus::NotFound => return Err(absent()),
+                        AssetStatus::Error(message) => {
+                            return Err(invalid(
+                                SourceSpan::default(),
+                                format!("{manifest}: {message}"),
+                            ));
+                        }
+                    }
+                }
+            }
+            AssetDiscovery::Absent => {}
+            AssetDiscovery::Partial(entries) => {
+                if let Some(error) = manifest_case_error(&directory, &entries) {
+                    return Err(error);
+                }
+                if entries.iter().any(|entry| entry == MANIFEST_FILENAME) {
+                    return Err(invalid(
+                        SourceSpan::default(),
+                        format!(
+                            "{manifest}: fret.toml was discovered, but another asset provider cannot list this directory"
+                        ),
+                    ));
+                }
+                incomplete.get_or_insert(manifest.clone());
+            }
+            AssetDiscovery::Denied(message) | AssetDiscovery::Failed(message) => {
+                return Err(invalid(
+                    SourceSpan::default(),
+                    format!("{manifest}: {message}"),
+                ));
+            }
         }
-        let uri = state
-            .provider
-            .package_roots()
-            .resolve(&format!("{}{name}.fret", self.prefix))
-            .map_err(|error| invalid(span, error.to_string()))?;
-        self.policies.check_asset(&uri, span)?;
-        match poll_asset(state.provider, &uri) {
-            AssetStatus::Ready { bytes, rev } => {
-                let index = state.ready.len();
-                let file_id = index as u32;
-                let snapshot = state.sources.retain_revision(&uri, rev, bytes);
-                let declarations = source_metadata(&snapshot, file_id, self.limits)?;
-                state.ready.push(ReadySource {
-                    dependency: AssetDependency {
-                        uri,
-                        rev,
-                        file_id,
-                        namespace: Default::default(),
-                        projection: ImportProjection {
-                            activation: None,
-                            imports: Vec::new(),
-                        },
-                    },
-                    snapshot,
-                    declarations,
-                });
-                Ok(Some(index))
-            }
-            AssetStatus::Pending => {
-                state.pending.push(uri);
-                Ok(None)
-            }
-            AssetStatus::NotFound => {
-                Err(invalid(span, format!("source module `{uri}` is missing")))
-            }
-            AssetStatus::Error(message) => Err(invalid(span, format!("{uri}: {message}"))),
+        if options.manifest.is_some() {
+            return Err(absent());
         }
     }
+    if let Some(manifest) = incomplete {
+        return Err(invalid(
+            SourceSpan::default(),
+            format!("{manifest}: an asset provider cannot complete package discovery"),
+        ));
+    }
+    Ok(document())
 }

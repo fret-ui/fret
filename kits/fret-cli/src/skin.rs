@@ -6,7 +6,7 @@ use std::{
 };
 
 use fret_data::{
-    asset::{AssetProvider, AssetUri, LoadOutcome, load_blueprint},
+    asset::{AssetProvider, AssetUri, LoadOutcome},
     patch::CompiledModule,
     runtime::FretBundle,
 };
@@ -85,7 +85,7 @@ pub(super) fn check_suite(
             options,
         )?;
     } else {
-        match load_blueprint(provider, uri) {
+        match crate::files::load_blueprint(provider, uri, options.catalog.tags()) {
             Ok(LoadOutcome::Ready(blueprint)) => {
                 let (compiled, diagnostics) =
                     check::inspect_blueprint(&blueprint, provider, &options.catalog);

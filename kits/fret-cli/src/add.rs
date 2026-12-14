@@ -816,7 +816,9 @@ mod tests {
         );
         assert_eq!(
             package_roots(&PinnedDirectory::new(root).unwrap()).unwrap()["@sample/hello"].path(),
-            root.canonicalize().unwrap().join("vendor/sample/hello")
+            dunce::canonicalize(root)
+                .unwrap()
+                .join("vendor/sample/hello")
         );
         let bytes = fs::read(root.join(FRET_LOCK_FILE)).unwrap();
         serde_json::from_slice::<Value>(&bytes).unwrap()["installs"][0]["source"].clone()

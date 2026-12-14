@@ -1,15 +1,17 @@
 use fret_core::{
-    UiTree,
+    NodeKind, NodeStyle, UiTree,
     layout::{LayoutPass, Length, ViewportMetrics},
 };
 use fret_data::asset::{
-    AssetBytes, AssetProvider, AssetRef, AssetStatus, AssetUri, LoadOutcome, load_blueprint,
-    load_blueprint_with_sources,
+    AssetBytes, AssetDirectory, AssetDiscovery, AssetLoadMode, AssetLoader, AssetLoaderConfig,
+    AssetProvider, AssetRef, AssetStatus, AssetUri, AssetWatches, LoadOutcome, MemoryAssetProvider,
+    PackageRoots, load_blueprint, load_blueprint_with_sources,
 };
+use fret_data::hot_reload::{LiveBlueprint, ReloadOutcome};
 use fret_data::patch::{mount_blueprint, patch_blueprint};
 use fret_data::{DataStore, SourceStore, UiBlueprint, UiValue};
 use fret_render::Color;
-use std::{fmt::Write, sync::Arc};
+use std::{collections::BTreeSet, fmt::Write, sync::Arc};
 
 #[test]
 fn deserialized_asset_references_obey_the_parser_contract() {
@@ -1041,4 +1043,573 @@ export component Main() { text(f"{score}") }
         );
         assert_eq!(provider.fetched, ["root.fret", "peer.fret"]);
     }
+}
+
+fn put_asset(provider: &mut MemoryAssetProvider, uri: &str, text: &str) {
+    provider
+        .insert(uri, AssetBytes::Shared(text.as_bytes().into()))
+        .unwrap();
+}
+
+fn discovered(provider: &mut dyn AssetProvider, uri: &AssetUri) -> UiBlueprint {
+    let LoadOutcome::Ready(blueprint) = load_blueprint(provider, uri).unwrap() else {
+        panic!("expected ready package {uri}");
+    };
+    blueprint
+}
+
+fn app_manifest(entry: &str) -> String {
+    format!("[package]\nname = 'sample'\nversion = '1.0.0'\nrole = 'app'\nentry = '{entry}'\n")
+}
+
+#[test]
+fn discovery_uses_real_entry_exports_resources_and_separate_metadata_watches() {
+    let mut roots = PackageRoots::new();
+    roots.insert_library("@sample/labels").unwrap();
+    roots
+        .set_package_directory("@sample/labels", "labels")
+        .unwrap();
+    let mut assets = MemoryAssetProvider::new(roots);
+    put_asset(
+        &mut assets,
+        "workspace/app/src/ignored.fret",
+        "this is not the manifest entry",
+    );
+    put_asset(
+        &mut assets,
+        "workspace/app/fret.toml",
+        &format!(
+            "{}\n[dependencies]\n'@sample/labels' = {{ path = '../../labels' }}\n[assets]\ninclude = ['assets/*.wav']\n[i18n]\ncanonical = 'locales/en.ftl'\n",
+            app_manifest("src/main.fret"),
+        ),
+    );
+    put_asset(
+        &mut assets,
+        "workspace/app/src/main.fret",
+        r#"@fret(1)
+import { Label } from "@sample/labels"
+export component Main() { Label() }
+"#,
+    );
+    put_asset(
+        &mut assets,
+        "workspace/app/locales/en.ftl",
+        "heading = Ready\n",
+    );
+    put_asset(
+        &mut assets,
+        "workspace/app/assets/click.wav",
+        "RIFF0000WAVE",
+    );
+    put_asset(
+        &mut assets,
+        "@sample/labels/fret.toml",
+        r#"[package]
+name = "@sample/labels"
+version = "1.0.0"
+role = "library"
+[exports]
+"." = "src/label.fret"
+"#,
+    );
+    put_asset(
+        &mut assets,
+        "@sample/labels/src/label.fret",
+        "@fret(1)\nexport component Label() { text(\"Library\") }\n",
+    );
+    let uri = AssetUri::new("workspace/app/src/ignored.fret").unwrap();
+    let blueprint = discovered(&mut assets, &uri);
+    assert_eq!(
+        blueprint.package_manifest().unwrap().as_str(),
+        "workspace/app/fret.toml"
+    );
+    assert_eq!(blueprint.dependencies.len(), 2);
+    assert_eq!(blueprint.source_snapshots.len(), 2);
+    assert!(
+        blueprint
+            .dependencies
+            .iter()
+            .all(|dep| dep.uri.as_str().ends_with(".fret"))
+    );
+    let files = blueprint.asset_watches().files();
+    for name in [
+        "workspace/app/fret.toml",
+        "workspace/app/fret.lock",
+        "workspace/app/locales/en.ftl",
+        "workspace/app/assets/click.wav",
+        "@sample/labels/fret.toml",
+    ] {
+        assert!(files.contains(&AssetUri::new(name).unwrap()), "{name}");
+    }
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mount = mount_blueprint(&mut tree, &mut store, blueprint, "Main", None).unwrap();
+    assert_eq!(
+        tree.text_content(tree.children(mount.root())[0])
+            .unwrap()
+            .as_str(),
+        "Library"
+    );
+    put_asset(
+        &mut assets,
+        "@sample/labels/fret.toml",
+        r#"[package]
+name = "@sample/labels"
+version = "1.0.0"
+role = "library"
+[exports]
+"./private" = "src/label.fret"
+"#,
+    );
+    let error = load_blueprint(&mut assets, &uri).unwrap_err();
+    assert!(error.message.starts_with("E603:"), "{error}");
+}
+
+#[test]
+fn discovery_case_mismatch_never_falls_back_to_a_document() {
+    for name in ["Fret.toml", "FRET.TOML", "Fret.lock"] {
+        let mut assets = MemoryAssetProvider::default();
+        put_asset(
+            &mut assets,
+            "app/src/main.fret",
+            "@fret(1)\nexport component Main() { row {} }\n",
+        );
+        put_asset(
+            &mut assets,
+            &format!("app/{name}"),
+            &app_manifest("src/main.fret"),
+        );
+        let uri = AssetUri::new("app/src/main.fret").unwrap();
+        let mut watches = AssetWatches::default();
+        let error = AssetLoader::new(&mut assets, &mut SourceStore::default())
+            .load_with_watches(&uri, &mut watches)
+            .unwrap_err();
+        assert!(error.message.starts_with("E601:"), "{error}");
+        assert!(error.message.contains(name), "{error}");
+        assert!(
+            watches
+                .directories()
+                .contains(&AssetDirectory::new(&PackageRoots::new(), "app").unwrap())
+        );
+    }
+}
+
+#[test]
+fn discovery_scope_ceiling_and_explicit_document_mode_preserve_drafts() {
+    let mut assets = MemoryAssetProvider::default();
+    put_asset(&mut assets, "fret.toml", "malformed parent manifest");
+    put_asset(
+        &mut assets,
+        "draft/src/main.fret",
+        "@fret(1)\nexport component Main() { row {} }\n",
+    );
+    let roots = PackageRoots::new();
+    let uri = AssetUri::new("draft/src/main.fret").unwrap();
+    let ceiling = AssetDirectory::new(&roots, "draft").unwrap();
+    let config = AssetLoaderConfig::default().with_discovery_ceiling(ceiling);
+    let LoadOutcome::Ready(blueprint) = AssetLoader::new(&mut assets, &mut SourceStore::default())
+        .with_config(config)
+        .load(&uri)
+        .unwrap()
+    else {
+        panic!("expected a bounded draft");
+    };
+    assert!(blueprint.package_manifest().is_none());
+    assert!(
+        !blueprint
+            .asset_watches()
+            .files()
+            .contains(&AssetUri::new("fret.toml").unwrap())
+    );
+    assert!(load_blueprint(&mut assets, &uri).is_err());
+    let config = AssetLoaderConfig::default().with_load_mode(AssetLoadMode::Document);
+    let LoadOutcome::Ready(blueprint) = AssetLoader::new(&mut assets, &mut SourceStore::default())
+        .with_config(config)
+        .load(&uri)
+        .unwrap()
+    else {
+        panic!("expected an explicit document");
+    };
+    assert!(blueprint.asset_watches().directories().is_empty());
+    for name in ["@sample/kit/src/main.fret", "asset://scene/src/main.fret"] {
+        put_asset(
+            &mut assets,
+            name,
+            "@fret(1)\nexport component Main() { row {} }\n",
+        );
+        let blueprint = discovered(&mut assets, &AssetUri::new(name).unwrap());
+        assert!(blueprint.package_manifest().is_none());
+        assert!(blueprint.asset_watches().directories().iter().all(|dir| {
+            dir.as_str().starts_with("@sample/kit") || dir.as_str().starts_with("asset://scene")
+        }));
+    }
+}
+
+struct DiscoveryProbe {
+    assets: MemoryAssetProvider,
+    result: Option<AssetDiscovery>,
+    queried: Vec<AssetDirectory>,
+    fetched: Vec<String>,
+}
+
+impl DiscoveryProbe {
+    fn new() -> Self {
+        Self {
+            assets: MemoryAssetProvider::default(),
+            result: None,
+            queried: Vec::new(),
+            fetched: Vec::new(),
+        }
+    }
+}
+
+impl AssetProvider for DiscoveryProbe {
+    fn discover(&mut self, directory: &AssetDirectory) -> AssetDiscovery {
+        self.queried.push(directory.clone());
+        self.result
+            .clone()
+            .unwrap_or_else(|| self.assets.discover(directory))
+    }
+
+    fn fetch(&mut self, uri: &str) -> AssetStatus {
+        self.fetched.push(uri.into());
+        self.assets.fetch(uri)
+    }
+
+    fn revision(&self, uri: &str) -> Option<u64> {
+        self.assets.revision(uri)
+    }
+}
+
+#[test]
+fn unknown_tag_does_not_fetch_unrelated_pending_import_candidates() {
+    struct PendingCandidate(DiscoveryProbe);
+    impl AssetProvider for PendingCandidate {
+        fn discover(&mut self, directory: &AssetDirectory) -> AssetDiscovery {
+            self.0.discover(directory)
+        }
+
+        fn fetch(&mut self, uri: &str) -> AssetStatus {
+            if uri == "app/src/unrelated.fret" {
+                self.0.fetched.push(uri.into());
+                return AssetStatus::Pending;
+            }
+            self.0.fetch(uri)
+        }
+
+        fn revision(&self, uri: &str) -> Option<u64> {
+            self.0.revision(uri)
+        }
+    }
+    let mut provider = PendingCandidate(DiscoveryProbe::new());
+    put_asset(
+        &mut provider.0.assets,
+        "app/fret.toml",
+        &app_manifest("src/main.fret"),
+    );
+    put_asset(
+        &mut provider.0.assets,
+        "app/src/main.fret",
+        "@fret(1)\nexport component Main() { MissingCard() }\n",
+    );
+    put_asset(
+        &mut provider.0.assets,
+        "app/src/unrelated.fret",
+        "@fret(1)\nexport component MissingCard() { row }\n",
+    );
+    let uri = AssetUri::new("app/src/main.fret").unwrap();
+    let error = load_blueprint(&mut provider, &uri).unwrap_err();
+    assert!(error.message.starts_with("E202:"), "{error}");
+    assert!(
+        !provider
+            .0
+            .fetched
+            .iter()
+            .any(|uri| uri.ends_with("unrelated.fret"))
+    );
+}
+
+#[test]
+fn unsupported_composite_layer_cannot_hide_a_manifest() {
+    use fret_data::asset::CompositeAssetProvider;
+    let known = || {
+        let mut assets = MemoryAssetProvider::default();
+        put_asset(&mut assets, "app/fret.toml", &app_manifest("src/main.fret"));
+        put_asset(
+            &mut assets,
+            "app/src/main.fret",
+            "@fret(1)\nexport component Main() { row }\n",
+        );
+        assets
+    };
+    let uri = AssetUri::new("app/src/main.fret").unwrap();
+    let first = load_blueprint(
+        &mut CompositeAssetProvider::new(known(), Provider::new([])).unwrap(),
+        &uri,
+    )
+    .unwrap_err();
+    let second = load_blueprint(
+        &mut CompositeAssetProvider::new(Provider::new([]), known()).unwrap(),
+        &uri,
+    )
+    .unwrap_err();
+    for error in [first, second] {
+        assert!(
+            error.message.contains("fret.toml was discovered"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn discovery_distinguishes_unsupported_pending_denied_failed_and_absent() {
+    let uri = AssetUri::new("src/main.fret").unwrap();
+    for result in [
+        AssetDiscovery::Unsupported,
+        AssetDiscovery::Absent,
+        AssetDiscovery::Entries(Vec::new()),
+    ] {
+        let mut provider = DiscoveryProbe::new();
+        put_asset(
+            &mut provider.assets,
+            uri.as_str(),
+            "@fret(1)\nexport component Main() { row {} }\n",
+        );
+        provider.result = Some(result.clone());
+        let blueprint = discovered(&mut provider, &uri);
+        assert!(blueprint.package_manifest().is_none());
+        assert_eq!(
+            blueprint.asset_watches().directories().is_empty(),
+            result == AssetDiscovery::Unsupported
+        );
+    }
+    for result in [
+        AssetDiscovery::Pending,
+        AssetDiscovery::Denied("denied discovery".into()),
+        AssetDiscovery::Failed("failed discovery".into()),
+    ] {
+        let mut provider = DiscoveryProbe::new();
+        provider.result = Some(result.clone());
+        let mut watches = AssetWatches::default();
+        let loaded = AssetLoader::new(&mut provider, &mut SourceStore::default())
+            .load_with_watches(&uri, &mut watches);
+        if result == AssetDiscovery::Pending {
+            assert!(matches!(loaded.unwrap(), LoadOutcome::Pending { .. }));
+        } else {
+            assert!(loaded.is_err());
+        }
+        assert!(provider.fetched.is_empty());
+        assert_eq!(watches.directories().len(), 1);
+        assert!(
+            watches
+                .files()
+                .contains(&AssetUri::new("src/fret.toml").unwrap())
+        );
+    }
+}
+
+#[test]
+fn discovery_bounds_and_deduplicates_provider_work() {
+    let mut provider = DiscoveryProbe::new();
+    let manifest = format!(
+        "{}\n[assets]\ninclude = ['assets/*.wav']\n",
+        app_manifest("src/main.fret")
+    );
+    put_asset(&mut provider.assets, "app/fret.toml", &manifest);
+    put_asset(
+        &mut provider.assets,
+        "app/src/main.fret",
+        "@fret(1)\nexport component Main() { row {} }\n",
+    );
+    put_asset(&mut provider.assets, "app/assets/click.wav", "RIFF0000WAVE");
+    let uri = AssetUri::new("app/src/main.fret").unwrap();
+    discovered(&mut provider, &uri);
+    assert_eq!(
+        provider.queried.len(),
+        provider.queried.iter().collect::<BTreeSet<_>>().len()
+    );
+    assert_eq!(
+        provider.fetched.len(),
+        provider.fetched.iter().collect::<BTreeSet<_>>().len()
+    );
+    provider.result = Some(AssetDiscovery::Entries(
+        (0..=AssetDiscovery::MAX_ENTRIES)
+            .map(|index| format!("file{index}"))
+            .collect(),
+    ));
+    provider.fetched.clear();
+    let error = load_blueprint(&mut provider, &uri).unwrap_err();
+    assert!(error.message.contains("entry limit"), "{error}");
+    assert!(provider.fetched.is_empty());
+    provider.result = Some(AssetDiscovery::Absent);
+    provider.queried.clear();
+    let uri = AssetUri::new(&format!("{}main.fret", "part/".repeat(65))).unwrap();
+    let error = load_blueprint(&mut provider, &uri).unwrap_err();
+    assert!(error.message.contains("ancestor limit"), "{error}");
+    assert_eq!(provider.queried.len(), 64);
+    assert!(provider.fetched.is_empty());
+}
+
+#[test]
+fn manifest_creation_edit_deletion_and_pending_recover_without_replacing_the_mount() {
+    let uri = AssetUri::new("app/src/main.fret").unwrap();
+    let manifest_uri = AssetUri::new("app/fret.toml").unwrap();
+    let directory = AssetDirectory::new(&PackageRoots::new(), "app").unwrap();
+    let mut provider = DiscoveryProbe::new();
+    put_asset(
+        &mut provider.assets,
+        uri.as_str(),
+        "@fret(1)\nexport component Main() { text &label(\"Draft\") }\n",
+    );
+    let blueprint = discovered(&mut provider, &uri);
+    let mut live = LiveBlueprint::new(uri, &blueprint);
+    assert!(live.watches(&manifest_uri));
+    assert!(live.watches_directory(&directory));
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut mount = mount_blueprint(&mut tree, &mut store, blueprint, "Main", None).unwrap();
+    let root = mount.root();
+    let label = mount.named_node("label").unwrap();
+    let surface = tree.spawn(NodeKind::Box, NodeStyle::default());
+    tree.append_child(surface, root).unwrap();
+    let expected = app_manifest("src/selected.fret");
+    put_asset(&mut provider.assets, manifest_uri.as_str(), &expected);
+    put_asset(
+        &mut provider.assets,
+        "app/src/selected.fret",
+        "@fret(1)\nexport component Main() { text &label(\"Package\") }\n",
+    );
+    assert_eq!(
+        live.reload(&mut provider, &mut tree, surface, &mut store, &mut mount)
+            .unwrap(),
+        ReloadOutcome::Applied
+    );
+    assert_eq!(mount.root(), root);
+    assert_eq!(
+        tree.text_content(mount.named_node("label").unwrap())
+            .unwrap()
+            .as_str(),
+        "Package"
+    );
+    assert!(live.watched_uris().any(|uri| uri == &manifest_uri));
+    put_asset(&mut provider.assets, manifest_uri.as_str(), "[package\n");
+    assert!(
+        live.reload(&mut provider, &mut tree, surface, &mut store, &mut mount)
+            .is_err()
+    );
+    assert_eq!(mount.root(), root);
+    assert_eq!(
+        tree.text_content(mount.named_node("label").unwrap())
+            .unwrap()
+            .as_str(),
+        "Package"
+    );
+    put_asset(&mut provider.assets, manifest_uri.as_str(), &expected);
+    provider.result = Some(AssetDiscovery::Pending);
+    assert_eq!(
+        live.reload(&mut provider, &mut tree, surface, &mut store, &mut mount)
+            .unwrap(),
+        ReloadOutcome::Pending
+    );
+    assert!(live.watches(&manifest_uri));
+    assert_eq!(mount.root(), root);
+    provider.result = None;
+    assert_eq!(
+        live.reload(&mut provider, &mut tree, surface, &mut store, &mut mount)
+            .unwrap(),
+        ReloadOutcome::Applied
+    );
+    let package_label = mount.named_node("label").unwrap();
+    provider.assets.remove(manifest_uri.as_str()).unwrap();
+    let error = live
+        .reload(&mut provider, &mut tree, surface, &mut store, &mut mount)
+        .unwrap_err();
+    assert!(error.to_string().contains("E601"), "{error}");
+    assert_eq!(mount.root(), root);
+    assert_eq!(mount.named_node("label"), Some(package_label));
+    assert_eq!(
+        tree.text_content(package_label).unwrap().as_str(),
+        "Package"
+    );
+    put_asset(&mut provider.assets, manifest_uri.as_str(), &expected);
+    assert_eq!(
+        live.reload(&mut provider, &mut tree, surface, &mut store, &mut mount)
+            .unwrap(),
+        ReloadOutcome::Applied
+    );
+    assert_eq!(mount.named_node("label"), Some(package_label));
+    let config = AssetLoaderConfig::default().with_load_mode(AssetLoadMode::Document);
+    live = live.with_load_config(config);
+    provider.assets.remove(manifest_uri.as_str()).unwrap();
+    assert_eq!(
+        live.reload(&mut provider, &mut tree, surface, &mut store, &mut mount)
+            .unwrap(),
+        ReloadOutcome::Applied
+    );
+    assert_eq!(mount.root(), root);
+    assert_eq!(
+        tree.text_content(mount.named_node("label").unwrap())
+            .unwrap()
+            .as_str(),
+        "Draft"
+    );
+    assert!(tree.kind(label).is_none() || mount.named_node("label") == Some(label));
+}
+
+#[test]
+fn failed_publication_retains_mounted_provenance_and_candidate_recovery_watches() {
+    let uri = AssetUri::new("app/src/main.fret").unwrap();
+    let mut assets = MemoryAssetProvider::default();
+    put_asset(
+        &mut assets,
+        uri.as_str(),
+        "@fret(1)\nexport component Main() { row &content {} }\n",
+    );
+    let blueprint = discovered(&mut assets, &uri);
+    let mut live = LiveBlueprint::new(uri, &blueprint);
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut mount = mount_blueprint(&mut tree, &mut store, blueprint, "Main", None).unwrap();
+    let root = mount.root();
+    let content = mount.named_node("content").unwrap();
+    let surface = tree.spawn(NodeKind::Box, NodeStyle::default());
+    tree.append_child(surface, root).unwrap();
+    put_asset(
+        &mut assets,
+        "app/fret.toml",
+        &app_manifest("src/candidate.fret"),
+    );
+    put_asset(
+        &mut assets,
+        "app/src/candidate.fret",
+        "@fret(1)\nexport component Main() { col &candidate {} }\n",
+    );
+    assert!(
+        live.reload_with(
+            &mut assets,
+            &mut tree,
+            surface,
+            &mut store,
+            &mut mount,
+            |_, _, _, _| {
+                Err(fret_data::BlueprintError::new(
+                    Default::default(),
+                    "publication rejected",
+                ))
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(mount.root(), root);
+    assert_eq!(mount.named_node("content"), Some(content));
+    assert!(live.watches(&AssetUri::new("app/src/candidate.fret").unwrap()));
+    assert!(live.watches_directory(&AssetDirectory::new(&PackageRoots::new(), "app").unwrap()));
+    assets.remove("app/fret.toml").unwrap();
+    assert_eq!(
+        live.reload(&mut assets, &mut tree, surface, &mut store, &mut mount)
+            .unwrap(),
+        ReloadOutcome::Applied
+    );
+    assert_eq!(mount.named_node("content"), Some(content));
+    assert!(!live.watches(&AssetUri::new("app/src/candidate.fret").unwrap()));
 }

@@ -8,6 +8,7 @@ pub(crate) mod i18n;
 mod library_api;
 pub(crate) mod nodes;
 mod pattern;
+pub(crate) mod projection;
 pub(crate) mod resources;
 pub(crate) mod skin;
 pub(crate) mod structure;
@@ -193,6 +194,7 @@ struct Site {
     owner: u16,
     scope: Scope,
     pseudo: bool,
+    reach: Option<projection::Reach>,
 }
 
 impl Site {
@@ -220,6 +222,12 @@ pub(crate) struct Owner {
     pub(crate) name: String,
     pub(crate) node: SyntaxNode,
     pub(crate) entry_names: Vec<String>,
+}
+
+impl Owner {
+    pub(crate) fn origin(&self) -> projection::Origin {
+        (self.module, self.node.range().start)
+    }
 }
 
 #[derive(Debug)]
@@ -271,6 +279,7 @@ pub(crate) struct Checked {
     pub(crate) bus: HostBus,
     pub(crate) admission: StaticAdmissionSummary,
     pub(crate) structure: Structure,
+    references: BTreeMap<projection::Reach, BTreeSet<projection::Origin>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -292,6 +301,7 @@ struct Checker<'a> {
     fs: &'a dyn PackageFs,
     profile: &'a MountProfile,
     catalogs: &'a PackageCatalogs,
+    import_suggestions: crate::linker::ImportSuggestions,
     role: PackageRole,
     active_modules: Vec<usize>,
     checked: Checked,
@@ -359,12 +369,12 @@ pub(crate) fn check(
         structure,
     );
     checker.diagnostics = diagnostics;
+    checker.check_declaration_tags();
     checker.load_resources();
     checker.collect_tokens();
     checker.check_all();
     checker.check_library_dags();
     checker.check_output_cycles();
-    checker.finish_resources();
     let mut library = library_api::LibraryContracts::default();
     let component_contracts = checker.collect_component_contracts(
         reflect_contracts,
@@ -420,6 +430,7 @@ impl<'a> Checker<'a> {
             fs,
             profile,
             catalogs,
+            import_suggestions: crate::linker::ImportSuggestions::default(),
             role,
             active_modules,
             checked: Checked {
@@ -704,7 +715,7 @@ impl<'a> Checker<'a> {
             .types
             .resolve(self.program, site.module, ast, &env.subst);
         let ty = self.type_result(result, site, ast.syntax())?;
-        if self.role == PackageRole::Mod && self.checked.types.taint(ty) != Taint::Public {
+        if self.mod_site(site) && self.checked.types.taint(ty) != Taint::Public {
             self.error(
                 site,
                 ast.syntax(),
@@ -776,7 +787,29 @@ impl<'a> Checker<'a> {
             node: syntax.clone(),
             entry_names: Vec::new(),
         });
-        Some(Site { owner, ..site })
+        Some(Site {
+            owner,
+            reach: Some(projection::Reach::Owner(owner)),
+            ..site
+        })
+    }
+
+    fn reference_origin(&mut self, site: Site, module: usize, node: &SyntaxNode) {
+        if let Some(reach) = site.reach {
+            self.checked
+                .references
+                .entry(reach)
+                .or_default()
+                .insert((module, node.range().start));
+        }
+    }
+
+    fn mod_site(&self, site: Site) -> bool {
+        self.role == PackageRole::Mod
+            && (self.program.modules[site.module].package == self.program.root
+                || matches!(site.reach, Some(projection::Reach::Owner(owner))
+                    if self.checked.owners.get(usize::from(owner)).is_some_and(|owner|
+                        self.program.modules[owner.module].package == self.program.root)))
     }
 
     fn emit_style_value(&mut self, site: Site, node: &SyntaxNode, name: &str, value: Expr) {

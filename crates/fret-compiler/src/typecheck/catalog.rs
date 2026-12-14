@@ -16,7 +16,7 @@ pub(super) enum PropertyInput<'a> {
 impl Checker<'_> {
     pub(super) fn catalog_control(&self, module: usize, tag: &str) -> Option<ControlId> {
         self.catalogs
-            .resolve(self.program.modules.get(module)?.package, tag)
+            .resolve_tag(self.program.modules.get(module)?.package, tag)
     }
 
     pub(super) fn root_controller(
@@ -25,14 +25,16 @@ impl Checker<'_> {
         component: &ast::Component,
     ) -> Option<RootController> {
         let declared = RootController::declared(component)?;
-        if declared != RootController::Host {
+        if !matches!(declared, RootController::Host(_)) {
             return Some(declared);
         }
-        let tag = name(&component.wraps()?.controller()?);
-        Some(
-            self.catalog_control(module, &tag)
-                .map_or(declared, RootController::Catalog),
-        )
+        let controller = component.wraps()?.controller()?;
+        let range = controller.syntax().range();
+        let package = self.program.modules.get(module)?.package;
+        Some(self.catalogs.resolve(package, &name(&controller)).map_or(
+            RootController::Host(Some((module, range.start, range.end))),
+            RootController::Catalog,
+        ))
     }
 
     pub(super) fn catalog_property(

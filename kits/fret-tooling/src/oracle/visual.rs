@@ -5,7 +5,10 @@ use fret_core::{
 };
 use fret_render::{Affine2d, BoxShadow, Color, PixelSnap, Rect};
 
-use super::{CoverageLimit, Measurements, OracleFinding, OracleStatus, OracleVerdict};
+use super::{
+    CoverageLimit, Measurements, OracleFinding, OracleStatus, OracleVerdict,
+    interactive::SeatTarget,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct IndicatorPaint {
@@ -87,15 +90,16 @@ struct Evidence {
 /// The fixture backdrop, when known, must be opaque and in linear light.
 pub fn inspect_focus(
     tree: &UiTree,
-    root: NodeId,
+    root: impl Into<SeatTarget>,
     surface: Rect,
     baseline: &FocusBaseline,
     paint: &PaintCache,
     backdrop: Color,
 ) -> Option<OracleFinding> {
-    let target = tree.focused()?;
+    let SeatTarget { node: root, seat } = root.into();
+    let target = tree.focused_for_seat(seat)?;
     if tree.interaction_root(target) != root
-        || !tree.focus_visible()
+        || !tree.focus_visible_for_seat(seat)
         || tree
             .semantic_flags(target)
             .intersects(SemanticsFlags::AGENT_HIDDEN | SemanticsFlags::DEBUG_OVERLAY)

@@ -4,6 +4,12 @@ Add both `fret-derive` and `fret-data` to the consuming crate.
 
 ## Typed view models
 
+Enable `fret-data`'s `source` feature when compiling Fret source as in this example.
+
+```bash
+cargo add fret-data --features source
+```
+
 Derive `UiViewModel` on a concrete named struct to publish host-owned externs for a
 HUD or fixed panel. The generated snapshot stores typed keys and the last synchronized
 Rust field values.
@@ -134,6 +140,18 @@ Nest other derived models, `Option<T>`, `Vec<T>`, and `HashMap<K, V>` or
 `fret_data::reflect::map_entry_path`; numeric keys use their decimal strings.
 Absent options read as `UiValue::Null`, and a present option shares the path of its
 payload. Inserting an optional payload or appending a list item uses its `Default`.
+`Option<Option<T>>` is rejected because `None` and `Some(None)` both encode as
+`UiValue::Null`.
+
+```compile_fail
+use fret_derive::UiReflect;
+
+#[derive(UiReflect)]
+struct Model {
+    samples: Vec<Option<::core::option::Option<i64>>>,
+}
+```
+
 Whole-collection reads and writes support `UiValue` snapshots for structural undo.
 A record with skipped or read-only fields supports individual field access but not
 whole-record snapshots, which could otherwise overwrite hidden or protected state.

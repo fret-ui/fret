@@ -180,15 +180,11 @@ impl Checker<'_> {
                 self.match_expression(site, env, &m, want.map(ExprHint::Type))?
             }
             ast::Expr::Handle(h) => {
-                if self.role == PackageRole::Mod || !site.host_allowed() {
+                if self.mod_site(site) || !site.host_allowed() {
                     self.error(
                         site,
                         &syntax,
-                        if self.role == PackageRole::Mod {
-                            "E507"
-                        } else {
-                            "E416"
-                        },
+                        if self.mod_site(site) { "E507" } else { "E416" },
                         "a live node handle is forbidden here",
                     );
                 }
@@ -596,7 +592,7 @@ impl Checker<'_> {
                 return None;
             }
         };
-        if self.role == PackageRole::Mod && matches!(suffix, "vw" | "vh" | "vmin" | "vmax") {
+        if self.mod_site(site) && matches!(suffix, "vw" | "vh" | "vmin" | "vmax") {
             self.error(site, node, "E613", "viewport units are forbidden in Mods");
         }
         if (matches!(value.ty, TY_LENGTH_ID | TY_SIZE_SPEC_ID | TY_TRACK_SIZE_ID)
@@ -664,6 +660,7 @@ impl Checker<'_> {
                     return Some(constant(TY_U64_ID, u64::from(id)));
                 }
                 K::Tokens | K::Theme | K::Keyframes => {
+                    self.reference_origin(site, module, &node);
                     return Some(constant(TY_U64_ID, blake3_64(decl_name(&node).as_bytes())));
                 }
                 K::ConstDecl | K::PureAlias => return self.global(site, module, &node),
@@ -728,7 +725,7 @@ impl Checker<'_> {
         match site.scope {
             Scope::Keyframes => "E417",
             Scope::Token => "E413",
-            Scope::Const if self.role == PackageRole::Mod => "E507",
+            Scope::Const if self.mod_site(site) => "E507",
             _ => "E416",
         }
     }
@@ -764,7 +761,7 @@ impl Checker<'_> {
                 );
                 return None;
             }
-            if self.role == PackageRole::Mod {
+            if self.mod_site(site) {
                 self.error(
                     site,
                     dot.syntax(),
@@ -1033,6 +1030,7 @@ impl Checker<'_> {
         if let Some(symbol) = self.program.resolve(site.module, &n) {
             let (module, node) = (symbol.module, symbol.node.clone());
             if let Some(decl) = ast::FnDecl::cast(node.clone()) {
+                self.reference_origin(site, module, &node);
                 return self.function(site, env, call, module, &decl);
             }
             if let Some(decl) = ast::Skin::cast(node) {

@@ -230,7 +230,11 @@ pub use typecheck::Taint;
 pub mod contract {
     pub use crate::typecheck::nodes::{
         BUILTIN_PROPERTY_KEYWORDS, COMMON_PROPERTIES, CONTROLLER_KEYWORDS, ELEMENT_PROPERTIES,
-        PropertyAuthoringContext, property_keywords,
+        PropertyAuthoringContext, native_property_allowed, property_keywords,
+    };
+    pub use fret_loader::schema::{
+        AnchorSizeKeyword, AuthoringSchema, ContainerAxisKeyword, DirectiveArgument,
+        DirectiveSchema, DirectiveTarget, QueryField, QueryRoot,
     };
 }
 
@@ -282,6 +286,11 @@ pub struct CompileOutput {
     pub host_types: HostTypes,
     /// Source-only locations for rendered template records, outside the binary image.
     pub node_sources: Vec<NodeSource>,
+    /// Source-only provenance of emitted top-level state and computed owners.
+    pub global_sources: std::collections::BTreeMap<u16, String>,
+    /// Checked declaration spans, in emission order, for static source admission.
+    /// A declaration instantiated more than once contributes once per emitted specialization.
+    pub projected_sources: Vec<ProjectedSource>,
     /// Source-only locations of handler emission arguments, keyed by expression DAG.
     pub emit_sources: Vec<EmitSource>,
     /// Lexically resolved `row_template` string references mapped to ROM entry names.
@@ -357,6 +366,15 @@ pub struct NodeSource {
     pub span: (u32, u32),
 }
 
+/// Source declaration behind one emitted template, skin, keyframe, or override.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectedSource {
+    /// Normalized compiler input path.
+    pub path: String,
+    /// Inclusive start and exclusive end byte offsets of the checked declaration.
+    pub span: (u32, u32),
+}
+
 /// Source-side names indexed by the App's ABI v1 type and action identifiers.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct HostTypes {
@@ -386,7 +404,7 @@ pub fn compile_package(
     workspace: Option<&WorkspaceManifest>,
     opts: &CompileOptions,
 ) -> CompileOutput {
-    compile_package_inner(fs, package_root, workspace, opts, None, false)
+    compile_package_inner(fs, package_root, workspace, opts, None, &[], false)
 }
 
 /// Compiles a package and retains component slot and part contracts for authoring tools.
@@ -397,7 +415,20 @@ pub fn compile_package_with_contracts(
     workspace: Option<&WorkspaceManifest>,
     opts: &CompileOptions,
 ) -> CompileOutput {
-    compile_package_inner(fs, package_root, workspace, opts, None, true)
+    compile_package_inner(fs, package_root, workspace, opts, None, &[], true)
+}
+
+/// Compiles with source contracts and the runtime host's catalog and tag registrations.
+#[must_use]
+pub fn compile_package_with_host_contracts(
+    fs: &dyn PackageFs,
+    package_root: &str,
+    workspace: Option<&WorkspaceManifest>,
+    opts: &CompileOptions,
+    catalog: Option<&catalog::ControlCatalog>,
+    host_tags: &[&str],
+) -> CompileOutput {
+    compile_package_inner(fs, package_root, workspace, opts, catalog, host_tags, true)
 }
 
 /// Compiles a package with a parsed catalog supplied by the host in place of
@@ -410,7 +441,19 @@ pub fn compile_package_with_catalog(
     opts: &CompileOptions,
     catalog: &catalog::ControlCatalog,
 ) -> CompileOutput {
-    compile_package_inner(fs, package_root, workspace, opts, Some(catalog), false)
+    compile_package_inner(fs, package_root, workspace, opts, Some(catalog), &[], false)
+}
+
+/// Compiles a package with the exact custom tag names supplied by its runtime host.
+#[must_use]
+pub fn compile_package_with_host_tags(
+    fs: &dyn PackageFs,
+    package_root: &str,
+    workspace: Option<&WorkspaceManifest>,
+    opts: &CompileOptions,
+    host_tags: &[&str],
+) -> CompileOutput {
+    compile_package_inner(fs, package_root, workspace, opts, None, host_tags, false)
 }
 
 fn compile_package_inner(
@@ -419,6 +462,7 @@ fn compile_package_inner(
     workspace: Option<&WorkspaceManifest>,
     opts: &CompileOptions,
     catalog: Option<&catalog::ControlCatalog>,
+    host_tags: &[&str],
     collect_contracts: bool,
 ) -> CompileOutput {
     let linked = linker::link(fs, package_root, workspace);
@@ -437,7 +481,7 @@ fn compile_package_inner(
     if collect_contracts {
         output.source_links = program.source_links();
     }
-    let (catalogs, diagnostics) = catalog::PackageCatalogs::load(fs, &program, catalog);
+    let (catalogs, diagnostics) = catalog::PackageCatalogs::load(fs, &program, catalog, host_tags);
     output.diagnostics.extend(diagnostics);
     let mut checked = typecheck::check(
         fs,
@@ -483,6 +527,32 @@ fn compile_package_inner(
     {
         return output;
     }
+    if root.manifest.role != PackageRole::Library {
+        output.diagnostics.extend(typecheck::projection::project(
+            &program,
+            &mut checked.checked,
+            root.manifest.role,
+            &opts.mount_profile,
+        ));
+        if output
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error)
+        {
+            return output;
+        }
+    }
+    let Some((font_bytes, texture_bytes)) = checked.checked.resources.atlas_bytes() else {
+        output.diagnostics.push(CompilerDiagnostic::error(
+            "W603",
+            manifest_path(&root.root),
+            None,
+            "decoded assets exceed the ABI atlas byte limit",
+        ));
+        return output;
+    };
+    checked.checked.admission.font_atlas_bytes = font_bytes;
+    checked.checked.admission.texture_atlas_bytes = texture_bytes;
     output.component_contracts = checked.component_contracts;
     output.asset_paths = checked.checked.resources.asset_paths(&program);
     output.material_shaders = std::mem::take(&mut checked.checked.material_shaders)
@@ -516,6 +586,8 @@ fn compile_package_inner(
                 output.abi_snapshot = artifacts.snapshot;
                 output.host_types = artifacts.host_types;
                 output.node_sources = artifacts.node_sources;
+                output.global_sources = artifacts.global_sources;
+                output.projected_sources = artifacts.projected_sources;
                 output.emit_sources = artifacts.emit_sources;
                 output.row_templates = artifacts.row_templates;
                 output.internal_row_entries = artifacts.internal_row_entries;

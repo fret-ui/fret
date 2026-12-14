@@ -333,7 +333,7 @@ fn load_project(
         .manifest_path()
         .ok_or_else(|| format!("no fret.toml found for {label} input"))?;
     if let Some(explicit) = explicit_manifest
-        && manifest.canonicalize()? != explicit.canonicalize()?
+        && dunce::canonicalize(manifest)? != dunce::canonicalize(explicit)?
     {
         return Err(
             format!("the resolved fret.toml does not match the explicit {label} input").into(),

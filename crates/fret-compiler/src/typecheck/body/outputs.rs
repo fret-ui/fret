@@ -135,6 +135,7 @@ impl Checker<'_> {
                 Site {
                     module,
                     owner: 0,
+                    reach: None,
                     scope: Scope::Component,
                     pseudo: false,
                 },

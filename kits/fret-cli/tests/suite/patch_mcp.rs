@@ -632,7 +632,7 @@ fn mcp_rejects_paths_outside_its_workspace_before_reading_or_writing() {
 #[test]
 fn mcp_local_registry_needs_a_directory_strictly_inside_the_workspace() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
+    let root = dunce::canonicalize(temp.path()).unwrap();
     fs::write(root.join("catalog.json"), "malformed registry bytes").unwrap();
     let nested = root.join("local");
     fs::create_dir(&nested).unwrap();

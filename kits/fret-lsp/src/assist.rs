@@ -12,7 +12,10 @@ use fret_syntax::{
 };
 use fret_tooling::{
     ByteSpan,
-    catalog::{TagScope, canonical_descriptor_property, general_descriptor_properties},
+    catalog::{
+        AuthoringSchema, QueryRoot, TagScope, canonical_descriptor_property, descriptor_properties,
+        source_property_key,
+    },
     semantic::{CompletionKind, DocumentIndex, SymbolKind, SymbolSite, deprecation, documentation},
 };
 use tower_lsp_server::ls_types::CompletionItemKind as Item;
@@ -404,6 +407,34 @@ impl Assist<'_> {
                 return Some((replace, self.choices(byte, |symbol| symbol == kind)));
             }
         }
+        if let Some((span, items, suffix)) =
+            self.document
+                .directive_completions(byte, self.catalog, self.scope)
+        {
+            let items = items
+                .into_iter()
+                .map(|item| Candidate {
+                    suffix,
+                    ..Candidate::new(item.label, completion_kind(item.kind), item.detail)
+                })
+                .collect();
+            return Some((span, items));
+        }
+        if let Some((span, fields)) = self.document.container_query_completions(byte) {
+            let items = fields
+                .into_iter()
+                .map(|field| {
+                    let mut item = Candidate::new(
+                        format!("{}.{}", field.root.prefix(), field.name),
+                        Item::FIELD,
+                        field.type_name(),
+                    );
+                    item.documentation = Some(field.description.to_owned());
+                    item
+                })
+                .collect();
+            return Some((span, items));
+        }
         if let Some(query) = ctx(K::Query) {
             let start = ast::token(query, K::Dollar)?.range().end as usize;
             let end = spelling(query).1.end.max(byte);
@@ -521,15 +552,15 @@ impl Assist<'_> {
             } else {
                 let tag = self.tag(&owner)?;
                 let mut names = std::collections::BTreeSet::new();
-                tag.properties
-                    .iter()
-                    .chain(general_descriptor_properties())
-                    .filter(|property| names.insert(property.key.as_str()))
-                    .map(|property| {
-                        let mut choice =
-                            Candidate::new(&property.key, Item::PROPERTY, &property.kind);
+                descriptor_properties(tag)
+                    .filter_map(|property| {
+                        let key = source_property_key(&property.key);
+                        if !names.insert(key.clone()) {
+                            return None;
+                        }
+                        let mut choice = Candidate::new(key, Item::PROPERTY, &property.kind);
                         choice.suffix = ": ";
-                        choice
+                        Some(choice)
                     })
                     .collect()
             };
@@ -643,40 +674,20 @@ impl Assist<'_> {
         let schemas = self.symbols(byte, |kind| {
             matches!(kind, SymbolKind::TokenSchema | SymbolKind::TokenAlias)
         });
-        let mut result: Vec<_> = [
-            (
-                "Viewport metrics",
-                &[
-                    "view.w",
-                    "view.h",
-                    "view.safe_top",
-                    "view.safe_bottom",
-                    "view.safe_start",
-                    "view.safe_end",
-                    "view.hud_scale",
-                    "view.text_a11y_scale",
-                    "view.is_rtl",
-                ][..],
-            ),
-            (
-                "Surface environment",
-                &[
-                    "env.hdr_headroom",
-                    "env.sdr_white_scale",
-                    "env.prefers_reduced_motion",
-                    "env.prefers_high_contrast",
-                    "env.pointer_coarse",
-                    "env.keyboard_inset_bottom",
-                ][..],
-            ),
-        ]
-        .into_iter()
-        .flat_map(|(detail, fields)| {
-            fields
-                .iter()
-                .map(move |&label| Candidate::new(label, Item::FIELD, detail))
-        })
-        .collect();
+        let mut result: Vec<_> = AuthoringSchema::QUERY_FIELDS
+            .iter()
+            .filter(|field| field.root != QueryRoot::Container)
+            .map(|field| {
+                let label = format!(
+                    "{}.{}",
+                    field.root.prefix().trim_start_matches('$'),
+                    field.name
+                );
+                let mut item = Candidate::new(label, Item::FIELD, field.type_name());
+                item.documentation = Some(field.description.to_owned());
+                item
+            })
+            .collect();
         for (root, site) in &schemas {
             let scope = site.symbol().declaration.bytes;
             if let Some(schema) = Candidate::symbol(root.clone(), *site, self.index, self.linked) {

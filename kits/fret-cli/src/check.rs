@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
@@ -6,7 +7,8 @@ use std::{
 use fret_data::{
     BlueprintError, SandboxPolicy, UiBlueprint,
     asset::{
-        AssetProvider, AssetRef, AssetStatus, AssetUri, LoadOutcome, PackageRoots, load_blueprint,
+        AssetDirectory, AssetDiscovery, AssetProvider, AssetRef, AssetStatus, AssetUri,
+        LoadOutcome, PackageRoots,
     },
     patch::CompiledModule,
     schema::DescriptorCatalog,
@@ -21,6 +23,7 @@ use fret_tooling::{
         source_diagnostics,
     },
     project::ProjectCompilation,
+    sandbox::SourceBudget,
     semantic::{DocumentIndex, Projection},
     sha256,
 };
@@ -192,7 +195,8 @@ pub(super) fn inspect(
     schema: bool,
     policy: Option<&SandboxPolicy>,
 ) -> CliResult<Report> {
-    let package = files.compile_target(uris, &BTreeMap::new())?;
+    let budget = policy.map(|_| RefCell::new(SourceBudget::default()));
+    let package = files.compile_target_with_budget(uris, &BTreeMap::new(), budget.as_ref())?;
     let mut assets = crate::ai::ReadSet::new(provider);
     inspect_compilation(
         package.as_ref(),
@@ -205,6 +209,7 @@ pub(super) fn inspect(
             schema,
             policy,
         },
+        budget.as_ref(),
     )
 }
 
@@ -228,13 +233,17 @@ fn inspect_for_fix(
         sources: overlay,
     };
     let mut evidence = crate::ai::ReadSet::new(&mut provider);
-    let package = files.compile_target(uris, overlay)?;
+    let budget = inspection
+        .policy
+        .map(|_| RefCell::new(SourceBudget::default()));
+    let package = files.compile_target_with_budget(uris, overlay, budget.as_ref())?;
     let report = inspect_compilation(
         package.as_ref(),
         files.catalog(),
         &mut evidence,
         uris,
         inspection,
+        budget.as_ref(),
     )?;
     let digest = fret_tooling::sha256(&serde_json::to_vec(&(
         uris.iter().map(AssetUri::as_str).collect::<Vec<_>>(),
@@ -251,6 +260,7 @@ fn inspect_compilation(
     provider: &mut dyn AssetProvider,
     uris: &[AssetUri],
     inspection: Inspection<'_>,
+    budget: Option<&RefCell<SourceBudget>>,
 ) -> CliResult<Report> {
     let Inspection {
         project,
@@ -258,10 +268,68 @@ fn inspect_compilation(
         schema,
         policy,
     } = inspection;
-    if let Some(package) = package {
+    let budget_error = || budget.and_then(|budget| budget.borrow().error().cloned());
+    if let Some(error) = budget_error() {
+        return Ok(Report {
+            diagnostics: vec![error],
+            schema: None,
+        });
+    }
+    let mut limited;
+    let provider = if let Some(budget) = budget {
+        limited = BudgetedAssets { provider, budget };
+        &mut limited as &mut dyn AssetProvider
+    } else {
+        provider
+    };
+    let mut report = if let Some(package) = package {
         inspect_package(package, catalog, provider, uris, entry, schema, policy)
     } else {
         inspect_sources_with_policy(provider, uris, project, catalog, entry, schema, policy)
+    }?;
+    if let Some(error) = budget_error() {
+        report.diagnostics.push(error);
+        report.schema = None;
+    }
+    Ok(report)
+}
+
+struct BudgetedAssets<'a> {
+    provider: &'a mut dyn AssetProvider,
+    budget: &'a RefCell<SourceBudget>,
+}
+
+impl AssetProvider for BudgetedAssets<'_> {
+    fn package_roots(&self) -> &PackageRoots {
+        self.provider.package_roots()
+    }
+
+    fn supports_scheme(&self, scheme: &str) -> bool {
+        self.provider.supports_scheme(scheme)
+    }
+
+    fn discover(&mut self, directory: &AssetDirectory) -> AssetDiscovery {
+        self.provider.discover(directory)
+    }
+
+    fn companion_palette_candidates(&self, package: &str) -> Vec<AssetUri> {
+        self.provider.companion_palette_candidates(package)
+    }
+
+    fn fetch(&mut self, uri: &str) -> AssetStatus {
+        if self.budget.borrow().error().is_none() {
+            let status = self.provider.fetch(uri);
+            if !uri.ends_with(".fret")
+                || !matches!(&status, AssetStatus::Ready { bytes, .. } if !self.budget.borrow_mut().admit(uri, bytes.as_ref().len()))
+            {
+                return status;
+            }
+        }
+        AssetStatus::Error("sandbox raw source budget exceeded".into())
+    }
+
+    fn revision(&self, uri: &str) -> Option<u64> {
+        self.provider.revision(uri)
     }
 }
 
@@ -300,8 +368,8 @@ pub(super) fn inspect_package(
     let mut schema =
         schema.then(|| ProjectSchema::with_catalog(catalog.tags(), catalog.descriptors()));
     if let Some(policy) = policy {
-        diagnostics.extend(fret_tooling::sandbox::preflight_sources(
-            package.sources.values().cloned(),
+        diagnostics.extend(fret_tooling::sandbox::preflight_project(
+            package,
             catalog.tags(),
             policy,
         ));
@@ -322,6 +390,14 @@ pub(super) fn inspect_package(
         });
         match result {
             Ok(manifest) => {
+                if let Some(name) = entry
+                    && package.has_library_entry(name) == Some(false)
+                {
+                    diagnostics.push(Diagnostic::unresolved(
+                        uris.first().map_or("fret.toml", AssetUri::as_str),
+                        format!("unknown component `{name}`"),
+                    ));
+                }
                 if let Some(schema) = &mut schema {
                     schema.add_project(package, manifest.as_ref())?;
                 }
@@ -416,7 +492,7 @@ fn inspect_sources_with_policy(
             fetched: BTreeMap::new(),
             recovery: None,
         };
-        match load_blueprint(&mut assets, uri) {
+        match crate::files::load_blueprint(&mut assets, uri, catalog.tags()) {
             Ok(LoadOutcome::Ready(blueprint)) => {
                 let files: BTreeSet<_> = blueprint
                     .declarations
@@ -452,16 +528,20 @@ fn inspect_sources_with_policy(
     let mut schema = schema.then(|| ProjectSchema::with_catalog(tags, catalog.descriptors()));
     let mut entry_found = entry.is_none();
     for (uri, blueprint) in &candidates {
-        if let Some(policy) = policy {
-            diagnostics.extend(fret_tooling::sandbox::preflight(
-                blueprint, tags, policy, uri,
-            ));
-        }
         let (compiled, items) = inspect_blueprint(blueprint, provider, catalog);
         diagnostics.extend(items);
         let Some(compiled) = compiled else {
             continue;
         };
+        if let Some(policy) = policy {
+            diagnostics.extend(fret_tooling::sandbox::preflight(
+                blueprint,
+                compiled.bundle(),
+                tags,
+                policy,
+                uri,
+            ));
+        }
         if let Some(entry) = entry {
             match compiled.manifest(entry) {
                 Ok(manifest) => {
@@ -626,7 +706,8 @@ impl CheckAssets<'_> {
             diagnostics,
         });
         // The same loader counts damaged sources as pending projections and keeps its graph limits.
-        let outcome = load_blueprint(self, uri);
+        let tags = self.catalog.tags();
+        let outcome = crate::files::load_blueprint(self, uri, tags);
         let SyntaxRecovery {
             damaged,
             mut diagnostics,
@@ -657,6 +738,10 @@ impl AssetProvider for CheckAssets<'_> {
 
     fn supports_scheme(&self, scheme: &str) -> bool {
         self.provider.supports_scheme(scheme)
+    }
+
+    fn discover(&mut self, directory: &AssetDirectory) -> AssetDiscovery {
+        self.provider.discover(directory)
     }
 
     fn fetch(&mut self, uri: &str) -> AssetStatus {

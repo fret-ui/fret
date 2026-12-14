@@ -5,8 +5,6 @@ use fret_loader::schema::*;
 use super::*;
 use crate::emit::dag::ARITH_PCT;
 
-const ANIMATION_DIRECTIONS: &[&str] = &["normal", "reverse", "alternate", "alternate_reverse"];
-
 fn valid_virtual_extent(value: &Expr) -> bool {
     fn uses_percent_length(value: &Expr) -> bool {
         if value.ty == TY_LENGTH_ID
@@ -44,41 +42,6 @@ fn valid_virtual_extent(value: &Expr) -> bool {
     })
 }
 
-fn keyword_domain(directive: &str, key: &str) -> Option<&'static [&'static str]> {
-    Some(match (directive, key) {
-        ("container", "axis") => ContainerAxisKeyword::NAMES,
-        ("portal_host", "space") => PortalSpaceKeyword::NAMES,
-        ("portal_host", "clip") => PortalClipKeyword::NAMES,
-        ("portal_host", "modal") => PortalModalKeyword::NAMES,
-        ("anchor_to", "placement") => AnchorPlacementKeyword::NAMES,
-        ("anchor_to", "collision") => AnchorCollisionKeyword::NAMES,
-        ("anchor_to", "behind") => AnchorBehindKeyword::NAMES,
-        ("anchor_to", "offscreen") => AnchorOffscreenKeyword::NAMES,
-        ("anchor_to", "fallback") => AnchorFallbackKeyword::NAMES,
-        ("anchor_to", "hide_when_clipped") => AnchorVisibilityKeyword::NAMES,
-        ("focus", "scope") => FocusScopeKeyword::NAMES,
-        ("focus", "unavailable") => FocusUnavailableKeyword::NAMES,
-        ("animation", "phase") => AnimPhaseKeyword::NAMES,
-        ("animation", "fill") => AnimFillKeyword::NAMES,
-        ("animation", "reduced_motion") => AnimReducedMotionKeyword::NAMES,
-        ("animation", "direction") => ANIMATION_DIRECTIONS,
-        _ => return None,
-    })
-}
-
-fn keyword_aliases(directive: &str, key: &str) -> &'static [&'static str] {
-    // These spellings are used by existing v1 sources and runtime projections.
-    match (directive, key) {
-        ("portal_host", "clip") => &["surface"],
-        ("portal_host", "modal") => &["surface", "none"],
-        ("focus", "scope") => &["roving"],
-        ("focus", "unavailable") => &["auto", "block"],
-        ("shortcut", "route") => &["focus", "hover_then_focus"],
-        ("anchor_to", "offscreen") => &["visible", "clamp_rect", "clamp_ellipse"],
-        _ => &[],
-    }
-}
-
 impl Checker<'_> {
     pub(super) fn directive(
         &mut self,
@@ -88,6 +51,7 @@ impl Checker<'_> {
     ) -> Option<()> {
         let payload = directive.payload()?;
         let d = directive.key().map(|k| key(&k)).unwrap_or_default();
+        let schema = AuthoringSchema::directive(&d);
         if d == "shortcut" {
             return self.shortcut(site, env, directive, payload.arguments());
         }
@@ -132,7 +96,9 @@ impl Checker<'_> {
                         return None;
                     }
                     params = Some(value.ty);
-                    if self.role == PackageRole::Mod {
+                    if self.mod_site(site)
+                        || self.role == PackageRole::Mod && site.scope == Scope::Skin
+                    {
                         self.mod_material_params(site, a.syntax(), value)
                     } else {
                         Some(value)
@@ -192,8 +158,14 @@ impl Checker<'_> {
                     );
                     None
                 }
-                (directive, key) if let Some(cases) = keyword_domain(directive, key) => {
-                    self.directive_keyword(site, ast, directive, key, cases)
+                (directive, key)
+                    if let Some(argument) = schema
+                        .and_then(|schema| schema.argument(key))
+                        .filter(|argument| {
+                            !argument.keywords.is_empty() && !argument.keyword_list
+                        }) =>
+                {
+                    self.directive_keyword(site, ast, directive, argument)
                 }
                 ("anchor_to", "gap" | "cross_offset" | "margin") => {
                     let syntax = ast.syntax().clone();
@@ -203,24 +175,21 @@ impl Checker<'_> {
                 ("anchor_to", "limit_shift") => {
                     self.property(site, env, &k, ast, Some(TY_BOOL_ID), true)
                 }
-                ("anchor_to", "size") => {
-                    let flags = anchor_size(ast.clone());
-                    match flags.filter(|flags| flags & 3 != 3) {
-                        Some(flags) => Some(constant(TY_U64_ID, flags)),
-                        None => {
-                            self.error(
-                                site,
-                                ast.syntax(),
-                                "E205",
-                                format!(
-                                    "@anchor_to size expects compatible sizing keywords: {}",
-                                    AnchorSizeKeyword::NAMES.join(", ")
-                                ),
-                            );
-                            None
-                        }
+                ("anchor_to", "size") => match anchor_size(ast.clone()) {
+                    Some(flags) => Some(constant(TY_U64_ID, flags)),
+                    None => {
+                        self.error(
+                            site,
+                            ast.syntax(),
+                            "E205",
+                            format!(
+                                "@anchor_to size expects compatible sizing keywords: {}",
+                                AnchorSizeKeyword::NAMES.join(", ")
+                            ),
+                        );
+                        None
                     }
-                }
+                },
                 _ => self.property(site, env, &k, ast, None, true),
             };
             if let Some(v) = value {
@@ -284,17 +253,16 @@ impl Checker<'_> {
         site: Site,
         ast: ast::Expr,
         directive: &str,
-        key: &str,
-        cases: &[&str],
+        argument: &DirectiveArgument,
     ) -> Option<Expr> {
         let node = ast.syntax().clone();
-        let aliases = keyword_aliases(directive, key);
+        let key = argument.name;
         if let ast::Expr::DotEnum(choice) = structure::ungroup(ast)?
             && choice.arguments().next().is_none()
             && let Some(member) = choice.member()
         {
             let name = member.text();
-            if cases.contains(&name) || aliases.contains(&name) {
+            if argument.keywords.contains(&name) || argument.aliases.contains(&name) {
                 let name = match (directive, key, name) {
                     ("container", "axis", "size") => "both",
                     ("portal_host", "clip", "host") => "panel",
@@ -307,9 +275,10 @@ impl Checker<'_> {
                 return Some(constant(TY_U64_ID, blake3_64(name.as_bytes())));
             }
         }
-        let expected = cases
+        let expected = argument
+            .keywords
             .iter()
-            .chain(aliases)
+            .chain(argument.aliases)
             .map(|name| format!(".{name}"))
             .collect::<Vec<_>>()
             .join(", ");
@@ -402,8 +371,7 @@ impl Checker<'_> {
                     site,
                     ast,
                     "shortcut",
-                    &name,
-                    ShortcutRouteKeyword::NAMES,
+                    AuthoringSchema::directive("shortcut")?.argument("route")?,
                 ),
                 "allow_in_text_input" => self.expr(site, env, ast, Some(TY_BOOL_ID)),
                 _ => {
@@ -434,11 +402,10 @@ fn anchor_size(value: ast::Expr) -> Option<u64> {
                 let ast::Expr::DotEnum(choice) = structure::ungroup(item)? else {
                     return None;
                 };
-                let flag = AnchorSizeKeyword::from_name(choice.member()?.text())?.flags();
-                if flag == 0 || flags & flag != 0 || choice.arguments().next().is_some() {
+                if choice.arguments().next().is_some() {
                     return None;
                 }
-                flags |= flag;
+                flags = AnchorSizeKeyword::from_name(choice.member()?.text())?.combine(flags)?;
             }
             (flags != 0).then_some(flags)
         }

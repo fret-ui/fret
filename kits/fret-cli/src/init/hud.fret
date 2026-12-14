@@ -1,12 +1,16 @@
 @fret(1)
-
 component ChargeShield() wraps headless::HoldButton {
     state charged: Bool = false
 
     col &hold(hold_ms: 650, a11y_label: "Charge shield") {
         on press => set charged = true
-        row &trigger(pad: 12dp, bg: #244151, color: #b0f1ec, role: .button,
-            a11y_label: "Charge shield") as export part trigger: Skin<Paint> {
+        row &trigger(
+            pad: 12dp,
+            bg: #244151,
+            color: #b0f1ec,
+            role: .button,
+            a11y_label: "Charge shield",
+        ) as export part trigger: Skin<Paint> {
             text(charged ? "Shield ready" : "Hold to charge shield", selectable: false)
         }
     }

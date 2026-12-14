@@ -2,7 +2,9 @@
 
 use std::sync::OnceLock;
 
-use fret_data::asset::{AssetBytes, AssetProvider, AssetStatus, AssetUri, PackageRoots};
+use fret_data::asset::{
+    AssetBytes, AssetDirectory, AssetDiscovery, AssetProvider, AssetStatus, AssetUri, PackageRoots,
+};
 #[cfg(feature = "manifest-json")]
 use serde::{Deserialize, Serialize};
 
@@ -112,6 +114,18 @@ impl BuiltinAssetProvider {
                 roots
                     .insert_library(package.id)
                     .expect("built-in library root");
+                let directory = match package.id {
+                    "@fret_ui/app" => "fret-ui-app",
+                    "@fret_ui/game" => "fret-ui-game",
+                    "@fret_ui/hud_recipes" => "recipes/hud",
+                    "@fret_ui/icons" => "fret-ui-icons",
+                    "@fret_ui/stories" => "stories",
+                    "@fret_ui/studio" => "fret-ui-studio",
+                    _ => continue,
+                };
+                roots
+                    .set_package_directory(package.id, directory)
+                    .expect("built-in package directory");
             }
             roots
         });
@@ -160,6 +174,26 @@ impl Default for BuiltinAssetProvider {
 impl AssetProvider for BuiltinAssetProvider {
     fn package_roots(&self) -> &PackageRoots {
         self.roots
+    }
+
+    fn discover(&mut self, directory: &AssetDirectory) -> AssetDiscovery {
+        let Some(package) = PACKAGES
+            .iter()
+            .find(|package| Some(package.id) == directory.package_id())
+        else {
+            return AssetDiscovery::Absent;
+        };
+        let prefix = format!("{directory}/");
+        let start = package
+            .assets
+            .partition_point(|asset| asset.uri < prefix.as_str());
+        AssetDiscovery::Absent.with_entries(
+            package.assets[start..]
+                .iter()
+                .map_while(|asset| asset.uri.strip_prefix(&prefix))
+                .filter_map(|path| path.split('/').next())
+                .map(str::to_owned),
+        )
     }
 
     fn fetch(&mut self, uri: &str) -> AssetStatus {

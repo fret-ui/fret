@@ -6,15 +6,20 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use fret_data::asset::{
-    AssetBytes, AssetProvider, AssetStatus, AssetUri, CompositeAssetProvider, PackageRoots,
+use fret_data::{
+    BlueprintError, SourceStore,
+    asset::{
+        AssetBytes, AssetDirectory, AssetDiscovery, AssetLoader, AssetProvider, AssetStatus,
+        AssetUri, CompositeAssetProvider, LoadOutcome, PackageRoots,
+    },
+    patch::CustomTagSpec,
 };
 use fret_tooling::{
     Source,
     catalog::{ProjectCatalog, discover_project_manifest},
     project::{
-        PackageManifest, ProjectCompilation, ProjectFiles, compile_project, enclosing_workspace,
-        package_import, read_manifest_with_workspace,
+        PackageManifest, ProjectCompilation, ProjectFiles, enclosing_workspace, package_import,
+        read_manifest_with_workspace,
     },
     registry_lock::FRET_LOCK_FILE,
 };
@@ -24,6 +29,16 @@ use super::CliResult;
 
 pub(super) mod builtin;
 pub(crate) mod installed;
+
+pub(super) fn load_blueprint(
+    provider: &mut dyn AssetProvider,
+    uri: &AssetUri,
+    tags: &[CustomTagSpec],
+) -> Result<LoadOutcome, BlueprintError> {
+    AssetLoader::new(provider, &mut SourceStore::default())
+        .with_custom_tags(tags)
+        .load(uri)
+}
 
 #[derive(Debug, Default)]
 pub(super) struct Sources {
@@ -124,8 +139,14 @@ impl Sources {
             packages.insert(package.clone(), DiskRoot::new(dir)?);
         }
         let mut roots = PackageRoots::new();
-        for package in packages.keys() {
+        for (package, base) in &packages {
             roots.insert(package)?;
+            if let Ok(relative) = base.directory.path().strip_prefix(root.directory.path())
+                && let Ok(name) = logical_name(relative)
+                && !name.is_empty()
+            {
+                roots.set_package_directory(package, &name)?;
+            }
         }
         root.directory.verify()?;
         let target = package_path(input)
@@ -167,23 +188,21 @@ impl Sources {
                 if let Some(pinned) = &self.pinned_root {
                     read_source(pinned.path(), path)?
                 } else {
-                    let explicit = path.canonicalize()?;
+                    let explicit = dunce::canonicalize(path)?;
                     read_source(explicit.parent().unwrap_or(Path::new(".")), &explicit)?
                 }
             } else if let Some(embedded) = &embedded {
                 embedded.read(path).ok_or(io::ErrorKind::NotFound)?
             } else {
                 if let Some(pinned) = &self.pinned_root
-                    && !path.canonicalize()?.starts_with(pinned.path())
+                    && !dunce::canonicalize(path)?.starts_with(pinned.path())
                 {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
                         "catalog escapes the workspace",
                     ));
                 }
-                let base = catalog_root
-                    .ok_or(io::ErrorKind::NotFound)?
-                    .canonicalize()?;
+                let base = dunce::canonicalize(catalog_root.ok_or(io::ErrorKind::NotFound)?)?;
                 read_source(&base, path)?
             };
             root.directory.verify()?;
@@ -306,7 +325,7 @@ impl PinnedDirectory {
 
     pub fn verify(&self) -> io::Result<()> {
         let matches = || -> io::Result<bool> {
-            Ok(self.path.canonicalize()? == self.path
+            Ok(dunce::canonicalize(&self.path)? == self.path
                 && self.matches(&self.path.symlink_metadata()?))
         };
         if matches().unwrap_or(false) {
@@ -397,13 +416,22 @@ impl Files {
         uris: &[AssetUri],
         overlay: &BTreeMap<String, Source>,
     ) -> CliResult<Option<ProjectCompilation>> {
+        self.compile_target_with_budget(uris, overlay, None)
+    }
+
+    pub(super) fn compile_target_with_budget(
+        &self,
+        uris: &[AssetUri],
+        overlay: &BTreeMap<String, Source>,
+        budget: Option<&RefCell<fret_tooling::sandbox::SourceBudget>>,
+    ) -> CliResult<Option<ProjectCompilation>> {
         let edit = |uri: &AssetUri| Some(overlay.get(uri.as_str())?.text().as_bytes().to_vec());
         if let [uri] = uris
             && let Some(id) = uri.package_id()
             && self.builtin
             && !self.packages.contains_key(id)
         {
-            return builtin::compile(uri, edit);
+            return builtin::compile(uri, edit, budget);
         }
         let package = match uris {
             [uri] if uri.package_id().is_some() => self
@@ -415,18 +443,19 @@ impl Files {
                 .manifest
                 .as_deref()
                 .and_then(Path::parent)
-                .map(Path::canonicalize)
+                .map(dunce::canonicalize)
                 .transpose()?,
         };
         Ok(package
             .as_deref()
-            .and_then(|root| self.compile_at(root, edit)))
+            .and_then(|root| self.compile_at(root, edit, budget)))
     }
 
     fn compile_at(
         &self,
         package: &Path,
         overlay: impl Fn(&AssetUri) -> Option<Vec<u8>>,
+        budget: Option<&RefCell<fret_tooling::sandbox::SourceBudget>>,
     ) -> Option<ProjectCompilation> {
         if self.confined {
             self.pinned_root().verify().ok()?;
@@ -443,6 +472,7 @@ impl Files {
                         .map(|(name, directory)| (name.as_str(), &directory.directory)),
                     None,
                     |name| self.roots.resolve(name).ok().as_ref().and_then(&overlay),
+                    budget,
                 );
             }
         }
@@ -467,7 +497,7 @@ impl Files {
                 // The compiler also probes ancestor directories while finding the workspace.
                 return !self.root().starts_with(path);
             }
-            path.canonicalize().is_ok_and(|resolved| resolved != path)
+            dunce::canonicalize(path).is_ok_and(|resolved| resolved != path)
         };
         let origins = RefCell::new(BTreeMap::new());
         let embedded_uris = RefCell::new(BTreeMap::new());
@@ -527,8 +557,10 @@ impl Files {
                     })
             },
         );
-        let mut compilation =
-            compile_project(&self.catalog.package_files(&fs, package), package, |path| {
+        let mut compilation = fret_tooling::project::compile_project_with_source_budget(
+            &self.catalog.package_files(&fs, package),
+            package,
+            |path| {
                 embedded_uris.borrow().get(path).map_or_else(
                     || {
                         let physical = resolve_disk(path);
@@ -537,7 +569,9 @@ impl Files {
                     },
                     ToString::to_string,
                 )
-            })?;
+            },
+            budget,
+        )?;
         compilation.set_input_origins(origins.into_inner());
         Some(compilation)
     }
@@ -638,7 +672,7 @@ impl Files {
         if let Some(package) = self.package_uri(&absolute) {
             return package;
         }
-        let canonical = path.canonicalize().ok();
+        let canonical = dunce::canonicalize(path).ok();
         if let Some(package) = canonical.as_deref().and_then(|path| self.package_uri(path)) {
             return package;
         }
@@ -702,7 +736,7 @@ fn read_package_manifest(
         root.verify().map_err(|error| error.to_string())?;
         package.verify().map_err(|error| error.to_string())?;
         let workspace = enclosing_workspace(directory, Some(boundary), |path| {
-            (path.canonicalize().ok()?.as_path() == path)
+            (dunce::canonicalize(path).ok()?.as_path() == path)
                 .then(|| String::from_utf8(read_source(boundary, path).ok()?).ok())?
         });
         package.verify().map_err(|error| error.to_string())?;
@@ -715,9 +749,7 @@ fn read_package_manifest(
 }
 
 fn directory(path: &Path) -> CliResult<PathBuf> {
-    let dir = path
-        .canonicalize()
-        .map_err(|error| format!("{}: {error}", path.display()))?;
+    let dir = dunce::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))?;
     if !dir.is_dir() {
         return Err(format!("{} is not a directory", path.display()).into());
     }
@@ -784,6 +816,9 @@ impl AssetProvider for FilesProvider<'_> {
     fn companion_palette_candidates(&self, package: &str) -> Vec<AssetUri> {
         self.0.companion_palette_candidates(package)
     }
+    fn discover(&mut self, directory: &AssetDirectory) -> AssetDiscovery {
+        self.0.discover_directory(directory)
+    }
     fn fetch(&mut self, uri: &str) -> AssetStatus {
         self.0.read(uri)
     }
@@ -795,6 +830,10 @@ impl AssetProvider for FilesProvider<'_> {
 impl AssetProvider for Files {
     fn package_roots(&self) -> &PackageRoots {
         &self.roots
+    }
+
+    fn discover(&mut self, directory: &AssetDirectory) -> AssetDiscovery {
+        self.discover_directory(directory)
     }
 
     fn companion_palette_candidates(&self, package: &str) -> Vec<AssetUri> {
@@ -827,6 +866,66 @@ impl AssetProvider for Files {
 }
 
 impl Files {
+    fn discover_directory(&self, directory: &AssetDirectory) -> AssetDiscovery {
+        if directory.scheme().is_some() {
+            return AssetDiscovery::Unsupported;
+        }
+        let base = if let Some(package) = directory.package_id() {
+            let Some(base) = self.packages.get(package) else {
+                return AssetDiscovery::Absent;
+            };
+            &base.directory
+        } else {
+            self.pinned_root()
+        };
+        let list = || -> io::Result<AssetDiscovery> {
+            self.pinned_root().verify()?;
+            base.verify()?;
+            let logical = base.path().join(directory.rel_path());
+            let path = dunce::canonicalize(&logical)?;
+            if !path.starts_with(base.path()) {
+                return Ok(AssetDiscovery::Denied(
+                    "directory is outside its mapped root".into(),
+                ));
+            }
+            if !path.metadata()?.is_dir() {
+                return Ok(AssetDiscovery::Absent);
+            }
+            let entries = fs::read_dir(&path)?
+                .take(AssetDiscovery::MAX_ENTRIES + 1)
+                .map(|entry| entry.map(|entry| entry.file_name()))
+                .collect::<io::Result<Vec<_>>>()?;
+            base.verify()?;
+            self.pinned_root().verify()?;
+            if dunce::canonicalize(logical)? != path {
+                return Ok(AssetDiscovery::Failed(
+                    "directory changed while listing assets".into(),
+                ));
+            }
+            if entries.len() > AssetDiscovery::MAX_ENTRIES {
+                return Ok(AssetDiscovery::Failed(
+                    "asset directory entry limit exceeded".into(),
+                ));
+            }
+            Ok(AssetDiscovery::Entries(
+                entries
+                    .into_iter()
+                    .filter_map(|name| name.into_string().ok())
+                    .collect(),
+            ))
+        };
+        match list() {
+            Ok(discovery) => discovery,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => AssetDiscovery::Absent,
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                AssetDiscovery::Denied("cannot access the mapped asset directory".into())
+            }
+            Err(error) => AssetDiscovery::Failed(
+                format!("cannot list asset directory: {}", error.kind()).into(),
+            ),
+        }
+    }
+
     fn disk_palette_candidates(&self, package: &str) -> Option<Vec<AssetUri>> {
         let base = &self.packages.get(package)?.directory;
         self.pinned_root().verify().ok()?;
@@ -882,10 +981,14 @@ impl Files {
         };
         let result = read();
         match result {
-            Ok(bytes) => AssetStatus::Ready {
-                bytes: AssetBytes::Shared(bytes.into()),
-                rev: 0,
-            },
+            Ok(bytes) => {
+                let digest = fret_tooling::sha256(&bytes);
+                let rev = u64::from_str_radix(&digest[..16], 16).unwrap_or_default();
+                AssetStatus::Ready {
+                    bytes: AssetBytes::Shared(bytes.into()),
+                    rev,
+                }
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => AssetStatus::NotFound,
             Err(error) => AssetStatus::Error(format!("{uri}: {error}").into()),
         }
@@ -895,7 +998,7 @@ impl Files {
 const MAX_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
 
 pub(super) fn read_source(base: &Path, logical: &Path) -> io::Result<Vec<u8>> {
-    let path = logical.canonicalize()?;
+    let path = dunce::canonicalize(logical)?;
     if !path.starts_with(base) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -1024,7 +1127,7 @@ fn verify_opened_path(
         }
     }
     if same_file_version(expected, opened)
-        && logical.canonicalize()? == path
+        && dunce::canonicalize(logical)? == path
         && same_file_version(opened, &path.symlink_metadata()?)
     {
         Ok(())
@@ -1074,9 +1177,11 @@ mod tests {
 
     #[test]
     fn rejects_a_handle_with_the_wrong_identity() {
-        let path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"))
-            .canonicalize()
-            .unwrap();
+        let path = dunce::canonicalize(Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/lib.rs"
+        )))
+        .unwrap();
         let expected = path.symlink_metadata().unwrap();
         let wrong_file = File::open(path.with_file_name("main.rs")).unwrap();
         let error = verify_opened_path(

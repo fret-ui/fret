@@ -336,6 +336,147 @@ export component Panel() { box(w: 32dp, h: 32dp, skin: PanelSkin) }
 }
 
 #[test]
+fn sandbox_counts_unlinked_directory_sources_in_the_same_raw_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("fret.toml"),
+        "[package]\nname = 'demo'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/main.fret"),
+        "@fret(1)\nexport component Main() { row }\n",
+    )
+    .unwrap();
+    let check = || {
+        Command::new(FRET)
+            .current_dir(root)
+            .args(["check", ".", "--sandbox", "--format", "json"])
+            .output()
+            .unwrap()
+    };
+    for index in 0..255 {
+        std::fs::write(
+            root.join(format!("src/extra{index:03}.fret")),
+            "@fret(1)\ncomponent Unlinked() { row }\n",
+        )
+        .unwrap();
+    }
+    let accepted = check();
+    assert!(accepted.status.success(), "{accepted:?}");
+    std::fs::write(
+        root.join("src/extra255.fret"),
+        "@fret(1)\ncomponent Unlinked() { row }\n",
+    )
+    .unwrap();
+    let rejected = check();
+    assert!(!rejected.status.success(), "{rejected:?}");
+    let diagnostics: Vec<Value> = serde_json::from_slice(&rejected.stdout).unwrap();
+    assert!(
+        diagnostics
+            .iter()
+            .any(|item| item["code"] == "E074_SANDBOX_SOURCE"),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn sandbox_mod_uses_the_public_controls_facade_under_projected_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, content) in [
+        ("fret.toml", "[workspace]\nmembers = ['host', 'mod']\n"),
+        (
+            "host/fret.toml",
+            "[package]\nname = 'demo_host'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n[exports]\n'.' = 'src/main.fret'\n",
+        ),
+        (
+            "host/src/main.fret",
+            "@fret(1)\nexport component Panel() { row as export part surface: Skin<Paint> }\n",
+        ),
+        (
+            "mod/fret.toml",
+            "[package]\nname = 'demo_patch'\nversion = '1.0.0'\nrole = 'mod'\nentry = 'src/main.fret'\n[dependencies]\n'@fret_ui/app' = '1.0.0'\n[mod]\ntarget = 'demo_host'\ntarget_version = '>=1.0, <2.0'\n",
+        ),
+        (
+            "mod/src/main.fret",
+            r#"@fret(1)
+import { Button, Slider, Select } from "@fret_ui/app/core"
+@mod override Panel { part surface { opacity: 0.75 } }
+"#,
+        ),
+    ] {
+        let path = dir.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+    let output = Command::new(FRET)
+        .current_dir(dir.path())
+        .args([
+            "check",
+            "mod",
+            "--sandbox",
+            "--builtin",
+            "--max-nodes",
+            "1",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let diagnostics: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        diagnostics.iter().all(|item| item["severity"] != "error"),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn library_check_validates_the_requested_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = dir.path().join("lib");
+    std::fs::create_dir_all(lib.join("src")).unwrap();
+    std::fs::write(lib.join("fret.toml"), "[package]\nname = 'library'\nversion = '1.0.0'\nrole = 'library'\n[exports]\n'.' = 'src/main.fret'\n").unwrap();
+    std::fs::write(
+        lib.join("src/main.fret"),
+        "@fret(1)\nexport component Panel() { row }\n",
+    )
+    .unwrap();
+    let check = |entry| {
+        Command::new(FRET)
+            .current_dir(dir.path())
+            .args(["check", "lib", "--entry", entry, "--format", "json"])
+            .output()
+            .unwrap()
+    };
+    assert!(check("Panel").status.success());
+    let missing = check("Missing");
+    assert_eq!(missing.status.code(), Some(1));
+    let diagnostics: Vec<Value> = serde_json::from_slice(&missing.stdout).unwrap();
+    assert!(
+        diagnostics
+            .iter()
+            .any(|item| item["message"] == "unknown component `Missing`")
+    );
+}
+
+#[test]
+fn embedded_pin_input_passes_with_warnings_denied() {
+    let checked = run(&[
+        "check",
+        "@fret_ui/stories/src/app/pin_input.fret",
+        "--builtin",
+        "--deny-warnings",
+        "--format",
+        "json",
+    ]);
+    let diagnostics: Vec<Value> = serde_json::from_str(success(&checked)).unwrap();
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
+#[test]
 fn base_control_descriptors_drive_validation_generation_and_schema() {
     let fixture = "base_controls.fret";
     let checked = run(&["check", fixture, "--schema-json"]);

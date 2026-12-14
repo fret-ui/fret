@@ -135,7 +135,7 @@ fn publish_output(path: &Path, after: Vec<u8>) -> CliResult<()> {
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let parent = parent.canonicalize()?;
+    let parent = dunce::canonicalize(parent)?;
     let path = parent.join(filename);
     let before = match read_source(&parent, &path) {
         Ok(bytes) => Some(bytes),

@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::{self, Write},
     iter::successors,
 };
@@ -11,7 +11,7 @@ use fret_a11y::{
 use fret_base::{ControlId, ControlKind, PartId, RowKey};
 use fret_core::{
     ChangeSource, FocusMode, InputEvent, KeyCode, Modifiers, NavDirection, NodeId, PointerButton,
-    PointerId, PseudoState, UiAction, UiTree,
+    PointerId, PseudoState, SeatId, UiAction, UiTree,
     behaviors::{Interaction, OutsidePressPolicy},
     paint::PaintCache,
     semantics::{SemanticsActions, SemanticsFlags, SemanticsRole},
@@ -74,7 +74,19 @@ pub(super) fn inspect(
         counts: Report::default(),
     };
     smoke.project(updates);
-    if let Err(error) = smoke.keyboard().and_then(|()| smoke.pointer()) {
+    let seats: BTreeSet<_> = smoke
+        .report
+        .fixture
+        .input_roles
+        .values()
+        .copied()
+        .chain([SeatId::PRIMARY])
+        .collect();
+    if let Err(error) = seats
+        .into_iter()
+        .try_for_each(|seat| smoke.keyboard(seat))
+        .and_then(|()| smoke.pointer())
+    {
         smoke.report.blueprint_error(
             Phase::Interaction,
             &error,
@@ -108,7 +120,8 @@ struct Smoke<'a, 'mount> {
 }
 
 impl Smoke<'_, '_> {
-    fn keyboard(&mut self) -> Result<(), BlueprintError> {
+    fn keyboard(&mut self, seat: SeatId) -> Result<(), BlueprintError> {
+        self.probe.seat = seat;
         let baseline = FocusBaseline::capture_with_dpi(
             self.probe.runtime.tree,
             self.probe.runtime.tree.node_ids(),
@@ -116,12 +129,14 @@ impl Smoke<'_, '_> {
         );
         let root = self.probe.input.root;
         let route_expected = self.probe.runtime.tree.node_ids().any(|node| {
-            self.probe.runtime.tree.focus_mode(node) == FocusMode::All
-                && self
-                    .probe
-                    .runtime
-                    .tree
-                    .can_interact_in(root, node, Interaction::Focus)
+            self.probe.seat_for_node(node) == seat
+                && self.probe.runtime.tree.focus_mode(node) == FocusMode::All
+                && self.probe.runtime.tree.can_interact_for_seat(
+                    root,
+                    seat,
+                    node,
+                    Interaction::Focus,
+                )
         });
         let mut visited = HashSet::new();
         let mut before_paint = PaintCache::new();
@@ -135,8 +150,12 @@ impl Smoke<'_, '_> {
             self.probe.key(KeyCode::Tab)?;
             self.settle()?;
             let tree = &self.probe.runtime.tree;
-            let Some(node) = tree.focused() else { break };
-            if !tree.can_interact_in(root, node, Interaction::Focus) || !tree.focus_visible() {
+            let Some(node) = tree.focused_for_seat(seat) else {
+                break;
+            };
+            if !tree.can_interact_for_seat(root, seat, node, Interaction::Focus)
+                || !tree.focus_visible_for_seat(seat)
+            {
                 self.fail(
                     "keyboard_focus",
                     "Tab did not settle on an eligible focus-visible target",
@@ -151,7 +170,7 @@ impl Smoke<'_, '_> {
             self.probe.extract_public(&mut paint, &mut draw);
             if let Some(finding) = oracle::inspect_focus(
                 self.probe.runtime.tree,
-                root,
+                (root, seat),
                 self.viewport(),
                 &baseline,
                 &paint,
@@ -161,7 +180,7 @@ impl Smoke<'_, '_> {
             }
             if let Some(finding) = oracle::inspect_drawlist_focus(
                 self.probe.runtime.tree,
-                root,
+                (root, seat),
                 self.viewport(),
                 &before_draw,
                 &draw,
@@ -212,6 +231,8 @@ impl Smoke<'_, '_> {
             .collect();
         let id = PointerId::Mouse;
         for node in targets {
+            self.probe.seat = self.probe.seat_for_node(node);
+            let route = self.probe.input_context();
             let tree = &self.probe.runtime.tree;
             if !self.probe.mounted.is_live_node(node) || !tree.eligibility(node).is_painted() {
                 continue;
@@ -227,11 +248,11 @@ impl Smoke<'_, '_> {
                 bounds.y + 0.5 * bounds.height,
             ];
             let disabled = tree.pseudo_state(node).contains(PseudoState::DISABLED);
-            let hit = if disabled {
-                tree.inspect_hit_test(root, point)
-            } else {
-                tree.hit_test(root, point)
-            };
+            let hit = route.hit_at(tree, point).or_else(|| {
+                (disabled && route.seat == SeatId::PRIMARY)
+                    .then(|| tree.inspect_hit_test(root, point))
+                    .flatten()
+            });
             if !hit.is_some_and(|hit| {
                 successors(Some(hit), |&node| tree.parent(node)).any(|hit| hit == node)
             }) {
@@ -256,7 +277,7 @@ impl Smoke<'_, '_> {
             });
             self.settle()?;
             let tree = &self.probe.runtime.tree;
-            if tree.pointer_hovers(id, node) == disabled
+            if tree.pointer_hovers_for_device(route.device, id, node) == disabled
                 || tree.pseudo_state(node).contains(PseudoState::HOVERED) == disabled
             {
                 self.fail(
@@ -266,7 +287,7 @@ impl Smoke<'_, '_> {
                 );
             }
             let button = PointerButton::Primary;
-            let before_focus = self.probe.runtime.tree.focused();
+            let before_focus = self.probe.runtime.tree.focused_for_seat(route.seat);
             self.probe.publish()?;
             self.probe
                 .dispatch(InputEvent::PointerDown { id, point, button });
@@ -290,7 +311,9 @@ impl Smoke<'_, '_> {
             let actions = self.probe.publish()?;
             self.settle()?;
             let tree = &self.probe.runtime.tree;
-            if tree.pointer_hovers(id, node) || tree.pointer_capture(id).is_some() {
+            if tree.pointer_hovers_for_device(route.device, id, node)
+                || tree.pointer_capture_for_device(route.device, id).is_some()
+            {
                 self.fail(
                     "pointer_cleanup",
                     "pointer release and leave left hover or capture active",
@@ -321,7 +344,7 @@ impl Smoke<'_, '_> {
             .control(node)
             .and_then(|id| self.probe.base.state(id))
             .map(|state| state.node());
-        let after_focus = self.probe.runtime.tree.focused();
+        let after_focus = self.probe.runtime.tree.focused_for_seat(self.probe.seat);
         if (after_focus == Some(node) && before_focus != after_focus)
             || actions.iter().any(|action| match &action.action {
                 UiAction::Trigger { source, .. } | UiAction::SetPath { source, .. } => {
@@ -360,7 +383,12 @@ impl Smoke<'_, '_> {
                 state.spec().kind,
                 ControlKind::Toggle | ControlKind::Switch | ControlKind::Checkbox
             )
-            || !tree.can_interact_in(self.probe.input.root, node, Interaction::Activate)
+            || !tree.can_interact_for_seat(
+                self.probe.input.root,
+                self.probe.seat,
+                node,
+                Interaction::Activate,
+            )
         {
             return None;
         }
@@ -441,7 +469,8 @@ impl Smoke<'_, '_> {
             return;
         }
         let tree = &self.probe.runtime.tree;
-        if let Some(node) = tree.focused()
+        if let Some(node) =
+            fret_a11y::SemanticPresentation::logical_focus(tree, self.probe.input.root)
             && !tree
                 .semantic_flags(node)
                 .intersects(SemanticsFlags::HIDDEN | SemanticsFlags::DEBUG_OVERLAY)
@@ -564,11 +593,12 @@ fn overlay_items(
 
 fn is_focus_in_overlay(
     tree: &UiTree,
+    seat: SeatId,
     control_node: NodeId,
     content: NodeId,
     kind: ControlKind,
 ) -> bool {
-    tree.focused().is_some_and(|focused| {
+    tree.focused_for_seat(seat).is_some_and(|focused| {
         within_node(tree, focused, content)
             || (matches!(
                 kind,
@@ -581,8 +611,8 @@ fn is_focus_in_overlay(
     })
 }
 
-fn focused_overlay_item(tree: &UiTree, items: &[NodeId]) -> Option<NodeId> {
-    let focused = tree.focused()?;
+fn focused_overlay_item(tree: &UiTree, seat: SeatId, items: &[NodeId]) -> Option<NodeId> {
+    let focused = tree.focused_for_seat(seat)?;
     let target = tree
         .semantic_node(focused)
         .and_then(|node| node.active_descendant)
@@ -600,7 +630,7 @@ fn select_overlay_item(
     items: &[NodeId],
     warmup: u32,
 ) -> Result<bool, BlueprintError> {
-    let expected = focused_overlay_item(probe.runtime.tree, items).and_then(|item| {
+    let expected = focused_overlay_item(probe.runtime.tree, probe.seat, items).and_then(|item| {
         probe
             .mounted
             .active_prop(probe.runtime.store, item, "item-key")
@@ -654,6 +684,7 @@ fn probe_overlay_outside_press(
     warmup: u32,
 ) -> Result<(), BlueprintError> {
     let root = probe.input.root;
+    let route = probe.input_context();
     let tree = &*probe.runtime.tree;
     let Some(layer) = tree
         .surface_layers(root)
@@ -675,8 +706,8 @@ fn probe_overlay_outside_press(
         bounds.x + bounds.width * 0.5,
         bounds.y + bounds.height * 0.5,
     ];
-    if !tree
-        .inspect_hit_test(root, inside)
+    if !route
+        .hit_at(tree, inside)
         .is_some_and(|node| within_node(tree, node, content))
     {
         return Ok(());
@@ -696,9 +727,9 @@ fn probe_overlay_outside_press(
                 && !tree
                     .visual_bounds(trigger)
                     .is_some_and(|trigger| trigger.contains(point[0], point[1]))
-                && !tree.inspect_hit_test(root, point).is_some_and(|node| {
+                && !route.hit_at(tree, point).is_some_and(|node| {
                     within_node(tree, node, content)
-                        || tree.can_interact_in(root, node, Interaction::Focus)
+                        || tree.can_interact_for_seat(root, route.seat, node, Interaction::Focus)
                 })
         });
     let Some(outside) = outside else {
@@ -748,6 +779,7 @@ fn probe_overlay_outside_press(
             after_inside_release,
             after_outside_down,
         },
+        route.device,
     ));
     Ok(())
 }
@@ -760,6 +792,7 @@ fn try_open_overlay(
     warmup: u32,
 ) -> Result<(bool, Vec<PublishedAction>), BlueprintError> {
     let root = probe.input.root;
+    let seat = probe.seat;
     let mut actions = Vec::new();
     let mut click_target = trigger;
     if kind == ControlKind::ContextMenu {
@@ -769,24 +802,26 @@ fn try_open_overlay(
             .node_ids()
             .filter(|&node| {
                 within_node(probe.runtime.tree, node, trigger)
-                    && probe
-                        .runtime
-                        .tree
-                        .can_interact_in(root, node, Interaction::Focus)
+                    && probe.runtime.tree.can_interact_for_seat(
+                        root,
+                        seat,
+                        node,
+                        Interaction::Focus,
+                    )
             })
             .collect();
         if let Some(target) = candidates
             .into_iter()
-            .find(|&node| probe.runtime.tree.set_focus_in(root, node))
+            .find(|&node| probe.runtime.tree.set_focus_for_seat(root, seat, node))
         {
             click_target = target;
         }
     } else if probe
         .runtime
         .tree
-        .can_interact_in(root, trigger, Interaction::Focus)
+        .can_interact_for_seat(root, seat, trigger, Interaction::Focus)
     {
-        let _ = probe.runtime.tree.set_focus_in(root, trigger);
+        let _ = probe.runtime.tree.set_focus_for_seat(root, seat, trigger);
         probe.dispatch_key(KeyCode::Enter);
         actions.extend(probe.publish()?);
         let _ = probe.settle(warmup)?;
@@ -913,6 +948,8 @@ fn probe_overlays(
         if !probe.mounted.is_live_node(control_node) || !probe.mounted.is_live_node(content) {
             continue;
         }
+        let seat = probe.seat_for_node(control_node);
+        probe.seat = seat;
         let was_open = is_overlay_open(probe.runtime.tree, content);
         if was_open {
             let items = overlay_items(probe.runtime.tree, probe.base, control_id);
@@ -926,7 +963,7 @@ fn probe_overlays(
                     probe.runtime.tree,
                     viewport,
                     scroller,
-                    *items.last().expect("at least two items"),
+                    (*items.last().expect("at least two items"), seat),
                 ));
             }
             continue;
@@ -941,7 +978,7 @@ fn probe_overlays(
                 && probe
                     .runtime
                     .tree
-                    .can_interact_in(root, node, Interaction::Activate)
+                    .can_interact_for_seat(root, seat, node, Interaction::Activate)
         }) else {
             continue;
         };
@@ -987,10 +1024,12 @@ fn probe_overlays(
             .into_iter()
             .filter(|&item| {
                 !opened
-                    || probe
-                        .runtime
-                        .tree
-                        .can_interact_in(root, item, Interaction::Activate)
+                    || probe.runtime.tree.can_interact_for_seat(
+                        root,
+                        seat,
+                        item,
+                        Interaction::Activate,
+                    )
             })
             .collect();
         if !selection_kind || items.len() < 2 {
@@ -1025,19 +1064,19 @@ fn probe_overlays(
                     probe.runtime.tree,
                     viewport,
                     scroller,
-                    *items.last().expect("at least two items"),
+                    (*items.last().expect("at least two items"), seat),
                 ));
                 probe.key(KeyCode::Home)?;
                 let _ = probe.settle(warmup)?;
             }
         }
 
-        let before_navigation = focused_overlay_item(probe.runtime.tree, &items);
+        let before_navigation = focused_overlay_item(probe.runtime.tree, seat, &items);
         if opened {
             probe.key(KeyCode::Arrow(NavDirection::Down))?;
             let _ = probe.settle(warmup)?;
         }
-        let after_navigation = focused_overlay_item(probe.runtime.tree, &items);
+        let after_navigation = focused_overlay_item(probe.runtime.tree, seat, &items);
         let navigated =
             opened && after_navigation.is_some() && after_navigation != before_navigation;
 
@@ -1056,7 +1095,7 @@ fn probe_overlays(
             let settled = probe.settle(warmup)?;
             let tree = &*probe.runtime.tree;
             let overlay_still_open = is_overlay_open(tree, content);
-            let focus_inside_overlay = is_focus_in_overlay(tree, control_node, content, kind);
+            let focus_inside_overlay = is_focus_in_overlay(tree, seat, control_node, content, kind);
             let visible_in_viewport = tree
                 .visual_bounds(content)
                 .and_then(|bounds| bounds.intersection(viewport))
@@ -1121,7 +1160,7 @@ fn probe_overlays(
         let select_focus_restored = probe
             .runtime
             .tree
-            .focused()
+            .focused_for_seat(seat)
             .is_some_and(|focused| within_node(probe.runtime.tree, focused, trigger));
 
         let (reopened, _) = try_open_overlay(probe, kind, trigger, content, warmup)?;
@@ -1138,7 +1177,7 @@ fn probe_overlays(
             && probe
                 .runtime
                 .tree
-                .focused()
+                .focused_for_seat(seat)
                 .is_some_and(|focused| within_node(probe.runtime.tree, focused, trigger));
 
         let replay = InteractiveOverlayReplay {
@@ -1185,7 +1224,7 @@ fn probe_mixed_scrub(
         bounds: Rect,
     }
 
-    let mut groups: BTreeMap<(NodeId, String), Vec<Member>> = BTreeMap::new();
+    let mut groups: BTreeMap<(NodeId, SeatId, String), Vec<Member>> = BTreeMap::new();
     for node in probe.runtime.tree.node_ids() {
         let Some(id) = probe.base.control(node) else {
             continue;
@@ -1234,6 +1273,7 @@ fn probe_mixed_scrub(
         else {
             continue;
         };
+        let seat = probe.seat_for_node(handle);
         if probe
             .runtime
             .tree
@@ -1242,7 +1282,7 @@ fn probe_mixed_scrub(
             || !probe
                 .runtime
                 .tree
-                .can_interact_in(root, handle, Interaction::Edit)
+                .can_interact_for_seat(root, seat, handle, Interaction::Edit)
         {
             continue;
         }
@@ -1256,7 +1296,7 @@ fn probe_mixed_scrub(
             continue;
         };
         groups
-            .entry((parent, group_name.to_owned()))
+            .entry((parent, seat, group_name.to_owned()))
             .or_default()
             .push(Member {
                 id,
@@ -1266,7 +1306,7 @@ fn probe_mixed_scrub(
             });
     }
 
-    for mut members in groups.into_values() {
+    for ((_, seat, _), mut members) in groups {
         if members.len() < 2 {
             continue;
         }
@@ -1306,6 +1346,7 @@ fn probe_mixed_scrub(
         let final_dx = 10.0;
         let id = PointerId::Mouse;
         let button = PointerButton::Primary;
+        probe.seat = seat;
 
         probe.dispatch(InputEvent::PointerMove {
             id,

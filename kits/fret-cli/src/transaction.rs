@@ -60,11 +60,11 @@ pub(super) fn workspace_path(root: &Path, path: &Path) -> CliResult<PathBuf> {
         }
         match fs::symlink_metadata(&current) {
             Ok(metadata) if is_path_alias(&metadata) => {
-                let target = current.canonicalize()?;
-                if !target.starts_with(root) {
+                let target = dunce::canonicalize(&current)?;
+                let Ok(relative) = target.strip_prefix(simplified_root) else {
                     return Err(format!("{}: symlink escapes workspace", current.display()).into());
-                }
-                current = target;
+                };
+                current = root.join(relative);
             }
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -100,14 +100,12 @@ pub(super) fn recover(root: &PinnedDirectory) -> CliResult<()> {
 
 pub(super) fn replace(path: &Path, after: Vec<u8>) -> CliResult<()> {
     let path = std::path::absolute(path)?;
-    let parent = path
-        .parent()
-        .ok_or("expected an output file")?
-        .canonicalize()?;
+    let parent = PinnedDirectory::new(path.parent().ok_or("expected an output file")?)?;
+    let parent = parent.path();
     let path = parent.join(path.file_name().ok_or("expected an output file")?);
-    let root = output_root(&parent)?;
+    let root = output_root(parent)?;
     recover(&root)?;
-    let before = match crate::files::read_source(&parent, &path) {
+    let before = match crate::files::read_source(parent, &path) {
         Ok(bytes) => Some(bytes),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
@@ -602,7 +600,7 @@ mod tests {
     #[test]
     fn workspace_paths_accept_only_scoped_components() {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
         assert_eq!(
             workspace_path(&root, Path::new("./sub/entry.fret")).unwrap(),
             root.join("sub/entry.fret")

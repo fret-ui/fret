@@ -131,7 +131,7 @@ fn package_facades_report_invalid_lints_in_the_nearest_workspace() {
     )
     .unwrap();
 
-    let workspace = workspace.canonicalize().unwrap();
+    let workspace = dunce::canonicalize(workspace).unwrap();
     let error = format!(
         "{}: E608: unknown lint or lint group `unknown_lint` in [lints]",
         workspace.display()

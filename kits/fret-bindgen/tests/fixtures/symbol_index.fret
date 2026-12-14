@@ -1,0 +1,5 @@
+@fret(1)
+/// Host reading.
+extern readonly power: Number = "hud.energy"
+action confirm() = "hud.confirm"
+export component Main() { text(f"{power}") }

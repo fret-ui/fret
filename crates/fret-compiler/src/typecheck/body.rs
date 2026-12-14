@@ -13,7 +13,7 @@ mod directives;
 mod flow;
 mod handlers;
 mod materials;
-mod node;
+pub(super) mod node;
 mod outputs;
 
 impl Checker<'_> {
@@ -29,9 +29,14 @@ impl Checker<'_> {
                 owner: 0,
                 scope: Scope::Component,
                 pseudo: false,
+                reach: None,
             };
             for item in m.ast.items() {
                 let node = item.syntax();
+                let site = Site {
+                    reach: Some(projection::Reach::Declaration((module, node.range().start))),
+                    ..site
+                };
                 if let Some(params) = ast::child::<ast::TypeParams>(node) {
                     let mut seen = BTreeSet::new();
                     for parameter in params.names() {
@@ -49,7 +54,7 @@ impl Checker<'_> {
                                 .types
                                 .declaration(self.program, module, node, &[]);
                         if let Some(ty) = self.type_result(result, site, node)
-                            && self.role == PackageRole::Mod
+                            && self.mod_site(site)
                             && self.checked.types.taint(ty) != Taint::Public
                         {
                             self.error(site, node, "E507", "a Mod type cannot carry secrets");
@@ -174,6 +179,10 @@ impl Checker<'_> {
                 owner: 0,
                 scope: Scope::Component,
                 pseudo: false,
+                reach: Some(projection::Reach::Declaration((
+                    module,
+                    item.syntax().range().start,
+                ))),
             };
             let Some(ty) = item
                 .type_expr()
@@ -238,6 +247,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn global(&mut self, site: Site, module: usize, node: &SyntaxNode) -> Option<Expr> {
+        self.reference_origin(site, module, node);
         let k = (module, node.range().start);
         if let Some(value) = self.globals.get(&k) {
             return Some(value.clone());
@@ -258,6 +268,7 @@ impl Checker<'_> {
                 owner: 0,
                 scope,
                 pseudo: false,
+                reach: None,
             },
             node,
             name.clone(),
@@ -298,7 +309,7 @@ impl Checker<'_> {
             init.and_then(|value| self.constrain_value(site, node, site.module, declared, value));
         if is_constant {
             if let Some(value) = &init
-                && self.role == PackageRole::Mod
+                && self.mod_site(site)
                 && self.checked.types.taint(value.ty) != Taint::Public
             {
                 self.error(site, node, "E507", "a Mod constant cannot carry secrets");
@@ -521,6 +532,7 @@ impl Checker<'_> {
             owner: 0,
             scope: Scope::Component,
             pseudo: false,
+            reach: None,
         };
         let start = component.syntax().range().start;
         let subst: Substitution = component
@@ -1169,6 +1181,16 @@ impl Checker<'_> {
                         }
                     }
                 }
+                K::Track => {
+                    if let Some(frames) =
+                        ast::Track::cast(item.clone()).and_then(|track| track.frames())
+                        && let Some(symbol) =
+                            self.program.resolve(site.module, &name(&frames)).cloned()
+                    {
+                        self.reference_origin(site, symbol.module, &symbol.node);
+                    }
+                    self.body(site, &mut env.clone(), &item);
+                }
                 K::TrackOffset => {
                     if let Some(value) = ast::TrackOffset::cast(item.clone()).and_then(|offset| {
                         self.property(
@@ -1247,7 +1269,6 @@ impl Checker<'_> {
                 | K::ModPartBody
                 | K::Edge
                 | K::MotionTarget
-                | K::Track
                 | K::CommandContext => self.body(site, &mut env.clone(), &item),
                 _ => {}
             }

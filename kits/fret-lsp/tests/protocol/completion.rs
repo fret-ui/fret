@@ -1,4 +1,82 @@
 #[tokio::test]
+async fn actual_property_completion_uses_canonical_authoring_properties() {
+    let (_directory, root) = temp_workspace();
+    let file = uri(&root.join("actual.fret"));
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&file, 1, "").await;
+    for (version, (prefix, expected)) in [("wi", None), ("pad", Some("pad")), ("w", Some("w"))]
+        .into_iter()
+        .enumerate()
+    {
+        let source = format!("@fret(1)\nexport component Main() {{ row({prefix}) }}\n");
+        let cursor = source.find("row(").unwrap() + "row(".len() + prefix.len();
+        lsp.replace_text(&file, version as i32 + 2, &source).await;
+        let result = lsp
+            .request_at("textDocument/completion", &file, &source, cursor)
+            .await;
+        let labels: Vec<_> = result
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["label"].as_str().unwrap())
+            .collect();
+        for illegal in [
+            "width",
+            "min_width",
+            "max_width",
+            "padding",
+            "padding-left",
+            "padding_left",
+            "flex_grow",
+            "container.width",
+        ] {
+            assert!(!labels.contains(&illegal), "{prefix}: {labels:?}");
+        }
+        if let Some(expected) = expected {
+            assert!(labels.contains(&expected), "{prefix}: {labels:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn authoring_schema_completions_compile_in_context() {
+    let (_directory, root) = temp_workspace();
+    let file = uri(&root.join("schema.fret"));
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&file, 1, "").await;
+    for (version, (marked, old, expected)) in [
+        ("row(w: 200dp, h: 100dp) @container(axis: .|)", ".", &[".block", ".inline", ".size"][..]),
+        ("row(w: 200dp, h: 100dp) @container(axis: .size) { box { when container.| > 60dp { bg: #fff } } }", "container.", &["container.h", "container.w"]),
+        ("row(w: 200dp) @container(axis: .inline) { box { when container.| > 60dp { bg: #fff } } }", "container.", &["container.w"]),
+        ("row @input_seat(.|)", ".", &[".hud"]),
+        ("col @portal_host(space: .local, clip: .panel, modal: .local) { row &reference; frame @portal(to: &host) @anchor_to(&reference, collision: .|) }", ".", &[".flip", ".flip_shift", ".none", ".shift"]),
+        ("row(w: $view.w|)", "view.w", &["view.w"]),
+    ].into_iter().enumerate() {
+        let marked = format!("@fret(1)\nexport component Main() {{ {} }}\n", marked.replace("col @portal_host", "col &host @portal_host"));
+        let cursor = marked.find('|').unwrap();
+        let source = marked.replacen('|', "", 1);
+        let start = cursor - old.len();
+        assert_eq!(&source[start..cursor], old);
+        lsp.replace_text(&file, version as i32 + 2, &source).await;
+        let result = lsp.request_at("textDocument/completion", &file, &source, cursor).await;
+        let items = result.as_array().unwrap_or_else(|| panic!("{marked}: {result}"));
+        let labels: Vec<_> = items.iter().map(|item| item["label"].as_str().unwrap()).collect();
+        assert!(!labels.contains(&"container.width"));
+        for &expected in expected {
+            assert!(labels.contains(&expected), "{marked}: {result}");
+        }
+        for item in items {
+            let edit = &item["textEdit"];
+            assert_eq!(edit["range"], json!({"start": position(&source, start), "end": position(&source, cursor)}));
+            let mut edited = source.clone();
+            edited.replace_range(start..cursor, edit["newText"].as_str().unwrap());
+            let blueprint = fret_data::parse_blueprint(&edited).unwrap_or_else(|error| panic!("{edited}: {error:?}"));
+            blueprint.compile(&[]).unwrap_or_else(|error| panic!("{edited}: {error:?}"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn completion_replaces_the_header_or_property_value() {
     let (_directory, root) = temp_workspace();
     let file = uri(&root.join("complete.fret"));

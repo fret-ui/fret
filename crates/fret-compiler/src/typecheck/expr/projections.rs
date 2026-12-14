@@ -1,5 +1,7 @@
 //! Field and index projection, including live controller outputs.
 
+use fret_loader::schema::{AuthoringSchema, QueryRoot};
+
 use super::*;
 
 impl Checker<'_> {
@@ -24,14 +26,31 @@ impl Checker<'_> {
                 );
                 return None;
             }
-            return match member.text() {
-                "w" => Some(load(TY_LENGTH_ID, OP_LOAD_CONTAINER, 0, 0)),
-                "h" => Some(load(TY_LENGTH_ID, OP_LOAD_CONTAINER, 1, 0)),
-                _ => {
-                    self.error(site, field.syntax(), "E202", "unknown container field");
-                    None
-                }
-            };
+            if let Some(field) = AuthoringSchema::query_field(QueryRoot::Container, member.text()) {
+                return Some(load(field.type_id, OP_LOAD_CONTAINER, field.slot, 0));
+            }
+            let fields = AuthoringSchema::QUERY_FIELDS
+                .iter()
+                .filter(|field| field.root == QueryRoot::Container)
+                .map(|field| field.name)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut error = CompilerDiagnostic::error(
+                "E202",
+                self.path(site.module),
+                span(field.syntax()),
+                format!(
+                    "unknown container field `{}`; expected {fields}",
+                    member.text()
+                ),
+            );
+            if let Some(hint) =
+                AuthoringSchema::css_migration_hint(&format!("container.{}", member.text()))
+            {
+                error = error.with_suggestion(hint);
+            }
+            self.diagnostics.push(error);
+            return None;
         }
         let inherited_optional = continues_optional_chain(&ast);
         let mut value = self.expr(site, env, ast, None)?;

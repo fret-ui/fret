@@ -145,23 +145,31 @@ impl<'a> Codecs<'a> {
         Ok(Payload::Tuple { ty, source_type })
     }
 
-    pub fn ratio_override(
+    pub fn checked_path(
         &mut self,
-        id: u16,
-        nonnull: Option<u16>,
+        base: u16,
+        nullable: bool,
         rust: String,
     ) -> Result<Codec, Error> {
-        let validate = self.codec(nonnull.unwrap_or(id), "")?.decode();
+        let schema = self.codec(base, "")?;
+        let validate = schema.decode();
         let storage = format!("<{rust} as ::fret_data::UiValueCodec>");
+        // The wire codec also accepts text and numbers. Extern handles use the stored variant.
+        let check_kind = if schema.rust == scalar_rust(ValueKind::Length) {
+            format!("let {VALUE}::Length(_) = value else {{ return {OPTION}::None }};\n")
+        } else {
+            String::new()
+        };
         let encode = format!(
-            "let value = {storage}::encode(value)?;\n{validate}(&value)?;\n{OPTION}::Some(value)"
+            "let value = {storage}::encode(value)?;\n{check_kind}{validate}(&value)?;\n{OPTION}::Some(value)"
         );
-        let decode = format!("{validate}(value)?;\n{storage}::decode(value)");
-        let codec = self.allocate(rust.clone(), rust, false);
+        let decode = format!("{check_kind}{validate}(value)?;\n{storage}::decode(value)");
+        let codec = self.allocate(rust, schema.signature, false);
         self.render_codec(&codec, &encode, &decode);
-        Ok(match nonnull {
-            Some(_) => self.nullable(&codec),
-            None => codec,
+        Ok(if nullable {
+            self.nullable(&codec)
+        } else {
+            codec
         })
     }
 

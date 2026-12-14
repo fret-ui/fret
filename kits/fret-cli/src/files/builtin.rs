@@ -28,7 +28,8 @@ fn load_packages() -> Result<EmbeddedPackages, String> {
 pub(super) fn compile(
     uri: &AssetUri,
     overlay: impl Fn(&AssetUri) -> Option<Vec<u8>>,
+    budget: Option<&std::cell::RefCell<fret_tooling::sandbox::SourceBudget>>,
 ) -> CliResult<Option<ProjectCompilation>> {
     let parent = Path::new("registry");
-    Ok(packages(parent)?.compile_entry(uri, overlay)?)
+    Ok(packages(parent)?.compile_entry_with_source_budget(uri, overlay, budget)?)
 }

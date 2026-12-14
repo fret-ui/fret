@@ -24,6 +24,12 @@ pub trait PackageFs {
     /// Lists exact on-disk entry names (basenames) directly inside `dir`, preserving exact case.
     fn list_dir(&self, dir: &str) -> Option<Vec<String>>;
 
+    /// Lists a source directory for import suggestions when speculative reads are supported.
+    /// Hosts that fetch on demand can return `None` to skip source discovery for diagnostics.
+    fn list_import_dir(&self, dir: &str) -> Option<Vec<String>> {
+        self.list_dir(dir)
+    }
+
     /// Reads raw bytes of a file at `path`.
     fn read_bytes(&self, path: &str) -> Option<Vec<u8>>;
 

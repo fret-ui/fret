@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use fret_data::asset::{AssetBytes, AssetProvider, AssetStatus, AssetUri, PackageRoots};
+use fret_data::asset::{
+    AssetBytes, AssetDirectory, AssetDiscovery, AssetProvider, AssetStatus, AssetUri, PackageRoots,
+};
 
 use crate::Source;
 
@@ -25,6 +27,15 @@ impl AssetProvider for SourceOverlay<'_> {
 
     fn supports_scheme(&self, scheme: &str) -> bool {
         self.provider.supports_scheme(scheme)
+    }
+
+    fn discover(&mut self, directory: &AssetDirectory) -> AssetDiscovery {
+        self.provider.discover(directory).with_entries(
+            self.sources
+                .keys()
+                .filter_map(|uri| self.package_roots().resolve(uri).ok())
+                .filter_map(|uri| directory.child_containing(&uri).map(str::to_owned)),
+        )
     }
 
     fn companion_palette_candidates(&self, package: &str) -> Vec<AssetUri> {

@@ -6,27 +6,21 @@ use super::{
     *,
 };
 use crate::semver_check::ExportedTokenAbi;
+use fret_loader::schema::{AuthoringSchema, QueryRoot};
 
 type SchemaKey = (usize, u32);
 
 pub(crate) const TEXT_STYLE_TAG: u8 = 12;
 pub(crate) const IMPORTED_SCHEMA_ID: u16 = 2;
 
-const ENV_TOKENS: &[(&str, Ty)] = &[
-    (".hdr_headroom", TY_NUMBER_ID),
-    (".sdr_white_scale", TY_NUMBER_ID),
-    (".prefers_reduced_motion", TY_BOOL_ID),
-    (".prefers_high_contrast", TY_BOOL_ID),
-    (".pointer_coarse", TY_BOOL_ID),
-    (".keyboard_inset_bottom", TY_LENGTH_ID),
-];
-
-fn builtin_token(binding: u16, slots: &[(&str, Ty)], key: &str) -> Option<Expr> {
-    let (slot, (_, ty)) = slots
-        .iter()
-        .enumerate()
-        .find(|(_, (name, _))| *name == key)?;
-    Some(load(*ty, OP_LOAD_TOKEN, binding, u16::try_from(slot).ok()?))
+fn builtin_token(root: QueryRoot, key: &str) -> Option<Expr> {
+    let field = AuthoringSchema::query_field(root, key.strip_prefix('.')?)?;
+    Some(load(
+        field.type_id,
+        OP_LOAD_TOKEN,
+        root.token_binding()?,
+        field.slot,
+    ))
 }
 
 pub(super) fn preference_predicate(name: &str) -> Option<Expr> {
@@ -35,7 +29,7 @@ pub(super) fn preference_predicate(name: &str) -> Option<Expr> {
         "reduced_motion" => ".prefers_reduced_motion",
         _ => return None,
     };
-    builtin_token(1, ENV_TOKENS, key)
+    builtin_token(QueryRoot::Env, key)
 }
 
 // RawTokenTables theme flags.
@@ -56,6 +50,19 @@ pub(crate) struct TokenTables {
 impl TokenTables {
     pub(crate) fn import_id(&self, schema: SchemaKey, slot: &str) -> Option<u16> {
         self.import_ids.get(&(schema, slot.to_owned())).copied()
+    }
+
+    pub(super) fn relocate_imports(&mut self, relocated: &BTreeMap<u16, u16>) {
+        let mut index = 0u16..;
+        self.imports
+            .retain(|_| index.next().is_some_and(|id| relocated.contains_key(&id)));
+        self.import_ids.retain(|_, id| {
+            let Some(&slot) = relocated.get(id) else {
+                return false;
+            };
+            *id = slot;
+            true
+        });
     }
 }
 
@@ -86,6 +93,7 @@ pub(crate) struct TokenImport {
 
 #[derive(Debug)]
 pub(crate) struct ThemeTable {
+    pub(crate) origin: SchemaKey,
     pub(crate) name: String,
     pub(crate) schema: SchemaKey,
     pub(crate) exported: bool,
@@ -96,6 +104,7 @@ pub(crate) struct ThemeTable {
 #[derive(Default)]
 pub(super) struct TokenEval {
     overlay: Option<(SchemaKey, ThemeFields)>,
+    theme: Option<SchemaKey>,
     values: BTreeMap<(SchemaKey, String), EvaluatedToken>,
     affected: Vec<bool>,
 }
@@ -165,6 +174,7 @@ impl Checker<'_> {
             scope: Scope::Token,
             owner: 0,
             pseudo: false,
+            reach: Some(projection::Reach::Declaration(index)),
         };
         let n = decl_name(decl.syntax());
         let alias = decl.alias().map(|a| name(&a));
@@ -299,25 +309,12 @@ impl Checker<'_> {
                 );
                 return None;
             }
-            let (binding, slots): (u16, &[(&str, Ty)]) = if n == "view" {
-                (
-                    0,
-                    &[
-                        (".w", TY_LENGTH_ID),
-                        (".h", TY_LENGTH_ID),
-                        (".safe_top", TY_LENGTH_ID),
-                        (".safe_bottom", TY_LENGTH_ID),
-                        (".safe_start", TY_LENGTH_ID),
-                        (".safe_end", TY_LENGTH_ID),
-                        (".hud_scale", TY_NUMBER_ID),
-                        (".text_a11y_scale", TY_NUMBER_ID),
-                        (".is_rtl", TY_BOOL_ID),
-                    ],
-                )
+            let root = if n == "view" {
+                QueryRoot::View
             } else {
-                (1, ENV_TOKENS)
+                QueryRoot::Env
             };
-            let value = builtin_token(binding, slots, &key);
+            let value = builtin_token(root, &key);
             if value.is_none() {
                 self.error(site, ast.syntax(), "E413", "unknown built-in token slot");
             }
@@ -373,6 +370,7 @@ impl Checker<'_> {
             self.error(site, node, "E413", format!("unknown token schema `{n}`"));
             return None;
         };
+        self.reference_origin(site, module, schema.syntax());
         self.register_schema(module, &schema, self.active_modules.contains(&module))
     }
 
@@ -435,11 +433,13 @@ impl Checker<'_> {
             .cloned();
         let affected = override_.is_some();
         let (module, expr) = override_.unwrap_or_else(|| (schema.0, slot.expr.clone()));
+        let reach = self.token_eval.as_ref()?.theme.unwrap_or(schema);
         let site = Site {
             module,
             owner: 0,
             scope: Scope::Token,
             pseudo: false,
+            reach: Some(projection::Reach::Declaration(reach)),
         };
         if self.token_active.len() >= 128
             || !self
@@ -498,11 +498,13 @@ impl Checker<'_> {
     }
 
     fn compile_theme(&mut self, module: usize, theme: &ast::Theme) -> Option<()> {
+        let origin = (module, theme.syntax().range().start);
         let site = Site {
             module,
             scope: Scope::Token,
             owner: 0,
             pseudo: false,
+            reach: Some(projection::Reach::Declaration(origin)),
         };
         let schema_name = theme.schema().map(|name_node| name(&name_node))?;
         if matches!(schema_name.as_str(), "view" | "env") {
@@ -539,6 +541,7 @@ impl Checker<'_> {
             }
             let ancestor_schema =
                 self.resolve_schema(Site { module: m, ..site }, &name(&t.schema()?), t.syntax())?;
+            self.reference_origin(site, m, t.syntax());
             if ancestor_schema != schema_id {
                 self.error(
                     site,
@@ -613,6 +616,7 @@ impl Checker<'_> {
         let override_keys: BTreeSet<_> = overlay.keys().cloned().collect();
         self.token_eval = Some(TokenEval {
             overlay: Some((schema_id, overlay)),
+            theme: Some(origin),
             ..TokenEval::default()
         });
         let mut values = BTreeMap::new();
@@ -641,6 +645,7 @@ impl Checker<'_> {
         }
         self.token_eval = None;
         self.checked.tokens.themes.push(ThemeTable {
+            origin,
             name: decl_name(theme.syntax()),
             schema: schema_id,
             exported,

@@ -1,9 +1,11 @@
+mod data;
 mod fixture;
 mod inspect;
 mod interaction;
 mod metrics;
 mod pixels;
 mod probe;
+mod seats;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -17,10 +19,10 @@ use std::{
 
 use fret_a11y::{Accessibility, GraftTarget, accesskit::TreeId};
 use fret_base::BaseRuntime;
-use fret_core::{UiTree, layout::ViewportMetrics, paint::PaintCache};
+use fret_core::{SeatId, UiTree, layout::ViewportMetrics, paint::PaintCache};
 use fret_data::{
     BlueprintError, DataStore, MountId, UiBlueprint,
-    asset::{AssetProvider, AssetUri, LoadOutcome, load_blueprint},
+    asset::{AssetProvider, AssetUri, LoadOutcome},
     blueprint::{BlueprintManifest, PropExpr, parse_story_id},
     frame::{SurfaceFrame, SurfaceFrameInput},
     patch::{CompiledModule, CustomTagSpec, EnvironmentScope, MountOptions},
@@ -52,7 +54,7 @@ use self::{
 pub(super) const USAGE: &str = "Usage: fret preview <source.fret> [--entry <component>] [--check] \
 [-o|--output|--out <preview.png>] [--format human|json] [--theme light|dark|high-contrast] \
 [--size <width>x<height>] [--scale <dpi-scale>] [--rtl] [--pseudo-l10n] [--data <mock.json>] \
-[--text-scale <factor>] [--focus <key>] [--resting-border <key>] \
+[--text-scale <factor>] [--input-role <role=seat>]... [--focus <key>] [--resting-border <key>] \
 [--oracle] [--trace] [--overlay <annotated.png>] \
 [--backend cpu|gpu] [--root <dir>] [--package @org/pkg=<dir>]... [--builtin] [--catalog <path>]";
 
@@ -96,6 +98,7 @@ pub(super) struct PreviewOptions {
     #[serde(skip)]
     pub stress_variant: Option<StressVariant>,
     pub text_scale: f32,
+    pub input_roles: BTreeMap<String, SeatId>,
     pub focus: Option<String>,
     pub resting_border: Option<String>,
     #[serde(skip)]
@@ -125,6 +128,7 @@ impl Default for PreviewOptions {
             overlay: false,
             stress_variant: None,
             text_scale: 1.0,
+            input_roles: BTreeMap::new(),
             focus: None,
             resting_border: None,
             probe_first_focus: false,
@@ -352,6 +356,14 @@ impl PreviewReport {
         if generic {
             self.limit(&[Phase::Mount], "type_arguments", entry, None);
         }
+        self.issues.push(Issue {
+            phase: Phase::Mount,
+            kind: "entry_needs_arguments",
+            message: "Select a runnable component with --entry or preview a wrapper that supplies the required arguments and type arguments".into(),
+            node: None,
+            oracle: false,
+            waived: false,
+        });
     }
 
     fn record_oracle(&mut self, mut finding: OracleFinding) {
@@ -630,7 +642,7 @@ pub(super) fn preview_uri(
     uri: &AssetUri,
     options: &PreviewOptions,
 ) -> CliResult<PreviewResult> {
-    match load_blueprint(provider, uri) {
+    match crate::files::load_blueprint(provider, uri, options.catalog.tags()) {
         Ok(LoadOutcome::Ready(blueprint)) => {
             if options.stress_variant.is_some()
                 && let Ok(entry) = requested_entry(&blueprint, options)
@@ -891,6 +903,16 @@ impl<'a> Candidate<'a> {
         match self {
             Self::Project { bundle, .. } => *bundle,
             _ => None,
+        }
+    }
+
+    fn source_uris(&self) -> BTreeMap<u32, &'a str> {
+        match self {
+            Self::Project {
+                project: Some(project),
+                ..
+            } => project.source_uris(),
+            _ => BTreeMap::new(),
         }
     }
 }
@@ -1172,27 +1194,18 @@ fn render_entry(
         host_paths: mock.len(),
         limits: stress.limits.clone(),
     });
-    let verified_source = if candidate.bundle().is_none() {
-        compiled
-            .fretb_bytes()
-            .map(|bytes| FretBundle::from_fretb(bytes, &Default::default()))
-            .transpose()?
-    } else {
-        None
-    };
-    mock.extend(fixture::install_data(
-        &mut store,
-        blueprint,
-        candidate.bundle().or(verified_source.as_ref()),
-        manifest,
-        options.data.as_ref(),
-    )?);
+    mock.extend(data::install(&mut store, compiled, options.data.as_ref())?);
     let environment = fixture.environment(ViewportMetrics::new(options.size.map(|n| n as f32)));
     let viewport = environment.viewport;
     let mut mount = MountOptions {
         track_changes: true,
         allow_incomplete_parameters: true,
         environment: EnvironmentScope::Initial(environment),
+        input_roles: options
+            .input_roles
+            .iter()
+            .map(|(role, seat)| (role.as_str().into(), *seat))
+            .collect(),
         ..MountOptions::default()
     };
     let mut base = BaseRuntime::default();
@@ -1259,7 +1272,9 @@ fn render_entry(
     }) {
         Ok(mounted) => mounted,
         Err(error) => {
-            report.blueprint_error(Phase::Mount, &error, tags);
+            if !seats::report_unmapped(report, candidate, &options.input_roles, &error) {
+                report.blueprint_error(Phase::Mount, &error, tags);
+            }
             return Ok(None);
         }
     };
@@ -1301,6 +1316,7 @@ fn render_entry(
         mounted: &mut mounted,
         input,
         work,
+        seat: SeatId::PRIMARY,
     };
     let settled = probe.settle(warmup);
     report.record_work(&mut probe, WorkStage::Resting);
@@ -1370,7 +1386,7 @@ fn render_entry(
             report.fixture.sampled_frames = settled.sampled_frames;
             let tree = &*probe.runtime.tree;
             let key = tree
-                .focused()
+                .focused_for_seat(probe.seat)
                 .and_then(|node| oracle::public_key(tree, node))
                 .filter(|&key| options.focus.as_deref() == Some(key));
             let repro = OracleRepro {
@@ -1403,7 +1419,7 @@ fn render_entry(
     if let Some((baseline, resting_draw, repro)) = focus_sample {
         if let Some(mut finding) = oracle::inspect_focus(
             probe.runtime.tree,
-            root,
+            (root, probe.seat),
             Rect::new(0.0, 0.0, width, height),
             &baseline,
             &public_paint,
@@ -1414,7 +1430,7 @@ fn render_entry(
         }
         if let Some(mut finding) = oracle::inspect_drawlist_focus(
             probe.runtime.tree,
-            root,
+            (root, probe.seat),
             Rect::new(0.0, 0.0, width, height),
             &resting_draw,
             &public_draw,
@@ -1457,13 +1473,7 @@ fn render_entry(
     }
     let missing = fixture::missing_host_data(manifest, probe.mounted, probe.runtime.store, &mock);
     fixture::report_limits(report, &missing, &locale, candidate.bundle());
-    let file_uris = match candidate {
-        Candidate::Project {
-            project: Some(project),
-            ..
-        } => project.source_uris(),
-        _ => Default::default(),
-    };
+    let file_uris = candidate.source_uris();
     let locations = inspect::collect_layout(
         report,
         probe.runtime.tree,
@@ -1628,6 +1638,7 @@ pub(super) fn run_with_defaults(
             Some("--oracle") => options.audit = true,
             Some("--trace") => options.trace = true,
             Some("--data") => set_once(&mut data, PathBuf::from(value()?), "--data")?,
+            Some("--input-role") => seats::insert(&mut options.input_roles, &utf8(value()?)?)?,
             Some("--check") => check = true,
             Some("--suite") if skin_check => {
                 let name = utf8(value()?)?;
@@ -1711,8 +1722,20 @@ pub(super) fn run_with_defaults(
     if let Some((baseline, file, today)) = baseline {
         report.apply_baseline(&baseline, &file, today);
     }
-    if let (Some(path), Some(bytes)) = (output, png) {
-        fs::write(path, bytes)?;
+    let missing_png = output.is_some() && png.is_none();
+    if let Some(path) = output {
+        if let Some(bytes) = png {
+            fs::write(path, bytes)?;
+        } else {
+            report.issues.push(Issue {
+                phase: Phase::Pixels,
+                kind: "png_unavailable",
+                message: "Requested PNG was not produced. Resolve the reported static, mount, or renderer issues and retry".into(),
+                node: None,
+                oracle: false,
+                waived: false,
+            });
+        }
     }
     let mut stdout = io::stdout().lock();
     if json {
@@ -1721,11 +1744,12 @@ pub(super) fn run_with_defaults(
     } else {
         report.write_text(&mut stdout)?;
     }
-    Ok(if check {
+    let passed = if check {
         !report.has_failures()
     } else {
         !report.phases.cannot_preview()
-    })
+    };
+    Ok(passed && !missing_png && report.phases.mount != Status::Limited)
 }
 
 fn load_audit_baseline(

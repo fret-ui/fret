@@ -478,7 +478,7 @@ fn verify_contract(
         .collect();
     expect_equal("check action payloads", &actions, &expected.actions)?;
 
-    let work = work.canonicalize()?;
+    let work = dunce::canonicalize(work)?;
     let assets = ProjectFiles::new(
         |path: &Path| fs::read(path).ok(),
         |path: &Path| {
@@ -489,7 +489,7 @@ fn verify_contract(
                     .collect(),
             )
         },
-        |path: &Path| path.canonicalize().is_ok_and(|canonical| canonical != path),
+        |path: &Path| dunce::canonicalize(path).is_ok_and(|canonical| canonical != path),
     );
     let compilation = compile_project(&assets, &work, |path| path.display().to_string())
         .ok_or("could not compile the evaluation package")?;

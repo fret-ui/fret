@@ -214,7 +214,7 @@ fn scaffold(
         .ancestors()
         .find(|path| path.is_dir())
         .ok_or("no existing parent directory for --out")?;
-    let root = ancestor.canonicalize()?;
+    let root = dunce::canonicalize(ancestor)?;
     let destination = root.join(out.strip_prefix(ancestor)?);
     let write = |path: PathBuf, content: String| -> CliResult<Write> {
         let before = match fs::symlink_metadata(&path) {

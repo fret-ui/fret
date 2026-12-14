@@ -1,5 +1,7 @@
-use fret_bindgen::{EntryPortKind, Options, TargetLanguage, abi_signatures, generate};
-use fret_data::{UiBlueprint, patch::CompiledModule};
+use fret_bindgen::{
+    BindingPayload, EntryPortKind, Options, TargetLanguage, abi_signatures, generate,
+};
+use fret_data::{UiBlueprint, parse_blueprint, patch::CompiledModule};
 
 use super::support;
 
@@ -102,6 +104,43 @@ fn generated_contracts_cover_all_five_verified_tables() {
             "{prefix}"
         );
     }
+}
+
+#[test]
+fn unused_actions_keep_host_keys_and_public_payload_types() {
+    let source = r#"@fret(1)
+export struct Request { count: Int }
+action ping() = "host.ping"
+action submit(Request) = "host.submit"
+action login(Secret<String>) = "host.login"
+export component Main() { row }
+"#;
+    let blueprint = parse_blueprint(source).unwrap();
+    let output = generate(&blueprint, &Options::default()).unwrap();
+    assert_eq!(
+        output.manifest.actions,
+        [
+            ("host.ping".into(), BindingPayload::Unit),
+            (
+                "host.submit".into(),
+                BindingPayload::Tuple {
+                    source_type: "Request".into(),
+                    rust_type: "Request".into(),
+                },
+            ),
+        ]
+        .into()
+    );
+    assert!(!output.code.contains("host.login"));
+    let module = blueprint.compile(&[]).unwrap();
+    let signatures = abi_signatures(&module, &Options::default()).unwrap();
+    assert_eq!(
+        signatures
+            .keys()
+            .filter(|key| key.starts_with("host-action:"))
+            .count(),
+        3
+    );
 }
 
 #[test]

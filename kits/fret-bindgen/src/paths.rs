@@ -1,6 +1,6 @@
 use std::{borrow::Cow, collections::BTreeMap};
 
-use fret_data::patch::CompiledModule;
+use fret_data::{ValueKind, patch::CompiledModule};
 
 use crate::{
     Error, Name, Options, declarations_by_name,
@@ -70,8 +70,13 @@ pub(super) fn collect(
             if let Some(declaration) = declarations.get(name.source.as_str()) {
                 name.annotate(blueprint, declaration);
             }
-            let nonnull = compiled.bundle_host_type(id).and_then(|view| view.nonnull);
-            let range_checked = matches!(nonnull.unwrap_or(id), 4 | 5);
+            let view = compiled
+                .bundle_host_type(id)
+                .ok_or(Error::InvalidHostMetadata("extern type"))?;
+            let base = view.nonnull.unwrap_or(id);
+            let scalar = codecs.scalar_kind(base);
+            let length = scalar == Some(ValueKind::Length);
+            let checked = length || matches!(base, 4 | 5);
             let ty = if let Some(ty) = options.path_types.get(&name.source) {
                 let rust = rust_type::normalize(ty, options.edition).ok_or_else(|| {
                     Error::InvalidType {
@@ -79,12 +84,47 @@ pub(super) fn collect(
                         ty: ty.clone(),
                     }
                 })?;
-                if range_checked {
-                    PathType::Schema(codecs.ratio_override(id, nonnull, rust)?)
+                let incompatible = rust_type::known_codec(&rust).is_some_and(|codec| {
+                    let Ok((kind, optional)) = codec else {
+                        return true;
+                    };
+                    let compatible = match kind {
+                        ValueKind::Null => base == 15 || view.nonnull.is_some() && !checked,
+                        ValueKind::U64 if scalar.is_none() => view
+                            .cases()
+                            .is_some_and(|(_, cases)| cases.iter().any(|(_, ty)| ty.is_none())),
+                        _ => Some(kind) == scalar,
+                    };
+                    !compatible || optional && (checked || view.nonnull.is_none())
+                });
+                if incompatible {
+                    let authored = view.name().and_then(|name| name.rsplit("::").next());
+                    let abi = match authored {
+                        Some(authored) if view.nonnull.is_some() => format!("{authored}?"),
+                        Some(authored) => authored.to_owned(),
+                        None => codecs.codec(id, &name.ident)?.signature,
+                    };
+                    return Err(Error::IncompatiblePathType {
+                        path: name.source,
+                        ty: ty.clone(),
+                        abi,
+                    });
+                }
+                if checked {
+                    PathType::Schema(codecs.checked_path(base, view.nonnull.is_some(), rust)?)
                 } else {
                     PathType::Stored(rust)
                 }
-            } else if !range_checked && let Some(kind) = codecs.scalar_kind(id) {
+            } else if length {
+                PathType::Schema(codecs.checked_path(
+                    base,
+                    view.nonnull.is_some(),
+                    scalar_rust(ValueKind::Length).to_owned(),
+                )?)
+            } else if !checked
+                && view.nonnull.is_none()
+                && let Some(kind) = scalar
+            {
                 PathType::Stored(scalar_rust(kind).to_owned())
             } else {
                 PathType::Schema(codecs.codec(id, &name.ident)?)

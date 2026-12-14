@@ -1,4 +1,90 @@
 #[tokio::test]
+async fn renamed_bindgen_fields_and_actions_navigate_in_both_directions() {
+    use fret_bindgen::{Options, generate, write_symbol_index};
+    use fret_data::{asset::AssetUri, parse_blueprint};
+    use std::path::Path;
+
+    let (_directory, root) = temp_workspace();
+    let source = include_str!("../../../fret-bindgen/tests/fixtures/symbol_index.fret")
+        .replace("\r\n", "\n");
+    let generated = generate(
+        &parse_blueprint(&source).unwrap(),
+        &Options {
+            module: Some("hud".into()),
+            path_names: [("hud.energy".into(), "power_level".into())].into(),
+            action_names: [("hud.confirm".into(), "accept".into())].into(),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let fret_path = root.join("hud.fret");
+    let rust_path = Path::new("hud.rs");
+    fs::write(&fret_path, &source).unwrap();
+    generated.write_if_changed(root.join(rust_path)).unwrap();
+    let asset = AssetUri::new("hud.fret").unwrap();
+    write_symbol_index(root.join("target"), [(&generated, rust_path, Some(&asset))]).unwrap();
+
+    let fret = uri(&fret_path);
+    let rust = uri(&root.join(rust_path));
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&fret, 1, &source).await;
+    let location = |uri: &_, text: &str, start: usize, name: &str| {
+        json!({"uri": uri, "range": {
+            "start": position(text, start), "end": position(text, start + name.len()),
+        }})
+    };
+    for (fret_name, fret_site, rust_name) in [
+        ("power", source.find("{power}").unwrap() + 1, "power_level"),
+        ("confirm", source.find("confirm()").unwrap(), "Accept"),
+    ] {
+        let authored = location(&fret, &source, source.find(fret_name).unwrap(), fret_name);
+        let rust_start = generated.code.find(rust_name).unwrap();
+        let emitted = location(&rust, &generated.code, rust_start, rust_name);
+        assert_eq!(
+            lsp.request_at("textDocument/definition", &fret, &source, fret_site)
+                .await,
+            json!([authored, emitted])
+        );
+        assert_eq!(
+            lsp.request_at(
+                "textDocument/definition",
+                &rust,
+                &generated.code,
+                rust_start
+            )
+            .await,
+            json!([authored])
+        );
+    }
+
+    let draft = source
+        .replace("power", "input")
+        .replace("hud.confirm", "hud.dismiss");
+    lsp.replace_text(&fret, 2, &draft).await;
+    for (fret_site, rust_name) in [
+        (draft.find("{input}").unwrap() + 1, "power_level"),
+        (draft.find("confirm()").unwrap(), "Accept"),
+    ] {
+        let forward = lsp
+            .request_at("textDocument/definition", &fret, &draft, fret_site)
+            .await;
+        assert_eq!(forward.as_array().unwrap().len(), 1, "{forward}");
+        assert_eq!(forward[0]["uri"], fret.as_str());
+        let rust_start = generated.code.find(rust_name).unwrap();
+        assert!(
+            lsp.request_at(
+                "textDocument/definition",
+                &rust,
+                &generated.code,
+                rust_start
+            )
+            .await
+            .is_null()
+        );
+    }
+}
+
+#[tokio::test]
 async fn nominal_motion_and_theme_references_navigate_nested_exports() {
     let (_directory, root) = temp_workspace();
     let leaf = "@fret(1)\nexport keyframes pulse { to { opacity: 1 } }\nexport theme dark for Palette { tint = #111 }\ntheme private for Palette { tint = #222 }\nexport tokens Palette { tint: Color = #fff }\n";

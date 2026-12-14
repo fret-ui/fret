@@ -33,7 +33,7 @@ use crate::{
         project_manifest, raw_file_path, read_text,
     },
     index::Location as SymbolLocation,
-    positions::{apply_changes, document_edit, offset, range, span},
+    positions::{apply_changes, document_edit, offset, range, span, text_edit},
     project::{Issue as ProjectIssue, Overlays, Project, locate_file},
 };
 
@@ -607,9 +607,6 @@ impl Workspace {
     }
 
     pub(crate) fn code_actions(&mut self, params: CodeActionParams) -> CodeActionResponse {
-        if !self.capabilities.document_changes {
-            return Vec::new();
-        }
         if params.context.only.as_ref().is_some_and(|only| {
             !only.contains(&CodeActionKind::QUICKFIX) && !only.contains(&CodeActionKind::EMPTY)
         }) {
@@ -697,21 +694,34 @@ impl Workspace {
                 {
                     return None;
                 }
-                let edit = document_edit(
-                    &source,
-                    client_uri.clone(),
-                    Some(open.version),
-                    &issue.edits,
-                )?;
+                let edit = if self.capabilities.document_changes {
+                    let edit = document_edit(
+                        &source,
+                        client_uri.clone(),
+                        Some(open.version),
+                        &issue.edits,
+                    )?;
+                    WorkspaceEdit {
+                        document_changes: Some(DocumentChanges::Edits(vec![edit])),
+                        ..WorkspaceEdit::default()
+                    }
+                } else {
+                    let edits = issue
+                        .edits
+                        .iter()
+                        .map(|edit| text_edit(&source, edit))
+                        .collect::<Option<Vec<_>>>()?;
+                    WorkspaceEdit {
+                        changes: Some(HashMap::from([(client_uri.clone(), edits)])),
+                        ..WorkspaceEdit::default()
+                    }
+                };
                 Some(
                     CodeAction {
                         title: issue.fix.clone()?,
                         kind: Some(CodeActionKind::QUICKFIX),
                         diagnostics: Some(vec![diagnostic.clone()]),
-                        edit: Some(WorkspaceEdit {
-                            document_changes: Some(DocumentChanges::Edits(vec![edit])),
-                            ..WorkspaceEdit::default()
-                        }),
+                        edit: Some(edit),
                         is_preferred: Some(matches!(
                             issue.applicability,
                             None | Some(fret_tooling::Applicability::MachineApplicable)

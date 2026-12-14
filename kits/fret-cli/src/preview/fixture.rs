@@ -4,27 +4,23 @@ use std::{
 };
 
 use fret_core::{
-    UiTree,
-    layout::{Direction, Length, ViewportMetrics},
+    SeatId, UiTree,
+    layout::{Direction, ViewportMetrics},
     text::{Blob, TextLayoutCache},
 };
 use fret_data::{
-    ColorScheme, DataStore, PathOrigin, PathPrivacy, SurfaceEnvironment, UiBlueprint, UiValue,
+    ColorScheme, DataStore, PathOrigin, SurfaceEnvironment,
     blueprint::BlueprintManifest,
     i18n::{InputPrompt, L10nRequest, Localizer},
     patch::MountedBlueprint,
     runtime::FretBundle,
 };
-use fret_render::{Color, TextureId};
 use fret_tooling::oracle::OracleRepro;
-use fret_tooling::syntax::{
-    ast::{self, AstNode as _},
-    decode_string_literal,
-};
 use serde::Serialize;
-use serde_json::Value;
 
-use super::{CliResult, PreviewOptions, PreviewReport, PreviewTheme, RUNTIME_PHASES};
+use super::{
+    CliResult, PreviewOptions, PreviewReport, PreviewTheme, RUNTIME_PHASES, data::host_path,
+};
 
 #[derive(Debug, Serialize)]
 pub(super) struct Fixture {
@@ -39,6 +35,8 @@ pub(super) struct Fixture {
     pub(super) frames: u32,
     pub(super) sampled_frames: u32,
     text_scale: f32,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) input_roles: BTreeMap<String, SeatId>,
     step_ms: u32,
 }
 
@@ -83,6 +81,7 @@ impl Fixture {
             frames: 3,
             sampled_frames: 0,
             text_scale: options.text_scale,
+            input_roles: options.input_roles.clone(),
             step_ms: 16,
         })
     }
@@ -219,198 +218,6 @@ impl Localizer for FixtureLocalizer {
     }
 }
 
-pub(super) fn install_data(
-    store: &mut DataStore,
-    blueprint: &UiBlueprint,
-    bundle: Option<&FretBundle>,
-    manifest: &BlueprintManifest,
-    data: Option<&Value>,
-) -> CliResult<BTreeSet<String>> {
-    // The verified v1 HostBusBindings flags include taint propagated through
-    // aliases and composite types. The source supplies the spelling of host keys.
-    const SECRET_EXTERN_FLAGS: u16 = (1 << 1) | (1 << 2);
-    let secret_externs = bundle
-        .and_then(FretBundle::host_bus)
-        .map_or_else(BTreeSet::new, |bus| {
-            (0..bus.header.extern_count as usize)
-                .filter_map(|index| bus.extern_slot(index))
-                .filter(|slot| slot.flags & SECRET_EXTERN_FLAGS != 0)
-                .map(|slot| slot.key_hash)
-                .collect()
-        });
-    let mut extern_types = BTreeMap::new();
-    let mut private_paths = BTreeSet::new();
-    for snapshot in &blueprint.source_snapshots {
-        let source = std::str::from_utf8(snapshot.bytes())?;
-        let Some(module) = super::source_module(source) else {
-            continue;
-        };
-        for declaration in module
-            .items()
-            .filter_map(|item| ast::Extern::cast(item.syntax().clone()))
-        {
-            let Some(symbol) = declaration.name().and_then(|name| name.segments().next()) else {
-                continue;
-            };
-            let name = declaration
-                .host_name()
-                .and_then(|token| decode_string_literal(token.text()))
-                .unwrap_or_else(|| symbol.text().to_owned());
-            let Some(mut ty) = declaration.type_expr().filter(|_| host_path(&name)) else {
-                continue;
-            };
-            if ty
-                .name()
-                .and_then(|name| name.segments().next())
-                .is_some_and(|name| name.text() == "Secret")
-                && let Some(inner) = ty.arguments().and_then(|args| args.types().next())
-            {
-                ty = inner;
-            }
-            let kind = ty
-                .name()
-                .and_then(|name| name.segments().next())
-                .map(|token| token.text().to_owned());
-            let path = store.path(&name);
-            if secret_externs.contains(&fret_tooling::project::blake3_64(name.as_bytes())) {
-                let _ = store.set_privacy(path, PathPrivacy::Secret);
-                private_paths.insert(name.clone());
-            }
-            extern_types.insert(name, (kind, ty.is_nullable()));
-        }
-    }
-    let mut supplied = BTreeSet::new();
-    if let Some(data) = data {
-        let values = data
-            .as_object()
-            .ok_or("preview mock data must be a JSON object")?;
-        let mut paths: BTreeMap<_, _> = values
-            .iter()
-            .map(|(path, value)| (path.as_str(), value))
-            .collect();
-        let used_paths = manifest.read_paths.iter().chain(&manifest.write_paths);
-        for path in used_paths.filter(|path| !path.instance_local && host_path(&path.name)) {
-            if let std::collections::btree_map::Entry::Vacant(entry) =
-                paths.entry(path.name.as_str())
-                && let Some(value) = path
-                    .name
-                    .split('.')
-                    .try_fold(data, |value, part| value.get(part))
-            {
-                entry.insert(value);
-            }
-        }
-
-        for (path, value) in paths {
-            if !host_path(path) {
-                return Err(format!("preview data key {path:?} must name a host path").into());
-            }
-            let kind = extern_types.get(path).and_then(|(kind, _)| kind.as_deref());
-            let value = mock_value(value, kind)
-                .map_err(|error| format!("preview data {path:?}: {error}"))?;
-            let id = store.path(path);
-            // Fixtures accept both dotted paths and nested objects. Preserve the
-            // verified privacy contract even when the fixture repeats a value.
-            if private_paths.iter().any(|private| {
-                path.strip_prefix(private.as_str())
-                    .or_else(|| private.strip_prefix(path))
-                    .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('.'))
-            }) {
-                let _ = store.set_privacy(id, PathPrivacy::Secret);
-            }
-            let _ = store.set(id, value);
-            supplied.insert(path.to_owned());
-        }
-    }
-
-    // Seed missing non-nullable conditions while keeping host_data coverage visible.
-    for (path, (kind, nullable)) in extern_types {
-        if !nullable
-            && kind.as_deref() == Some("Bool")
-            && !supplied.contains(&path)
-            && let Some(id) = store.find_path(&path)
-            && store.get(id).is_none_or(|value| value == &UiValue::Null)
-        {
-            let _ = store.set(id, UiValue::Bool(false));
-        }
-    }
-    Ok(supplied)
-}
-
-fn host_path(path: &str) -> bool {
-    !path.is_empty() && !path.starts_with('$') && path != "ui.input.device"
-}
-
-fn mock_value(value: &Value, kind: Option<&str>) -> CliResult<UiValue> {
-    let number = |value: &Value| value.as_f64().filter(|value| value.is_finite());
-    let scalar = |value: &Value| {
-        number(value)
-            .map(|value| value as f32)
-            .filter(|value| value.is_finite())
-    };
-    let vector = |size| {
-        let parts = value.as_array().filter(|parts| parts.len() == size)?;
-        parts.iter().map(scalar).collect::<Option<Vec<_>>>()
-    };
-    let typed = match kind {
-        Some("Number" | "Ratio" | "RatioScale" | "Angle" | "Duration") => {
-            number(value).map(UiValue::F64)
-        }
-        Some("u64") => value.as_u64().map(UiValue::U64),
-        Some("Vec2") => vector(2)
-            .and_then(|parts| parts.try_into().ok())
-            .map(UiValue::Vec2),
-        Some("Vec3") => vector(3)
-            .and_then(|parts| parts.try_into().ok())
-            .map(UiValue::Vec3),
-        Some("Vec4") => vector(4)
-            .and_then(|parts| parts.try_into().ok())
-            .map(UiValue::Vec4),
-        Some("Color") => value.as_str().and_then(Color::from_hex).map(UiValue::Color),
-        Some("Length") => scalar(value).map(|value| UiValue::Length(Length::Px(value))),
-        Some("Texture") => value
-            .as_u64()
-            .and_then(|id| u32::try_from(id).ok())
-            .map(|id| UiValue::Texture(TextureId(id))),
-        _ => None,
-    };
-    if let Some(value) = typed {
-        return Ok(value);
-    }
-    Ok(match value {
-        Value::Null => UiValue::Null,
-        Value::Bool(value) => UiValue::Bool(*value),
-        Value::String(value) => UiValue::Str(value.as_str().into()),
-        Value::Number(value) => {
-            if let Some(value) = value.as_i64() {
-                UiValue::I64(value)
-            } else if let Some(value) = value.as_u64() {
-                UiValue::U64(value)
-            } else {
-                UiValue::F64(
-                    value
-                        .as_f64()
-                        .filter(|value| value.is_finite())
-                        .ok_or("number is outside the finite f64 range")?,
-                )
-            }
-        }
-        Value::Array(values) => UiValue::List(
-            values
-                .iter()
-                .map(|value| mock_value(value, None))
-                .collect::<CliResult<Vec<_>>>()?
-                .into(),
-        ),
-        Value::Object(fields) => UiValue::Object(Arc::new(
-            fields
-                .iter()
-                .map(|(key, value)| Ok((key.as_str().into(), mock_value(value, None)?)))
-                .collect::<CliResult<_>>()?,
-        )),
-    })
-}
-
 pub(super) fn missing_host_data<'a>(
     manifest: &'a BlueprintManifest,
     mounted: &MountedBlueprint,
@@ -465,6 +272,7 @@ pub(super) fn report_limits(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fret_data::PathPrivacy;
 
     #[test]
     fn mocked_extern_privacy_uses_verified_alias_and_nested_field_taint() {
@@ -480,32 +288,17 @@ export component Main() { row() }
 "#,
         )
         .unwrap();
-        let compiled = blueprint.clone().compile(&[]).unwrap();
-        let bundle =
-            FretBundle::from_fretb(compiled.fretb_bytes().unwrap(), &Default::default()).unwrap();
-        let manifest = compiled.manifest("Main").unwrap();
+        let compiled = blueprint.compile(&[]).unwrap();
         let mut store = DataStore::new();
-        let data = serde_json::json!({
-            "host.direct": "secret",
-            "host.account": {"credentials": {"code": "secret"}},
-            "host.account.credentials.code": "secret",
-            "host": {"direct": "secret"},
-            "host.label": "visible"
+        let nested = serde_json::json!({
+            "host": {
+                "direct": "secret",
+                "account": {"credentials": {"code": "secret"}},
+                "label": "visible"
+            }
         });
-        install_data(
-            &mut store,
-            &blueprint,
-            Some(&bundle),
-            &manifest,
-            Some(&data),
-        )
-        .unwrap();
-        for name in [
-            "host.direct",
-            "host.account",
-            "host.account.credentials.code",
-            "host",
-        ] {
+        super::super::data::install(&mut store, &compiled, Some(&nested)).unwrap();
+        for name in ["host.direct", "host.account"] {
             let path = store.find_path(name).unwrap();
             assert_eq!(store.privacy(path), Some(PathPrivacy::Secret));
             assert!(store.public_value(path).is_none());
@@ -513,5 +306,26 @@ export component Main() { row() }
         let public = store.find_path("host.label").unwrap();
         assert_eq!(store.privacy(public), Some(PathPrivacy::Public));
         assert!(store.public_value(public).is_some());
+
+        let mut flat_store = DataStore::new();
+        let flat = serde_json::json!({
+            "host.direct": "secret",
+            "host.account": {"credentials": {"code": "secret"}},
+            "host.label": "visible"
+        });
+        super::super::data::install(&mut flat_store, &compiled, Some(&flat)).unwrap();
+        for name in ["host.direct", "host.account"] {
+            let path = flat_store.find_path(name).unwrap();
+            assert_eq!(flat_store.privacy(path), Some(PathPrivacy::Secret));
+            assert!(flat_store.public_value(path).is_none());
+        }
+        let conflicting = serde_json::json!({
+            "host.account": {"credentials": {"code": "secret"}},
+            "host.account.credentials.code": "secret"
+        });
+        let err = super::super::data::install(&mut flat_store, &compiled, Some(&conflicting))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("conflicting assignments"), "{err}");
     }
 }

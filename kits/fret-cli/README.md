@@ -145,6 +145,11 @@ into editable sources under `ui/<org>/<pkg>` by default. Import mode installs pa
 records the source, dependency versions, checksums, and import mappings. Reruns preserve local
 changes by default. Use `--force` to replace them explicitly.
 
+`fret add` prints a JSON report with the entry URI, lockfile, installed package mappings,
+and lists of written, unchanged, and preserved files. Directory walks such as `fret fmt .`
+skip lockfile-managed packages under `.fret/packages`. Pass an install directory explicitly
+to format it.
+
 ```sh
 fret diff @fret_ui/app --format json
 fret upgrade @fret_ui/app --plan --from ./new-registry --format json
@@ -193,8 +198,8 @@ fret bindgen ui/hud.fret --root assets --package '@org/pkg=vendor/pkg' \
   --action-name hud.cast=cast_spell
 ```
 
-`fret bindgen` writes Rust source to stdout unless given an output path. `--entry` selects a
-canonical template and its reachable bindings. Omit it to describe the whole document.
+`fret bindgen` writes Rust source to stdout unless given an output path. `--entry` selects the
+generated entry handle. Paths, actions, and types describe the App-wide host bus with or without `--entry`.
 `--module` wraps the output in a public Rust module. Use `--edition` to select the target Rust
 edition for identifier validation. For handle generation from `build.rs`, use
 the library. [fret-bindgen](../fret-bindgen/README.md)

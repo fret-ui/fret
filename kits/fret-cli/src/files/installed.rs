@@ -4,7 +4,7 @@ use std::{
     path::Path,
 };
 
-use fret_tooling::project::{ProjectCompilation, ProjectFiles, compile_project};
+use fret_tooling::project::{ProjectCompilation, ProjectFiles, compile_project_with_source_budget};
 
 use super::{PinnedDirectory, disk_origin, read_source};
 
@@ -15,7 +15,7 @@ pub(crate) fn compile<'a>(
     directories: impl IntoIterator<Item = (&'a str, &'a PinnedDirectory)>,
     staged: Option<&BTreeMap<String, Vec<u8>>>,
 ) -> Option<ProjectCompilation> {
-    compile_with_overlay(package, directories, staged, |_| None)
+    compile_with_overlay(package, directories, staged, |_| None, None)
 }
 
 pub(super) fn compile_with_overlay<'a>(
@@ -23,6 +23,7 @@ pub(super) fn compile_with_overlay<'a>(
     directories: impl IntoIterator<Item = (&'a str, &'a PinnedDirectory)>,
     staged: Option<&BTreeMap<String, Vec<u8>>>,
     overlay: impl Fn(&str) -> Option<Vec<u8>>,
+    budget: Option<&std::cell::RefCell<fret_tooling::sandbox::SourceBudget>>,
 ) -> Option<ProjectCompilation> {
     let root = Path::new(package.strip_prefix('@')?);
     let directories: Vec<_> = directories.into_iter().collect();
@@ -49,7 +50,7 @@ pub(super) fn compile_with_overlay<'a>(
             let name = uri(path);
             let (directory, path) = installed(path)?;
             directory.verify().ok()?;
-            if path.canonicalize().ok()? != path {
+            if dunce::canonicalize(&path).ok()? != path {
                 return None;
             }
             overlay(&name).or_else(|| read_source(directory.path(), &path).ok())
@@ -69,7 +70,7 @@ pub(super) fn compile_with_overlay<'a>(
             }
             let (directory, path) = installed(path)?;
             directory.verify().ok()?;
-            if path.canonicalize().ok()? != path {
+            if dunce::canonicalize(&path).ok()? != path {
                 return None;
             }
             Some(
@@ -81,11 +82,12 @@ pub(super) fn compile_with_overlay<'a>(
         },
         |path: &Path| {
             !(staged.is_some() && path.starts_with(root))
-                && installed(path)
-                    .is_some_and(|(_, disk)| disk.canonicalize().is_ok_and(|path| path != disk))
+                && installed(path).is_some_and(|(_, disk)| {
+                    dunce::canonicalize(&disk).is_ok_and(|path| path != disk)
+                })
         },
     );
-    let mut project = compile_project(&fs, root, uri)?;
+    let mut project = compile_project_with_source_budget(&fs, root, uri, budget)?;
     let origins = project
         .input_files()
         .filter_map(|(path, _)| {

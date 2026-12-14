@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 
-use fret_compiler::contract::{PropertyAuthoringContext, property_keywords};
+use fret_compiler::contract::{
+    AnchorSizeKeyword, AuthoringSchema, ContainerAxisKeyword, DirectiveArgument, DirectiveSchema,
+    DirectiveTarget, PropertyAuthoringContext, QueryField, QueryRoot, property_keywords,
+};
 use fret_data::schema::{DescriptorCatalog, OutputVisibility, TagDescriptor};
 use fret_syntax::{
     BuiltinDirective, SyntaxElement, SyntaxKind as K, SyntaxNode,
@@ -9,7 +12,12 @@ use fret_syntax::{
 
 use super::index::{ancestor, child, direct_tokens, identifier, key, name, trimmed};
 use super::*;
-use crate::catalog::{TagScope, canonical_descriptor_property, general_descriptor_properties};
+use crate::{
+    catalog::{TagScope, canonical_descriptor_property, descriptor_properties},
+    docs::{
+        directive_argument_docs, directive_docs, directive_signature, query_field_docs, source_key,
+    },
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CompletionKind {
@@ -238,9 +246,9 @@ fn complete_tag_members(
         })
     };
     if site.is_none() || site == Some(D::Property) {
-        for property in tag.properties.iter().chain(general_descriptor_properties()) {
+        for property in descriptor_properties(tag) {
             add(
-                &property.key,
+                &source_key(&property.key),
                 C::Property,
                 format!("{} ({:?})", property.kind, property.modes),
             );
@@ -313,15 +321,452 @@ fn complete_tag_members(
 }
 
 fn nearest_context(index: &DocumentIndex, offset: usize) -> Option<SyntaxNode> {
-    index
-        .parse
-        .root()
-        .descendants()
+    index.source().get(..offset)?;
+    let mut node = index.parse.root();
+    while let Some(child) = node
+        .children()
         .filter(|node| covers(bytes(node.range()), offset))
         .last()
+    {
+        node = child;
+    }
+    Some(node)
+}
+
+fn parents(node: &SyntaxNode) -> impl Iterator<Item = &SyntaxNode> {
+    std::iter::successors(Some(node), |node| node.parent())
+}
+
+fn node_directive(node: &SyntaxNode, kind: BuiltinDirective) -> Option<ast::DirectiveAttachment> {
+    let matches = |directive: &ast::DirectiveAttachment| directive.builtin() == Some(kind);
+    ast::children(node).find(matches).or_else(|| {
+        ast::children::<ast::Directive>(&child(node, K::NodeBody)?)
+            .filter_map(|directive| directive.attachment())
+            .find(matches)
+    })
+}
+
+fn directive_schema(node: &SyntaxNode) -> Option<&'static DirectiveSchema> {
+    let key = key(node)?;
+    AuthoringSchema::directive(trimmed(&key).0)
+}
+
+fn directive_available(
+    schema: &DirectiveSchema,
+    site: &SyntaxNode,
+    catalog: &DescriptorCatalog,
+    scope: &TagScope,
+) -> bool {
+    let owner = directive_owner(site);
+    match schema.target {
+        DirectiveTarget::Node | DirectiveTarget::Decorator => owner == Some("node"),
+        DirectiveTarget::Container => {
+            owner == Some("node")
+                && ancestor(site, K::Node).and_then(name).is_some_and(|name| {
+                    scope
+                        .resolve(catalog, &name)
+                        .ok()
+                        .flatten()
+                        .is_none_or(|tag| {
+                            tag.package != "fret-data"
+                                || AuthoringSchema::element_properties(&tag.key).is_none()
+                                || AuthoringSchema::is_layout_container(&tag.key)
+                        })
+                })
+        }
+        DirectiveTarget::PortalNode => {
+            owner == Some("node")
+                && ancestor(site, K::Node)
+                    .is_some_and(|node| node_directive(node, BuiltinDirective::Portal).is_some())
+        }
+        DirectiveTarget::Style => matches!(owner, Some("node" | "skin")),
+        DirectiveTarget::VirtualSource => owner == Some("virtual_for"),
+        DirectiveTarget::EagerFor => owner == Some("for"),
+        DirectiveTarget::Keymap => owner == Some("keymap"),
+        DirectiveTarget::Preview => owner == Some("module"),
+        DirectiveTarget::Declaration => true,
+    }
+}
+
+fn ungroup(value: ast::Expr) -> Option<ast::Expr> {
+    let mut value = value;
+    while let ast::Expr::Group(group) = value {
+        value = group.expression()?;
+    }
+    Some(value)
+}
+
+fn dot_keyword(value: ast::Expr) -> Option<fret_syntax::SyntaxToken> {
+    let ast::Expr::DotEnum(value) = ungroup(value)? else {
+        return None;
+    };
+    value
+        .arguments()
+        .next()
+        .is_none()
+        .then(|| value.member())
+        .flatten()
+}
+
+fn container_condition(node: &SyntaxNode, byte: usize) -> Option<&SyntaxNode> {
+    let when = parents(node).find(|node| node.kind() == K::WhenBlock)?;
+    let condition = ast::WhenBlock::cast(when.clone())?.condition()?;
+    if !covers(bytes(condition.syntax().range()), byte) || when.parent()?.kind() != K::NodeBody {
+        return None;
+    }
+    Some(when)
+}
+
+fn container_axes(node: &SyntaxNode) -> impl Iterator<Item = ContainerAxisKeyword> + '_ {
+    parents(node)
+        .filter(|node| node.kind() == K::Node)
+        .scan(false, |portal, node| {
+            if *portal {
+                return None;
+            }
+            *portal = node_directive(node, BuiltinDirective::Portal).is_some();
+            let axis = node_directive(node, BuiltinDirective::Container).and_then(|directive| {
+                let arg = directive.payload()?.arguments().find(|arg| {
+                    arg.key()
+                        .and_then(|key| key.identifier())
+                        .is_some_and(|key| key.text() == "axis")
+                })?;
+                ContainerAxisKeyword::from_name(dot_keyword(arg.value()?)?.text())
+            });
+            Some(axis)
+        })
+        .flatten()
+}
+
+fn container_field(node: &SyntaxNode) -> Option<ast::PostfixField> {
+    let field = ast::PostfixField::cast(node.clone())?;
+    let ast::Expr::Name(receiver) = field.receiver()? else {
+        return None;
+    };
+    (name(receiver.syntax()).as_deref() == Some(QueryRoot::Container.prefix())).then_some(field)
+}
+
+fn query_hover(node: &SyntaxNode) -> Option<&'static QueryField> {
+    if let Some(field) = container_field(node) {
+        return AuthoringSchema::query_field(QueryRoot::Container, field.member()?.text());
+    }
+    let query = ast::Query::cast(node.clone())?.path()?;
+    let mut head = query.head();
+    let prefix = head.next()?;
+    let mut segments = query.segments();
+    let ast::TokenSegment::Field(field) = segments.next()? else {
+        return None;
+    };
+    if head.next().is_some() || segments.next().is_some() {
+        return None;
+    }
+    let root = match prefix.text() {
+        "view" => QueryRoot::View,
+        "env" => QueryRoot::Env,
+        _ => return None,
+    };
+    AuthoringSchema::query_field(root, field.identifier()?.text())
+}
+
+fn list_start(node: &SyntaxNode, byte: usize, open: K, close: K) -> Option<usize> {
+    let open = ast::token(node, open)?;
+    if (open.range().end as usize) > byte
+        || ast::token(node, close).is_some_and(|token| (token.range().start as usize) < byte)
+    {
+        return None;
+    }
+    Some(
+        direct_tokens(node)
+            .filter(|token| token.kind() == K::Comma && token.range().end as usize <= byte)
+            .last()
+            .unwrap_or(open)
+            .range()
+            .end as usize,
+    )
+}
+
+fn value_span(value: Option<ast::Expr>, byte: usize, kinds: &[K]) -> Option<ByteSpan> {
+    let Some(value) = value else {
+        return Some(ByteSpan {
+            start: byte,
+            end: byte,
+        });
+    };
+    let node = value.syntax();
+    let span = bytes(trimmed(node).1);
+    (covers(span, byte) && (span.start == span.end || kinds.contains(&node.kind()))).then_some(span)
+}
+
+fn anchor_list_completions(
+    list: &ast::ListExpr,
+    byte: usize,
+    argument: &DirectiveArgument,
+) -> Option<(ByteSpan, Vec<Completion>)> {
+    let start = list_start(list.syntax(), byte, K::LBracket, K::RBracket)?;
+    let mut active = None;
+    let mut flags = 0;
+    for item in list.items() {
+        let ast::ListItem::Value(value) = item else {
+            return None;
+        };
+        let span = bytes(trimmed(value.syntax()).1);
+        if span.start >= start && span.start <= byte && active.is_none() {
+            active = Some(ungroup(value)?);
+        } else {
+            flags = AnchorSizeKeyword::from_name(dot_keyword(value)?.text())?.combine(flags)?;
+        }
+    }
+    let replace = value_span(active, byte, &[K::DotEnum])?;
+    let items = argument
+        .keywords
+        .iter()
+        .filter(|value| {
+            AnchorSizeKeyword::from_name(value)
+                .and_then(|value| value.combine(flags))
+                .is_some()
+        })
+        .map(|value| argument_value(argument, format!(".{value}")))
+        .collect();
+    Some((replace, items))
+}
+
+fn argument_value(argument: &DirectiveArgument, label: String) -> Completion {
+    Completion {
+        label,
+        kind: CompletionKind::Value,
+        detail: format!("{}: {}", argument.name, argument.kind),
+    }
 }
 
 impl DocumentIndex {
+    /// Completes a built-in directive's arguments with the source replacement span and key suffix.
+    pub fn directive_completions(
+        &self,
+        byte: usize,
+        catalog: &DescriptorCatalog,
+        scope: &TagScope,
+    ) -> Option<(ByteSpan, Vec<Completion>, &'static str)> {
+        let context = nearest_context(self, byte)?;
+        let payload = parents(&context).find(|node| node.kind() == K::DirectivePayload)?;
+        let attachment = payload.parent()?;
+        let directive = directive_schema(attachment)?;
+        if matches!(
+            directive.target,
+            DirectiveTarget::VirtualSource | DirectiveTarget::Declaration
+        ) {
+            return None;
+        }
+        let start = list_start(payload, byte, K::LParen, K::RParen)?;
+        let payload = ast::DirectivePayload::cast(payload.clone())?;
+        let current = payload.arguments().find(|arg| {
+            let span = bytes(trimmed(arg.syntax()).1);
+            span.start >= start && span.start <= byte
+        });
+        let key = current
+            .as_ref()
+            .and_then(ast::Arg::key)
+            .and_then(|key| key.identifier());
+        let colon = current
+            .as_ref()
+            .and_then(|arg| ast::token(arg.syntax(), K::Colon));
+        let insertion = ByteSpan {
+            start: byte,
+            end: byte,
+        };
+        if !directive_available(directive, attachment, catalog, scope) {
+            return Some((insertion, Vec::new(), ""));
+        }
+        let value = current.as_ref().and_then(ast::Arg::value);
+        let previous = || {
+            payload
+                .arguments()
+                .filter(|arg| (arg.syntax().range().end as usize) <= start)
+        };
+        let positional = key
+            .is_none()
+            .then(|| directive.positional(previous().filter(|arg| arg.key().is_none()).count()))
+            .flatten();
+        if let Some(argument) = positional.or_else(|| {
+            let key = key.as_ref()?;
+            (colon.as_ref()?.range().end as usize <= byte)
+                .then(|| directive.argument(key.text()))
+                .flatten()
+        }) {
+            let value = value.and_then(ungroup);
+            if argument.keyword_list
+                && let Some(ast::Expr::List(list)) = &value
+            {
+                let (span, items) = anchor_list_completions(list, byte, argument)?;
+                return Some((span, items, ""));
+            }
+            let (span, items) = if argument.kind == "Handle" {
+                let span = value_span(value, byte, &[K::Ref])?;
+                let items = self
+                    .symbols
+                    .iter()
+                    .filter(|symbol| {
+                        symbol.kind == SymbolKind::Handle && covers(symbol.scope, byte)
+                    })
+                    .map(|symbol| argument_value(argument, format!("&{}", symbol.name)))
+                    .collect();
+                (span, items)
+            } else if !argument.keywords.is_empty() || argument.example.is_some() {
+                let span = value_span(value, byte, &[K::DotEnum])?;
+                let items = argument
+                    .keywords
+                    .iter()
+                    .map(|value| argument_value(argument, format!(".{value}")))
+                    .chain(
+                        argument
+                            .example
+                            .map(|example| argument_value(argument, example.into())),
+                    )
+                    .collect();
+                (span, items)
+            } else if argument.kind == "Bool" {
+                let span = value_span(value, byte, &[K::NameExpr, K::LiteralExpr])?;
+                let items = ["true", "false"]
+                    .into_iter()
+                    .map(|value| argument_value(argument, value.into()))
+                    .collect();
+                (span, items)
+            } else {
+                return None;
+            };
+            return Some((span, items, ""));
+        }
+        let replace = if let Some(key) = &key {
+            bytes(key.range())
+        } else {
+            value_span(value, byte, &[K::NameExpr])?
+        };
+        if !covers(replace, byte) || previous().any(|arg| arg.value().is_none()) {
+            return None;
+        }
+        let names = payload
+            .arguments()
+            .filter_map(|arg| arg.key()?.identifier())
+            .filter(|key| bytes(key.range()) != replace)
+            .collect::<Vec<_>>();
+        let items = directive
+            .arguments
+            .iter()
+            .filter(|arg| !arg.positional && names.iter().all(|key| key.text() != arg.name))
+            .map(|arg| Completion {
+                label: arg.name.into(),
+                kind: CompletionKind::Property,
+                detail: format!("{}: {}", arg.name, arg.kind),
+            })
+            .collect();
+        Some((replace, items, if colon.is_some() { "" } else { ": " }))
+    }
+
+    /// Completes a container query in a node `when`, respecting the enclosing axes and portals.
+    pub fn container_query_completions(
+        &self,
+        byte: usize,
+    ) -> Option<(ByteSpan, Vec<&'static QueryField>)> {
+        let context = nearest_context(self, byte)?;
+        let when = container_condition(&context, byte)?;
+        let axes: Vec<_> = container_axes(when).collect();
+        let replace = if let Some(field) = parents(&context).find_map(container_field) {
+            let dot = ast::token(field.syntax(), K::Dot)?;
+            if byte < dot.range().end as usize {
+                return None;
+            }
+            bytes(trimmed(field.syntax()).1)
+        } else {
+            let receiver = parents(&context).find(|node| node.kind() == K::NameExpr)?;
+            let replace = bytes(trimmed(receiver).1);
+            let prefix = self.source().get(replace.start..byte)?;
+            if axes.is_empty()
+                || prefix.is_empty()
+                || !QueryRoot::Container.prefix().starts_with(prefix)
+            {
+                return None;
+            }
+            replace
+        };
+        let items = AuthoringSchema::QUERY_FIELDS
+            .iter()
+            .filter(|field| axes.iter().any(|axis| axis.covers(**field)))
+            .collect();
+        Some((replace, items))
+    }
+
+    fn authoring_hover(&self, byte: usize) -> Option<Hover> {
+        let context = nearest_context(self, byte)?;
+        for node in parents(&context) {
+            if let Some(field) = query_hover(node) {
+                let range = trimmed(node).1;
+                if hits(bytes(range), byte) {
+                    return Some(Hover {
+                        span: self.span(range)?,
+                        contents: query_field_docs(field),
+                    });
+                }
+            }
+            if matches!(node.kind(), K::DirectiveAttachment | K::DeclSuffix)
+                && let Some(directive) = directive_schema(node)
+            {
+                let key = key(node)?;
+                let range = trimmed(&key).1;
+                let range =
+                    fret_syntax::TextRange::new(ast::token(node, K::At)?.range().start, range.end);
+                if hits(bytes(range), byte) {
+                    return Some(Hover {
+                        span: self.span(range)?,
+                        contents: directive_docs(directive),
+                    });
+                }
+                let payload = ast::child::<ast::DirectivePayload>(node)?;
+                let mut positional = 0;
+                for arg in payload.arguments() {
+                    let argument = if let Some(key) = arg.key().and_then(|key| key.identifier()) {
+                        let argument = directive.argument(key.text());
+                        if hits(bytes(key.range()), byte)
+                            && let Some(argument) = argument
+                        {
+                            return Some(Hover {
+                                span: self.span(key.range())?,
+                                contents: directive_argument_docs(argument),
+                            });
+                        }
+                        argument
+                    } else {
+                        let argument = directive.positional(positional);
+                        positional += 1;
+                        argument
+                    };
+                    if let Some(argument) = argument
+                        && let Some(value) = arg.value()
+                        && covers(bytes(value.syntax().range()), byte)
+                        && let Some(choice) = parents(&context)
+                            .take_while(|node| node.kind() != K::Arg)
+                            .find_map(|node| ast::DotEnum::cast(node.clone()))
+                        && let Some(member) = choice.member()
+                        && (argument.keywords.contains(&member.text())
+                            || argument.aliases.contains(&member.text())
+                            || argument.example.is_some())
+                    {
+                        let range = trimmed(choice.syntax()).1;
+                        if hits(bytes(range), byte) {
+                            return Some(Hover {
+                                span: self.span(range)?,
+                                contents: format!(
+                                    "{}\n\n{}",
+                                    directive_argument_docs(argument),
+                                    directive.description
+                                ),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// Completes the version header or a built-in property value, with its replacement span.
     pub fn header_or_value_completions(
         &self,
@@ -429,6 +874,25 @@ pub fn complete(
         items.retain(|item| item.label.starts_with(prefix));
         return items;
     }
+    if let Some((span, mut items, _)) = index.directive_completions(offset, catalog, scope) {
+        let prefix = index.source().get(span.start..offset).unwrap_or_default();
+        items.retain(|item| item.label.starts_with(prefix));
+        return items;
+    }
+    if let Some((span, fields)) = index.container_query_completions(offset) {
+        let prefix = index.source().get(span.start..offset).unwrap_or_default();
+        return fields
+            .into_iter()
+            .filter_map(|field| {
+                let label = format!("{}.{}", field.root.prefix(), field.name);
+                label.starts_with(prefix).then(|| Completion {
+                    label,
+                    kind: CompletionKind::Property,
+                    detail: field.type_name().into(),
+                })
+            })
+            .collect();
+    }
     use CompletionKind as C;
     use DescriptorSiteKind as D;
     let mut result = Vec::new();
@@ -497,11 +961,19 @@ pub fn complete(
             }
         }
     }
-    for directive in BuiltinDirective::ALL {
+    let attachment = context
+        .as_ref()
+        .and_then(|node| parents(node).find(|node| node.kind() == K::DirectiveAttachment));
+    for directive in AuthoringSchema::DIRECTIVE_SCHEMAS
+        .iter()
+        .filter(|directive| {
+            attachment.is_none_or(|site| directive_available(directive, site, catalog, scope))
+        })
+    {
         result.push(Completion {
-            label: directive.name().to_owned(),
+            label: directive.name.to_owned(),
             kind: C::Directive,
-            detail: "Fret directive".to_owned(),
+            detail: directive_signature(directive),
         });
     }
     for symbol in index
@@ -661,6 +1133,9 @@ pub fn hover_projection(
 ) -> Option<Hover> {
     let index = projection.index;
     let offset = index.byte_offset(position)?;
+    if let Some(hover) = index.authoring_hover(offset) {
+        return Some(hover);
+    }
     if let Some(symbol) = index
         .symbols
         .iter()
@@ -715,7 +1190,7 @@ pub fn hover_projection(
         {
             return Some(Hover {
                 span: index.span(site.range)?,
-                contents: format!("Fret directive @{}", site.name),
+                contents: directive_docs(AuthoringSchema::directive(&site.name)?),
             });
         }
     }

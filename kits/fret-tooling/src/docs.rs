@@ -6,6 +6,7 @@ use std::{
     fmt::Write as _,
 };
 
+use fret_compiler::contract::{AuthoringSchema, DirectiveArgument, DirectiveSchema, QueryField};
 use fret_data::schema::{
     BindingMode, DescriptorCatalog, PartDescriptor, PayloadDescriptor, Placement,
     PropertyDescriptor, TagDescriptor,
@@ -13,7 +14,8 @@ use fret_data::schema::{
 use fret_syntax::ast::{self, AstNode};
 
 use super::catalog::{
-    TagScope, canonical_descriptor_property, presence_port, standard_catalog, validate_descriptor,
+    TagScope, canonical_descriptor_property, descriptor_properties, presence_port,
+    source_property_key, standard_catalog, validate_descriptor,
 };
 
 /// Render Markdown for an already resolved tag from any descriptor catalog.
@@ -34,10 +36,10 @@ pub fn symbol_docs(tag: &TagDescriptor) -> String {
     section(
         &mut output,
         "Properties",
-        tag.properties.iter().map(|property| {
+        descriptor_properties(tag).map(|property| {
             let mut text = format!(
                 "`{}` - `{}` - {:?}",
-                property.key,
+                source_key(&property.key),
                 source_type(property),
                 property.modes
             );
@@ -47,8 +49,14 @@ pub fn symbol_docs(tag: &TagDescriptor) -> String {
             if property.forward {
                 text.push_str(" - forwardable");
             }
-            if !property.aliases.is_empty() {
-                let _ = write!(text, " - aliases {:?}", property.aliases);
+            let aliases: Vec<_> = property
+                .aliases
+                .iter()
+                .map(|alias| source_key(alias))
+                .filter(|alias| canonical_descriptor_property(tag, alias).is_some())
+                .collect();
+            if !aliases.is_empty() {
+                let _ = write!(text, " - aliases {aliases:?}");
             }
             if let Some(codec) = &property.codec {
                 let _ = write!(text, " - codec `{codec}`");
@@ -58,6 +66,13 @@ pub fn symbol_docs(tag: &TagDescriptor) -> String {
                     text,
                     " - default `{}`",
                     serde_json::to_string(default).expect("wire value serializes")
+                );
+            }
+            if tag.template_ref_props.contains(&property.key) {
+                let _ = write!(
+                    text,
+                    " - names a template in the declaring module (runtime key `{}`)",
+                    property.key
                 );
             }
             text
@@ -175,6 +190,87 @@ pub fn symbol_docs(tag: &TagDescriptor) -> String {
         let _ = writeln!(output, "\n## Minimal Skin\n\n```fret\n{skin}```");
     }
     output
+}
+
+/// Renders the language contract for an `@` directive or a built-in query field.
+pub fn builtin_symbol_docs(symbol: &str) -> Option<String> {
+    if let Some(name) = symbol.strip_prefix('@') {
+        return Some(directive_docs(AuthoringSchema::directive(name)?));
+    }
+    let (prefix, name) = symbol.split_once('.')?;
+    let field = AuthoringSchema::QUERY_FIELDS
+        .iter()
+        .find(|field| field.root.prefix() == prefix && field.name == name)?;
+    Some(query_field_docs(field))
+}
+
+pub(crate) fn directive_signature(directive: &DirectiveSchema) -> String {
+    let args = directive
+        .arguments
+        .iter()
+        .map(|argument| {
+            let optional = if argument.required { "" } else { "?" };
+            format!("{}{optional}: {}", argument.name, argument.kind)
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("@{}({args})", directive.name)
+}
+
+pub(crate) fn directive_docs(directive: &DirectiveSchema) -> String {
+    let mut output = format!(
+        "`{}`\n\n{}\n\nAttachment target: {}.\n",
+        directive_signature(directive),
+        directive.description,
+        directive.target.description(),
+    );
+    section(
+        &mut output,
+        "Arguments",
+        directive.arguments.iter().map(directive_argument_docs),
+    );
+    output
+}
+
+pub(crate) fn directive_argument_docs(argument: &DirectiveArgument) -> String {
+    let required = if argument.required {
+        "required"
+    } else {
+        "optional"
+    };
+    let position = if argument.positional {
+        " positional"
+    } else {
+        ""
+    };
+    let mut output = format!(
+        "`{}: {}` ({required}{position})",
+        argument.name, argument.kind,
+    );
+    if !argument.keywords.is_empty() {
+        let values = argument
+            .keywords
+            .iter()
+            .chain(argument.aliases)
+            .map(|value| format!("`.{value}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = write!(output, " - {values}");
+    }
+    if let Some(example) = argument.example {
+        let _ = write!(output, " - for example `{example}`");
+    }
+    output
+}
+
+pub(crate) fn query_field_docs(field: &QueryField) -> String {
+    format!(
+        "`{}.{}: {}`\n\n{}",
+        field.root.prefix(),
+        field.name,
+        field.type_name(),
+        field.description,
+    )
 }
 
 fn section(output: &mut String, title: &str, entries: impl Iterator<Item = String>) {
@@ -434,7 +530,7 @@ fn write_input_types<'a>(
 }
 
 pub(super) fn source_key(key: &str) -> String {
-    key.replace('-', "_")
+    source_property_key(key)
 }
 
 fn write_parts(

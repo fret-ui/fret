@@ -11,11 +11,14 @@ mod source;
 pub(crate) mod source_compile;
 #[cfg(feature = "source")]
 pub use source_compile::{
-    StoryIdError, parse_blueprint, parse_blueprint_document, parse_blueprint_with_file_id,
-    parse_story_id,
+    StoryIdError, host_tag_names, parse_blueprint, parse_blueprint_document,
+    parse_blueprint_with_file_id, parse_blueprint_with_tags, parse_story_id,
 };
 
 pub use diagnostics::{BlueprintError, Diagnostic};
+pub use fret_loader::SectionKind;
+/// Canonical type IDs and shape identities for reflecting a verified blueprint bundle.
+pub use fret_loader::type_table;
 pub use source::{SourceSnapshot, SourceStore};
 
 /// Limits on authored input in the sandbox policy.
@@ -98,6 +101,10 @@ data_records! {
         pub package_roots: PackageRoots,
         /// Host-supplied localization profiles indexed by the declaring file's projection ID.
         pub localization: FxHashMap<u32, Arc<LocalizationProfile>>,
+        #[cfg(feature = "source")]
+        pub(crate) package_manifest: Option<crate::asset::AssetUri>,
+        #[cfg(feature = "source")]
+        pub(crate) asset_watches: Arc<crate::asset::AssetWatches>,
         #[cfg(feature = "source")]
         pub(crate) load_config: Arc<crate::asset::LoadProvenance>,
         #[cfg(feature = "source")]
@@ -183,12 +190,45 @@ impl BlueprintNode {
     }
 }
 impl UiBlueprint {
+    /// Returns the real manifest selected for this provider-backed App, if any.
+    #[cfg(feature = "source")]
+    pub fn package_manifest(&self) -> Option<&crate::asset::AssetUri> {
+        self.package_manifest.as_ref()
+    }
+
+    /// Returns provider-backed inputs to retain for source recompilation or hot reload.
+    #[cfg(feature = "source")]
+    pub fn asset_watches(&self) -> &crate::asset::AssetWatches {
+        &self.asset_watches
+    }
+
     /// Returns the checked custom shader references from this document's source compilation.
     #[cfg(feature = "source")]
     pub fn material_shaders(&self) -> &[fret_compiler::MaterialShaderRef] {
         self.compilation
             .as_ref()
             .map_or(&[], |source| &source.material_shaders)
+    }
+
+    /// Checked declaration spans for emitted owners, including distinct specializations.
+    #[cfg(feature = "source")]
+    pub fn projected_sources(&self) -> impl Iterator<Item = SourceSpan> + '_ {
+        self.compilation
+            .iter()
+            .flat_map(|source| source.projected_sources.iter())
+            .map(|&(file_id, (start, end))| SourceSpan {
+                file_id,
+                start: start as usize,
+                len: (end - start) as usize,
+            })
+    }
+
+    /// Returns the authored name of a field or enum variant in ABI order.
+    #[cfg(feature = "source")]
+    pub fn authored_type_member(&self, ty: u16, ordinal: u16) -> Option<&str> {
+        let ty = self.compilation.as_ref()?.host_types.nominal.get(&ty)?;
+        let (name, _) = ty.members.get(usize::from(ordinal))?;
+        (!name.is_empty()).then_some(name.as_str())
     }
 
     pub(crate) fn compiled_node_span(&self, key: (u16, u32)) -> Option<SourceSpan> {

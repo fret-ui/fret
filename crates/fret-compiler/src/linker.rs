@@ -14,6 +14,10 @@ use crate::{
     parse_semver,
 };
 
+mod import_suggestions;
+
+pub(crate) use import_suggestions::ImportSuggestions;
+
 #[derive(Debug)]
 pub(crate) struct LinkOutput {
     pub(crate) program: Option<LinkedProgram>,
@@ -28,6 +32,7 @@ pub(crate) struct LinkedProgram {
     scopes: Vec<Scope>,
     facades: Vec<BTreeMap<String, usize>>,
     imports: Vec<Vec<ImportEdge>>,
+    dependencies: Vec<BTreeMap<String, usize>>,
     emission: Vec<usize>,
     pub(crate) partial_host_libraries: FxHashSet<usize>,
 }
@@ -103,6 +108,46 @@ impl Visibility {
 }
 
 impl LinkedProgram {
+    pub(crate) fn check_mod_declaration(
+        &self,
+        module: usize,
+        node: &SyntaxNode,
+        diagnostics: &mut Vec<CompilerDiagnostic>,
+    ) {
+        let source = &self.modules[module];
+        let kind = node.kind();
+        if !mod_declaration(node) {
+            diagnostics.push(source_error(
+                source,
+                node,
+                "E507",
+                format!("`{kind:?}` is forbidden in the Mod emission closure"),
+            ));
+            return;
+        }
+        if let Some(emit) = keyframe_emit(node) {
+            diagnostics.push(source_error(
+                source,
+                &emit,
+                "E504",
+                "Mod keyframes cannot emit an action",
+            ));
+        }
+        if let Some(expr) = ast::PureAlias::cast(node.clone()).and_then(|alias| alias.expression())
+            && !constant_expression(self, module, expr)
+        {
+            diagnostics.push(source_error(
+                source,
+                node,
+                "E507",
+                "Mod top-level `let` requires a constant expression",
+            ));
+        }
+        if matches!(kind, K::Skin | K::ModOverride) {
+            check_skin_motion(self, module, node, diagnostics);
+        }
+    }
+
     /// Resolves a local or `::`-qualified name. A namespace with a single visible token schema
     /// also resolves to that schema, as in `$hud.panel`.
     pub(crate) fn resolve(&self, module: usize, name: &str) -> Option<&Symbol> {
@@ -204,6 +249,21 @@ impl LinkedProgram {
     /// A Mod's target App and modules reached solely via its interface are excluded.
     pub(crate) fn emission_modules(&self) -> &[usize] {
         &self.emission
+    }
+
+    pub(crate) fn package_modules(&self, package: usize) -> BTreeSet<usize> {
+        let mut modules = BTreeSet::new();
+        let mut pending: Vec<_> = self.packages[package]
+            .entry
+            .into_iter()
+            .chain(self.facade_modules(package))
+            .collect();
+        while let Some(module) = pending.pop() {
+            if modules.insert(module) {
+                pending.extend(self.imports[module].iter().map(|edge| edge.module));
+            }
+        }
+        modules
     }
 
     pub(crate) fn source_links(&self) -> BTreeMap<String, crate::SourceModuleLink> {
@@ -410,6 +470,7 @@ fn link_with_hash(
         .diagnostics
         .iter()
         .any(|diag| diag.severity == Severity::Error);
+    linker.program.dependencies = linker.dependencies;
     LinkOutput {
         program: (!failed).then_some(linker.program),
         diagnostics: linker.diagnostics,
@@ -430,6 +491,7 @@ impl<'a> Linker<'a> {
                 scopes: Vec::new(),
                 facades: Vec::new(),
                 imports: Vec::new(),
+                dependencies: Vec::new(),
                 emission: Vec::new(),
                 partial_host_libraries: FxHashSet::default(),
             },
@@ -996,11 +1058,8 @@ impl<'a> Linker<'a> {
     }
 
     fn check_roles(&mut self) {
-        let mod_bundle = self.program.packages[self.program.root].manifest.role == PackageRole::Mod;
-        let emitted: FxHashSet<_> = self.program.emission_modules().iter().copied().collect();
         for (id, module) in self.program.modules.iter().enumerate() {
             let role = self.program.packages[module.package].manifest.role;
-            let mod_rules = role == PackageRole::Mod || mod_bundle && emitted.contains(&id);
             for item in module.ast.items() {
                 let node = item.syntax();
                 let kind = node.kind();
@@ -1013,38 +1072,9 @@ impl<'a> Linker<'a> {
                     ));
                     continue;
                 }
-                if mod_rules && !mod_declaration(node) {
-                    self.diagnostics.push(source_error(
-                        module,
-                        node,
-                        "E507",
-                        format!("`{kind:?}` is forbidden in the Mod emission closure"),
-                    ));
-                    continue;
-                }
-                if mod_rules {
-                    if let Some(emit) = keyframe_emit(node) {
-                        self.diagnostics.push(source_error(
-                            module,
-                            &emit,
-                            "E504",
-                            "Mod keyframes cannot emit an action",
-                        ));
-                    }
-                    if let Some(expr) =
-                        ast::PureAlias::cast(node.clone()).and_then(|alias| alias.expression())
-                        && !constant_expression(&self.program, id, expr)
-                    {
-                        self.diagnostics.push(source_error(
-                            module,
-                            node,
-                            "E507",
-                            "Mod top-level `let` requires a constant expression",
-                        ));
-                    }
-                }
-                if mod_rules && matches!(kind, K::Skin | K::ModOverride) {
-                    check_skin_motion(&self.program, id, node, &mut self.diagnostics);
+                if role == PackageRole::Mod {
+                    self.program
+                        .check_mod_declaration(id, node, &mut self.diagnostics);
                 }
                 if let Some(component) =
                     ast::ModOverride::cast(node.clone()).and_then(|item| item.component())
@@ -2463,10 +2493,9 @@ import "shared" as shared
             "paint/src/main.fret",
             "import \"shared/controls\" as controls\n",
         );
-        assert_eq!(
-            rejected(link(&fs, "paint", None), "E507").path,
-            "shared/src/controls.fret"
-        );
+        let output = crate::compile_package(&fs, "paint", None, &crate::CompileOptions::default());
+        assert!(output.fretb.is_some(), "{:?}", output.diagnostics);
+        assert!(output.projected_sources.is_empty());
     }
 
     #[test]

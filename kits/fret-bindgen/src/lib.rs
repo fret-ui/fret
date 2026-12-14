@@ -22,7 +22,7 @@ use std::{
 
 use fret_data::{
     BlueprintError, BlueprintNode, UiBlueprint,
-    asset::{AssetProvider, AssetUri, LoadOutcome, load_blueprint},
+    asset::{AssetLoader, AssetProvider, AssetUri, LoadOutcome},
     patch::{CompiledModule, CustomTagSpec},
     runtime::{BundleError, FretBundle},
     schema::{DescriptorCatalog, EngineRegistryPins, EngineSchemaManifest},
@@ -59,7 +59,8 @@ pub struct Options {
     /// Wraps the output in a public Rust module with this snake-case identifier.
     pub module: Option<String>,
     /// Extern overrides using Rust types with a `UiValueCodec` implementation.
-    /// For `Ratio?` and `RatioScale?`, supply the scalar type. The generated path wraps it in `Option`.
+    /// For `Ratio?`, `RatioScale?`, `Length?`, and `Size?`, supply the scalar type.
+    /// The generated path wraps it in `Option`.
     pub path_types: BTreeMap<String, String>,
     /// Field names for paths. Constants use the corresponding uppercase names.
     pub path_names: BTreeMap<String, String>,
@@ -214,6 +215,12 @@ pub enum Error {
     UnknownEntry(String),
     #[error("invalid Rust type {ty:?} for path {path:?}")]
     InvalidType { path: String, ty: String },
+    #[error("Rust type {ty:?} is incompatible with Fret ABI type {abi} for path {path:?}")]
+    IncompatiblePathType {
+        path: String,
+        ty: String,
+        abi: String,
+    },
     #[error("invalid snake-case identifier {identifier:?} for {kind} {name:?}")]
     InvalidIdentifier {
         kind: &'static str,
@@ -434,7 +441,10 @@ pub fn generate_with_provider(
     root: &AssetUri,
     options: &Options,
 ) -> Result<Option<Generated>, Error> {
-    match load_blueprint(provider, root)? {
+    match AssetLoader::new(provider, &mut fret_data::SourceStore::default())
+        .with_custom_tags(&options.custom_tags)
+        .load(root)?
+    {
         LoadOutcome::Ready(blueprint) => generate(&blueprint, options).map(Some),
         LoadOutcome::Pending { .. } => Ok(None),
     }
@@ -492,11 +502,13 @@ fn actions(
 ) -> Result<Vec<ActionHandle>, Error> {
     let blueprint = compiled.documents();
     let declarations = declarations_by_name(blueprint, "action");
-    let public: BTreeMap<_, _> = declarations
-        .keys()
-        .filter_map(|&name| {
-            let desc = compiled.action_descriptor(name)?;
-            host_bus::action_is_public(desc.flags).then_some((name, desc))
+    let public: BTreeMap<_, _> = compiled
+        .bundle_actions()
+        .into_iter()
+        .filter_map(|action| {
+            let name = action.name?;
+            let &node = declarations.get(name)?;
+            host_bus::action_is_public(action.descriptor.flags).then_some((name, (node, action)))
         })
         .collect();
     if public.len() != public_count {
@@ -512,20 +524,17 @@ fn actions(
     names
         .into_iter()
         .map(|mut name| {
-            if let Some(node) = declarations.get(name.source.as_str()) {
-                name.annotate(blueprint, node);
-            }
+            let (node, action) = public[name.source.as_str()];
+            name.annotate(blueprint, node);
             let mut variant = pascal_case(&name.ident);
             if variant == "Self" {
                 variant.push_str("Action");
             }
             unique(&mut used, "action variant", &name.source, &variant)?;
-            let ty = compiled.bundle_action_type(&name.source);
-            let desc = public[name.source.as_str()];
-            if ty.is_none() != (desc.payload_layout_hash == 0) {
+            if action.payload_type.is_none() != (action.descriptor.payload_layout_hash == 0) {
                 return Err(Error::InvalidHostMetadata("action payload"));
             }
-            let payload = codecs.payload(ty, &variant)?;
+            let payload = codecs.payload(action.payload_type, &variant)?;
             Ok(ActionHandle {
                 name,
                 variant,

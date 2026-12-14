@@ -1,6 +1,6 @@
 use fret_base::{BaseRuntime, UiSurfaceRuntime};
 use fret_core::{
-    InputEvent, InputResponse, KeyCode, KeyStroke,
+    InputContext, InputDeviceId, InputEvent, InputResponse, KeyCode, KeyStroke, NodeId, SeatId,
     paint::{PaintCache, extract_public_draw_list},
 };
 use fret_data::{
@@ -19,6 +19,7 @@ pub(super) struct PreviewProbe<'a> {
     pub(super) mounted: &'a mut MountedBlueprint,
     pub(super) input: SurfaceFrameInput,
     pub(super) work: Option<FrameWork>,
+    pub(super) seat: SeatId,
 }
 
 pub(super) struct Settlement {
@@ -130,13 +131,14 @@ impl PreviewProbe<'_> {
         if key.is_some() && target.is_none() {
             return Ok(false);
         }
+        self.seat = target.map_or(SeatId::PRIMARY, |node| self.seat_for_node(node));
         let mut visited = std::collections::HashSet::new();
         loop {
             self.key(KeyCode::Tab)?;
             let tree = &self.runtime.tree;
-            let current = tree.focused();
+            let current = tree.focused_for_seat(self.seat);
             if current.is_some() && target.is_none_or(|target| current == Some(target)) {
-                return Ok(tree.focus_visible());
+                return Ok(tree.focus_visible_for_seat(self.seat));
             }
             let live_layers = tree
                 .surface_layers(root)
@@ -153,6 +155,21 @@ impl PreviewProbe<'_> {
             .tree
             .find_by_key(self.input.root, key)
             .or_else(|| self.mounted.named_node(key))
+    }
+
+    pub(super) fn seat_for_node(&self, node: NodeId) -> SeatId {
+        self.mounted
+            .input_seat(self.runtime.tree, self.runtime.store, node)
+            .unwrap_or(SeatId::PRIMARY)
+    }
+
+    pub(super) fn input_context(&self) -> InputContext<'static> {
+        InputContext {
+            surface: self.input.root,
+            seat: self.seat,
+            device: InputDeviceId(u64::from(self.seat.0)),
+            hit_filter: None,
+        }
     }
 
     pub(super) fn key(&mut self, code: KeyCode) -> Result<(), BlueprintError> {
@@ -186,12 +203,17 @@ impl PreviewProbe<'_> {
     }
 
     pub(super) fn dispatch(&mut self, event: InputEvent) -> InputResponse {
-        let response = self.base.dispatch(
+        let input = self.input_context();
+        self.runtime
+            .tree
+            .set_pointer_device_seat(input.device, input.seat);
+        let response = self.base.dispatch_for_pointer(
             self.runtime.tree,
             self.runtime.store,
-            self.input.root,
+            input.surface,
             event,
             Default::default(),
+            (Some(input.device), None),
         );
         let attempts = self.runtime.tree.take_matching_dismiss_attempts(|attempt| {
             self.base
@@ -279,6 +301,7 @@ export component Main() {
             mounted: &mut mounted,
             input: SurfaceFrameInput::new(root, ViewportMetrics::new([240.0, 200.0]), 1.0, 0.016),
             work: None,
+            seat: SeatId::PRIMARY,
         };
         probe.settle(3).unwrap();
         assert!(probe.focus(Some("menu_button")).unwrap());
@@ -330,6 +353,7 @@ export component Main() {
             mounted: &mut mounted,
             input: SurfaceFrameInput::new(root, ViewportMetrics::new([100.0, 100.0]), 1.0, 0.016),
             work: None,
+            seat: SeatId::PRIMARY,
         };
         probe.settle(3).unwrap();
         probe.runtime.tree.request_anim_frame(root);

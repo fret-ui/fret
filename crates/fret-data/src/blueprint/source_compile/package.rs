@@ -25,23 +25,18 @@ impl UiBlueprint {
     ) -> Result<Self> {
         let source = PackageSources::with_image_extents(files, image_extents);
         let output = compile_package(&source.fs, package_root, None, &CompileOptions::default());
-        let mut compilation = source.compilation(&output, output.fretb.as_deref())?;
-        compilation.global_sources = globals::collect(
-            &source.fs,
-            package_root,
-            &compilation.bytes,
-            source.sources.keys().map(String::as_str),
-        )?;
+        let compilation = source.compilation(&output, output.fretb.as_deref())?;
         source.into_blueprint(compilation)
     }
 
     /// Attaches compiler metadata to a verified App image for source inspection.
-    /// Supply the output of `compile_package_with_contracts`, the input files in source
-    /// snapshot order, and the entry followed by the package's facades in export key order.
+    /// Supply the compilation output and the input files in source snapshot order.
+    /// The entry and facade list is accepted for existing callers. Owner provenance comes from
+    /// the compiler output.
     /// The verified image must contain the exact bytes emitted by that compilation.
     pub fn from_package_compilation<'a>(
         files: impl IntoIterator<Item = (String, Vec<u8>)>,
-        root_modules: impl IntoIterator<Item = &'a str>,
+        _root_modules: impl IntoIterator<Item = &'a str>,
         bundle: &FretBundle,
         output: &'a CompileOutput,
     ) -> Result<Self> {
@@ -55,9 +50,8 @@ impl UiBlueprint {
                 )
             })?;
         let source = PackageSources::new(files);
-        let mut compilation = source.compilation(output, Some(bytes))?;
-        compilation.global_sources =
-            globals::collect_linked(&source.fs, root_modules, bundle, &output.source_links)?;
+        let compilation = source.compilation(output, Some(bytes))?;
+        globals::verify(&compilation, bundle)?;
         source.into_blueprint(compilation)
     }
 }

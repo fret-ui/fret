@@ -6,7 +6,10 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use fret_data::asset::{AssetBytes, AssetProvider, AssetRef, AssetStatus, AssetUri, PackageRoots};
+use fret_data::asset::{
+    AssetBytes, AssetDirectory, AssetDiscovery, AssetProvider, AssetRef, AssetStatus, AssetUri,
+    PackageRoots,
+};
 use fret_tooling::{
     catalog::{
         CONTROL_CATALOG_SUFFIX, ProjectCatalog, ProjectCatalogError, discover_project_manifest,
@@ -121,6 +124,10 @@ impl Files {
                     && path.is_dir()
                     && roots.insert(&package).is_ok()
                 {
+                    if let Some(name) = path.strip_prefix(boundary).ok().and_then(relative_name) {
+                        // The workspace prefix is also used by unqualified LSP source URIs.
+                        let _ = roots.set_package_directory(&package, &format!("workspace/{name}"));
+                    }
                     locked_packages.insert(package, path);
                 }
             }
@@ -558,6 +565,67 @@ impl Files {
                 .collect(),
         )
     }
+
+    fn discover_disk(&self, directory: &AssetDirectory) -> AssetDiscovery {
+        let (base, path) = if let Some(package) = directory.package_id() {
+            let Some(base) = self.locked_packages.get(package).filter(|_| !self.embedded) else {
+                return AssetDiscovery::Absent;
+            };
+            (base.as_path(), base.join(directory.rel_path()))
+        } else if let Some(relative) = directory.rel_path().strip_prefix("workspace/") {
+            let path = self.boundary.join(relative);
+            let Some(base) = self.package_directory(&path) else {
+                return AssetDiscovery::Unsupported;
+            };
+            (base, path)
+        } else if directory.rel_path() == "workspace" && !self.embedded {
+            (&*self.boundary, self.boundary.clone())
+        } else {
+            return AssetDiscovery::Unsupported;
+        };
+        match list_asset_directory(base, &path) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => AssetDiscovery::Absent,
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                AssetDiscovery::Denied("cannot access the mapped asset directory".into())
+            }
+            Err(error) => AssetDiscovery::Failed(
+                format!("cannot list asset directory: {}", error.kind()).into(),
+            ),
+        }
+    }
+}
+
+fn list_asset_directory(base: &Path, logical: &Path) -> io::Result<AssetDiscovery> {
+    let path = dunce::canonicalize(logical)?;
+    if !path.starts_with(base) {
+        return Ok(AssetDiscovery::Denied(
+            "directory is outside its mapped root".into(),
+        ));
+    }
+    if !path.metadata()?.is_dir() {
+        return Ok(AssetDiscovery::Absent);
+    }
+    let entries = fs::read_dir(&path)?
+        .take(AssetDiscovery::MAX_ENTRIES + 1)
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect::<io::Result<Vec<_>>>()?;
+    if dunce::canonicalize(logical)? != path {
+        return Ok(AssetDiscovery::Failed(
+            "directory changed while listing assets".into(),
+        ));
+    }
+    if entries.len() > AssetDiscovery::MAX_ENTRIES {
+        return Ok(AssetDiscovery::Failed(
+            "asset directory entry limit exceeded".into(),
+        ));
+    }
+    Ok(AssetDiscovery::Entries(
+        entries
+            .into_iter()
+            .filter_map(|name| name.into_string().ok())
+            .collect(),
+    ))
 }
 
 fn embedded_packages(
@@ -615,6 +683,14 @@ pub(crate) fn package_children(
 impl AssetProvider for Files {
     fn package_roots(&self) -> &PackageRoots {
         &self.roots
+    }
+
+    fn discover(&mut self, directory: &AssetDirectory) -> AssetDiscovery {
+        if directory.scheme().is_some() {
+            return AssetDiscovery::Unsupported;
+        }
+        self.discover_disk(directory)
+            .or_layer(|| self.builtin.discover(directory))
     }
 
     fn companion_palette_candidates(&self, package: &str) -> Vec<AssetUri> {
