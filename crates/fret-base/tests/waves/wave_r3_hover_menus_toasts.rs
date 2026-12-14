@@ -602,6 +602,406 @@ fn a_context_hold_cannot_release_same_target_replacement_capture() {
     assert!(scene.tree.pointer_capture_for_device(device, id).is_none());
 }
 
+#[test]
+fn context_menu_and_nested_hold_button_deliver_only_the_winning_hold() {
+    let source = SEATS
+        .replace(
+            r#"row(key: "zone", w: 120px, h: 40px) as export part trigger"#,
+            r#"row(key: "zone", w: 120px, h: 40px) as export part trigger {
+            hold_button(hold_duration: 400ms) {
+                on press => emit held()
+                row(key: "hold", w: 120px, h: 40px) as export part trigger
+            }
+        }"#,
+        )
+        .replace(
+            "export component Main()",
+            "action held()\nexport component Main()",
+        );
+    for hold_wins in [true, false] {
+        let slower = source.replace("400ms", "600ms");
+        let mut scene = Scene::new(if hold_wins { &source } else { &slower }, &[]);
+        let surface = scene.root();
+        let id = PointerId::Touch(1);
+        let button = PointerButton::Primary;
+        let point = scene.point("hold");
+        scene.tree.set_pointer_device_seat(MOUSE_B, SECONDARY);
+        let response = scene.send(MOUSE_B, InputEvent::PointerDown { id, button, point });
+        assert_eq!(response.seat, SECONDARY);
+        assert_eq!(response.target, Some(scene.node("hold")));
+        let gesture = scene
+            .tree
+            .pointer_gesture_for_device(surface, MOUSE_B, id, button)
+            .unwrap();
+        assert_eq!(
+            scene.tree.controller_capture_token_for_device(MOUSE_B, id),
+            None
+        );
+        scene.advance(399);
+        assert!(scene.opening("context-panel").is_none());
+        assert!(scene.tree.pointer_capture_for_device(MOUSE_B, id).is_some());
+        assert!(scene.tree.pending_actions().is_empty());
+
+        scene.advance(302);
+        assert_eq!(scene.opening("context-panel").is_some(), !hold_wins);
+        scene.send(MOUSE_B, InputEvent::PointerUp { id, button, point });
+        scene.advance(600);
+        assert_eq!(scene.opening("context-panel").is_some(), !hold_wins);
+        assert_eq!(
+            scene
+                .tree
+                .gesture_arena()
+                .winner_registration(gesture)
+                .unwrap()
+                .owner
+                .node,
+            scene.node(if hold_wins { "hold" } else { "zone" })
+        );
+        assert_eq!(scene.tree.pointer_captures().count(), 0);
+        assert_eq!(
+            scene
+                .tree
+                .pointer_gesture_for_device(surface, MOUSE_B, id, button),
+            None
+        );
+        assert_eq!(scene.tree.next_gesture_deadline(), None);
+        let actions: Vec<_> = scene
+            .store
+            .publish_frame(&mut scene.tree, [&mut scene.mount])
+            .unwrap()
+            .into_actions()
+            .collect();
+        let held: Vec<_> = actions
+            .iter()
+            .filter_map(|action| match action {
+                UiAction::Trigger { action, seat, .. }
+                    if scene.store.action_interner().resolve(*action) == Some("held") =>
+                {
+                    Some(*seat)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(held, if hold_wins { &[SECONDARY][..] } else { &[] });
+    }
+}
+
+#[test]
+fn context_hold_preserves_child_taps_with_or_without_timer_quota() {
+    use fret_core::{ActionId, EventKind, GestureSpec, WakeReason};
+    use std::sync::Arc;
+
+    let source = SEATS.replace(
+        r#"row(key: "zone", w: 120px, h: 40px) as export part trigger"#,
+        r#"row(key: "zone", w: 120px, h: 40px) as export part trigger {
+            button(key: "tap", w: 60px, h: 32px)
+        }"#,
+    );
+    for initial_quota in [Some(0), Some(1), None] {
+        let mut scene = Scene::new(&source, &[]);
+        let surface = scene.root();
+        let lifetime = Arc::new(());
+        if let Some(quota) = initial_quota {
+            scene
+                .tree
+                .set_mount_interaction_limits(surface, Arc::downgrade(&lifetime), 4, quota)
+                .unwrap();
+        }
+        let zone = scene.node("zone");
+        let tap = scene.node("tap");
+        let point = scene.point("tap");
+        let tap_action = ActionId(61);
+        scene.tree.set_click_action(tap, Some(tap_action));
+        scene
+            .tree
+            .set_event_actions(zone, &[(EventKind::Cancel, ActionId(62))]);
+
+        let id = PointerId::Touch(1);
+        let button = PointerButton::Primary;
+        assert_eq!(
+            scene
+                .send(MOUSE_B, InputEvent::PointerDown { id, button, point })
+                .target,
+            Some(tap)
+        );
+        let gesture = scene
+            .tree
+            .pointer_gesture_for_device(surface, MOUSE_B, id, button)
+            .unwrap();
+        assert_eq!(
+            scene.tree.next_gesture_deadline(),
+            (initial_quota != Some(0)).then_some(500_000_000)
+        );
+        if initial_quota.is_none() {
+            // Force an admitted timer to reschedule after its wake registration is revoked.
+            let wake = scene
+                .tree
+                .wake_leases(surface)
+                .find(|wake| wake.lease.reason == WakeReason::Controller)
+                .unwrap();
+            scene
+                .tree
+                .set_mount_interaction_limits(surface, Arc::downgrade(&lifetime), 4, 0)
+                .unwrap();
+            assert!(scene.tree.release_wake_lease(wake.id));
+            scene.sample(10_000);
+            scene.clock(10_001);
+            assert_eq!(scene.tree.next_gesture_deadline(), None);
+            assert!(scene.tree.pointer_capture_for_device(MOUSE_B, id).is_some());
+        }
+        if initial_quota != Some(1) {
+            // A move after the rejected timer's deadline still leaves Tap eligible.
+            let _ = scene.tree.tick_caret(0.51);
+            scene.motion(MOUSE_B, id, point);
+        }
+        assert!(
+            scene
+                .send(MOUSE_B, InputEvent::PointerUp { id, button, point })
+                .consumed
+        );
+        let winner = scene
+            .tree
+            .gesture_arena()
+            .winner_registration(gesture)
+            .unwrap();
+        assert_eq!((winner.owner.node, winner.spec), (tap, GestureSpec::Tap));
+        assert!(
+            matches!(scene.tree.pending_actions(), [UiAction::Trigger { source, action, .. }] if (*source, *action) == (tap, tap_action))
+        );
+        scene.advance(600);
+        assert!(scene.opening("context-panel").is_none());
+        assert_eq!(scene.tree.pointer_captures().count(), 0);
+        assert_eq!(scene.tree.next_gesture_deadline(), None);
+    }
+}
+
+#[test]
+fn releasing_a_winning_context_hold_opens_the_menu_before_base_ticks() {
+    let mut scene = Scene::new(SEATS, &[]);
+    let surface = scene.root();
+    let zone = scene.node("zone");
+    let point = scene.point("zone");
+    let id = PointerId::Touch(1);
+    let button = PointerButton::Primary;
+    scene
+        .tree
+        .set_click_action(zone, Some(fret_core::ActionId(61)));
+    assert!(
+        scene
+            .send(MOUSE_B, InputEvent::PointerDown { id, button, point })
+            .consumed
+    );
+    let gesture = scene
+        .tree
+        .pointer_gesture_for_device(surface, MOUSE_B, id, button)
+        .unwrap();
+    let _ = scene.tree.advance_gestures(500_000_000);
+    assert_eq!(
+        scene
+            .tree
+            .gesture_arena()
+            .winner_registration(gesture)
+            .unwrap()
+            .owner
+            .node,
+        zone
+    );
+    assert!(scene.opening("context-panel").is_none());
+
+    assert!(
+        scene
+            .send(MOUSE_B, InputEvent::PointerUp { id, button, point })
+            .consumed
+    );
+    let opening = scene.opening("context-panel").unwrap();
+    assert!(scene.tree.pending_actions().is_empty());
+    scene.advance(600);
+    assert_eq!(scene.opening("context-panel"), Some(opening));
+    assert_eq!(scene.tree.pointer_captures().count(), 0);
+    assert_eq!(scene.tree.next_gesture_deadline(), None);
+}
+
+#[test]
+fn moving_out_of_an_inner_hold_at_the_deadline_leaves_the_context_hold_eligible() {
+    let source = SEATS
+        .replace(
+            r#"row(key: "zone", w: 120px, h: 40px) as export part trigger"#,
+            r#"row(key: "zone", w: 120px, h: 40px) as export part trigger {
+            hold_button(hold_duration: 400ms) {
+                on press => emit held()
+                row(key: "hold", w: 60px, h: 40px) as export part trigger
+            }
+        }"#,
+        )
+        .replace(
+            "export component Main()",
+            "action held()\nexport component Main()",
+        );
+    let mut scene = Scene::new(&source, &[]);
+    let surface = scene.root();
+    let zone = scene.node("zone");
+    let inner = scene.node("hold");
+    let bounds = scene.bounds("hold");
+    let y = bounds.y + bounds.height / 2.0;
+    let down = [bounds.x + bounds.width - 1.0, y];
+    let outside = [down[0] + 2.0, y];
+    assert_eq!(scene.tree.hit_test(surface, down), Some(inner));
+    assert_eq!(scene.tree.hit_test(surface, outside), Some(zone));
+    let id = PointerId::Touch(1);
+    let button = PointerButton::Primary;
+    assert_eq!(
+        scene
+            .send(
+                MOUSE_B,
+                InputEvent::PointerDown {
+                    id,
+                    button,
+                    point: down
+                }
+            )
+            .target,
+        Some(inner)
+    );
+    let gesture = scene
+        .tree
+        .pointer_gesture_for_device(surface, MOUSE_B, id, button)
+        .unwrap();
+
+    let _ = scene.tree.tick_caret(0.51);
+    scene.motion(MOUSE_B, id, outside);
+    assert_eq!(
+        scene
+            .tree
+            .gesture_arena()
+            .winner_registration(gesture)
+            .unwrap()
+            .owner
+            .node,
+        zone
+    );
+    scene.advance(510);
+    assert!(scene.opening("context-panel").is_some());
+    scene.send(
+        MOUSE_B,
+        InputEvent::PointerUp {
+            id,
+            button,
+            point: outside,
+        },
+    );
+    assert!(scene.tree.pending_actions().is_empty());
+    assert_eq!(scene.tree.pointer_captures().count(), 0);
+}
+
+#[test]
+fn nested_slot_transfer_keeps_capture_and_hits_with_the_pressing_seat_and_filter() {
+    let source = SEATS.replace(
+        r#"row(key: "zone", w: 120px, h: 40px) as export part trigger"#,
+        r#"row(key: "zone", w: 120px, h: 40px) as export part trigger {
+            slot_transfer(key: "bag") {
+                on transfer(from: source, to: destination) => emit moved({ from: source, to: destination })
+                on cancel(key) => emit cancelled(key)
+                row {
+                    row(key: "from", item_key: "sword", w: 60px, h: 40px) as export part slot
+                    row(key: "to", item_key: "shield", w: 60px, h: 40px) as export part slot
+                }
+            }
+        }"#,
+    ).replace("export component Main()", "struct Transfer { from: String; to: String }\naction moved(Transfer)\naction cancelled(String)\nexport component Main()");
+    for filter_destination in [false, true] {
+        let mut scene = Scene::new(&source, &[]);
+        let root = scene.root();
+        let trap = scene.node("focus-trap");
+        let primary = scene.node("primary-focus");
+        scene.tree.set_focus_scope(
+            trap,
+            Some(FocusScope {
+                trap_pointer: true,
+                ..Default::default()
+            }),
+        );
+        assert!(scene.tree.set_focus_in(root, primary));
+        scene.tree.set_pointer_device_seat(MOUSE_B, SECONDARY);
+        let id = PointerId::Touch(1);
+        let button = PointerButton::Primary;
+        let from = scene.point("from");
+        let to = scene.point("to");
+        let to_node = scene.node("to");
+        let bag = scene.base.control(scene.node("bag")).unwrap();
+        assert_ne!(scene.tree.hit_test(root, to), Some(to_node));
+        let down = scene.send(
+            MOUSE_B,
+            InputEvent::PointerDown {
+                id,
+                button,
+                point: from,
+            },
+        );
+        assert_eq!(
+            (down.seat, down.target),
+            (SECONDARY, Some(scene.node("from")))
+        );
+        assert_eq!(scene.base.slot_transfer_picked_key(bag), Some("sword"));
+        let token = scene
+            .tree
+            .controller_capture_token_for_device(MOUSE_B, id)
+            .unwrap();
+        scene.advance(600);
+        assert!(scene.opening("context-panel").is_none());
+        assert_eq!(
+            scene.tree.controller_capture_token_for_device(MOUSE_B, id),
+            Some(token)
+        );
+        let filter = |node, _| !filter_destination || node != to_node;
+        for event in [
+            InputEvent::PointerMove {
+                id,
+                point: to,
+                delta: [to[0] - from[0], to[1] - from[1]],
+            },
+            InputEvent::PointerUp {
+                id,
+                button,
+                point: to,
+            },
+        ] {
+            let response = scene.base.dispatch_for_pointer(
+                &mut scene.tree,
+                &mut scene.store,
+                root,
+                event,
+                fret_core::DispatchOptions {
+                    hit_filter: Some(&filter),
+                    ..Default::default()
+                },
+                (Some(MOUSE_B), None),
+            );
+            assert!(response.consumed);
+            assert_eq!(response.seat, SECONDARY);
+        }
+        let actions: Vec<_> = scene
+            .store
+            .publish_frame(&mut scene.tree, [&mut scene.mount])
+            .unwrap()
+            .into_actions()
+            .collect();
+        let expected = if filter_destination {
+            "cancelled"
+        } else {
+            "moved"
+        };
+        assert!(
+            matches!(actions.as_slice(), [UiAction::Trigger { action, seat, .. }]
+            if scene.store.action_interner().resolve(*action) == Some(expected) && *seat == SECONDARY),
+            "{actions:?}"
+        );
+        assert_eq!(scene.base.slot_transfer_picked_key(bag), None);
+        assert_eq!(scene.tree.focused(), Some(primary));
+        assert!(scene.opening("context-panel").is_none());
+        assert_eq!(scene.tree.pointer_captures().count(), 0);
+    }
+}
+
 const TOASTS: &str = r#"@fret(1)
 extern retain_slot: Bool
 extern motion: Bool

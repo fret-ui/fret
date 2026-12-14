@@ -1,4 +1,7 @@
-use fret_core::{OccupantId, PointerId, SeatStamp};
+use fret_core::{
+    OccupantId, PointerId, SeatStamp, WakeReason,
+    input::{ArenaCandidateId, CandidateState, GestureCollector, OwnerStamp},
+};
 
 use crate::controls::pointer_lease::PointerLease;
 
@@ -74,6 +77,7 @@ impl BaseRuntime {
             return false;
         };
         let source = input.source();
+        let context = input.context();
         let tree = &mut *input.tree;
         let surface = input.surface;
         let seat = input.seat;
@@ -103,14 +107,17 @@ impl BaseRuntime {
                     .part_owner(layer.root)
                     .and_then(|owner| self.top_menu(tree, owner.control))
                     == Some(previous)
-                && tree
-                    .hit_test_with(layer.root, point, input.hit_filter)
-                    .is_some()
+                && fret_core::input::InputContext {
+                    surface: layer.root,
+                    ..context
+                }
+                .hit_at(tree, point)
+                .is_some()
         }) {
             return true;
         }
         let next = tree
-            .menu_bar_hit_test_for_device(surface, top.root, contact, point, input.hit_filter)
+            .menu_bar_hit_test_in(context, top.root, contact.1, point)
             .and_then(|target| {
                 let menu = self.context_menu_at(tree, target)?;
                 (self.controls[menu].writable()
@@ -333,7 +340,106 @@ impl BaseRuntime {
         presented
     }
 
-    pub(super) fn route_context_hold(&mut self, input: &mut RoutedInput<'_>) {
+    pub(in crate::runtime) fn collect_context_hold(
+        &mut self,
+        collector: &mut GestureCollector<'_>,
+        store: &DataStore,
+    ) {
+        let tree = collector.tree();
+        let gesture = collector.gesture();
+        let target = collector.target();
+        let Some(sequence) = tree.gesture_arena().sequence(gesture).copied() else {
+            return;
+        };
+        if !matches!(sequence.key.pointer, PointerId::Touch(_)) {
+            return;
+        }
+        let Some(id) = self.context_menu_at(tree, target) else {
+            return;
+        };
+        let control = &self.controls[id];
+        let Behavior::Menus(menu) = &control.behavior else {
+            return;
+        };
+        if menu.context_hold.is_some_and(|hold| hold.is_live(tree))
+            || !control.writable()
+            || control.port.is_secret(store)
+            || !self.menu_trigger_enabled(tree, id, target)
+            || !tree.can_interact_for_seat(
+                sequence.surface,
+                sequence.seat,
+                target,
+                Interaction::Activate,
+            )
+            || self.timed.iter().any(|id| {
+                matches!(&self.controls[*id].behavior, Behavior::Menus(menu)
+                    if menu.context_hold.is_some_and(|hold| hold.is_live(tree)
+                        && hold.lease.surface == sequence.surface
+                        && hold.lease.device() == sequence.key.device
+                        && tree.same_interaction_mount(hold.lease.owner.node, target)))
+            })
+        {
+            return;
+        }
+        let Some(lease) = PointerLease::observe_press(tree, gesture, target) else {
+            return;
+        };
+        let trigger = control.part(TRIGGER).unwrap_or(control.root);
+        let Some(occupant) = tree.occupant_epoch(trigger) else {
+            return;
+        };
+        let depth = std::iter::successors(Some(trigger), |&node| tree.parent(node))
+            .take_while(|&node| node != sequence.surface)
+            .count()
+            + 1;
+        let owner = OwnerStamp {
+            node: trigger,
+            occupant,
+            registration_gen: control.generation,
+        };
+        let excursion = tree.gesture_slop(sequence.key.pointer);
+        let deadline = self.timed.now(tree).saturating_add(CONTEXT_HOLD_DELAY);
+        let previous_deadline = menu.next_deadline();
+        let wake_deadline = previous_deadline.map_or(deadline, |current| current.min(deadline));
+        // A hold can suppress tap as soon as it is registered. Admit its timer first.
+        if !self.timed.schedule_deadline(
+            tree,
+            id,
+            control.root,
+            WakeReason::Controller,
+            wake_deadline,
+        ) {
+            return;
+        }
+        let Ok(candidate) = collector.register_controller_hold(
+            owner,
+            depth,
+            CONTEXT_HOLD_DELAY.as_millis() as u64,
+            excursion,
+            false,
+        ) else {
+            if let Some(deadline) = previous_deadline {
+                self.timed.update_deadline(id, deadline);
+            } else {
+                self.timed.remove(&id);
+            }
+            return;
+        };
+        let Behavior::Menus(menu) = &mut self.controls[id].behavior else {
+            return;
+        };
+        menu.context_hold = Some(ContextHold {
+            lease,
+            candidate,
+            point: sequence.down,
+            deadline,
+            due_ns: sequence
+                .time_ns
+                .saturating_add(CONTEXT_HOLD_DELAY.as_nanos() as u64),
+        });
+    }
+
+    pub(super) fn route_context_hold(&mut self, input: &mut RoutedInput<'_>) -> bool {
         let touch = matches!(input.event.pointer_id(), Some(PointerId::Touch(_)));
         if !touch
             && !matches!(
@@ -342,124 +448,80 @@ impl BaseRuntime {
             )
             && !matches!(input.event, InputEvent::KeyDown { stroke, .. } if stroke.key == KeyCode::Escape)
         {
-            return;
+            return false;
         }
-        let mut busy = false;
-        let cancelled: SmallVec<[_; 4]> = self
+        let settled: SmallVec<[_; 4]> = self
             .timed
             .iter()
             .copied()
-            .filter(|&id| {
+            .filter_map(|id| {
                 let Behavior::Menus(menu) = &self.controls[id].behavior else {
-                    return false;
+                    return None;
                 };
-                let Some(hold) = menu.context_hold else {
-                    return false;
-                };
+                let hold = menu.context_hold?;
                 if hold.lease.surface != input.surface {
-                    return false;
+                    return None;
+                }
+                if hold.won_release(input) {
+                    return Some((id, true));
                 }
                 if hold.lease.matches_cancel(input.pointer_route()) || !hold.is_live(input.tree) {
-                    return true;
+                    return Some((id, false));
                 }
-                match *input.event {
-                    InputEvent::PointerDown { .. }
-                        if input.pointer_device == hold.lease.device() =>
-                    {
-                        let same_mount = input.target.is_some_and(|target| {
-                            input.tree.same_interaction_mount(hold.target.node, target)
-                        });
-                        busy |= same_mount;
-                        same_mount
-                    }
-                    InputEvent::PointerMove { id, point, .. }
-                        if hold.lease.matches_input(input.pointer_route()) =>
-                    {
-                        (point[0] - hold.point[0]).hypot(point[1] - hold.point[1])
-                            > input.tree.gesture_slop(id)
-                    }
-                    InputEvent::PointerUp { .. } => hold.lease.matches_input(input.pointer_route()),
-                    _ => false,
-                }
+                (matches!(input.event, InputEvent::PointerDown { .. })
+                    && input.pointer_device == hold.lease.device()
+                    && !hold.lease.matches_input(input.pointer_route())
+                    && input.target.is_some_and(|target| {
+                        input
+                            .tree
+                            .same_interaction_mount(hold.lease.owner.node, target)
+                    }))
+                .then_some((id, false))
             })
             .collect();
-        for id in cancelled {
+        let mut opened = false;
+        for (id, won) in settled {
             if let Behavior::Menus(menu) = &mut self.controls[id].behavior
                 && let Some(hold) = menu.context_hold.take()
-                && (hold.lease.matches_cancel(input.pointer_route()) || !hold.is_live(input.tree))
             {
-                hold.consume_capture(input.tree);
+                if won {
+                    opened |= self.invoke_context_menu(
+                        input.tree,
+                        input.store,
+                        hold.origin(),
+                        Some(hold.point),
+                    );
+                } else {
+                    hold.cancel(input.tree);
+                }
             }
             self.sync_menu_deadline(input.tree, id);
         }
-        let InputEvent::PointerDown {
-            button: PointerButton::Primary,
-            point,
-            ..
-        } = *input.event
-        else {
-            return;
-        };
-        if !touch
-            || busy
-            || input.cleanup_only
-            || input.composing
-            || !point.iter().all(|value| value.is_finite())
-        {
-            return;
-        }
-        if let Some(target) = input.target
-            && input.tree.can_interact_for_seat(
-                input.surface,
-                input.seat,
-                target,
-                Interaction::Activate,
-            )
-            && let Some(id) = self.context_menu_at(input.tree, target)
-            && let Some(occupant) = input.tree.occupant_id(target)
-            && let Some(lease) = context_hold_lease(input)
-            && let Behavior::Menus(menu) = &mut self.controls[id].behavior
-            && menu.context_hold.is_none()
-        {
-            menu.context_hold = Some(ContextHold {
-                lease,
-                target: occupant,
-                point,
-                deadline: self
-                    .timed
-                    .now(input.tree)
-                    .saturating_add(CONTEXT_HOLD_DELAY),
-            });
-            self.sync_menu_deadline(input.tree, id);
-        }
+        opened
     }
-}
-
-fn context_hold_lease(input: &mut RoutedInput<'_>) -> Option<PointerLease> {
-    let (device, pointer) = input.pointer_contact()?;
-    let capture = input.tree.pointer_capture_for_device(device, pointer)?;
-    let mut lease = PointerLease::new_pointer_with_button(
-        input.tree,
-        input.pointer_route(),
-        capture.target,
-        PointerButton::Primary,
-    )?;
-    lease.capture_token = Some(input.tree.lease_pointer_press(device, capture)?);
-    lease.has_capture(input.tree).then_some(lease)
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ContextHold {
     lease: PointerLease,
-    target: OccupantId,
+    candidate: ArenaCandidateId,
+    due_ns: u64,
     pub(super) point: [f32; 2],
     pub(super) deadline: Duration,
 }
 
 impl ContextHold {
+    fn won_release(self, input: &RoutedInput<'_>) -> bool {
+        matches!(input.event, InputEvent::PointerUp { button, .. } if *button == self.lease.button)
+            && self.lease.matches_input(input.pointer_route())
+            && input.gesture_before == self.lease.gesture
+            && self.lease.is_pointer_live(input.tree)
+            && self.lease.ended_as_winner(input.tree, self.candidate)
+    }
+
     pub(super) fn origin(self) -> EditOrigin {
         EditOrigin {
-            target: self.target.node,
+            target: self.lease.owner.node,
             surface: self.lease.surface,
             seat: self.lease.seat(),
             source: self.lease.pointer().source(),
@@ -467,23 +529,27 @@ impl ContextHold {
     }
 
     pub(super) fn is_live(self, tree: &UiTree) -> bool {
-        self.target.is_live_in(tree)
-            && self.lease.is_pointer_live(tree)
-            && tree.can_interact_for_seat(
-                self.lease.surface,
-                self.lease.seat(),
-                self.target.node,
-                Interaction::Pointer,
-            )
+        self.lease.is_pointer_live(tree)
             && self.lease.has_capture(tree)
+            && matches!(
+                self.lease.candidate_state(tree, self.candidate),
+                Some(CandidateState::Pending | CandidateState::Claimed)
+            )
     }
 
-    pub(super) fn consume_capture(self, tree: &mut UiTree) -> bool {
-        if !self.lease.has_capture(tree) {
+    pub(super) fn cancel(self, tree: &mut UiTree) {
+        self.lease.cancel_candidate(tree, self.candidate);
+    }
+
+    pub(super) fn settle(self, tree: &mut UiTree) -> bool {
+        if !self.is_live(tree) {
+            self.cancel(tree);
             return false;
         }
-        self.lease.release(tree);
-        true
+        let _ = tree.advance_gestures(self.due_ns);
+        self.lease
+            .gesture
+            .is_some_and(|gesture| tree.consume_gesture_hold(gesture, self.candidate))
     }
 }
 

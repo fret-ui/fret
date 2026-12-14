@@ -2,11 +2,12 @@
 
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
-use fret_core::{
-    NodeId, OccupantId, SeatId, TreeId, UiTree,
-    semantics::{SemanticsFlags, SemanticsNode},
+use fret_a11y::{
+    SemanticPresentation, SemanticTarget, VirtualItem, VirtualViewport, VirtualWindows,
 };
-use fret_data::patch::VirtualItemKey;
+use fret_base::BaseRuntime;
+use fret_core::{NodeId, OccupantId, SeatId, TreeId, UiTree, semantics::SemanticsNode};
+use fret_data::{DataStore, patch::VirtualItemKey};
 use fret_render::Rect;
 
 use super::BrowserCoordinates;
@@ -52,10 +53,14 @@ pub struct AriaNode {
     pub parent: Option<AriaId>,
     /// Live UI occupant that handles browser accessibility events.
     pub target: OccupantId,
+    /// Identity to capture when routing a callback from this published element.
+    pub action_target: SemanticTarget,
     /// Role, state, and label projected from the retained UI.
     pub semantics: SemanticsNode,
     /// Bounds relative to the browser viewport in CSS pixels.
     pub rect_css: Rect,
+    /// Whether this dialog governs the entire browser surface.
+    pub surface_modal: bool,
     pub(super) tab_order: Option<usize>,
 }
 
@@ -92,6 +97,7 @@ pub struct AriaProjection {
 pub struct AriaProjector {
     active: bool,
     is_reconciling_focus: Rc<Cell<bool>>,
+    virtual_windows: VirtualWindows,
 }
 
 impl AriaProjector {
@@ -116,10 +122,25 @@ impl AriaProjector {
         move || flag.get()
     }
 
+    /// Stages a virtual viewport with the same membership rules as native accessibility.
+    pub fn set_virtual_viewport(
+        &mut self,
+        tree: &UiTree,
+        viewport: VirtualViewport<'_>,
+        item_at: impl FnMut(usize) -> Option<VirtualItem>,
+    ) {
+        self.virtual_windows.set(tree, viewport, item_at);
+    }
+
+    /// Restores ordinary retained projection for this collection.
+    pub fn clear_virtual_viewport(&mut self, container: NodeId) {
+        self.virtual_windows.clear(container);
+    }
+
     /// No tree traversal or DOM output occurs before activation.
     /// Resolve virtual identity from the published mount's `virtual_item_key` and its container.
     pub fn project(
-        &self,
+        &mut self,
         tree: &UiTree,
         root: NodeId,
         coordinates: BrowserCoordinates,
@@ -130,9 +151,19 @@ impl AriaProjector {
             return AriaProjection::default();
         }
         let mut projection = AriaProjection::default();
-        let mut pending = vec![(root, None)];
         let mut semantics = tree.semantics_projection();
-        let focused = tree.focused();
+        let presentation = SemanticPresentation::new(tree, root, &mut semantics);
+        self.virtual_windows.refresh(tree, &presentation);
+        let mut pending: Vec<_> = presentation
+            .roots()
+            .iter()
+            .rev()
+            .copied()
+            .filter(|&node| presentation.parent(tree, node).is_none())
+            .map(|node| (node, None))
+            .collect();
+        let focused = SemanticPresentation::logical_focus(tree, root);
+        let window_active = tree.window_has_focus(root);
         let tab_order: HashMap<_, _> = tree
             .sequential_focus_order(root, SeatId::PRIMARY)
             .into_iter()
@@ -140,18 +171,17 @@ impl AriaProjector {
             .map(|(index, node)| (node, index))
             .collect();
         while let Some((node, parent)) = pending.pop() {
-            let Some(target) = tree.occupant_id(node) else {
+            let Some(action_target) = presentation.target(tree, node, &mut semantics) else {
                 continue;
             };
-            let Some(semantic) = semantics.node(node) else {
+            let Some(mut semantic) = semantics.node(node) else {
                 continue;
             };
-            if semantic
-                .flags
-                .intersects(SemanticsFlags::HIDDEN | SemanticsFlags::DEBUG_OVERLAY)
-            {
+            let Some(flags) = presentation.project_flags(node, semantic.flags) else {
                 continue;
-            }
+            };
+            semantic.flags = flags;
+            let target = action_target.occupant();
             let proxy = editor == Some(target) && focused == Some(node);
             let id = if proxy {
                 AriaId::ImeProxy
@@ -165,7 +195,7 @@ impl AriaProjector {
                     semantics_id: tree.semantics_id(node),
                 }
             };
-            if focused == Some(node) {
+            if window_active && focused == Some(node) {
                 projection.focus = Some(id.clone());
             }
             let child_parent = if proxy {
@@ -174,17 +204,19 @@ impl AriaProjector {
                 Some(id.clone())
             };
             pending.extend(
-                tree.children(node)
-                    .iter()
+                presentation
+                    .children(tree, node, &self.virtual_windows)
                     .rev()
-                    .map(|&child| (child, child_parent.clone())),
+                    .map(|child| (child, child_parent.clone())),
             );
             let aria_node = AriaNode {
                 id,
                 parent,
                 target,
+                action_target,
                 semantics: semantic,
                 rect_css: coordinates.css_rect(tree.visual_bounds(node).unwrap_or_default()),
+                surface_modal: presentation.is_surface_modal(node),
                 tab_order: tab_order.get(&node).copied(),
             };
             if proxy {
@@ -212,11 +244,32 @@ impl AriaProjector {
         Some(focus())
     }
 
-    /// Forwards assistive focus using the identity attached to the current DOM element.
-    pub fn focus_from_dom(&self, tree: &mut UiTree, root: NodeId, target: OccupantId) -> bool {
-        self.active
-            && !self.is_reconciling_focus()
-            && target.is_live_in(tree)
-            && tree.set_accessibility_focus(root, target.node)
+    /// Forwards assistive focus and any controller continuation using the published identity.
+    pub fn focus_from_dom(
+        &self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        controls: &mut BaseRuntime,
+        root: NodeId,
+        target: SemanticTarget,
+    ) -> bool {
+        if !self.active || self.is_reconciling_focus() {
+            return false;
+        }
+        let Some(focus) = target.focus(tree, root, &self.virtual_windows) else {
+            return false;
+        };
+        if let Some(request) = focus.widget {
+            tree.with_input_origin(focus.surface, SeatId::PRIMARY, |tree| {
+                controls.dispatch_semantic_detailed(
+                    tree,
+                    store,
+                    focus.surface,
+                    SeatId::PRIMARY,
+                    request,
+                )
+            });
+        }
+        true
     }
 }

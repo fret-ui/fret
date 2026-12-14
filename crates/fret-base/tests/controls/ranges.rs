@@ -1439,6 +1439,13 @@ export component Orrery() {
                 fret_core::FocusMode::None
             },
         );
+        if !overflow {
+            assert_ne!(
+                ui.tree.focused(),
+                Some(viewport),
+                "focus must leave the viewport when overflow ends"
+            );
+        }
         ui.focus("before");
         assert!(ui.key(KeyCode::Tab, Modifiers::default()));
         assert_eq!(

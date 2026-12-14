@@ -309,6 +309,13 @@ struct Candidate {
     registration: GestureRegistration,
     state: CandidateState,
     hold_slop: Option<f32>,
+    controller_hold: Option<ControllerHold>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ControllerHold {
+    ObservePress,
+    WithinOwner,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -396,6 +403,7 @@ impl SequenceSlot {
             registration,
             state: CandidateState::Pending,
             hold_slop: None,
+            controller_hold: None,
         });
         Ok(ArenaCandidateId(index as u32))
     }
@@ -759,6 +767,52 @@ impl GestureArena {
         }
     }
 
+    pub(super) fn configure_controller_hold(
+        &mut self,
+        id: GestureId,
+        candidate: ArenaCandidateId,
+        cancel_on_leave: bool,
+    ) {
+        if let Some(candidate) = self
+            .slot_mut(id)
+            .and_then(|slot| slot.candidates.get_mut(candidate.0 as usize))
+        {
+            candidate.controller_hold = Some(if cancel_on_leave {
+                ControllerHold::WithinOwner
+            } else {
+                ControllerHold::ObservePress
+            });
+        }
+    }
+
+    pub(super) fn publishes_authored_cancel(
+        &self,
+        id: GestureId,
+        candidate: ArenaCandidateId,
+    ) -> bool {
+        self.slot(id)
+            .and_then(|slot| slot.candidates.get(candidate.0 as usize))
+            .is_some_and(|candidate| candidate.controller_hold.is_none())
+    }
+
+    pub(super) fn pending_hit_holds(
+        &self,
+        id: GestureId,
+    ) -> impl Iterator<Item = (ArenaCandidateId, NodeId)> + '_ {
+        self.slot(id)
+            .filter(|slot| slot.sequence.phase == SequencePhase::Pending)
+            .into_iter()
+            .flat_map(|slot| slot.candidates.iter().enumerate())
+            .filter_map(|(index, candidate)| {
+                (candidate.state == CandidateState::Pending
+                    && candidate.controller_hold == Some(ControllerHold::WithinOwner))
+                .then_some((
+                    ArenaCandidateId(index as u32),
+                    candidate.registration.owner.node,
+                ))
+            })
+    }
+
     pub(super) fn configure_axis_drag(
         &mut self,
         id: GestureId,
@@ -910,7 +964,19 @@ impl GestureArena {
             let elapsed = sequence.time_ns.saturating_sub(slot.down_time_ns);
             let [dx, dy] = difference(sequence.down, sequence.last);
             let distance = dx.hypot(dy);
+            let first_hold = slot.hold_deadline();
             let ready = slot.choose(|index, candidate| {
+                // Coalesced samples can cross multiple hold deadlines. Preserve the order
+                // in which the holds became ready, then use depth for equal deadlines.
+                if let GestureSpec::Hold { min_duration_ms } = candidate.spec
+                    && first_hold
+                        != Some(
+                            slot.down_time_ns
+                                .saturating_add(min_duration_ms.saturating_mul(1_000_000)),
+                        )
+                {
+                    return None;
+                }
                 let delta =
                     project(candidate.owner, sequence.down, sequence.last).or_else(|| {
                         matches!(candidate.spec, GestureSpec::Hold { .. }).then_some([0.0; 2])

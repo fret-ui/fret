@@ -571,10 +571,10 @@ impl Hold {
         self,
         tree: &UiTree,
         event: &InputEvent,
-        seat: SeatId,
-        device: InputDeviceId,
+        context: fret_core::input::InputContext<'_>,
         binding: Option<HoldBinding>,
     ) -> bool {
+        let fret_core::input::InputContext { seat, device, .. } = context;
         if seat != self.seat() {
             return false;
         }
@@ -592,7 +592,8 @@ impl Hold {
             (InputEvent::PointerMove { id, point, .. }, HoldInput::Pointer { contact, .. })
                 if contact == (device, *id) && !self.decaying =>
             {
-                tree.hit_test(self.surface, *point)
+                context
+                    .hit_at(tree, *point)
                     .is_none_or(|hit| !within(tree, hit, self.target))
             }
             _ => self.released_key(event, binding),
@@ -1675,6 +1676,7 @@ impl BaseRuntime {
     }
 
     pub(super) fn cleanup_choices(&mut self, input: &mut RoutedInput<'_>) -> bool {
+        let context = input.context();
         let event = input.event;
         let seat = input.seat;
         let device = input.pointer_device;
@@ -1743,7 +1745,7 @@ impl BaseRuntime {
                 }
                 let explicit = !outside_mount
                     && hold.is_some_and(|hold| {
-                        hold.cancelled_by(tree, event, seat, device, choices.hold_binding)
+                        hold.cancelled_by(tree, event, context, choices.hold_binding)
                     });
                 consumed_cancel |= explicit;
                 explicit || hold.is_some_and(|hold| !hold.live(tree, control))
@@ -1941,7 +1943,7 @@ impl BaseRuntime {
             return;
         };
         let surface = sequence.surface;
-        let seat = tree.pointer_device_seat(sequence.key.device);
+        let seat = sequence.seat;
         let pointer = sequence.key.pointer;
         if control.part(TRIGGER) != Some(target)
             || choices.loading
@@ -1998,9 +2000,13 @@ impl BaseRuntime {
                 let remaining = duration.saturating_sub(resumed);
                 let millis =
                     u64::try_from(remaining.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX);
-                let Ok(candidate) =
-                    collect.register_hold(owner, depth, millis, choices.cancel_threshold)
-                else {
+                let Ok(candidate) = collect.register_controller_hold(
+                    owner,
+                    depth,
+                    millis,
+                    choices.cancel_threshold,
+                    true,
+                ) else {
                     return;
                 };
                 let hold = Hold {

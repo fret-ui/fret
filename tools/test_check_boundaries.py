@@ -54,6 +54,33 @@ fn test_open() { tree.open_presentation(request); }
         self.assertTrue(all("src/controls/menu.rs" in message for message in errors))
 
 
+class BaseSeatBoundaryTests(unittest.TestCase):
+    def test_unscoped_hit_tests_are_rejected_independently_of_receiver(self):
+        base = check_boundaries.ROOT / "crates" / "fret-base" / "src"
+        source = '''fn before() {
+    ui.hit_test(root, point);
+    self.ui /* receiver */ . r#hit_test(root, point);
+    fret_core::UiTree::hit_test(ui, root, point);
+    let hit = Alias::hit_test_with;
+    context.hit_at(ui, point);
+    input.hit_at(point);
+    let sample = "ui.hit_test(root, point)";
+}
+#[cfg(test)]
+mod tests { fn probe() { ui.hit_test(root, point); } }
+#[cfg(all(test, feature = "extra"))]
+mod fixture;
+fn after() { ui.hit_test_with(root, point, filter); }
+'''
+        errors = []
+        check_boundaries.check_base_seat_hygiene({
+            base / "lib.rs": source,
+            base / "fixture.rs": "fn probe() { UiTree::hit_test(ui, root, point); }",
+        }, errors)
+        self.assertEqual([error.split(":")[1] for error in errors], ["2", "3", "4", "5", "14"])
+        self.assertTrue(all("InputContext" in error for error in errors))
+
+
 class CompiledAbiBoundaryTests(unittest.TestCase):
     def test_raw_syntax_kind_casts_are_rejected_in_emit(self):
         crates = check_boundaries.ROOT / "crates"

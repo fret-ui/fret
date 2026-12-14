@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use fret_a11y::SemanticTarget;
 use fret_core::{
     ClipboardIntent, ClipboardRequest, NodeId, OccupantId, UiTree, semantics::SemanticsRole as Role,
 };
@@ -18,7 +19,7 @@ use super::{
 #[derive(Debug)]
 struct DomNode {
     element: HtmlElement,
-    target: OccupantId,
+    target: SemanticTarget,
     has_text: bool,
 }
 
@@ -30,6 +31,7 @@ pub struct BrowserDom {
     shadow: Option<ShadowRoot>,
     textarea: Option<HtmlTextAreaElement>,
     proxy_target: Option<OccupantId>,
+    aria_proxy_target: Option<SemanticTarget>,
     nodes: HashMap<AriaId, DomNode>,
     next_id: u64,
 }
@@ -41,6 +43,7 @@ impl BrowserDom {
             shadow: None,
             textarea: None,
             proxy_target: None,
+            aria_proxy_target: None,
             nodes: HashMap::new(),
             next_id: 0,
         }
@@ -164,8 +167,16 @@ impl BrowserDom {
         }
         self.shadow()?;
         for node in &projection.nodes {
+            if self
+                .nodes
+                .get(&node.id)
+                .is_some_and(|entry| entry.target.opening() != node.action_target.opening())
+                && let Some(entry) = self.nodes.remove(&node.id)
+            {
+                entry.element.remove();
+            }
             if let Some(entry) = self.nodes.get_mut(&node.id) {
-                entry.target = node.target;
+                entry.target = node.action_target;
             } else {
                 let element: HtmlElement = self.create_element("div")?;
                 element.set_id(&format!("fret-aria-{}", self.next_id));
@@ -180,7 +191,7 @@ impl BrowserDom {
                     node.id.clone(),
                     DomNode {
                         element,
-                        target: node.target,
+                        target: node.action_target,
                         has_text: false,
                     },
                 );
@@ -198,7 +209,7 @@ impl BrowserDom {
         }
         self.nodes.retain(|_, item| {
             let live = nodes_by_target
-                .get(&item.target.node)
+                .get(&item.target.occupant().node)
                 .is_some_and(|id| *id == item.element.id());
             if !live {
                 item.element.remove();
@@ -222,11 +233,13 @@ impl BrowserDom {
             entry.has_text = has_text;
             dom_patch::attributes(
                 Some(&node.semantics),
+                node.surface_modal,
                 &nodes_by_target,
                 children.get(&node.id).map_or(&[], Vec::as_slice),
                 |name, value| attribute(element, name, value),
             )?;
         }
+        self.aria_proxy_target = projection.ime_proxy.as_ref().map(|node| node.action_target);
         if let Some(textarea) = &self.textarea {
             textarea.set_tab_index(
                 projection
@@ -236,6 +249,10 @@ impl BrowserDom {
             );
             dom_patch::attributes(
                 projection.ime_proxy.as_ref().map(|node| &node.semantics),
+                projection
+                    .ime_proxy
+                    .as_ref()
+                    .is_some_and(|node| node.surface_modal),
                 &nodes_by_target,
                 &[],
                 |name, value| attribute(textarea, name, value),
@@ -262,6 +279,10 @@ impl BrowserDom {
                     .focus
                     .as_ref()
                     .and_then(|id| self.element_for(id))
+                    && self
+                        .mount
+                        .owner_document()
+                        .is_some_and(|document| document.has_focus().unwrap_or(false))
                     && shadow.active_element().as_ref() != Some(element.as_ref())
                 {
                     focus_element(element)?;
@@ -280,13 +301,15 @@ impl BrowserDom {
     }
 
     /// Looks up the retained focus target attached to a `focusin` event inside the shadow root.
-    pub fn aria_target(&self, element: &Element) -> Option<OccupantId> {
+    pub fn aria_target(&self, element: &Element) -> Option<SemanticTarget> {
         if self
             .textarea
             .as_ref()
             .is_some_and(|proxy| element == AsRef::<Element>::as_ref(proxy))
         {
-            return self.proxy_target;
+            return self
+                .aria_proxy_target
+                .filter(|target| Some(target.occupant()) == self.proxy_target);
         }
         self.nodes
             .values()

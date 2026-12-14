@@ -59,10 +59,16 @@ impl Scene {
 
     fn activate(&mut self, name: &str, seat: SeatId, shift: bool) -> EditKey {
         let target = self.node(name);
-        self.tree.set_input_modifiers(Modifiers {
-            shift,
-            ..Default::default()
-        });
+        let device = InputDeviceId(u64::from(seat.0));
+        self.tree.set_pointer_device_seat(device, seat);
+        self.tree.set_input_modifiers_for_device(
+            self.mount.root(),
+            device,
+            Modifiers {
+                shift,
+                ..Default::default()
+            },
+        );
         self.runtime
             .handle(
                 &mut self.tree,

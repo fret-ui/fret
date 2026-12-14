@@ -7,8 +7,8 @@ use fret_base::{
     UiSurfaceRuntime, WriteOutcome, WriteRejection,
 };
 use fret_core::{
-    ChangeReason, InputEvent, InputResponse, KeyCode, KeyStroke, Modifiers, NodeId, UiAction,
-    UiTree, Utf16Range,
+    ChangeReason, InputDeviceId, InputEvent, InputResponse, KeyCode, KeyStroke, Modifiers, NodeId,
+    SeatId, UiAction, UiTree, Utf16Range,
     behaviors::Interaction,
     input::{ClipboardIntent, ClipboardRequest},
     layout::{LayoutPass, ViewportMetrics},
@@ -390,6 +390,162 @@ fn pin_applies_length_and_pattern_inside_the_authored_editor_limits() {
     ui.type_text("123");
     assert_eq!(ui.draft(), "12");
     assert!(ui.completions().is_empty());
+}
+
+#[test]
+fn numeric_pin_filters_only_its_own_seats_text_input() {
+    let source = source("", r#"length: 3, pattern: "numeric""#, INLINE_SLOTS).replace(
+        r#"button(key: "next", w: 100px, h: 24px)"#,
+        r#"text_input(key: "note", w: 100px, h: 24px)"#,
+    );
+    let mut ui = PinUi::mount(&source, DataStore::new());
+    let pin = ui.focus();
+    let note = ui.node("note");
+    let root = ui.mount.root();
+    let seat = SeatId(2);
+    let device = InputDeviceId(42);
+    ui.tree.set_pointer_device_seat(device, seat);
+    assert!(ui.tree.set_focus_for_seat(root, seat, note));
+    ui.tree
+        .with_input_origin(root, seat, |tree| tree.set_text_editing(note, true));
+
+    let response = ui.base.dispatch_for_pointer(
+        &mut ui.tree,
+        &mut ui.store,
+        root,
+        InputEvent::TextCommit("abcé9".into()),
+        Default::default(),
+        (Some(device), None),
+    );
+    assert!(response.consumed);
+    assert_eq!(response.seat, seat);
+    assert_eq!(ui.tree.focused_for_seat(seat), Some(note));
+    assert_eq!(ui.tree.focused(), Some(pin));
+    assert_eq!(ui.tree.text_edit(note).unwrap().draft(), "abcé9");
+    assert_eq!(ui.draft(), "");
+
+    assert!(ui.type_text("x3").consumed);
+    assert_eq!(ui.draft(), "3");
+    assert_eq!(ui.tree.text_edit(note).unwrap().draft(), "abcé9");
+}
+
+#[test]
+fn rejected_secondary_pin_text_only_cancels_the_secondary_key_chord() {
+    use fret_core::{ActionId, CommandDescriptor, InputRoutingVerdict, KeyBinding, KeyChord};
+
+    let mut ui = PinUi::new(r#"length: 3, pattern: "numeric""#, INLINE_SLOTS);
+    let root = ui.mount.root();
+    let seat = SeatId(2);
+    let keyboard = InputDeviceId(42);
+    let editor = ui.node("editor");
+    assert!(ui.tree.set_focus_in(root, ui.node("next")));
+    assert!(ui.tree.set_focus_for_seat(root, seat, editor));
+    ui.tree.set_pointer_device_seat(keyboard, seat);
+    let action = ActionId(123);
+    ui.tree
+        .commands_mut()
+        .register(CommandDescriptor::new(action, "Finish chord"));
+    let chord = KeyChord::new(
+        [2, 3].map(|n| KeyStroke::logical(KeyCode::Function(n), Default::default()).into()),
+    )
+    .unwrap();
+    let mut binding = KeyBinding::new(chord, action);
+    binding.allow_in_text_input = true;
+    assert!(ui.tree.install_keymap(root, vec![binding]));
+    let send = |ui: &mut PinUi, event| {
+        ui.base.dispatch_for_pointer(
+            &mut ui.tree,
+            &mut ui.store,
+            root,
+            event,
+            Default::default(),
+            (Some(keyboard), None),
+        )
+    };
+    assert_eq!(
+        ui.key(KeyCode::Function(2)).verdict,
+        InputRoutingVerdict::ChordPrefix
+    );
+    let prefix = send(&mut ui, key_down(KeyCode::Function(2), Default::default()));
+    assert_eq!(
+        (prefix.verdict, prefix.seat),
+        (InputRoutingVerdict::ChordPrefix, seat)
+    );
+    assert_eq!(ui.tree.pending_key_chords().count(), 2);
+
+    let rejected = send(&mut ui, InputEvent::TextCommit("abc".into()));
+    assert!(rejected.consumed);
+    assert_eq!(rejected.seat, seat);
+    assert_eq!(ui.draft(), "");
+    assert_eq!(
+        ui.tree
+            .pending_key_chords()
+            .map(|pending| pending.seat)
+            .collect::<Vec<_>>(),
+        [SeatId::PRIMARY]
+    );
+    assert_eq!(
+        ui.key(KeyCode::Function(3)).verdict,
+        InputRoutingVerdict::Command
+    );
+    assert!(
+        matches!(ui.tree.pending_actions(), [UiAction::Trigger { action: actual, seat: SeatId::PRIMARY, .. }] if *actual == action)
+    );
+}
+
+#[test]
+fn secondary_seat_typing_settles_the_pins_bound_value_and_completion() {
+    let source = source(
+        r#"state pin_code: String = """#,
+        r#"length: 3, pattern: "numeric", value <=> pin_code using .change"#,
+        INLINE_SLOTS,
+    );
+    let mut ui = PinUi::mount(&source, DataStore::new());
+    let editor = ui.node("editor");
+    let next = ui.node("next");
+    let root = ui.mount.root();
+    let seat = SeatId(2);
+    let device = InputDeviceId(42);
+    assert!(ui.tree.set_focus_in(root, next));
+    assert!(ui.tree.set_focus_for_seat(root, seat, editor));
+    ui.tree.set_pointer_device_seat(device, seat);
+    let response = ui.base.dispatch_for_pointer(
+        &mut ui.tree,
+        &mut ui.store,
+        root,
+        InputEvent::TextCommit("123".into()),
+        Default::default(),
+        (Some(device), None),
+    );
+    assert!(response.consumed);
+    assert_eq!(response.seat, seat);
+    assert_eq!(ui.draft(), "123");
+    let edit = ui.state().edit_key().unwrap();
+    assert_eq!(edit.seat, seat);
+    let batch = ui.publish();
+    assert!(
+        batch
+            .settlements
+            .iter()
+            .any(|receipt| receipt.tx.0 == edit.tx
+                && matches!(receipt.outcome, SettlementOutcome::Applied { .. }))
+    );
+    assert_eq!(ui.state().accepted_value().as_str(), Some("123"));
+    assert_eq!(ui.tree.focused(), Some(next));
+    assert_eq!(ui.tree.focused_for_seat(seat), Some(editor));
+    let mut actions: Vec<_> = batch
+        .actions
+        .into_iter()
+        .map(|action| action.action)
+        .collect();
+    actions.extend(ui.actions());
+    assert!(
+        matches!(actions.as_slice(), [UiAction::Trigger { action, payload: Some(value), seat: origin, .. }]
+        if *origin == seat && value.as_str() == Some("123")
+            && ui.store.action_interner().resolve(*action) == Some("pin.complete")),
+        "{actions:?}"
+    );
+    assert!(ui.publish().actions.is_empty());
 }
 
 #[test]

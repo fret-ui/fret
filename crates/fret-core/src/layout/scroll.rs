@@ -9,9 +9,9 @@ use crate::{
     EventKind, FrameDiagnosticRecord, GestureId, InputDeviceId, InputEvent, InputResponse,
     InputRoutingVerdict, Modifiers, NodeId, OccupantId, PhysicalSequenceId, PointerButton,
     PointerId, RoutingReason, ScrollDecision, ScrollSample, ScrollSessionState, ScrollSourceId,
-    ScrollWriteLease, SeatId, UiTree,
+    ScrollWriteLease, SeatId, SeatStamp, UiTree,
     behaviors::Interaction,
-    input::{DispatchOptions, OwnerStamp, PointerDispatchOptions, PointerPhase, ScrollPhase},
+    input::{DispatchOptions, OwnerStamp, PointerPhase, ScrollPhase},
     tree::update_sparse,
 };
 
@@ -592,7 +592,7 @@ pub(crate) struct ScrollMotion {
     sample: Option<ScrollSample>,
     legacy_device: InputDeviceId,
     number_candidate: Option<(NodeId, OccupantId)>,
-    number_sample: Option<(NodeId, OccupantId)>,
+    number_sample: Option<(NodeId, OccupantId, SeatStamp)>,
     generation: u32,
 }
 
@@ -682,19 +682,17 @@ impl UiTree {
         let prior = self.scroll_motion.sessions.get(&owner);
         // A sample can be offered to multiple surfaces. Each receiver begins its own participation.
         if (sample.phase == ScrollPhase::Started) == prior.is_some() {
+            let device = sample.source.device;
+            let seat = self.pointer_device_seat(device);
             let consumed = prior.is_some()
                 || sample.phase == ScrollPhase::Moved
-                    && !self.wheel_hits_engine_only(
-                        root,
-                        self.pointer_device_seat(self.scroll_sample_device()),
-                        sample.point,
-                        options.hit_filter,
-                    );
+                    && !self.wheel_hits_engine_only(root, seat, sample.point, options.hit_filter);
             return self.finish_input_dispatch(
                 root,
-                SeatId::PRIMARY,
+                seat,
                 InputResponse {
                     consumed,
+                    pointer_device: device,
                     verdict: if consumed {
                         InputRoutingVerdict::CleanupOnly
                     } else {
@@ -748,17 +746,24 @@ impl UiTree {
     ) -> InputResponse {
         self.start_number_wheel_dispatch();
         let previous = self.scroll_motion.sample.replace(sample);
-        let response = if let Some(response) = handle(self, &event) {
-            self.finish_input_dispatch(root, SeatId::PRIMARY, response)
+        let context = self.input_context(root, &event, sample.source.device, options.hit_filter);
+        let handled = self.with_pointer_input_origin(
+            root,
+            context.seat,
+            context.device,
+            sample.source.pointer,
+            |tree| handle(tree, &event),
+        );
+        let response = if let Some(mut response) = handled {
+            response.pointer_device = context.device;
+            self.finish_input_dispatch(root, context.seat, response)
         } else {
-            self.dispatch_with_pointer_options(
-                root,
-                event,
-                options,
-                PointerDispatchOptions {
-                    device: Some(sample.source.device),
-                    collect_gestures: None,
-                },
+            self.dispatch_input_with_context(
+                context,
+                event.into(),
+                options.drop_allowed,
+                None,
+                None,
             )
         };
         self.scroll_motion.sample = previous;
@@ -811,13 +816,14 @@ impl UiTree {
 
     /// Takes the control that owns the most recent numeric wheel sample on this surface.
     pub fn take_number_wheel_sample(&mut self, surface: NodeId) -> Option<NodeId> {
-        let (root, target) = self.scroll_motion.number_sample?;
+        let (root, target, seat) = self.scroll_motion.number_sample?;
         if root != surface {
             return None;
         }
         self.scroll_motion.number_sample = None;
-        self.valid_number_wheel_target(surface, target)
-            .then_some(target.node)
+        (self.is_seat_stamp_live(seat)
+            && self.valid_number_wheel_target(surface, seat.seat, target))
+        .then_some(target.node)
     }
 
     pub(crate) fn start_number_wheel_dispatch(&mut self) {
@@ -831,12 +837,13 @@ impl UiTree {
     pub(crate) fn claim_number_wheel(
         &mut self,
         root: NodeId,
+        seat: SeatId,
         pointer: PointerId,
         smooth: bool,
         path: &[NodeId],
     ) -> Option<NodeId> {
         let (surface, target) = self.scroll_motion.number_candidate?;
-        if surface != root || !self.valid_number_wheel_target(root, target) {
+        if surface != root || !self.valid_number_wheel_target(root, seat, target) {
             return None;
         }
         let reachable = path
@@ -855,24 +862,29 @@ impl UiTree {
             session.lock = WheelLock::Number(target);
             self.refresh_smooth_wheel(root, pointer);
         }
-        self.scroll_motion.number_sample = Some((root, target));
+        self.scroll_motion.number_sample = Some((root, target, self.seat_stamp(seat)));
         Some(target.node)
     }
 
     pub(crate) fn deliver_number_wheel(
         &mut self,
         root: NodeId,
+        seat: SeatId,
         pointer: PointerId,
         target: NodeId,
     ) {
-        self.scroll_motion.number_sample = self.occupant_id(target).map(|target| (root, target));
+        self.scroll_motion.number_sample = self
+            .occupant_id(target)
+            .map(|target| (root, target, self.seat_stamp(seat)));
         self.refresh_smooth_wheel(root, pointer);
     }
 
-    fn valid_number_wheel_target(&self, root: NodeId, target: OccupantId) -> bool {
+    fn valid_number_wheel_target(&self, root: NodeId, seat: SeatId, target: OccupantId) -> bool {
         target.is_live_in(self)
-            && self.input_route_policy(root, target.node).allows_ui()
-            && self.can_interact_in(root, target.node, Interaction::Edit)
+            && self
+                .input_route_policy_for_seat(root, seat, target.node)
+                .allows_ui()
+            && self.can_interact_for_seat(root, seat, target.node, Interaction::Edit)
     }
 
     fn scroll_input_time(&self) -> f64 {
@@ -1870,6 +1882,7 @@ impl UiTree {
     pub(crate) fn smooth_wheel_route(
         &mut self,
         root: NodeId,
+        seat: SeatId,
         pointer: PointerId,
         delta: [f32; 2],
     ) -> Option<WheelRoute> {
@@ -1881,7 +1894,7 @@ impl UiTree {
         }
         let (target, axis) = match gesture.lock {
             WheelLock::Number(target) => {
-                if self.valid_number_wheel_target(root, target) {
+                if self.valid_number_wheel_target(root, seat, target) {
                     return Some(WheelRoute::Number(target.node));
                 }
                 self.retire_wheel_gesture(owner, target.node);

@@ -2,7 +2,7 @@
 
 use fret_render::Rect;
 
-use super::{HitFilter, HoverKey, InputDeviceId, PointerId, PointerPosition};
+use super::{HitFilter, HoverKey, InputContext, InputDeviceId, PointerId, PointerPosition};
 use crate::{
     ChangeSource, NodeId, OccupantId, UiTree,
     behaviors::{
@@ -709,7 +709,38 @@ impl UiTree {
         point: [f32; 2],
         filter: Option<&HitFilter<'_>>,
     ) -> Option<NodeId> {
-        let surface = key.root;
+        self.menu_bar_hit_test_in(
+            InputContext {
+                surface: key.root,
+                seat: self.pointer_device_seat(key.device),
+                device: key.device,
+                hit_filter: filter,
+            },
+            menu,
+            key.id,
+            point,
+        )
+    }
+
+    /// Probes a menu trigger with the original event's routing context and corridor.
+    pub fn menu_bar_hit_test_in(
+        &self,
+        context: InputContext<'_>,
+        menu: NodeId,
+        pointer: PointerId,
+        point: [f32; 2],
+    ) -> Option<NodeId> {
+        let InputContext {
+            surface,
+            seat,
+            device,
+            hit_filter: filter,
+        } = context;
+        let key = HoverKey {
+            root: surface,
+            device,
+            id: pointer,
+        };
         if self.top_interactive_overlay_for(surface, Some(menu))?.root != menu
             || !point.into_iter().all(f32::is_finite)
             || self.input.pointer_positions.iter().any(|p| {
@@ -727,12 +758,7 @@ impl UiTree {
         }
         let group = self.layers.menu_group(menu)?;
         let anchor = self.layers.layer(group)?.anchor?;
-        if !self.can_interact_for_seat(
-            surface,
-            self.pointer_device_seat(key.device),
-            anchor,
-            Interaction::Activate,
-        ) {
+        if !self.can_interact_for_seat(surface, seat, anchor, Interaction::Activate) {
             return None;
         }
         let branch = if self.is_within(anchor, surface) {
@@ -875,7 +901,13 @@ impl UiTree {
                     })
                     .map(|hit| hit.node)
             } else {
-                self.hit_test(position.root, position.point)
+                self.layer_hit::<false>(
+                    position.root,
+                    self.pointer_device_seat(position.device),
+                    position.point,
+                    None,
+                )
+                .0
             };
             self.hover_at_for(position.key(), position.point, hit);
         }

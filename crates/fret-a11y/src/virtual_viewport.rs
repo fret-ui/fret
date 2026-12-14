@@ -9,7 +9,7 @@ use fret_core::{
 };
 
 use crate::{
-    ExposureIdentity, F, ProjectionScope, ancestors, next_exposure, without_inline_objects,
+    ExposureIdentity, F, SemanticPresentation, ancestors, next_exposure, without_inline_objects,
 };
 
 const MAX_ITEMS: usize = 500;
@@ -370,8 +370,9 @@ pub(super) struct RevealTarget {
     pub(super) binding: Option<Binding>,
 }
 
+/// Committed virtual viewport membership for a semantic adapter.
 #[derive(Debug, Default)]
-pub(super) struct VirtualWindows {
+pub struct VirtualWindows {
     windows: HashMap<NodeId, Window>,
     dirty: HashSet<NodeId>,
     scratch: Option<Window>,
@@ -379,7 +380,8 @@ pub(super) struct VirtualWindows {
 }
 
 impl VirtualWindows {
-    pub(super) fn set(
+    /// Stages a collection's visible items, overscan, focus pin, and fixed branches.
+    pub fn set(
         &mut self,
         tree: &UiTree,
         input: VirtualViewport<'_>,
@@ -409,7 +411,8 @@ impl VirtualWindows {
         self.scratch = scratch;
     }
 
-    pub(super) fn clear(&mut self, container: NodeId) {
+    /// Restores ordinary retained children for this collection.
+    pub fn clear(&mut self, container: NodeId) {
         if let Some(old) = self.windows.remove(&container) {
             old.mark_dirty(&mut self.dirty);
         }
@@ -442,8 +445,14 @@ impl VirtualWindows {
             })
     }
 
+    /// Revalidates retained rows before an adapter publishes a complete snapshot.
+    pub fn refresh(&mut self, tree: &UiTree, presentation: &SemanticPresentation) {
+        self.revoke_stale(tree, presentation);
+        self.clear_dirty();
+    }
+
     /// Retire exposures affected by discrete retained changes before constructing the delta.
-    pub(super) fn revoke_stale(&mut self, tree: &UiTree, scope: &ProjectionScope) {
+    pub(super) fn revoke_stale(&mut self, tree: &UiTree, scope: &SemanticPresentation) {
         self.windows.retain(|&container, window| {
             if window.owner.occupant.tree != tree.id() || tree.kind(container).is_none() {
                 window.mark_dirty(&mut self.dirty);
@@ -549,7 +558,7 @@ impl VirtualWindows {
         &self,
         tree: &UiTree,
         surface: NodeId,
-        scope: &ProjectionScope,
+        scope: &SemanticPresentation,
         target: RevealTarget,
         identity: ExposureIdentity,
     ) -> Option<&str> {

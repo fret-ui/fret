@@ -4,8 +4,8 @@ use fret_base::{
 };
 use fret_core::{
     ActionId, ChangeSource, CommandAvailability, CommandDescriptor, EditMode, EditPhase,
-    InputEvent, InputResponse, KeyBinding, KeyChord, KeyCode, KeyStroke, Modifiers, NavDirection,
-    NodeId, PointerButton, PointerId, SeatId, UiAction, UiTree,
+    InputDeviceId, InputEvent, InputResponse, KeyBinding, KeyChord, KeyCode, KeyStroke, Modifiers,
+    NavDirection, NodeId, PointerButton, PointerId, SeatId, UiAction, UiTree,
     behaviors::Interaction,
     layout::{LayoutPass, ViewportMetrics},
     semantics::{HasPopup, SemanticActionRequest, SemanticsActions, SemanticsFlags, SemanticsRole},
@@ -332,6 +332,171 @@ fn listbox_groups_skip_disabled_and_multiselect_with_typeahead() {
             &UiValue::List(["aster".into(), "cedar".into()].into())
         );
     }
+}
+
+#[test]
+fn listbox_range_selection_uses_the_pressing_seats_modifier_snapshot() {
+    let primary = InputDeviceId(41);
+    let secondary = InputDeviceId(42);
+    let seat = SeatId(2);
+    for modifier_device in [primary, secondary] {
+        let skin = SKINS[0];
+        let mut ui = Harness::skin(skin, "listbox", "multiple: true");
+        let root = ui.mount.root();
+        let [aster, _, _, cypress] = skin.rows.map(|key| ui.node(key));
+        ui.tree.set_pointer_device_seat(secondary, seat);
+        let send = |ui: &mut Harness, device, event| {
+            ui.runtime.dispatch_for_pointer(
+                &mut ui.tree,
+                &mut ui.store,
+                root,
+                event,
+                Default::default(),
+                (Some(device), None),
+            )
+        };
+        let pointer = PointerId::Mouse;
+        let button = PointerButton::Primary;
+        let point = crate::common::center(&ui.tree, aster);
+        assert_eq!(
+            send(
+                &mut ui,
+                secondary,
+                InputEvent::PointerDown {
+                    id: pointer,
+                    button,
+                    point
+                }
+            )
+            .seat,
+            seat
+        );
+        assert!(
+            send(
+                &mut ui,
+                secondary,
+                InputEvent::PointerUp {
+                    id: pointer,
+                    button,
+                    point
+                }
+            )
+            .consumed
+        );
+        assert_eq!(
+            ui.state(skin).accepted_value(),
+            &UiValue::List(["aster".into()].into())
+        );
+
+        send(
+            &mut ui,
+            modifier_device,
+            InputEvent::KeyDown {
+                stroke: KeyStroke::logical(
+                    KeyCode::Modifier,
+                    Modifiers {
+                        shift: true,
+                        ..Default::default()
+                    },
+                ),
+                repeat: false,
+            },
+        );
+        let point = crate::common::center(&ui.tree, cypress);
+        assert!(
+            send(
+                &mut ui,
+                secondary,
+                InputEvent::PointerDown {
+                    id: pointer,
+                    button,
+                    point
+                }
+            )
+            .consumed
+        );
+        if modifier_device == secondary {
+            // A key release after pointer-down leaves the press's selection intent intact.
+            send(
+                &mut ui,
+                secondary,
+                InputEvent::KeyUp {
+                    stroke: KeyStroke::logical(KeyCode::Modifier, Modifiers::default()),
+                },
+            );
+        }
+        assert!(
+            send(
+                &mut ui,
+                secondary,
+                InputEvent::PointerUp {
+                    id: pointer,
+                    button,
+                    point
+                }
+            )
+            .consumed
+        );
+        let selected = if modifier_device == secondary {
+            UiValue::List(["aster".into(), "cedar".into(), "cypress".into()].into())
+        } else {
+            assert!(
+                ui.tree
+                    .input_modifiers_for_seat(root, SeatId::PRIMARY)
+                    .shift
+            );
+            UiValue::List(["aster".into(), "cypress".into()].into())
+        };
+        assert_eq!(ui.state(skin).accepted_value(), &selected);
+    }
+}
+
+#[test]
+fn raw_gamepad_confirm_does_not_extend_a_selection_when_the_keyboard_holds_shift() {
+    let skin = SKINS[0];
+    let mut ui = Harness::skin(skin, "listbox", "multiple: true");
+    let owner = ui.node(skin.control);
+    let [aster, _, cedar, cypress] = skin.rows.map(|key| ui.node(key));
+    ui.focus(skin.control);
+    ui.key(KeyCode::Home);
+    assert_eq!(ui.active(owner), Some(aster));
+    ui.key(KeyCode::Space);
+    ui.key(KeyCode::End);
+    assert_eq!(ui.active(owner), Some(cypress));
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    let _ = ui.dispatch(crate::common::modified_key_down(KeyCode::Modifier, shift));
+    let root = ui.mount.root();
+    assert!(
+        ui.tree
+            .input_modifiers_for_seat(root, SeatId::PRIMARY)
+            .shift
+    );
+    for pressed in [true, false] {
+        let response = ui.dispatch(InputEvent::GamepadButton {
+            seat: SeatId::PRIMARY,
+            button: KeyCode::GamepadSouth,
+            pressed,
+            repeat: false,
+        });
+        assert_eq!(response.seat, SeatId::PRIMARY);
+    }
+    assert!(
+        ui.tree
+            .input_modifiers_for_seat(root, SeatId::PRIMARY)
+            .shift
+    );
+    assert_eq!(
+        ui.state(skin).accepted_value(),
+        &UiValue::List(["aster".into(), "cypress".into()].into())
+    );
+    assert!(
+        !ui.tree
+            .semantic_flags(cedar)
+            .contains(SemanticsFlags::SELECTED)
+    );
 }
 
 #[test]

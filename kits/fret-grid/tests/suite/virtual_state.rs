@@ -1,6 +1,7 @@
 use fret_core::{
-    ActiveInputDevice, FocusMode, InputEvent, KeyCode, KeyStroke, Modifiers, NavDirection, NodeId,
-    NodeKind, NodeStyle, PointerButton, PointerId, PseudoState, SeatId, UiTree, UiValue,
+    ActiveInputDevice, FocusMode, InputDeviceId, InputEvent, KeyCode, KeyStroke, Modifiers,
+    NavDirection, NodeId, NodeKind, NodeStyle, PointerButton, PointerId, PseudoState, SeatId,
+    UiTree, UiValue,
     input::PointerPhase,
     layout::{LayoutPass, ViewportMetrics},
 };
@@ -110,8 +111,10 @@ fn interleaved_shift_navigation_uses_each_seats_own_range() {
     let second = SeatId(1);
     assert!(tree.set_focus_for_seat(surface, primary, owner));
     assert!(tree.set_focus_for_seat(surface, second, owner));
-    let navigate = |grid: &mut Grid, tree: &mut UiTree, seat, direction, modifiers| {
-        tree.set_input_modifiers(modifiers);
+    let navigate = |grid: &mut Grid, tree: &mut UiTree, seat: SeatId, direction, modifiers| {
+        let device = InputDeviceId(u64::from(seat.0));
+        tree.set_pointer_device_seat(device, seat);
+        tree.set_input_modifiers_for_device(surface, device, modifiers);
         let event = InputEvent::Navigate {
             direction,
             seat,

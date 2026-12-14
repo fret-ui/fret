@@ -1,9 +1,9 @@
 use super::helpers::{CHECK_ITEM, SOURCE, Ui, click_at};
 use fret_core::{
-    InputEvent, KeyCode, KeyStroke, Modifiers, NavDirection, PointerButton, PointerId, PseudoState,
-    SeatId, behaviors::LayerKind, behaviors::PlacementTarget, input::InputDeviceId,
-    semantics::HasPopup, semantics::SemanticActionRequest, semantics::SemanticsActions,
-    semantics::SemanticsRole,
+    ActiveInputDevice, InputEvent, KeyCode, KeyStroke, Modifiers, NavDirection, PointerButton,
+    PointerId, PseudoState, SeatId, behaviors::LayerKind, behaviors::PlacementTarget,
+    input::InputDeviceId, semantics::HasPopup, semantics::SemanticActionRequest,
+    semantics::SemanticsActions, semantics::SemanticsRole,
 };
 use fret_data::UiValue;
 
@@ -458,21 +458,133 @@ fn tab_waits_for_menu_close_receipt_and_does_not_override_new_focus() {
                         ) as export part item"#,
         "button &inside_a(value: \"Internal A\", key: \"inside_a\", h: 18px)\n                        button &inside_b(value: \"Internal B\", key: \"inside_b\", h: 18px)",
     );
-    for (backwards, override_focus, expected) in [
-        (false, false, "after"),
-        (true, false, "before"),
-        (false, true, "before"),
-    ] {
-        let mut ui = Ui::new(&source);
+    for seat in [SeatId::PRIMARY, SeatId(2)] {
+        for (backwards, override_focus, expected) in [
+            (false, false, "after"),
+            (true, false, "before"),
+            (false, true, "before"),
+        ] {
+            let mut ui = Ui::new(&source);
+            let root = ui.root();
+            let before = ui.node("before");
+            let device = InputDeviceId(42);
+            ui.tree.set_pointer_device_seat(device, seat);
+            let primary_move = (seat != SeatId::PRIMARY).then(|| {
+                use fret_core::{FocusMode, NodeKind, NodeStyle};
+                let other_surface = ui.tree.spawn(NodeKind::Box, NodeStyle::default());
+                let [initial, next] = std::array::from_fn(|_| {
+                    ui.tree
+                        .spawn_child(
+                            other_surface,
+                            NodeKind::Box,
+                            NodeStyle::default().with(|style| {
+                                style.focus_mode = FocusMode::All;
+                            }),
+                        )
+                        .unwrap()
+                });
+                assert!(ui.tree.set_focus_in(other_surface, initial));
+                (other_surface, next)
+            });
+            assert!(ui.tree.set_focus_for_seat(root, seat, before));
+            ui.activate("first_trigger", seat).unwrap();
+            let open = ui.receipt("first", true);
+            assert!(ui.acknowledge(open, true, 1));
+            let inside = ui.node(if backwards { "inside_b" } else { "inside_a" });
+            assert!(ui.tree.set_focus_for_seat(root, seat, inside));
+            assert_eq!(send_tab(&mut ui, device, backwards).seat, seat);
+            let close = ui.receipt("first", false);
+            assert!(ui.open("first_panel"));
+            assert_eq!(ui.tree.focused_for_seat(seat), Some(inside));
+            if override_focus {
+                assert!(ui.tree.set_focus_for_seat(root, seat, ui.node("inside_b")));
+            }
+            if let Some((surface, next)) = primary_move {
+                assert!(ui.tree.set_focus_in(surface, next));
+            }
+            let primary_revision = ui.tree.focus_revision_for_seat(SeatId::PRIMARY);
+            assert!(ui.acknowledge(close, false, 2));
+            assert!(!ui.open("first_panel"));
+            assert_eq!(ui.tree.focused_for_seat(seat), Some(ui.node(expected)));
+            if let Some((surface, next)) = primary_move {
+                assert_eq!(ui.tree.focused(), Some(next));
+                assert_eq!(ui.tree.focus_surface(SeatId::PRIMARY), Some(surface));
+                assert_eq!(
+                    ui.tree.focus_revision_for_seat(SeatId::PRIMARY),
+                    primary_revision
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn immediate_menu_tab_continues_from_the_invoker_on_the_requesting_seat() {
+    let seat = SeatId(2);
+    let device = InputDeviceId(42);
+    for (backwards, destination) in [(false, "after"), (true, "before")] {
+        let mut ui = Ui::new(SOURCE);
         let root = ui.root();
-        let before = ui.node("before");
-        assert!(ui.tree.set_focus_in(root, before));
-        ui.activate("first_trigger", SeatId::PRIMARY).unwrap();
-        let open = ui.receipt("first", true);
-        assert!(ui.acknowledge(open, true, 1));
-        let inside = ui.node(if backwards { "inside_b" } else { "inside_a" });
-        assert!(ui.tree.set_focus_in(root, inside));
-        ui.dispatch(InputEvent::KeyDown {
+        let primary = ui.node("create");
+        assert!(ui.tree.set_focus_in(root, primary));
+        ui.tree.set_pointer_device_seat(device, seat);
+        ui.activate("first_trigger", seat).unwrap();
+        assert!(ui.open("first_panel"));
+        let response = send_tab(&mut ui, device, backwards);
+        assert!(response.consumed);
+        assert_eq!(response.seat, seat);
+        assert!(!ui.open("first_panel"));
+        assert_eq!(ui.tree.focused_for_seat(seat), Some(ui.node(destination)));
+        assert_eq!(ui.tree.focused(), Some(primary));
+    }
+}
+
+#[test]
+fn menubar_f10_and_alt_publish_keyboard_focus_after_mouse_input() {
+    for alt in [false, true] {
+        let mut ui = Ui::new(SOURCE);
+        click_at(&mut ui, "before", PointerId::Mouse, PointerButton::Primary);
+        assert_eq!(ui.tree.active_input_device(), ActiveInputDevice::Mouse);
+        let trigger = ui.node("first_trigger");
+        assert!(
+            !ui.tree
+                .pseudo_state(trigger)
+                .contains(PseudoState::FOCUS_VISIBLE)
+        );
+        if alt {
+            ui.dispatch(InputEvent::KeyDown {
+                stroke: KeyStroke::logical(
+                    KeyCode::Modifier,
+                    Modifiers {
+                        alt: true,
+                        ..Default::default()
+                    },
+                ),
+                repeat: false,
+            });
+            ui.dispatch(InputEvent::KeyUp {
+                stroke: KeyStroke::logical(KeyCode::Modifier, Modifiers::default()),
+            });
+        } else {
+            ui.key(KeyCode::Function(10));
+        }
+        assert_eq!(ui.tree.active_input_device(), ActiveInputDevice::Keyboard);
+        assert_eq!(ui.tree.focused(), Some(trigger));
+        assert!(
+            ui.tree
+                .pseudo_state(trigger)
+                .contains(PseudoState::FOCUS_VISIBLE)
+        );
+    }
+}
+
+fn send_tab(ui: &mut Ui, device: InputDeviceId, backwards: bool) -> fret_core::InputResponse {
+    let root = ui.root();
+    ui.base.dispatch_for_pointer(
+        &mut ui.tree,
+        &mut ui.store,
+        root,
+        InputEvent::KeyDown {
             stroke: KeyStroke::logical(
                 KeyCode::Tab,
                 Modifiers {
@@ -481,21 +593,118 @@ fn tab_waits_for_menu_close_receipt_and_does_not_override_new_focus() {
                 },
             ),
             repeat: false,
-        });
-        let close = ui.receipt("first", false);
-        assert!(ui.open("first_panel"));
-        assert_eq!(ui.tree.focused(), Some(inside));
-        if override_focus {
-            assert!(ui.tree.set_focus_in(root, ui.node("inside_b")));
+        },
+        Default::default(),
+        (Some(device), None),
+    )
+}
+
+#[test]
+fn an_authored_f10_command_or_chord_wins_over_menubar_entry() {
+    use fret_core::{ActionId, CommandDescriptor, KeyBinding, KeyChord, UiAction};
+
+    for keys in [&[10][..], &[2, 10][..]] {
+        let mut ui = Ui::new(SOURCE);
+        let root = ui.root();
+        let focus = ui.node("before");
+        assert!(ui.tree.set_focus_in(root, focus));
+        let action = ActionId(123);
+        ui.tree
+            .commands_mut()
+            .register(CommandDescriptor::new(action, "F10 command"));
+        let chord = KeyChord::new(
+            keys.iter()
+                .map(|&n| KeyStroke::logical(KeyCode::Function(n), Default::default()).into()),
+        )
+        .unwrap();
+        assert!(
+            ui.tree
+                .install_keymap(root, vec![KeyBinding::new(chord, action)])
+        );
+        if keys.len() > 1 {
+            ui.key(KeyCode::Function(2));
+            assert_eq!(ui.tree.pending_key_chord().unwrap().seat, SeatId::PRIMARY);
         }
-        assert!(ui.acknowledge(close, false, 2));
+        ui.key(KeyCode::Function(10));
+        assert!(ui.tree.pending_key_chord().is_none());
+        assert_eq!(ui.tree.focused(), Some(focus));
         assert!(!ui.open("first_panel"));
-        assert_eq!(ui.tree.focused(), Some(ui.node(expected)));
+        assert!(
+            matches!(ui.tree.pending_actions(), [UiAction::Trigger { action: actual, seat: SeatId::PRIMARY, .. }] if *actual == action)
+        );
     }
 }
 
 #[test]
+fn releasing_shift_on_another_keyboard_does_not_trigger_the_held_alt() {
+    let mut ui = Ui::new(SOURCE);
+    let root = ui.root();
+    let before = ui.node("before");
+    assert!(ui.tree.set_focus_in(root, before));
+    let [alt_keyboard, shift_keyboard] = [InputDeviceId(41), InputDeviceId(42)];
+    let send = |ui: &mut Ui, device, event| {
+        ui.base.dispatch_for_pointer(
+            &mut ui.tree,
+            &mut ui.store,
+            root,
+            event,
+            Default::default(),
+            (Some(device), None),
+        )
+    };
+    let modifier = |modifiers| KeyStroke::logical(KeyCode::Modifier, modifiers);
+    send(
+        &mut ui,
+        shift_keyboard,
+        InputEvent::KeyDown {
+            stroke: modifier(Modifiers {
+                shift: true,
+                ..Default::default()
+            }),
+            repeat: false,
+        },
+    );
+    send(
+        &mut ui,
+        alt_keyboard,
+        InputEvent::KeyDown {
+            stroke: modifier(Modifiers {
+                alt: true,
+                ..Default::default()
+            }),
+            repeat: false,
+        },
+    );
+    send(
+        &mut ui,
+        shift_keyboard,
+        InputEvent::KeyUp {
+            stroke: modifier(Modifiers::default()),
+        },
+    );
+    assert_eq!(ui.tree.focused(), Some(before));
+    assert!(
+        send(
+            &mut ui,
+            alt_keyboard,
+            InputEvent::KeyUp {
+                stroke: modifier(Modifiers::default())
+            }
+        )
+        .consumed
+    );
+    assert_eq!(ui.tree.focused(), Some(ui.node("first_trigger")));
+    assert_eq!(ui.tree.active_input_device(), ActiveInputDevice::Keyboard);
+}
+
+#[test]
 fn menubar_drag_release_does_not_pick_up_a_filtered_item() {
+    for split_dispatch in [false, true] {
+        assert_filtered_drag_release(split_dispatch);
+    }
+}
+
+fn assert_filtered_drag_release(split_dispatch: bool) {
     let source = SOURCE.replace(
         CHECK_ITEM,
         &format!("{CHECK_ITEM} {{\n                            row &check_child(key: \"check_child\", w: 40px, h: 24px)\n                        }}"),
@@ -522,16 +731,38 @@ fn menubar_drag_release_does_not_pick_up_a_filtered_item() {
         ui.tree.hit_test_with(root, point, Some(&filter)),
         Some(ui.node("check_child"))
     );
-    ui.base.dispatch(
-        &mut ui.tree,
-        &mut ui.store,
-        root,
-        InputEvent::PointerUp { id, button, point },
-        fret_core::input::DispatchOptions {
-            hit_filter: Some(&filter),
-            ..Default::default()
-        },
-    );
+    let event = InputEvent::PointerUp { id, button, point };
+    let options = fret_core::input::DispatchOptions {
+        hit_filter: Some(&filter),
+        ..Default::default()
+    };
+    if split_dispatch {
+        let snapshot = ui.base.capture_input(&ui.tree, &event);
+        assert!(
+            ui.base
+                .pre_dispatch(&mut ui.tree, &mut ui.store, root, &event, options, snapshot)
+                .is_none()
+        );
+        let mut response = ui.base.dispatch_captured_input(
+            &mut ui.tree,
+            &ui.store,
+            root,
+            event.clone().into(),
+            options,
+            snapshot,
+        );
+        ui.base.route_host_input_with_context(
+            &mut ui.tree,
+            &mut ui.store,
+            snapshot.context(root, options.hit_filter),
+            &event,
+            snapshot,
+            &mut response,
+        );
+    } else {
+        ui.base
+            .dispatch(&mut ui.tree, &mut ui.store, root, event, options);
+    }
     assert_eq!(ui.value("check"), &UiValue::Bool(false));
     assert!(ui.open("first_panel"));
     assert!(ui.tree.pointer_capture(id).is_none());

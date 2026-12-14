@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use accesskit_xplat::Adapter;
-use fret_core::{CursorIcon, LockOwner, SurfaceMapping};
+use fret_core::{CursorIcon, InputDeviceId, LockOwner, SurfaceMapping};
 use fret_data::frame::SurfaceFrameInput;
 #[cfg(feature = "backend-wgpu")]
 use raw_window_handle::HasWindowHandle;
@@ -258,7 +258,11 @@ impl NativeWindow {
     pub(super) fn set_modifiers(&mut self, modifiers: NativeModifiers, surfaces: &mut Surfaces) {
         self.modifiers = modifiers;
         if let Some((_, ui)) = self.active_surface(surfaces) {
-            ui.tree.set_input_modifiers(input_modifiers(modifiers));
+            ui.tree.set_input_modifiers_for_device(
+                ui.root,
+                InputDeviceId::DEFAULT,
+                input_modifiers(modifiers),
+            );
         }
     }
 

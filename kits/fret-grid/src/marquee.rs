@@ -88,7 +88,11 @@ impl Grid {
                 && let Some(owner) = tree.occupant_id(parent)
                 && let Some(start) = self.marquee_point(tree, parent, point)
             {
-                let modifiers = tree.input_modifiers();
+                let modifiers = tree
+                    .pointer_press_modifiers_for_device(device, id)
+                    .unwrap_or_else(|| {
+                        tree.input_modifiers_for_seat(tree.interaction_root(parent), response.seat)
+                    });
                 self.marquee_drag = Some(MarqueeDrag {
                     device,
                     pointer: id,

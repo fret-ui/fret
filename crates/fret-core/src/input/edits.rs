@@ -329,10 +329,29 @@ struct EditOrigin {
 struct ActiveEdit {
     origin: EditOrigin,
     baseline: EditMode,
+    pointer: Option<(super::InputDeviceId, crate::PointerId)>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CapturedEdit {
+    owner: crate::OccupantId,
+    seat: crate::SeatStamp,
+    surface: SurfaceOrigin,
+    path: PathId,
+    tx: TransactionId,
+    began: bool,
+}
+
+#[derive(Debug)]
+pub(super) struct RetainedCapture {
+    pub(super) route: super::Capture,
+    edits: Vec<CapturedEdit>,
 }
 
 #[derive(Debug, Default)]
-pub(super) struct Edits(SparseSecondaryMap<NodeId, SmallVec<[ActiveEdit; 1]>>);
+pub(super) struct Edits {
+    active: SparseSecondaryMap<NodeId, SmallVec<[ActiveEdit; 1]>>,
+}
 
 type HandlerIds = SmallVec<[(EventKind, u64); 1]>;
 
@@ -705,7 +724,7 @@ impl UiTree {
         let seat = self.event_seat();
         let active = match phase {
             EditPhase::Begin | EditPhase::Live => {
-                self.input.edits.0.get(source).and_then(|edits| {
+                self.input.edits.active.get(source).and_then(|edits| {
                     edits
                         .iter()
                         .find(|edit| edit.origin.path == path && edit.origin.seat == seat)
@@ -713,7 +732,7 @@ impl UiTree {
                 })
             }
             EditPhase::Commit | EditPhase::Cancel => self
-                .finish_path_edit(source, path, seat, source_kind)
+                .finish_path_edit(source, |origin| origin.path == path && origin.seat == seat)
                 .map(|edit| edit.origin),
         };
         if phase == EditPhase::Begin && active.is_some() {
@@ -740,9 +759,15 @@ impl UiTree {
         let previous = self.input.actions.len();
         self.emit_edit_from(source, origin, mode, phase, source_kind, reason);
         if let Some(baseline) = baseline.filter(|_| self.input.actions.len() != previous)
-            && let Some(entry) = self.input.edits.0.entry(source)
+            && let Some(entry) = self.input.edits.active.entry(source)
         {
-            entry.or_default().push(ActiveEdit { origin, baseline });
+            let pointer = self.input.action_origin.and_then(|origin| origin.pointer);
+            entry.or_default().push(ActiveEdit {
+                origin,
+                baseline,
+                pointer,
+            });
+            self.pin_capture_edit_begin(source, origin, pointer);
         }
     }
 
@@ -778,8 +803,11 @@ impl UiTree {
 
     /// Ends active edits before their node or write binding is retired.
     pub fn cancel_path_edits(&mut self, source: NodeId) {
-        if let Some(edits) = self.input.edits.0.remove(source) {
-            for ActiveEdit { origin, baseline } in edits {
+        if let Some(edits) = self.input.edits.active.remove(source) {
+            for ActiveEdit {
+                origin, baseline, ..
+            } in edits
+            {
                 self.emit_edit_from(
                     source,
                     origin,
@@ -792,73 +820,214 @@ impl UiTree {
         }
     }
 
-    pub(super) fn cancel_capture_path_edit(
-        &mut self,
-        source: NodeId,
-        path: PathId,
-        source_kind: ChangeSource,
-        reason: ChangeReason,
-    ) {
-        let seat = self.event_seat();
-        let edit =
-            if let Some(edit) = self.finish_path_edit(source, path, seat, source_kind) {
-                edit
-            } else {
-                // A capture can be retired by input from another seat. Its active edit
-                // will be cancelled with that edit's saved origin when the node retires.
-                let other_seat_is_editing = self
-                    .input
-                    .edits
-                    .0
-                    .get(source)
-                    .is_some_and(|edits| edits.iter().any(|edit| edit.origin.path == path));
-                if other_seat_is_editing || self.input.actions.iter().any(|action| matches!(action,
-                UiAction::SetPath { source: node, path: target, phase: EditPhase::Cancel, .. }
-                    if (*node, *target) == (source, path)
-            )) {
-                return;
-            }
-                let (surface, tx) = self.trigger_origin(source);
-                ActiveEdit {
-                    origin: EditOrigin {
-                        path,
+    pub(super) fn retain_capture(&self, route: super::Capture) -> RetainedCapture {
+        let mut retained = RetainedCapture {
+            route,
+            edits: Vec::new(),
+        };
+        if !route.mode.captures_path_edits() {
+            return retained;
+        }
+        let source = route.spec.target;
+        let Some(owner) = self.occupant_id(source) else {
+            return retained;
+        };
+        let seat = route.seat;
+        let surface = self.surface_origin(route.surface);
+        let edits = &mut retained.edits;
+        let active = self.input.edits.active.get(source);
+        let same_origin =
+            |origin: EditOrigin| origin.seat == seat.seat && origin.surface == surface;
+        if let Some(active) = active {
+            edits.extend(active.iter().filter_map(|edit| {
+                let origin = edit.origin;
+                (same_origin(origin)
+                    && edit
+                        .pointer
+                        .is_none_or(|pointer| pointer == (route.device, route.spec.id))
+                    && !self.input.captures.iter().any(|entry| {
+                        entry.edits.iter().any(|edit| {
+                            edit.began
+                                && edit.tx == origin.tx
+                                && edit.path == origin.path
+                                && edit.owner == owner
+                        })
+                    }))
+                .then_some(CapturedEdit {
+                    owner,
+                    seat,
+                    surface,
+                    path: origin.path,
+                    tx: origin.tx,
+                    began: true,
+                })
+            }));
+        }
+        if let Some(node) = self.input.nodes.get(source) {
+            let mut pending_tx = None;
+            for (_, binding) in &node.bindings {
+                if !active.is_some_and(|active| {
+                    active
+                        .iter()
+                        .any(|edit| same_origin(edit.origin) && edit.origin.path == binding.path)
+                }) && !edits.iter().any(|edit| edit.path == binding.path)
+                {
+                    // A raw capture may start before a writer publishes Begin.
+                    edits.push(CapturedEdit {
+                        owner,
                         seat,
                         surface,
-                        tx,
-                        source_kind,
-                    },
-                    baseline: EditMode::Absolute(crate::UiValue::Null),
+                        path: binding.path,
+                        tx: *pending_tx.get_or_insert_with(TransactionId::allocate),
+                        began: false,
+                    });
                 }
-            };
-        self.emit_edit_from(
-            source,
-            edit.origin,
-            edit.baseline,
-            EditPhase::Cancel,
-            source_kind,
-            reason,
-        );
+            }
+        }
+        retained
+    }
+
+    fn pin_capture_edit_begin(
+        &mut self,
+        source: NodeId,
+        origin: EditOrigin,
+        pointer: Option<(super::InputDeviceId, crate::PointerId)>,
+    ) {
+        let Some(owner) = self.occupant_id(source) else {
+            return;
+        };
+        let seat = self.seat_stamp(origin.seat);
+        let mut captures = self.input.captures.iter().enumerate().filter(|(_, entry)| {
+            let capture = entry.route;
+            capture.mode.captures_path_edits()
+                && capture.spec.target == source
+                && capture.seat == seat
+                && capture.surface == origin.surface.root
+                && pointer.map_or_else(
+                    || {
+                        capture.spec.id.source() == origin.source_kind
+                            || origin.source_kind == ChangeSource::Programmatic
+                    },
+                    |pointer| pointer == (capture.device, capture.spec.id),
+                )
+        });
+        let Some((index, _)) = captures.next() else {
+            return;
+        };
+        if captures.next().is_some() {
+            return;
+        }
+        for (other, capture) in self.input.captures.iter_mut().enumerate() {
+            if other != index {
+                capture.edits.retain(|edit| {
+                    edit.began
+                        || (edit.owner, edit.seat, edit.surface, edit.path)
+                            != (owner, seat, origin.surface, origin.path)
+                });
+            }
+        }
+        let edits = &mut self.input.captures[index].edits;
+        let edit = CapturedEdit {
+            owner,
+            seat,
+            surface: origin.surface,
+            path: origin.path,
+            tx: origin.tx,
+            began: true,
+        };
+        if let Some(existing) = edits
+            .iter_mut()
+            .find(|existing| existing.path == origin.path)
+        {
+            *existing = edit;
+        } else {
+            edits.push(edit);
+        }
+    }
+
+    pub(super) fn cancel_captured_edits(
+        &mut self,
+        device: super::InputDeviceId,
+        pointer: crate::PointerId,
+        reason: ChangeReason,
+    ) {
+        let Some(entry) = self
+            .input
+            .captures
+            .iter_mut()
+            .find(|entry| entry.route.device == device && entry.route.spec.id == pointer)
+        else {
+            return;
+        };
+        let edits = std::mem::take(&mut entry.edits);
+        let source_kind = pointer.source();
+        for CapturedEdit {
+            owner,
+            seat,
+            surface,
+            path,
+            tx,
+            began,
+        } in edits
+        {
+            if !owner.is_live_in(self) {
+                continue;
+            }
+            let active = self.finish_path_edit(owner.node, |origin| {
+                (origin.path, origin.seat, origin.surface, origin.tx)
+                    == (path, seat.seat, surface, tx)
+            });
+            if let Some(edit) = active {
+                self.emit_edit_from(
+                    owner.node,
+                    edit.origin,
+                    edit.baseline,
+                    EditPhase::Cancel,
+                    source_kind,
+                    reason,
+                );
+            } else if !began
+                && self.input.nodes.get(owner.node).is_some_and(|node| {
+                    node.bindings
+                        .iter()
+                        .any(|(_, binding)| binding.path == path)
+                })
+                && self
+                    .input
+                    .edits
+                    .active
+                    .get(owner.node)
+                    .is_none_or(|edits| edits.iter().all(|edit| edit.origin.path != path))
+            {
+                let origin = EditOrigin {
+                    path,
+                    seat: seat.seat,
+                    surface,
+                    tx,
+                    source_kind,
+                };
+                self.emit_edit_from(
+                    owner.node,
+                    origin,
+                    EditMode::Absolute(crate::UiValue::Null),
+                    EditPhase::Cancel,
+                    source_kind,
+                    reason,
+                );
+            }
+        }
     }
 
     fn finish_path_edit(
         &mut self,
         source: NodeId,
-        path: PathId,
-        seat: SeatId,
-        kind: ChangeSource,
+        matches: impl Fn(EditOrigin) -> bool,
     ) -> Option<ActiveEdit> {
-        let edits = self.input.edits.0.get_mut(source)?;
-        let index = edits
-            .iter()
-            .position(|edit| edit.origin.path == path && edit.origin.seat == seat)
-            .or_else(|| {
-                (kind == ChangeSource::Programmatic)
-                    .then(|| edits.iter().position(|edit| edit.origin.path == path))
-                    .flatten()
-            })?;
+        let edits = self.input.edits.active.get_mut(source)?;
+        let index = edits.iter().position(|edit| matches(edit.origin))?;
         let origin = edits.swap_remove(index);
         if edits.is_empty() {
-            self.input.edits.0.remove(source);
+            self.input.edits.active.remove(source);
         }
         Some(origin)
     }

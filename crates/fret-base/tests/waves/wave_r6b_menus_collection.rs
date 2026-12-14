@@ -276,10 +276,22 @@ fn retiring_a_menu_bar_select_or_context_hold_preserves_a_replacement_capture() 
         );
         let capture = scene.tree.pointer_capture_for_device(MOUSE_A, id).unwrap();
         assert_eq!(capture.target, scene.node(surface, owner));
-        let retired = scene
-            .tree
-            .controller_capture_token_for_device(MOUSE_A, id)
-            .unwrap();
+        let retired = scene.tree.controller_capture_token_for_device(MOUSE_A, id);
+        let observed_press = if matches!(id, PointerId::Touch(_)) {
+            assert_eq!(retired, None);
+            assert!(scene.tree.next_gesture_deadline().is_some());
+            let gesture = scene
+                .tree
+                .pointer_gesture_for_device(surface, MOUSE_A, id, button)
+                .unwrap();
+            let arena = scene.tree.gesture_arena();
+            let key = arena.sequence(gesture).unwrap().key;
+            assert_eq!(arena.active_id(key), Some(gesture));
+            Some(key)
+        } else {
+            assert!(retired.is_some());
+            None
+        };
         // Retiring SECONDARY immediately clears its own capture before any replacement is installed.
         scene.tree.retire_input_seat(SECONDARY);
         assert_eq!(scene.tree.pointer_capture_for_device(MOUSE_A, id), None);
@@ -306,7 +318,11 @@ fn retiring_a_menu_bar_select_or_context_hold_preserves_a_replacement_capture() 
             .tree
             .controller_capture_token_for_device(MOUSE_A, id)
             .unwrap();
-        assert_ne!(replacement, retired);
+        if let Some(key) = observed_press {
+            assert_eq!(scene.tree.gesture_arena().active_id(key), None);
+        } else {
+            assert_ne!(replacement, retired.unwrap());
+        }
         scene.advance(500);
         assert_eq!(
             scene.tree.controller_capture_token_for_device(MOUSE_A, id),

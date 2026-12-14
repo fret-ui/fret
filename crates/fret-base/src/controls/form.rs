@@ -6,7 +6,8 @@ use fret_core::{
     TransactionId, UiAction, UiTree, WriteBinding,
     behaviors::{InputRoutePolicy, Interaction},
     input::{
-        ClipboardRequest, ControlKeys, EditReceiptDependency, InputRoutingVerdict, InputSample,
+        ClipboardRequest, ControlKeys, EditReceiptDependency, InputContext, InputRoutingVerdict,
+        InputSample,
     },
     semantics::{ControlSemantics, SemanticsFlags, SemanticsProperties, SemanticsRole as Role},
     text::TextContent,
@@ -328,7 +329,8 @@ impl PinInput {
         let private = self.is_private(tree, control);
         let input = self.input(tree);
         let focus = input.is_some_and(|node| {
-            tree.focused() == Some(node) && tree.window_has_focus(tree.interaction_root(node))
+            tree.focused_seats().any(|(_, focused)| focused == node)
+                && tree.window_has_focus(tree.interaction_root(node))
         });
         let edit = input
             .filter(|_| !private)
@@ -2784,10 +2786,15 @@ impl BaseRuntime {
     pub(super) fn filter_pin_input_sample(
         &self,
         tree: &mut UiTree,
-        surface: NodeId,
+        context: InputContext<'_>,
         sample: &mut InputSample,
     ) -> Option<InputResponse> {
-        let seat = tree.seat_for_input(&sample.event, Default::default());
+        let InputContext {
+            surface,
+            seat,
+            device,
+            ..
+        } = context;
         let InputEvent::TextCommit(text) = &mut sample.event else {
             return None;
         };
@@ -2815,12 +2822,13 @@ impl BaseRuntime {
             *text = SmolStr::default();
             return None;
         }
-        tree.cancel_key_chord(surface);
+        tree.cancel_key_chord_for_seat(surface, seat);
         Some(InputResponse {
             target: Some(node),
             consumed: true,
             ime_owned: true,
             seat,
+            pointer_device: device,
             verdict: InputRoutingVerdict::ControlDefault,
             ..Default::default()
         })
@@ -2855,10 +2863,7 @@ impl BaseRuntime {
         seat: SeatId,
         before: Option<NodeId>,
     ) {
-        if seat != SeatId::PRIMARY {
-            return;
-        }
-        let focused = tree.focused();
+        let focused = tree.focused_for_seat(seat);
         self.project_pin_slots_at(tree, before);
         if focused != before {
             self.project_pin_slots_at(tree, focused);
@@ -2912,7 +2917,7 @@ impl BaseRuntime {
             return false;
         }
         let editing = tree.is_text_editing(node);
-        let blurred = tree.focused() != Some(node);
+        let blurred = tree.focused_for_seat(input.seat) != Some(node);
         let confirm = !input.composing
             && matches!(input.event, InputEvent::KeyDown { stroke, repeat: false }
             if matches!(stroke.key, KeyCode::Enter | KeyCode::NumpadEnter) && !stroke.modifiers.shortcut());
@@ -2950,9 +2955,12 @@ impl BaseRuntime {
             self.queue_pin_edit(
                 tree,
                 id,
-                node,
-                input.surface,
-                source,
+                EditOrigin {
+                    target: node,
+                    surface: input.surface,
+                    seat: input.seat,
+                    source,
+                },
                 if input.ime_commit {
                     ChangeReason::ImeCommit
                 } else {
@@ -2988,7 +2996,7 @@ impl BaseRuntime {
                 ControlInput {
                     target: node,
                     source,
-                    seat: SeatId::PRIMARY,
+                    seat: input.seat,
                     event: if submit {
                         ControlEvent::Commit(value)
                     } else {
@@ -3014,16 +3022,17 @@ impl BaseRuntime {
         &mut self,
         tree: &UiTree,
         id: ControlId,
-        node: NodeId,
-        surface: NodeId,
-        source: ChangeSource,
+        origin: EditOrigin,
         reason: ChangeReason,
     ) {
         let control = &mut self.controls[id];
-        let Some(key) = control.edit_key().filter(|_| control.waiting_for_receipt()) else {
+        let Some(key) = control
+            .edit_key()
+            .filter(|key| key.seat == origin.seat && control.waiting_for_receipt())
+        else {
             return;
         };
-        let Some(edit) = tree.text_edit(node) else {
+        let Some(edit) = tree.text_edit(origin.target) else {
             return;
         };
         let changed = control.draft_value().and_then(UiValue::as_str) != Some(edit.draft());
@@ -3035,7 +3044,7 @@ impl BaseRuntime {
         };
         pin.queued = changed
             .then(|| {
-                let owner = tree.occupant_id(surface)?;
+                let owner = tree.occupant_id(origin.surface)?;
                 let editor = pin.editor?.occupant;
                 Some(PendingIntent::from_occupants(
                     key,
@@ -3044,7 +3053,7 @@ impl BaseRuntime {
                     tree.seat_stamp(key.seat),
                     PinEdit {
                         text: edit.draft().into(),
-                        source,
+                        source: origin.source,
                         reason,
                     },
                 ))
@@ -3156,7 +3165,17 @@ impl BaseRuntime {
                     .pin_input(id)
                     .is_some_and(|pin| !pin.is_private(tree, &self.controls[id]))
             {
-                self.queue_pin_edit(tree, id, editor, surface, source, ChangeReason::Typing);
+                self.queue_pin_edit(
+                    tree,
+                    id,
+                    EditOrigin {
+                        target: editor,
+                        surface,
+                        seat: SeatId::PRIMARY,
+                        source,
+                    },
+                    ChangeReason::Typing,
+                );
             }
             self.project(tree, id);
         } else if let Some(id) = self.text_field_at(tree, editor)
@@ -3197,17 +3216,17 @@ impl BaseRuntime {
         pin_paste: Option<PinPasteSnapshot>,
     ) -> bool {
         let before = input.before;
-        if input.seat != SeatId::PRIMARY {
-            return false;
-        }
         if let Some(node) = before
             && let Some(id) = self.pin_input_at(input.tree, node)
         {
             let consumed = self.commit_pin_text(input, id, node, pin_paste);
-            self.project_focused_pin_slots(input.tree, SeatId::PRIMARY, before);
+            self.project_focused_pin_slots(input.tree, input.seat, before);
             return consumed;
         }
-        self.project_pin_slots_at(input.tree, input.tree.focused());
+        self.project_pin_slots_at(input.tree, input.tree.focused_for_seat(input.seat));
+        if input.seat != SeatId::PRIMARY {
+            return false;
+        }
         let Some(node) = before else {
             return false;
         };

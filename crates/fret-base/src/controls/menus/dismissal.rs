@@ -210,7 +210,7 @@ impl BaseRuntime {
                 menu.hover_leave = None;
                 menu.branch_hovers.clear();
                 if let Some(hold) = menu.context_hold.take() {
-                    hold.consume_capture(tree);
+                    hold.cancel(tree);
                 }
                 self.timed.remove(&step.id);
             }
@@ -506,9 +506,9 @@ impl BaseRuntime {
                 .and_then(|bar| self.controls.get(bar).map(|control| control.root))
         });
         if let Some(anchor) = anchor {
-            let _ = tree.tab_focus_from(surface, anchor, tab.backwards);
+            let _ = tree.tab_focus_from_for_seat(surface, seat, anchor, tab.backwards);
         } else {
-            let _ = tree.tab_focus(surface, tab.backwards);
+            let _ = tree.tab_focus_for_seat(surface, seat, tab.backwards);
         }
     }
 

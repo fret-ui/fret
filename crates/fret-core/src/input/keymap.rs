@@ -8,11 +8,13 @@ use smallvec::{SmallVec, smallvec};
 use super::commands::InvocationArgs;
 use super::{
     ActionId, ChangeSource, CommandAvailability, CommandContext, CommandRegistry, CommandRoute,
-    ContextDomain, ContextTag, HitFilter, InputPath, KeyStroke, RoutingReason, SeatId,
-    ShortcutPlatform,
+    ContextDomain, ContextTag, HitFilter, InputContext, InputPath, KeyStroke, RoutingReason,
+    SeatId, ShortcutPlatform,
 };
 use crate::{
-    NodeId, RoutingVerdict, UiTree, UiValue, behaviors::scope::ScopeKind, tree::next_identity,
+    NodeId, RoutingVerdict, UiTree, UiValue,
+    behaviors::{Interaction, scope::ScopeKind},
+    tree::next_identity,
 };
 
 mod when;
@@ -583,6 +585,11 @@ impl UiTree {
         self.cancel_key_chords_matching(|_, context| context.surface == surface)
     }
 
+    /// Cancels pending prefixes for the seat whose input was consumed on this surface.
+    pub fn cancel_key_chord_for_seat(&mut self, surface: NodeId, seat: SeatId) -> bool {
+        self.cancel_key_chord_for_mount(surface, seat, None)
+    }
+
     pub(crate) fn cancel_key_chords_on_seat(&mut self, root: NodeId, seat: SeatId) {
         self.discard_key_chords(|_, pending| {
             (pending.context.surface, pending.context.seat) == (root, seat)
@@ -885,6 +892,61 @@ impl UiTree {
         probe
     }
 
+    /// Checks whether a nonrepeating key should reach the keymap before a controller default.
+    pub fn keymap_precedes_default(&self, context: InputContext<'_>, stroke: &KeyStroke) -> bool {
+        let InputContext { surface, seat, .. } = context;
+        let map = &self.input.keymap;
+        if map.commands.host_bindings.is_empty() && map.mounts.is_empty()
+            || !self.shortcuts_accept_input(surface, seat)
+        {
+            return false;
+        }
+        if self
+            .pending_key_chords()
+            .any(|pending| (pending.surface, pending.seat) == (surface, seat))
+        {
+            return true;
+        }
+        let allowed = |id| self.can_interact_for_seat(surface, seat, id, Interaction::Focus);
+        let focus = self.focused_for_seat(seat).filter(|&id| allowed(id));
+        let target = focus
+            .or_else(|| self.focus_trap(surface, seat))
+            .unwrap_or(surface);
+        if !allowed(target) {
+            return false;
+        }
+        let editing = self.shortcut_is_editing(surface, seat);
+        let hover_compatible =
+            !stroke.key.is_gamepad() && self.command_pointer_position(surface, seat).is_some();
+        self.shortcut_hover_context(surface, seat, focus, context.hit_filter, hover_compatible)
+            .into_iter()
+            .chain(std::iter::once_with(|| {
+                self.command_context_for_route(surface, seat, focus, target, CommandRoute::Focus)
+            }))
+            .any(|context| {
+                self.probe_keymap(&context, None, stroke, false, editing)
+                    .matched()
+            })
+    }
+
+    fn shortcut_hover_context(
+        &self,
+        surface: NodeId,
+        seat: SeatId,
+        focus: Option<NodeId>,
+        hit_filter: Option<&HitFilter<'_>>,
+        hover_compatible: bool,
+    ) -> Option<CommandContext> {
+        (self.input.keymap.has_hover_bindings()
+            && hover_compatible
+            && self.global_shortcuts_allowed(surface, focus))
+        .then(|| self.command_pointer_target(surface, seat, hit_filter))
+        .flatten()
+        .map(|hover| {
+            self.command_context_for_route(surface, seat, focus, hover, CommandRoute::Hover)
+        })
+    }
+
     pub(super) fn dispatch_keymap<const TRACE: bool>(
         &mut self,
         surface: NodeId,
@@ -913,14 +975,7 @@ impl UiTree {
             return None;
         }
         let editing = self.shortcut_is_editing(surface, seat);
-        let hover = (map.has_hover_bindings()
-            && hover_compatible
-            && self.global_shortcuts_allowed(surface, focus))
-        .then(|| self.command_pointer_target(surface, seat, hit_filter))
-        .flatten()
-        .map(|hover| {
-            self.command_context_for_route(surface, seat, focus, hover, CommandRoute::Hover)
-        });
+        let hover = self.shortcut_hover_context(surface, seat, focus, hit_filter, hover_compatible);
         // Resolve the current domain before selecting a prefix, then continue that prefix
         // against its first-stroke snapshot even if the focus or pointer moved within the domain.
         let mut focus_context = None;

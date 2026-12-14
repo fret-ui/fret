@@ -55,15 +55,17 @@ impl TimedControls {
         reason: WakeReason,
         deadline: Duration,
     ) -> bool {
-        self.schedule(
-            tree,
-            id,
-            owner,
-            reason,
-            WakeDemand::OneShotDeadline {
-                deadline_ns: u64::try_from(deadline.as_nanos()).unwrap_or(u64::MAX),
-            },
-        )
+        self.schedule(tree, id, owner, reason, deadline_demand(deadline))
+    }
+
+    /// Updates the reserved slot. The next controller step handles any readmission.
+    pub(super) fn update_deadline(&self, id: ControlId, deadline: Duration) {
+        if let Some(timer) = self.slots.get(&id) {
+            timer.wake.update(
+                deadline_demand(deadline),
+                self.clock.injected_at.is_none().then_some(self.clock.now),
+            );
+        }
     }
 
     /// Each expiring toast carries its own reservation. The deck advances them in one step.
@@ -180,6 +182,12 @@ impl TimedControls {
     }
 }
 
+fn deadline_demand(deadline: Duration) -> WakeDemand {
+    WakeDemand::OneShotDeadline {
+        deadline_ns: u64::try_from(deadline.as_nanos()).unwrap_or(u64::MAX),
+    }
+}
+
 impl BaseRuntime {
     pub(super) fn advance_spring_loads(&mut self, tree: &mut UiTree, store: &mut DataStore) {
         while !self.spring_loads.is_empty()
@@ -275,7 +283,7 @@ impl BaseRuntime {
                     self.rebase_layer_control(tree, id, old, now);
                 }
                 crate::controls::Behavior::Menus(_) => {
-                    self.rebase_menu_control(tree, id, old, now);
+                    self.rebase_menu_control(id, old, now);
                 }
                 crate::controls::Behavior::Carousel(_) => {
                     if let crate::controls::Behavior::Carousel(carousel) =

@@ -325,6 +325,97 @@ fn pure_residual_chaining_preserves_the_inner_scrollbar_lease() {
 }
 
 #[test]
+fn numeric_wheel_edit_uses_the_wheel_seat_outside_another_seats_pointer_trap() {
+    use fret_core::{FocusMode, SeatId, behaviors::FocusScope};
+
+    let (mut tree, root) = page();
+    let content = tree.children(root)[0];
+    let number = tree
+        .spawn_child(content, NodeKind::Box, sized(80.0, 40.0))
+        .unwrap();
+    let trap = tree
+        .spawn_child(
+            content,
+            NodeKind::Box,
+            sized(80.0, 40.0).with(|style| {
+                style.focus_mode = FocusMode::All;
+            }),
+        )
+        .unwrap();
+    tree.set_focus_scope(
+        trap,
+        Some(FocusScope {
+            trap: true,
+            trap_pointer: true,
+            ..Default::default()
+        }),
+    );
+    layout(&mut tree);
+    assert!(tree.set_focus_in(root, trap));
+    assert_ne!(tree.hit_test(root, [20.0; 2]), Some(number));
+    let mouse = source(42);
+    let seat = SeatId(2);
+    tree.set_pointer_device_seat(mouse.device, seat);
+    tree.set_number_wheel_candidate(root, Some(number));
+    let response = scroll(&mut tree, root, mouse, ScrollPhase::Started, [0.0, 10.0], 0);
+    assert_eq!((response.target, response.seat), (Some(number), seat));
+    assert!(response.consumed);
+    assert_eq!(tree.take_number_wheel_sample(root), Some(number));
+    assert_eq!(tree.scroll_offset(root), [0.0; 2]);
+    assert_eq!(tree.focused(), Some(trap));
+}
+
+#[test]
+fn duplicate_and_controller_consumed_precision_wheel_samples_keep_the_source_seat() {
+    use fret_core::SeatId;
+
+    let (mut tree, root) = page();
+    layout(&mut tree);
+    let mouse = source(42);
+    let seat = SeatId(2);
+    tree.set_pointer_device_seat(mouse.device, seat);
+    let start = ScrollSample {
+        source: mouse,
+        phase: ScrollPhase::Started,
+        delta: [0.0, 10.0],
+        point: [20.0; 2],
+        time_ns: 0,
+    };
+    assert!(tree.dispatch_scroll_sample(root, start).consumed);
+    let duplicate = tree.dispatch_scroll_sample(root, start);
+    assert_eq!(duplicate.verdict, InputRoutingVerdict::CleanupOnly);
+    assert_eq!(
+        (duplicate.seat, duplicate.pointer_device),
+        (seat, mouse.device)
+    );
+    assert_eq!(
+        tree.last_routing_verdict_for(root, seat),
+        Some(InputRoutingVerdict::CleanupOnly)
+    );
+    let handled = tree.dispatch_scroll_sample_with(
+        root,
+        ScrollSample {
+            phase: ScrollPhase::Moved,
+            time_ns: 1,
+            ..start
+        },
+        Default::default(),
+        Default::default(),
+        |_, _| {
+            Some(InputResponse {
+                consumed: true,
+                target: Some(root),
+                ..Default::default()
+            })
+        },
+    );
+    assert_eq!(handled.verdict, InputRoutingVerdict::ConsumedByUi);
+    assert_eq!((handled.seat, handled.pointer_device), (seat, mouse.device));
+    assert_eq!(tree.last_routing_verdict_for(root, SeatId::PRIMARY), None);
+    assert_eq!(tree.scroll_offset(root), [0.0, 10.0]);
+}
+
+#[test]
 fn number_wheel_claim_respects_existing_routes_and_expires_on_retirement() {
     let (mut tree, root) = page();
     let content = tree.children(root)[0];

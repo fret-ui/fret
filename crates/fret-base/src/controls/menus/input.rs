@@ -219,7 +219,9 @@ impl BaseRuntime {
         {
             return handled;
         }
-        self.route_context_hold(input);
+        if self.route_context_hold(input) {
+            return true;
+        }
         if input.cleanup_only || input.composing {
             return false;
         }

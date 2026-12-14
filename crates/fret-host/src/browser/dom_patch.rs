@@ -75,6 +75,7 @@ fn relation_ids(nodes: impl Iterator<Item = NodeId>, ids: &HashMap<NodeId, Strin
 /// Emits a complete patch, including removals for values absent on the current occupant.
 pub(in crate::browser) fn attributes<E>(
     semantic: Option<&SemanticsNode>,
+    surface_modal: bool,
     ids: &HashMap<NodeId, String>,
     children: &[String],
     mut apply: impl FnMut(&str, Option<&str>) -> Result<(), E>,
@@ -204,8 +205,7 @@ pub(in crate::browser) fn attributes<E>(
             )
         })
         .and_then(|semantic| target(semantic.active_descendant?));
-    let modal =
-        matches!(role, Some(Role::Dialog | Role::AlertDialog)) && flags.contains(Flags::MODAL);
+    let modal = matches!(role, Some(Role::Dialog | Role::AlertDialog)) && surface_modal;
     let label = semantic.map(|semantic| relation_ids(semantic.labelled_by_targets(), ids));
     let description = semantic.map(|semantic| relation_ids(semantic.described_by_targets(), ids));
     let controls = semantic.map(|semantic| relation_ids(semantic.controls.iter().copied(), ids));
@@ -286,12 +286,13 @@ mod tests {
         convert::Infallible,
     };
 
+    use fret_base::BaseRuntime;
     use fret_core::{
         FocusMode, NodeKind, NodeStyle, PseudoState, SeatId, UiTree,
         behaviors::{FocusScope, Layer, LayerKind, NavTarget},
         semantics::SemanticsNumeric,
     };
-    use fret_data::{ValueKey, patch::VirtualItemKey};
+    use fret_data::{DataStore, ValueKey, patch::VirtualItemKey};
 
     use super::super::{AriaId, AriaProjector};
     use super::*;
@@ -301,8 +302,22 @@ mod tests {
 
     impl Attributes {
         fn apply(&mut self, semantic: Option<&SemanticsNode>, ids: &HashMap<NodeId, String>) {
+            self.apply_with_scope(
+                semantic,
+                semantic.is_some_and(|node| node.flags.contains(Flags::MODAL)),
+                ids,
+            );
+        }
+
+        fn apply_with_scope(
+            &mut self,
+            semantic: Option<&SemanticsNode>,
+            surface_modal: bool,
+            ids: &HashMap<NodeId, String>,
+        ) {
             attributes(
                 semantic,
+                surface_modal,
                 ids,
                 &[],
                 |name, value| -> Result<(), Infallible> {
@@ -319,6 +334,74 @@ mod tests {
 
         fn get(&self, name: &str) -> Option<&str> {
             self.0.get(name).map(String::as_str)
+        }
+    }
+
+    #[test]
+    fn only_the_surface_wide_dialog_advertises_aria_modal() {
+        use std::sync::Arc;
+
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let panel = tree
+            .spawn_child(root, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let inside = tree
+            .spawn_child(
+                panel,
+                NodeKind::Text("Panel content".into()),
+                NodeStyle::default(),
+            )
+            .unwrap();
+        let outside = tree
+            .spawn_child(
+                root,
+                NodeKind::Text("Sibling mount".into()),
+                NodeStyle::default(),
+            )
+            .unwrap();
+        let local = tree
+            .spawn_child(panel, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let global = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let lifetime = Arc::new(());
+        tree.set_mount_interaction_limits(panel, Arc::downgrade(&lifetime), 1, 1)
+            .unwrap();
+        tree.open_layer(root, Layer::new(local, LayerKind::Modal))
+            .unwrap();
+        let mut projector = AriaProjector::default();
+        projector.activate();
+        let mut dom = Attributes::default();
+        for (dialog, surface_wide) in [(local, false), (global, true)] {
+            if surface_wide {
+                assert!(tree.close_layer(local));
+                tree.open_layer(root, Layer::new(global, LayerKind::Modal))
+                    .unwrap();
+            }
+            assert_eq!(tree.modal_allows(root, outside), !surface_wide);
+            let projection = projector.project(&tree, root, Default::default(), None, |_| None);
+            assert!(
+                !projection
+                    .nodes
+                    .iter()
+                    .any(|node| node.target.node == inside)
+            );
+            assert_eq!(
+                projection
+                    .nodes
+                    .iter()
+                    .any(|node| node.target.node == outside),
+                !surface_wide
+            );
+            let node = projection
+                .nodes
+                .iter()
+                .find(|node| node.target.node == dialog)
+                .unwrap();
+            assert!(node.semantics.flags.contains(Flags::MODAL));
+            dom.apply_with_scope(Some(&node.semantics), node.surface_modal, &HashMap::new());
+            assert_eq!(dom.get("role"), Some("dialog"));
+            assert_eq!(dom.get("aria-modal"), surface_wide.then_some("true"));
         }
     }
 
@@ -548,7 +631,7 @@ mod tests {
         };
         let mut projector = AriaProjector::default();
         projector.activate();
-        let project = |tree: &UiTree, key: u64| {
+        let mut project = |tree: &UiTree, key: u64| {
             projector.project(tree, root, Default::default(), None, |node| {
                 (node == second).then_some((root, VirtualItemKey::Row(ValueKey::U64(key))))
             })
@@ -599,7 +682,7 @@ mod tests {
         assert!(tree.set_focus_in(root, editor));
         let mut projector = AriaProjector::default();
         projector.activate();
-        let project = |tree: &UiTree| {
+        let mut project = |tree: &UiTree| {
             projector.project(
                 tree,
                 root,
@@ -690,9 +773,16 @@ mod tests {
                 (second, 0)
             ]
         );
+        let mut controls = BaseRuntime::default();
+        let mut store = DataStore::new();
         for node in [accessible, programmatic] {
-            let occupant = tree.occupant_id(node).unwrap();
-            assert!(projector.focus_from_dom(&mut tree, root, occupant));
+            let target = projected
+                .nodes
+                .iter()
+                .find(|item| item.target.node == node)
+                .unwrap()
+                .action_target;
+            assert!(projector.focus_from_dom(&mut tree, &mut store, &mut controls, root, target));
             assert_eq!(tree.focused(), Some(node));
         }
         tree.clear_focus_for_seat(SeatId::PRIMARY);
@@ -746,7 +836,7 @@ mod tests {
         tree.set_pseudo_state(checked, PseudoState::CHECKED, true);
         let mut projector = AriaProjector::default();
         projector.activate();
-        let stops = |tree: &UiTree| {
+        let mut stops = |tree: &UiTree| {
             let projected = projector.project(tree, root, Default::default(), None, |_| None);
             tab_order(&projected)
                 .into_iter()

@@ -1080,15 +1080,15 @@ impl UiTree {
         pub(crate) fn style_mut(&mut self, id: NodeId, edit: impl FnOnce(&mut NodeStyle)) -> Result<(), TreeError> = {
             let mut style = self.style(id).ok_or(TreeError::MissingNode)?;
             let authored_focus = style.focus_mode;
-            let effective_focus = self.focus_mode(id);
-            style.focus_mode = effective_focus;
+            let previous_focus = self.focus_mode(id);
+            style.focus_mode = previous_focus;
             edit(&mut style);
-            if style.focus_mode == effective_focus {
+            if style.focus_mode == previous_focus {
                 style.focus_mode = authored_focus;
             } else {
-                self.set_control_focus_mode(id, None);
+                self.input.control_focus_modes.remove(id);
             }
-            self.write_style(id, style, false)
+            self.write_style(id, style, false, previous_focus)
         };
         /// Updates the fill color with paint-only invalidation.
         pub(crate) fn set_background(&mut self, id: NodeId, background: Color) -> Result<(), TreeError> =
@@ -1729,7 +1729,7 @@ impl UiTree {
 
     /// Compares the retained style to determine which subsystems need an update.
     pub(crate) fn set_style(&mut self, id: NodeId, style: NodeStyle) -> Result<(), TreeError> {
-        self.write_style(id, style, true)
+        self.write_style(id, style, true, self.focus_mode(id))
     }
 
     fn write_style(
@@ -1737,6 +1737,7 @@ impl UiTree {
         id: NodeId,
         mut style: NodeStyle,
         replace: bool,
+        previous_focus: FocusMode,
     ) -> Result<(), TreeError> {
         self.kind(id).ok_or(TreeError::MissingNode)?;
         if let Some(display) = self.control_display.get_mut(id) {
@@ -1751,6 +1752,7 @@ impl UiTree {
             self.request_placement_refresh(id);
         }
         self.finish_style_change(id, old, flags);
+        self.effective_focus_policy_changed(id, previous_focus);
         Ok(())
     }
 
@@ -1767,7 +1769,7 @@ impl UiTree {
         } else {
             self.control_display.remove(id);
         }
-        let _ = self.write_style(id, style, false);
+        let _ = self.write_style(id, style, false, self.focus_mode(id));
     }
 
     /// Projects a controller-owned fraction of the available width onto a live part.
@@ -1845,11 +1847,7 @@ impl UiTree {
         }
         if old.order.0 != Display::None && new.order.0 == Display::None {
             self.on_lifecycle_transition(Transition::NodeHidden(id));
-        } else if (old.order.0 != Display::Contents && new.order.0 == Display::Contents)
-            || (old.focus_mode != FocusMode::None
-                && new.focus_mode == FocusMode::None
-                && self.focus_mode(id) == FocusMode::None)
-        {
+        } else if old.order.0 != Display::Contents && new.order.0 == Display::Contents {
             self.recover_focus_where(id, |_, focused| focused == id);
         }
         changed
@@ -1956,11 +1954,14 @@ impl UiTree {
             }
         }
         let old = self.styles.keys(id, self.layout.direction(id));
+        let previous_focus = self.focus_mode(id);
         if let Some(flags) = self.styles.apply_property(id, prop, value) {
             if prop == "clip-path" && !flags.is_empty() {
                 self.request_placement_refresh(id);
             }
-            return self.finish_style_change(id, old, flags);
+            let changed = self.finish_style_change(id, old, flags);
+            self.effective_focus_policy_changed(id, previous_focus);
+            return changed;
         }
         if self.kinds[id].text_content().is_none() {
             return false;

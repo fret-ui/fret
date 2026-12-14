@@ -1695,10 +1695,21 @@ impl UiTree {
     }
     /// Advances sequential focus relative to a live position such as a roving group root.
     pub fn tab_focus_from(&mut self, root: NodeId, anchor: NodeId, backwards: bool) -> bool {
-        let seat = SeatId::PRIMARY;
+        self.tab_focus_from_for_seat(root, SeatId::PRIMARY, anchor, backwards)
+    }
+
+    /// Advances one seat's sequential focus relative to an anchor in its live tab boundary.
+    pub fn tab_focus_from_for_seat(
+        &mut self,
+        root: NodeId,
+        seat: SeatId,
+        anchor: NodeId,
+        backwards: bool,
+    ) -> bool {
+        self.reconcile_unprojectable_focus();
         let (scope, _, trap) = self.navigation(root, seat);
         if !self.is_within(anchor, scope) {
-            return self.tab_focus(root, backwards);
+            return self.tab_focus_for_seat(root, seat, backwards);
         }
         let eligible = |id| self.can_navigate_input_to(root, seat, id);
         let next = self.tab_candidate(scope, Some(anchor), backwards, trap, seat, &eligible);
@@ -1728,6 +1739,17 @@ impl UiTree {
         unavailable: NodeId,
         matches: impl Fn(&Self, NodeId) -> bool,
     ) {
+        self.recover_focus_excluding(unavailable, matches, |tree, id| {
+            tree.is_within(id, unavailable)
+        });
+    }
+
+    fn recover_focus_excluding(
+        &mut self,
+        unavailable: NodeId,
+        matches: impl Fn(&Self, NodeId) -> bool,
+        excluded: impl Fn(&Self, NodeId) -> bool,
+    ) {
         let focused: SmallVec<[_; 1]> = self
             .focused_seats()
             .filter(|&(_, id)| matches(self, id))
@@ -1736,7 +1758,7 @@ impl UiTree {
             let root = self
                 .focus_surface(seat)
                 .unwrap_or_else(|| self.interaction_root(old));
-            self.restore_focus(root, seat, old, unavailable, |_, _| false);
+            self.restore_focus(root, seat, old, unavailable, &excluded);
         }
     }
     /// Restores focus after a batch of interaction resets, skipping the reset targets.
@@ -1750,7 +1772,9 @@ impl UiTree {
             let root = self
                 .focus_surface(seat)
                 .unwrap_or_else(|| self.interaction_root(old));
-            self.restore_focus(root, seat, old, old, |_, id| reset(id));
+            self.restore_focus(root, seat, old, old, |tree, id| {
+                reset(id) || tree.is_within(id, old)
+            });
         }
     }
 
@@ -1774,9 +1798,9 @@ impl UiTree {
         seat: SeatId,
         old: NodeId,
         unavailable: NodeId,
-        reset: impl Fn(&Self, NodeId) -> bool,
+        excluded: impl Fn(&Self, NodeId) -> bool,
     ) {
-        let allowed = |tree: &Self, id| !reset(tree, id) && !tree.is_within(id, unavailable);
+        let allowed = |tree: &Self, id| !excluded(tree, id);
         let explicit = self
             .scope_return_targets(old, unavailable)
             .chain(
@@ -1792,7 +1816,7 @@ impl UiTree {
         if self.try_restore_focus_address(root, seat, explicit, &[&address], allowed) {
             return;
         }
-        self.restore_parent_focus(root, seat, &address, unavailable, reset);
+        self.restore_parent_focus(root, seat, &address, unavailable, excluded);
     }
 
     pub(super) fn try_restore_focus_address(
@@ -1860,11 +1884,11 @@ impl UiTree {
         seat: SeatId,
         address: &FocusAddress,
         unavailable: NodeId,
-        reset: impl Fn(&Self, NodeId) -> bool,
+        excluded: impl Fn(&Self, NodeId) -> bool,
     ) {
         let layer = self
             .layer_input_scope_for(root, Some(address.node))
-            .filter(|&id| !self.is_within(id, unavailable));
+            .filter(|&id| !excluded(self, id));
         let boundary = layer.unwrap_or(root);
         let old = address.node;
         let current_scopes = self
@@ -1897,8 +1921,7 @@ impl UiTree {
         for (scope, rule) in scopes {
             let allowed = |id| {
                 self.kind(id).is_some()
-                    && !reset(self, id)
-                    && !self.is_within(id, unavailable)
+                    && !excluded(self, id)
                     && exhausted_scope.is_none_or(|old| !self.is_within(id, old))
                     && self.is_within(id, scope)
             };
@@ -2276,10 +2299,7 @@ impl UiTree {
             let previous = self.focus_mode(id);
             if let Some(mode) = mode { self.input.control_focus_modes.insert(id, mode); }
             else { self.input.control_focus_modes.remove(id); }
-            if self.focus_mode(id) != previous {
-                self.update_focus_candidate(id);
-                self.mark_semantics(id);
-            }
+            self.effective_focus_policy_changed(id, previous);
         };
         fn can_focus(&self, id: NodeId) -> bool = self.focus_mode(id) == FocusMode::All
             && self.styles.tab_indices.get(id).is_none_or(|&index| index >= 0);
@@ -2293,6 +2313,18 @@ impl UiTree {
             FocusCause::Accessibility => self.accepts_accessibility_focus(id),
             FocusCause::Programmatic | FocusCause::Restored => self.focus_mode(id) != FocusMode::None,
         };
+    }
+
+    pub(crate) fn effective_focus_policy_changed(&mut self, id: NodeId, previous: FocusMode) {
+        if self.focus_mode(id) == previous {
+            return;
+        }
+        self.update_focus_candidate(id);
+        self.mark_semantics(id);
+        if previous != FocusMode::None && !self.accepts_focus_cause(id, FocusCause::Restored) {
+            let is_node = |_: &Self, node| node == id;
+            self.recover_focus_excluding(id, is_node, is_node);
+        }
     }
 }
 
