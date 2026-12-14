@@ -137,7 +137,8 @@ fn submenu_corridor_uses_the_floating_reference_not_the_invoker() {
         }
         let mut spec =
             FloatingSpec::new(PlacementTarget::Anchor(anchor), AnchorPlacement::EndStart);
-        spec.pipeline = spec
+        spec.policy.pipeline = spec
+            .policy
             .pipeline
             .try_with_reference_offset([30.0, 0.0])
             .unwrap();

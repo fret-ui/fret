@@ -326,6 +326,94 @@ fn diagonal_travel_to_export_keeps_the_submenu_open() {
 }
 
 #[test]
+fn keyboard_focus_transfer_survives_pointer_rest_expiration() {
+    let source = SOURCE.replace(
+        "a11y_label: \"Recent\",\n                                w: 132px",
+        "a11y_label: \"Export\",\n                                w: 80px",
+    );
+    let mut ui = Ui::new(&source);
+    ui.activate("first_trigger", SeatId::PRIMARY).unwrap();
+    ui.pump(0);
+    ui.hover("second_trigger");
+    ui.pump(200);
+    let root = ui.root();
+    let anchor = ui.node("second_trigger");
+    let submenu = ui.node("second_panel");
+    let opening = ui.tree.opening_id(submenu).unwrap();
+    let trigger = ui.tree.visual_bounds(anchor).unwrap();
+    let popup = ui.tree.visual_bounds(submenu).unwrap();
+    let from = [
+        trigger.x + trigger.width - 8.0,
+        trigger.y + trigger.height - 2.0,
+    ];
+    let across = [popup.x - 0.5, trigger.y + trigger.height + 2.0];
+    assert_eq!(ui.tree.hit_test(root, across), Some(ui.node("check")));
+    for point in [from, across] {
+        ui.dispatch(InputEvent::PointerMove {
+            id: PointerId::Mouse,
+            point,
+            delta: [0.0; 2],
+        });
+    }
+    let contact = (fret_core::InputDeviceId::DEFAULT, PointerId::Mouse);
+    assert!(ui.tree.floating_hover_held(opening, contact));
+    assert_eq!(ui.tree.focused(), Some(ui.node("third_trigger")));
+    ui.key(KeyCode::Arrow(NavDirection::Down));
+    let focused = ui.tree.focused().unwrap();
+    assert_eq!(focused, ui.node("other"));
+    assert!(ui.tree.opening_contains(opening, focused));
+    ui.pump(400);
+    ui.pump(400);
+    assert!(!ui.tree.floating_hover_held(opening, contact));
+    assert_eq!(ui.tree.opening_id(submenu), Some(opening));
+    assert_eq!(ui.tree.focused(), Some(focused));
+}
+
+#[test]
+fn arrow_navigation_takes_over_all_hover_opened_menu_ancestors() {
+    deep_hover_branch_survives_keyboard_takeover(crate::common::key_down(KeyCode::Arrow(
+        NavDirection::Down,
+    )));
+}
+
+#[test]
+fn typeahead_takes_over_all_hover_opened_menu_ancestors() {
+    deep_hover_branch_survives_keyboard_takeover(InputEvent::TextCommit("Open a".into()));
+}
+
+fn deep_hover_branch_survives_keyboard_takeover(event: InputEvent) {
+    let mut ui = Ui::new(SOURCE);
+    ui.activate("first_trigger", SeatId::PRIMARY).unwrap();
+    ui.pump(0);
+    for (trigger, panel) in [
+        ("second_trigger", "second_panel"),
+        ("third_trigger", "third_panel"),
+    ] {
+        ui.hover(trigger);
+        ui.pump(200);
+        assert!(ui.open(panel), "{panel}");
+    }
+    ui.hover("leaf");
+    assert_eq!(ui.tree.focused(), Some(ui.node("leaf")));
+    let panels = ["first_panel", "second_panel", "third_panel"].map(|key| ui.node(key));
+    let openings = panels.map(|panel| ui.tree.opening_id(panel).unwrap());
+
+    ui.dispatch(event);
+    let focused = Some(ui.node("plain"));
+    assert_eq!(ui.tree.focused(), focused);
+    ui.dispatch(InputEvent::PointerLeave {
+        id: PointerId::Mouse,
+    });
+    ui.pump(400);
+    ui.pump(400);
+    assert_eq!(
+        panels.map(|panel| ui.tree.opening_id(panel)),
+        openings.map(Some)
+    );
+    assert_eq!(ui.tree.focused(), focused);
+}
+
+#[test]
 fn hover_close_respects_the_controlled_receipt_and_current_pointer() {
     let source = SOURCE.replace(
         "menu &second(key: \"second\") as export part entry {",

@@ -383,10 +383,9 @@ fn tree_adapter_distinguishes_disjoint_ancestor_clips_from_no_clip() {
         .unwrap();
     let popup = tree.spawn(NodeKind::Box, box_style(0.0, 0.0, 16.0, 10.0));
     let mut request = OpenPresentation::surface(surface, Layer::new(popup, LayerKind::Persistent));
-    request.floating = Some(FloatingSpec {
-        pipeline: pipeline(&[Hide]),
-        ..FloatingSpec::new(PlacementTarget::Anchor(caret), A::BottomStart)
-    });
+    let mut spec = FloatingSpec::new(PlacementTarget::Anchor(caret), A::BottomStart);
+    spec.policy.pipeline = pipeline(&[Hide]);
+    request.floating = Some(spec);
     tree.open_presentation(request).unwrap();
     tree.layout(LayoutPass::new(ViewportMetrics::new([100.0; 2])));
 

@@ -77,6 +77,7 @@ pub(super) struct TouchPositions {
 struct NativeTouch {
     press: PhysicalPress,
     position: PhysicalPosition<f64>,
+    consumed: bool,
 }
 
 #[derive(Debug, Default)]
@@ -176,7 +177,7 @@ impl TouchPositions {
         let key = (device, touch.id);
         let point = mapping.logical_point([touch.location.x as f32, touch.location.y as f32]);
         let button = PointerButton::Primary;
-        let (event, press) = match touch.phase {
+        let (event, press, consumed) = match touch.phase {
             ContactPhase::Started => {
                 let std::collections::hash_map::Entry::Vacant(contact) = self.positions.entry(key)
                 else {
@@ -193,8 +194,9 @@ impl TouchPositions {
                 contact.insert(NativeTouch {
                     press,
                     position: touch.location,
+                    consumed: false,
                 });
-                (Mouse::Down(button).at(pointer, point), press)
+                (Mouse::Down(button).at(pointer, point), press, false)
             }
             ContactPhase::Moved => {
                 let contact = self.positions.get_mut(&key)?;
@@ -205,16 +207,18 @@ impl TouchPositions {
                 (
                     Mouse::Move(delta).at(contact.press.pointer, point),
                     contact.press,
+                    contact.consumed,
                 )
             }
             ContactPhase::Ended | ContactPhase::Cancelled => {
-                let press = self.positions.remove(&key)?.press;
+                let contact = self.positions.remove(&key)?;
+                let press = contact.press;
                 let event = if touch.phase == ContactPhase::Ended {
                     Mouse::Up(button).at(press.pointer, point)
                 } else {
                     InputEvent::PointerCancel { id: press.pointer }
                 };
-                (event, press)
+                (event, press, contact.consumed)
             }
         };
         if cfg!(target_os = "windows") {
@@ -223,7 +227,15 @@ impl TouchPositions {
                 .or_default()
                 .note_touch(touch, now);
         }
-        Some((event, press))
+        (!consumed).then_some((event, press))
+    }
+
+    pub(super) fn consume(&mut self, press: PhysicalPress, touch: u64) {
+        if let Some(contact) = self.positions.get_mut(&(press.device, touch))
+            && contact.press == press
+        {
+            contact.consumed = true;
+        }
     }
 
     pub(super) fn clear(&mut self) {
@@ -232,7 +244,9 @@ impl TouchPositions {
     }
 
     pub(super) fn drain_presses(&mut self) -> impl Iterator<Item = PhysicalPress> + '_ {
-        self.positions.drain().map(|(_, contact)| contact.press)
+        self.positions
+            .drain()
+            .filter_map(|(_, contact)| (!contact.consumed).then_some(contact.press))
     }
 
     pub(super) fn forget(&mut self, pointer: PointerId) {

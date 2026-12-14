@@ -17,7 +17,7 @@ use super::{
 use crate::{
     ActiveInputDevice, InputRoutePolicy, NodeId, OccupantId, PseudoState, RoutingVerdict, SeatId,
     UiTree,
-    behaviors::{DismissReason, FocusCause, Interaction, Layer, OutsidePressPolicy},
+    behaviors::{DismissReason, FocusCause, Interaction, Layer},
     layout::{logical_axis::drag_sign, scroll::WheelRoute},
     semantics::Orientation,
     tree::accessors,
@@ -1885,8 +1885,7 @@ impl UiTree {
                         && matches!(press.key.0, PointerId::Touch(_))
                 }))
         {
-            let intentional = layer.outside_press == OutsidePressPolicy::Intentional
-                && !matches!(id, PointerId::Touch(_));
+            let intentional = !layer.outside_press.dismisses_on_down(id);
             self.break_pointer_clicks(root, device, id, Some(button));
             if intentional {
                 let blocked = Self::blocks_outside_press(root, layer, dismissal_hit, shield);

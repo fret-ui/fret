@@ -12,12 +12,15 @@ use crate::{
 
 /// Clipping boundary for a portal's presented content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PortalClip {
+pub enum PresentationClip {
     /// Clips to the portal panel as well as the presenting surface.
     Panel,
     /// Clips to the presenting surface, allowing content to extend beyond the panel.
     Surface,
 }
+
+/// Clipping boundary selected for a portal host.
+pub use PresentationClip as PortalClip;
 
 /// Interaction extent of a modal opened through a portal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -510,13 +513,23 @@ impl UiTree {
     }
 
     fn portal_panel_space(&self, panel: NodeId) -> Option<(TransformSpace, ClipBox)> {
+        Some((self.world_space(panel)?, self.panel_padding_clip(panel)?))
+    }
+
+    pub(in crate::behaviors) fn portal_panel_clip(&self, root: NodeId) -> Option<ClipBox> {
+        let host = self.portal_host(root)?;
+        (host.clip == PresentationClip::Panel)
+            .then(|| self.panel_padding_clip(host.panel()))
+            .flatten()
+    }
+
+    fn panel_padding_clip(&self, panel: NodeId) -> Option<ClipBox> {
         let bounds = self.local_bounds(panel)?;
-        let clip = self.padding_clip(
+        Some(self.padding_clip(
             panel,
             Rect::new(0.0, 0.0, bounds.width, bounds.height),
             [true; 2],
-        );
-        Some((self.world_space(panel)?, clip))
+        ))
     }
 
     pub(crate) fn portal_contains_point(&self, root: NodeId, point: [f32; 2]) -> bool {

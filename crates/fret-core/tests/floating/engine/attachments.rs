@@ -174,7 +174,7 @@ fn pipeline_margin_and_signed_reference_offset_survive_both_adapters() {
     );
 
     let mut spec = FloatingSpec::new(input.target, A::TopStart);
-    spec.pipeline = stages.try_with_reference_offset([3.0, -2.0]).unwrap();
+    spec.policy.pipeline = stages.try_with_reference_offset([3.0, -2.0]).unwrap();
     let placed = place_floating(spec, LayoutDirection::Ltr);
     assert_eq!(placed.side, Above);
     assert_eq!(placed.bounds, Rect::new(43.0, 8.0, 10.0, 10.0));
@@ -212,7 +212,7 @@ fn typed_rtl_attachment_and_reference_offset_survive_a_legacy_pipeline() {
     .try_with_reference_offset([3.0, 0.0])
     .unwrap();
     let mut spec = FloatingSpec::new(PlacementTarget::Rect(reference), A::EndStart);
-    spec.pipeline = stages;
+    spec.policy.pipeline = stages;
     let placed = place_floating(spec, LayoutDirection::Rtl);
     assert_eq!(placed.side, Left);
     assert_eq!(placed.bounds.x, 27.0);
@@ -302,7 +302,7 @@ fn typed_viewport_targets_use_the_tree_surfaces_rtl_direction() {
             }),
         );
         let mut spec = FloatingSpec::new(target, A::Bottom);
-        spec.pipeline = stages;
+        spec.policy.pipeline = stages;
         let mut request =
             OpenPresentation::surface(surface, Layer::new(popup, LayerKind::Persistent));
         request.floating = Some(spec);

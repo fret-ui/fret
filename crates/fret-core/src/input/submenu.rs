@@ -5,7 +5,9 @@ use fret_render::Rect;
 use super::{HitFilter, HoverKey, InputDeviceId, PointerId, PointerPosition};
 use crate::{
     ChangeSource, NodeId, OccupantId, UiTree,
-    behaviors::{Interaction, Layer, LayerKind, OpeningId, PlacementSide, wake::InputClock},
+    behaviors::{
+        Interaction, Layer, LayerKind, OpeningId, PlacementSide, PlacementTarget, wake::InputClock,
+    },
 };
 
 use crate::behaviors::wake::OneShotDeadline;
@@ -89,6 +91,12 @@ impl Bridge {
             std::array::from_fn(|i| self.from[i] + (self.to[i] - self.from[i]) * progress);
         (0.0..=1.0).contains(&progress) && (low..=high).contains(&cross)
     }
+
+    fn with_target_padding(mut self) -> Self {
+        self.to[0] -= EDGE_PADDING;
+        self.to[1] += EDGE_PADDING;
+        self
+    }
 }
 
 impl SafeCorridor {
@@ -167,7 +175,7 @@ impl SafeCorridor {
             }
         });
         let apex = Rect::new(self.apex[0], self.apex[1], 0.0, 0.0);
-        let mut bridge = Bridge::between(apex, bounds, side);
+        let bridge = Bridge::between(apex, bounds, side).with_target_padding();
         let axis = bridge.axis;
         let cross = 1 - axis;
         let gap = (bridge.end - bridge.start) * bridge.direction;
@@ -176,8 +184,6 @@ impl SafeCorridor {
         }
         let progress = (point[axis] - bridge.start) * bridge.direction;
         let previous = (from[axis] - bridge.start) * bridge.direction;
-        bridge.to[0] -= EDGE_PADDING;
-        bridge.to[1] += EDGE_PADDING;
         let in_trough = gap <= BRIDGE_TOLERANCE && bridge.contains(point)
             || anchor.is_some_and(|anchor| Bridge::between(anchor, bounds, side).contains(point));
         let in_triangle = gap > BRIDGE_TOLERANCE && bridge.contains(point);
@@ -217,6 +223,7 @@ impl SafeCorridor {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct HoverCorridor {
     opening: OpeningId,
+    edges: HoverEdges,
     geometry: SafeCorridor,
     toward_anchor: bool,
     raw_hit: Option<OccupantId>,
@@ -239,23 +246,39 @@ pub struct FloatingHoverRest {
     pub underlay: Option<NodeId>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct HoverEdges {
-    anchor: NodeId,
+    anchor: Option<NodeId>,
     trigger: Rect,
     panel: Rect,
     side: Option<PlacementSide>,
 }
 
+impl HoverCorridor {
+    fn rebase(&mut self, edges: HoverEdges, point: [f32; 2]) -> bool {
+        if self.edges == edges {
+            return true;
+        }
+        let (start, destination, side) = edges.toward(self.toward_anchor);
+        if !start.contains(point[0], point[1])
+            && !side.is_some_and(|side| {
+                Bridge::between(start, destination, side)
+                    .with_target_padding()
+                    .contains(point)
+            })
+        {
+            return false;
+        }
+        self.geometry =
+            SafeCorridor::with_stall(point, Duration::from_secs_f32(self.geometry.stall));
+        self.edges = edges;
+        true
+    }
+}
+
 impl HoverEdges {
-    fn advance(
-        self,
-        geometry: &mut SafeCorridor,
-        backward: bool,
-        from: [f32; 2],
-        point: [f32; 2],
-    ) -> bool {
-        let (anchor, destination, side) = if backward {
+    fn toward(self, backward: bool) -> (Rect, Rect, Option<PlacementSide>) {
+        if backward {
             (
                 self.panel,
                 self.trigger,
@@ -268,9 +291,36 @@ impl HoverEdges {
             )
         } else {
             (self.trigger, self.panel, self.side)
-        };
+        }
+    }
+
+    fn advance(
+        self,
+        geometry: &mut SafeCorridor,
+        backward: bool,
+        from: [f32; 2],
+        point: [f32; 2],
+    ) -> bool {
+        let (anchor, destination, side) = self.toward(backward);
         geometry.advance_from_anchor(Some(anchor), destination, side, from, point)
     }
+}
+
+fn portal_corridor_side(trigger: Rect, panel: Rect, preferred: PlacementSide) -> PlacementSide {
+    // A panel transform can turn any local placement into a different facing edge on the surface.
+    [
+        (PlacementSide::Above, trigger.y - (panel.y + panel.height)),
+        (PlacementSide::Below, panel.y - (trigger.y + trigger.height)),
+        (PlacementSide::Left, trigger.x - (panel.x + panel.width)),
+        (PlacementSide::Right, panel.x - (trigger.x + trigger.width)),
+    ]
+    .into_iter()
+    .max_by(|&(a, gap_a), &(b, gap_b)| {
+        gap_a
+            .total_cmp(&gap_b)
+            .then_with(|| (a == preferred).cmp(&(b == preferred)))
+    })
+    .map_or(preferred, |(side, _)| side)
 }
 
 impl UiTree {
@@ -389,21 +439,44 @@ impl UiTree {
         layer: Layer,
         hit: Option<NodeId>,
     ) -> Option<HoverEdges> {
-        let anchor = self.geometric_anchor(layer.root).or_else(|| {
-            layer
-                .anchor
-                .filter(|_| !self.layers.is_positioned(layer.root))
-        })?;
-        if hit
-            .is_some_and(|hit| self.scope_contains(layer.root, hit) || self.is_within(hit, anchor))
-        {
+        let placed = self.layer_placement(layer.root);
+        let (anchor, trigger) =
+            if let Some(PlacementTarget::Rect(rect)) = placed.map(|placed| placed.target) {
+                let rect = if let Some(host) = self.portal_host(layer.root)
+                    && self.layers.overlay_panel(layer.root).is_none()
+                {
+                    self.world_homography(host.panel())?.bounds(rect)?
+                } else {
+                    rect
+                };
+                (None, rect.intersection(self.placement_viewport(surface)?)?)
+            } else {
+                let anchor = self.geometric_anchor(layer.root).or_else(|| {
+                    layer
+                        .anchor
+                        .filter(|_| !self.layers.is_positioned(layer.root))
+                })?;
+                (Some(anchor), self.visible_anchor_bounds(surface, anchor)?)
+            };
+        if hit.is_some_and(|hit| {
+            self.scope_contains(layer.root, hit)
+                || anchor.is_some_and(|anchor| self.is_within(hit, anchor))
+        }) {
             return None;
         }
+        let panel = self.visible_rect(layer.root, self.bounds(layer.root)?)?;
+        let side = placed.map(|placed| {
+            if self.portal_parent(layer.root).is_some() {
+                portal_corridor_side(trigger, panel, placed.side)
+            } else {
+                placed.side
+            }
+        });
         Some(HoverEdges {
             anchor,
-            trigger: self.visible_anchor_bounds(surface, anchor)?,
-            panel: self.visible_rect(layer.root, self.bounds(layer.root)?)?,
-            side: self.layer_placement(layer.root).map(|placed| placed.side),
+            trigger,
+            panel,
+            side,
         })
     }
 
@@ -445,6 +518,7 @@ impl UiTree {
         let stall = self.input.safe_corridor_stall.unwrap_or(STALL);
         let hover = HoverCorridor {
             opening,
+            edges,
             geometry: SafeCorridor::with_stall(point, stall),
             toward_anchor: false,
             raw_hit: position.hit.and_then(|hit| self.occupant_id(hit)),
@@ -487,11 +561,16 @@ impl UiTree {
                 return None;
             }
             let edges = self.corridor_edges(key.root, layer, hit)?;
-            let retained = previous.corridor.filter(|hover| {
+            let mut retained = previous.corridor.filter(|hover| {
                 hover.opening == opening
                     && hover.geometry.is_active()
                     && !hover.deadline.is_due(clock)
             });
+            if let Some(hover) = &mut retained
+                && !hover.rebase(edges, from)
+            {
+                retained = None;
+            }
             let menu = layer.kind == LayerKind::Menu;
             let backward = retained.map_or_else(
                 || {
@@ -504,14 +583,14 @@ impl UiTree {
                 |hover| hover.toward_anchor,
             );
             let mut geometry = retained.map(|hover| hover.geometry).or_else(|| {
-                let over_anchor = if let Some(filter) = filter {
+                let over_anchor = if let (Some(filter), Some(anchor)) = (filter, edges.anchor) {
                     self.input
                         .hovers
                         .iter()
-                        .any(|(contact, path)| *contact == key && path.contains(&edges.anchor))
+                        .any(|(contact, path)| *contact == key && path.contains(&anchor))
                         || self
                             .menu_bar_hit_test_for(key, layer.root, from, Some(filter))
-                            .is_some_and(|hit| self.is_within(hit, edges.anchor))
+                            .is_some_and(|hit| self.is_within(hit, anchor))
                 } else {
                     edges.trigger.contains(from[0], from[1])
                 };
@@ -538,6 +617,7 @@ impl UiTree {
                 edges.anchor,
                 HoverCorridor {
                     opening,
+                    edges,
                     geometry,
                     toward_anchor: backward,
                     raw_hit: hit.and_then(|hit| self.occupant_id(hit)),
@@ -548,7 +628,7 @@ impl UiTree {
         })?;
         self.input.pointer_positions[index].corridor = Some(hover);
         // A shield routes motion toward its trigger until the corridor expires.
-        layer.occlude.then_some(anchor)
+        anchor.filter(|_| layer.occlude)
     }
 
     pub(super) fn menu_corridor_gap_at(
@@ -578,9 +658,10 @@ impl UiTree {
             return None;
         }
         let edges = self.corridor_edges(key.root, self.presentation_layer(hover.opening)?, None)?;
-        edges
-            .advance(&mut hover.geometry, false, position.point, point)
-            .then_some((edges.anchor, hover.opening.root().node))
+        let anchor = edges.anchor?;
+        (hover.rebase(edges, position.point)
+            && edges.advance(&mut hover.geometry, false, position.point, point))
+        .then_some((anchor, hover.opening.root().node))
     }
 
     /// Probes the active menu's trigger branch when its shield blocks a pointer move.
@@ -707,14 +788,14 @@ impl UiTree {
             .then(|| {
                 let layer = self.presentation_layer(hover.opening)?;
                 let edges = self.corridor_edges(position.root, layer, hit)?;
-                edges
-                    .advance(
+                (hover.rebase(edges, position.point)
+                    && edges.advance(
                         &mut hover.geometry,
                         hover.toward_anchor,
                         position.point,
                         position.point,
-                    )
-                    .then_some((layer.occlude, edges.anchor))
+                    ))
+                .then_some((layer.occlude, edges.anchor))
             })
             .flatten();
         if let Some(current) = self
@@ -726,8 +807,7 @@ impl UiTree {
             current.corridor = active.map(|_| hover);
         }
         active
-            .filter(|(occlude, _)| *occlude)
-            .map(|(_, anchor)| anchor)
+            .and_then(|(occlude, anchor)| anchor.filter(|_| occlude))
             .or(hit)
     }
 

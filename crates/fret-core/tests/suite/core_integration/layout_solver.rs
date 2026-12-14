@@ -1,7 +1,7 @@
 use allocation_counter::measure;
 use fret_core::behaviors::{
-    FallbackStrategy, FloatingSpec, Layer, LayerKind, OpenPresentation, OpeningId,
-    PlacementPipeline, PlacementSide, PlacementSize, PlacementStatus, PlacementStep,
+    FallbackStrategy, FloatingSpec, Layer, LayerKind, MeasurementPolicy, OpenPresentation,
+    OpeningId, PlacementPipeline, PlacementSide, PlacementSize, PlacementStatus, PlacementStep,
     PlacementTarget, PortalClip, PortalModal, PresentationUpdate,
 };
 use fret_core::input::SeatId;
@@ -53,10 +53,9 @@ fn geometry(tree: &UiTree, id: NodeId) -> Rect {
 }
 
 fn bottom_start_floating(target: PlacementTarget, steps: &[PlacementStep]) -> FloatingSpec {
-    FloatingSpec {
-        pipeline: PlacementPipeline::try_from_steps(steps).unwrap(),
-        ..FloatingSpec::new(target, AnchorPlacement::BottomStart)
-    }
+    let mut spec = FloatingSpec::new(target, AnchorPlacement::BottomStart);
+    spec.policy.pipeline = PlacementPipeline::try_from_steps(steps).unwrap();
+    spec
 }
 
 fn query(
@@ -1271,7 +1270,10 @@ fn floating_legacy_resize_caps_local_layout_in_a_scaled_portal() {
     };
     use fret_core::input::SeatId;
 
-    for allow_fit_remeasure in [false, true] {
+    for measurement in [
+        MeasurementPolicy::SinglePass,
+        MeasurementPolicy::FitAvailable,
+    ] {
         let mut tree = UiTree::new();
         let surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
         let panel = child(&mut tree, surface, fixed(50., 80.));
@@ -1291,8 +1293,8 @@ fn floating_legacy_resize_caps_local_layout_in_a_scaled_portal() {
             PlacementTarget::Point([0., 0.]),
             AnchorPlacement::BottomStart,
         );
-        spec.allow_fit_remeasure = allow_fit_remeasure;
-        spec.pipeline = PlacementPipeline::from_legacy_placement(
+        spec.measurement = measurement;
+        spec.policy.pipeline = PlacementPipeline::from_legacy_placement(
             Placement {
                 adjustments: PlacementAdjustments::RESIZE_X,
                 ..Placement::default()
@@ -1872,7 +1874,7 @@ fn centered_floating_remeasures_to_fit_around_its_offset_center() {
             PlacementStep::Size(PlacementSize::FIT_AVAILABLE_MAIN),
         ],
     );
-    spec.allow_fit_remeasure = true;
+    spec.measurement = MeasurementPolicy::FitAvailable;
     request.floating = Some(spec);
     tree.open_presentation(request).unwrap();
 
@@ -2810,10 +2812,9 @@ fn a_twenty_level_transformed_clip_chain_projects_exactly_without_allocating() {
     );
     let popup = child(&mut tree, surface, fixed(12., 10.));
     let mut request = OpenPresentation::surface(surface, Layer::new(popup, LayerKind::Persistent));
-    request.floating = Some(FloatingSpec {
-        placement: AnchorPlacement::BottomEnd,
-        ..bottom_start_floating(PlacementTarget::Anchor(anchor), &[PlacementStep::Hide])
-    });
+    let mut spec = bottom_start_floating(PlacementTarget::Anchor(anchor), &[PlacementStep::Hide]);
+    spec.policy.placement = Some(AnchorPlacement::BottomEnd);
+    request.floating = Some(spec);
     tree.open_presentation(request).unwrap();
     tree.layout(pass(240., 180.));
 

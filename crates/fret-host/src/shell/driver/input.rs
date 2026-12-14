@@ -2489,6 +2489,7 @@ impl<A: HostApp> Driver<A> {
     ) {
         self.check_popup_lifetimes = true;
         if !focused {
+            self.popup_outside_presses.cancel_window(id);
             self.cancel_dock_pointer(event_loop, id);
             self.leave_drag_window(event_loop, id);
             if let Some(dock) = self
@@ -2886,6 +2887,13 @@ impl<A: HostApp> Driver<A> {
             }
             WindowEvent::Moved(_) => {
                 window.invalidate_display_refresh();
+                if window
+                    .popup
+                    .as_ref()
+                    .is_some_and(|popup| popup.is_transitioning())
+                {
+                    window.request_redraw();
+                }
                 self.session.record_dock_window_placement(id);
                 self.sync_popups(event_loop, id);
             }
@@ -3106,9 +3114,6 @@ impl<A: HostApp> Driver<A> {
                 if self.session.modal_blocks_window(id) && !modal_touch_cleanup(&mut touch) {
                     return;
                 }
-                if touch.phase == ContactPhase::Started {
-                    self.dismiss_popups_outside_press(event_loop, id);
-                }
                 let Some(window) = live_window(&mut self.session.windows, id) else {
                     return;
                 };
@@ -3118,7 +3123,20 @@ impl<A: HostApp> Driver<A> {
                 if let Some((event, press)) =
                     native_touch_input(&mut window.touches, native, device, mapping, touch, now)
                 {
-                    self.dispatch_native_pointer(event_loop, id, event, device, Some(press));
+                    if touch.phase == ContactPhase::Started
+                        && self.route_popup_outside_press(
+                            event_loop,
+                            id,
+                            (device, press.pointer),
+                            Mouse::Down(press.button),
+                        )
+                    {
+                        if let Some(window) = live_window(&mut self.session.windows, id) {
+                            window.touches.consume(press, touch.id);
+                        }
+                    } else {
+                        self.dispatch_native_pointer(event_loop, id, event, device, Some(press));
+                    }
                 }
                 return;
             }
@@ -3171,9 +3189,6 @@ impl<A: HostApp> Driver<A> {
                 self.cancel_native_press(event_loop, press);
             }
             return;
-        }
-        if matches!(sample, MouseSample::Button { pressed: true, .. }) {
-            self.dismiss_popups_outside_press(event_loop, id);
         }
         let Some(window) = live_window(&mut self.session.windows, id) else {
             return;
@@ -3290,12 +3305,6 @@ impl<A: HostApp> Driver<A> {
                 button,
                 pressed,
             } => {
-                if !pressed
-                    && button == PointerButton::Primary
-                    && self.session.drag.native.primary_press(device).is_none()
-                {
-                    return;
-                }
                 if window.lock == LockOwner::None {
                     window.cursor = Some(position);
                     self.session.drag.native.note_cursor(id, device);

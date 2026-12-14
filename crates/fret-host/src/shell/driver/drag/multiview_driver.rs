@@ -125,6 +125,11 @@ impl<A: HostApp> Driver<A> {
         {
             self.cancel_native_press(event_loop, previous);
         }
+        if matches!(event, Mouse::Down(_) | Mouse::Up(_))
+            && self.route_popup_outside_press(event_loop, id, (device, PointerId::Mouse), event)
+        {
+            return;
+        }
         match self.session.drag.route(id, device, event) {
             Some(MouseRoute::Pointer(press)) => {
                 if let Some(window) = self.session.windows.get(&id)

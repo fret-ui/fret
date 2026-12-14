@@ -1654,6 +1654,48 @@ dialog {
 }
 
 #[test]
+fn controlled_portal_preserves_collection_gap_and_fit_policy() {
+    let source = r#"@fret(1)
+export component Main() {
+    stack(w: 180px, h: 92px) {
+        frame &plane(w: 180px, h: 92px)
+            @portal_host(space: .local, clip: .surface, modal: .surface)
+        select(key: "collection", placement_gap: 9) {
+            button &trigger(key: "trigger", w: 104px, h: 26px) as export part trigger
+            col(key: "popup", w: 150px, h: 140px) as export part content
+                @portal(to: &plane) @anchor_to(&trigger, placement: .bottom_start, collision: .none) {
+                text("Aster", item_key: "a", h: 24px) as export part option
+            }
+        }
+    }
+}
+"#;
+    let mut ui = Fixture::from_source(source);
+    let root = ui.mount.root();
+    let popup = ui.node("popup");
+    let trigger = ui.node("trigger");
+    let id = ui.id();
+    let tiny = || LayoutPass::new(ViewportMetrics::new([180.0, 92.0]));
+    ui.tree.layout(tiny());
+    assert!(
+        ui.runtime
+            .open_collection(&mut ui.tree, root, id, SeatId::PRIMARY)
+    );
+    ui.tree.track_layout_solves(true);
+    ui.tree.layout(tiny());
+    let reference = ui.tree.overlay_anchor_bounds(root, trigger).unwrap();
+    let placed = ui.tree.layer_placement(popup).unwrap();
+    let top = reference.y + reference.height + 9.0;
+    assert_eq!(
+        placed.bounds,
+        Rect::new(reference.x, top, reference.width, 92.0 - top)
+    );
+    assert!(!placed.overflowed_viewport());
+    assert_eq!(ui.tree.layout_root_solve_count(popup), 2);
+    assert_eq!(ui.tree.visual_bounds(popup), Some(placed.bounds));
+}
+
+#[test]
 fn controlled_portal_updates_placement_replaces_host_and_recovers_an_endpoint() {
     let source = r#"@fret(1)
 extern readonly host_visible: Bool

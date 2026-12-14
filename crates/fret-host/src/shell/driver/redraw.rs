@@ -1086,22 +1086,29 @@ impl<A: HostApp> Driver<A> {
                 .instance
                 .as_ref()
                 .ok_or(HostError::BackendUnavailable)?;
-            let surface = crate::surface::create_surface(instance, window.window.clone())?;
+            let surface = match crate::surface::create_surface(instance, window.window.clone()) {
+                Ok(surface) => surface,
+                Err(error) => return self.recover_popup_presentation(event_loop, id, error.into()),
+            };
             let size = window.window.surface_size();
             let result =
                 WindowGpu::new_with_policy(surface, gpu, size.into(), window.swapchain_policy());
-            let Some(graphics) = window.surface_schedule.finish_configuration(
+            let configured = window.surface_schedule.finish_configuration(
                 result,
                 &mut window.gpu,
                 Instant::now(),
-            )?
-            else {
-                return Ok(());
+            );
+            let graphics = match configured {
+                Ok(Some(graphics)) => graphics,
+                Ok(None) => return Ok(()),
+                Err(error) => return self.recover_popup_presentation(event_loop, id, error),
             };
             window.install_gpu(graphics, size);
         }
-        if !window.configure_surface(gpu, Instant::now())? {
-            return Ok(());
+        match window.configure_surface(gpu, Instant::now()) {
+            Ok(true) => {}
+            Ok(false) => return Ok(()),
+            Err(error) => return self.recover_popup_presentation(event_loop, id, error),
         }
         let Some((frame, scopes)) = acquire_window_texture(window, gpu)? else {
             return Ok(());
@@ -1200,6 +1207,9 @@ impl<A: HostApp> Driver<A> {
             self.app.vector_frame(surface, ui, vector)?;
         }
         ui.request_publication_after(revision);
+        if !window.popup_frame_is_current(ui) {
+            return Ok(());
+        }
         #[cfg(feature = "devtools")]
         let upload_start = ui.inspector.measure();
         gpu.sync_uploads(&host.rendering.uploads)?;
@@ -1213,6 +1223,9 @@ impl<A: HostApp> Driver<A> {
             &mut host.text,
             (&mut input, clock),
         )?;
+        if !window.popup_layout_is_current(ui) {
+            return Ok(());
+        }
         let graphics = window
             .gpu
             .as_mut()
@@ -1376,6 +1389,9 @@ impl<A: HostApp> Driver<A> {
             self.app
                 .before_cpu_frame(surface, ui, cpu, input, &mut host.text);
         ui.request_publication_after(revision);
+        if !window.popup_frame_is_current(ui) {
+            return Ok(());
+        }
         ui.paint_cache.enable_damage_tracking();
         let result = step_window_frame(
             window,
@@ -1385,6 +1401,9 @@ impl<A: HostApp> Driver<A> {
             &mut host.text,
             (&mut input, clock),
         )?;
+        if !window.popup_layout_is_current(ui) {
+            return Ok(());
+        }
         #[cfg(feature = "devtools")]
         let upload_start = ui.inspector.measure();
         cpu.sync_uploads(&host.rendering.uploads)?;
@@ -1397,7 +1416,7 @@ impl<A: HostApp> Driver<A> {
             damage: cpu_frame_damage(ui, result, input.force_extract || window.pending.is_some()),
             fonts: &host.text,
         };
-        let stats = window
+        let stats = match window
             .cpu
             .as_mut()
             .ok_or(HostError::WindowUnavailable(id))?
@@ -1407,7 +1426,10 @@ impl<A: HostApp> Driver<A> {
                 clear_color,
                 frame,
                 || true,
-            )?;
+            ) {
+            Ok(stats) => stats,
+            Err(error) => return self.recover_popup_presentation(event_loop, id, error.into()),
+        };
         if stats.is_some() {
             window.texture_revision = host.rendering.uploads.revision();
             let presented_at = Instant::now();
@@ -1905,6 +1927,11 @@ impl<A: HostApp> Driver<A> {
         {
             // A staged window needs a presented frame before taking ownership of a pane.
             return;
+        }
+        if let Some(window) = live_window(&mut self.session.windows, id)
+            && let Some((ui, _)) = self.session.surfaces.get(&surface)
+        {
+            window.publish_popup_geometry(ui);
         }
         if !finish_presentation(
             self,

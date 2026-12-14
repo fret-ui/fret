@@ -2218,7 +2218,7 @@ impl UiTree {
         }
         let (surface, tx) = self.trigger_origin(source);
         let Some(point) = pointer_point
-            .or_else(|| self.context_menu_anchor(surface.root, target))
+            .or_else(|| self.resolve_context_anchor(surface.root, target))
             .filter(|point| point.iter().all(|value| value.is_finite()))
         else {
             return false;
@@ -2282,9 +2282,15 @@ impl UiTree {
         true
     }
 
-    pub(crate) fn context_menu_anchor(&self, surface: NodeId, target: NodeId) -> Option<[f32; 2]> {
-        let bounds = self.visible_anchor_bounds(surface, target)?;
-        Some([bounds.x, bounds.y + bounds.height])
+    /// Resolves a keyboard or accessibility context-menu point at the visible inline-start edge.
+    pub fn resolve_context_anchor(&self, surface: NodeId, target: NodeId) -> Option<[f32; 2]> {
+        let bounds = self.overlay_anchor_bounds(surface, target)?;
+        let inline_start = if self.resolved_layout_direction(target).is_rtl() {
+            bounds.x + bounds.width
+        } else {
+            bounds.x
+        };
+        Some([inline_start, bounds.y + bounds.height])
     }
     /// Emits a two-way update when the authoring policy accepts the edit.
     #[must_use]

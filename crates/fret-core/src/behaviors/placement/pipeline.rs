@@ -40,6 +40,95 @@ pub enum OffscreenPolicy {
     ClampEllipse,
 }
 
+/// Explicit replacement for the inherited flip and shift stages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollisionPolicy {
+    /// Keep the preferred attachment and position.
+    None,
+    /// Try the opposite side on main-axis overflow.
+    Flip,
+    /// Slide along both axes.
+    Shift,
+    /// Try the opposite side, then slide along both axes.
+    FlipShift,
+}
+
+/// Placement overrides for a floating reference. Unspecified fields inherit the layer policy.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PlacementPolicy {
+    /// Logical attachment. Omit it to inherit the layer's preferred side and alignment.
+    pub placement: Option<AnchorPlacement>,
+    /// Validated overrides and any additional placement stages.
+    pub pipeline: PlacementPipeline,
+}
+
+impl PlacementPolicy {
+    /// Overrides flip and shift together while preserving inherited sizing, offsets and margin.
+    pub fn with_collision(mut self, collision: CollisionPolicy) -> Self {
+        let flip = matches!(
+            collision,
+            CollisionPolicy::Flip | CollisionPolicy::FlipShift
+        );
+        let shift = matches!(
+            collision,
+            CollisionPolicy::Shift | CollisionPolicy::FlipShift
+        );
+        self.pipeline.stages.insert(Stage::COLLISION_OVERRIDE);
+        self.pipeline
+            .stages
+            .remove(Stage::CROSS_FLIP | Stage::LIMIT_TO_ANCHOR);
+        self.pipeline.stages.set(Stage::FLIP, flip);
+        self.pipeline.stages.set(
+            Stage::SHIFT | Stage::ALONG_EDGE | Stage::NORMAL_TO_EDGE,
+            shift,
+        );
+        self.pipeline.fallback = Fallback::OppositeOnly;
+        self.pipeline.shift_padding = 0.0;
+        self
+    }
+
+    pub(super) fn resolve(
+        self,
+        base: Option<Placement>,
+        size: PlacementSize,
+        anchored: bool,
+    ) -> PlacementPipeline {
+        let mut pipeline = self.pipeline;
+        pipeline.size |= size;
+        pipeline.preferred = self.placement.or(pipeline.preferred);
+        if self.placement.is_some() {
+            pipeline.stages.remove(Stage::PHYSICAL_SIDE);
+        }
+        if let Some(base) = base.filter(|_| !pipeline.stages.contains(Stage::LEGACY)) {
+            let base = PlacementPipeline::from_legacy_placement(base, size, anchored);
+            pipeline.stages.insert(base.stages - Stage::PHYSICAL_SIDE);
+            pipeline.legacy = base.legacy;
+            if pipeline.preferred.is_none() {
+                pipeline.preferred = base.preferred;
+                pipeline.stages.set(
+                    Stage::PHYSICAL_SIDE,
+                    base.stages.contains(Stage::PHYSICAL_SIDE),
+                );
+            }
+            if !pipeline.stages.contains(Stage::OFFSET) {
+                pipeline.offset = base.offset;
+            }
+            if !pipeline.stages.contains(Stage::MARGIN) {
+                pipeline.margin = base.margin;
+            }
+        }
+        if pipeline
+            .stages
+            .intersects(Stage::COLLISION_OVERRIDE | Stage::FLIP)
+        {
+            pipeline
+                .legacy
+                .remove(PlacementAdjustments::FLIP_X | PlacementAdjustments::FLIP_Y);
+        }
+        pipeline
+    }
+}
+
 /// Compiles into one stage of the floating placement pipeline.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PlacementStep {
@@ -118,6 +207,8 @@ bitflags! {
         const LEGACY = 1 << 10;
         const UNCLIPPED_ATTACHMENT = 1 << 11;
         const PHYSICAL_SIDE = 1 << 12;
+        const MARGIN = 1 << 13;
+        const COLLISION_OVERRIDE = 1 << 14;
     }
 
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -190,13 +281,6 @@ impl PlacementPipeline {
             OffscreenPolicy::ClampRect => Projection::CLAMP_RECT,
             OffscreenPolicy::ClampEllipse => Projection::CLAMP_ELLIPSE,
         };
-        self
-    }
-
-    pub(super) fn for_floating(mut self, placement: AnchorPlacement, size: PlacementSize) -> Self {
-        self.preferred = Some(placement);
-        self.stages.remove(Stage::PHYSICAL_SIDE);
-        self.size |= size;
         self
     }
 
@@ -282,6 +366,7 @@ impl PlacementPipeline {
             return Err(PlacementConfigError::NegativeMargin);
         }
         self.margin = margin;
+        self.stages.insert(Stage::MARGIN);
         Ok(self)
     }
 
@@ -324,10 +409,11 @@ impl PlacementPipeline {
     /// Adapts a declarative attachment's logical offset, main-axis flip, and two-axis shift.
     /// The visible slice informs flip, but final coordinates still attach to the full reference.
     pub fn from_anchor_spec(spec: AnchorPlacementSpec) -> Self {
-        let mut stages = Stage::ARROW | Stage::HIDE | Stage::UNCLIPPED_ATTACHMENT;
+        let mut stages =
+            Stage::ARROW | Stage::HIDE | Stage::UNCLIPPED_ATTACHMENT | Stage::COLLISION_OVERRIDE;
         stages.set(Stage::FLIP, spec.flip);
         stages.set(
-            Stage::ALONG_EDGE | Stage::NORMAL_TO_EDGE,
+            Stage::SHIFT | Stage::ALONG_EDGE | Stage::NORMAL_TO_EDGE,
             spec.clamp_to_viewport,
         );
         Self {

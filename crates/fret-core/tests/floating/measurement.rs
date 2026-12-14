@@ -2,8 +2,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use allocation_counter::measure;
 use fret_core::behaviors::{
-    FloatingSpec, Layer, LayerKind, OpenPresentation, OpeningId, PlacementPipeline, PlacementSize,
-    PlacementStatus, PlacementStep, PlacementTarget, PresentationUpdate,
+    FloatingSpec, Layer, LayerKind, MeasurementPolicy, OpenPresentation, OpeningId,
+    PlacementPipeline, PlacementSize, PlacementStatus, PlacementStep, PlacementTarget,
+    PresentationUpdate,
 };
 use fret_core::layout::{
     AnchorPlacement, AxisSizing, ContainerTopology, Display, Length, Overflow, Position, Size,
@@ -19,7 +20,7 @@ use super::fixtures::{
 
 fn match_width(target: PlacementTarget) -> FloatingSpec {
     let mut spec = FloatingSpec::new(target, AnchorPlacement::BottomStart);
-    spec.pipeline = PlacementPipeline::try_from_steps(&[PlacementStep::Size(
+    spec.policy.pipeline = PlacementPipeline::try_from_steps(&[PlacementStep::Size(
         PlacementSize::MATCH_ANCHOR_WIDTH,
     )])
     .unwrap();
@@ -453,7 +454,7 @@ fn declarative_portal_solves_once_and_transform_frames_publish_metrics_once() {
     let host = host(&tree, root, panel);
     let mut request = overlay(&tree, host, Layer::new(tall, LayerKind::Persistent));
     let mut spec = floating(anchor);
-    spec.pipeline = PlacementPipeline::try_from_steps(&[PlacementStep::Size(
+    spec.policy.pipeline = PlacementPipeline::try_from_steps(&[PlacementStep::Size(
         PlacementSize::MATCH_ANCHOR_WIDTH | PlacementSize::FIT_AVAILABLE_MAIN,
     )])
     .unwrap();
@@ -559,8 +560,8 @@ fn explicitly_fitted_text_wraps_and_reflows_only_its_root() {
         tree.layout(pass(root).with_text(&mut text, 1.0));
         tree.track_layout_solves(true);
         let mut spec = floating(anchor);
-        spec.allow_fit_remeasure = true;
-        spec.pipeline = PlacementPipeline::try_from_steps(&[PlacementStep::Size(
+        spec.measurement = MeasurementPolicy::FitAvailable;
+        spec.policy.pipeline = PlacementPipeline::try_from_steps(&[PlacementStep::Size(
             PlacementSize::MATCH_ANCHOR_WIDTH | PlacementSize::FIT_AVAILABLE_MAIN,
         )])
         .unwrap();

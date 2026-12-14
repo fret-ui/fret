@@ -2,7 +2,7 @@ mod geometry;
 mod pipeline;
 
 use bitflags::bitflags;
-use fret_render::Rect;
+use fret_render::{Homography2d, Rect};
 
 use super::LayerStack;
 use crate::{
@@ -11,17 +11,47 @@ use crate::{
     spatial::{clip_projected_rect, map_rect_between_planes},
     tree::LayerProjection,
 };
-use geometry::ReferenceClipping;
-use pipeline::Projection;
+use geometry::ReferenceClip;
+use pipeline::{Projection, Stage};
 
 pub use geometry::{
     FitPlan, FitStatus, FloatingEngine, GeometryInput, PlacementOutcome, PlacementStatus,
     PlacementVisibility,
 };
 pub use pipeline::{
-    BehindPolicy, FallbackStrategy, OffscreenPolicy, PlacementConfigError, PlacementPipeline,
-    PlacementStep,
+    BehindPolicy, CollisionPolicy, FallbackStrategy, OffscreenPolicy, PlacementConfigError,
+    PlacementPipeline, PlacementPolicy, PlacementStep,
 };
+
+/// Layout work permitted for an independently measured popup.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum MeasurementPolicy {
+    /// Solve once, applying only caps and exact reference width known before measurement.
+    #[default]
+    SinglePass,
+    /// After the natural solve, allow one local solve with the resolved fit constraints.
+    FitAvailable,
+}
+
+/// How a live opening responds to a reference fully outside its clipping ancestors.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ReferenceVisibilityPolicy {
+    /// Continue placing the popup.
+    #[default]
+    Keep,
+    /// Publish reference visibility on the placed layer.
+    Report,
+    /// Hide the popup until the reference becomes visible again, preserving its opening.
+    Suspend,
+    /// Close the opening when the reference becomes hidden.
+    Retire,
+}
+
+/// Resolved viewport for collision stages, in the corresponding coordinate plane.
+enum CollisionBoundary {
+    Surface(Rect),
+    Panel(Rect),
+}
 
 /// Reference geometry used to place an independently presented layer.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -88,7 +118,7 @@ pub struct PlacedLayer {
     /// Available width and height in logical pixels after accounting for the resolved side,
     /// viewport margin, and anchor gap.
     pub available_size: [f32; 2],
-    /// The placed border box in the entry point's placement space, before popup motion.
+    /// The placed border box in the entry point's presentation space, before popup motion.
     /// Retained panel layers use panel-local coordinates. Declarative portals use surface coordinates.
     pub bounds: Rect,
     local_bounds: Rect,
@@ -334,7 +364,9 @@ impl UiTree {
             let dependencies = self
                 .layers
                 .entry_dependencies(entry, self.layer_mount(root));
-            (dependencies.positioned || include_detach_checks && entry.layer.hide_when_detached)
+            (dependencies.positioned
+                || include_detach_checks
+                    && self.layer_reference_visibility(root) == ReferenceVisibilityPolicy::Retire)
                 .then_some((root, dependencies))
         })
     }
@@ -397,15 +429,13 @@ impl UiTree {
         } else {
             None
         };
-        let panel_local = panel.filter(|_| !overlay);
-        let viewport = if let Some(panel) = panel_local {
-            let bounds = self.local_bounds(panel)?;
-            Rect::new(0.0, 0.0, bounds.width, bounds.height)
-        } else if let Some(mount) = mount {
+        let surface_boundary = if let Some(mount) = mount {
             surface_view.intersection(self.mount_interaction_bounds(mount)?)?
         } else {
             surface_view
         };
+        let panel_projection = panel.and_then(|panel| self.world_homography(panel));
+        let panel_clip = self.portal_panel_clip(root);
         let explicit =
             LayerStack::explicit_placement_target(layer, entry.floating, panel.is_some());
         let domain = self.portal_domain_hit(root).filter(|_| explicit.is_none());
@@ -413,35 +443,66 @@ impl UiTree {
         let unanchored =
             overlay && target.is_none() && domain.is_none() && layer.placement.is_none();
         let target = target.unwrap_or(PlacementTarget::Point([0.0; 2]));
-        let mut input = GeometryInput::new(surface, target, viewport, [0.0; 2]);
+        let boundary = if let Some(panel) =
+            panel.filter(|_| !overlay || panel_clip.is_some() && !unanchored)
+        {
+            let bounds = self.local_bounds(panel)?;
+            let panel_box = Rect::new(0.0, 0.0, bounds.width, bounds.height);
+            let viewport = if let Some(clip) = panel_clip {
+                clip_projected_rect(clip.bounds, panel_projection?, surface_boundary)?
+            } else {
+                panel_box
+            };
+            CollisionBoundary::Panel(viewport)
+        } else {
+            CollisionBoundary::Surface(surface_boundary)
+        };
+        let (viewport, local_to_collision, collision_to_surface) = match boundary {
+            CollisionBoundary::Surface(view) => (view, panel_projection, None),
+            CollisionBoundary::Panel(view) => (view, None, panel_projection),
+        };
+        let collision_target = if let Some(panel) = collision_to_surface.filter(|_| overlay) {
+            match target {
+                PlacementTarget::Point(point) => PlacementTarget::Point(panel.unproject(point)?),
+                PlacementTarget::Rect(rect) => PlacementTarget::Rect(map_rect_between_planes(
+                    rect,
+                    Homography2d::IDENTITY,
+                    panel,
+                )?),
+                _ => target,
+            }
+        } else {
+            target
+        };
+        let mut input = GeometryInput::new(surface, collision_target, viewport, [0.0; 2]);
         input.surface_viewport = Some(surface_view);
+        input.local_to_collision = local_to_collision;
+        input.collision_to_surface = collision_to_surface;
+        input.reference_clip = Some(match collision_to_surface {
+            Some(panel) => map_rect_between_planes(surface_view, Homography2d::IDENTITY, panel)
+                .unwrap_or(viewport),
+            None => surface_view,
+        });
         input.rtl = (entry.floating.is_some()
             || matches!(
                 target,
                 PlacementTarget::Anchor(_) | PlacementTarget::Point(_) | PlacementTarget::Rect(_)
             ))
             && self.resolved_layout_direction(root).is_rtl();
-        let panel_projection = panel.and_then(|panel| self.world_homography(panel));
-        if overlay {
-            input.local_to_collision = panel_projection;
-        } else {
-            input.collision_to_surface = panel_projection;
-        }
-        let mut clipping = ReferenceClipping::default();
         let mut hidden = false;
+        let mut clamped = false;
         let reference = if let PlacementTarget::Anchor(anchor) = target {
             if !self.anchor_presents_on(surface, anchor) || !self.is_available(anchor) {
                 None
             } else {
                 let policy = entry
                     .floating
-                    .map_or(Projection::empty(), |spec| spec.pipeline.projection);
+                    .map_or(Projection::empty(), |spec| spec.policy.pipeline.projection);
                 match self.project_anchor(anchor, surface_view, policy) {
-                    AnchorProjection::Natural => {
-                        self.floating_anchor_geometry(&mut input, anchor, &mut clipping)
-                    }
+                    AnchorProjection::Natural => self.floating_anchor_geometry(&mut input, anchor),
                     AnchorProjection::Clamped(point) => {
-                        self.clamped_anchor_geometry(&mut input, anchor, point, &mut clipping)
+                        clamped = true;
+                        self.clamped_anchor_geometry(&mut input, anchor, point)
                     }
                     AnchorProjection::Hidden => {
                         hidden = true;
@@ -451,7 +512,7 @@ impl UiTree {
             }
         } else if let Some(hit) = domain {
             hit.panel_rect().and_then(|rect| {
-                let bounds = if overlay {
+                let bounds = if input.local_to_collision.is_some() {
                     panel_projection?.bounds(rect)?
                 } else {
                     rect
@@ -460,6 +521,11 @@ impl UiTree {
             })
         } else {
             None
+        };
+        let clipping = if matches!(target, PlacementTarget::Anchor(_)) && reference.is_some() {
+            ReferenceClip::resolved(&input)
+        } else {
+            ReferenceClip::Inferred
         };
         if let Some((bounds, rtl)) = reference {
             input.reference = Some(bounds);
@@ -472,12 +538,11 @@ impl UiTree {
             && dependencies
                 .geometry_nodes()
                 .all(|node| node == root || self.placement_dependency_settled(node));
+        let anchored = reference_required || matches!(target, PlacementTarget::Rect(_));
         let mut pipeline = if let Some(spec) = entry.floating {
-            input.placement = spec.placement;
-            spec.pipeline
-                .for_floating(spec.placement, layer.placement_size)
+            spec.policy
+                .resolve(layer.placement, layer.placement_size, anchored)
         } else if !unanchored {
-            let anchored = reference_required || matches!(target, PlacementTarget::Rect(_));
             PlacementPipeline::from_legacy_placement(
                 layer.placement.unwrap_or_default(),
                 layer.placement_size,
@@ -486,21 +551,38 @@ impl UiTree {
         } else {
             PlacementPipeline::default()
         };
-        let allow_fit = entry
-            .floating
-            .map_or(!overlay, |spec| spec.allow_fit_remeasure);
-        if !allow_fit {
+        let measurement = entry.floating.map_or_else(
+            || {
+                if overlay {
+                    MeasurementPolicy::SinglePass
+                } else {
+                    MeasurementPolicy::FitAvailable
+                }
+            },
+            |spec| spec.measurement,
+        );
+        if measurement == MeasurementPolicy::SinglePass {
             pipeline = pipeline.single_pass();
+        }
+        match self.layer_reference_visibility(root) {
+            ReferenceVisibilityPolicy::Report => pipeline.stages.insert(Stage::HIDE),
+            ReferenceVisibilityPolicy::Suspend if clamped || clipping.hides_reference() => {
+                hidden |= anchor.is_some_and(|anchor| {
+                    self.reference_clipped_by_ancestors(anchor, surface_view)
+                });
+            }
+            _ => {}
         }
         Some(LayerGeometry {
             input,
             pipeline,
             inner,
             unanchored,
-            allow_fit,
+            measurement,
             projectable,
             clipping,
             hidden,
+            overlay_target: overlay.then_some(target),
             panel_rtl: panel.is_some_and(|panel| self.resolved_layout_direction(panel).is_rtl()),
         })
     }
@@ -510,11 +592,21 @@ impl UiTree {
         !self.layers.is_positioned(root) || self.layer_placement(root).is_some()
     }
 
+    fn reference_clipped_by_ancestors(&self, anchor: NodeId, surface_view: Rect) -> bool {
+        let Some((layout, view)) = self.bounds(anchor).zip(
+            self.visual_bounds(anchor)
+                .and_then(|bounds| surface_view.bounding_union(bounds)),
+        ) else {
+            // Behind-camera handling belongs to the projection policy.
+            return false;
+        };
+        self.visible_anchor_rect(anchor, layout, view).is_none()
+    }
+
     fn floating_anchor_geometry(
         &self,
         input: &mut GeometryInput,
         anchor: NodeId,
-        clipping: &mut ReferenceClipping,
     ) -> Option<(Rect, bool)> {
         let rtl = self.resolved_layout_direction(anchor).is_rtl();
         if let Some(panel) = input.collision_to_surface {
@@ -522,14 +614,13 @@ impl UiTree {
             let local = Rect::new(0.0, 0.0, bounds.width, bounds.height);
             let bounds = map_rect_between_planes(local, self.world_homography(anchor)?, panel)?;
             let surface_view = input.surface_viewport?;
-            input.reference_clip = clip_projected_rect(input.viewport, panel, surface_view)
+            input.reference_clip = input
+                .reference_clip
                 .and_then(|view| self.clip_in_plane(anchor, view, Some(panel)));
             input.visible_reference = self
                 .visible_anchor_rect(anchor, self.bounds(anchor)?, surface_view)
                 .and_then(|visible| clip_projected_rect(bounds, panel, visible))
                 .and_then(|visible| geometry::overlap(visible, input.reference_clip?));
-            clipping.empty = input.reference_clip.is_none();
-            clipping.hidden = input.visible_reference.is_none();
             return Some((bounds, rtl));
         }
         let layout = self.bounds(anchor)?;
@@ -539,10 +630,9 @@ impl UiTree {
         } else {
             self.visual_bounds(anchor)?
         };
-        input.visible_reference = self.visible_anchor_rect(anchor, layout, input.viewport);
-        input.reference_clip = self.clip_in_plane(anchor, input.viewport, None);
-        clipping.empty = input.reference_clip.is_none();
-        clipping.hidden = input.visible_reference.is_none();
+        let surface_view = input.surface_viewport?;
+        input.visible_reference = self.visible_anchor_rect(anchor, layout, surface_view);
+        input.reference_clip = self.clip_in_plane(anchor, surface_view, None);
         Some((bounds, rtl))
     }
 
@@ -551,20 +641,18 @@ impl UiTree {
         input: &mut GeometryInput,
         anchor: NodeId,
         point: [f32; 2],
-        clipping: &mut ReferenceClipping,
     ) -> Option<(Rect, bool)> {
         let [x, y] = match input.collision_to_surface {
             Some(panel) => panel.unproject(point)?,
             None => point,
         };
         let bounds = Rect::new(x, y, 0.0, 0.0);
-        input.reference_clip =
-            self.clip_in_plane(anchor, input.viewport, input.collision_to_surface);
+        input.reference_clip = input
+            .reference_clip
+            .and_then(|view| self.clip_in_plane(anchor, view, input.collision_to_surface));
         input.visible_reference = input
             .reference_clip
             .and_then(|clip| geometry::overlap(bounds, clip));
-        clipping.empty = input.reference_clip.is_none();
-        clipping.hidden = input.visible_reference.is_none();
         Some((bounds, self.resolved_layout_direction(anchor).is_rtl()))
     }
 
@@ -807,16 +895,17 @@ pub(crate) struct LayerGeometry {
     pipeline: PlacementPipeline,
     inner: Option<Rect>,
     unanchored: bool,
-    allow_fit: bool,
+    measurement: MeasurementPolicy,
     projectable: bool,
-    clipping: ReferenceClipping,
+    clipping: ReferenceClip,
     hidden: bool,
+    overlay_target: Option<PlacementTarget>,
     panel_rtl: bool,
 }
 
 impl LayerGeometry {
     pub(crate) fn reference_is_hidden(self) -> bool {
-        !self.projectable || self.clipping.hidden
+        !self.projectable || self.clipping.hides_reference()
     }
 
     pub(crate) fn base(self) -> PlacementMeasure {
@@ -824,14 +913,14 @@ impl LayerGeometry {
             constraints: FloatingEngine::initial_constraints(
                 &self.input,
                 &self.pipeline,
-                !self.allow_fit,
+                self.measurement == MeasurementPolicy::SinglePass,
             ),
             overlay_size: self.inner.map(|inner| [inner.width, inner.height]),
         }
     }
 
     pub(crate) fn plan(self, size: [f32; 2]) -> Option<FitPlan> {
-        (self.projectable && !self.unanchored).then(|| {
+        (self.projectable && !self.hidden && !self.unanchored).then(|| {
             FloatingEngine::resolve_with_clipping(
                 self.sized_input(size),
                 &self.pipeline,
@@ -845,7 +934,7 @@ impl LayerGeometry {
         plan: Option<FitPlan>,
         base: PlacementMeasure,
     ) -> PlacementConstraints {
-        if self.allow_fit {
+        if self.measurement == MeasurementPolicy::FitAvailable {
             plan.map_or(base.constraints, |plan| plan.constraints())
         } else {
             base.constraints
@@ -871,7 +960,14 @@ impl LayerGeometry {
 
     pub(crate) fn place(self, plan: Option<FitPlan>, size: [f32; 2]) -> Option<PlacedLayer> {
         if let Some(plan) = plan {
-            FloatingEngine::finish(&plan, size).placed()
+            let mut placed = FloatingEngine::finish(&plan, size).placed()?;
+            if let Some((target, panel)) = self.overlay_target.zip(self.input.collision_to_surface)
+            {
+                placed.bounds = placed.surface_bounds;
+                placed.anchor_point = panel.point(placed.anchor_point)?;
+                placed.target = target;
+            }
+            Some(placed)
         } else if self.unanchored {
             self.place_at_panel_start(size)
         } else {

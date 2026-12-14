@@ -396,6 +396,77 @@ fn context_keyboard_anchor_and_portaled_panel_use_the_invokers_rtl_direction() {
 }
 
 #[test]
+fn context_menu_in_a_portal_uses_cores_visible_rtl_anchor() {
+    let mut ui = Ui::new(
+        r#"@fret(1)
+export component Main() {
+    col(w: 760px, h: 510px) {
+        frame &plane(w: 180px, h: 130px)
+            @portal_host(space: .local, clip: .panel, modal: .local)
+        scroll_view(key: "scroll", w: 180px, h: 130px, axis: .y)
+            @portal(to: &plane) {
+            col(w: 180px, h: 240px) {
+                row(h: 75px)
+                context_menu {
+                    row(key: "trigger", w: 80px, h: 40px, focusable: true, direction: .rtl)
+                        as export part trigger
+                    row(key: "panel", w: 70px, h: 24px) as export part content
+                }
+            }
+        }
+    }
+}
+"#,
+    );
+    let root = ui.root();
+    let scroll = ui.node("scroll");
+    let trigger = ui.node("trigger");
+    assert!(ui.tree.set_focus_in(root, trigger));
+    assert!(ui.tree.set_scroll_offset(scroll, [0.0, 95.0]));
+    ui.pump(0);
+    let full = ui.tree.visual_bounds(trigger).unwrap();
+    let visible = ui.tree.overlay_anchor_bounds(root, trigger).unwrap();
+    assert!(visible.height < full.height);
+    let expected = [visible.x + visible.width, visible.y + visible.height];
+    assert_eq!(
+        ui.tree.resolve_context_anchor(root, trigger),
+        Some(expected)
+    );
+    assert_eq!(ui.tree.focused(), Some(trigger));
+    ui.key(KeyCode::ContextMenu);
+    ui.pump(0);
+    let panel = ui.node("panel");
+    let opening = ui.tree.opening_id(panel).unwrap();
+    assert_eq!(
+        ui.tree
+            .presentation_layer(opening)
+            .unwrap()
+            .placement_target,
+        Some(PlacementTarget::Point(expected))
+    );
+
+    ui.key(KeyCode::Escape);
+    ui.pump(0);
+    assert!(ui.tree.set_focus_in(root, trigger));
+    assert!(ui.tree.set_scroll_offset(scroll, [0.0, 110.0]));
+    ui.pump(0);
+    assert!(ui.tree.overlay_anchor_bounds(root, trigger).is_some());
+    ui.tree
+        .node_mut(trigger)
+        .unwrap()
+        .set_transform(fret_core::Transform2d {
+            translate: [0.0, -10.0],
+            ..Default::default()
+        })
+        .unwrap();
+    ui.pump(0);
+    assert_eq!(ui.tree.resolve_context_anchor(root, trigger), None);
+    ui.key(KeyCode::ContextMenu);
+    ui.pump(0);
+    assert!(!ui.open("panel"));
+}
+
+#[test]
 fn window_blur_dismisses_a_context_submenu_chain_inside_a_dialog() {
     let source = r#"
 @fret(1)

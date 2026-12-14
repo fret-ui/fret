@@ -829,7 +829,7 @@ impl UiTree {
                         self.has_node_event(id, &EventKind::ContextMenu)
                             && (repeat
                                 || self
-                                    .context_menu_anchor(root, target.unwrap_or(id))
+                                    .resolve_context_anchor(root, target.unwrap_or(id))
                                     .is_some_and(|point| {
                                         self.trigger_context_menu_for_target(
                                             id,

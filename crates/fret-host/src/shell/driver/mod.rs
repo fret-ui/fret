@@ -46,6 +46,7 @@ pub(super) struct Driver<A> {
     pub(super) app: A,
     pub(super) check_popup_lifetimes: bool,
     pub(super) popup_work_area_check: Option<Instant>,
+    pub(super) popup_outside_presses: super::popup::PopupOutsidePresses,
     pub(super) window_ids: Vec<HostWindowId>,
     popup_escape: bool,
     dispatch_interrupted_by_redraw: bool,
@@ -107,6 +108,7 @@ impl<A> Driver<A> {
             app,
             check_popup_lifetimes: false,
             popup_work_area_check: None,
+            popup_outside_presses: Default::default(),
             window_ids: Vec::new(),
             popup_escape: false,
             dispatch_interrupted_by_redraw: false,
@@ -1687,7 +1689,7 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
 
 #[cfg(test)]
 #[path = "../../../tests/support/native_shutdown.rs"]
-mod native_shutdown;
+pub(in crate::session) mod native_shutdown;
 
 #[cfg(test)]
 mod publication_fixture;
