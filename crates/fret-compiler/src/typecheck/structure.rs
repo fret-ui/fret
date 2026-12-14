@@ -51,6 +51,7 @@ pub(crate) struct Structure {
     slot_constraints: BTreeMap<Site, Slots>,
     pub(crate) overrides: Vec<Override>,
     pub(super) verified_roots: BTreeMap<Site, ast::Node>,
+    pub(super) single_flow_roots: BTreeSet<Site>,
     pub(super) delegated_only: BTreeSet<Site>,
     pub(super) component_order: Vec<Site>,
 }
@@ -1565,20 +1566,25 @@ pub(crate) fn check_structure(
     }
     let mut component_contracts = ComponentContracts::new();
     let mut slot_constraints = BTreeMap::new();
+    let mut single_flow_roots = BTreeSet::new();
     if collect_contracts {
         for ((module, start), component) in components {
+            if component.roots == Cardinality::ONE {
+                single_flow_roots.insert((module, start));
+            }
             if !component.slots.is_empty() {
                 slot_constraints.insert((module, start), component.slots);
             }
-            if !component.parts.is_empty()
+            if (!component.parts.is_empty() || component.root_caps.is_some())
                 && let Some(source) = program.modules.get(module)
             {
-                component_contracts
+                let contract = component_contracts
                     .entry(source.path.clone())
                     .or_default()
                     .entry(start)
-                    .or_default()
-                    .parts = component.parts;
+                    .or_default();
+                contract.parts = component.parts;
+                contract.root_capability_mask = component.root_caps;
             }
         }
     }
@@ -1593,6 +1599,7 @@ pub(crate) fn check_structure(
         slot_constraints,
         overrides,
         verified_roots,
+        single_flow_roots,
         delegated_only: delegated.difference(&standalone).copied().collect(),
         component_order: ordered,
     }

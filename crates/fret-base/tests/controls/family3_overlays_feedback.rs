@@ -898,6 +898,84 @@ export component Main() {
 }
 
 #[test]
+fn controlled_portal_merges_and_updates_only_authored_anchor_options() {
+    let source = r#"@fret(1)
+extern readonly cross: Number
+export component Main() {
+    stack(w: 480dp, h: 360dp) {
+        frame &plane(w: 480dp, h: 360dp) @portal_host(space: .local, clip: .surface, modal: .surface)
+        popover(open: true, placement_gap: 11, placement_margin: 18) {
+            button &trigger(key: "trigger", w: 60dp, h: 26dp) as export part trigger
+            row(key: "panel", w: 104dp, h: 36dp) as export part content @portal(to: &plane)
+                @anchor_to(&trigger, placement: .bottom_start, collision: .shift, cross_offset: cross * 1dp)
+        }
+    }
+}
+"#;
+    let mut scene = Scene::new(source);
+    scene.set("cross", 24.0);
+    scene.pump(0);
+    let panel = scene.node("panel");
+    let opening = scene.tree.opening_id(panel).unwrap();
+    let trigger = scene.tree.visual_bounds(scene.node("trigger")).unwrap();
+    let bottom = trigger.y + trigger.height;
+    assert_eq!(
+        scene.tree.layer_placement(panel).unwrap().bounds,
+        Rect::new(24.0, bottom + 11.0, 104.0, 36.0)
+    );
+    let edited = source.replace(
+        "cross_offset: cross * 1dp",
+        "cross_offset: 0dp, gap: 6dp, margin: 4dp, size: .match_anchor_width",
+    );
+    scene
+        .base
+        .reload(
+            &mut scene.tree,
+            &mut scene.store,
+            &mut scene.mount,
+            fret_data::parse_blueprint(&edited).unwrap(),
+        )
+        .unwrap();
+    scene.pump(0);
+    assert_eq!(scene.tree.opening_id(panel), Some(opening));
+    assert_eq!(
+        scene.tree.layer_placement(panel).unwrap().bounds,
+        Rect::new(4.0, bottom + 6.0, 60.0, 36.0)
+    );
+    let anchor = Rect::new(100.0, 40.0, 80.0, 10.0);
+    assert!(
+        scene
+            .base
+            .set_floating_anchor(&mut scene.tree, opening, AnchorSource::Rect(anchor))
+    );
+    scene.pump(0);
+    assert_eq!(scene.tree.opening_id(panel), Some(opening));
+    assert_eq!(
+        scene.tree.layer_placement(panel).unwrap().bounds,
+        Rect::new(100.0, 56.0, 80.0, 36.0)
+    );
+
+    let inherited = source.replace(", cross_offset: cross * 1dp", "");
+    scene
+        .base
+        .reload(
+            &mut scene.tree,
+            &mut scene.store,
+            &mut scene.mount,
+            fret_data::parse_blueprint(&inherited).unwrap(),
+        )
+        .unwrap();
+    for _ in 0..2 {
+        scene.pump(0);
+        assert_eq!(scene.tree.opening_id(panel), Some(opening));
+        assert_eq!(
+            scene.tree.layer_placement(panel).unwrap().bounds,
+            Rect::new(100.0, 61.0, 104.0, 36.0)
+        );
+    }
+}
+
+#[test]
 fn a_live_popover_keeps_its_rectangle_reference_when_its_policy_changes() {
     let source = DELEGATED_POPOVER.replace("open: shown", "open: shown, dismiss_on_backdrop: true");
     let mut scene = Scene::new(&source);

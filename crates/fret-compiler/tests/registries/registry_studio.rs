@@ -128,7 +128,7 @@ export component RegistryStudio() {
                             PropertyGroup(label: "Telescope") {
                                 fill {
                                     PropertyRow(label: "Scale", overridden: true, can_reset: true) {
-                                        fill control(_, _, _, _) { ScrubNumber(value <=> scrub, accessible_name: "Scale", step: 0.01) }
+                                        fill control { ScrubNumber(value <=> scrub, accessible_name: "Scale", step: 0.01) }
                                     }
                                     Vec2Row(label: "Offset")
                                     Vec3Row(label: "Position", min: -100.0, max: 100.0, soft_min: -10.0, soft_max: 10.0, keyframe_state: .Keyed, can_keyframe: true)

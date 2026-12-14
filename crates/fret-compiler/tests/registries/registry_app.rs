@@ -230,7 +230,7 @@ export component RegistryApp(contrast: Bool = false) {
                 CommandPalette(query <=> text_value, open <=> open, show_trigger: false, items: [{ id: 1, label: "Open settings" }])
                 CommandPalette(query <=> text_value, open <=> open, virtualized: true, adapter: command_window)
                 CommandPalette(query <=> command_query, matches: command_matches) {
-                    fill results(_, matches) {
+                    fill results(matches: matches) {
                         for item in matches key item.id {
                             row(h: .fit, item_key: item.id, a11y_label: item.label) as part option {
                                 on click => set selected = item.id

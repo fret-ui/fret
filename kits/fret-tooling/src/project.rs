@@ -23,8 +23,9 @@ mod embedded;
 
 pub use embedded::EmbeddedPackages;
 pub use fret_compiler::{
-    AbiSnapshot, MANIFEST_FILENAME, MemoryPackageFs, PackageManifest, PackageRole,
-    WorkspaceManifest, blake3_64, diff_app_abi, normalize_contained_path, parse_manifest,
+    AbiSnapshot, LibraryApiSnapshot, MANIFEST_FILENAME, MemoryPackageFs, PackageManifest,
+    PackageRole, WorkspaceManifest, blake3_64, diff_app_abi, diff_library_api,
+    normalize_contained_path, parse_manifest,
 };
 
 /// Splits a v1 package import into its package ID and `[exports]` key.
@@ -336,6 +337,41 @@ impl ProjectCompilation {
                 .map(|item| Diagnostic::from_compiler(item, &self.manifest_uri, None))
                 .collect(),
         )
+    }
+
+    /// The selected package's declared role, when its manifest could be read.
+    pub fn package_role(&self) -> Option<PackageRole> {
+        self.manifests
+            .get(&self.anchor.join(&self.package))
+            .map(|manifest| manifest.role)
+    }
+
+    /// A checked library's public source API.
+    pub fn library_api(&self) -> Option<&LibraryApiSnapshot> {
+        self.compiler_output.library_api_snapshot.as_ref()
+    }
+
+    /// Consumes the compilation and returns the library API snapshot.
+    pub fn into_library_api(self) -> Option<LibraryApiSnapshot> {
+        self.compiler_output.library_api_snapshot
+    }
+
+    /// Compares a library baseline using the candidate package's resolved lint levels.
+    pub fn diff_library_api(&self, baseline: &LibraryApiSnapshot) -> Option<Vec<Diagnostic>> {
+        let candidate = self.library_api()?;
+        Some(
+            diff_library_api(baseline, candidate, &self.lints, &self.manifest_uri)
+                .into_iter()
+                .map(|item| Diagnostic::from_compiler(item, &self.manifest_uri, None))
+                .collect(),
+        )
+    }
+
+    /// Whether a source URI names one of the selected library's public facade modules.
+    pub fn matches_facade(&self, uri: &AssetUri) -> bool {
+        self.facade_paths()
+            .filter_map(|path| self.sources.get(&self.anchor.join(path)))
+            .any(|source| source.uri() == uri.as_str() || self.export_source(uri) == Some(source))
     }
 
     pub fn entry_source(&self) -> Option<&Source> {

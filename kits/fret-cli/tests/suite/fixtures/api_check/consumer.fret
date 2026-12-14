@@ -1,0 +1,13 @@
+@fret(1)
+import { FieldRow } from "widgets"
+
+export component Main() {
+    col {
+        FieldRow() {
+            fill control(label: caption) {
+                text(caption)
+            }
+        }
+        FieldRow()
+    }
+}

@@ -40,6 +40,9 @@ body copy, and code. Let diagnostic text wrap when users need to read or copy it
   Reserve `reduced_motion: .keep` for first-party gameplay readouts. Clear
   backdrop blur when high contrast or the host's reduced-transparency
   preference calls for it. Check `WakeDemand::Parked` after the surface settles.
+- Use `when .high_contrast` and `when .reduced_motion` in static skins to
+  select paint and motion treatments from the presenting surface's preferences.
+  Contrast treatments can use dedicated tokens under the active `@theme`.
 
 ### Menus, Submenus & Overlays
 
@@ -201,10 +204,23 @@ those probes to compiled packages. [Component craft skill](../.agents/skills/fre
 | `overbroad_secret_struct`, `E501`, `E506` | Whole records hide public fields, nested `Secret` wrappers obscure the boundary, or a secret controls a public effect or geometry. | Mark the sensitive fields. Use public guards and extrinsic text boxes with `overflow: .clip`. |
 | `redundant_accessible_role`, `small_coarse_touch_target` | A wrapper and controller both publish interactive roles, or a coarse-input target is smaller than `44dp`. | Give the controller one semantic and focus owner. Size the hit area for the presenting input mode. |
 | `nested_interactive_control` | A control or interactive role appears under another action or focus owner. Ownership follows an explicit Button `trigger` through slot fills and applies within `item` parts of CheckboxGroup, RadioGroup, and ToggleGroup. | Put independent actions beside the trigger or item, as in DevTools row selection and disclosure. Exercise both actions with Tab, Enter, and pointer input. |
+| `large_px_layout_literal` | A size, inset, spacing, radius, or extent uses a raw value greater than `2px`, including `spacer(12px)`. Physical hairlines and border, outline, and shadow spread properties are permitted. | Use `dp`, `rem`, or a layout token. |
+| `hover_overrides_selection_state` | A later `.hover` rule in a skin or on the node overwrites paint, including an overlapping border edge, from a `.selected` or `.checked` rule that can still match. | Guard hover with `!.selected` or `!.checked`, or author a dedicated hover treatment for the intersecting state. |
+| `non_hc_disabled_dashed_border` | A `.disabled` rule sets a dashed border, including the `style` of a border record, without requiring the surface's high-contrast preference. A resting dashed border, as used by FileDropzone, is permitted. | Reserve the disabled dash treatment for `when .high_contrast`. |
+| `string_semantic_prop` | An exported component gives `variant`, `tone`, `size`, `severity`, `intent`, `placement`, `orientation`, `activation`, or `kind` the `String` type. | Define an `export enum` for the accepted choices. |
+| `manual_rtl_scale_flip_on_icon` | An inline or reusable skin `.rtl` rule sets horizontal scale to `-1` on `icon(...)` or `Icon(...)`. | Use `mirror_rtl: true` on the icon. |
+| `deprecated_aria_hidden_prop` | A node or skin uses the literal `aria_hidden: true`. Dynamic `aria_hidden` bindings are permitted. | Use `a11y: .decorative` for static decoration. |
+| `stretched_text_leaf` | A resting or conditional self-alignment stretches a single-line `text` leaf vertically in its parent and pins its glyphs to the top of its box. | Center the intrinsic label with `self_align_y: .center` or use a centered parent. |
+| `positional_slot_fill_cross_package` | A fill for another package's multi-field slot binds fields by position. Within-package positional fills and fully bound relays remain supported. | Use `fill control(label: caption)` to bind by name, or `fill control { ... }` when you need no payload. [Library source compatibility](team-contracts.md#library-source-api-acceptance) |
 | `E205`, `E211`, `E215` | A state predicate uses an invalid type or position, or a size clamp has reversed constant bounds. | Use the declared enum cases and place canonical states in `when` or `@visual_from`. Use `clamp(min, val, max)`. |
 | `E410`, `E412`, `E416`, `E417` | Slot fill cardinality, a part override, or overlapping part hosts violate the declared contract. | Match the slot signature, target a public part, and keep capability masks consistent and within the declared grants. |
 | `mod_breaking_part_removed`, `mod_breaking_cap_narrowed`, `mod_breaking_token_abi` | A release removes a public part, narrows its capabilities, or changes the token ABI used by Mods. | Review `diff_app_abi` before release. Check `W601`, `W602`, and `E612` behavior against the ABI evolution rules. |
 | `mod_quota_near_default_profile`, `W603` | A Mod nears or exceeds a profile resource ceiling. | Trim resource requests or apply the host's intended profile explicitly. Check cumulative and live reservations. |
+
+`large_px_layout_literal`, `non_hc_disabled_dashed_border`,
+`string_semantic_prop`, and `manual_rtl_scale_flip_on_icon` default to `allow`
+for existing sources. Enable them with `"warn"` or `"deny"` under `[lints]`.
+The other four craft rules listed here default to `warn`.
 
 ### Mounted oracles and proposed checks
 

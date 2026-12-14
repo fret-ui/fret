@@ -3163,8 +3163,13 @@ impl MountedBundle {
                 {
                     candidate.changed_parts.insert(node.node);
                 }
-                if resets_portal(old, node, plan.reset || reset_sessions.contains(&old.node)) {
-                    self.portal_bindings.remove(&old.node);
+                if resets_portal(old, node, plan.reset || reset_sessions.contains(&old.node))
+                    && self
+                        .portal_bindings
+                        .remove(&old.node)
+                        .is_some_and(|binding| binding.controlled_placement().is_some())
+                {
+                    self.changed_properties.insert(old.node);
                 }
             } else if let Some(exit) = plan.reopening.get(&index) {
                 node.node = exit.node;

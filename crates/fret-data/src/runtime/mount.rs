@@ -15,6 +15,7 @@ mod overlay;
 mod paint;
 mod pools;
 mod portal_binding;
+pub use portal_binding::AnchorPlacementOverrides;
 mod ports;
 mod presentation_reload;
 mod queries;

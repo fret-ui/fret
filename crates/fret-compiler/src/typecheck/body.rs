@@ -87,9 +87,7 @@ impl Checker<'_> {
                         }
                     }
                     K::FnDecl => {
-                        if let Some(f) = ast::FnDecl::cast(node.clone())
-                            && f.type_params().is_none()
-                        {
+                        if let Some(f) = ast::FnDecl::cast(node.clone()) {
                             self.check_function(site, &f);
                         }
                     }
@@ -380,7 +378,7 @@ impl Checker<'_> {
         self.type_result(result, site, payload.syntax()).flatten()
     }
 
-    fn payload_arguments(
+    pub(super) fn payload_arguments(
         &mut self,
         site: Site,
         env: &Env,
@@ -405,17 +403,39 @@ impl Checker<'_> {
         let mut env = Env::default();
         let site = site.in_scope(Scope::Function);
         if let Some(params) = f.parameters() {
+            let mut optional = false;
             for p in params.parameters() {
+                let default = p.default_value();
+                if optional && default.is_none() {
+                    self.error(
+                        site,
+                        p.syntax(),
+                        "E205",
+                        "required function parameters must precede defaults",
+                    );
+                }
+                optional |= default.is_some();
+                if f.type_params().is_some() {
+                    continue;
+                }
                 if let (Some(n), Some(ty)) = (
                     p.binder().and_then(|b| b.identifier()),
                     p.type_expr().and_then(|t| self.ty(site, &t, &env)),
                 ) {
+                    if let Some(default) = default
+                        && let Some(value) = self.expr(site, &env, default, Some(ty))
+                    {
+                        self.constrain_value(site, p.syntax(), site.module, p.type_expr(), value);
+                    }
                     let Some(id) = self.alloc_slot(site, p.syntax(), OP_LOAD_PARAM) else {
                         return;
                     };
                     env.bind(n.text().to_owned(), load(ty, OP_LOAD_PARAM, id, 0));
                 }
             }
+        }
+        if f.type_params().is_some() {
+            return;
         }
         let declared = f.return_type();
         let expected = declared.as_ref().and_then(|ty| self.ty(site, ty, &env));
@@ -506,12 +526,13 @@ impl Checker<'_> {
         let subst: Substitution = component
             .type_params()?
             .names()
-            .map(|parameter| {
+            .enumerate()
+            .map(|(position, parameter)| {
                 let name = parameter.text().to_owned();
                 let ty = self
                     .checked
                     .types
-                    .schema_parameter(module, start, &name)
+                    .schema_parameter(module, start, &name, position)
                     .ok()?;
                 Some((name, ty))
             })

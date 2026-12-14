@@ -43,6 +43,8 @@ pub enum LintGroup {
     A11y,
     /// `fret semver-check` host-to-Mod ABI evolution compatibility warnings.
     ModCompat,
+    /// `fret api-check` source API compatibility diagnostics for libraries.
+    ApiCompat,
 }
 
 impl LintGroup {
@@ -55,6 +57,7 @@ impl LintGroup {
             Self::Security => "security",
             Self::A11y => "a11y",
             Self::ModCompat => "mod_compat",
+            Self::ApiCompat => "api_compat",
         }
     }
 
@@ -67,6 +70,7 @@ impl LintGroup {
             "security" => Some(Self::Security),
             "a11y" => Some(Self::A11y),
             "mod_compat" => Some(Self::ModCompat),
+            "api_compat" => Some(Self::ApiCompat),
             _ => None,
         }
     }
@@ -87,7 +91,61 @@ pub struct LintRuleSpec {
 
 /// Complete registry of built-in `@fret(1)` lint rules.
 pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
+    LintRuleSpec {
+        name: "library_breaking_export",
+        group: LintGroup::ApiCompat,
+        default_level: LintLevel::Deny,
+        summary: "a library removes or renames a public package, path, or symbol",
+    },
+    LintRuleSpec {
+        name: "library_breaking_signature",
+        group: LintGroup::ApiCompat,
+        default_level: LintLevel::Deny,
+        summary: "a library changes a public parameter, output, or event incompatibly",
+    },
+    LintRuleSpec {
+        name: "library_breaking_slot",
+        group: LintGroup::ApiCompat,
+        default_level: LintLevel::Deny,
+        summary: "a library removes a slot or tightens its fill contract",
+    },
+    LintRuleSpec {
+        name: "library_slot_field_reordered",
+        group: LintGroup::ApiCompat,
+        default_level: LintLevel::Warn,
+        summary: "a library reorders slot fields while preserving their positional types",
+    },
+    LintRuleSpec {
+        name: "library_default_changed",
+        group: LintGroup::ApiCompat,
+        default_level: LintLevel::Warn,
+        summary: "a public library input changes its default expression",
+    },
+    LintRuleSpec {
+        name: "library_breaking_type",
+        group: LintGroup::ApiCompat,
+        default_level: LintLevel::Deny,
+        summary: "a library changes an exported type or token schema incompatibly",
+    },
+    LintRuleSpec {
+        name: "library_breaking_part",
+        group: LintGroup::ApiCompat,
+        default_level: LintLevel::Deny,
+        summary: "a library removes a part or narrows a capability grant",
+    },
     // Manifest group (Cargo-grade package hygiene)
+    LintRuleSpec {
+        name: "string_semantic_prop",
+        group: LintGroup::Manifest,
+        default_level: LintLevel::Allow,
+        summary: "a public component uses String for a semantic choice",
+    },
+    LintRuleSpec {
+        name: "positional_slot_fill_cross_package",
+        group: LintGroup::Manifest,
+        default_level: LintLevel::Warn,
+        summary: "a multi-field slot from another package is filled with positional binders",
+    },
     LintRuleSpec {
         name: "unused_dependency",
         group: LintGroup::Manifest,
@@ -192,6 +250,24 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         summary: "explicit fixed or stretch height top-pins the text within its own leaf",
     },
     LintRuleSpec {
+        name: "large_px_layout_literal",
+        group: LintGroup::Layout,
+        default_level: LintLevel::Allow,
+        summary: "logical layout metrics use a physical pixel literal greater than 2px",
+    },
+    LintRuleSpec {
+        name: "manual_rtl_scale_flip_on_icon",
+        group: LintGroup::Layout,
+        default_level: LintLevel::Allow,
+        summary: "an icon uses a manual horizontal flip in RTL",
+    },
+    LintRuleSpec {
+        name: "stretched_text_leaf",
+        group: LintGroup::Layout,
+        default_level: LintLevel::Warn,
+        summary: "vertical stretch top-pins a single-line text leaf",
+    },
+    LintRuleSpec {
         name: "unaligned_sized_container",
         group: LintGroup::Layout,
         default_level: LintLevel::Warn,
@@ -260,6 +336,24 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         summary: "value is already OuterSecret and needs no additional Secret lift",
     },
     // Accessibility group
+    LintRuleSpec {
+        name: "hover_overrides_selection_state",
+        group: LintGroup::A11y,
+        default_level: LintLevel::Warn,
+        summary: "a later hover rule overwrites paint on a selected or checked node",
+    },
+    LintRuleSpec {
+        name: "non_hc_disabled_dashed_border",
+        group: LintGroup::A11y,
+        default_level: LintLevel::Allow,
+        summary: "a disabled rule uses a dashed border outside high contrast",
+    },
+    LintRuleSpec {
+        name: "deprecated_aria_hidden_prop",
+        group: LintGroup::A11y,
+        default_level: LintLevel::Warn,
+        summary: "a statically hidden node uses aria_hidden: true",
+    },
     LintRuleSpec {
         name: "redundant_accessible_role",
         group: LintGroup::A11y,

@@ -443,30 +443,8 @@ impl Checker<'_> {
         Some(value)
     }
 
-    fn non_percent_type(&self, mut module: usize, mut ty: ast::TypeExpr) -> bool {
-        for _ in 0..128 {
-            if let Some(inner) = ty.grouping().and_then(|group| group.inner()) {
-                ty = inner;
-                continue;
-            }
-            let Some(name) = ty.name().map(|ident| name(&ident)) else {
-                return false;
-            };
-            if name == "NonPercentLength" {
-                return true;
-            }
-            let Some(symbol) = self.program.resolve(module, &name) else {
-                return false;
-            };
-            let Some(alias) =
-                ast::TypeAlias::cast(symbol.node.clone()).and_then(|alias| alias.type_expr())
-            else {
-                return false;
-            };
-            module = symbol.module;
-            ty = alias;
-        }
-        false
+    pub(super) fn non_percent_type(&self, module: usize, ty: ast::TypeExpr) -> bool {
+        types::non_percent_length(self.program, module, ty)
     }
 
     pub(super) fn condition(&mut self, site: Site, env: &Env, ast: ast::Expr) -> Option<Expr> {
@@ -773,6 +751,29 @@ impl Checker<'_> {
                 member,
                 dot.arguments().collect(),
             );
+        }
+        if let Some(preference) = tokens::preference_predicate(member)
+            && (site.pseudo || want == Some(TY_BOOL_ID))
+        {
+            if !site.pseudo || dot.arguments().next().is_some() {
+                self.error(
+                    site,
+                    dot.syntax(),
+                    "E211",
+                    "environment predicates require an argumentless `when` condition",
+                );
+                return None;
+            }
+            if self.role == PackageRole::Mod {
+                self.error(
+                    site,
+                    dot.syntax(),
+                    "E412",
+                    "Mods cannot read host accessibility preferences",
+                );
+                return None;
+            }
+            return Some(preference);
         }
         if let Some(index) = PSEUDO_STATES.iter().position(|&state| state == member)
             && (site.pseudo || want == Some(TY_BOOL_ID))
@@ -1231,7 +1232,12 @@ impl Checker<'_> {
     ) -> Option<Expr> {
         let params = decl.parameters()?.parameters().collect::<Vec<_>>();
         let args: Vec<_> = call.arguments().collect();
-        if args.len() != params.len() {
+        if args.len() > params.len()
+            || params
+                .iter()
+                .skip(args.len())
+                .any(|param| param.default_value().is_none())
+        {
             self.error(
                 site,
                 call.syntax(),
@@ -1256,22 +1262,26 @@ impl Checker<'_> {
             .map(|p| p.names().map(|t| t.text().to_owned()).collect::<Vec<_>>())
             .unwrap_or_default();
         env.subst = self.explicit_type_arguments(site, caller, &call.name()?, &keys)?;
-        for (param, arg) in params.iter().zip(args) {
+        for (index, param) in params.iter().enumerate() {
             let ty = param.type_expr()?;
-            let ast = arg.value()?;
             let n = param.binder()?.identifier()?.text().to_owned();
+            let (argument_site, argument_env, ast, span) = if let Some(arg) = args.get(index) {
+                (site, caller, arg.value()?, arg.syntax())
+            } else {
+                (inner, &env, param.default_value()?, param.syntax())
+            };
             let value = if let Some(pattern) =
                 InferencePattern::new(self.program, module, &ty, &keys, &env.subst)
             {
-                let value = self.expr(site, caller, ast, None)?;
+                let value = self.expr(argument_site, argument_env, ast, None)?;
                 pattern.infer(&self.checked.types, value.ty, &mut env.subst);
                 let expected = self.ty(inner, &ty, &env)?;
-                self.assign(site, arg.syntax(), value, expected)?
+                self.assign(argument_site, span, value, expected)?
             } else {
                 let expected = self.ty(inner, &ty, &env)?;
-                self.expr(site, caller, ast, Some(expected))?
+                self.expr(argument_site, argument_env, ast, Some(expected))?
             };
-            let value = self.constrain_value(site, arg.syntax(), module, Some(ty), value)?;
+            let value = self.constrain_value(argument_site, span, module, Some(ty), value)?;
             env.bind(n, value);
         }
         if keys.iter().any(|key| !env.subst.contains_key(key)) {

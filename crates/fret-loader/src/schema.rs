@@ -2000,6 +2000,64 @@ define_keyword_enum! {
 }
 
 define_keyword_enum! {
+    /// Sizing flags for `@anchor_to(size: ...)`.
+    pub enum AnchorSizeKeyword {
+        /// Measure without anchor width or available-space constraints.
+        Intrinsic => "intrinsic",
+        /// Measure at the anchor width.
+        MatchAnchorWidth => "match_anchor_width",
+        /// Measure at least as wide as the anchor when space permits.
+        MinAnchorWidth => "min_anchor_width",
+        /// Fit the available space along the attachment side.
+        FitMain => "fit_main",
+        /// Fit the available space across the attachment side.
+        FitCross => "fit_cross",
+        /// Fit the available space on both axes.
+        FitAvailable => "fit_available",
+    }
+}
+
+impl AnchorSizeKeyword {
+    /// Bits carried in the typed ROM `@anchor_to:size` property.
+    pub const fn flags(self) -> u64 {
+        match self {
+            Self::Intrinsic => 0,
+            Self::MatchAnchorWidth => 1,
+            Self::MinAnchorWidth => 2,
+            Self::FitMain => 4,
+            Self::FitCross => 8,
+            Self::FitAvailable => 12,
+        }
+    }
+}
+
+define_keyword_enum! {
+    /// Closed keyword domain for `@anchor_to(fallback: ...)`.
+    pub enum AnchorFallbackKeyword {
+        /// Retain the preferred side.
+        None => "none",
+        /// Try only the opposite side.
+        Flip => "flip",
+        /// Try the opposite side and then the remaining placements.
+        BestFit => "best_fit",
+    }
+}
+
+define_keyword_enum! {
+    /// Closed keyword domain for `@anchor_to(hide_when_clipped: ...)`.
+    pub enum AnchorVisibilityKeyword {
+        /// Continue placing the popup.
+        Keep => "keep",
+        /// Include reference visibility in the placement result.
+        Report => "report",
+        /// Pause presentation while keeping the opening.
+        Suspend => "suspend",
+        /// Retire the opening when the anchor disappears behind a clip.
+        Retire => "retire",
+    }
+}
+
+define_keyword_enum! {
     /// Closed keyword domain for `@anchor_to(offscreen: ...)`.
     pub enum AnchorOffscreenKeyword {
         /// Hide when anchor projects offscreen.

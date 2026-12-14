@@ -7,7 +7,9 @@ use std::{
 use fret_tooling::{
     Diagnostic, Severity,
     catalog::ProjectCatalogError,
-    project::{AbiSnapshot, MANIFEST_FILENAME, ProjectCompilation},
+    project::{
+        AbiSnapshot, LibraryApiSnapshot, MANIFEST_FILENAME, PackageRole, ProjectCompilation,
+    },
 };
 
 use crate::{
@@ -25,6 +27,68 @@ App inputs accept package directories, fret.toml, or entry .fret files. A baseli
 Relative input and snapshot paths are resolved from --root when supplied.
 Package sources accept --root <dir>, --package @org/pkg=<dir>, --builtin, and --catalog <path>.";
 
+#[derive(Clone, Copy)]
+pub(super) enum Contract {
+    App,
+    Library,
+}
+
+impl Contract {
+    fn usage(self) -> &'static str {
+        match self {
+            Self::App => USAGE,
+            Self::Library => crate::api_check::USAGE,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::App => "App",
+            Self::Library => "library",
+        }
+    }
+
+    fn command(self) -> &'static str {
+        match self {
+            Self::App => "semver-check",
+            Self::Library => "api-check",
+        }
+    }
+
+    fn snapshot_label(self) -> &'static str {
+        match self {
+            Self::App => "ABI snapshot",
+            Self::Library => "library API snapshot",
+        }
+    }
+
+    fn snapshot(self, project: ProjectCompilation) -> Option<Snapshot> {
+        match self {
+            Self::App => project.into_abi().map(Snapshot::App),
+            Self::Library => project.into_library_api().map(Snapshot::Library),
+        }
+    }
+
+    fn read(self, bytes: &[u8]) -> Result<Snapshot, String> {
+        match self {
+            Self::App => serde_json::from_slice(bytes)
+                .map(Snapshot::App)
+                .map_err(|error| error.to_string()),
+            Self::Library => LibraryApiSnapshot::from_json(
+                std::str::from_utf8(bytes).map_err(|error| error.to_string())?,
+            )
+            .map(Snapshot::Library),
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum Snapshot {
+    App(AbiSnapshot),
+    Library(LibraryApiSnapshot),
+}
+
 struct Options {
     baseline: Option<PathBuf>,
     candidate: PathBuf,
@@ -34,7 +98,10 @@ struct Options {
     sources: Sources,
 }
 
-fn parse_args(mut args: impl Iterator<Item = OsString>) -> CliResult<Option<Options>> {
+fn parse_args(
+    contract: Contract,
+    mut args: impl Iterator<Item = OsString>,
+) -> CliResult<Option<Options>> {
     let mut inputs = Vec::new();
     let mut baseline = None;
     let mut output = None;
@@ -60,11 +127,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> CliResult<Option<Opti
             Some("--emit-snapshot") => set_once(&mut emit, (), "--emit-snapshot")?,
             Some("--format") => {
                 let value = utf8(next(&mut values, &arg)?)?;
-                let selected = match value.as_str() {
-                    "compact" => Format::Compact,
-                    "json" => Format::Json,
-                    _ => return Err(format!("unknown format {value:?}").into()),
-                };
+                let selected = Format::parse(&value)?;
                 set_once(&mut format, selected, "--format")?;
             }
             Some("--builtin") if sources.builtin => return Err("duplicate --builtin".into()),
@@ -80,7 +143,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> CliResult<Option<Opti
     let (baseline, candidate) = match (inputs.as_slice(), baseline.as_deref()) {
         ([old, new], None) => (Some(old.as_path()), new),
         ([new], old) if old.is_some() || emit.is_some() || output.is_some() => (old, new),
-        _ => return Err(format!("invalid input combination\n{USAGE}").into()),
+        _ => return Err(format!("invalid input combination\n{}", contract.usage()).into()),
     };
     let root = sources.project_root();
     Ok(Some(Options {
@@ -94,12 +157,22 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> CliResult<Option<Opti
 }
 
 pub(super) fn run(args: impl Iterator<Item = OsString>) -> CliResult<bool> {
+    run_contract(Contract::App, args)
+}
+
+pub(super) fn run_contract(
+    contract: Contract,
+    args: impl Iterator<Item = OsString>,
+) -> CliResult<bool> {
     let args: Vec<_> = args.collect();
-    let error_format = if args
-        .windows(2)
-        .any(|pair| pair[0] == "--format" && pair[1] == "json")
-    {
+    let requests = |format: &str| {
+        args.windows(2)
+            .any(|pair| pair[0] == "--format" && pair[1] == format)
+    };
+    let error_format = if requests("json") {
         Format::Json
+    } else if requests("human") {
+        Format::Human
     } else {
         Format::Compact
     };
@@ -110,10 +183,10 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> CliResult<bool> {
         emit,
         format,
         sources,
-    } = match parse_args(args.into_iter()) {
+    } = match parse_args(contract, args.into_iter()) {
         Ok(Some(options)) => options,
         Ok(None) => {
-            println!("{USAGE}");
+            println!("{}", contract.usage());
             return Ok(true);
         }
         Err(error) => {
@@ -129,15 +202,22 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> CliResult<bool> {
     let mut diagnostics = Vec::new();
     let old = baseline
         .as_deref()
-        .and_then(|path| read_baseline(&sources, path, &mut diagnostics));
-    let candidate = compile_app(&sources, &candidate, &mut diagnostics);
+        .and_then(|path| read_baseline(contract, &sources, path, &mut diagnostics));
+    let candidate = compile_project(contract, &sources, &candidate, &mut diagnostics);
     if let (Some(old), Some(project)) = (&old, &candidate) {
-        diagnostics.extend(project.diff_abi(old).into_iter().flatten());
+        diagnostics.extend(
+            match old {
+                Snapshot::App(old) => project.diff_abi(old),
+                Snapshot::Library(old) => project.diff_library_api(old),
+            }
+            .into_iter()
+            .flatten(),
+        );
     }
     let mut payload = None;
     if !has_errors(&diagnostics)
         && (emit || output.is_some())
-        && let Some(snapshot) = candidate.and_then(ProjectCompilation::into_abi)
+        && let Some(snapshot) = candidate.and_then(|project| contract.snapshot(project))
     {
         match write_snapshot(&snapshot, output.as_deref()) {
             Ok(json) if emit => payload = Some(json),
@@ -145,7 +225,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> CliResult<bool> {
             Err(error) => diagnostics.push(operation_error(
                 output.as_deref().unwrap_or_else(|| Path::new("<stdout>")),
                 "E608",
-                format!("could not write ABI snapshot: {error}"),
+                format!("could not write {}: {error}", contract.snapshot_label()),
             )),
         }
     }
@@ -156,7 +236,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> CliResult<bool> {
     Ok(!has_errors(&diagnostics))
 }
 
-fn write_snapshot(snapshot: &AbiSnapshot, output: Option<&Path>) -> CliResult<String> {
+fn write_snapshot(snapshot: &Snapshot, output: Option<&Path>) -> CliResult<String> {
     let mut json = serde_json::to_string_pretty(snapshot)?;
     json.push('\n');
     if let Some(path) = output {
@@ -166,19 +246,22 @@ fn write_snapshot(snapshot: &AbiSnapshot, output: Option<&Path>) -> CliResult<St
 }
 
 fn read_baseline(
+    contract: Contract,
     sources: &Sources,
     path: &Path,
     diagnostics: &mut Vec<Diagnostic>,
-) -> Option<AbiSnapshot> {
+) -> Option<Snapshot> {
     if !path.is_dir()
         && (path.extension().is_some_and(|ext| ext == "json")
             || (path.is_file() && !is_package_file(path)))
     {
+        let label = contract.snapshot_label();
         let snapshot = fs::read(path)
-            .map_err(|error| format!("could not read ABI snapshot: {error}"))
+            .map_err(|error| format!("could not read {label}: {error}"))
             .and_then(|bytes| {
-                serde_json::from_slice(&bytes)
-                    .map_err(|error| format!("invalid ABI snapshot: {error}"))
+                contract
+                    .read(&bytes)
+                    .map_err(|error| format!("invalid {label}: {error}"))
             });
         match snapshot {
             Ok(snapshot) => Some(snapshot),
@@ -188,16 +271,18 @@ fn read_baseline(
             }
         }
     } else {
-        compile_app(sources, path, diagnostics).and_then(ProjectCompilation::into_abi)
+        compile_project(contract, sources, path, diagnostics)
+            .and_then(|project| contract.snapshot(project))
     }
 }
 
-fn compile_app(
+fn compile_project(
+    contract: Contract,
     sources: &Sources,
     input: &Path,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<ProjectCompilation> {
-    match load_app(sources, input) {
+    match load_project(contract, sources, input) {
         Ok(mut project) => {
             let succeeded = !has_errors(&project.diagnostics);
             diagnostics.append(&mut project.diagnostics);
@@ -213,14 +298,19 @@ fn compile_app(
     }
 }
 
-fn load_app(sources: &Sources, input: &Path) -> CliResult<ProjectCompilation> {
+fn load_project(
+    contract: Contract,
+    sources: &Sources,
+    input: &Path,
+) -> CliResult<ProjectCompilation> {
+    let label = contract.label();
     let path = std::path::absolute(input)?;
     let metadata =
-        fs::metadata(&path).map_err(|error| format!("could not read App input: {error}"))?;
+        fs::metadata(&path).map_err(|error| format!("could not read {label} input: {error}"))?;
     let explicit_manifest = if metadata.is_dir() {
         let manifest = path.join(MANIFEST_FILENAME);
         if !manifest.is_file() {
-            return Err("App directory must contain its own fret.toml".into());
+            return Err(format!("{label} directory must contain its own fret.toml").into());
         }
         Some(manifest)
     } else if metadata.is_file()
@@ -232,29 +322,59 @@ fn load_app(sources: &Sources, input: &Path) -> CliResult<ProjectCompilation> {
     } else if metadata.is_file() && path.extension().is_some_and(|ext| ext == "fret") {
         None
     } else {
-        return Err(
-            "semver-check requires an App directory, fret.toml, or an entry .fret file".into(),
-        );
+        return Err(format!(
+            "{} requires a package directory, fret.toml, or a public .fret file",
+            contract.command()
+        )
+        .into());
     };
     let (files, _) = sources.resolve(&path)?;
     let manifest = files
         .manifest_path()
-        .ok_or("no fret.toml found for App input")?;
+        .ok_or_else(|| format!("no fret.toml found for {label} input"))?;
     if let Some(explicit) = explicit_manifest
         && manifest.canonicalize()? != explicit.canonicalize()?
     {
-        return Err("the resolved fret.toml does not match the explicit App input".into());
+        return Err(
+            format!("the resolved fret.toml does not match the explicit {label} input").into(),
+        );
     }
     let project = files
         .compile_target(&[], &Default::default())?
-        .ok_or("could not compile the specified App package")?;
-    if !has_errors(&project.diagnostics)
-        && (project.abi().is_none()
-            || metadata.is_file()
-                && path.extension().is_some_and(|ext| ext == "fret")
-                && !project.matches_entry(&files.project_uri(&path)?))
-    {
-        return Err("semver-check requires an App package or its declared entry".into());
+        .ok_or_else(|| format!("could not compile the specified {label} package"))?;
+    match (contract, project.package_role()) {
+        (Contract::App, Some(PackageRole::Library)) => {
+            return Err("use `fret api-check` to compare a role = \"library\" source API".into());
+        }
+        (Contract::Library, Some(PackageRole::App)) => {
+            return Err("use `fret semver-check` to compare a role = \"app\" ABI".into());
+        }
+        _ => {}
+    }
+    if !has_errors(&project.diagnostics) {
+        let uri = if metadata.is_file() && path.extension().is_some_and(|ext| ext == "fret") {
+            Some(files.project_uri(&path)?)
+        } else {
+            None
+        };
+        match contract {
+            Contract::App
+                if project.abi().is_none()
+                    || uri.as_ref().is_some_and(|uri| !project.matches_entry(uri)) =>
+            {
+                return Err("semver-check requires an App package or its declared entry".into());
+            }
+            Contract::Library
+                if project.library_api().is_none()
+                    || uri.as_ref().is_some_and(|uri| !project.matches_facade(uri)) =>
+            {
+                return Err(
+                    "api-check requires a role = \"library\" package or a declared public facade"
+                        .into(),
+                );
+            }
+            _ => {}
+        }
     }
     Ok(project)
 }

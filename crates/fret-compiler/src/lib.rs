@@ -7,6 +7,7 @@ pub mod catalog;
 pub mod diagnostics;
 pub mod fmt;
 mod json;
+mod library_api;
 pub mod manifest;
 mod material;
 
@@ -21,6 +22,10 @@ pub use fmt::{
 pub use fret_loader::blake3;
 pub use fret_loader::blake3::{
     Blake3Hasher, DOMAIN_PKGID, blake3_64, blake3_128, blake3_128_domain, blake3_hash,
+};
+pub use library_api::{
+    EventField, LibraryApiSnapshot, LibraryParameter, LibrarySymbol, NamedLibraryParameter,
+    ParameterDirection, diff_library_api,
 };
 pub use manifest::{
     ControlsSpec, CursorAssetSpec, DependencySpec, FontFamilySpec, I18nSpec, LOCKFILE_FILENAME,
@@ -258,6 +263,8 @@ pub struct CompileOutput {
     pub fretpak: Option<Vec<u8>>,
     /// App ABI baseline for `fret semver-check`.
     pub abi_snapshot: Option<AbiSnapshot>,
+    /// Public source API of a successfully checked library for `fret api-check`.
+    pub library_api_snapshot: Option<LibraryApiSnapshot>,
     /// Resolved source contracts, populated by [`compile_package_with_contracts`].
     pub component_contracts: ComponentContracts,
     /// Resolved module identities and imports, populated by [`compile_package_with_contracts`].
@@ -482,6 +489,7 @@ fn compile_package_inner(
         .into_values()
         .collect();
     if root.manifest.role == PackageRole::Library {
+        output.library_api_snapshot = checked.library_api_snapshot;
         return output;
     }
     match emit::encode(&program, checked.checked, &root.manifest, opts) {

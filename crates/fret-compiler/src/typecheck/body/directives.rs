@@ -54,6 +54,8 @@ fn keyword_domain(directive: &str, key: &str) -> Option<&'static [&'static str]>
         ("anchor_to", "collision") => AnchorCollisionKeyword::NAMES,
         ("anchor_to", "behind") => AnchorBehindKeyword::NAMES,
         ("anchor_to", "offscreen") => AnchorOffscreenKeyword::NAMES,
+        ("anchor_to", "fallback") => AnchorFallbackKeyword::NAMES,
+        ("anchor_to", "hide_when_clipped") => AnchorVisibilityKeyword::NAMES,
         ("focus", "scope") => FocusScopeKeyword::NAMES,
         ("focus", "unavailable") => FocusUnavailableKeyword::NAMES,
         ("animation", "phase") => AnimPhaseKeyword::NAMES,
@@ -192,6 +194,32 @@ impl Checker<'_> {
                 }
                 (directive, key) if let Some(cases) = keyword_domain(directive, key) => {
                     self.directive_keyword(site, ast, directive, key, cases)
+                }
+                ("anchor_to", "gap" | "cross_offset" | "margin") => {
+                    let syntax = ast.syntax().clone();
+                    self.expr(site, env, ast, Some(TY_LENGTH_ID))
+                        .filter(|value| self.public(site, &syntax, value, &k, true))
+                }
+                ("anchor_to", "limit_shift") => {
+                    self.property(site, env, &k, ast, Some(TY_BOOL_ID), true)
+                }
+                ("anchor_to", "size") => {
+                    let flags = anchor_size(ast.clone());
+                    match flags.filter(|flags| flags & 3 != 3) {
+                        Some(flags) => Some(constant(TY_U64_ID, flags)),
+                        None => {
+                            self.error(
+                                site,
+                                ast.syntax(),
+                                "E205",
+                                format!(
+                                    "@anchor_to size expects compatible sizing keywords: {}",
+                                    AnchorSizeKeyword::NAMES.join(", ")
+                                ),
+                            );
+                            None
+                        }
+                    }
                 }
                 _ => self.property(site, env, &k, ast, None, true),
             };
@@ -389,5 +417,31 @@ impl Checker<'_> {
             self.emit_value(site, syntax, &name, value, None);
         }
         Some(())
+    }
+}
+
+fn anchor_size(value: ast::Expr) -> Option<u64> {
+    match structure::ungroup(value)? {
+        ast::Expr::DotEnum(choice) if choice.arguments().next().is_none() => {
+            Some(AnchorSizeKeyword::from_name(choice.member()?.text())?.flags())
+        }
+        ast::Expr::List(choices) => {
+            let mut flags = 0;
+            for item in choices.items() {
+                let ast::ListItem::Value(item) = item else {
+                    return None;
+                };
+                let ast::Expr::DotEnum(choice) = structure::ungroup(item)? else {
+                    return None;
+                };
+                let flag = AnchorSizeKeyword::from_name(choice.member()?.text())?.flags();
+                if flag == 0 || flags & flag != 0 || choice.arguments().next().is_some() {
+                    return None;
+                }
+                flags |= flag;
+            }
+            (flags != 0).then_some(flags)
+        }
+        _ => None,
     }
 }

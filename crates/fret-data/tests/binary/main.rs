@@ -5,6 +5,7 @@ use fret_data::{
     runtime::FretBundle,
 };
 
+mod anchored_placement;
 mod computed;
 mod entry_parameters;
 mod frame;
@@ -85,6 +86,11 @@ fn cooked_regression_fixtures_match_the_compiler() {
             "window",
             include_str!("fixtures/window.fret").to_owned(),
             include_bytes!("fixtures/window.fretb").as_slice(),
+        ),
+        (
+            "anchored placement",
+            include_str!("fixtures/anchored_placement.fret").to_owned(),
+            include_bytes!("fixtures/anchored_placement.fretb").as_slice(),
         ),
     ] {
         let output = compile_fixture(&source);

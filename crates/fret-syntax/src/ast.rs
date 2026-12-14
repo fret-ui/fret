@@ -392,7 +392,7 @@ accessors!(ContextDecl, name -> Name, type_expr -> TypeExpr, default_value -> Ex
 accessors!(FnDecl, name -> Name, type_params -> TypeParams, parameters -> FnParams,
     return_type -> TypeExpr, expression -> Expr, pure_block -> PureBlock);
 iterators!(FnParams, parameters -> FnParam);
-accessors!(FnParam, binder -> LocalBind, type_expr -> TypeExpr);
+accessors!(FnParam, binder -> LocalBind, type_expr -> TypeExpr, default_value -> Expr);
 accessors!(PureBlock, tail -> Expr);
 iterators!(PureBlock, bindings -> Let);
 
