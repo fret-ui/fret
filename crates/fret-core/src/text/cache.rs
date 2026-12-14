@@ -3145,7 +3145,13 @@ mod tests {
     };
 
     // The Inter numeric glyph subset retains its variable axes and OpenType features.
-    const INTER_VARIABLE: &[u8] = include_bytes!("testdata/InterVariable-subset.ttf");
+    fn inter_variable_font() -> Vec<u8> {
+        std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/InterVariable-subset.ttf"
+        ))
+        .unwrap()
+    }
 
     #[test]
     fn masked_layout_entries_keep_only_display_and_byte_boundaries() {
@@ -3453,8 +3459,9 @@ mod tests {
     fn tnum_and_proportional_counters_match_parley_bypass_on_inter() {
         let mut cache = TextLayoutCache::new();
         let mut parley = TextLayoutCache::new();
+        let inter_variable = inter_variable_font();
         for cache in [&mut cache, &mut parley] {
-            assert_eq!(cache.register_font_bytes(INTER_VARIABLE), 1);
+            assert_eq!(cache.register_font_bytes(&inter_variable), 1);
         }
         let mut tree = UiTree::new();
         let id = tree.spawn(NodeKind::Text("".into()), NodeStyle::default());
