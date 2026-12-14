@@ -176,7 +176,7 @@ fn main() {
         surface.mounted().unwrap().tag(node) == Some(DATA_GRID_TAG.tag)
     });
     let controller = &mut tables.get_mut(table).unwrap().table;
-    assert_eq!(controller.row_height(), 24.);
+    assert_eq!(controller.row_height(), 28.);
     controller
         .set_columns(vec![ColumnDef::new("name", 160.)])
         .unwrap();
