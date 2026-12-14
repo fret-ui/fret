@@ -13,7 +13,7 @@ skin SegmentSkin(invalid: Bool = false) {
     align_y: .center
     pad_x: $AppTokens.space.sm
     pad_y: $AppTokens.space.xs
-    radius: $AppTokens.radius.md - 4px
+    radius: $AppTokens.radius.md - 4dp
     color: $AppTokens.text.primary
     border: { width: 1px, color: #00000000 }
     @transition(prop: .bg, duration: 80ms, curve: .ease_out)

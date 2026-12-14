@@ -188,6 +188,12 @@ export component Fixture() {
     );
     let trigger_text = keyed(&ui, "select_value");
     let option_text = ui.tree.children(first)[0];
+    let option_bounds = ui.tree.bounds(first).unwrap();
+    assert!(option_bounds.x - rect.x >= 4.0, "left option inset");
+    assert!(
+        rect.x + rect.width - option_bounds.x - option_bounds.width >= 4.0,
+        "right option inset"
+    );
     let (x, option_x) = (
         ui.tree.bounds(trigger_text).unwrap().x,
         ui.tree.bounds(option_text).unwrap().x,
@@ -351,6 +357,22 @@ export component Fixture() {
     );
     ui.pump(Duration::ZERO).unwrap();
     let button = |label| Finder::Role(SemanticsRole::Button).and(Finder::Label(label));
+    let [nav] = Finder::Role(SemanticsRole::Navigation)
+        .and(Finder::Label("Pagination"))
+        .find(&ui.snapshot())
+        .try_into()
+        .unwrap();
+    let [previous] = button("Previous").find(&ui.snapshot()).try_into().unwrap();
+    let [next] = button("Next").find(&ui.snapshot()).try_into().unwrap();
+    let [page_one] = button("Page 1").find(&ui.snapshot()).try_into().unwrap();
+    let status = keyed(&ui, "pagination_page");
+    let previous = ui.tree.parent(previous).unwrap();
+    let page_buttons = ui.tree.parent(page_one).unwrap();
+    let next = ui.tree.parent(next).unwrap();
+    assert_eq!(
+        ui.tree.children(nav),
+        &[previous, page_buttons, next, status]
+    );
     let assert_page = |ui: &FretTester, label, status: &str| {
         let [current] = button(label).find(&ui.snapshot()).try_into().unwrap();
         assert_eq!(
@@ -405,6 +427,7 @@ export component Fixture() {
     assert!(ui.store.set(show_pages, false.into()));
     ui.pump(Duration::ZERO).unwrap();
     assert!(button("Page 3").find(&ui.snapshot()).is_empty());
+    assert_eq!(ui.tree.children(nav), &[previous, status, next]);
     assert_eq!(
         ui.tree
             .text_content(keyed(&ui, "pagination_page"))

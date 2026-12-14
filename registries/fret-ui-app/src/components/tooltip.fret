@@ -32,7 +32,7 @@ component HoverTrigger(label: String, attached: Bool) {
 }
 
 component TooltipCaption(label: String) {
-    Icon(glyph: $Icons.info, size: 14px, color: $AppTokens.text.muted, a11y: .decorative)
+    Icon(glyph: $Icons.info, size: 14dp, color: $AppTokens.text.muted, a11y: .decorative)
     text(label, selectable: false)
 }
 

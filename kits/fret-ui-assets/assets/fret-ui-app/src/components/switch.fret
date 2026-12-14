@@ -12,6 +12,11 @@ export component Switch(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Switch {
     let high_contrast = $env.prefers_high_contrast || $AppTokens.border.strong == $AppTokens.text.primary
+    let track_width = 34dp
+    let thumb_size = 14dp
+    let track_padding = 2dp
+    let track_border = 1px
+    let thumb_travel = track_width - thumb_size - 2 * (track_padding + track_border)
     row &trigger(
         key: "switch",
         w: .fit,
@@ -45,12 +50,13 @@ export component Switch(
         text(label, selectable: false) as export part label: Skin<Paint, Typography>
         row &track(
             key: "switch_track",
-            w: 34px,
-            h: 20px,
-            pad: 2px,
+            w: track_width,
+            h: 20dp,
+            pad: track_padding,
+            align_y: .center,
             radius: $AppTokens.radius.pill,
             bg: $AppTokens.surface.input,
-            border: { width: 1px, color: $AppTokens.border.strong },
+            border: { width: track_border, color: $AppTokens.border.strong },
             a11y: .decorative,
             hit: .none,
         ) as export part track: Skin<Paint> @visual_from(&trigger, .checked) {
@@ -60,8 +66,8 @@ export component Switch(
             }
             frame(
                 key: "switch_thumb",
-                w: 14px,
-                h: 14px,
+                w: thumb_size,
+                h: thumb_size,
                 radius: $AppTokens.radius.pill,
                 bg: $AppTokens.text.muted,
                 transform: { x: 0px },
@@ -71,8 +77,8 @@ export component Switch(
                 as export part thumb: Skin<Paint>
                 @visual_from(&trigger, .checked)
                 @transition(prop: .x, duration: 120ms, curve: .ease_out) {
-                when .checked { bg: $AppTokens.text.on_selection; transform: { x: 14px } }
-                when .rtl && .checked { transform: { x: -14px } }
+                when .checked { bg: $AppTokens.text.on_selection; transform: { x: thumb_travel } }
+                when .rtl && .checked { transform: { x: 0dp - thumb_travel } }
             }
         }
     }

@@ -38,7 +38,7 @@ export(package) fn status_border(tone: StatusTone) -> Color {
 
 export component StatusIcon(
     tone: StatusTone = .Info,
-    size: Length = 16px,
+    size: Length = 16dp,
     margin_top: Length = 0px,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
@@ -84,9 +84,9 @@ export component Badge(
     ) as export part root: Skin<Paint, Typography> {
         slot prefix {
             if dot {
-                frame(w: 6px, h: 6px, radius: 3px, bg: status_ink(tone), a11y: .decorative)
+                frame(w: 6dp, h: 6dp, radius: 3dp, bg: status_ink(tone), a11y: .decorative)
             } else if match tone { .Info | .Success | .Warning | .Danger => true, _ => false } {
-                StatusIcon(tone: tone, size: 12px) as export part icon = icon
+                StatusIcon(tone: tone, size: 12dp) as export part icon = icon
             }
         }
         text(label, selectable: false) as export part label: Skin<Paint, Typography>

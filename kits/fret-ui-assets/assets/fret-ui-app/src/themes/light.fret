@@ -44,7 +44,7 @@ export tokens AppTokens as app {
         focus: Color = #555555
     }
     focus {
-        halo_width: Length = 3px
+        halo_width: Length = 3dp
         halo_alpha: Ratio = 0.24
         button_offset: Length = 0px
     }
@@ -88,7 +88,7 @@ export tokens AppTokens as app {
         modal: Color = #0000007A
     }
     overlay {
-        blur: Length = 8px
+        blur: Length = 8dp
     }
     control {
         disabled_fill_mix: Ratio = 0.22
@@ -96,20 +96,20 @@ export tokens AppTokens as app {
     }
     space {
         hairline: Length = 1px
-        xs: Length = 4px
-        sm: Length = 8px
-        md: Length = 12px
-        lg: Length = 16px
-        xl: Length = 24px
+        xs: Length = 4dp
+        sm: Length = 8dp
+        md: Length = 12dp
+        lg: Length = 16dp
+        xl: Length = 24dp
     }
     radius {
-        xs: Length = 4px
-        sm: Length = 6px
-        md: Length = 8px
-        lg: Length = 10px
-        xl: Length = 14px
-        "2xl": Length = 16px
-        pill: Length = 999px
+        xs: Length = 4dp
+        sm: Length = 6dp
+        md: Length = 8dp
+        lg: Length = 10dp
+        xl: Length = 14dp
+        "2xl": Length = 16dp
+        pill: Length = 999dp
     }
     font {
         ui: String = "Inter Variable"

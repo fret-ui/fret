@@ -6,7 +6,7 @@ import { AppTextSkin } from "./button.fret"
 import { Icon, Icons } from "@fret_ui/icons"
 
 skin ProgressTrackSkin {
-    h: 6px
+    h: 6dp
     radius: $AppTokens.radius.pill
     bg: $AppTokens.surface.elevated
     overflow: .clip
@@ -99,7 +99,7 @@ export component Progress(
 
 export component Spinner(
     label: String = "Loading",
-    size: Length = 16px,
+    size: Length = 16dp,
     color: Color = $AppTokens.accent.brand,
     show_label: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
@@ -208,7 +208,7 @@ export component SparkBar(
         aria_valuenow: fraction * 100.0,
         aria_valuetext: reading,
     ) as export part root: Skin<Paint, Typography> {
-        row(w: bar_width * 1px, skin: ProgressTrackSkin, a11y: .decorative)
+        row(w: bar_width * 1dp, skin: ProgressTrackSkin, a11y: .decorative)
             as export part track: Skin<Paint> {
             frame(
                 w: pct(fraction * 100.0),
@@ -263,7 +263,7 @@ export component CapacityMeter(
             for tick in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20] key tick {
                 frame(
                     w: 1fr,
-                    h: 12px,
+                    h: 12dp,
                     radius: 2px,
                     bg: tick <= fraction * 20.0 ? ink : $AppTokens.surface.elevated,
                     a11y: .decorative,

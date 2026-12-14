@@ -9,8 +9,8 @@ use fret_test::{Finder, FretTester, check_a11y_invariants};
 
 gpu_only! { use super::pixels; }
 use super::{
-    ScaleContext, assert_glyph_text, bounds, center, corners, glyph_outline, glyphs_in, mount,
-    mount_with_declarations, part_in, quad, settle, strictly_contains, visual,
+    SCALE, ScaleContext, assert_glyph_text, bounds, center, corners, glyph_outline, glyphs_in,
+    mount, mount_with_declarations, part_in, quad, settle, strictly_contains, visual,
 };
 use crate::{craft_harness::only, fixtures::keyed, palette::registry_palette};
 
@@ -53,7 +53,7 @@ DataGrid(key: "data_grid", viewport_height: 56, tile_width: 106, w: 264px) {
         let grid = bounds(&ui, "data_grid");
         let panels = [table, grid].map(|panel| {
             let radius = quad(&ui, panel).2.unwrap().corners.top_left;
-            assert_eq!(radius, 10.0, "{theme}");
+            assert_eq!(radius, 10.0 * SCALE, "{theme}");
             (panel, corners(panel, radius))
         });
         let labels = [
@@ -101,7 +101,8 @@ DataGrid(key: "data_grid", viewport_height: 56, tile_width: 106, w: 264px) {
         }
         for tile in ["tile_a", "tile_b"] {
             let tile = bounds(&ui, tile);
-            assert!(tile.x >= grid.x + 9.0 && tile.y >= grid.y + 9.0);
+            let grid_inset = 8.0 * SCALE + 1.0;
+            assert!(tile.x >= grid.x + grid_inset && tile.y >= grid.y + grid_inset);
             assert_eq!(grid.intersection(tile), Some(tile));
         }
         assert_eq!(
@@ -198,7 +199,11 @@ frame(w: 220px) {
     let switch = keyed(&app, "switch");
     let track = visual(&app, part_in(&app, switch, "track"));
     let thumb = visual(&app, part_in(&app, switch, "thumb"));
-    assert!(thumb.x > track.x && thumb.x + thumb.width < center(track)[0] + 1.0);
+    assert!(
+        thumb.x > track.x && thumb.x + thumb.width < center(track)[0] + 1.0,
+        "checked RTL thumb {thumb:?} inside track {track:?}"
+    );
+    assert_eq!(thumb.x - track.x, 2.0 * SCALE + 1.0);
     assert_eq!(track.intersection(thumb), Some(thumb));
     assert_eq!(center(thumb)[1], center(track)[1]);
     let trigger = keyed(&app, "select_trigger");
@@ -306,7 +311,7 @@ Breadcrumb(key: "breadcrumb", items: [{ id: 1u64, label: "Assets" }, { id: 2u64,
 cpu_only! {
     use fret_core::{InputEvent, Modifiers, input::PointerId, layout::OverscrollBehavior};
     use fret_test::golden::CpuGoldenRenderer;
-    use super::{SCALE, SIZE, contains_ink, content, mount_fixture, text_glyphs_with_clip};
+    use super::{SIZE, contains_ink, content, mount_fixture, text_glyphs_with_clip};
     use crate::cpu_preview;
     include!("layout_cpu.rs");
 }

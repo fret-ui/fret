@@ -129,10 +129,10 @@ component EdgePanel(
         },
     ) as export part content: Skin<Paint, Typography> {
         if swipe {
-            frame(w: 100%, h: 24px, hit: .opaque) as export part handle: Skin<Paint> {
+            frame(w: 100%, h: 24dp, hit: .opaque) as export part handle: Skin<Paint> {
                 frame(
-                    w: 36px,
-                    h: 4px,
+                    w: 36dp,
+                    h: 4dp,
                     anchor: .center,
                     bg: $AppTokens.border.strong,
                     radius: $AppTokens.radius.pill,

@@ -68,9 +68,9 @@ export component Slider<T>(
         ) {
             // Base uses the track's cross-axis size for the fill and centers thumbs on it.
             stack(
-                w: vertical ? 5px : 100%,
-                h: vertical ? 100% : 5px,
-                hit_slop: 8px,
+                w: vertical ? 5dp : 100%,
+                h: vertical ? 100% : 5dp,
+                hit_slop: 8dp,
                 anchor: .center,
             ) as export part track: Skin<Paint> {
                 frame(
@@ -99,8 +99,8 @@ export component Slider<T>(
                 }
                 frame(
                     key: "slider_thumb",
-                    w: 16px,
-                    h: 20px,
+                    w: 16dp,
+                    h: 20dp,
                     skin: SliderThumbSkin(invalid: aria_invalid),
                     hit: .opaque,
                     anchor: .center,
@@ -110,8 +110,8 @@ export component Slider<T>(
                 if range {
                     frame(
                         key: "slider_upper_thumb",
-                        w: 16px,
-                        h: 20px,
+                        w: 16dp,
+                        h: 20dp,
                         skin: SliderThumbSkin(invalid: aria_invalid),
                         hit: .opaque,
                         anchor: .center,

@@ -7,6 +7,8 @@ import { Icons } from "@fret_ui/icons"
 
 import { AppTextSkin, Button, PressButton } from "./button.fret"
 
+enum PaginationTail { Next, Status }
+
 fn page_window(current: Int, last: Int) -> List<Int> {
     last <= 7 ? [1, 2, 3, 4, 5, 6, 7] : current <= 4 ? [1, 2, 3, 4, 5, -2, last] : current >= last - 3 ? [
         1,
@@ -32,6 +34,7 @@ export component Pagination(
 ) {
     let last_page = max(0, page_count)
     let current_page = last_page > 0 ? clamp(1, normalized_page ?? page, last_page) : 0
+    let tail: List<PaginationTail> = show_pages ? [.Next, .Status] : [.Status, .Next]
     flow(
         dir: .row,
         wrap: true,
@@ -52,39 +55,14 @@ export component Pagination(
         ) as export part previous = trigger {
             on activate => emit write_intent(page, current_page - 1)
             fill prefix {
-                icon($Icons.chevron_left, size: 14px, a11y: .decorative) {
-                    when .rtl { transform: { scale_x: -1.0 } }
-                }
-            }
-        }
-        text(
-            f"{current_page} / {last_page}",
-            key: "pagination_page",
-            role: .status,
-            a11y_live: .polite,
-            color: $AppTokens.text.secondary,
-            font_numeric: .tabular,
-            direction: .ltr,
-            selectable: false,
-        ) as export part page: Skin<Paint, Typography>
-        Button(
-            label: next_label,
-            variant: .Outline,
-            size: .Sm,
-            disabled: current_page >= last_page || disabled,
-        ) as export part next = trigger {
-            on activate => emit write_intent(page, current_page + 1)
-            fill suffix {
-                icon($Icons.chevron_right, size: 14px, a11y: .decorative) {
-                    when .rtl { transform: { scale_x: -1.0 } }
-                }
+                icon($Icons.chevron_left, size: 14dp, mirror_rtl: true, a11y: .decorative)
             }
         }
         if show_pages && last_page > 1 {
             row(gap: $AppTokens.space.xs, align_y: .center) {
                 for destination in page_window(current_page, last_page) key destination {
                     if destination < 0 {
-                        text("…", key: "pagination_ellipsis", selectable: false, aria_hidden: true)
+                        text("…", key: "pagination_ellipsis", selectable: false, a11y: .decorative)
                     } else if destination <= last_page {
                         PressButton(
                             label: f"{destination}",
@@ -105,6 +83,32 @@ export component Pagination(
                         }
                     }
                 }
+            }
+        }
+        for item in tail key item {
+            if item == .Next {
+                Button(
+                    label: next_label,
+                    variant: .Outline,
+                    size: .Sm,
+                    disabled: current_page >= last_page || disabled,
+                ) as export part next = trigger {
+                    on activate => emit write_intent(page, current_page + 1)
+                    fill suffix {
+                        icon($Icons.chevron_right, size: 14dp, mirror_rtl: true, a11y: .decorative)
+                    }
+                }
+            } else {
+                text(
+                    f"{current_page} / {last_page}",
+                    key: "pagination_page",
+                    role: .status,
+                    a11y_live: .polite,
+                    color: $AppTokens.text.secondary,
+                    font_numeric: .tabular,
+                    direction: .ltr,
+                    selectable: false,
+                ) as export part page: Skin<Paint, Typography>
             }
         }
     }

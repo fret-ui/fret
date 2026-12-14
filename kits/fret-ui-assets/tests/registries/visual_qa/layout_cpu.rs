@@ -64,11 +64,13 @@ InputGroup(prefix_text: "Ågj", suffix_text: "Hg", w: 340px) {
 "#,
         DataStore::new(),
     );
+    let mut viewport =
+        fret_core::layout::ViewportMetrics::new(SIZE.map(|dimension| dimension as f32));
+    viewport.root_font_size *= SCALE;
+    ui.set_viewport(viewport);
     settle(&mut ui);
     let group = keyed(&ui, "input_group");
     let original_height = visual(&ui, group).height;
-    let mut viewport =
-        fret_core::layout::ViewportMetrics::new(SIZE.map(|dimension| dimension as f32));
     viewport.root_font_size *= 2.0;
     ui.set_viewport(viewport);
     settle(&mut ui);
@@ -110,23 +112,26 @@ fn avatar_scrub_handle_and_log_detail_scale_without_clipping_at_double_text_scal
         r#"Avatar(label: "Ada Lovelace", initials: "AL")"#,
         DataStore::new(),
     );
+    let mut viewport =
+        fret_core::layout::ViewportMetrics::new(SIZE.map(|dimension| dimension as f32));
+    let mut app_viewport = viewport;
+    app_viewport.root_font_size *= SCALE;
+    app_ui.set_viewport(app_viewport);
     settle(&mut app_ui);
     let avatar = only(
         &app_ui,
         Finder::Label("Ada Lovelace").and(Finder::Role(SemanticsRole::Image)),
     );
-    assert_eq!(visual(&app_ui, avatar).width, 32.0);
-    assert_eq!(visual(&app_ui, avatar).height, 32.0);
+    assert_eq!(visual(&app_ui, avatar).width, 32.0 * SCALE);
+    assert_eq!(visual(&app_ui, avatar).height, 32.0 * SCALE);
 
-    let mut viewport =
-        fret_core::layout::ViewportMetrics::new(SIZE.map(|dimension| dimension as f32));
-    viewport.root_font_size *= 2.0;
-    app_ui.set_viewport(viewport);
+    app_viewport.root_font_size *= 2.0;
+    app_ui.set_viewport(app_viewport);
     settle(&mut app_ui);
 
     let scaled_avatar = visual(&app_ui, avatar);
-    assert_eq!(scaled_avatar.width, 64.0);
-    assert_eq!(scaled_avatar.height, 64.0);
+    assert_eq!(scaled_avatar.width, 64.0 * SCALE);
+    assert_eq!(scaled_avatar.height, 64.0 * SCALE);
     let avatar_glyphs: Vec<_> = text_glyphs_with_clip(&app_ui).collect();
     assert_glyph_text(
         &app_ui,
@@ -189,6 +194,7 @@ export component Fixture() {{
     assert_eq!(handle_1x.width, 24.0);
     assert_eq!(detail_1x.height, 32.0);
 
+    viewport.root_font_size *= 2.0;
     studio_ui.set_viewport(viewport);
     settle(&mut studio_ui);
     let handle_2x = visual(&studio_ui, handle);

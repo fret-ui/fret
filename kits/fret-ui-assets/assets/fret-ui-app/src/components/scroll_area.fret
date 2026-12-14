@@ -59,17 +59,17 @@ export component ScrollArea(
         if orientation != "horizontal" {
             frame(
                 key: "scroll_area_track",
-                w: 8px,
-                h: orientation == "both" ? 100% - 8px : 100%,
+                w: 8dp,
+                h: orientation == "both" ? 100% - 8dp : 100%,
                 anchor: .top_end,
                 hit: .opaque,
                 skin: ScrollTrackSkin,
             ) as export part vertical_track: Skin<Paint> {
                 frame(
                     key: "scroll_area_thumb",
-                    w: 6px,
-                    h: 18px,
-                    hit_slop: 8px,
+                    w: 6dp,
+                    h: 18dp,
+                    hit_slop: 8dp,
                     skin: ScrollThumbSkin,
                     a11y_label: label,
                 ) as export part vertical_thumb: Skin<Paint>
@@ -78,17 +78,17 @@ export component ScrollArea(
         if orientation != "vertical" {
             frame(
                 key: "scroll_area_horizontal_track",
-                w: orientation == "both" ? 100% - 8px : 100%,
-                h: 8px,
+                w: orientation == "both" ? 100% - 8dp : 100%,
+                h: 8dp,
                 anchor: .bottom_start,
                 hit: .opaque,
                 skin: ScrollTrackSkin,
             ) as export part horizontal_track: Skin<Paint> {
                 frame(
                     key: "scroll_area_horizontal_thumb",
-                    w: 18px,
-                    h: 6px,
-                    hit_slop: 8px,
+                    w: 18dp,
+                    h: 6dp,
+                    hit_slop: 8dp,
                     skin: ScrollThumbSkin,
                     a11y_label: label,
                 ) as export part horizontal_thumb: Skin<Paint>

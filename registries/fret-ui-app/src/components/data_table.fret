@@ -41,7 +41,7 @@ export skin TableCellSkin {
     when .hover && !.selected { bg: $AppTokens.surface.hover }
 }
 
-fn table_row_extent(row_height: Int) -> Length = max(1, row_height) * 1px
+fn table_row_extent(row_height: Int) -> Length = max(1, row_height) * 1dp
 
 component TableViewport(
     row_height: Int,
@@ -51,7 +51,7 @@ component TableViewport(
     scroll_view(
         key: "data_table_viewport",
         w: 100%,
-        h: viewport_height * 1px,
+        h: viewport_height * 1dp,
         ...root,
         axis: .y,
         row_height: table_row_extent(row_height),
@@ -177,7 +177,7 @@ export component DataTable(
                             if rows == null {
                                 frame(
                                     key: "data_table_resize",
-                                    w: 8px,
+                                    w: 8dp,
                                     h: 100%,
                                     cursor: .col_resize,
                                     hit: .opaque,
@@ -201,9 +201,9 @@ export component DataTable(
                         gap: $AppTokens.space.xs,
                         aria_busy: true,
                     ) as export part loading: Skin<Paint> {
-                        Skeleton(h: 18px)
-                        Skeleton(w: 86%, h: 18px)
-                        Skeleton(w: 72%, h: 18px)
+                        Skeleton(h: 18dp)
+                        Skeleton(w: 86%, h: 18dp)
+                        Skeleton(w: 72%, h: 18dp)
                     }
                 }
             } else if empty {

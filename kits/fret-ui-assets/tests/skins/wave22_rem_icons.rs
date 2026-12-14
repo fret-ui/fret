@@ -66,6 +66,54 @@ fn registered_svg_icons_keep_the_canonical_stroke_width() {
 }
 
 #[test]
+fn icon_component_preserves_stroke_weight_at_one_and_two_density() {
+    let mut ui = mount(
+        r#"@fret(1)
+
+import { Icon, Icons } from "@fret_ui/icons"
+
+export component Fixture() {
+    row(gap: 4dp) {
+        Icon(glyph: $Icons.plus, key: "default")
+        Icon(glyph: $Icons.plus, size: 24dp, key: "logical")
+        Icon(glyph: $Icons.plus, size: 16px, key: "pixel")
+        Icon(glyph: $Icons.plus, size: 1px, key: "pixel_minimum")
+        Icon(glyph: $Icons.plus, size: 16px, stroke_width: 1px, key: "override")
+    }
+}
+"#
+        .into(),
+        [240.0, 64.0],
+    );
+    for density in [1.0, 2.0, 1.0] {
+        ui.set_scale_factor(density).unwrap();
+        ui.pump(Duration::ZERO).unwrap();
+        for (key, size, width) in [
+            ("default", 16.0 * density, 2.25),
+            ("logical", 24.0 * density, 1.5),
+            ("pixel", 16.0, 2.25),
+            ("pixel_minimum", 1.0, 36.0),
+            ("override", 16.0, 1.0),
+        ] {
+            let node = ui.tree.find_by_key(ui.root(), key).unwrap();
+            let layout = ui.tree.content_bounds(node).unwrap();
+            assert_eq!([layout.width, layout.height], [size; 2], "{key}");
+            let Some(NodeKind::Icon(icon)) = ui.tree.kind(node) else {
+                panic!("{key} must mount as a vector icon");
+            };
+            let [path] = icon.paths() else {
+                panic!("{key} must have one SVG path");
+            };
+            assert_eq!(
+                path.style,
+                IconStyle::Stroke { width },
+                "{key} at {density}x"
+            );
+        }
+    }
+}
+
+#[test]
 fn official_font_tokens_scale_the_painted_component_text() {
     const VIEWPORT: [f32; 2] = [240.0, 768.0];
 

@@ -29,15 +29,15 @@ export component EmptyState(
     ) as export part root: Skin<Paint, Typography> {
         if let glyph = icon {
             frame(
-                w: 40px,
-                h: 40px,
+                w: 40dp,
+                h: 40dp,
                 radius: $AppTokens.radius.md,
                 bg: $AppTokens.surface.elevated,
                 a11y: .decorative,
             ) as export part icon: Skin<Paint> {
                 Icon(
                     glyph: glyph,
-                    size: 20px,
+                    size: 20dp,
                     color: $AppTokens.text.muted,
                     anchor: .center,
                     a11y: .decorative,

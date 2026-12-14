@@ -59,7 +59,7 @@ export component DateTimePicker(
                 ) as export part time_error: Skin<Paint, Typography>
             }
         }
-        CalendarBody(view: view.calendar, w: clamp(0dp, 100%, 352px)) {
+        CalendarBody(view: view.calendar, w: clamp(0dp, 100%, 352dp)) {
             export part grid = grid
             export part week = week
             export part day = day

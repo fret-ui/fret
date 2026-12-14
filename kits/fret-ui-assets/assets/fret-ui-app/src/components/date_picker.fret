@@ -29,7 +29,7 @@ export component DatePicker(
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::DatePicker {
     event dismiss()
-    col &host(w: clamp(0dp, 100%, 352px), gap: $AppTokens.space.xs, ...root)
+    col &host(w: clamp(0dp, 100%, 352dp), gap: $AppTokens.space.xs, ...root)
         as export part root: Skin<Paint>
         @portal_host(space: .local, clip: .surface, modal: .surface) {
         text(label, selectable: false)
@@ -52,7 +52,7 @@ export component DatePicker(
             ) as export part trigger: Skin<Paint> {
                 icon(
                     $Icons.chevron_down,
-                    size: 16px,
+                    size: 16dp,
                     color: $AppTokens.text.secondary,
                     a11y: .decorative,
                 ) @visual_from(&picker_trigger, .disabled) {
@@ -71,7 +71,7 @@ export component DatePicker(
             ) as export part error: Skin<Paint, Typography>
         }
         col(
-            w: clamp(0dp, 352px, 100vw),
+            w: clamp(0dp, 352dp, 100vw),
             skin: [OverlaySurfaceSkin, PopupMotionSkin],
             open: view.open,
             layer: .popover,
