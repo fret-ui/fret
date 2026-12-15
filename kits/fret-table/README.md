@@ -11,6 +11,16 @@ Headless data tables, tree tables, column management, selection, and two-axis vi
 
 Register `DATA_TABLE_TAG` when compiling and mounting a `data_table` surface, forward mount deltas through `Tables::apply_delta`, and bind visual row/header content in response to `TableNodeChange` callbacks.
 
+## Examples
+
+Run the standalone headless table showcase ([table_showcase.rs](examples/table_showcase.rs)) to see TreeGrid sorting and filtering (`PreserveExpansion`), root grouping, column facets, collapsed group and footer aggregates, multi-level headers, pinned columns, sticky group headers, variable row heights, direct `Table::engine()` inspection, and bounded TSV/CSV export:
+
+```sh
+cargo run --manifest-path kits/Cargo.toml -p fret-table --example table_showcase
+```
+
+For a mounted GPU skin example combining `Tables` and `GridMounts`, see the [component gallery](../../crates/fret-host/examples/gallery.rs) (`cargo run --release -p fret-host --example gallery`).
+
 ## License
 
 Dual-licensed under Apache-2.0 or MIT.

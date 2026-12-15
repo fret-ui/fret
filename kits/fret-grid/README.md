@@ -118,3 +118,13 @@ empty cell. A reorder within one matrix can also swap occupied cells.
 
 For grids registered in one `GridMounts`, call `GridMounts::apply_drop` with the
 origin and destination root nodes.
+
+## Examples
+
+Run the standalone headless grid showcase ([grid_showcase.rs](examples/grid_showcase.rs)) to see both responsive categorized asset-browser flow (sticky category headers, marquee selection, viewport lane reflow, selection retention) and sparse 2D matrix mode (variable band heights/widths, scroll compensation on band resize, offscreen cell pinning):
+
+```sh
+cargo run --manifest-path kits/Cargo.toml -p fret-grid --example grid_showcase
+```
+
+For mounted GPU skin examples using `GridMounts`, see the [component gallery](../../crates/fret-host/examples/gallery.rs) (`cargo run --release -p fret-host --example gallery`) and the [3D editor](../../crates/fret-host/examples/editor.rs) (`cargo run --release -p fret-host --example editor`).
