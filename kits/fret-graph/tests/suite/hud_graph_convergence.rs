@@ -1,5 +1,6 @@
 use std::{convert::Infallible, fs, path::Path, sync::Arc, time::Duration};
 
+use fret_core::input::CaptureRequest;
 use fret_core::{
     ActionId, ActiveInputDevice, EditPhase, FocusMode, GestureCollector, GestureDelivery,
     GestureEvent, GestureId, GestureRegistration, GestureSpec, InputDeviceId, InputEvent,
@@ -472,12 +473,12 @@ impl PlayInEditor {
                     .tree
                     .pointer_capture_for_device(seq.key.device, pointer)
                     .unwrap();
-                assert!(self.ui.tree.capture_gesture_edit_pointer(
-                    sample.gesture,
-                    sample.candidate,
-                    capture,
-                    PointerLockCursor::Visible
-                ));
+                assert!(
+                    self.ui.tree.capture_pointer(
+                        CaptureRequest::gesture_edit(sample.gesture, sample.candidate, capture)
+                            .with_lock_cursor(PointerLockCursor::Visible)
+                    )
+                );
                 GraphInput::Press {
                     pointer,
                     button,

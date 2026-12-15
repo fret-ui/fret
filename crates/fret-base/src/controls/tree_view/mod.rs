@@ -7,6 +7,7 @@ mod rename;
 mod row_pool;
 mod swipe;
 
+use crate::controls::props::TypedProps;
 use std::{
     fmt,
     iter::successors,
@@ -36,7 +37,7 @@ use super::{BaseRuntime, RoutedInput, collection::row_keys, rtl, within};
 use crate::{
     ControlId, ControlKind, ControlPartSpec, ControlSpec, EditKey, EditOrigin,
     PartCardinality as Count, PartId, PortKind, RowKey, Typeahead,
-    controls::{Behavior, drag_number::length_px_or_scalar},
+    controls::Behavior,
     fuzzy::FuzzyMatch,
     projector::activation,
     registry::{CONTENT, INPUT, ITEM, TRIGGER, action_port, project, schema_parts, value_ports},
@@ -502,8 +503,8 @@ impl TreeView {
         }
     }
 
-    pub(crate) fn configure(&mut self, prop: impl Fn(&str) -> UiValue) {
-        self.multiple = prop("selection-mode").as_str() == Some("multiple");
+    pub(crate) fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
+        self.multiple = prop.smol_str("selection-mode").as_deref() == Some("multiple");
         let mode = if self.multiple {
             SelectionMode::Multiple
         } else {
@@ -514,15 +515,12 @@ impl TreeView {
             self.selection_stamp = None;
             self.pending_cursor = None;
         }
-        self.activate_on_click = prop("activate-on-click") == UiValue::Bool(true);
-        self.swipe_toggle = prop("swipe-toggle") == UiValue::Bool(true);
-        let height = row_height(Some(&prop("row-height")));
-        let indentation = length_px_or_scalar(&prop("indentation"))
-            .map(|value| value as f32)
-            .filter(|value| value.is_finite() && *value >= 0.0)
-            .unwrap_or_default();
-        let drag_kind = prop("drag-kind")
-            .as_i64()
+        self.activate_on_click = prop.bool("activate-on-click", false);
+        self.swipe_toggle = prop.bool("swipe-toggle", false);
+        let height = row_height(Some(&prop.raw("row-height")));
+        let indentation = prop.nonnegative_pixels("indentation", 0.0);
+        let drag_kind = prop
+            .i64("drag-kind")
             .and_then(|value| u32::try_from(value).ok())
             .map(DragKindId)
             .filter(|kind| !matches!(*kind, DragKindId::DOCK | DragKindId::EXTERNAL_FILES));

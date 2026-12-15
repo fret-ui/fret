@@ -1,4 +1,5 @@
 use fret_core::behaviors::{Animation, KeyframeTrack, Layer, LayerKind, MotionProperty, Tooltip};
+use fret_core::input::CaptureRequest;
 use fret_core::input::{PointerCapture, PointerPhase};
 use fret_core::layout::{Display, FlexDirection, LayoutPass, Length, Overflow, ViewportMetrics};
 use fret_core::text::TextEditConfig;
@@ -269,8 +270,8 @@ fn opening_a_modal_retires_blocked_captures_without_touching_another_surface() {
         pointer_lock: false,
         ..first_capture
     };
-    assert!(tree.capture_pointer(first_capture));
-    assert!(tree.capture_pointer(second_capture));
+    assert!(tree.capture_pointer(CaptureRequest::pointer(first_capture)));
+    assert!(tree.capture_pointer(CaptureRequest::pointer(second_capture)));
     assert_eq!(tree.take_pointer_lock_request(), Some(true));
 
     tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
@@ -318,8 +319,8 @@ fn reparent_into_read_only_cancels_an_edit_capture_but_preserves_focus_and_selec
         pointer_lock: false,
         ..capture
     };
-    assert!(tree.capture_edit_pointer(capture));
-    assert!(tree.capture_pointer(view_capture));
+    assert!(tree.capture_pointer(CaptureRequest::edit(capture)));
+    assert!(tree.capture_pointer(CaptureRequest::pointer(view_capture)));
     assert_eq!(tree.take_pointer_lock_request(), Some(true));
     tree.append_child(readonly, editor).unwrap();
     assert_eq!(tree.pointer_capture(capture.id), None);

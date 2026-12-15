@@ -18,13 +18,13 @@ fn radial_angle_is_in_radians_and_distance_is_in_pixels() {
         UiValue::I64(-270),
         UiValue::U64(450),
     ] {
-        menu.configure(|name| match name {
+        menu.configure(TypedProps::new(|name: &str| match name {
             "start-angle" => angle.clone(),
             "deadzone" => UiValue::Length(fret_core::layout::Length::Px(16.0)),
             "drag-through" => UiValue::Bool(true),
             "confirm-radius" => UiValue::Length(fret_core::layout::Length::Px(64.0)),
             _ => UiValue::Null,
-        });
+        }));
         assert_eq!(menu.start_angle, std::f32::consts::FRAC_PI_2);
         assert_eq!(menu.deadzone, 16.0);
         assert_eq!(menu.confirm_radius, Some(64.0));

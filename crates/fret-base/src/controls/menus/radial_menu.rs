@@ -56,7 +56,12 @@ impl Menus {
         Some(items.into_iter().nth(index)?.node)
     }
 
-    fn set_radial_target(&mut self, surface: NodeId, seat: SeatId, target: Option<RadialAim>) {
+    pub(super) fn set_radial_target(
+        &mut self,
+        surface: NodeId,
+        seat: SeatId,
+        target: Option<RadialAim>,
+    ) {
         self.aims
             .retain(|aim| (aim.surface, aim.seat_stamp.seat) != (surface, seat));
         self.aims.extend(target);
@@ -74,14 +79,14 @@ impl BaseRuntime {
     pub(super) fn route_radial(&mut self, input: &mut RoutedInput<'_>) -> Option<bool> {
         let contact = input.pointer_contact();
         let mut lost = SmallVec::<[_; 2]>::new();
-        self.radials.retain(|&contact, &mut id| {
+        self.menus.radials.retain(|&contact, &mut id| {
             let Some(control) = self.controls.get(id) else {
                 return false;
             };
             let Behavior::Menus(menu) = &control.behavior else {
                 return false;
             };
-            let Some(session) = menu.pointer.filter(|session| session.contact == contact) else {
+            let Some(session) = menu.pointer.filter(|session| session.contact() == contact) else {
                 return false;
             };
             let keep = !session.matches_cancel(input.pointer_route())
@@ -101,24 +106,21 @@ impl BaseRuntime {
             .any(|(_, session)| session.matches_input(input.pointer_route()));
         let cancelled_drag = lost
             .iter()
-            .any(|(_, session)| session.surface == input.surface && session.seat() == input.seat);
+            .any(|(_, session)| session.surface() == input.surface && session.seat() == input.seat);
         for (id, session) in lost {
             let control = &mut self.controls[id];
             if let Behavior::Menus(menu) = &mut control.behavior {
                 menu.pointer = None;
             }
             session.release(input.tree, control.root);
-            self.clear_radial_aim(input.tree, id, session.surface, session.seat());
+            self.clear_radial_aim(input.tree, id, session.surface(), session.seat());
         }
         match *input.event {
             InputEvent::Cancel { seat, .. } => {
                 let cleared = self.clear_radial_surface(input.tree, input.surface, Some(seat));
                 return (cleared || cancelled_drag).then_some(true);
             }
-            InputEvent::WindowFocus(false) => {
-                self.clear_radial_surface(input.tree, input.surface, None);
-                return None;
-            }
+            InputEvent::WindowFocus(false) => return None,
             _ if lost_current && !matches!(input.event, InputEvent::PointerDown { .. }) => {
                 return Some(true);
             }
@@ -201,7 +203,7 @@ impl BaseRuntime {
             }
             return None;
         };
-        let id = self.radials.get(&contact).copied().or_else(|| {
+        let id = self.menus.radials.get(&contact).copied().or_else(|| {
             let (id, _) = self.target(input.tree, input.target?)?;
             (self.controls.get(id)?.spec.kind == ControlKind::RadialMenu).then_some(id)
         })?;
@@ -233,7 +235,7 @@ impl BaseRuntime {
                     Some(
                         self.register_control_gesture(
                             input.tree,
-                            lease.gesture?,
+                            lease.gesture()?,
                             id,
                             root,
                             GestureSpec::FreeDrag { slop: 0.0 },
@@ -253,7 +255,7 @@ impl BaseRuntime {
                 if let Behavior::Menus(menu) = &mut self.controls[id].behavior {
                     menu.pointer = Some(RadialPointer(lease));
                 }
-                self.radials.insert(contact, id);
+                self.menus.radials.insert(contact, id);
                 *point
             }
             InputEvent::PointerMove { point, .. } if session.is_some() => *point,
@@ -321,7 +323,7 @@ impl BaseRuntime {
                 .zip(vector)
                 .is_some_and(|(radius, [x, y])| x.hypot(y) > radius)
             && session
-                .and_then(|session| session.gesture)
+                .and_then(|session| session.gesture())
                 .and_then(|gesture| input.tree.gesture_arena().sequence(gesture))
                 .is_some_and(|sequence| sequence.max_excursion > 0.0)
             && chosen.is_some_and(|target| {
@@ -339,7 +341,7 @@ impl BaseRuntime {
             && let Behavior::Menus(menu) = &mut self.controls[id].behavior
             && let Some(session) = menu.pointer.take()
         {
-            self.radials.remove(&contact);
+            self.menus.radials.remove(&contact);
             session.release(input.tree, root);
         }
         self.set_radial_aim(input.tree, id, surface, seat, active);
@@ -368,21 +370,19 @@ impl BaseRuntime {
     ) {
         let seat = response.seat;
         self.reconcile_radial_routing(tree);
-        for (&(owner_seat, axis), press) in &mut self.radial_triggers {
+        for (&(owner_seat, axis), press) in &mut self.menus.radial_triggers {
             if press.owner.as_ref().is_some_and(|owner| {
                 owner.surface == surface
-                    && (matches!(event, InputEvent::WindowFocus(false))
-                        || owner_seat == seat
-                            && match event {
-                                InputEvent::PointerDown { .. } | InputEvent::Cancel { .. } => true,
-                                // Core resets the held axis when motion changes the active device.
-                                InputEvent::PointerMove { .. } => {
-                                    tree.active_input_device_for_seat(seat)
-                                        != ActiveInputDevice::Gamepad
-                                        || tree.gamepad_axis(seat, axis) < TRIGGER_RELEASE
-                                }
-                                _ => false,
-                            })
+                    && owner_seat == seat
+                    && match event {
+                        InputEvent::PointerDown { .. } | InputEvent::Cancel { .. } => true,
+                        // Core resets the held axis when motion changes the active device.
+                        InputEvent::PointerMove { .. } => {
+                            tree.active_input_device_for_seat(seat) != ActiveInputDevice::Gamepad
+                                || tree.gamepad_axis(seat, axis) < TRIGGER_RELEASE
+                        }
+                        _ => false,
+                    }
             }) {
                 press.owner = None;
             }
@@ -398,13 +398,14 @@ impl BaseRuntime {
         let key = (seat, axis);
         let seat_stamp = tree.seat_stamp(seat);
         if self
+            .menus
             .radial_triggers
             .get(&key)
             .is_some_and(|press| press.seat != seat_stamp)
         {
-            self.radial_triggers.remove(&key);
+            self.menus.radial_triggers.remove(&key);
         }
-        if value >= TRIGGER_PRESS && !self.radial_triggers.contains_key(&key) {
+        if value >= TRIGGER_PRESS && !self.menus.radial_triggers.contains_key(&key) {
             let owner = tree.focused_for_seat(seat).and_then(|node| {
                 let (id, _) = self.target(tree, node)?;
                 let control = &self.controls[id];
@@ -423,15 +424,17 @@ impl BaseRuntime {
                     focus_revision: tree.focus_revision_for_seat(seat),
                 })
             });
-            self.radial_triggers.insert(
+            self.menus.radial_triggers.insert(
                 key,
                 RadialTriggerPress {
                     seat: seat_stamp,
+                    surface,
                     owner,
                 },
             );
         } else if value < TRIGGER_RELEASE
             && let Some(owner) = self
+                .menus
                 .radial_triggers
                 .remove(&key)
                 .and_then(|press| press.owner)
@@ -458,18 +461,18 @@ impl BaseRuntime {
     }
 
     pub(in crate::runtime) fn reconcile_radial_routing(&mut self, tree: &mut UiTree) {
-        for (&(seat, _), press) in &mut self.radial_triggers {
-            if !tree.is_seat_stamp_live(press.seat)
-                || press.owner.as_ref().is_some_and(|owner| {
-                    self.controls.get(owner.id).is_none_or(|control| {
-                        !radial_control_route_allowed(tree, control, owner.surface, seat)
-                    })
+        self.menus.retire_missing_surfaces(tree);
+        for (&(seat, _), press) in &mut self.menus.radial_triggers {
+            if press.owner.as_ref().is_some_and(|owner| {
+                self.controls.get(owner.id).is_none_or(|control| {
+                    !radial_control_route_allowed(tree, control, owner.surface, seat)
                 })
-            {
+            }) {
                 press.owner = None;
             }
         }
         let revoked: SmallVec<[_; 4]> = self
+            .menus
             .radial_aims
             .iter()
             .flat_map(|(&(surface, seat), active)| {
@@ -718,13 +721,14 @@ impl BaseRuntime {
         seat: Option<SeatId>,
     ) -> bool {
         let keys: SmallVec<[_; 2]> = self
+            .menus
             .radial_aims
             .keys()
             .copied()
             .filter(|&(root, owner)| root == surface && seat.is_none_or(|seat| seat == owner))
             .collect();
         for &key @ (_, seat) in &keys {
-            for id in self.radial_aims.remove(&key).unwrap_or_default() {
+            for id in self.menus.radial_aims.remove(&key).unwrap_or_default() {
                 self.clear_radial_seat(tree, id, surface, seat);
             }
         }
@@ -738,7 +742,7 @@ impl BaseRuntime {
         surface: NodeId,
         seat: SeatId,
     ) {
-        for press in self.radial_triggers.values_mut().filter(|press| {
+        for press in self.menus.radial_triggers.values_mut().filter(|press| {
             press.seat.seat == seat
                 && press
                     .owner
@@ -775,14 +779,14 @@ impl BaseRuntime {
                 .any(|aim| (aim.surface, aim.seat_stamp.seat) == key))
         });
         if aimed {
-            let active = self.radial_aims.entry(key).or_default();
+            let active = self.menus.radial_aims.entry(key).or_default();
             if !active.contains(&id) {
                 active.push(id);
             }
-        } else if let Some(active) = self.radial_aims.get_mut(&key) {
+        } else if let Some(active) = self.menus.radial_aims.get_mut(&key) {
             active.retain(|owner| *owner != id);
             if active.is_empty() {
-                self.radial_aims.remove(&key);
+                self.menus.radial_aims.remove(&key);
             }
         }
     }
@@ -819,7 +823,7 @@ impl std::ops::Deref for RadialPointer {
 
 impl RadialPointer {
     pub(super) fn release(self, tree: &mut UiTree, root: NodeId) {
-        if self.owner.node == root {
+        if self.owner().node == root {
             self.0.release(tree);
         }
     }
@@ -828,7 +832,18 @@ impl RadialPointer {
 #[derive(Debug)]
 pub(in crate::runtime) struct RadialTriggerPress {
     seat: SeatStamp,
+    pub(super) surface: NodeId,
     owner: Option<RadialTriggerOwner>,
+}
+
+impl RadialTriggerPress {
+    pub(super) fn is_live(&self, tree: &UiTree) -> bool {
+        tree.kind(self.surface).is_some() && tree.is_seat_stamp_live(self.seat)
+    }
+
+    pub(super) fn retire_owner(&mut self, id: ControlId) {
+        self.owner.take_if(|owner| owner.id == id);
+    }
 }
 
 #[derive(Debug)]

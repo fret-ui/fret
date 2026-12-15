@@ -6,6 +6,7 @@ use fret_core::{
     UiValue, input::PointerPhase, semantics::SemanticsRole,
 };
 use fret_data::{DataStore, FieldKind, UiReflect, UiSchema, fret_schema};
+use fret_inspector::HistorySink;
 use fret_inspector::{
     DocumentId, InspectorController, InspectorTargets, ModelInspectorParts, ReflectedSink,
     TargetId, TargetRef,
@@ -819,7 +820,7 @@ fn mounted_hdr_picker_routes_per_target_channels_and_retires_stale_gestures() {
                     &ui.tree,
                     ui.mounted().unwrap(),
                     edit,
-                    &mut history.recording(&mut ReflectedSink(&mut targets)),
+                    &mut HistorySink::new(&mut history, &mut ReflectedSink(&mut targets)),
                 )
                 .unwrap();
             assert_eq!(result.is_some(), edit.phase == EditPhase::Commit);
@@ -934,7 +935,7 @@ fn mounted_hdr_picker_routes_per_target_channels_and_retires_stale_gestures() {
                         &ui.tree,
                         ui.mounted().unwrap(),
                         edit,
-                        &mut history.recording(&mut ReflectedSink(&mut targets)),
+                        &mut HistorySink::new(&mut history, &mut ReflectedSink(&mut targets)),
                     )
                     .unwrap()
                     .is_none()

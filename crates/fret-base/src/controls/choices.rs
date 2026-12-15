@@ -1,3 +1,4 @@
+use crate::controls::props::TypedProps;
 use std::time::Duration;
 
 use fret_core::{
@@ -22,7 +23,7 @@ use smallvec::SmallVec;
 
 use super::{
     BaseRuntime, PointerContact, collection::sync_selection_readback, input::RoutedInput,
-    next_roving, orientation, roving_keys, within,
+    next_roving, roving_keys, within,
 };
 use crate::{
     ControlEvent, ControlId, ControlInput, ControlKind, ControlPartSpec, ControlPortSpec,
@@ -405,11 +406,11 @@ struct SpacePress {
 
 impl SpacePress {
     fn is_for(&self, surface: NodeId, seat: SeatId) -> bool {
-        self.lease.surface == surface && self.lease.seat() == seat
+        self.lease.surface() == surface && self.lease.seat() == seat
     }
 
     fn held(&self, tree: &UiTree, control: &ControlState) -> bool {
-        tree.control_space_pressed_for_seat(self.lease.seat(), self.lease.owner.node)
+        tree.control_space_pressed_for_seat(self.lease.seat(), self.lease.owner().node)
             && self.live(tree, control)
     }
 
@@ -417,20 +418,20 @@ impl SpacePress {
         let Behavior::Choices(choices) = &control.behavior else {
             return false;
         };
-        let target = self.lease.owner.node;
+        let target = self.lease.owner().node;
         !choices.loading
             && self.generation == control.generation
             && self.binding_version == choices.press_binding.version
             && button_trigger(control) == target
             && press_target(control, target) == self.action
             && self.lease.is_live(tree)
-            && tree.input_route_policy_for_seat(self.lease.surface, self.lease.seat(), target)
+            && tree.input_route_policy_for_seat(self.lease.surface(), self.lease.seat(), target)
                 != InputRoutePolicy::EngineOnly
     }
 
     fn cancel(&self, tree: &mut UiTree) {
-        if tree.is_seat_stamp_live(self.lease.seat_stamp) && self.lease.owner.is_live_in(tree) {
-            tree.cancel_control_space_press_for_seat(self.lease.seat(), self.lease.owner.node);
+        if tree.is_seat_stamp_live(self.lease.seat_stamp()) && self.lease.owner().is_live_in(tree) {
+            tree.cancel_control_space_press_for_seat(self.lease.seat(), self.lease.owner().node);
         }
     }
 }
@@ -661,40 +662,29 @@ impl Choices {
         }
     }
 
-    pub(crate) fn configure(&mut self, prop: impl Fn(&str) -> UiValue) {
-        self.orientation = orientation(&prop("orientation"), Orientation::Horizontal);
+    pub(crate) fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
+        self.orientation = prop.orientation("orientation", Orientation::Horizontal);
         self.multiple = self.kind == ControlKind::CheckboxGroup
-            || self.kind == ControlKind::ToggleGroup && prop("multiple").as_bool() == Some(true);
-        self.allow_empty = prop("allow-empty").as_bool().unwrap_or(true);
-        self.manual = prop("activation").as_str() == Some("manual");
-        self.enter_activates = prop("enter-activates")
-            .as_bool()
-            .unwrap_or(self.kind == ControlKind::Switch);
+            || self.kind == ControlKind::ToggleGroup && prop.bool("multiple", false);
+        self.allow_empty = prop.bool("allow-empty", true);
+        self.manual = prop.smol_str("activation").as_deref() == Some("manual");
+        self.enter_activates = prop.bool("enter-activates", self.kind == ControlKind::Switch);
         self.loading = matches!(self.kind, ControlKind::Button | ControlKind::HoldButton)
-            && prop("loading").as_bool().unwrap_or(false);
-        let scalar = |name| {
-            match prop(name) {
-                UiValue::F64(value) => Some(value),
-                UiValue::I64(value) => Some(value as f64),
-                _ => None,
-            }
-            .filter(|value| value.is_finite())
-        };
+            && prop.bool("loading", false);
         if self.kind == ControlKind::HoldButton {
-            self.hold_duration = scalar("hold-ms")
-                .filter(|value| *value > 0.0)
-                .and_then(|value| Duration::try_from_secs_f64(value / 1000.0).ok())
+            self.hold_duration = prop
+                .duration_ms("hold-ms")
                 .filter(|duration| !duration.is_zero())
                 .unwrap_or(Duration::from_millis(600));
-            self.cancel_threshold = scalar("cancel-threshold")
-                .map(|value| value as f32)
-                .filter(|value| value.is_finite() && *value >= 0.0)
+            self.cancel_threshold = prop
+                .f32("cancel-threshold")
+                .filter(|value| *value >= 0.0)
                 .unwrap_or(12.0);
-            self.decay_rate = scalar("decay-rate")
-                .map(|value| value as f32)
-                .filter(|value| value.is_finite() && *value >= 0.0)
+            self.decay_rate = prop
+                .f32("decay-rate")
+                .filter(|value| *value >= 0.0)
                 .unwrap_or(0.0);
-            self.hold_binding = prop("hold-key").as_str().and_then(HoldBinding::parse);
+            self.hold_binding = prop.str("hold-key", HoldBinding::parse).flatten();
         }
     }
 
@@ -1447,7 +1437,7 @@ impl BaseRuntime {
         let control = &mut self.controls[id];
         if let Behavior::Choices(choices) = &mut control.behavior {
             if matches!(choices.kind, ControlKind::Button | ControlKind::HoldButton) {
-                self.tabs_lifecycle.insert(id);
+                self.tabs.tabs_lifecycle.insert(id);
             }
             if matches!(
                 choices.kind,
@@ -1681,7 +1671,7 @@ impl BaseRuntime {
         tree.retire_surface_keyboard_input(surface);
         self.button_space
             .0
-            .retain(|press| press.lease.surface != surface);
+            .retain(|press| press.lease.surface() != surface);
         self.retire_keyboard_captures(surface);
         self.retire_holds(tree, |hold| {
             hold.surface == surface && matches!(hold.input, HoldInput::Key { .. })
@@ -1765,7 +1755,7 @@ impl BaseRuntime {
             || matches!(event, InputEvent::KeyDown { stroke, .. } if stroke.key == KeyCode::Escape && !stroke.modifiers.shortcut());
         let mut consumed_cancel = false;
         self.button_space.0.retain(|press| {
-            if press.lease.surface != surface {
+            if press.lease.surface() != surface {
                 return true;
             }
             let Some(control) = self.controls.get(press.control) else {
@@ -1781,7 +1771,7 @@ impl BaseRuntime {
             let releasing = !input.cleanup_only
                 && same_seat
                 && matches!(event, InputEvent::KeyUp { .. })
-                && tree.input_control_key() == Some(press.lease.owner.node);
+                && tree.input_control_key() == Some(press.lease.owner().node);
             if explicit
                 || same_seat && input.composing
                 || !(press.held(tree, control) || releasing && press.live(tree, control))
@@ -1929,7 +1919,7 @@ impl BaseRuntime {
             return true;
         }
         if let Some(index) = self.button_space.0.iter().position(|press| {
-            press.control == id && press.lease.owner.node == target && press.is_for(surface, seat)
+            press.control == id && press.lease.owner().node == target && press.is_for(surface, seat)
         }) && self.button_space.0.remove(index).live(tree, control)
         {
             let source = ChangeSource::Keyboard;

@@ -6,7 +6,7 @@ mod clipboard;
 mod commands;
 mod control;
 mod drag;
-mod edge_scroll;
+pub mod edge_scroll;
 mod files;
 mod gamepad;
 mod gestures;
@@ -15,6 +15,7 @@ mod hover;
 mod keyboard;
 mod keymap;
 mod keys;
+pub mod lease;
 mod pen;
 mod pointer;
 mod submenu;
@@ -39,6 +40,7 @@ pub use drag::{
     ActiveTransferDrag, DragHandles, DragPreview, DragPreviewContent, DragSession, DropReceipt,
     ExternalDropHandoff, ExternalDropOutcome, SpringLoad, SpringLoadEvent, TransferDropValidator,
 };
+pub use edge_scroll::{DEFAULT_EDGE_ZONE, DEFAULT_MAX_SPEED, edge_scroll_velocity};
 pub use gamepad::{AxisSettings, GamepadAxis, GamepadRepeatSettings};
 pub use gestures::GestureCollector;
 pub use hit::{AlphaHitMask, AlphaMaskHitFilter, HitFilter};
@@ -48,8 +50,9 @@ pub use keymap::{
     WhenCompileError, WhenExpr, WhenExprId, WhenOperand,
 };
 pub use keys::{KeyCode, PhysicalKey, ShortcutPlatform};
+pub use lease::{KeyPressLease, PointerLease, PointerRoute, SlopDragLease};
 pub use pen::{PenDynamics, PenInput, PenPhase, PenSample};
-pub use pointer::FocusOnPointer;
+pub use pointer::{CaptureKind, CaptureRequest, FocusOnPointer};
 pub use submenu::{FloatingHoverRest, SafeCorridor};
 pub use trace::{
     RoutingEvent, RoutingOutcome, RoutingReason, RoutingTrace, RoutingTraceEntry,

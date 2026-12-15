@@ -1,13 +1,13 @@
 use fret_core::behaviors::FocusScope;
 
-use crate::controls::pointer_lease::PointerLease;
+use crate::controls::pointer_lease::{MenuPressLeaseExt, PointerLease};
 
 use super::*;
 
 #[derive(Debug)]
 pub(in crate::runtime) struct MenuKeyEntry {
     seat: fret_core::SeatStamp,
-    bar: ControlId,
+    pub(super) bar: ControlId,
     opener: Option<fret_core::OccupantId>,
 }
 
@@ -27,12 +27,6 @@ impl BaseRuntime {
         let key = (surface, seat);
         let alt_key = (surface, seat, device);
         let focus = tree.focused_for_seat(seat);
-        if matches!(event, InputEvent::WindowFocus(false)) {
-            self.menu_alt_presses
-                .retain(|(root, _, _), _| *root != surface);
-            self.menu_key_entries
-                .retain(|(root, _), _| *root != surface);
-        }
         if !tree.window_has_focus(surface) {
             return None;
         }
@@ -41,10 +35,10 @@ impl BaseRuntime {
                 stroke,
                 repeat: false,
             } => {
-                self.menu_alt_presses.remove(&alt_key);
+                self.menus.menu_alt_presses.remove(&alt_key);
                 let modifiers = stroke.modifiers;
                 if stroke.key == KeyCode::Escape && !modifiers.shortcut() && !modifiers.shift {
-                    let entry = self.menu_key_entries.get(&key)?;
+                    let entry = self.menus.menu_key_entries.get(&key)?;
                     let active = tree.is_seat_stamp_live(entry.seat)
                         && focus.is_some_and(|node| {
                             self.target(tree, node)
@@ -52,13 +46,13 @@ impl BaseRuntime {
                                 == Some(entry.bar)
                         });
                     if !active {
-                        self.menu_key_entries.remove(&key);
+                        self.menus.menu_key_entries.remove(&key);
                         return None;
                     }
                     if self.bar_popup(tree, entry.bar).is_some() {
                         return None;
                     }
-                    let entry = self.menu_key_entries.remove(&key)?;
+                    let entry = self.menus.menu_key_entries.remove(&key)?;
                     if let Some(opener) = entry.opener.filter(|opener| opener.is_live_in(tree)) {
                         let _ = tree.set_focus_for_seat(surface, seat, opener.node);
                     } else {
@@ -72,7 +66,9 @@ impl BaseRuntime {
                     && !modifiers.shift
                     && !modifiers.meta
                 {
-                    self.menu_alt_presses.insert(alt_key, tree.seat_stamp(seat));
+                    self.menus
+                        .menu_alt_presses
+                        .insert(alt_key, tree.seat_stamp(seat));
                 }
                 stroke.key == KeyCode::Function(10)
                     && !modifiers.shortcut()
@@ -82,7 +78,8 @@ impl BaseRuntime {
             InputEvent::KeyUp { stroke }
                 if stroke.key == KeyCode::Modifier && !stroke.modifiers.alt =>
             {
-                self.menu_alt_presses
+                self.menus
+                    .menu_alt_presses
                     .remove(&alt_key)
                     .is_some_and(|stamp| tree.is_seat_stamp_live(stamp))
             }
@@ -121,7 +118,7 @@ impl BaseRuntime {
                     && tree.can_interact_for_seat(surface, seat, node, Interaction::Focus)
             }) && tree.set_focus_for_seat(surface, seat, target)
             {
-                self.menu_key_entries.insert(
+                self.menus.menu_key_entries.insert(
                     key,
                     MenuKeyEntry {
                         seat: tree.seat_stamp(seat),
@@ -167,7 +164,7 @@ impl BaseRuntime {
         surface: NodeId,
         contact: PointerContact,
     ) -> Option<ControlId> {
-        let press = self.menu_bar_presses.get(&(surface, contact))?;
+        let press = self.menus.menu_bar_presses.get(&(surface, contact))?;
         press.bar.filter(|_| press.holds_capture(tree))
     }
 
@@ -185,33 +182,35 @@ impl BaseRuntime {
         };
         let presentation = self.floating.opening(tree, content);
         let open = popup.open.presented;
-        self.menu_bar_presses.retain(|&(root, contact), press| {
-            if root != surface || press.bar != bar || bar.is_none() && press.menu != id {
-                return true;
-            }
-            if !press.is_current(tree) {
-                press.lease.release(tree);
-                return false;
-            }
-            if open
-                && press.menu == id
-                && press.panel.is_none()
-                && held.contains(&contact)
-                && let Some(presentation) = presentation
-            {
-                if !press.lease.transfer_popup_press(tree, content, true) {
+        self.menus
+            .menu_bar_presses
+            .retain(|&(root, contact), press| {
+                if root != surface || press.bar != bar || bar.is_none() && press.menu != id {
+                    return true;
+                }
+                if !press.is_current(tree) {
                     press.lease.release(tree);
                     return false;
                 }
-                press.panel = Some((id, presentation));
-                return true;
-            }
-            press.lease.has_capture(tree)
-        });
+                if open
+                    && press.menu == id
+                    && press.panel.is_none()
+                    && held.contains(&contact)
+                    && let Some(presentation) = presentation
+                {
+                    if !press.lease.transfer_popup_press(tree, content, true) {
+                        press.lease.release(tree);
+                        return false;
+                    }
+                    press.panel = Some((id, presentation));
+                    return true;
+                }
+                press.lease.has_capture(tree)
+            });
     }
 
     pub(super) fn reconcile_menu_bar_presses(&mut self, tree: &mut UiTree) {
-        self.menu_bar_presses.retain(|_, press| {
+        self.menus.menu_bar_presses.retain(|_, press| {
             if press.holds_capture(tree) {
                 return true;
             }
@@ -222,7 +221,7 @@ impl BaseRuntime {
 
     pub(super) fn route_menu_bar_press(&mut self, input: &mut RoutedInput<'_>) -> Option<bool> {
         if !matches!(input.event, InputEvent::PointerUp { .. }) {
-            self.menu_bar_presses.retain(|_, press| {
+            self.menus.menu_bar_presses.retain(|_, press| {
                 if !press.lease.matches_cancel(input.pointer_route())
                     && press.holds_capture(input.tree)
                 {
@@ -281,7 +280,7 @@ impl BaseRuntime {
                 if !lease.claim_popup_press(input.tree) {
                     return None;
                 }
-                self.menu_bar_presses.insert(
+                self.menus.menu_bar_presses.insert(
                     gesture,
                     MenuBarPress {
                         bar,
@@ -311,13 +310,13 @@ impl BaseRuntime {
                 button: PointerButton::Primary,
                 ..
             } => {
-                let press = self.menu_bar_presses.remove(&gesture)?;
+                let press = self.menus.menu_bar_presses.remove(&gesture)?;
                 let armed = press.armed || press.moved(point);
                 if press.is_current(input.tree)
                     && press.lease.accepts_release(
                         input.pointer_route(),
                         input.capture_before,
-                        press.lease.owner.node,
+                        press.lease.owner().node,
                     )
                     && armed
                     && let Some((opened, generation)) = press.panel

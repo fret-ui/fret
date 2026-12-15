@@ -2,6 +2,7 @@ use super::common::child;
 
 use fret_core::EventKind;
 use fret_core::behaviors::{Layer, LayerKind};
+use fret_core::input::CaptureRequest;
 use fret_core::input::{
     ContextTag, CueId, CueSpec, CueTrigger, CursorIcon, HapticKind, KeyBinding, KeyChord, KeyCode,
     KeyStroke, Modifiers, PointerCapture, PointerPhase,
@@ -553,13 +554,15 @@ fn removing_the_last_dispatched_root_leaves_new_editors_interactive() {
     tree.set_focus(Some(editor));
     assert_eq!(tree.focused(), Some(editor));
     assert!(tree.is_text_editing(editor));
-    assert!(tree.capture_pointer(PointerCapture {
-        id: PointerId::Mouse,
-        target: editor,
-        button: PointerButton::Primary,
-        pointer_lock: true,
-        cancel_on_escape: true,
-    }));
+    assert!(
+        tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
+            id: PointerId::Mouse,
+            target: editor,
+            button: PointerButton::Primary,
+            pointer_lock: true,
+            cancel_on_escape: true,
+        }))
+    );
     assert_eq!(tree.take_pointer_lock_request(), Some(true));
     assert!(tree.paste_text(root, " recovered", ChangeSource::Keyboard));
     assert_eq!(
@@ -1037,7 +1040,7 @@ fn capture_release_cancel_and_removal_never_leak_a_click() {
         pointer_lock: true,
         cancel_on_escape: true,
     };
-    assert!(tree.capture_pointer(capture));
+    assert!(tree.capture_pointer(CaptureRequest::pointer(capture)));
     let moved = tree.dispatch(
         root,
         InputEvent::PointerMove {
@@ -1065,13 +1068,13 @@ fn capture_release_cancel_and_removal_never_leak_a_click() {
     );
     assert!(!tree.pseudo_state(a).contains(PseudoState::HOVERED));
 
-    assert!(tree.capture_pointer(capture));
+    assert!(tree.capture_pointer(CaptureRequest::pointer(capture)));
     assert!(
         tree.dispatch(root, InputEvent::WindowFocus(false), Default::default())
             .consumed
     );
     assert!(tree.pointer_capture(mouse).is_none());
-    assert!(tree.capture_pointer(capture));
+    assert!(tree.capture_pointer(CaptureRequest::pointer(capture)));
     let _ = tree.remove_subtree(a);
     assert!(tree.pointer_capture(mouse).is_none());
     let response = tree.dispatch(root, up(mouse, 500.0, 5.0), Default::default());
@@ -1672,7 +1675,7 @@ fn modal_shield_cancels_capture_without_routing_to_overlay() {
         pointer_lock: false,
         cancel_on_escape: true,
     };
-    assert!(tree.capture_pointer(capture));
+    assert!(tree.capture_pointer(CaptureRequest::pointer(capture)));
     let _ = tree.dispatch(
         root,
         key(KeyCode::Escape, Modifiers::default()),
@@ -1683,7 +1686,7 @@ fn modal_shield_cancels_capture_without_routing_to_overlay() {
             .target,
         Some(below)
     );
-    assert!(tree.capture_pointer(capture));
+    assert!(tree.capture_pointer(CaptureRequest::pointer(capture)));
     assert_eq!(
         tree.dispatch(root, up(id, 5.0, 5.0), Default::default())
             .target,
@@ -1711,7 +1714,7 @@ fn modal_shield_cancels_capture_without_routing_to_overlay() {
             .target
             .is_none()
     );
-    assert!(tree.capture_pointer(capture));
+    assert!(tree.capture_pointer(CaptureRequest::pointer(capture)));
     assert_eq!(
         tree.dispatch(root, motion.clone(), Default::default())
             .target,
@@ -1979,13 +1982,15 @@ fn detaching_an_editor_retires_its_focus_clipboard_ime_and_capture() {
     assert!(tree.set_text_selection_utf16(editor, [0, 3]));
     assert_eq!(tree.copy_selection(root), Some("ABC"));
     let mouse = PointerId::Mouse;
-    assert!(tree.capture_pointer(PointerCapture {
-        id: mouse,
-        target: editor,
-        button: PointerButton::Primary,
-        pointer_lock: true,
-        cancel_on_escape: true
-    }));
+    assert!(
+        tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
+            id: mouse,
+            target: editor,
+            button: PointerButton::Primary,
+            pointer_lock: true,
+            cancel_on_escape: true
+        }))
+    );
     assert_eq!(tree.take_pointer_lock_request(), Some(true));
     tree.detach_subtree(editor).unwrap();
     assert!(tree.focused().is_none());
@@ -2178,13 +2183,15 @@ fn hiding_disabling_or_covering_a_branch_releases_pointer_lock_immediately() {
             Default::default(),
         );
         assert!(tree.pseudo_state(button).contains(PseudoState::HOVERED));
-        assert!(tree.capture_pointer(PointerCapture {
-            id: mouse,
-            target: button,
-            button: PointerButton::Primary,
-            pointer_lock: true,
-            cancel_on_escape: true
-        }));
+        assert!(
+            tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
+                id: mouse,
+                target: button,
+                button: PointerButton::Primary,
+                pointer_lock: true,
+                cancel_on_escape: true
+            }))
+        );
         assert_eq!(tree.take_pointer_lock_request(), Some(true));
         match change {
             0 => tree
@@ -2260,13 +2267,15 @@ fn reparenting_to_a_detached_container_retires_capture_editing_and_focus() {
         Default::default(),
     );
     assert!(tree.set_focus_in(root, editor));
-    assert!(tree.capture_pointer(PointerCapture {
-        id: mouse,
-        target: editor,
-        button: PointerButton::Primary,
-        pointer_lock: true,
-        cancel_on_escape: true,
-    }));
+    assert!(
+        tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
+            id: mouse,
+            target: editor,
+            button: PointerButton::Primary,
+            pointer_lock: true,
+            cancel_on_escape: true,
+        }))
+    );
     let _ = tree.dispatch(
         root,
         InputEvent::ImePreedit {
@@ -2320,13 +2329,15 @@ fn attaching_a_standalone_session_or_moving_it_under_a_disabled_sibling_retires_
         .unwrap();
         tree.set_text_input(branch, Some(Default::default()));
         assert!(tree.set_focus_in(surface, branch));
-        assert!(tree.capture_pointer(PointerCapture {
-            id: PointerId::Mouse,
-            target: branch,
-            button: PointerButton::Primary,
-            pointer_lock: true,
-            cancel_on_escape: true,
-        }));
+        assert!(
+            tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
+                id: PointerId::Mouse,
+                target: branch,
+                button: PointerButton::Primary,
+                pointer_lock: true,
+                cancel_on_escape: true,
+            }))
+        );
         let _ = tree.dispatch(
             surface,
             InputEvent::ImePreedit {
@@ -2485,13 +2496,15 @@ fn detached_layer_cannot_bypass_an_unavailable_surface_or_paint_its_caret() {
         tree.set_text_editing(editor, true);
         assert_eq!(tree.focused(), None);
         assert!(!tree.is_text_editing(editor));
-        assert!(!tree.capture_pointer(PointerCapture {
-            id: PointerId::Mouse,
-            target: editor,
-            button: PointerButton::Primary,
-            pointer_lock: false,
-            cancel_on_escape: false,
-        }));
+        assert!(
+            !tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
+                id: PointerId::Mouse,
+                target: editor,
+                button: PointerButton::Primary,
+                pointer_lock: false,
+                cancel_on_escape: false,
+            }))
+        );
         tree.node_mut(root)
             .and_then(|mut node| node.set_semantics(None))
             .unwrap();

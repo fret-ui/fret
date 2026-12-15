@@ -1,3 +1,4 @@
+use crate::controls::props::TypedProps;
 use std::{cmp::Ordering, time::Duration};
 
 use fret_core::{
@@ -32,8 +33,8 @@ use crate::{
     EditKey, EditOrigin, EditProposal, PartCardinality as Count, PartId, PartPlacement, PortKind,
     controls::{
         Behavior,
-        drag_number::scalar,
         pointer_lease::{PointerLease, PointerRoute},
+        props::scalar,
     },
     logical_axis::{
         axis_step, drag_sign, horizontal_reversed, inline_step, is_rtl, track_reversed,
@@ -895,18 +896,18 @@ struct Drag {
 
 impl Drag {
     fn target(self) -> NodeId {
-        self.lease.owner.node
+        self.lease.owner().node
     }
 
     fn capture_owner(self) -> OccupantId {
         match self.capture {
             RangeCapture::Pending { pressed, .. } => pressed,
-            RangeCapture::Editing => self.lease.owner,
+            RangeCapture::Editing => self.lease.owner(),
         }
     }
 
     fn retire(self, tree: &mut UiTree) {
-        if self.lease.capture_token.is_some() {
+        if self.lease.capture_token().is_some() {
             self.lease.release(tree);
         } else {
             self.lease.cancel_candidate(tree, self.candidate);
@@ -1038,17 +1039,16 @@ impl Range {
         }
     }
 
-    pub fn configure(&mut self, prop: impl Fn(&str) -> UiValue) {
-        let number = |name| scalar(&prop(name));
-        let step = number("step").filter(|value| *value > 0.0);
-        self.min_thumb =
-            crate::controls::drag_number::length_px_or_scalar(&prop("min-thumb-length"))
-                .unwrap_or_default()
-                .max(0.0);
+    pub fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
+        let step = prop.finite_f64("step").filter(|value| *value > 0.0);
+        self.min_thumb = prop
+            .length_px_or_scalar("min-thumb-length")
+            .unwrap_or_default()
+            .max(0.0);
         if matches!(self.model, Model::Bar(_) | Model::Area(_)) {
-            let visibility = prop("visibility");
-            if visibility.as_str().is_some() || self.overlay.is_some() {
-                let visibility = match visibility.as_str() {
+            let visibility = prop.smol_str("visibility");
+            if visibility.as_deref().is_some() || self.overlay.is_some() {
+                let visibility = match visibility.as_deref() {
                     Some("hover") => Visibility::Hover,
                     Some("scrolling") => Visibility::Scrolling,
                     _ => Visibility::Always,
@@ -1062,7 +1062,7 @@ impl Range {
                     .visibility = visibility;
             }
         }
-        self.axis = match prop("orientation").as_str() {
+        self.axis = match prop.smol_str("orientation").as_deref() {
             Some("vertical") => Orientation::Vertical,
             Some("horizontal") => Orientation::Horizontal,
             _ if matches!(self.model, Model::Bar(_) | Model::Area(_)) => Orientation::Vertical,
@@ -1071,7 +1071,7 @@ impl Range {
         self.step = match &mut self.model {
             Model::Slider(slider) => {
                 let previous = (slider.domain, slider.gap_steps, slider.collision);
-                let [min, max] = crate::controls::drag_number::numeric_bounds(&prop);
+                let [min, max] = prop.numeric_bounds();
                 let min = min.unwrap_or(0.0);
                 let max = max.unwrap_or(100.0).max(min);
                 let max = if (max - min).is_finite() { max } else { min };
@@ -1084,14 +1084,16 @@ impl Range {
                 });
                 slider.domain = Domain { min, max, step };
                 slider.decimal_scale = slider.domain.decimal_scale();
-                slider.large_step = number("large-step")
+                slider.large_step = prop
+                    .finite_f64("large-step")
                     .filter(|step| *step > 0.0)
                     .unwrap_or_else(|| (step * 10.0).min(f64::MAX));
-                slider.gap_steps = number("min-steps-between-values")
+                slider.gap_steps = prop
+                    .finite_f64("min-steps-between-values")
                     .unwrap_or_default()
                     .max(0.0)
                     .floor();
-                slider.collision = match prop("collision").as_str() {
+                slider.collision = match prop.smol_str("collision").as_deref() {
                     Some("push") => Collision::Push,
                     Some("swap") => Collision::Swap,
                     _ => Collision::None,
@@ -1105,19 +1107,26 @@ impl Range {
                 step
             }
             Model::Split(split) => {
-                split.minimum = [number("min-first"), number("min-second")]
+                split.minimum = [prop.finite_f64("min-first"), prop.finite_f64("min-second")]
                     .map(|value| value.unwrap_or_default().max(0.0));
-                split.maximum = [number("max-first"), number("max-second")];
+                split.maximum = [prop.finite_f64("max-first"), prop.finite_f64("max-second")];
                 for (maximum, minimum) in split.maximum.iter_mut().zip(split.minimum) {
                     *maximum = maximum.map(|value| value.max(minimum));
                 }
-                split.reset = number("reset-ratio").unwrap_or(0.5).clamp(0.0, 1.0);
+                split.reset = prop
+                    .finite_f64("reset-ratio")
+                    .unwrap_or(0.5)
+                    .clamp(0.0, 1.0);
                 step.unwrap_or(0.05)
             }
             Model::Bar(bar) => {
                 let scroll = &mut bar.virtual_metrics;
-                scroll.page = number("viewport-size").unwrap_or_default().max(0.0);
-                scroll.limit = (number("content-size").unwrap_or_default() - scroll.page).max(0.0);
+                scroll.page = prop
+                    .finite_f64("viewport-size")
+                    .unwrap_or_default()
+                    .max(0.0);
+                scroll.limit =
+                    (prop.finite_f64("content-size").unwrap_or_default() - scroll.page).max(0.0);
                 step.unwrap_or(40.0)
             }
             Model::Area(_) => step.unwrap_or(40.0),
@@ -2204,7 +2213,7 @@ impl BaseRuntime {
                         target.axis != drag.axis || range.track(control, target) != Some(drag.track)
                     }))
                     && self
-                        .captured_range_target(tree, drag.lease.contact)
+                        .captured_range_target(tree, drag.lease.contact())
                         .is_none())
         {
             self.cancel_edit(tree, id, false, fret_core::ChangeReason::CaptureLost);
@@ -2481,17 +2490,8 @@ impl BaseRuntime {
             button: sequence.key.button,
             point: sequence.down,
         };
-        let route = PointerRoute {
-            surface: sequence.surface,
-            seat: sequence.seat,
-            device: sequence.key.device,
-            event: &event,
-            target: Some(press.hit.node),
-            capture_token_before: None,
-            gesture_before: None,
-            composing: false,
-            cleanup_only: false,
-        };
+        let route = PointerRoute::new(sequence.surface, sequence.seat, sequence.key.device, &event)
+            .with_target(Some(press.hit.node));
         let target = press.target.node;
         let Some(lease) = PointerLease::new(tree, route, target)
             .filter(|lease| lease.has_capture_at(tree, press.hit))
@@ -2505,7 +2505,7 @@ impl BaseRuntime {
         let Ok(candidate) = collect.register(GestureRegistration {
             owner: OwnerStamp {
                 node: target,
-                occupant: lease.owner.epoch,
+                occupant: lease.owner().epoch,
                 registration_gen: control.generation,
             },
             spec: press.spec,
@@ -2521,7 +2521,7 @@ impl BaseRuntime {
     fn store_range_drag(&mut self, id: ControlId, drag: Drag) {
         if let Behavior::Range(range) = &mut self.controls[id].behavior {
             range.drag = Some(drag);
-            self.range_drags.insert(drag.lease.contact, id);
+            self.range_drags.insert(drag.lease.contact(), id);
         }
     }
 
@@ -2585,7 +2585,7 @@ impl BaseRuntime {
             else {
                 return false;
             };
-            let Some(gesture) = lease.gesture else {
+            let Some(gesture) = lease.gesture() else {
                 return false;
             };
             let Ok(candidate) = self.register_control_gesture(
@@ -2655,7 +2655,7 @@ impl BaseRuntime {
                     if let Behavior::Range(range) = &mut self.controls[id].behavior {
                         range.drag = None;
                     }
-                    self.range_drags.remove(&drag.lease.contact);
+                    self.range_drags.remove(&drag.lease.contact());
                     self.cancel_edit(input.tree, id, false, ChangeReason::Drag);
                 }
                 self.handle_with_reason(
@@ -2700,7 +2700,7 @@ impl BaseRuntime {
                     RangeCapture::Editing => drag.lease.ended_as_winner(input.tree, drag.candidate),
                     RangeCapture::Pending { .. } => drag
                         .lease
-                        .gesture
+                        .gesture()
                         .and_then(|gesture| input.tree.gesture_arena().sequence(gesture))
                         .is_some_and(|sequence| sequence.phase == SequencePhase::Ended),
                 }
@@ -2732,11 +2732,11 @@ impl BaseRuntime {
         mut drag: Drag,
         point: [f32; 2],
     ) -> bool {
-        let id = self.range_drags[&drag.lease.contact];
+        let id = self.range_drags[&drag.lease.contact()];
         let _ = self.take_range_drag(input.tree, id);
         if drag
             .lease
-            .gesture
+            .gesture()
             .and_then(|gesture| input.tree.gesture_arena().winner_registration(gesture))
             .is_none_or(|winner| winner.spec != GestureSpec::Tap)
         {
@@ -2788,7 +2788,7 @@ impl BaseRuntime {
         let Behavior::Range(range) = &self.controls.get(id)?.behavior else {
             return None;
         };
-        range.drag.filter(|drag| drag.lease.contact == contact)
+        range.drag.filter(|drag| drag.lease.contact() == contact)
     }
 
     pub(super) fn captured_range_target(
@@ -2883,9 +2883,6 @@ impl BaseRuntime {
             return false;
         };
         if next != drag.target() {
-            let Some(owner) = input.tree.occupant_id(next) else {
-                return false;
-            };
             let eligible = control
                 .draft
                 .as_ref()
@@ -2896,26 +2893,21 @@ impl BaseRuntime {
                     next,
                     Interaction::Edit,
                 );
-            if !eligible
-                || captured
-                    && !input.tree.transfer_pointer_capture_for_device(
-                        drag.lease.device(),
-                        drag.lease.pointer(),
-                        next,
-                    )
-            {
+            if !eligible {
+                return false;
+            }
+            if captured {
+                if !drag.lease.transfer_capture(input.tree, next) {
+                    return false;
+                }
+            } else if let Some(lease) = drag.lease.for_owner(input.tree, next) {
+                drag.lease = lease;
+            } else {
                 return false;
             }
             if let Some(draft) = self.controls[id].draft.as_mut() {
                 draft.target = next;
                 draft.target_identity = input.tree.semantics_id(next);
-            }
-            drag.lease.owner = owner;
-            if captured {
-                // Core rotates the capture token when a slider hands off to another thumb.
-                drag.lease.capture_token = input
-                    .tree
-                    .controller_capture_token_for_device(drag.lease.device(), drag.lease.pointer());
             }
         }
         if let Some(lease) = drag.scroll_lease {
@@ -2992,7 +2984,7 @@ impl BaseRuntime {
             return None;
         };
         let drag = range.drag.take()?;
-        self.range_drags.remove(&drag.lease.contact);
+        self.range_drags.remove(&drag.lease.contact());
         drag.retire(tree);
         Some(drag)
     }
@@ -3087,16 +3079,20 @@ impl BaseRuntime {
             self.project(tree, id);
             return applied.then_some(key);
         }
+        let origin = EditOrigin {
+            target: next,
+            surface,
+            source,
+            seat,
+        };
+        if !self.value_edit_allowed(tree, store, id, origin, Some(&value)) {
+            return None;
+        }
         self.commit_atomic_edit_with(
             tree,
             store,
             id,
-            EditOrigin {
-                target: next,
-                surface,
-                source,
-                seat,
-            },
+            origin,
             EditProposal::absolute(value, EditPhase::Commit, reason),
             |runtime, tree, key, value| {
                 runtime.defer_slider_focus(tree, key, surface, target.node, next, value.clone());

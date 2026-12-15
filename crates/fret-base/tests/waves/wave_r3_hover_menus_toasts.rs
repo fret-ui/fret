@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use fret_base::{BaseRuntime, EditKey, FrameClockSample, Toast, ToastId, ToastTimer, WriteOutcome};
+use fret_core::input::CaptureRequest;
 use fret_core::{
     InputEvent, InputResponse, KeyCode, KeyStroke, Modifiers, NodeId, PointerButton, PointerId,
     PseudoState, SeatId, UiAction, UiTree, WakeDemand,
@@ -575,11 +576,13 @@ fn a_context_hold_cannot_release_same_target_replacement_capture() {
     let spec = scene.tree.pointer_capture_for_device(device, id).unwrap();
     assert_eq!(spec.target, target);
     scene.advance(250);
-    assert!(scene.tree.capture_controller_edit_pointer_for_device(
-        device,
-        spec,
-        PointerLockCursor::Visible
-    ));
+    assert!(
+        scene.tree.capture_pointer(
+            CaptureRequest::controller_edit(spec)
+                .with_device(device)
+                .with_lock_cursor(PointerLockCursor::Visible)
+        )
+    );
     let replacement = scene
         .tree
         .controller_capture_token_for_device(device, id)
@@ -1297,11 +1300,13 @@ fn changing_swipe_direction_or_motion_retires_the_swipe_and_its_offset() {
             ..capture
         };
         let replacement_device = if replace_capture { MOUSE_A } else { MOUSE_B };
-        assert!(scene.tree.capture_controller_edit_pointer_for_device(
-            replacement_device,
-            replacement,
-            PointerLockCursor::Visible
-        ));
+        assert!(
+            scene.tree.capture_pointer(
+                CaptureRequest::controller_edit(replacement)
+                    .with_device(replacement_device)
+                    .with_lock_cursor(PointerLockCursor::Visible)
+            )
+        );
         let token = scene
             .tree
             .controller_capture_token_for_device(replacement_device, replacement.id)

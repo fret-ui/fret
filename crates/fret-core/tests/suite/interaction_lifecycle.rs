@@ -1,3 +1,4 @@
+use fret_core::input::CaptureRequest;
 use fret_core::{
     ActionId, ChangeSource, EditMode, EditPhase, EventKind, FocusMode, InputDeviceId, InputEvent,
     NodeId, NodeKind, NodeStyle, PathId, PointerButton, PointerId, SeatId, UiAction, UiTree,
@@ -86,13 +87,13 @@ fn raw_pointer_edit_cancels_the_captured_seat_transaction_once() {
             edit(&mut tree, primary, EditPhase::Begin, 10);
             let primary_tx = read(&mut tree, primary, EditPhase::Begin, 10);
             if capture_first {
-                assert!(tree.capture_edit_pointer_for_device(device, capture));
+                assert!(tree.capture_pointer(CaptureRequest::edit(capture).with_device(device)));
             }
             edit(&mut tree, secondary, EditPhase::Begin, 20);
             let secondary_tx = read(&mut tree, secondary, EditPhase::Begin, 20);
             assert_ne!(primary_tx, secondary_tx);
             if !capture_first {
-                assert!(tree.capture_edit_pointer_for_device(device, capture));
+                assert!(tree.capture_pointer(CaptureRequest::edit(capture).with_device(device)));
             }
 
             for attempt in 0..2 {
@@ -154,7 +155,7 @@ fn blur_cancels_only_the_edit_from_the_dispatching_mouse_on_a_shared_seat() {
         };
         for device in mice {
             tree.set_pointer_device_seat(device, seat);
-            assert!(tree.capture_edit_pointer_for_device(device, capture));
+            assert!(tree.capture_pointer(CaptureRequest::edit(capture).with_device(device)));
         }
         assert_eq!(tree.pointer_captures().count(), 2);
         tree.with_pointer_input_origin(surface, seat, editing_mouse, pointer, |tree| {
@@ -609,16 +610,18 @@ fn repeated_open_close_and_removal_reclaims_interaction_state() {
         else {
             panic!("cycle {cycle} must begin one edit");
         };
-        assert!(tree.capture_edit_pointer_for_device(
-            editor_device,
-            PointerCapture {
-                id: PointerId::Mouse,
-                button,
-                target: editor,
-                pointer_lock: false,
-                cancel_on_escape: true,
-            }
-        ));
+        assert!(
+            tree.capture_pointer(
+                CaptureRequest::edit(PointerCapture {
+                    id: PointerId::Mouse,
+                    button,
+                    target: editor,
+                    pointer_lock: false,
+                    cancel_on_escape: true,
+                })
+                .with_device(editor_device)
+            )
+        );
         assert_eq!(tree.pointer_captures().count(), 2);
         let lease = tree.acquire_wake_lease(
             surface,

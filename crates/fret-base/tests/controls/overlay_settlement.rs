@@ -6,6 +6,7 @@ use fret_base::{
     BaseRuntime, CONTROL_TAGS, ControlEvent, ControlInput, PortDelta, Toast, ToastTimer,
     UiSurfaceRuntime, WakeDemand, WriteOutcome, WriteRejection,
 };
+use fret_core::input::CaptureRequest;
 use fret_core::{
     ChangeReason, ChangeSource, EditMode, EditPhase, EventKind, FrameClockSample, InputEvent,
     KeyCode, KeyStroke, NavDirection, NodeId, PointerButton, PointerId, PseudoState, SeatId,
@@ -1190,7 +1191,11 @@ fn a_replaced_capture_on_the_same_toast_cannot_complete_the_old_swipe() {
     let previous = scene.tree.controller_capture_token(pointer).unwrap();
     let capture: PointerCapture = scene.tree.pointer_capture(pointer).unwrap();
     assert!(scene.tree.release_pointer_capture(pointer, capture.target));
-    assert!(scene.tree.capture_controller_edit_pointer(capture));
+    assert!(
+        scene
+            .tree
+            .capture_pointer(CaptureRequest::controller_edit(capture))
+    );
     assert_ne!(scene.tree.controller_capture_token(pointer), Some(previous));
     scene.input(PointerPhase::Up(PointerButton::Primary).at(pointer, end));
     assert_eq!(scene.base.toast_presentations(deck).count(), 1);

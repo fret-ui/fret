@@ -1,3 +1,4 @@
+use crate::controls::props::TypedProps;
 use std::time::Duration;
 
 use fret_core::{
@@ -17,11 +18,14 @@ use crate::{
     BaseRuntime, ControlEvent, ControlId, ControlInput, ControlKind, ControlPartSpec,
     ControlPortSpec, ControlProjector, ControlSpec, ControlState, EditKey, EditOrigin,
     PartCardinality as Count, PartId, PortKind,
-    controls::{Behavior, pointer_lease::PointerLease},
+    controls::{
+        Behavior,
+        pointer_lease::{PointerLease, PointerLeaseExt},
+    },
     logical_axis::{axis_step, drag_sign, horizontal_reversed, is_rtl},
     projector::{Projection, activatable, activation},
     registry::{project, schema_parts, value_ports},
-    runtime::{RoutedInput, duration_prop, orientation, roving_keys, within},
+    runtime::{RoutedInput, roving_keys, within},
 };
 
 const SLIDE: PartId = PartId("slide");
@@ -104,8 +108,8 @@ struct Swipe {
 
 impl Swipe {
     fn has_capture(self, tree: &UiTree) -> bool {
-        let owner = if self.lease.capture_token.is_some() {
-            self.lease.owner
+        let owner = if self.lease.capture_token().is_some() {
+            self.lease.owner()
         } else {
             self.pressed
         };
@@ -117,7 +121,7 @@ impl Swipe {
     }
 
     fn retire(self, tree: &mut UiTree) {
-        if self.lease.capture_token.is_some() {
+        if self.lease.capture_token().is_some() {
             self.lease.release(tree);
         } else {
             self.lease.cancel_candidate(tree, self.candidate);
@@ -169,24 +173,23 @@ impl Carousel {
             && self.last_page.is_none_or(|page| page.manual)
     }
 
-    pub(crate) fn configure(&mut self, prop: impl Fn(&str) -> UiValue) {
-        self.orientation = orientation(&prop("orientation"), Orientation::Horizontal);
-        self.per_page = positive(&prop("slides-per-page"));
-        self.looping = prop("wrap")
-            .as_bool()
-            .or_else(|| prop("loop").as_bool())
+    pub(crate) fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
+        self.orientation = prop.orientation("orientation", Orientation::Horizontal);
+        self.per_page = positive(&prop.raw("slides-per-page"));
+        self.looping = prop
+            .opt_bool("wrap")
+            .or_else(|| prop.opt_bool("loop"))
             .unwrap_or(false);
-        let autoplay = duration_prop(&prop("autoplay"), 0);
+        let autoplay = prop.clamped_duration_ms("autoplay", 0, Duration::MAX);
         if autoplay != self.autoplay {
             self.deadline = None;
             self.autoplay = autoplay;
         }
-        self.swipe_enabled = prop("swipe").as_bool().unwrap_or(true);
-        self.threshold =
-            crate::controls::drag_number::length_px_or_scalar(&prop("swipe-threshold"))
-                .map(|value| value as f32)
-                .filter(|value| value.is_finite() && *value > 0.0)
-                .unwrap_or(36.0);
+        self.swipe_enabled = prop.bool("swipe", true);
+        self.threshold = prop
+            .pixels("swipe-threshold")
+            .filter(|value| *value > 0.0)
+            .unwrap_or(36.0);
     }
 
     pub(crate) fn default_value(&self) -> UiValue {
@@ -707,7 +710,7 @@ impl Carousel {
             && swipe.slide.is_live_in(tree)
             && within(tree, swipe.pressed.node, swipe.slide.node)
             && tree.can_interact_for_seat(
-                swipe.lease.surface,
+                swipe.lease.surface(),
                 swipe.lease.seat(),
                 swipe.pressed.node,
                 Interaction::Pointer,
@@ -740,8 +743,8 @@ impl Carousel {
             } = *input.event
         {
             self.swipe = None;
-            let root = lease.owner.node;
-            let held = lease.capture_token.is_some()
+            let root = lease.owner().node;
+            let held = lease.capture_token().is_some()
                 && lease.accepts_release(input.pointer_route(), input.capture_before, root)
                 && lease.ended_as_winner(input.tree, swipe.candidate);
             let horizontal = self.orientation == Orientation::Horizontal;
@@ -771,7 +774,8 @@ impl Carousel {
             && matches!(input.event, InputEvent::PointerMove { .. })
             && lease.candidate_state(input.tree, swipe.candidate) == Some(CandidateState::Claimed)
         {
-            if lease.capture_token.is_some() || swipe.lease.claim(input.tree, Some(swipe.candidate))
+            if lease.capture_token().is_some()
+                || swipe.lease.claim(input.tree, Some(swipe.candidate))
             {
                 self.swipe = Some(swipe);
                 return (None, true);

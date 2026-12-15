@@ -2,7 +2,7 @@ use fret_core::input::{
     ArenaCandidateId, CandidateState, DragAxis, GestureSpec, arena::AxisDragOptions,
 };
 
-use crate::controls::pointer_lease::PointerLease;
+use crate::controls::pointer_lease::{PointerLease, PointerLeaseExt};
 
 use super::*;
 
@@ -193,7 +193,7 @@ impl Swipe {
     }
 
     pub(in crate::runtime) fn owner(self) -> NodeId {
-        self.lease.owner.node
+        self.lease.owner().node
     }
 
     fn is_live(self, tree: &UiTree) -> bool {
@@ -201,7 +201,7 @@ impl Swipe {
             && self.pressed.is_live_in(tree)
             && within(tree, self.pressed.node, self.owner())
             && tree.can_interact_for_seat(
-                self.lease.surface,
+                self.lease.surface(),
                 self.lease.seat(),
                 self.pressed.node,
                 Interaction::Pointer,
@@ -209,16 +209,16 @@ impl Swipe {
             && self.drawer.is_none_or(|drawer| {
                 drawer.content.is_live_in(tree)
                     && within(tree, self.owner(), drawer.content.node)
-                    && tree.layer_surface(drawer.content.node) == Some(self.lease.surface)
+                    && tree.layer_surface(drawer.content.node) == Some(self.lease.surface())
                     && tree.layer_open_generation(drawer.content.node) == Some(drawer.opening)
-                    && top_modal(tree, self.lease.surface, drawer.content.node)
+                    && top_modal(tree, self.lease.surface(), drawer.content.node)
                         == Some(drawer.content.node)
             })
     }
 
     pub(in crate::runtime) fn has_capture(self, tree: &UiTree) -> bool {
         let owner = if self.claimed {
-            self.lease.owner
+            self.lease.owner()
         } else {
             self.pressed
         };
@@ -239,7 +239,7 @@ impl Swipe {
             })
             && self
                 .lease
-                .gesture
+                .gesture()
                 .and_then(|gesture| tree.gesture_arena().winner_registration(gesture))
                 .is_some_and(|registration| {
                     matches!(registration.spec, GestureSpec::ScrollPan { .. })
@@ -289,7 +289,7 @@ impl Swipe {
             self.sample_at_ns = now.as_nanos() as i128;
             self.sample_distance = 0.0;
             self.velocity = 0.0;
-        } else if let Some(gesture) = self.lease.gesture {
+        } else if let Some(gesture) = self.lease.gesture() {
             tree.handoff_scroll_pan(gesture, drawer.id, self.origin);
         }
     }

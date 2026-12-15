@@ -5,6 +5,7 @@ use fret_base::{
 use fret_core::behaviors::{
     CollectionTopology, ItemEligibility, RowKey, SelectionCore, SelectionDelta, SelectionMode,
 };
+use fret_core::input::CaptureRequest;
 use fret_core::semantics::{SemanticsNode, SemanticsRole};
 use fret_core::{NodeKind, NodeStyle, PointerButton, PointerId, UiTree, input::PointerCapture};
 
@@ -76,13 +77,15 @@ fn recycling_suspends_input_before_binding_the_next_key() {
         Default::default(),
     );
     assert!(tree.marked_range_utf16(node).is_some());
-    assert!(tree.capture_pointer(PointerCapture {
-        id: PointerId::Mouse,
-        button: PointerButton::Primary,
-        target: node,
-        cancel_on_escape: true,
-        pointer_lock: true,
-    }));
+    assert!(
+        tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
+            id: PointerId::Mouse,
+            button: PointerButton::Primary,
+            target: node,
+            cancel_on_escape: true,
+            pointer_lock: true,
+        }))
+    );
     assert_eq!(tree.take_pointer_lock_request(), Some(true));
     pool.reconcile(&mut tree, [2], |tree, change| {
         assert!(matches!(

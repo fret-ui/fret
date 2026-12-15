@@ -5,6 +5,7 @@ mod presentation;
 mod projection;
 mod swipe;
 
+use crate::controls::props::TypedProps;
 use std::time::Duration;
 
 use fret_core::{
@@ -25,7 +26,7 @@ use super::{BaseRuntime, RoutedInput, within};
 use crate::{
     ControlId, ControlKind, ControlPartSpec, ControlPortSpec, ControlSpec, ControlState,
     DismissReason, EditOrigin, PartCardinality as Count, PartId, PortKind,
-    controls::{Behavior, drag_number::scalar},
+    controls::{Behavior, props::scalar},
     pending_intent::PendingIntentSlot,
     registry::{CONTENT, HANDLE, TRIGGER, action_port, project, schema_parts, value_ports},
 };
@@ -383,12 +384,12 @@ impl Layers {
             touch_target: None,
             recovery: None,
         };
-        layers.configure(|_| UiValue::Null);
+        layers.configure(TypedProps::new(|_: &str| UiValue::Null));
         layers
     }
 
-    pub fn configure(&mut self, prop: impl Fn(&str) -> UiValue) {
-        let side = match prop("side").as_str() {
+    pub fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
+        let side = match prop.smol_str("side").as_deref() {
             Some("top") => PlacementSide::Above,
             Some("left") => PlacementSide::Left,
             Some("right") => PlacementSide::Right,
@@ -400,53 +401,46 @@ impl Layers {
             self.recovery = None;
         }
         self.placement.side = side;
-        self.placement.align = match prop("align").as_str() {
+        self.placement.align = match prop.smol_str("align").as_deref() {
             Some("center") => PlacementAlign::Center,
             Some("end") => PlacementAlign::End,
             _ => PlacementAlign::Start,
         };
-        let positive = |name, default| {
-            crate::controls::drag_number::length_px_or_scalar(&prop(name))
-                .map(|value| value as f32)
-                .filter(|value| value.is_finite() && *value >= 0.0)
-                .unwrap_or(default)
-        };
-        let flag = |name, default| prop(name).as_bool().unwrap_or(default);
-        self.modal = self.kind != ControlKind::Dialog || flag("modal", true);
-        self.auto_focus = flag("auto-focus", true);
-        self.scrim = prop("scrim-color").as_color().unwrap_or(Color::TRANSPARENT);
-        self.scrim_blur = positive("scrim-blur", 0.0);
-        self.placement.gap = positive("placement-gap", if self.modal() { 0.0 } else { 8.0 });
-        self.placement.margin = positive("placement-margin", if self.modal() { 0.0 } else { 4.0 });
-        self.dismiss_escape = flag("dismiss-on-escape", true);
-        self.allow_alert_backdrop = flag("allow-alert-backdrop", false);
-        self.dismiss_backdrop = flag("dismiss-on-backdrop", !self.hover_kind());
-        self.dismiss_blur = !self.modal() && flag("dismiss-on-blur", true);
-        self.dismiss_wheel = flag("dismiss-on-wheel", false);
-        self.sloppy_outside_press = flag("sloppy-outside-press", false);
-        self.interactive = self.kind != ControlKind::Tooltip || flag("interactive", false);
-        if self.kind == ControlKind::Tooltip && flag("only-when-truncated", false) {
+        self.modal = self.kind != ControlKind::Dialog || prop.bool("modal", true);
+        self.auto_focus = prop.bool("auto-focus", true);
+        self.scrim = prop.color("scrim-color").unwrap_or(Color::TRANSPARENT);
+        self.scrim_blur = prop.nonnegative_pixels("scrim-blur", 0.0);
+        self.placement.gap =
+            prop.nonnegative_pixels("placement-gap", if self.modal() { 0.0 } else { 8.0 });
+        self.placement.margin =
+            prop.nonnegative_pixels("placement-margin", if self.modal() { 0.0 } else { 4.0 });
+        self.dismiss_escape = prop.bool("dismiss-on-escape", true);
+        self.allow_alert_backdrop = prop.bool("allow-alert-backdrop", false);
+        self.dismiss_backdrop = prop.bool("dismiss-on-backdrop", !self.hover_kind());
+        self.dismiss_blur = !self.modal() && prop.bool("dismiss-on-blur", true);
+        self.dismiss_wheel = prop.bool("dismiss-on-wheel", false);
+        self.sloppy_outside_press = prop.bool("sloppy-outside-press", false);
+        self.interactive = self.kind != ControlKind::Tooltip || prop.bool("interactive", false);
+        if self.kind == ControlKind::Tooltip && prop.bool("only-when-truncated", false) {
             self.truncation.get_or_insert_with(Truncation::default);
         } else {
             self.truncation = None;
         }
-        self.delegate_open = flag("delegate-open", false);
-        self.delegate_close = flag("delegate-close", false);
-        self.delegate_dismiss = flag("delegate-dismiss", false);
-        self.trigger_wrapper = flag("trigger-wrapper", false);
-        self.follow_cursor = self.hover_kind() && flag("follow-cursor", false);
+        self.delegate_open = prop.bool("delegate-open", false);
+        self.delegate_close = prop.bool("delegate-close", false);
+        self.delegate_dismiss = prop.bool("delegate-dismiss", false);
+        self.trigger_wrapper = prop.bool("trigger-wrapper", false);
+        self.follow_cursor = self.hover_kind() && prop.bool("follow-cursor", false);
         self.delay =
-            crate::runtime::duration_prop(&prop("delay-ms"), PATIENT_CLICK.as_millis() as u64);
-        let close_delay = crate::runtime::duration_prop(&prop("close-delay"), 0);
+            prop.clamped_duration_ms("delay-ms", PATIENT_CLICK.as_millis() as u64, Duration::MAX);
+        let close_delay = prop.clamped_duration_ms("close-delay", 0, Duration::MAX);
         if self.close_delay != close_delay {
             self.close_delay = close_delay;
             self.hover.close_deadline = None;
         }
-        self.warm_group = prop("warm-group")
-            .as_str()
-            .map_or_else(SmolStr::default, SmolStr::new);
-        self.swipe_threshold = positive("swipe-threshold", 48.0).max(1.0);
-        self.swipe_enabled = self.at_edge() && flag("swipe", self.kind == ControlKind::Drawer);
+        self.warm_group = prop.smol_str("warm-group").unwrap_or_default();
+        self.swipe_threshold = prop.nonnegative_pixels("swipe-threshold", 48.0).max(1.0);
+        self.swipe_enabled = self.at_edge() && prop.bool("swipe", self.kind == ControlKind::Drawer);
     }
 
     pub fn default_value(&self) -> UiValue {
@@ -520,10 +514,10 @@ mod tests {
             (0.0, Duration::ZERO),
             (1.5, Duration::from_micros(1500)),
         ] {
-            tooltip.configure(|name| match name {
+            tooltip.configure(TypedProps::new(|name: &str| match name {
                 "delay-ms" => UiValue::F64(value),
                 _ => UiValue::Null,
-            });
+            }));
             assert_eq!(tooltip.delay, expected, "delay-ms: {value}");
         }
     }

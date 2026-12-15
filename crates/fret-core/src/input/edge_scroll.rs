@@ -1,3 +1,5 @@
+//! Edge scrolling for captured input and application drag sessions.
+
 use super::{
     Capture, CaptureMode, DispatchOptions, GestureId, SequencePhase, drag::ActiveTransfer,
 };
@@ -7,8 +9,33 @@ use crate::{
     layout::scroll::{EdgeScrollOwner, EdgeScrollSequence},
 };
 
-const EDGE_ZONE: f32 = 24.0;
-const MAX_SPEED: f32 = 720.0;
+/// Default activation distance in logical pixels from either viewport edge.
+pub const DEFAULT_EDGE_ZONE: f64 = 24.0;
+/// Default maximum scroll speed in logical pixels per second.
+pub const DEFAULT_MAX_SPEED: f64 = 720.0;
+
+/// Signed scroll speed at a position measured from the viewport's leading edge.
+/// Each edge zone is capped at half the extent. Speed ramps linearly from zero
+/// at the inner edge of the zone to `max_speed` at and beyond the viewport edge.
+pub fn edge_scroll_velocity(position: f64, extent: f64, zone: f64, max_speed: f64) -> f64 {
+    if !position.is_finite()
+        || !extent.is_finite()
+        || !zone.is_finite()
+        || !max_speed.is_finite()
+        || extent <= 0.0
+        || zone <= 0.0
+        || max_speed <= 0.0
+    {
+        return 0.0;
+    }
+    let zone = zone.min(extent / 2.0);
+    if zone == 0.0 {
+        return 0.0;
+    }
+    let leading = (1.0 - position / zone).clamp(0.0, 1.0);
+    let trailing = (1.0 - (extent - position) / zone).clamp(0.0, 1.0);
+    (trailing - leading) * max_speed
+}
 
 type EdgeSteps = [Option<(NodeId, f32)>; 2];
 
@@ -165,6 +192,7 @@ impl UiTree {
     ) -> EdgeSteps {
         let mut steps = [None; 2];
         let mut resolved = [false; 2];
+        let edge_zone = DEFAULT_EDGE_ZONE as f32;
         for id in self.routed_ancestors(owner.root, target) {
             if let Some(view) = self.scroll_viewport_rect(id)
                 && self.is_seat_stamp_live(owner.seat)
@@ -183,22 +211,22 @@ impl UiTree {
                     }
                     let [cross_start, cross_size] = bounds[1 - axis];
                     if !selecting
-                        && !(cross_start - EDGE_ZONE..=cross_start + cross_size + EDGE_ZONE)
+                        && !(cross_start - edge_zone..=cross_start + cross_size + edge_zone)
                             .contains(&local[1 - axis])
                     {
                         continue;
                     }
                     let [start, extent] = bounds[axis];
-                    let zone = EDGE_ZONE.min(extent / 2.0);
                     let position = local[axis] - start;
-                    if zone <= 0.0
-                        || !selecting && !(-EDGE_ZONE..=extent + EDGE_ZONE).contains(&position)
-                    {
+                    if !selecting && !(-edge_zone..=extent + edge_zone).contains(&position) {
                         continue;
                     }
-                    let leading = (1.0 - position / zone).clamp(0.0, 1.0);
-                    let trailing = (1.0 - (extent - position) / zone).clamp(0.0, 1.0);
-                    let speed = (trailing - leading) * MAX_SPEED;
+                    let speed = edge_scroll_velocity(
+                        f64::from(position),
+                        f64::from(extent),
+                        DEFAULT_EDGE_ZONE,
+                        DEFAULT_MAX_SPEED,
+                    ) as f32;
                     if speed == 0.0 || self.scroll_limit(id)[axis] == 0.0 {
                         continue;
                     }
@@ -236,5 +264,54 @@ impl UiTree {
             }
         }
         changed
+    }
+}
+
+#[cfg(test)]
+mod velocity_tests {
+    use super::*;
+
+    #[test]
+    fn velocity_ramps_at_each_edge_and_caps_overlapping_zones() {
+        for (position, expected) in [
+            (-1.0, -720.0),
+            (12.0, -360.0),
+            (24.0, 0.0),
+            (88.0, 360.0),
+            (101.0, 720.0),
+        ] {
+            assert_eq!(
+                edge_scroll_velocity(position, 100.0, DEFAULT_EDGE_ZONE, DEFAULT_MAX_SPEED),
+                expected
+            );
+        }
+        assert_eq!(
+            edge_scroll_velocity(2.0, 8.0, DEFAULT_EDGE_ZONE, DEFAULT_MAX_SPEED),
+            -360.0
+        );
+        assert_eq!(
+            edge_scroll_velocity(4.0, 8.0, DEFAULT_EDGE_ZONE, DEFAULT_MAX_SPEED),
+            0.0
+        );
+    }
+
+    #[test]
+    fn velocity_is_zero_for_invalid_input() {
+        for index in 0..4 {
+            for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                let mut inputs = [0.0, 100.0, DEFAULT_EDGE_ZONE, DEFAULT_MAX_SPEED];
+                inputs[index] = value;
+                let [position, extent, zone, max_speed] = inputs;
+                assert_eq!(edge_scroll_velocity(position, extent, zone, max_speed), 0.0);
+            }
+        }
+        for index in 1..4 {
+            for value in [0.0, -1.0] {
+                let mut inputs = [0.0, 100.0, DEFAULT_EDGE_ZONE, DEFAULT_MAX_SPEED];
+                inputs[index] = value;
+                let [position, extent, zone, max_speed] = inputs;
+                assert_eq!(edge_scroll_velocity(position, extent, zone, max_speed), 0.0);
+            }
+        }
     }
 }

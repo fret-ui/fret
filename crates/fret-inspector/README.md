@@ -86,7 +86,7 @@ An authored edit stages its draft through the live phase and submits one `Docume
 The sink validates the captured targets and expected values and returns the canonical edit in an
 `EditReceipt`. `ReflectedSink` uses `UiReflect::try_set_field` and replays prior writes on rejection.
 Hosts with native document transactions can implement `TransactionSink` with their own atomic
-commit. Wrap a sink with `EditHistory::recording` to retain canonical edits for undo and redo.
+commit. Use `HistorySink::new(&mut history, &mut sink)` to retain canonical edits for undo and redo.
 Reverting an override clears the local override so the reflected object exposes its inherited value.
 For structural edits, expose optional absence as `UiValue::Null` and return aggregate list and map
 snapshots from `UiReflect::get_field`. Their setters receive an updated aggregate, which lets undo

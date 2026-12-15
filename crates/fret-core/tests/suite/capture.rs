@@ -1,4 +1,5 @@
 use fret_core::EventKind;
+use fret_core::input::CaptureRequest;
 use fret_core::input::{CaptureIntercept as C, CaptureRule, PointerPhase};
 use fret_core::layout::{
     Direction, EdgeInsets, FlexDirection, LayoutPass, Length, Overflow, ViewportMetrics,
@@ -241,7 +242,7 @@ fn losing_a_strict_tap_does_not_clear_the_shared_press_for_a_loose_tap() {
 
 #[test]
 fn winning_gesture_samples_project_absolute_and_locked_relative_movement() {
-    use fret_core::input::PointerLockCursor;
+    use fret_core::input::{InputDeviceId, PointerCapture, PointerLockCursor};
     use fret_core::{
         DragAxis, GestureCollector, GestureRegistration, GestureSpec, OwnerStamp,
         PointerDispatchOptions,
@@ -280,6 +281,7 @@ fn winning_gesture_samples_project_absolute_and_locked_relative_movement() {
         press.set(Some((collector.gesture(), candidate)));
     };
     let pointer = PointerId::Mouse;
+    let device = InputDeviceId(42);
     let button = PointerButton::Primary;
     let down = tree.visual_bounds(target).unwrap();
     let start = [down.x + 10.0, down.y + 30.0];
@@ -289,35 +291,57 @@ fn winning_gesture_samples_project_absolute_and_locked_relative_movement() {
         PointerPhase::Down(button).at(pointer, start),
         Default::default(),
         PointerDispatchOptions {
+            device: Some(device),
             collect_gestures: Some(&mut collect),
-            ..Default::default()
         },
     );
     let (gesture, candidate) = press.get().unwrap();
-    let _ = tree.dispatch(
+    let _ = tree.dispatch_with_pointer_options(
         root,
         PointerPhase::Move([90.0, 80.0]).at(pointer, moved),
         Default::default(),
+        PointerDispatchOptions {
+            device: Some(device),
+            ..Default::default()
+        },
     );
     let begin = tree.gesture_arena().last_sample(gesture).unwrap();
     assert_eq!(begin.candidate, candidate);
     assert_eq!(begin.local_delta(), Some([8.0, 3.0]));
-    assert!(tree.capture_gesture_edit_pointer(
+    let request = CaptureRequest::gesture_edit(
         gesture,
         candidate,
-        fret_core::input::PointerCapture {
+        PointerCapture {
             id: pointer,
             button,
             target,
             pointer_lock: true,
-            cancel_on_escape: true
+            cancel_on_escape: true,
         },
-        PointerLockCursor::Hidden,
-    ));
-    let _ = tree.dispatch(
+    )
+    .with_lock_cursor(PointerLockCursor::Hidden);
+    let before = tree.pointer_capture_for_device(device, pointer);
+    assert!(!tree.capture_pointer(request.with_device(InputDeviceId::default())));
+    assert_eq!(tree.pointer_capture_for_device(device, pointer), before);
+    assert!(
+        tree.controller_capture_token_for_device(device, pointer)
+            .is_none()
+    );
+    assert!(tree.capture_pointer(request));
+    assert!(tree.pointer_capture(pointer).is_none());
+    assert!(
+        tree.controller_capture_token_for_device(device, pointer)
+            .is_some()
+    );
+    assert!(tree.pointer_lock_hides_cursor_for_device(device, pointer));
+    let _ = tree.dispatch_with_pointer_options(
         root,
         PointerPhase::Move([3.0, -2.0]).at(pointer, moved),
         Default::default(),
+        PointerDispatchOptions {
+            device: Some(device),
+            ..Default::default()
+        },
     );
     assert_eq!(
         tree.gesture_arena()
@@ -326,6 +350,89 @@ fn winning_gesture_samples_project_absolute_and_locked_relative_movement() {
             .local_delta(),
         Some([6.0, -1.0])
     );
+}
+
+#[test]
+fn slop_drag_capture_promotes_on_owned_motion_and_releases_on_termination() {
+    use fret_core::input::{GestureSlop, InputDeviceId, PointerLease, PointerRoute, SlopDragLease};
+    use fret_core::{ActiveInputDevice, SeatId};
+
+    let escape = |modifiers| InputEvent::KeyDown {
+        stroke: KeyStroke {
+            key: KeyCode::Escape,
+            modifiers,
+            physical_key: None,
+        },
+        repeat: false,
+    };
+    let pointer = PointerId::Mouse;
+    let button = PointerButton::Primary;
+    let device = InputDeviceId::default();
+    let seat = SeatId::PRIMARY;
+    let anchor = [10.0; 2];
+    for end in [
+        escape(Modifiers::default()),
+        InputEvent::Cancel {
+            device: ActiveInputDevice::Gamepad,
+            seat,
+        },
+        InputEvent::WindowFocus(false),
+        InputEvent::PointerCancel { id: pointer },
+        InputEvent::PointerLeave { id: pointer },
+        PointerPhase::Up(button).at(pointer, [30.0, 10.0]),
+    ] {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let target = child(&mut tree, root, Rect::new(0.0, 0.0, 80.0, 40.0));
+        tree.set_control_activation(target, true);
+        tree.set_gesture_slop(GestureSlop {
+            mouse: 12.0,
+            touch: 20.0,
+        });
+        let down = PointerPhase::Down(button).at(pointer, anchor);
+        let _ = tree.dispatch(root, down.clone(), Default::default());
+        let lease =
+            PointerLease::new(&tree, PointerRoute::new(root, seat, device, &down), target).unwrap();
+        let mut drag = SlopDragLease::new(&tree, lease, anchor);
+        assert_eq!(drag.slop(), 12.0);
+        let at_threshold = PointerPhase::Move([12.0, 0.0]).at(pointer, [22.0, 10.0]);
+        let moved = PointerPhase::Move([20.0, 0.0]).at(pointer, [30.0, 10.0]);
+        assert!(!drag.update(
+            &mut tree,
+            PointerRoute::new(root, seat, device, &at_threshold)
+        ));
+        assert!(!drag.update(
+            &mut tree,
+            PointerRoute::new(root, seat, InputDeviceId(7), &moved)
+        ));
+        assert!(drag.is_armed());
+        assert!(tree.controller_capture_token(pointer).is_none());
+        let _ = tree.dispatch(root, moved.clone(), Default::default());
+        assert!(drag.update(&mut tree, PointerRoute::new(root, seat, device, &moved)));
+        let token = tree.controller_capture_token(pointer).unwrap();
+        assert_eq!(drag.pointer_lease().capture_token(), Some(token));
+
+        let shortcut = escape(Modifiers {
+            ctrl: true,
+            ..Default::default()
+        });
+        let _ = tree.dispatch(root, shortcut.clone(), Default::default());
+        assert!(!drag.update(&mut tree, PointerRoute::new(root, seat, device, &shortcut)));
+        let ime_escape = escape(Modifiers::default());
+        assert!(!drag.update(
+            &mut tree,
+            PointerRoute::new(root, seat, device, &ime_escape).with_composing(true)
+        ));
+        assert!(drag.is_active());
+        assert_eq!(tree.controller_capture_token(pointer), Some(token));
+
+        let _ = tree.dispatch(root, end.clone(), Default::default());
+        assert!(!drag.update(&mut tree, PointerRoute::new(root, seat, device, &end)));
+        assert!(!drag.is_active());
+        assert!(!drag.is_armed());
+        assert!(tree.pointer_capture(pointer).is_none());
+        assert!(!drag.update(&mut tree, PointerRoute::new(root, seat, device, &moved)));
+    }
 }
 
 #[test]
@@ -343,13 +450,15 @@ fn window_blur_releases_pointer_lock_and_capture_and_clears_modifiers() {
         shift: true,
         ..Default::default()
     });
-    assert!(tree.capture_pointer(PointerCapture {
-        id: pointer,
-        button,
-        target: owner,
-        pointer_lock: true,
-        cancel_on_escape: true,
-    }));
+    assert!(
+        tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
+            id: pointer,
+            button,
+            target: owner,
+            pointer_lock: true,
+            cancel_on_escape: true,
+        }))
+    );
     let response = tree.dispatch(root, InputEvent::WindowFocus(false), Default::default());
     assert_eq!(response.pointer_lock, Some(false));
     assert!(tree.pointer_capture(pointer).is_none());
@@ -899,15 +1008,15 @@ fn read_only_ancestor_retires_only_edit_pointer_capture() {
         PointerPhase::Down(primary).at(mouse, [5.0, 5.0]),
         Default::default(),
     );
-    assert!(tree.capture_edit_pointer(spec(mouse, scrub, true)));
-    assert!(tree.capture_pointer(spec(pen, ordinary, false)));
+    assert!(tree.capture_pointer(CaptureRequest::edit(spec(mouse, scrub, true))));
+    assert!(tree.capture_pointer(CaptureRequest::pointer(spec(pen, ordinary, false))));
     assert_eq!(tree.take_pointer_lock_request(), Some(true));
 
     tree.set_pseudo_state(pane, PseudoState::READ_ONLY, true);
     assert!(tree.pointer_capture(mouse).is_none());
     assert_eq!(tree.pointer_capture(pen).unwrap().target, ordinary);
     assert_eq!(tree.take_pointer_lock_request(), Some(false));
-    assert!(!tree.capture_edit_pointer(spec(mouse, scrub, true)));
+    assert!(!tree.capture_pointer(CaptureRequest::edit(spec(mouse, scrub, true))));
     assert!(matches!(
         tree.pending_actions(),
         [UiAction::SetPath {
@@ -946,10 +1055,12 @@ fn raw_pointer_lock_hides_while_controller_resize_lock_keeps_its_cursor() {
         pointer_lock: true,
         cancel_on_escape: true,
     };
-    assert!(tree.capture_pointer(capture));
+    assert!(tree.capture_pointer(CaptureRequest::pointer(capture)));
     assert!(tree.pointer_lock_hides_cursor(capture.id));
     assert!(tree.release_pointer_capture(capture.id, target));
-    assert!(tree.capture_controller_edit_pointer_with_cursor(capture, PointerLockCursor::Visible));
+    assert!(tree.capture_pointer(
+        CaptureRequest::controller_edit(capture).with_lock_cursor(PointerLockCursor::Visible)
+    ));
     assert_eq!(tree.take_pointer_lock_request(), Some(true));
     assert!(!tree.pointer_lock_hides_cursor(capture.id));
     assert_eq!(tree.cursor_icon(capture.id), CursorIcon::EwResize);
@@ -1033,13 +1144,15 @@ fn touch_scroll_respects_propagation_explicit_capture_and_the_editor() {
             assert!(tree.is_text_editing(leaf));
         }
         if mode == "capture" {
-            assert!(tree.capture_pointer(fret_core::input::PointerCapture {
-                id,
-                target: leaf,
-                button: PointerButton::Primary,
-                pointer_lock: false,
-                cancel_on_escape: false,
-            }));
+            assert!(tree.capture_pointer(CaptureRequest::pointer(
+                fret_core::input::PointerCapture {
+                    id,
+                    target: leaf,
+                    button: PointerButton::Primary,
+                    pointer_lock: false,
+                    cancel_on_escape: false,
+                }
+            )));
         }
         let motion = tree.dispatch(
             root,

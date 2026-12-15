@@ -19,6 +19,7 @@ use std::{
 };
 
 use fret_base::{NodePool, NodeSlotToken, PoolChange, Typeahead, VirtualFocus};
+use fret_core::input::CaptureRequest;
 use fret_core::{
     InputDeviceId, InputEvent, InputResponse, Modifiers, NodeId, NodeKind, NodeStyle, OccupantId,
     PointerButton, PointerFilter, PointerId, PseudoState, SeatId, SeatStamp, TransactionId,
@@ -2519,7 +2520,7 @@ impl MountedTable {
                 1.0
             },
         };
-        if !tree.capture_edit_pointer_for_device(device, resize.capture()) {
+        if !tree.capture_pointer(CaptureRequest::edit(resize.capture()).with_device(device)) {
             return false;
         }
         self.auto_fit = None;

@@ -3,6 +3,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
+use fret_core::input::CaptureRequest;
 use fret_core::{
     ActionId, ActiveInputDevice, ChangeSource, CommitPolicy, DirtyFlags, EditMode, EditPhase,
     InputEvent, NodeKind, NodeStyle, PointerButton, PointerId, SeatId, UiAction, UiTree, ValueEdit,
@@ -639,13 +640,15 @@ export component Main() { frame &editor }
     );
     assert_eq!(store.get(path), Some(&7.into()));
 
-    assert!(tree.capture_pointer(PointerCapture {
-        id: PointerId::Mouse,
-        button: PointerButton::Primary,
-        target: editor,
-        pointer_lock: false,
-        cancel_on_escape: true,
-    }));
+    assert!(
+        tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
+            id: PointerId::Mouse,
+            button: PointerButton::Primary,
+            target: editor,
+            pointer_lock: false,
+            cancel_on_escape: true,
+        }))
+    );
     tree.with_input_origin(other, SeatId(5), |tree| mount.unmount(tree, &mut store));
     assert!(tree.kind(editor).is_none());
     let batch = store.publish_frame(&mut tree, []).unwrap();

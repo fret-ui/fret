@@ -1,5 +1,6 @@
 use std::ops::Range;
 
+use fret_core::input::CaptureRequest;
 use fret_core::{
     InputDeviceId, InputEvent, InputResponse, KeyCode, NodeId, NodeKind, NodeStyle, OccupantId,
     PointerButton, PointerFilter, PointerId, SeatStamp, TransactionId, UiTree,
@@ -243,16 +244,16 @@ impl Grid {
                 },
             )
             .is_err()
-            || !tree.capture_controller_edit_pointer_for_device(
-                drag.device,
-                PointerCapture {
+            || !tree.capture_pointer(
+                CaptureRequest::controller_edit(PointerCapture {
                     id: drag.pointer,
                     button: PointerButton::Primary,
                     target: node,
                     pointer_lock: false,
                     cancel_on_escape: true,
-                },
-                PointerLockCursor::Hidden,
+                })
+                .with_device(drag.device)
+                .with_lock_cursor(PointerLockCursor::Hidden),
             )
         {
             let _ = tree.remove_subtree(node);

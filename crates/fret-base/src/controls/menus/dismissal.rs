@@ -2,6 +2,7 @@ use fret_core::behaviors::OpeningId;
 
 use crate::{
     DismissAttempt,
+    controls::pointer_lease::MenuPressLeaseExt,
     runtime::layers::{DismissIntent, can_delegate_dismiss, dismiss_allowed},
 };
 
@@ -232,7 +233,7 @@ impl BaseRuntime {
         tree: &mut UiTree,
         store: &mut DataStore,
     ) {
-        for MenuSwitch(mut close) in std::mem::take(&mut self.delegated_menu_closes) {
+        for MenuSwitch(mut close) in std::mem::take(&mut self.menus.delegated_menu_closes) {
             if tree.focus_intent_revision_for_seat(close.seat) != close.focus_intent_revision
                 || !self.delegated_menu_accepted(tree, &close)
                 || close.steps.iter().any(|&step| {
@@ -334,14 +335,20 @@ impl BaseRuntime {
                     (target.scope, *contact, close.steps.last())
                 {
                     let gesture = (close.surface, contact);
-                    if self.menu_bar_presses.get(&gesture).is_some_and(|press| {
-                        press.bar == Some(bar)
-                            && press.menu == previous.id
-                            && press.lease.seat() == close.seat
-                            && press.armed
-                            && press.holds_capture(tree)
-                    }) {
+                    if self
+                        .menus
+                        .menu_bar_presses
+                        .get(&gesture)
+                        .is_some_and(|press| {
+                            press.bar == Some(bar)
+                                && press.menu == previous.id
+                                && press.lease.seat() == close.seat
+                                && press.armed
+                                && press.holds_capture(tree)
+                        })
+                    {
                         handoff = self
+                            .menus
                             .menu_bar_presses
                             .remove(&gesture)
                             .map(|press| (contact, press));
@@ -395,7 +402,8 @@ impl BaseRuntime {
                             press.trigger = target.trigger;
                             press.identity = target.trigger_identity;
                             press.panel = None;
-                            self.menu_bar_presses
+                            self.menus
+                                .menu_bar_presses
                                 .insert((close.surface, contact), press);
                         } else {
                             press.lease.release(tree);
@@ -696,3 +704,25 @@ pub(super) enum MenuAfter {
 
 #[derive(Debug)]
 pub(in crate::runtime) struct MenuSwitch(pub(super) MenuClose);
+
+impl MenuSwitch {
+    pub(super) fn owns_control(&self, id: ControlId) -> bool {
+        let owns_layer = |layer: &MenuLayer| {
+            layer.id == id || layer.parent.is_some_and(|(parent, _)| parent == id)
+        };
+        self.0.steps.iter().any(owns_layer)
+            || self.0.delegated.iter().any(|(layer, _)| owns_layer(layer))
+            || self.0.after.as_ref().is_some_and(|after| match after {
+                MenuAfter::FocusHovered(hover) => hover.parent.as_ref().is_some_and(owns_layer),
+                MenuAfter::Switch { target, .. } => {
+                    target.as_ref().is_some_and(|target| match target.scope {
+                        MenuSwitchScope::Bar(bar) => bar == id,
+                        MenuSwitchScope::Branch(layer) => owns_layer(&layer),
+                        MenuSwitchScope::Group { previous, next } => previous == id || next == id,
+                    })
+                }
+                MenuAfter::Tab(tab) => tab.bar == Some(id),
+                MenuAfter::Context(context) => context.menu == id,
+            })
+    }
+}

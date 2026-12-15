@@ -2,6 +2,7 @@ use fret_core::EventKind;
 use fret_core::behaviors::{
     Curve, Layer, LayerKind, MotionProperty, Placement, PlacementSide, TransitionSpec,
 };
+use fret_core::input::CaptureRequest;
 use fret_core::input::{PointerDispatchOptions, PointerPhase};
 use fret_core::layout::{Display, FlexDirection, LayoutPass, Length, Overflow, ViewportMetrics};
 use fret_core::{
@@ -614,7 +615,7 @@ fn stationary_hover_stays_frozen_during_a_locked_explicit_capture() {
         pointer_lock: true,
         cancel_on_escape: true,
     };
-    assert!(tree.capture_pointer(capture));
+    assert!(tree.capture_pointer(CaptureRequest::pointer(capture)));
     tree.node_mut(covering)
         .and_then(|mut node| {
             node.set_transform(Transform2d {

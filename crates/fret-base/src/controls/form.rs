@@ -1,3 +1,4 @@
+use crate::controls::props::TypedProps;
 use std::{borrow::Cow, fmt, ops::Range, sync::Arc};
 
 use fret_core::{
@@ -829,26 +830,34 @@ impl FormBehavior {
         }
     }
 
-    pub(crate) fn configure(&mut self, prop: impl Fn(&str) -> UiValue) {
+    pub(crate) fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
         if let Self::Field(field) = self {
-            field.required = prop("required").as_bool().unwrap_or_default();
-            field.required_message = message(prop("required-message"));
-            field.external_valid = prop("valid").as_bool();
-            field.external_error = message(prop("error")).map(|message| WriteRejection {
-                code: code(prop("error-code"), "external"),
-                message,
-            });
+            field.required = prop.bool("required", false);
+            field.required_message = prop
+                .smol_str("required-message")
+                .filter(|text| !text.is_empty());
+            field.external_valid = prop.opt_bool("valid");
+            field.external_error =
+                prop.smol_str("error")
+                    .filter(|text| !text.is_empty())
+                    .map(|message| WriteRejection {
+                        code: prop
+                            .smol_str("error-code")
+                            .filter(|text| !text.is_empty())
+                            .unwrap_or_else(|| "external".into()),
+                        message,
+                    });
         } else if let Self::PinInput(pin) = self {
-            pin.length = prop("length")
-                .as_i64()
+            pin.length = prop
+                .i64("length")
                 .unwrap_or(DEFAULT_PIN_LENGTH)
                 .clamp(1, MAX_PIN_LENGTH as i64) as usize;
-            pin.pattern = match prop("pattern").as_str() {
+            pin.pattern = match prop.smol_str("pattern").as_deref() {
                 Some("numeric") => PinPattern::Numeric,
                 Some("alphanumeric") => PinPattern::Alphanumeric,
                 _ => PinPattern::Any,
             };
-            pin.mask = prop("mask").as_bool().unwrap_or(false);
+            pin.mask = prop.bool("mask", false);
         }
     }
 
@@ -1077,17 +1086,6 @@ impl FieldGroup {
             validating: validating != 0,
         }
     }
-}
-
-fn message(value: UiValue) -> Option<SmolStr> {
-    value
-        .as_str()
-        .filter(|message| !message.is_empty())
-        .map(SmolStr::new)
-}
-
-fn code(value: UiValue, fallback: &'static str) -> SmolStr {
-    message(value).unwrap_or_else(|| fallback.into())
 }
 
 fn primary_part(tree: &UiTree, control: &ControlState, part: PartId) -> Option<NodeId> {
@@ -2431,23 +2429,18 @@ impl BaseRuntime {
                         source: ChangeSource::Programmatic,
                     };
                     let reason = ChangeReason::Programmatic;
-                    if self.begin_edit(tree, binding.id, origin, reason).is_some() {
-                        if let Some(draft) = &mut self.controls[binding.id].draft {
-                            draft.intent = crate::write::EditIntent::FormReset;
-                        }
-                        if self
-                            .preview_edit(
-                                tree,
-                                binding.id,
-                                EditProposal::absolute(value, EditPhase::Commit, reason),
-                            )
-                            .is_none()
-                            || self.submit(tree, store, binding.id).is_none()
-                        {
-                            self.cancel_edit(tree, binding.id, false, reason);
-                            self.project(tree, binding.id);
-                        }
-                    }
+                    self.commit_atomic_edit_with(
+                        tree,
+                        store,
+                        binding.id,
+                        origin,
+                        EditProposal::absolute(value, EditPhase::Commit, reason),
+                        |runtime, _, key, _| {
+                            if let Some(draft) = &mut runtime.controls[key.control].draft {
+                                draft.intent = crate::write::EditIntent::FormReset;
+                            }
+                        },
+                    );
                 }
                 FieldValueOwner::NativeText(editor, writer) => {
                     if editor.is_live_in(tree)

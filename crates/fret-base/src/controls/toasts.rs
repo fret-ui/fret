@@ -1,3 +1,4 @@
+use crate::controls::props::TypedProps;
 use fret_core::behaviors::{PanelExit, PanelPresence};
 
 use std::{
@@ -30,7 +31,7 @@ use super::{BaseRuntime, RoutedInput, authored_order, within};
 use crate::{
     ControlId, ControlKind, ControlPartSpec, ControlPortSpec, ControlProjector, ControlSpec,
     ControlState, EditKey, EditProposal, PartCardinality as Count, PartId, PortKind,
-    controls::{Behavior, drag_number::scalar},
+    controls::{Behavior, props::scalar},
     hover::{HoverEntry, HoverTracker},
     projector::{Projection, activatable, activation},
     registry::{ITEM, TRIGGER, project, schema_parts, value_ports},
@@ -486,24 +487,18 @@ impl Deck {
         }
     }
 
-    fn configure(&mut self, prop: impl Fn(&str) -> UiValue) {
+    fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
         let count = |name, default| {
-            scalar(&prop(name))
+            prop.finite_f64(name)
                 .filter(|&value| value >= 1.0)
                 .map_or(default, |value| value as usize)
         };
-        let distance = |name, default| {
-            crate::controls::drag_number::length_px_or_scalar(&prop(name))
-                .map(|value| value as f32)
-                .filter(|value| value.is_finite() && *value >= 0.0)
-                .unwrap_or(default)
-        };
         self.capacity = count("queue-capacity", 32);
         self.visible_count = count("visible-count", 3).min(self.capacity);
-        self.peek_size = distance("peek-size", 8.0);
-        self.swipe_threshold = distance("swipe-threshold", 48.0).max(1.0);
-        let motion = prop("swipe-motion").as_bool().unwrap_or(false);
-        let direction = match prop("swipe-direction").as_str() {
+        self.peek_size = prop.nonnegative_pixels("peek-size", 8.0);
+        self.swipe_threshold = prop.nonnegative_pixels("swipe-threshold", 48.0).max(1.0);
+        let motion = prop.bool("swipe-motion", false);
+        let direction = match prop.smol_str("swipe-direction").as_deref() {
             Some("left") => Some(SwipeDirection::Left),
             Some("right") => Some(SwipeDirection::Right),
             Some("up") => Some(SwipeDirection::Up),
@@ -1191,7 +1186,7 @@ impl Feedback {
         }
     }
 
-    pub fn configure(&mut self, prop: impl Fn(&str) -> UiValue) {
+    pub fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
         match self {
             Self::Toast(deck) => deck.configure(prop),
             Self::Meter(meter) => *meter = Meter::from_props(prop),
@@ -1233,29 +1228,29 @@ pub(crate) struct Meter {
 
 impl Default for Meter {
     fn default() -> Self {
-        Self::from_props(|_| UiValue::Null)
+        Self::from_props(TypedProps::new(|_: &str| UiValue::Null))
     }
 }
 
 impl Meter {
-    fn from_props(prop: impl Fn(&str) -> UiValue) -> Self {
-        let number = |name, default| scalar(&prop(name)).unwrap_or(default);
-        let [min, max] = crate::controls::drag_number::numeric_bounds(&prop);
+    fn from_props(prop: TypedProps<impl Fn(&str) -> UiValue>) -> Self {
+        let [min, max] = prop.numeric_bounds();
         let min = min.unwrap_or(0.0);
         let max = max.unwrap_or(1.0).max(min);
-        let low = number("low", min).clamp(min, max);
-        let high = number("high", max).clamp(low, max);
-        let optimum = number("optimum", min.midpoint(max)).clamp(min, max);
+        let low = prop.f64("low", min).clamp(min, max);
+        let high = prop.f64("high", max).clamp(low, max);
+        let optimum = prop.f64("optimum", min.midpoint(max)).clamp(min, max);
         Self {
             min,
             max,
             low,
             high,
             optimum,
-            invalid_reading: prop("invalid-reading")
+            invalid_reading: prop
+                .raw("invalid-reading")
                 .as_str()
                 .map_or_else(|| SmolStr::new_static("Unavailable"), SmolStr::new),
-            value_text: prop("value-text").as_str().map(SmolStr::new),
+            value_text: prop.smol_str("value-text"),
         }
     }
 
@@ -1836,8 +1831,9 @@ impl BaseRuntime {
             }
             let value = UiValue::Bool(!deck.expanded);
             let reason = fret_core::ChangeReason::TriggerToggle;
-            self.begin_edit(
+            return self.commit_atomic_edit_with(
                 tree,
+                store,
                 id,
                 crate::EditOrigin {
                     target,
@@ -1845,14 +1841,9 @@ impl BaseRuntime {
                     seat,
                     source,
                 },
-                reason,
-            )?;
-            self.preview_edit(
-                tree,
-                id,
                 EditProposal::absolute(value, EditPhase::Commit, reason),
-            )?;
-            return self.submit(tree, store, id);
+                |_, _, _, _| {},
+            );
         }
         let card = deck.card(tree, target).filter(|card| card.interactive)?;
         let toast = card.id;

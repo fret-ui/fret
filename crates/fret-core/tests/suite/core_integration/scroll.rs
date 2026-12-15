@@ -1,3 +1,4 @@
+use fret_core::input::CaptureRequest;
 use fret_core::input::{
     CaptureIntercept, CaptureRule, DragKindId, DragPayload, PointerCapture, PointerPhase,
     ScrollPhase,
@@ -62,13 +63,15 @@ fn wheel_and_trackpad_follow_the_hit_instead_of_an_explicit_edit_capture() {
         PointerPhase::Down(PointerButton::Primary).at(pointer, [20.0, 20.0]),
         Default::default(),
     );
-    assert!(tree.capture_controller_edit_pointer(PointerCapture {
-        id: pointer,
-        button: PointerButton::Primary,
-        target: handle,
-        pointer_lock: false,
-        cancel_on_escape: false,
-    }));
+    assert!(
+        tree.capture_pointer(CaptureRequest::controller_edit(PointerCapture {
+            id: pointer,
+            button: PointerButton::Primary,
+            target: handle,
+            pointer_lock: false,
+            cancel_on_escape: false,
+        }))
+    );
     for (phase, expected) in [
         (PointerPhase::Wheel([0.0, 20.0], Modifiers::default()), 20.0),
         (
@@ -281,13 +284,15 @@ fn capture_near_edge(
         PointerPhase::Down(button).at(pointer, [20.0, 20.0]),
         Default::default(),
     );
-    assert!(tree.capture_pointer(PointerCapture {
-        id: pointer,
-        button,
-        target,
-        pointer_lock: false,
-        cancel_on_escape: false,
-    }));
+    assert!(
+        tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
+            id: pointer,
+            button,
+            target,
+            pointer_lock: false,
+            cancel_on_escape: false,
+        }))
+    );
     let _ = tree.dispatch(
         root,
         PointerPhase::Move([0.0; 2]).at(pointer, point),

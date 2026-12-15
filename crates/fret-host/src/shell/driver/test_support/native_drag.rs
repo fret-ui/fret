@@ -4,6 +4,7 @@ use super::{
 };
 use crate::session::driver::suspend_surface;
 use crate::session::window::SurfaceCoordinates;
+use fret_core::input::CaptureRequest;
 use fret_core::text::TextLayoutCache;
 use fret_core::{
     NodeId, NodeKind, NodeStyle, UiAction, UiTree,
@@ -1068,13 +1069,15 @@ fn first_frame_and_tab_switch_route_pointer_lock_to_the_presented_surface() {
         tabs: std::array::from_fn(|_| {
             let mut tree = UiTree::new();
             let root = tree.spawn(NodeKind::Box, NodeStyle::default());
-            assert!(tree.capture_pointer(PointerCapture {
-                id: PointerId::Mouse,
-                button: PointerButton::Primary,
-                target: root,
-                pointer_lock: true,
-                cancel_on_escape: true
-            }));
+            assert!(
+                tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
+                    id: PointerId::Mouse,
+                    button: PointerButton::Primary,
+                    target: root,
+                    pointer_lock: true,
+                    cancel_on_escape: true
+                }))
+            );
             HostedSurface::new(tree, Default::default(), Default::default(), root)
         }),
         clipboard: ClipboardService::default(),

@@ -4,6 +4,7 @@ use std::{
     iter::successors,
 };
 
+use fret_core::input::CaptureRequest;
 use fret_core::{
     ChangeReason, ChangeSource, CommitPolicy, EditMode, EditPhase, EventKind, FocusMode,
     InputDeviceId, InputEvent, InputResponse, InputRoutingVerdict, KeyCode, NavDirection, NodeId,
@@ -1606,16 +1607,15 @@ impl ColorPickerController {
                 .intersects(SemanticsFlags::READ_ONLY | SemanticsFlags::DISABLED)
             && tree.can_interact_for_seat(surface, response.seat, node, Interaction::Edit)
             && let Some(occupant) = tree.occupant_id(node)
-            && tree.capture_controller_edit_pointer_for_device(
-                response.pointer_device,
-                PointerCapture {
+            && tree.capture_pointer(
+                CaptureRequest::controller_edit(PointerCapture {
                     id,
                     button: PointerButton::Primary,
                     target: node,
                     pointer_lock: false,
                     cancel_on_escape: true,
-                },
-                Default::default(),
+                })
+                .with_device(response.pointer_device),
             )
         {
             self.cancel_sample();

@@ -5,6 +5,7 @@ use std::sync::{
 use std::time::Duration;
 
 use fret_core::behaviors::{Layer, LayerKind, NavTarget};
+use fret_core::input::CaptureRequest;
 use fret_core::input::PointerCapture;
 use fret_core::{
     ActionId, ChangeSource, CommandAvailability, CommandContext, CommandDescriptor, CommandRoute,
@@ -1063,13 +1064,15 @@ fn hover_routes_respect_capture_editing_and_window_focus() {
     assert!(function(&mut tree, surface, 5));
     assert_eq!(emitted_command(&mut tree, action).target(), hovered);
 
-    assert!(tree.capture_pointer(PointerCapture {
-        id: PointerId::Mouse,
-        button: PointerButton::Primary,
-        target: hovered,
-        pointer_lock: false,
-        cancel_on_escape: true,
-    }));
+    assert!(
+        tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
+            id: PointerId::Mouse,
+            button: PointerButton::Primary,
+            target: hovered,
+            pointer_lock: false,
+            cancel_on_escape: true,
+        }))
+    );
     let _ = function(&mut tree, surface, 5);
     assert!(tree.pending_actions().is_empty());
     assert!(tree.pointer_capture(PointerId::Mouse).is_some());

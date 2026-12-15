@@ -1,3 +1,8 @@
+mod input;
+
+pub(super) use input::{NumberRuntime, NumberTextOutcome};
+
+use crate::controls::props::{TypedProps, scalar};
 use std::sync::Arc;
 
 use fret_core::{
@@ -5,7 +10,6 @@ use fret_core::{
     PseudoState, SeatId, UiTree,
     behaviors::Interaction,
     input::{ArenaCandidateId, ControlKeys, Modifiers, PointerCapture},
-    layout::Length,
     semantics::{
         SemanticActionRequest, SemanticsActions, SemanticsNumeric, SemanticsProperties,
         SemanticsRole as Role,
@@ -18,7 +22,7 @@ use fret_data::{
 };
 use smol_str::{SmolStr, format_smolstr};
 
-use super::pointer_lease::PointerLease;
+use crate::controls::pointer_lease::PointerLease;
 use crate::{
     ControlKind, ControlPartSpec, ControlPortSpec, ControlProjector, ControlReadView, ControlSpec,
     ControlState, DraftPhase, EditProposal, EffectOp, PartCardinality as Count, PartId, PortKind,
@@ -146,8 +150,8 @@ impl Pressed {
     }
 
     pub fn capture_owner(self) -> OccupantId {
-        if self.lease.capture_token.is_some() {
-            self.lease.owner
+        if self.lease.capture_token().is_some() {
+            self.lease.owner()
         } else {
             self.hit
         }
@@ -234,8 +238,8 @@ pub(crate) fn step(
                 });
                 output.effects.push(EffectOp::Capture(PointerCapture {
                     id: press.lease.pointer(),
-                    button: press.lease.button,
-                    target: press.lease.owner.node,
+                    button: press.lease.button(),
+                    target: press.lease.owner().node,
                     pointer_lock: press.lease.pointer() == PointerId::Mouse,
                     cancel_on_escape: true,
                 }));
@@ -385,43 +389,22 @@ impl Default for DragNumber {
     }
 }
 
-pub(crate) fn scalar(value: &UiValue) -> Option<f64> {
-    value
-        .as_f64()
-        .or_else(|| value.as_i64().map(|value| value as f64))
-        .filter(|value| value.is_finite())
-}
-
-pub(crate) fn length_px_or_scalar(value: &UiValue) -> Option<f64> {
-    match *value {
-        UiValue::Length(Length::Px(px)) => Some(f64::from(px)).filter(|value| value.is_finite()),
-        _ => scalar(value),
-    }
-}
-
-// The v1 compiler types `min` and `max` as lengths. Controls use numeric bounds.
-pub(crate) fn numeric_bounds(prop: &impl Fn(&str) -> UiValue) -> [Option<f64>; 2] {
-    [("minimum", "min"), ("maximum", "max")].map(|(name, alias)| {
-        length_px_or_scalar(&prop(name)).or_else(|| length_px_or_scalar(&prop(alias)))
-    })
-}
-
 impl DragNumber {
-    pub fn configure(&mut self, prop: impl Fn(&str) -> UiValue) {
+    pub fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
         let pressed = self.pressed;
         *self = Self::from_props(prop);
         self.pressed = pressed;
     }
 
-    pub fn from_props(prop: impl Fn(&str) -> UiValue) -> Self {
-        let wrap_around = prop("wrap-around") == UiValue::Bool(true);
-        let [min, max] = numeric_bounds(&prop);
+    pub fn from_props(prop: TypedProps<impl Fn(&str) -> UiValue>) -> Self {
+        let wrap_around = prop.bool("wrap-around", false);
+        let [min, max] = prop.numeric_bounds();
         let min = min.unwrap_or(if wrap_around { 0.0 } else { -f64::MAX });
         let max = max
             .unwrap_or(if wrap_around { 360.0 } else { f64::MAX })
             .max(min);
-        let authored_min = scalar(&prop("soft-min"));
-        let authored_max = scalar(&prop("soft-max"));
+        let authored_min = prop.finite_f64("soft-min");
+        let authored_max = prop.finite_f64("soft-max");
         let soft_min = authored_min.unwrap_or(min).clamp(min, max);
         let soft_max = authored_max.unwrap_or(max).clamp(soft_min, max);
         // Mixed controls author a soft interval around their zero delta baseline.
@@ -432,13 +415,16 @@ impl DragNumber {
             authored_min.unwrap_or(-f64::MAX),
             authored_max.unwrap_or(f64::MAX),
         ]);
-        let step = scalar(&prop("step"))
+        let step = prop
+            .finite_f64("step")
             .filter(|&value| value > 0.0)
             .unwrap_or(1.0);
-        let speed = scalar(&prop("drag-speed"))
+        let speed = prop
+            .finite_f64("drag-speed")
             .filter(|&value| value > 0.0)
             .unwrap_or(step);
-        let snap_step = scalar(&prop("snap-step"))
+        let snap_step = prop
+            .finite_f64("snap-step")
             .filter(|&value| value > 0.0)
             .unwrap_or(step);
         Self {
@@ -450,22 +436,22 @@ impl DragNumber {
             step,
             snap_step,
             speed,
-            integer: prop("integer") == UiValue::Bool(true),
-            logarithmic: prop("log-scale") == UiValue::Bool(true),
-            relative: prop("relative") != UiValue::Bool(false),
-            proportional: prop("proportional") == UiValue::Bool(true),
+            integer: prop.bool("integer", false),
+            logarithmic: prop.bool("log-scale", false),
+            relative: prop.bool("relative", true),
+            proportional: prop.bool("proportional", false),
             wrap_around,
-            hide_scrub_cursor: prop("hide-scrub-cursor") == UiValue::Bool(true),
-            scrub_input: prop("scrub-input") == UiValue::Bool(true),
-            scrub_group: prop("scrub-group").as_str().unwrap_or_default().into(),
-            wheel_adjust: prop("wheel-adjust") == UiValue::Bool(true),
-            wheel_focus_required: prop("wheel-focus-required") != UiValue::Bool(false),
-            allow_empty: prop("allow-empty") == UiValue::Bool(true),
+            hide_scrub_cursor: prop.bool("hide-scrub-cursor", false),
+            scrub_input: prop.bool("scrub-input", false),
+            scrub_group: prop.smol_str("scrub-group").unwrap_or_default(),
+            wheel_adjust: prop.bool("wheel-adjust", false),
+            wheel_focus_required: prop.bool("wheel-focus-required", true),
+            allow_empty: prop.bool("allow-empty", false),
             pressed: None,
-            precision: prop("precision")
-                .as_i64()
+            precision: prop
+                .i64("precision")
                 .map(|value| value.clamp(0, 20) as usize),
-            unit: prop("unit").as_str().unwrap_or_default().into(),
+            unit: prop.smol_str("unit").unwrap_or_default(),
         }
     }
 
@@ -1285,13 +1271,13 @@ fn fill_uses_each_configured_soft_endpoint_or_its_hard_fallback() {
         ([None, None, Some(0.), Some(1.)], 2., 1.),
         ([None, None, None, Some(10.)], 5., 0.),
     ] {
-        let number = DragNumber::from_props(|name| {
+        let number = DragNumber::from_props(TypedProps::new(|name: &str| {
             ["minimum", "maximum", "soft-min", "soft-max"]
                 .iter()
                 .position(|&key| key == name)
                 .and_then(|i| bounds[i])
                 .map_or(UiValue::Null, UiValue::F64)
-        });
+        }));
         assert_eq!(
             fill_fraction(value, number.soft_min, number.soft_max),
             expected

@@ -19,6 +19,7 @@ use fret_data::{
     runtime::BundleMaterialBinding,
     schema::{UniformDescriptor, UniformType},
 };
+use fret_inspector::HistorySink;
 use fret_inspector::{
     DocumentEdit, DocumentId, EditHistory, EditReceipt, InspectorController, InspectorTargets,
     ReflectedSink, TargetId, TargetRef, TransactionSink,
@@ -339,7 +340,7 @@ fn commit_tint_text(
             &skin.tree,
             &skin.mount,
             edit,
-            &mut history.recording(&mut reflected),
+            &mut HistorySink::new(history, &mut reflected),
         )
         .unwrap()
         .unwrap();

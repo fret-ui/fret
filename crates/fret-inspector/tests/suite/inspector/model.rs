@@ -5,6 +5,7 @@ use fret_core::{
     value::VectorChannel,
 };
 use fret_data::{UiBlueprint, frame::PublishedAction};
+use fret_inspector::HistorySink;
 use fret_inspector::{
     FieldDraft,
     color::{ColorPicker, ColorPickerController, ColorPickerEvent, ColorPickerParts},
@@ -368,9 +369,7 @@ impl StudioInspector {
             &self.store,
             &self.mount,
             published,
-            &mut self
-                .history
-                .recording(&mut ReflectedSink(&mut self.entries)),
+            &mut HistorySink::new(&mut self.history, &mut ReflectedSink(&mut self.entries)),
         )
     }
 

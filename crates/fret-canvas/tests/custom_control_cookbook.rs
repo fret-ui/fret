@@ -1,4 +1,5 @@
 use fret_canvas::{CanvasCmd, Painter2D, ViewPanner};
+use fret_core::input::CaptureRequest;
 use fret_core::{
     DirtyFlags, EditMode, EditPhase, InputEvent, NodeId, NodeStateMap, PathId, PointerButton,
     RemovalCursor, RemovalLagged, UiTree,
@@ -143,7 +144,7 @@ impl Timeline {
                 pointer_lock: false,
                 cancel_on_escape: true,
             };
-            tree.capture_controller_edit_pointer(capture)
+            tree.capture_pointer(CaptureRequest::controller_edit(capture))
                 .then_some(())?;
             self.drag = Some(KeyDrag {
                 capture,

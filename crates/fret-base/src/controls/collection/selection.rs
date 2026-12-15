@@ -859,6 +859,9 @@ impl BaseRuntime {
             ChangeSource::Keyboard | ChangeSource::Gamepad => fret_core::ChangeReason::StepKey,
             _ => fret_core::ChangeReason::TriggerToggle,
         };
+        if !self.value_edit_allowed(tree, store, id, origin, Some(&value)) {
+            return None;
+        }
         self.commit_atomic_edit_with(
             tree,
             store,

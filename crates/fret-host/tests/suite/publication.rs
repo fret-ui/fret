@@ -3,6 +3,7 @@ use fret_core::{
     ChangeSource, EditMode, EditPhase, NodeId, PathId, UiAction, UiTree, text::TextLayoutCache,
 };
 use fret_data::{UiValue, parse_blueprint, patch::MountedBlueprint};
+use fret_inspector::HistorySink;
 use fret_inspector::{
     DocumentEdit, DocumentId, EditHistory, EditReceipt, EditValue, TargetEdit, TargetId, TargetRef,
     TransactionSink,
@@ -107,8 +108,7 @@ impl HostApp for App {
         assert_eq!(path, self.host_path);
         self.callbacks.push("unhandled_action");
         let before = self.sink.value.into();
-        self.history
-            .recording(&mut self.sink)
+        HistorySink::new(&mut self.history, &mut self.sink)
             .apply(DocumentEdit {
                 label: "Change value".into(),
                 path: "value".into(),

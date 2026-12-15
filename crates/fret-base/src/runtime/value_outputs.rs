@@ -394,11 +394,11 @@ impl MountPublication for BasePublication<'_> {
 
     fn pending(&self, tree: &UiTree, store: &DataStore, mount: &MountedBlueprint) -> bool {
         let controls = self.controls_for(mount);
-        if controls.tabs_count == 0 && controls.tree_views.is_empty() {
+        if controls.tabs.tabs_count == 0 && controls.tree_views.is_empty() {
             return false;
         }
         let instance = mount.root_instance();
-        if controls.tabs_lifecycle.iter().any(|&id| {
+        if controls.tabs.tabs_lifecycle.iter().any(|&id| {
             let control = &controls.controls[id];
             control.mount_instance == Some(instance)
                 && matches!(control.behavior, Behavior::Tabs(_))

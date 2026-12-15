@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use fret_base::{BaseRuntime, CollectionItem, ControlEvent, ControlInput, WriteOutcome};
+use fret_core::input::CaptureRequest;
 use fret_core::{
     ChangeSource, InputDeviceId, InputEvent, KeyCode, NavDirection, NodeId, PointerButton,
     PointerId, SeatId, UiTree,
@@ -306,14 +307,16 @@ fn retiring_a_menu_bar_select_or_context_hold_preserves_a_replacement_capture() 
             assert_eq!(scene.tree.opening_id(capture.target), None);
             trigger
         };
-        assert!(scene.tree.capture_controller_edit_pointer_for_device(
-            MOUSE_A,
-            fret_core::input::PointerCapture {
-                target: replacement_target,
-                ..capture
-            },
-            PointerLockCursor::Visible,
-        ));
+        assert!(
+            scene.tree.capture_pointer(
+                CaptureRequest::controller_edit(fret_core::input::PointerCapture {
+                    target: replacement_target,
+                    ..capture
+                })
+                .with_device(MOUSE_A)
+                .with_lock_cursor(PointerLockCursor::Visible)
+            )
+        );
         let replacement = scene
             .tree
             .controller_capture_token_for_device(MOUSE_A, id)

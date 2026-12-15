@@ -3,6 +3,7 @@
 //! Arms on activation, intercepts the next key chord, mouse button, or gamepad input before
 //! normal UI/menu routing can consume or leak it, and cancels cleanly on Escape/Cancel/blur.
 
+use crate::controls::props::TypedProps;
 use fret_core::{
     ChangeReason, ChangeSource, FocusMode, InputDeviceId, InputEvent, InputResponse,
     InputRoutePolicy, InputRoutingVerdict, KeyStroke, NodeId, OccupantId, PointerId,
@@ -281,8 +282,8 @@ impl Default for InputCapture {
 }
 
 impl InputCapture {
-    pub(crate) fn configure(&mut self, prop: impl Fn(&str) -> UiValue) {
-        self.allow_modifiers = prop("allow-modifiers").as_bool().unwrap_or(true);
+    pub(crate) fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
+        self.allow_modifiers = prop.bool("allow-modifiers", true);
     }
 
     pub(crate) fn default_value(&self) -> UiValue {

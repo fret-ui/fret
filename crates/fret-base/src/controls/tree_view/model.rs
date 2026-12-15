@@ -3,6 +3,7 @@ use std::{marker::PhantomData, ops::Deref};
 use fret_core::{CollectionTopology, ItemEligibility, NavDelegate};
 
 use crate::{
+    VirtualFocusAnchor,
     fuzzy::fuzzy_match,
     runtime::collection::{
         KeyOrder, ordered_selection, prepare_range_cursor, repair_selection_endpoints,
@@ -15,7 +16,7 @@ use super::*;
 
 pub(super) fn row_height(value: Option<&UiValue>) -> f32 {
     value
-        .and_then(length_px_or_scalar)
+        .and_then(crate::controls::props::length_px_or_scalar)
         .map(|value| value as f32)
         .filter(|height| height.is_finite() && *height > 0.0)
         .unwrap_or(24.0)
@@ -131,29 +132,6 @@ impl Model {
     pub(super) fn focus_index(&self, key: &RowKey) -> Option<usize> {
         let entry = self.get(key).filter(|entry| !entry.row.disabled)?;
         Some(entry.visible?.index)
-    }
-
-    pub(super) fn restore_index(
-        &self,
-        key: &RowKey,
-        previous: usize,
-        parent: Option<&RowKey>,
-    ) -> Option<usize> {
-        self.focus_index(key).or_else(|| {
-            let siblings = if let Some(parent) = parent {
-                &self.get(parent)?.children
-            } else {
-                &self.roots
-            };
-            siblings
-                .iter()
-                .filter_map(|&index| {
-                    let entry = &self.entries[index];
-                    (!entry.row.disabled).then_some(entry.visible?.index)
-                })
-                .min_by_key(|&index| (index < previous, index.abs_diff(previous)))
-                .or_else(|| parent.and_then(|key| self.focus_index(key)))
-        })
     }
 
     fn rebuild(&mut self) {
@@ -276,16 +254,30 @@ impl TreeTopology<'_> {
         self.eligibility(key).is_focusable()
     }
 
-    fn live_flags(&self, key: &RowKey) -> Option<SemanticsFlags> {
-        let (tree, rows) = self.mounted?;
-        Some(tree.semantic_flags(rows.bound_parts(tree, key)?.item))
+    pub(super) fn restore_index(
+        &self,
+        anchor: &VirtualFocusAnchor<RowKey>,
+        parent: Option<&RowKey>,
+    ) -> Option<usize> {
+        let focus_index = |key| self.presentation_index(key).filter(|_| self.focusable(key));
+        focus_index(anchor.key()).or_else(|| {
+            let siblings = if let Some(parent) = parent {
+                &self.model.get(parent)?.children
+            } else {
+                &self.model.roots
+            };
+            anchor
+                .nearest_index(
+                    siblings
+                        .iter()
+                        .filter_map(|&index| focus_index(&self.model.entries[index].key)),
+                )
+                .or_else(|| parent.and_then(focus_index))
+        })
     }
 
     pub(super) fn live_model_row(&self, key: &RowKey) -> bool {
-        self.model.focus_index(key).is_some()
-            && self.live_flags(key).is_none_or(|flags| {
-                !flags.intersects(SemanticsFlags::DISABLED | SemanticsFlags::HIDDEN)
-            })
+        self.eligibility(key).is_selectable()
     }
 
     pub(super) fn focusable_ancestor(&self, entry: &Entry) -> Option<&Entry> {
@@ -327,18 +319,14 @@ impl CollectionTopology<RowKey> for TreeTopology<'_> {
         let Some(entry) = self.model.get(key) else {
             return ItemEligibility::empty();
         };
-        let mut flags = ItemEligibility::EXISTS;
-        if entry.visible.is_some() {
-            let live = self.live_flags(key);
-            let visible = live.is_none_or(|flags| !flags.contains(SemanticsFlags::HIDDEN));
-            let enabled = visible
-                && !entry.row.disabled
-                && live.is_none_or(|flags| !flags.contains(SemanticsFlags::DISABLED));
-            flags.set(ItemEligibility::VISIBLE, visible);
-            flags.set(
-                ItemEligibility::FOCUSABLE | ItemEligibility::SELECTABLE,
-                enabled,
-            );
+        if entry.visible.is_none() {
+            return ItemEligibility::EXISTS;
+        }
+        let mut flags = self.mounted.map_or(ItemEligibility::all(), |(tree, rows)| {
+            rows.item_eligibility(tree, entry)
+        });
+        if entry.row.disabled {
+            flags.remove(ItemEligibility::FOCUSABLE | ItemEligibility::SELECTABLE);
         }
         flags
     }

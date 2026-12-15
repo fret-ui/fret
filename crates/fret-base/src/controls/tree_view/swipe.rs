@@ -46,7 +46,7 @@ impl TreeView {
     ) -> Option<SmallVec<[(f32, RowKey, NodeId); 4]>> {
         let swipe = self.rows.as_mut()?.swipe.as_mut()?;
         let arena = input.tree.gesture_arena();
-        let gesture = swipe.lease.gesture?;
+        let gesture = swipe.lease.gesture()?;
         let point = arena.sequence(gesture)?.last;
         let from = std::mem::replace(&mut swipe.last, point);
         let [_, vertical] = arena.last_sample(gesture)?.local_delta()?;
@@ -127,7 +127,7 @@ impl BaseRuntime {
         }
         let mut lease = PointerLease::new(input.tree, input.pointer_route(), node)?;
         let slot = rows.pool.slot_token(key)?;
-        let gesture = lease.gesture?;
+        let gesture = lease.gesture()?;
         let last = input.tree.gesture_arena().sequence(gesture)?.last;
         let candidate = self
             .register_control_gesture(
@@ -214,7 +214,7 @@ impl BaseRuntime {
         };
         let Some(swipe) = rows.swipe.as_ref().filter(|swipe| {
             swipe.lease.matches_input(input.pointer_route())
-                && swipe.lease.owner.node == capture.target
+                && swipe.lease.owner().node == capture.target
         }) else {
             return false;
         };

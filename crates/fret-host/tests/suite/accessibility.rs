@@ -1,4 +1,5 @@
 use fret_core::EventKind;
+use fret_core::input::CaptureRequest;
 use std::sync::Arc;
 
 use accesskit::{Action, ActionData, ActionRequest, Node, NodeId as AccessId, TreeId, TreeUpdate};
@@ -1066,13 +1067,16 @@ fn host_gets_first_claim_before_all_bound_widget_actions() {
     ));
 
     use fret_core::{PointerButton, PointerId, input::PointerCapture};
-    assert!(ui.tree.capture_pointer(PointerCapture {
-        id: PointerId::Mouse,
-        target: root,
-        button: PointerButton::Primary,
-        pointer_lock: true,
-        cancel_on_escape: true
-    }));
+    assert!(
+        ui.tree
+            .capture_pointer(CaptureRequest::pointer(PointerCapture {
+                id: PointerId::Mouse,
+                target: root,
+                button: PointerButton::Primary,
+                pointer_lock: true,
+                cancel_on_escape: true
+            }))
+    );
     assert_eq!(ui.tree.take_pointer_lock_request(), Some(true));
     app.claim = true;
     app.finish_gesture = true;

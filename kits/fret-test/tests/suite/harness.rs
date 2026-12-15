@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use fret_core::input::CaptureRequest;
 use fret_core::{
     ActionId, EventKind, InputEvent, NodeId, NodeKind, NodeStyle, PointerButton, PointerId,
     PseudoState, UiAction,
@@ -424,7 +425,7 @@ fn checked_pointer_gestures_cannot_take_an_existing_mouse_capture() {
         pointer_lock: false,
         cancel_on_escape: false,
     };
-    assert!(ui.tree.capture_pointer(capture));
+    assert!(ui.tree.capture_pointer(CaptureRequest::pointer(capture)));
     for result in [ui.click(&finder, true), ui.drag(&finder, [0.0, 40.0], true)] {
         assert!(matches!(
             result,

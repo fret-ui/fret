@@ -1,4 +1,5 @@
 use super::*;
+use fret_core::input::CaptureRequest;
 
 #[test]
 fn overflow_keyboard_visits_visible_members_and_reveals_clipped_rows() {
@@ -1018,16 +1019,18 @@ fn app_requested_mouse_lock_hides_cursor_without_a_locking_capture() {
         let mut tree = UiTree::new();
         let root = tree.spawn(NodeKind::Box, Default::default());
         if let Some(pointer_lock) = capture_locks {
-            assert!(tree.capture_controller_edit_pointer_with_cursor(
-                PointerCapture {
-                    id: PointerId::Mouse,
-                    button: PointerButton::Primary,
-                    target: root,
-                    pointer_lock,
-                    cancel_on_escape: true,
-                },
-                PointerLockCursor::Visible,
-            ));
+            assert!(
+                tree.capture_pointer(
+                    CaptureRequest::controller_edit(PointerCapture {
+                        id: PointerId::Mouse,
+                        button: PointerButton::Primary,
+                        target: root,
+                        pointer_lock,
+                        cancel_on_escape: true,
+                    })
+                    .with_lock_cursor(PointerLockCursor::Visible)
+                )
+            );
         }
         let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
         let mut response = InputResponse::default();
@@ -1542,16 +1545,18 @@ impl Driver<()> {
                     stamp,
                 );
                 let ui = driver.session.surface_mut(SurfaceId::ROOT).unwrap();
-                assert!(ui.tree.capture_pointer_for_device(
-                    press.device,
-                    PointerCapture {
-                        id: press.pointer,
-                        target: root,
-                        button: press.button,
-                        pointer_lock: true,
-                        cancel_on_escape: true,
-                    }
-                ));
+                assert!(
+                    ui.tree.capture_pointer(
+                        CaptureRequest::pointer(PointerCapture {
+                            id: press.pointer,
+                            target: root,
+                            button: press.button,
+                            pointer_lock: true,
+                            cancel_on_escape: true,
+                        })
+                        .with_device(press.device)
+                    )
+                );
                 let request = ui.tree.take_pointer_lock_request();
                 assert_eq!(request, Some(true));
                 if index == 0 {

@@ -1,4 +1,5 @@
 use fret_core::behaviors::{Layer, LayerKind};
+use fret_core::input::CaptureRequest;
 use fret_core::input::{
     CueSpec, CursorIcon, DragKindId, DragPayload, DropTarget, DropZone, DropZones, KeyCode,
     KeyStroke, PointerPhase,
@@ -563,7 +564,7 @@ fn unrelated_surface_input_does_not_disrupt_a_drag_or_capture() {
         pointer_lock: true,
         cancel_on_escape: true,
     };
-    assert!(tree.capture_pointer(spec));
+    assert!(tree.capture_pointer(CaptureRequest::pointer(spec)));
     let _ = tree.dispatch(other, InputEvent::WindowFocus(false), Default::default());
     assert!(tree.pointer_capture(PointerId::Mouse).is_none());
     assert!(tree.drag_session().is_some());

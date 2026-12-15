@@ -6,6 +6,8 @@ pub(crate) mod choices;
 pub(crate) mod collection;
 #[path = "controls/disclosure.rs"]
 pub(crate) mod disclosure;
+#[path = "controls/drag_number/mod.rs"]
+pub(crate) mod drag_number;
 #[path = "controls/form.rs"]
 pub(crate) mod form;
 mod input;
@@ -546,10 +548,7 @@ pub struct BaseRuntime {
     unassigned_row_sources: FxHashSet<PathId>,
     controls_with_readbacks: FxHashSet<ControlId>,
     active_edits: FxHashSet<ControlId>,
-    number_step_holds: FxHashMap<ControlId, input::NumberStepHold>,
-    scrubs: FxHashMap<PointerContact, ControlId>,
-    scrub_groups: FxHashMap<PointerContact, input::ScrubGroup>,
-    pending_scrub_groups: FxHashMap<fret_core::TransactionId, transaction::PendingScrubGroup>,
+    numbers: drag_number::NumberRuntime,
     button_space: choices::SpacePressTable,
     timed: timers::TimedControls,
     timed_work: Vec<ControlId>,
@@ -561,28 +560,16 @@ pub struct BaseRuntime {
     indicators: FxHashSet<ControlId>,
     anchored_overlays: FxHashSet<ControlId>,
     pub(crate) floating: crate::overlay::FloatingTree,
-    tabs_count: usize,
-    tabs_lifecycle: FxHashSet<ControlId>,
-    tab_close_width_locks: FxHashMap<ControlId, InputDeviceId>,
-    tab_close_presses: FxHashMap<(NodeId, PointerContact), tabs::MiddleTabPress>,
-    radials: FxHashMap<PointerContact, ControlId>,
-    radial_aims: FxHashMap<(NodeId, SeatId), SmallVec<[ControlId; 1]>>,
+    tabs: tabs::TabRuntime,
+    menus: menus::MenuRuntime,
     pub(crate) defer_typewriter_wakes: bool,
     pub(crate) deferred_typewriter_wakes: SmallVec<[NodeId; 2]>,
-    radial_triggers: FxHashMap<(SeatId, fret_core::input::GamepadAxis), menus::RadialTriggerPress>,
     picked_transfers: FxHashSet<ControlId>,
-    menu_key_entries: FxHashMap<(NodeId, SeatId), menus::MenuKeyEntry>,
-    menu_alt_presses: FxHashMap<(NodeId, SeatId, InputDeviceId), fret_core::SeatStamp>,
     armed_captures: FxHashMap<(NodeId, SeatId), ControlId>,
     captured_presses: SmallVec<[input_capture::CapturedPress; 4]>,
-    menu_bar_presses: FxHashMap<(NodeId, PointerContact), menus::MenuBarPress>,
-    wrapped_menu_triggers: FxHashMap<NodeId, ControlId>,
-    menu_pointer_focus: menus::MenuPointerFocusTable,
-    delegated_menu_closes: Vec<menus::MenuSwitch>,
     range_drags: FxHashMap<PointerContact, ControlId>,
     ranges: Vec<ControlId>,
     tree_views: FxHashSet<ControlId>,
-    menu_radio_groups: FxHashMap<menus::RadioGroupId, menus::RadioGroup>,
     authored_read_only: FxHashSet<NodeId>,
     delta: BaseDelta,
     authored_cues: FxHashMap<ControlId, (OccupantId, fret_core::CueTrigger)>,
@@ -828,12 +815,12 @@ impl BaseRuntime {
 
     fn bundle_tabs_pending(&self, store: &DataStore, mount: &MountedBundle) -> bool {
         let instance = mount.root_instance();
-        let mut tabs_dirty = self.tabs_lifecycle.iter().any(|&id| {
+        let mut tabs_dirty = self.tabs.tabs_lifecycle.iter().any(|&id| {
             self.control_owned_by(id, instance)
                 && matches!(&self.controls[id].behavior, Behavior::Tabs(tabs)
                     if tabs.lifecycle == fret_core::behaviors::KeepLifecycle::Destroy)
         });
-        if self.tabs_count != 0 && !tabs_dirty {
+        if self.tabs.tabs_count != 0 && !tabs_dirty {
             mount.visit_pending_control_bindings(
                 store,
                 |node, _| {
@@ -1268,6 +1255,9 @@ impl BaseRuntime {
         if mount.root() == NodeId::default() {
             self.retire_mounted_controls(tree, store, instance, &mut removed);
         }
+        if !delta.removed.is_empty() || mount.root() == NodeId::default() {
+            self.menus.retire_missing_surfaces(tree);
+        }
         let module = source.map(MountedBlueprint::module);
         let mut module_changed = false;
         if let Some(module) = module
@@ -1659,7 +1649,7 @@ impl BaseRuntime {
                         sync,
                     ),
                 }
-                self.tab_close_presses.retain(|_, press| {
+                self.tabs.tab_close_presses.retain(|_, press| {
                     press.control != id
                         || tabs.tabs.iter().any(|tab| {
                             tab.header == press.header && tab.row_key == press.key && tab.closable
@@ -1793,7 +1783,7 @@ impl BaseRuntime {
     ) -> ControlId {
         *self.roots.entry(root).or_insert_with(|| {
             if spec.kind == crate::ControlKind::Tabs {
-                self.tabs_count += 1;
+                self.tabs.tabs_count += 1;
             }
             let id = self.controls.insert_with_key(|id| ControlState {
                 root,
@@ -1828,7 +1818,8 @@ impl BaseRuntime {
             let _ = tree.cancel_text_editing(node);
         }
         if owner.part == registry::TAB {
-            self.tab_close_presses
+            self.tabs
+                .tab_close_presses
                 .retain(|_, press| press.header != node);
         }
         let control = &mut self.controls[owner.control];
@@ -1861,6 +1852,8 @@ impl BaseRuntime {
         mode: LifecycleRetire,
     ) {
         self.cancel(tree, id, true);
+        self.tabs
+            .retire_control(tree, id, &mut self.controls[id], mode);
         let reset = mode == LifecycleRetire::SessionReset;
         let root = self.controls[id].root;
         let spec = self.controls[id].spec;
@@ -1869,24 +1862,13 @@ impl BaseRuntime {
             Behavior::Tabs(tabs) => {
                 tabs.fallback_request = None;
                 tabs.indicator.clear(tree);
-                self.release_tab_close_widths(tree, id);
-                self.tab_close_presses
-                    .retain(|_, press| press.control != id);
                 if !reset {
-                    self.tabs_count -= 1;
                     self.indicators.remove(&id);
                 }
                 false
             }
-            Behavior::DragNumber(number) => {
-                // The press owns a gesture before crossing the threshold creates a draft.
-                if let Some(press) = number.pressed.take() {
-                    let contact = press.lease.contact;
-                    if self.scrubs.get(&contact) == Some(&id) {
-                        self.scrubs.remove(&contact);
-                    }
-                    press.cancel(tree);
-                }
+            Behavior::DragNumber(_) => {
+                self.retire_number_input(tree, id);
                 true
             }
             Behavior::Choices(_) => {
@@ -1919,9 +1901,6 @@ impl BaseRuntime {
             }
             Behavior::Menus(_) => {
                 self.retire_menus(tree, id, mode);
-                if spec.kind == crate::ControlKind::RadialMenu {
-                    self.radials.retain(|_, owner| *owner != id);
-                }
                 self.reconcile_menu_pointer_focus(tree);
                 false
             }
@@ -1977,7 +1956,6 @@ impl BaseRuntime {
             self.controls[id].behavior = Behavior::new(spec.kind);
         }
         if !reset {
-            self.tabs_lifecycle.remove(&id);
             self.controls_with_readbacks.remove(&id);
             if let Some(instance) = self.controls[id].mount_instance
                 && let Some(pending) = self.pending_value_outputs.get_mut(&instance)
@@ -2001,6 +1979,11 @@ impl BaseRuntime {
             tree.set_cue(target.node, trigger, None);
         }
         let control = self.controls.remove(id).expect("attached control");
+        if self.controls.is_empty() {
+            self.numbers.clear();
+            self.tabs.clear();
+            self.menus.clear();
+        }
         self.roots.remove(&control.root);
         if control.decorator_anchor.is_some() {
             self.decorator_attachments
@@ -2411,21 +2394,6 @@ fn presenting_root(tree: &UiTree, node: NodeId) -> NodeId {
     root
 }
 
-pub(crate) fn duration_prop(value: &UiValue, default_ms: u64) -> Duration {
-    crate::controls::drag_number::scalar(value)
-        .filter(|&value| value >= 0.0)
-        .and_then(|ms| Duration::try_from_secs_f64(ms / 1000.0).ok())
-        .unwrap_or(Duration::from_millis(default_ms))
-}
-
-fn orientation(value: &UiValue, default: Orientation) -> Orientation {
-    match value.as_str() {
-        Some("vertical") => Orientation::Vertical,
-        Some("horizontal") => Orientation::Horizontal,
-        _ => default,
-    }
-}
-
 fn ancestry_prop_change_affects_content(tree: &UiTree, control: &ControlState) -> bool {
     match &control.behavior {
         Behavior::Toggle
@@ -2593,7 +2561,9 @@ export component Main() {
             toggle &toggle(value: false) {
                 frame &trigger(w: 20px, h: 20px) as export part trigger
             }
+            button &temporary(value: "Temporary")
         }
+        button &surviving(value: "Surviving")
     }
 }
 "#,
@@ -2621,6 +2591,14 @@ export component Main() {
         let trigger = mount.named_node("trigger").unwrap();
         let control = runtime.control(toggle).unwrap();
         assert_eq!(runtime.part_owner(trigger).unwrap().control, control);
+        let temporary = runtime
+            .control(mount.named_node("temporary").unwrap())
+            .unwrap();
+        let surviving = runtime
+            .control(mount.named_node("surviving").unwrap())
+            .unwrap();
+        assert!(runtime.tabs.tabs_lifecycle.contains(&temporary));
+        assert!(runtime.tabs.tabs_lifecycle.contains(&surviving));
 
         assert!(store.set(visible, false.into()));
         runtime
@@ -2629,6 +2607,9 @@ export component Main() {
         assert!(tree.kind(trigger).is_none());
         assert!(runtime.state(control).is_none());
         assert!(runtime.part_owner(trigger).is_none());
+        assert!(runtime.state(temporary).is_none());
+        assert!(!runtime.tabs.tabs_lifecycle.contains(&temporary));
+        assert!(runtime.tabs.tabs_lifecycle.contains(&surviving));
     }
 
     #[test]

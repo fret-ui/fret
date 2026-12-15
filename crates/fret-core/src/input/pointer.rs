@@ -25,6 +25,120 @@ use crate::{
 
 pub(super) use PointerPress as OutsidePress;
 
+/// Ownership and edit policy for a pointer capture request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CaptureKind {
+    /// Explicit pointer routing with no controller token or edit lifecycle.
+    Pointer,
+    /// Pointer routing with a controller ownership token.
+    ControllerPointer,
+    /// Edit routing with terminal delivery for bound path edits handled by the tree.
+    Edit,
+    /// Edit routing with a token and terminal delivery owned by the controller.
+    ControllerEdit,
+    /// Controller edit routing tied to an admitted arena candidate.
+    GestureEdit {
+        /// Sequence containing the drag candidate.
+        gesture: GestureId,
+        /// Candidate registered for the target's current occupant.
+        candidate: ArenaCandidateId,
+    },
+}
+
+/// A request to route an identified pointer to a retained node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CaptureRequest {
+    kind: CaptureKind,
+    spec: PointerCapture,
+    device: Option<InputDeviceId>,
+    lock_cursor: PointerLockCursor,
+}
+
+impl CaptureRequest {
+    fn new(kind: CaptureKind, spec: PointerCapture, lock_cursor: PointerLockCursor) -> Self {
+        Self {
+            kind,
+            spec,
+            device: None,
+            lock_cursor,
+        }
+    }
+
+    /// Requests explicit pointer routing.
+    pub fn pointer(spec: PointerCapture) -> Self {
+        Self::new(CaptureKind::Pointer, spec, PointerLockCursor::Hidden)
+    }
+
+    /// Requests pointer routing with a controller token.
+    pub fn controller_pointer(spec: PointerCapture) -> Self {
+        Self::new(
+            CaptureKind::ControllerPointer,
+            spec,
+            PointerLockCursor::Visible,
+        )
+    }
+
+    /// Requests capture for an edit that ends if its target becomes read-only.
+    pub fn edit(spec: PointerCapture) -> Self {
+        Self::new(CaptureKind::Edit, spec, PointerLockCursor::Hidden)
+    }
+
+    /// Requests edit capture with controller-owned terminal delivery.
+    pub fn controller_edit(spec: PointerCapture) -> Self {
+        Self::new(CaptureKind::ControllerEdit, spec, PointerLockCursor::Hidden)
+    }
+
+    /// Requests edit capture for a winning drag or reserves unlocked capture for a
+    /// pending non-touch drag. The device defaults to the gesture's device.
+    pub fn gesture_edit(
+        gesture: GestureId,
+        candidate: ArenaCandidateId,
+        spec: PointerCapture,
+    ) -> Self {
+        Self::new(
+            CaptureKind::GestureEdit { gesture, candidate },
+            spec,
+            PointerLockCursor::Hidden,
+        )
+    }
+
+    /// Identifies the physical device. A gesture capture must use the gesture's device.
+    #[must_use]
+    pub fn with_device(mut self, device: InputDeviceId) -> Self {
+        self.device = Some(device);
+        self
+    }
+
+    /// Sets cursor visibility while platform pointer lock is active.
+    #[must_use]
+    pub fn with_lock_cursor(mut self, cursor: PointerLockCursor) -> Self {
+        self.lock_cursor = cursor;
+        self
+    }
+
+    /// Requested ownership and edit policy.
+    pub fn kind(self) -> CaptureKind {
+        self.kind
+    }
+
+    /// Pointer, button, target, and lock and cancellation flags.
+    pub fn spec(self) -> PointerCapture {
+        self.spec
+    }
+
+    /// Explicit device, if supplied. Other requests use the gesture device or the default device.
+    pub fn device(self) -> Option<InputDeviceId> {
+        self.device
+    }
+
+    /// Requested cursor policy under pointer lock.
+    pub fn lock_cursor(self) -> PointerLockCursor {
+        self.lock_cursor
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PointerPress {
     device: InputDeviceId,
@@ -518,40 +632,30 @@ impl UiTree {
         };
     }
 
-    /// Claims the pointer for a gesture without inheriting an implicit click or drag.
+    /// Claims pointer capture according to the request's ownership and edit policy.
     #[must_use]
-    pub fn capture_pointer(&mut self, spec: PointerCapture) -> bool {
-        self.capture_pointer_for_device(InputDeviceId::DEFAULT, spec)
-    }
-
-    /// Claims the specific physical pointer for a controller gesture.
-    #[must_use]
-    pub fn capture_pointer_for_device(
-        &mut self,
-        device: InputDeviceId,
-        spec: PointerCapture,
-    ) -> bool {
-        self.capture_pointer_for(
-            device,
+    pub fn capture_pointer(&mut self, request: CaptureRequest) -> bool {
+        let CaptureRequest {
+            kind,
             spec,
-            CaptureMode::ExplicitPointer,
-            PointerLockCursor::Hidden,
-        )
-    }
-
-    /// Claims a non-edit pointer for the controller and issues an ownership token.
-    #[must_use]
-    pub fn capture_controller_pointer_for_device(
-        &mut self,
-        device: InputDeviceId,
-        spec: PointerCapture,
-    ) -> bool {
-        self.capture_pointer_for(
             device,
-            spec,
-            CaptureMode::ControllerPointer,
-            PointerLockCursor::Visible,
-        )
+            lock_cursor,
+        } = request;
+        let explicit_or_default = device.unwrap_or_default();
+        let (device, mode) = match kind {
+            CaptureKind::GestureEdit { gesture, candidate } => {
+                let Some(device) = self.gesture_capture_device(gesture, candidate, spec, device)
+                else {
+                    return false;
+                };
+                (device, CaptureMode::GestureEdit(gesture, candidate))
+            }
+            CaptureKind::Pointer => (explicit_or_default, CaptureMode::ExplicitPointer),
+            CaptureKind::ControllerPointer => (explicit_or_default, CaptureMode::ControllerPointer),
+            CaptureKind::Edit => (explicit_or_default, CaptureMode::BoundEdit),
+            CaptureKind::ControllerEdit => (explicit_or_default, CaptureMode::ControllerEdit),
+        };
+        self.capture_pointer_for(device, spec, mode, lock_cursor)
     }
 
     /// Grants one exclusive lease of an implicit press while preserving tap and pan recognition.
@@ -634,68 +738,15 @@ impl UiTree {
         true
     }
 
-    /// Claims the pointer for an edit gesture that ends when the target becomes read-only.
-    #[must_use]
-    pub fn capture_edit_pointer(&mut self, spec: PointerCapture) -> bool {
-        self.capture_edit_pointer_for_device(InputDeviceId::DEFAULT, spec)
-    }
-
-    /// Claims an edit gesture for an explicitly identified physical device.
-    #[must_use]
-    pub fn capture_edit_pointer_for_device(
-        &mut self,
-        device: InputDeviceId,
-        spec: PointerCapture,
-    ) -> bool {
-        self.capture_pointer_for(
-            device,
-            spec,
-            CaptureMode::BoundEdit,
-            PointerLockCursor::Hidden,
-        )
-    }
-
-    /// Claims an edit gesture whose controller publishes its terminal action after capture ends.
-    #[must_use]
-    pub fn capture_controller_edit_pointer(&mut self, spec: PointerCapture) -> bool {
-        self.capture_controller_edit_pointer_with_cursor(spec, PointerLockCursor::Hidden)
-    }
-
-    /// Claims a controller edit gesture with an explicit cursor policy for pointer lock.
-    #[must_use]
-    pub fn capture_controller_edit_pointer_with_cursor(
-        &mut self,
-        spec: PointerCapture,
-        lock_cursor: PointerLockCursor,
-    ) -> bool {
-        self.capture_controller_edit_pointer_for_device(InputDeviceId::DEFAULT, spec, lock_cursor)
-    }
-
-    /// Claims an edit with terminal delivery owned by the physical pointer's controller.
-    #[must_use]
-    pub fn capture_controller_edit_pointer_for_device(
-        &mut self,
-        device: InputDeviceId,
-        spec: PointerCapture,
-        lock_cursor: PointerLockCursor,
-    ) -> bool {
-        self.capture_pointer_for(device, spec, CaptureMode::ControllerEdit, lock_cursor)
-    }
-
-    /// Captures a winning edit drag. A non-touch drag can reserve an unlocked
-    /// capture while pending, with the arena still deciding between tap and drag.
-    #[must_use]
-    pub fn capture_gesture_edit_pointer(
-        &mut self,
+    fn gesture_capture_device(
+        &self,
         gesture: GestureId,
         candidate: ArenaCandidateId,
         spec: PointerCapture,
-        lock_cursor: PointerLockCursor,
-    ) -> bool {
+        requested_device: Option<InputDeviceId>,
+    ) -> Option<InputDeviceId> {
         let surface = self.interaction_root(spec.target);
-        let Some(sequence) = self.input.arena.sequence(gesture) else {
-            return false;
-        };
+        let sequence = self.input.arena.sequence(gesture)?;
         let device = sequence.key.device;
         let admitted = match self.input.arena.candidate_state(gesture, candidate) {
             Some(CandidateState::Claimed) => true,
@@ -704,7 +755,9 @@ impl UiTree {
             }
             _ => false,
         };
-        if self.pointer_gesture_for_device(surface, device, spec.id, spec.button) != Some(gesture)
+        if requested_device.is_some_and(|requested| requested != device)
+            || self.pointer_gesture_for_device(surface, device, spec.id, spec.button)
+                != Some(gesture)
             || !admitted
             || !self
                 .input
@@ -719,14 +772,9 @@ impl UiTree {
                         )
                 })
         {
-            return false;
+            return None;
         }
-        self.capture_pointer_for(
-            device,
-            spec,
-            CaptureMode::GestureEdit(gesture, candidate),
-            lock_cursor,
-        )
+        Some(device)
     }
 
     fn capture_pointer_for(
@@ -756,10 +804,14 @@ impl UiTree {
         {
             return false;
         }
-        if let Some(old) = self.capture_for(device, spec.id)
+        if let Some(mut old) = self.capture_for(device, spec.id)
             && old.mode.captures_path_edits()
         {
             if old.mode == mode && old.spec == spec && old.seat == self.seat_stamp(seat) {
+                if old.lock_cursor != lock_cursor {
+                    old.lock_cursor = lock_cursor;
+                    self.set_capture_for(device, spec.id, Some(old));
+                }
                 return true;
             }
             self.cancel_captured_edits(device, spec.id, ChangeReason::CaptureLost);

@@ -1,3 +1,4 @@
+use fret_core::input::CaptureRequest;
 use fret_core::{
     ChangeReason, ChangeSource, ControlledValue, CoreEditProposal, EditMode, EditPhase,
     EditSession, NodeId, TransactionId, TreeId, UiAction, UiTree,
@@ -288,6 +289,12 @@ enum Submission {
 #[derive(Debug)]
 pub(super) struct PendingScrubGroup {
     members: SmallVec<[ScrubGroupMember; 4]>,
+}
+
+impl PendingScrubGroup {
+    pub(super) fn contains_control(&self, id: ControlId) -> bool {
+        self.members.iter().any(|member| member.key.control == id)
+    }
 }
 
 #[derive(Debug)]
@@ -961,7 +968,7 @@ impl ControlledPort {
             })
             || self.capture.is_some()
             || tree.controller_capture_token(capture.id).is_some()
-            || !tree.capture_controller_edit_pointer(capture)
+            || !tree.capture_pointer(CaptureRequest::controller_edit(capture))
         {
             return None;
         }
@@ -1627,7 +1634,7 @@ impl BaseRuntime {
                 })
             })
             .collect();
-        for &id in self.scrubs.values() {
+        for &id in self.numbers.scrubs.values() {
             if !numbers.contains(&id) {
                 numbers.push(id);
             }
@@ -2033,7 +2040,8 @@ impl BaseRuntime {
             .iter()
             .any(|member| matches!(member.state, Pending))
         {
-            self.pending_scrub_groups
+            self.numbers
+                .pending_scrub_groups
                 .insert(TransactionId(group.members[0].key.tx), group);
             return true;
         }
@@ -2058,7 +2066,8 @@ impl BaseRuntime {
     }
 
     fn scrub_group_pending(&self, key: EditKey) -> bool {
-        self.pending_scrub_groups
+        self.numbers
+            .pending_scrub_groups
             .get(&TransactionId(key.tx))
             .is_some_and(|group| group.members.iter().any(|member| member.key == key))
     }
@@ -2114,7 +2123,10 @@ impl BaseRuntime {
         if !self.controlled_port(key.control).is_some_and(|port| {
             port.control.live_writer(store) != WriterAuthority::ReadOnly && port.pending(tree, key)
         }) {
-            let group = self.pending_scrub_groups.remove(&TransactionId(key.tx))?;
+            let group = self
+                .numbers
+                .pending_scrub_groups
+                .remove(&TransactionId(key.tx))?;
             self.cancel_pending_scrub_group(tree, group, None, ChangeReason::CaptureLost);
             return Some(false);
         }
@@ -2135,10 +2147,10 @@ impl BaseRuntime {
             _ => return Some(false),
         };
         let tx = TransactionId(key.tx);
-        let mut group = self.pending_scrub_groups.remove(&tx)?;
+        let mut group = self.numbers.pending_scrub_groups.remove(&tx)?;
         let member = group.members.iter_mut().find(|member| member.key == key)?;
         if !matches!(member.state, ScrubGroupSettlement::Pending) {
-            self.pending_scrub_groups.insert(tx, group);
+            self.numbers.pending_scrub_groups.insert(tx, group);
             return Some(false);
         }
         match state {
@@ -2166,7 +2178,7 @@ impl BaseRuntime {
         Some(true)
     }
 
-    fn cancel_pending_scrub_group(
+    pub(super) fn cancel_pending_scrub_group(
         &mut self,
         tree: &mut UiTree,
         group: PendingScrubGroup,
@@ -2597,7 +2609,10 @@ impl BaseRuntime {
             .get(id)
             .and_then(crate::ControlState::edit_key)
             && self.scrub_group_pending(key)
-            && let Some(group) = self.pending_scrub_groups.remove(&TransactionId(key.tx))
+            && let Some(group) = self
+                .numbers
+                .pending_scrub_groups
+                .remove(&TransactionId(key.tx))
         {
             self.cancel_pending_scrub_group(tree, group, Some(key), reason);
         }
@@ -2628,7 +2643,7 @@ impl BaseRuntime {
         let control = &self.controls[id];
         self.delta.cancelled.push(draft.key);
         if let Some(scrub) = &draft.scrub {
-            self.scrubs.remove(&scrub.press.lease.contact);
+            self.numbers.scrubs.remove(&scrub.press.lease.contact());
             scrub.press.cancel(tree);
         }
         if let Some(input) = control.part(INPUT) {

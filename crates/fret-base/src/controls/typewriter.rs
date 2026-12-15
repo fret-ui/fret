@@ -3,6 +3,7 @@
 //! Keeps the complete string on the `text` part so wrapped multi-line dialogue never reflows
 //! or jumps words mid-reveal, and reveals instantaneously when `reduced-motion` is enabled.
 
+use crate::controls::props::TypedProps;
 use std::time::Duration;
 
 use fret_core::{
@@ -21,7 +22,7 @@ use smol_str::{SmolStr, format_smolstr};
 use crate::{
     BaseRuntime, ControlId, ControlKind, ControlPartSpec, ControlProjector, ControlSpec,
     ControlState, EditOrigin, PartCardinality, PartId,
-    controls::{Behavior, drag_number::scalar},
+    controls::Behavior,
     projector::Projection,
     registry::{action_port, project, schema_parts},
     runtime::{RoutedInput, within},
@@ -92,28 +93,27 @@ impl Default for Typewriter {
 }
 
 impl Typewriter {
-    pub(crate) fn configure(&mut self, prop: impl Fn(&str) -> UiValue, now: Duration) {
+    pub(crate) fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>, now: Duration) {
         let prev_speed = self.chars_per_sec;
-        let next_speed = scalar(&prop("speed"))
-            .filter(|value| value.is_finite() && *value > 0.0)
+        let next_speed = prop
+            .finite_f64("speed")
+            .filter(|value| *value > 0.0)
             .unwrap_or(30.0);
         self.chars_per_sec = next_speed;
-        self.punctuation_pause = scalar(&prop("punctuation-pause"))
-            .filter(|value| value.is_finite() && *value >= 1.0)
+        self.punctuation_pause = prop
+            .finite_f64("punctuation-pause")
+            .filter(|value| *value >= 1.0)
             .unwrap_or(3.0);
-        self.paused = prop("paused").as_bool().unwrap_or(false);
-        self.reduced_motion = prop("reduced-motion").as_bool().unwrap_or(false);
+        self.paused = prop.bool("paused", false);
+        self.reduced_motion = prop.bool("reduced-motion", false);
 
-        let text_prop = prop("text");
-        if let Some(next_text) = text_prop.as_str() {
-            let changed = !self.has_text_prop || next_text != self.text.as_str();
-            self.has_text_prop = true;
-            if changed {
-                self.reset_for_line(next_text);
-            }
-        } else {
-            self.has_text_prop = false;
-        }
+        self.has_text_prop = prop
+            .str("text", |next_text| {
+                if !self.has_text_prop || next_text != self.text.as_str() {
+                    self.reset_for_line(next_text);
+                }
+            })
+            .is_some();
         let speed_changed = (next_speed - prev_speed).abs() > f64::EPSILON;
         if (self.paused || speed_changed)
             && let Some(deadline) = self.deadline.take()

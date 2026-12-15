@@ -27,6 +27,7 @@ use std::{
 use dockspace::{DragSource, DropZone, SolvedOverlay, TabKey};
 use fret_base::{CONTROL_TAGS, RowKey, UiSurfaceRuntime};
 use fret_core::behaviors::{KeepLifecycle, Placement};
+use fret_core::input::CaptureRequest;
 use fret_core::layout::Length;
 use fret_core::layout::ViewportMetrics;
 use fret_core::paint::{PaintOverlay, PaintOverlayContext};
@@ -127,15 +128,15 @@ impl CapturedPointer {
         if tree
             .controller_capture_token_for_device(device, id)
             .is_some()
-            || !tree.capture_controller_pointer_for_device(
-                device,
-                PointerCapture {
+            || !tree.capture_pointer(
+                CaptureRequest::controller_pointer(PointerCapture {
                     id,
                     target,
                     button: PointerButton::Primary,
                     pointer_lock: false,
                     cancel_on_escape: true,
-                },
+                })
+                .with_device(device),
             )
         {
             return None;

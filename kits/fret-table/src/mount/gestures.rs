@@ -4,6 +4,7 @@ use crate::{
     auto_fit::{AUTO_FIT_SAMPLE_LIMIT, AutoFitRequest, text_probes},
     marquee::MarqueeViewport,
 };
+use fret_core::input::CaptureRequest;
 
 /// The proposed insertion edge in viewport pixels. The skin may paint this projection.
 #[derive(Debug, Clone, PartialEq)]
@@ -398,12 +399,12 @@ impl MountedTable {
             return false;
         };
         let spec = edit_capture(gesture.pointer, owner);
-        if !tree.capture_edit_pointer_for_device(device, spec)
+        if !tree.capture_pointer(CaptureRequest::edit(spec).with_device(device))
             && (!tree
                 .pointer_capture_for_device(device, gesture.pointer)
                 .is_some_and(|capture| capture.target == gesture.owner.node)
                 || !tree.transfer_pointer_capture_for_device(device, gesture.pointer, owner)
-                || !tree.capture_edit_pointer_for_device(device, spec))
+                || !tree.capture_pointer(CaptureRequest::edit(spec).with_device(device)))
         {
             return false;
         }

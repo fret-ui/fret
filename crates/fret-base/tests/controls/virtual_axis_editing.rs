@@ -4,6 +4,7 @@ use fret_base::{
     BandInsert, BaseRuntime, CONTROL_TAGS, CollectionItem, ControlEvent, ControlInput, ScrollAlign,
     ScrollAnchor, SegmentTree, SizeModel, VirtualAxis, VirtualAxisError,
 };
+use fret_core::input::CaptureRequest;
 use fret_core::{
     ChangeSource, EditMode, EditPhase, InputEvent, KeyCode, KeyStroke, NodeKind, NodeStyle,
     PointerButton, PointerId, SeatId, UiTree, input::PointerCapture,
@@ -644,7 +645,7 @@ export component Row() {
         pointer_lock: false,
         cancel_on_escape: true,
     };
-    assert!(tree.capture_pointer(capture));
+    assert!(tree.capture_pointer(CaptureRequest::pointer(capture)));
     let tokens = [&edit, &captured].map(|key| pool.slot_token(key).unwrap());
 
     assert!(window(&mut runtime, &mut tree, &mut store, &mut pool, &[2]).unwrap());
