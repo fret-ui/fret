@@ -62,20 +62,15 @@ component ToolButton(item: ToolItem, selected: Bool, ...root: Props<Layout, Pain
     }
 }
 
-component ToolToggle(
-    item: ToolItem,
-    selected: Bool,
-    checked: Bool,
-    ...root: Props<Layout, Paint, A11y>,
-) wraps headless::Toggle {
+component ToolToggle(item: ToolItem, selected: Bool, ...root: Props<Layout, Paint, A11y>) wraps headless::Toggle {
     event activate()
 
-    col(w: .fit, ...root, item_key: item.id, value: checked, disabled: item.disabled) {
+    col(w: .fit, ...root, item_key: item.id, value: selected, disabled: item.disabled) {
         on change => emit self::activate()
         row(
             w: .fit,
             align_y: .center,
-            skin: ToolItemSkin(selected: selected || checked),
+            skin: ToolItemSkin(selected: selected),
             a11y_label: item.label,
             a11y_keyshortcuts: item.shortcut,
         ) as export part trigger: Skin<Paint> {
@@ -88,6 +83,7 @@ export component ToolStrip(
     label: String = "Viewport tools",
     tools: List<ToolItem> = [],
     active_key: RowKey? = null,
+    exclusive: Bool = false,
     vertical: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Toolbar {
@@ -107,7 +103,8 @@ export component ToolStrip(
                 for item in tools key item.id {
                     let selected = item.id == active_key
                     if let checked = item.checked {
-                        ToolToggle(item: item, selected: selected, checked: checked) as part item {
+                        ToolToggle(item: item, selected: exclusive ? selected : checked)
+                            as part item {
                             on activate => emit self::activate(item.id)
                         }
                     } else {
@@ -125,7 +122,7 @@ export component ToolStrip(
                     for item in tools key item.id {
                         let selected = item.id == active_key
                         if let checked = item.checked {
-                            ToolToggle(item: item, selected: selected, checked: checked)
+                            ToolToggle(item: item, selected: exclusive ? selected : checked)
                                 as part item {
                                 on activate => emit self::activate(item.id)
                             }

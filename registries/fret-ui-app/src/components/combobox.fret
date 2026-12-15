@@ -66,8 +66,11 @@ export component Combobox(
                 when .disabled { color: $AppTokens.text.disabled }
             }
         }
-        col(w: 272dp, skin: [OverlaySurfaceSkin, PopupMotionSkin], pad: $AppTokens.space.xs)
-            as export part content: Skin<Paint> {
+        col(
+            w: clamp(0dp, 272dp, 100vw),
+            skin: [OverlaySurfaceSkin, PopupMotionSkin],
+            pad: $AppTokens.space.xs,
+        ) as export part content: Skin<Paint> {
             on dismiss => emit self::dismiss()
             text_input(
                 w: 100%,
@@ -227,7 +230,7 @@ export component TagInput(
                 selectable: true,
             )
         }
-        col(w: 272dp, skin: TagInputPopupSkin, pad: $AppTokens.space.xs)
+        col(w: clamp(0dp, 272dp, 100vw), skin: TagInputPopupSkin, pad: $AppTokens.space.xs)
             as export part content: Skin<Paint>
             @portal(to: &host)
             @anchor_to(&trigger, placement: .bottom_start, collision: .flip_shift) {
@@ -293,7 +296,11 @@ export component Autocomplete<T>(
             placeholder: placeholder,
             a11y_label: label,
         ) as export part input: Skin<Paint, Typography>
-        col(w: 272dp, skin: [OverlaySurfaceSkin, PopupMotionSkin], pad: $AppTokens.space.xs)
+        col(
+            w: clamp(0dp, 272dp, 100vw),
+            skin: [OverlaySurfaceSkin, PopupMotionSkin],
+            pad: $AppTokens.space.xs,
+        )
             as export part content: Skin<Paint>
             @portal(to: &host)
             @anchor_to(&input, placement: .bottom_start, collision: .flip_shift) {

@@ -69,112 +69,123 @@ export component DualShowcase() {
             ],
         ) {
         ShowcaseBar(view: "dual")
-        row(w: .fill, h: 1fr, pad: 12dp, gap: 12dp, align_y: .stretch) {
-            col(
-                w: clamp(230dp, 28vw, 336dp),
-                pad: $AppTokens.space.md,
-                bg: $AppTokens.surface.base,
-                border: { width: 1dp, color: $AppTokens.border.subtle },
-                radius: $AppTokens.radius.lg,
+        let narrow = $view.w < 64rem
+        scroll_view(w: .fill, h: 1fr, axis: .y) {
+            flow(
+                dir: narrow ? .col : .row,
+                wrap: false,
+                w: .fill,
+                h: narrow ? .fit : .fill,
+                pad: 12dp,
+                gap: 12dp,
+                align_y: .stretch,
             ) {
-                CardFrame(
-                    title: "Project settings",
-                    description: "App workspace settings alongside the Studio inspector.",
+                col(
+                    w: narrow ? 100% : clamp(230dp, 28vw, 336dp),
+                    pad: $AppTokens.space.md,
+                    bg: $AppTokens.surface.base,
+                    border: { width: 1dp, color: $AppTokens.border.subtle },
+                    radius: $AppTokens.radius.lg,
                 ) {
-                    fill {
-                        Badge(label: "Ready", tone: .Success)
-                        text(
-                            f"Project: {committed_settings.name}",
-                            key: "committed_name",
-                            color: $AppTokens.text.primary,
-                        )
-                        text(
-                            f"Samples: {committed_settings.samples}",
-                            key: "committed_samples",
-                            color: $AppTokens.text.primary,
-                        )
-                        Switch(label: "Live preview sync", checked <=> live_sync)
-                        Dialog(
-                            open <=> settings_open,
-                            title: "Project settings",
-                            trigger_label: "Edit project settings",
-                            request_open: true,
-                            request_close: true,
-                            request_dismiss: true,
-                        ) {
-                            on open => emit settings_opened()
-                            on close => emit settings_closed()
-                            on dismiss => emit settings_closed()
-                            on confirm => emit settings_saved()
-                            fill body {
-                                col(gap: $AppTokens.space.md) {
-                                    if settings_stale {
-                                        text(
-                                            "Project settings changed elsewhere. Reload to edit the current values.",
-                                            key: "settings_conflict",
-                                            role: .alert,
-                                            a11y_live: .assertive,
-                                            color: $AppTokens.status.warning,
+                    CardFrame(
+                        title: "Project settings",
+                        description: "App workspace settings alongside the Studio inspector.",
+                    ) {
+                        fill {
+                            Badge(label: "Ready", tone: .Success)
+                            text(
+                                f"Project: {committed_settings.name}",
+                                key: "committed_name",
+                                color: $AppTokens.text.primary,
+                            )
+                            text(
+                                f"Samples: {committed_settings.samples}",
+                                key: "committed_samples",
+                                color: $AppTokens.text.primary,
+                            )
+                            Switch(label: "Live preview sync", checked <=> live_sync)
+                            Dialog(
+                                open <=> settings_open,
+                                title: "Project settings",
+                                trigger_label: "Edit project settings",
+                                request_open: true,
+                                request_close: true,
+                                request_dismiss: true,
+                            ) {
+                                on open => emit settings_opened()
+                                on close => emit settings_closed()
+                                on dismiss => emit settings_closed()
+                                on confirm => emit settings_saved()
+                                fill body {
+                                    col(gap: $AppTokens.space.md) {
+                                        if settings_stale {
+                                            text(
+                                                "Project settings changed elsewhere. Reload to edit the current values.",
+                                                key: "settings_conflict",
+                                                role: .alert,
+                                                a11y_live: .assertive,
+                                                color: $AppTokens.status.warning,
+                                            )
+                                            Button(
+                                                label: "Reload settings",
+                                                variant: .Outline,
+                                                test_id: "settings-reload",
+                                            ) {
+                                                on activate => emit settings_reloaded()
+                                            }
+                                        }
+                                        Input(
+                                            label: "Project name",
+                                            value <=> draft_name,
+                                            autofocus: true,
                                         )
-                                        Button(
-                                            label: "Reload settings",
-                                            variant: .Outline,
-                                            test_id: "settings-reload",
-                                        ) {
-                                            on activate => emit settings_reloaded()
+                                        Input(
+                                            label: "Samples",
+                                            description: settings_error == "" ? "Range: 1–64 samples." : "",
+                                            error: settings_error,
+                                            value <=> draft_samples,
+                                            numeric: true,
+                                        )
+                                        if settings_dirty {
+                                            text(
+                                                "Unsaved changes",
+                                                key: "settings_dirty",
+                                                role: .status,
+                                                color: $AppTokens.text.primary,
+                                            )
                                         }
                                     }
-                                    Input(
-                                        label: "Project name",
-                                        value <=> draft_name,
-                                        autofocus: true,
-                                    )
-                                    Input(
-                                        label: "Samples",
-                                        description: settings_error == "" ? "Range: 1–64 samples." : "",
-                                        error: settings_error,
-                                        value <=> draft_samples,
-                                        numeric: true,
-                                    )
-                                    if settings_dirty {
-                                        text(
-                                            "Unsaved changes",
-                                            key: "settings_dirty",
-                                            role: .status,
-                                            color: $AppTokens.text.primary,
-                                        )
+                                }
+                                fill footer {
+                                    Button(label: "Cancel", variant: .Outline) {
+                                        on activate => emit settings_closed()
+                                    }
+                                    Button(label: "Save") {
+                                        on activate => emit settings_saved()
                                     }
                                 }
                             }
-                            fill footer {
-                                Button(label: "Cancel", variant: .Outline) {
-                                    on activate => emit settings_closed()
-                                }
-                                Button(label: "Save") {
-                                    on activate => emit settings_saved()
-                                }
+                            Button(
+                                label: "Undo settings change",
+                                variant: .Ghost,
+                                disabled: !(settings_can_undo ?? false),
+                                test_id: "settings-undo",
+                            ) {
+                                on activate => emit settings_undone()
                             }
-                        }
-                        Button(
-                            label: "Undo settings change",
-                            variant: .Ghost,
-                            disabled: !(settings_can_undo ?? false),
-                            test_id: "settings-undo",
-                        ) {
-                            on activate => emit settings_undone()
                         }
                     }
                 }
-            }
-            col(
-                w: 1fr,
-                h: .fill,
-                pad: 6dp,
-                bg: $StudioTokens.surface.base,
-                border: { width: 1dp, color: $StudioTokens.border.subtle },
-                radius: $StudioTokens.radius.sm,
-            ) {
-                StudioGallery(live_sync: live_sync, project_name: committed_settings.name)
+                col(
+                    w: narrow ? 100% : 1fr,
+                    h: narrow ? 42rem : .fill,
+                    pad: 6dp,
+                    bg: $StudioTokens.surface.base,
+                    border: { width: 1dp, color: $StudioTokens.border.subtle },
+                    radius: $StudioTokens.radius.sm,
+                ) {
+                    StudioGallery(live_sync: live_sync, project_name: committed_settings.name)
+                }
             }
         }
         GalleryCommandPalette()

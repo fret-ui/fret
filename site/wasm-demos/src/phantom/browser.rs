@@ -28,14 +28,19 @@ mod gpu_canvas;
 use gpu_canvas::{GpuCanvas, error};
 use hud::{Hud, SIZE};
 
-const SURFACE: UiSurface = UiSurface::ScreenOverlay {
-    width: SIZE[0] as f32,
-    height: SIZE[1] as f32,
-    scale_factor: 1.0,
-};
+fn surface(scale_factor: f32) -> UiSurface {
+    UiSurface::ScreenOverlay {
+        width: SIZE[0] as f32,
+        height: SIZE[1] as f32,
+        scale_factor,
+    }
+}
 
 #[wasm_bindgen]
 pub struct BrowserPhantom {
+    canvas: HtmlCanvasElement,
+    gamepad: game_input::Gamepad,
+    surface: UiSurface,
     output: GpuCanvas,
     hud: Hud,
     gpu: gpu::Gpu,
@@ -55,28 +60,53 @@ impl BrowserPhantom {
         }
         let mut hud = Hud::new(&source, text).map_err(error)?;
         hud.set_reduced_motion(reduced);
-        hud.advance(SURFACE, Duration::ZERO).map_err(error)?;
-        let output = GpuCanvas::create(canvas, SIZE).await?;
+        let scale = game_input::dpr();
+        let surface = surface(scale);
+        hud.advance(surface, Duration::ZERO).map_err(error)?;
+        let output = GpuCanvas::create(canvas.clone(), game_input::pixels(SIZE, scale)).await?;
         let gpu = gpu::Gpu::new(
             &output.adapter,
             output.device.clone(),
             output.queue.clone(),
             output.format,
             &hud,
-            SURFACE,
+            surface,
         )
         .await
         .map_err(error)?;
-        Ok(Self { output, hud, gpu })
+        Ok(Self {
+            canvas,
+            surface,
+            gamepad: Default::default(),
+            output,
+            hud,
+            gpu,
+        })
     }
 
     pub fn frame(&mut self, dt: f32) -> Result<bool, JsError> {
+        let scale = game_input::dpr();
+        if self.surface.scale_factor() != scale {
+            self.output
+                .resize(&self.canvas, game_input::pixels(SIZE, scale))?;
+            self.surface = surface(scale);
+        }
+        self.gamepad
+            .poll(|event| self.hud.dispatch(event).map(|_| ()).map_err(error))?;
+        game_input::announce(
+            &self.canvas,
+            &format!(
+                "Phantom HUD, skill {}, ultimates {}",
+                self.skill(),
+                self.ultimates()
+            ),
+        )?;
         self.hud
-            .advance(SURFACE, Duration::from_secs_f32(dt.clamp(0.0, 0.05)))
+            .advance(self.surface, Duration::from_secs_f32(dt.clamp(0.0, 0.05)))
             .map_err(error)?;
         self.output.frame(|view| {
             self.gpu
-                .draw(&mut self.hud, view, SURFACE)
+                .draw(&mut self.hud, view, self.surface)
                 .map(|_| ())
                 .map_err(error)
         })
@@ -115,6 +145,7 @@ impl BrowserPhantom {
     }
 
     pub fn focus(&mut self, focused: bool) -> Result<(), JsError> {
+        self.gamepad.focus(focused);
         self.hud
             .dispatch(InputEvent::WindowFocus(focused))
             .map(|_| ())

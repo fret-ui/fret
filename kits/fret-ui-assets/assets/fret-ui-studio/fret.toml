@@ -14,3 +14,12 @@ role = "library"
 [i18n]
 canonical = "locales/en.ftl"
 locales = ["fr", "de"]
+
+[lints]
+visual_from_shadows_interactive_pseudo = "deny"
+unbounded_popup_width = "deny"
+pressed_shadowed_by_selection = "deny"
+unemitted_component_event = "deny"
+hover_overrides_selection_state = "deny"
+stale_change_prop_emit = "deny"
+positional_slot_fill_cross_package = "deny"

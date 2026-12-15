@@ -36,6 +36,9 @@ pub struct AbiSnapshot {
     /// Public mountable names. Earlier snapshots did not record the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_entries: Option<BTreeSet<String>>,
+    /// Requiredness of public entry inputs, indexed by mount and parameter name.
+    #[serde(default, with = "pair_entries")]
+    pub entry_parameters: BTreeMap<(String, String), bool>,
     /// Reachable host attachments keyed by `(entry name, attachment key)`.
     #[serde(default, with = "pair_entries")]
     pub host_slots: BTreeMap<(String, String), HostSlotPresence>,
@@ -161,6 +164,18 @@ pub fn diff_app_abi(
             None,
             "Public entry comparison is incomplete. Regenerate the missing entry list from the original revision.",
         )),
+    }
+    for (key, &required) in &new.entry_parameters {
+        if required && old.entry_parameters.get(key) == Some(&false) {
+            let (entry, name) = key;
+            diagnostics.extend(CompilerDiagnostic::from_lint(
+                lints,
+                "app_breaking_entry_param_required",
+                manifest_path,
+                None,
+                format!("public mount entry `{entry}` now requires parameter `{name}`"),
+            ));
+        }
     }
     for (key, &old_caps) in &old.export_parts {
         let (component, part) = key;

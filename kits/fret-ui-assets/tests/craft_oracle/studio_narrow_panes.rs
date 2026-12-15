@@ -90,7 +90,7 @@ export component Scene() {
 }
 
 #[test]
-fn studio_property_actions_return_the_full_control_width_at_rest() {
+fn studio_property_actions_keep_the_reserved_width_on_focus() {
     let source = r#"@fret(1)
 import { PropertyGroup, PropertyRow, StudioTokens } from "@fret_ui/studio"
 action reset()
@@ -130,7 +130,10 @@ export component Scene() {
         assert_eq!(rest.width, required_bounds(&ui, aperture).width);
         assert!(rest.width >= 130.0, "resting control {rest:?}");
         for id in actions {
-            assert_eq!(ui.tree.style(id).unwrap().opacity, 0.0);
+            let reveal = ui.tree.parent(id).unwrap();
+            assert_eq!(ui.tree.style(reveal).unwrap().opacity, 1.0);
+            assert_eq!(ui.tree.style(id).unwrap().opacity, 1.0);
+            assert!(required_bounds(&ui, id).y >= rest.y + rest.height);
         }
         if direction == Direction::Ltr {
             capture_fixture(&mut ui, "studio-property-rest.png");
@@ -142,6 +145,7 @@ export component Scene() {
             let button = required_bounds(&ui, id);
             let control = required_bounds(&ui, exposure);
             assert!(!rects_overlap(control, button, 0.0));
+            assert_eq!(control, rest);
             assert!(control.width >= 72.0, "active control {control:?}");
             assert_eq!(ui.tree.style(id).unwrap().opacity, 1.0);
             key_down(&mut ui, KeyCode::Enter);
@@ -151,6 +155,21 @@ export component Scene() {
         if direction == Direction::Ltr {
             capture_fixture(&mut ui, "studio-property-keyboard.png");
         }
+
+        let plain = source.replace("overridden: true", "overridden: false");
+        let mut ui = SceneBuilder::new(&plain, viewport)
+            .direction(direction)
+            .mount();
+        let editor = only(&ui, Finder::Label("Edit exposure"));
+        let keyframe = only(&ui, Finder::Label("Keyframe Exposure"));
+        let reveal = ui.tree.parent(keyframe).unwrap();
+        assert_eq!(ui.tree.style(reveal).unwrap().opacity, 0.0);
+        assert_eq!(required_bounds(&ui, editor), rest);
+        assert!(ui.tree.set_focus_in(ui.root(), editor));
+        key_down(&mut ui, KeyCode::Tab);
+        assert_eq!(ui.tree.focused(), Some(keyframe));
+        assert_eq!(ui.tree.style(reveal).unwrap().opacity, 1.0);
+        assert_eq!(required_bounds(&ui, editor), rest);
     }
 }
 

@@ -775,3 +775,44 @@ async fn unclosed_fill_completes_remaining_named_arguments_after_trivia() {
         }
     }
 }
+
+#[tokio::test]
+async fn local_and_imported_root_grants_merge_with_declared_inputs() {
+    let (_directory, root) = temp_workspace();
+    let file = uri(&root.join("main.fret"));
+    let widget = "export component Switch(checked: Bool = false, ...root: Props<Layout, Paint>) { row(...root) }";
+    fs::write(root.join("widget.fret"), format!("@fret(1)\n{widget}\n")).unwrap();
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&file, 1, "").await;
+    for (i, decl) in [widget, "import { Switch } from \"./widget.fret\""]
+        .iter()
+        .enumerate()
+    {
+        let source = format!("@fret(1)\n{decl}\nexport component Main() {{ Switch(h: 20dp, ) }}\n");
+        lsp.replace_text(&file, i as i32 + 2, &source).await;
+        let result = lsp
+            .request_at(
+                "textDocument/completion",
+                &file,
+                &source,
+                source.rfind(')').unwrap(),
+            )
+            .await;
+        let labels: Vec<_> = result
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["label"].as_str().unwrap())
+            .collect();
+        for key in ["checked", "w", "bg"] {
+            assert_eq!(
+                labels.iter().filter(|&&s| s == key).count(),
+                1,
+                "{labels:?}"
+            );
+        }
+        for key in ["h", "font_size", "a11y_label", "root"] {
+            assert!(!labels.contains(&key), "{labels:?}");
+        }
+    }
+}

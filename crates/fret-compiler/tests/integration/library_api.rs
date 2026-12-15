@@ -39,7 +39,7 @@ fn snapshot(manifest: &str, facade: &str, source: &str) -> LibraryApiSnapshot {
     )
 }
 
-fn reflect(manifest: &str, sources: &[(&str, &str)]) -> LibraryApiSnapshot {
+pub(super) fn reflect(manifest: &str, sources: &[(&str, &str)]) -> LibraryApiSnapshot {
     let mut fs = MemoryPackageFs::new();
     fs.insert_text("fret.toml", manifest);
     for &(path, source) in sources {
@@ -55,13 +55,13 @@ fn reflect(manifest: &str, sources: &[(&str, &str)]) -> LibraryApiSnapshot {
     output.library_api_snapshot.unwrap()
 }
 
-const ROOT_EXPORT: &str = "[package]\nname = 'widgets'\nversion = '1.0.0'\nrole = 'library'\n[exports]\n'.' = 'src/public.fret'\n";
+pub(super) const ROOT_EXPORT: &str = "[package]\nname = 'widgets'\nversion = '1.0.0'\nrole = 'library'\n[exports]\n'.' = 'src/public.fret'\n";
 
-fn reflect_root(source: &str) -> LibraryApiSnapshot {
+pub(super) fn reflect_root(source: &str) -> LibraryApiSnapshot {
     reflect(ROOT_EXPORT, &[("src/public.fret", source)])
 }
 
-fn compare(
+pub(super) fn compare(
     old: &LibraryApiSnapshot,
     new: &LibraryApiSnapshot,
 ) -> Vec<fret_compiler::CompilerDiagnostic> {
@@ -248,8 +248,15 @@ export component Row(options: Options) { frame }
         let LibrarySymbol::Component { parameters, .. } = &old.namespaces[&origin]["Row"] else {
             panic!("{old:#?}")
         };
-        assert_eq!(parameters["options"].ty, format!("{origin}::Options"));
-        assert!(old.nominal_types.contains_key(&format!("{origin}::Tone")));
+        assert_eq!(
+            old.provenance[&parameters["options"].ty],
+            format!("{origin}::Options")
+        );
+        assert!(
+            old.nominal_types
+                .keys()
+                .any(|id| old.provenance[id] == format!("{origin}::Tone"))
+        );
     }
     breaking(
         &old,

@@ -94,6 +94,25 @@ impl GpuCanvas {
         })
     }
 
+    pub(crate) fn resize(
+        &mut self,
+        canvas: &HtmlCanvasElement,
+        [width, height]: [u32; 2],
+    ) -> Result<(), JsError> {
+        if self.config.width != width || self.config.height != height {
+            self.check()?;
+            if width.max(height) > self.device.limits().max_texture_dimension_2d {
+                return Err(error("Canvas exceeds the device texture limit"));
+            }
+            canvas.set_width(width);
+            canvas.set_height(height);
+            self.config.width = width;
+            self.config.height = height;
+            self.surface.configure(&self.device, &self.config);
+        }
+        Ok(())
+    }
+
     pub(crate) fn check(&self) -> Result<(), JsError> {
         if self.lost.load(Relaxed) {
             return Err(error("WebGPU device lost"));

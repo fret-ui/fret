@@ -150,24 +150,33 @@ export component InputGroup(
         skin: FieldSkin(high_contrast: $env.prefers_high_contrast),
         gap: $AppTokens.space.sm,
         align_y: .center,
-        overflow: .clip,
         ...root,
         aria_invalid: invalid,
-    ) as export part frame: Skin<Paint, Typography> {
-        slot prefix {
-            if prefix_text != "" {
-                text(prefix_text, color: $AppTokens.text.secondary, selectable: false)
-                    @visual_from(&input_group, .disabled) {
-                    when .disabled { color: $AppTokens.text.disabled }
+    ) as export part frame: Skin<Paint, Typography> @visual_from(&group_content, .focused) {
+        row &group_content(w: 1fr, align_y: .center, gap: $AppTokens.space.sm) {
+            slot prefix {
+                if prefix_text != "" {
+                    text(
+                        prefix_text,
+                        overflow: .clip,
+                        color: $AppTokens.text.secondary,
+                        selectable: false,
+                    ) @visual_from(&input_group, .disabled) {
+                        when .disabled { color: $AppTokens.text.disabled }
+                    }
                 }
             }
-        }
-        slot
-        slot suffix {
-            if suffix_text != "" {
-                text(suffix_text, color: $AppTokens.text.secondary, selectable: false)
-                    @visual_from(&input_group, .disabled) {
-                    when .disabled { color: $AppTokens.text.disabled }
+            slot
+            slot suffix {
+                if suffix_text != "" {
+                    text(
+                        suffix_text,
+                        overflow: .clip,
+                        color: $AppTokens.text.secondary,
+                        selectable: false,
+                    ) @visual_from(&input_group, .disabled) {
+                        when .disabled { color: $AppTokens.text.disabled }
+                    }
                 }
             }
         }
@@ -232,9 +241,9 @@ export component Input(
 
 component NumberEditor(
     inout value: Number? = null,
-    min: Int,
-    max: Int,
-    step: Int,
+    min: Number,
+    max: Number,
+    step: Number,
     unit: String?,
     precision: Int?,
     allow_empty: Bool,
@@ -322,9 +331,9 @@ export component NumberField(
     error: String = "",
     disabled: Bool = false,
     inout value: Number? = null,
-    min: Int = 0,
-    max: Int = 100,
-    step: Int = 1,
+    min: Number = 0,
+    max: Number = 100,
+    step: Number = 1,
     unit: String? = null,
     precision: Int? = null,
     allow_empty: Bool = false,

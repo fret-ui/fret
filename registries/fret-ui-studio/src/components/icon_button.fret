@@ -93,12 +93,14 @@ export(package) skin StudioSelectionSkin(selected: Bool = false) {
     color: $StudioTokens.text.primary
     border: { width: 1px, color: #0000 }
 
-    when .hover && !.disabled { bg: $StudioTokens.surface.hover }
-    when .pressed && !.disabled { bg: $StudioTokens.surface.pressed }
+    when .hover && !.disabled && !.selected && !.checked && !selected {
+        bg: $StudioTokens.surface.hover
+    }
     when selected || .selected || .checked {
         bg: $StudioTokens.accent.subtle
         color: $StudioTokens.accent.text
     }
+    when .pressed && !.disabled { bg: $StudioTokens.surface.pressed }
     when .focus_visible { outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus } }
     when .disabled { color: $StudioTokens.text.disabled }
 }

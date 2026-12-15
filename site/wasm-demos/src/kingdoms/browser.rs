@@ -29,7 +29,6 @@ use gpu_canvas::{GpuCanvas, error};
 use state::{SIZE, Screen, Showcase};
 
 const CPU_SCALE: f32 = 0.6;
-const CPU_SIZE: [u32; 2] = [720, 405];
 
 fn surface(scale_factor: f32) -> UiSurface {
     UiSurface::ScreenOverlay {
@@ -40,7 +39,7 @@ fn surface(scale_factor: f32) -> UiSurface {
 }
 
 #[wasm_bindgen]
-pub struct BrowserKingdoms(Showcase);
+pub struct BrowserKingdoms(Showcase, game_input::Gamepad);
 
 #[wasm_bindgen]
 impl BrowserKingdoms {
@@ -55,13 +54,15 @@ impl BrowserKingdoms {
         if reduced {
             state.enter_main_menu_settled();
         }
-        Ok(Self(state))
+        Ok(Self(state, Default::default()))
     }
 
     pub fn tick(&mut self, dt: f32, gpu: bool) -> Result<(), JsError> {
+        self.1
+            .poll(|event| self.0.dispatch(event).map(|_| ()).map_err(error))?;
         self.0
             .advance(
-                surface(if gpu { 1.0 } else { CPU_SCALE }),
+                surface(game_input::dpr() * if gpu { 1.0 } else { CPU_SCALE }),
                 Duration::from_secs_f32(dt.clamp(0.0, 0.05)),
             )
             .map_err(error)
@@ -116,6 +117,7 @@ impl BrowserKingdoms {
     }
 
     pub fn focus(&mut self, focused: bool) -> Result<(), JsError> {
+        self.1.focus(focused);
         self.0
             .dispatch(InputEvent::WindowFocus(focused))
             .map(|_| ())
@@ -151,6 +153,8 @@ impl BrowserKingdoms {
 
 #[wasm_bindgen]
 pub struct KingdomsGpu {
+    canvas: HtmlCanvasElement,
+    scale: f32,
     output: GpuCanvas,
     gpu: gpu::Gpu,
 }
@@ -158,7 +162,8 @@ pub struct KingdomsGpu {
 #[wasm_bindgen]
 impl KingdomsGpu {
     pub async fn create(canvas: HtmlCanvasElement) -> Result<KingdomsGpu, JsError> {
-        let output = GpuCanvas::create(canvas, SIZE).await?;
+        let scale = game_input::dpr();
+        let output = GpuCanvas::create(canvas.clone(), game_input::pixels(SIZE, scale)).await?;
         let gpu = gpu::Gpu::new(
             &output.adapter,
             output.device.clone(),
@@ -168,7 +173,12 @@ impl KingdomsGpu {
         )
         .await
         .map_err(error)?;
-        Ok(Self { output, gpu })
+        Ok(Self {
+            canvas,
+            scale,
+            output,
+            gpu,
+        })
     }
 
     pub async fn upload(
@@ -186,9 +196,24 @@ impl KingdomsGpu {
     }
 
     pub fn present(&mut self, app: &BrowserKingdoms) -> Result<bool, JsError> {
+        game_input::announce(
+            &self.canvas,
+            &format!(
+                "Three Kingdoms, {}, hero {}, menu item {}",
+                app.screen(),
+                app.hero() + 1,
+                app.menu() + 1
+            ),
+        )?;
+        let scale = game_input::dpr();
+        if scale != self.scale {
+            self.output
+                .resize(&self.canvas, game_input::pixels(SIZE, scale))?;
+            self.scale = scale;
+        }
         self.output.frame(|view| {
             self.gpu
-                .draw(&app.0, view, surface(1.0))
+                .draw(&app.0, view, surface(self.scale))
                 .map(|_| ())
                 .map_err(error)
         })
@@ -197,6 +222,8 @@ impl KingdomsGpu {
 
 #[wasm_bindgen]
 pub struct KingdomsCpu {
+    canvas: HtmlCanvasElement,
+    scale: f32,
     renderer: CpuUiRenderer,
     context: CanvasRenderingContext2d,
     pixels: Vec<u8>,
@@ -207,7 +234,8 @@ pub struct KingdomsCpu {
 impl KingdomsCpu {
     #[wasm_bindgen(constructor)]
     pub fn new(canvas: HtmlCanvasElement, app: &BrowserKingdoms) -> Result<Self, JsError> {
-        let [width, height] = CPU_SIZE;
+        let scale = game_input::dpr() * CPU_SCALE;
+        let [width, height] = game_input::pixels(SIZE, scale);
         canvas.set_width(width);
         canvas.set_height(height);
         let context = canvas
@@ -216,6 +244,8 @@ impl KingdomsCpu {
             .and_then(|value| value.dyn_into().ok())
             .ok_or_else(|| error("Canvas2D context unavailable"))?;
         let mut cpu = Self {
+            canvas,
+            scale,
             renderer: CpuUiRenderer::default(),
             context,
             pixels: vec![0; (width * height * 4) as usize],
@@ -235,12 +265,30 @@ impl KingdomsCpu {
     }
 
     pub fn present(&mut self, app: &BrowserKingdoms) -> Result<bool, JsError> {
+        game_input::announce(
+            &self.canvas,
+            &format!(
+                "Three Kingdoms, {}, hero {}, menu item {}",
+                app.screen(),
+                app.hero() + 1,
+                app.menu() + 1
+            ),
+        )?;
+        let scale = game_input::dpr() * CPU_SCALE;
+        if scale != self.scale {
+            let [width, height] = game_input::pixels(SIZE, scale);
+            self.canvas.set_width(width);
+            self.canvas.set_height(height);
+            self.pixels.resize((width * height * 4) as usize, 0);
+            self.scale = scale;
+            self.last = None;
+        }
         let list = &app.0.list;
         let key = list.cache_key();
         if self.last == Some(key) {
             return Ok(true);
         }
-        let [width, height] = CPU_SIZE;
+        let [width, height] = game_input::pixels(SIZE, self.scale);
         self.renderer
             .render(
                 list,
@@ -250,7 +298,7 @@ impl KingdomsCpu {
                     height,
                     stride: width as usize * 4,
                     format: CpuPixelFormat::Rgba8Srgb,
-                    scale_factor: CPU_SCALE,
+                    scale_factor: self.scale,
                 },
                 DamageRegion::FULL,
                 &app.0.text,

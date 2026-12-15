@@ -8,8 +8,7 @@ use fret_host::session::{ClipboardService, NativeKey, SurfaceCoordinates};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{
-    ButtonSource, Ime, Modifiers as NativeModifiers, MouseButton, MouseScrollDelta, PointerKind,
-    PointerSource, WindowEvent,
+    ButtonSource, Ime, MouseButton, MouseScrollDelta, PointerKind, PointerSource, WindowEvent,
 };
 use winit::event_loop::run_on_demand::EventLoopExtRunOnDemand;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
@@ -24,6 +23,9 @@ use super::{Live, Result};
 
 #[path = "../support/native_gamepad.rs"]
 mod native_gamepad;
+#[path = "../support/overlay_window.rs"]
+mod overlay_window;
+use overlay_window::OverlayWindowAdapter;
 
 pub(super) fn run(root: PathBuf) -> Result<()> {
     let mut event_loop = EventLoop::new()?;
@@ -52,12 +54,10 @@ struct Windowed {
     config: wgpu::SurfaceConfiguration,
     coordinates: SurfaceCoordinates,
     inner_size: PhysicalSize<u32>,
-    occluded: bool,
+    ime: fret_driver::native::ImeWindowAdapter,
     live: Live,
     clipboard: ClipboardService,
-    cursor: Option<PhysicalPosition<f64>>,
-    modifiers: NativeModifiers,
-    gamepads: native_gamepad::Gamepads,
+    overlay: OverlayWindowAdapter<Option<PhysicalPosition<f64>>>,
 }
 
 impl ApplicationHandler for App {
@@ -123,7 +123,7 @@ impl ApplicationHandler for App {
                 state.window.request_redraw();
             }
             WindowEvent::Occluded(occluded) => {
-                state.occluded = occluded;
+                state.overlay.visibility.set_occluded(occluded);
                 if !occluded {
                     state.window.request_redraw();
                 }
@@ -139,8 +139,9 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Focused(focused) => {
+                state.overlay.input.focus(focused);
                 if !focused {
-                    state.modifiers = NativeModifiers::default();
+                    state.sync_ime(false);
                 }
                 state.dispatch(InputEvent::WindowFocus(focused));
             }
@@ -149,7 +150,12 @@ impl ApplicationHandler for App {
                 source: PointerSource::Mouse,
                 ..
             } => {
-                let previous = state.cursor.replace(position).unwrap_or(position);
+                let previous = state
+                    .overlay
+                    .input
+                    .cursor
+                    .replace(position)
+                    .unwrap_or(position);
                 let delta = state.logical(PhysicalPosition::new(
                     position.x - previous.x,
                     position.y - previous.y,
@@ -160,7 +166,7 @@ impl ApplicationHandler for App {
                 kind: PointerKind::Mouse,
                 ..
             } => {
-                state.cursor = None;
+                state.overlay.input.cursor = None;
                 if state
                     .live
                     .hud
@@ -179,7 +185,7 @@ impl ApplicationHandler for App {
                 position,
                 ..
             } => {
-                state.cursor = Some(position);
+                state.overlay.input.cursor = Some(position);
                 let button = match button {
                     MouseButton::Left => PointerButton::Primary,
                     MouseButton::Right => PointerButton::Secondary,
@@ -201,7 +207,7 @@ impl ApplicationHandler for App {
                     }
                     _ => return,
                 };
-                let keys = state.modifiers.state();
+                let keys = state.overlay.input.modifiers.state();
                 state.pointer(PointerPhase::Wheel(
                     delta,
                     Modifiers {
@@ -213,13 +219,13 @@ impl ApplicationHandler for App {
                     },
                 ));
             }
-            WindowEvent::ModifiersChanged(modifiers) => state.modifiers = modifiers,
+            WindowEvent::ModifiersChanged(modifiers) => state.overlay.input.modifiers = modifiers,
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic: false,
                 ..
             } => {
-                let key = NativeKey::from_winit(&event, state.modifiers, false);
+                let key = NativeKey::from_winit(&event, state.overlay.input.modifiers, false);
                 match state
                     .live
                     .hud
@@ -239,6 +245,10 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Ime(event) => {
+                if !state.window.has_focus() || !state.ime.owns(state.live.hud.ime_query().as_ref())
+                {
+                    return;
+                }
                 let input = match event {
                     Ime::Preedit(text, range) => {
                         let utf16 =
@@ -252,10 +262,13 @@ impl ApplicationHandler for App {
                         }
                     }
                     Ime::Commit(text) => InputEvent::TextCommit(text.into()),
-                    Ime::Disabled => InputEvent::ImePreedit {
-                        text: Default::default(),
-                        selection_utf16: None,
-                    },
+                    Ime::Disabled => {
+                        state.ime = Default::default();
+                        InputEvent::ImePreedit {
+                            text: Default::default(),
+                            selection_utf16: None,
+                        }
+                    }
                     Ime::Enabled | Ime::DeleteSurrounding { .. } => return,
                 };
                 state.dispatch(input);
@@ -266,16 +279,20 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         let Some(state) = &mut self.state else { return };
-        while let Some(input) = state.gamepads.next_input() {
+        while let Some(input) = state.overlay.gamepads.next_input() {
             if state.window.has_focus() {
                 state.dispatch(input);
             }
         }
         let now = Instant::now();
+        if state.ime.retry().is_some_and(|time| time <= now) {
+            state.sync_ime(state.window.has_focus());
+        }
         let deadline = state.redraw_deadline(now);
         let deadline = deadline
             .into_iter()
-            .chain(state.gamepads.poll_deadline(now))
+            .chain(state.ime.retry())
+            .chain(state.overlay.gamepads.poll_deadline(now))
             .min();
         event_loop.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
@@ -296,13 +313,13 @@ impl Windowed {
         let adapter = adapter(&instance, Some(&surface))?;
         let size = window.surface_size();
         let mut config = surface_config(&surface, &adapter, size)?;
-        let gpu = Gpu::new(&adapter, config.format)?;
+        let mut gpu = Gpu::new(&adapter, config.format)?;
         let limit = gpu.device.limits().max_texture_dimension_2d;
         let [width, height] = renderable_size(size, limit);
         config.width = width.max(1);
         config.height = height.max(1);
         surface.configure(&gpu.device, &config);
-        watch_gpu(&gpu, proxy.clone());
+        gpu.observe_loss(wake_loop(proxy.clone()));
         let live = Live::new(gpu, root, wake_loop(proxy.clone()))?;
         window.request_redraw();
         let coordinates = SurfaceCoordinates::new([width, height], window.scale_factor(), 1.0);
@@ -314,17 +331,15 @@ impl Windowed {
             config,
             coordinates,
             inner_size: size,
-            occluded: false,
+            ime: Default::default(),
             live,
             clipboard: ClipboardService::default(),
-            cursor: None,
-            modifiers: NativeModifiers::default(),
-            gamepads: native_gamepad::Gamepads::new(),
+            overlay: OverlayWindowAdapter::new(),
         })
     }
 
     fn redraw_deadline(&self, now: Instant) -> Option<Instant> {
-        if self.occluded
+        if !self.overlay.drawable(self.window.as_ref())
             || self.coordinates.pixels.contains(&0)
             || self.window.is_minimized() == Some(true)
         {
@@ -351,8 +366,8 @@ impl Windowed {
         let adapter = adapter(&instance, Some(&surface))?;
         let size = self.window.surface_size();
         let mut config = surface_config(&surface, &adapter, size)?;
-        let gpu = self.live.gpu.rebuild(&adapter, config.format)?;
-        watch_gpu(&gpu, self.proxy.clone());
+        let mut gpu = self.live.gpu.rebuild(&adapter, config.format)?;
+        gpu.observe_loss(wake_loop(self.proxy.clone()));
         let pixels @ [width, height] =
             renderable_size(size, gpu.device.limits().max_texture_dimension_2d);
         config.width = width.max(1);
@@ -374,7 +389,7 @@ impl Windowed {
     }
 
     fn pointer(&mut self, phase: PointerPhase) {
-        if let Some(position) = self.cursor {
+        if let Some(position) = self.overlay.input.cursor {
             self.dispatch(phase.at(PointerId::Mouse, self.logical(position)));
         } else if matches!(phase, PointerPhase::Up(_)) {
             self.dispatch(InputEvent::PointerCancel {
@@ -413,6 +428,28 @@ impl Windowed {
         }
     }
 
+    fn sync_ime(&mut self, focused: bool) {
+        let query = focused.then(|| self.live.hud.ime_query()).flatten();
+        self.ime.sync(Instant::now(), query.as_ref(), |area| {
+            let Some(bounds) = area else {
+                return self.window.request_ime_update(ImeRequest::Disable).is_ok();
+            };
+            let data = ImeRequestData::default().with_cursor_area(
+                LogicalPosition::new(bounds.x, bounds.y).into(),
+                LogicalSize::new(bounds.width, bounds.height).into(),
+            );
+            let request = if self.window.ime_capabilities().is_some() {
+                ImeRequest::Update(data)
+            } else if let Some(enable) =
+                ImeEnableRequest::new(ImeCapabilities::new().with_cursor_area(), data)
+            {
+                ImeRequest::Enable(enable)
+            } else {
+                return false;
+            };
+            self.window.request_ime_update(request).is_ok()
+        });
+    }
     fn redraw(&mut self) -> Result<()> {
         if self.inner_size.width == 0 || self.inner_size.height == 0 {
             return Ok(());
@@ -439,35 +476,18 @@ impl Windowed {
                 return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Occluded => {
-                self.occluded = true;
+                self.overlay.visibility.set_occluded(true);
                 return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Validation => return Err("invalid HUD surface".into()),
         };
-        self.occluded = false;
+        self.overlay.visibility.set_occluded(false);
         let surface = self.coordinates.surface();
         let view = frame.texture.create_view(&Default::default());
         self.live
             .gpu
             .draw(&mut self.live.hud, &view, surface, Instant::now())?;
-        let query = self.live.hud.ime_query();
-        let enabled = self.window.ime_capabilities().is_some();
-        if let Some(query) = query {
-            let bounds = query.cursor_area;
-            let data = ImeRequestData::default().with_cursor_area(
-                LogicalPosition::new(bounds.x, bounds.y).into(),
-                LogicalSize::new(bounds.width, bounds.height).into(),
-            );
-            if enabled {
-                let _ = self.window.request_ime_update(ImeRequest::Update(data));
-            } else if let Some(enable) =
-                ImeEnableRequest::new(ImeCapabilities::new().with_cursor_area(), data)
-            {
-                let _ = self.window.request_ime_update(ImeRequest::Enable(enable));
-            }
-        } else if enabled {
-            let _ = self.window.request_ime_update(ImeRequest::Disable);
-        }
+        self.sync_ime(self.window.has_focus());
         self.window.pre_present_notify();
         self.live.gpu.queue.present(frame);
         if suboptimal {
@@ -496,12 +516,8 @@ fn surface_config(
     Ok(config)
 }
 
-fn wake_loop(proxy: EventLoopProxy) -> impl Fn() + Send + 'static {
+fn wake_loop(proxy: EventLoopProxy) -> impl Fn() + Send + Sync + 'static {
     move || proxy.wake_up()
-}
-
-fn watch_gpu(gpu: &Gpu, proxy: EventLoopProxy) {
-    gpu.observe_loss(wake_loop(proxy));
 }
 
 fn renderable_size(size: PhysicalSize<u32>, limit: u32) -> [u32; 2] {

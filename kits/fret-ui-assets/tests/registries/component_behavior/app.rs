@@ -182,7 +182,7 @@ extern readonly disabled: Bool
         r#"
 Accordion::<List<RowKey>>(items: sections, multiple: true, expanded <=> expanded)
 Field(label: "Name", description: "Use a short name", error: error, disabled: disabled) {
-    fill(invalid) {
+    fill(invalid: invalid) {
         text_input &input(key: "input", w: 140px, h: 24px,
             aria_invalid: invalid)
     }

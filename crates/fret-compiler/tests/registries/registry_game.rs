@@ -138,7 +138,7 @@ export component GameHud(viewport: game::HudViewport = .Desktop, contrast: Bool 
                             hud::NameplatePool(plates: [{ id: 1u64, name: "Sentry", x: 130.0, y: 60.0, health: 0.6, hostile: true, elite: true }])
                         }
                         hud::Hotbar(slots: [{ id: 1u64, label: "Pulse", binding: "1", cooldown: 0.2, cooldown_text: "0.8 s" }], current: 1u64, cue: .Click) {
-                            fill content(item) { text(item.label, truncate: true, selectable: false) }
+                            fill content(item: item) { text(item.label, truncate: true, selectable: false) }
                         }
                         hud::CrossHotbar(left: { north: { id: 1u64, label: "Pulse" } }, active: .Left)
                         hud::ChatOverlay(messages: [{ id: 1u64, author: "Vega", body: "Relay clear" }], draft <=> draft, open: true)

@@ -488,7 +488,7 @@ fn overflow_boundary(ui: &mut FretTester) -> Result<usize, StepError> {
     if ids.is_empty() {
         return Ok(0);
     }
-    let original = ui.viewport;
+    let original = ui.viewport();
     for delta in [-1.0, 0.0, 1.0] {
         let mut viewport = original;
         viewport.size = viewport.size.map(|size| (size + delta).max(1.0));

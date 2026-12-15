@@ -175,7 +175,9 @@ component CommandPalettePanel(
         overscroll: .contain,
         focusable: false,
     ) as export part results: Skin<Paint> {
-        when (results_height * 1dp) < 480dp { h: clamp(0dp, .fit, max(0px, results_height * 1dp)) }
+        when (results_height * 1dp) < 480dp {
+            h: clamp(0dp, .fit, max(command_row_extent, results_height * 1dp))
+        }
         text(empty_label, role: .status, color: $AppTokens.text.muted, selectable: false)
             as export part empty: Skin<Paint, Typography>
         for candidate in active_adapters key 0 {
@@ -216,7 +218,7 @@ export component CommandPalette(
     close_label: String = "Close",
     search_label: String = "Search commands",
     empty_label: String = "No matching commands",
-    results_height: Int = 96,
+    results_height: Int = 288,
     show_close: Bool = false,
     show_footer_hints: Bool = true,
     footer_hint: String = "Up/Down Navigate · Enter Run · Esc Close",

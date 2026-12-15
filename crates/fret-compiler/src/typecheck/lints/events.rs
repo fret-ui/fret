@@ -51,7 +51,7 @@ impl InputPath {
 }
 
 pub(in crate::typecheck) fn is_value_event(event: &str) -> bool {
-    matches!(event, "change" | "input" | "select")
+    matches!(event, "change" | "input" | "select" | "complete" | "submit")
 }
 
 pub(in crate::typecheck) fn edited_input(actuals: &BTreeMap<String, Expr>) -> Option<Expr> {

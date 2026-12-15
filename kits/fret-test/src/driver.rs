@@ -244,7 +244,7 @@ impl FretTester {
             &mut self.text,
             GraftTarget {
                 tree_id: TreeId::ROOT,
-                scale: f64::from(self.scale_factor),
+                scale: f64::from(self.environment.scale),
             },
         );
         let [full]: [_; 1] = projection
@@ -323,7 +323,7 @@ impl FretTester {
                         &self.tree,
                         node,
                         bounded,
-                        self.viewport.size,
+                        self.environment.viewport.size,
                     ),
                     scroll_offset: self.tree.scroll_offset(node),
                     active_descendant: None,

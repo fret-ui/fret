@@ -18,6 +18,7 @@ component PinInputControl(
     autofocus: Bool,
 ) wraps headless::PinInput {
     event complete(String)
+    let digit_width = max(36dp, 1.5rem)
     let digit_height = max(44dp, $AppTokens.font.size_md * 1.4 + 2px + 2 * $AppTokens.space.xs)
     col(
         w: 100%,
@@ -30,7 +31,7 @@ component PinInputControl(
         a11y_label: label,
         aria_invalid: invalid,
     ) {
-        on complete => emit self::complete(value)
+        on complete(code) => emit self::complete(code)
         stack(w: 100%, h: .fit, direction: .ltr, skin: FocusSkin)
             @visual_from(&pin_editor, .focus_visible, .invalid) {
             row(
@@ -111,7 +112,7 @@ component PinInputControl(
                             text(separator, selectable: false, a11y: .decorative)
                         }
                         frame(
-                            w: clamp(0px, 1fr, max(36dp, 1.5rem)),
+                            w: clamp(0px, 1fr, digit_width),
                             h: clamp(digit_height, .fit, .unbounded),
                             pad_x: 0px,
                             pad_y: $AppTokens.space.xs,
@@ -130,7 +131,13 @@ component PinInputControl(
             text_input &pin_editor(
                 w: 100%,
                 h: 100%,
+                // Match the invisible editor's caret stops to the visible digit centers.
+                hit: .force,
                 opacity: 0.0,
+                font_numeric: .tabular,
+                font_size: 1rem,
+                pad_x: mask ? 0px : digit_width * 0.5,
+                letter_spacing: mask ? 0px : digit_width + $AppTokens.space.xs - 0.6rem,
                 autofocus: autofocus,
                 a11y_label: label,
                 aria_invalid: invalid,

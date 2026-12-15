@@ -5,8 +5,8 @@ use std::time::Instant;
 
 use fret_data::asset::AssetBytes;
 use fret_data::atlas::{AtlasPage, AtlasRect};
+use fret_driver::surface::{DeviceErrorState, DeviceWakeSubscription};
 use fret_host::hot_reload::FsAssetProvider;
-use fret_host::session::DeviceErrorState;
 use fret_render::{ColorTransfer, MaterialId, TextureId, UiSurface};
 use fret_wgpu::renderer::QUAD_SHADER_PRELUDE;
 use fret_wgpu::{
@@ -54,6 +54,13 @@ pub(super) struct InstanceGlow {
     rgb: [f32; 3],
 }
 
+pub(super) struct DecodedPage {
+    region: Vec<u8>,
+    page: AtlasPage,
+    bytes: AssetBytes,
+    frame: AtlasRect,
+}
+
 pub(super) struct PreparedPage {
     texture: ExternalTextureDesc,
     page: AtlasPage,
@@ -65,6 +72,7 @@ pub(super) struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub errors: Arc<DeviceErrorState>,
+    wake: Option<DeviceWakeSubscription>,
     renderer: WgpuUiRenderer,
     pass: UiPassState,
     target: PassTargetKey,
@@ -108,6 +116,7 @@ impl Gpu {
             device,
             queue,
             errors: Arc::default(),
+            wake: None,
             renderer,
             pass,
             target: PassTargetKey::new(color_format),
@@ -119,17 +128,14 @@ impl Gpu {
         })
     }
 
-    pub fn observe_loss(&self, wake: impl Fn() + Send + 'static) {
-        let errors = Arc::clone(&self.errors);
-        self.device
-            .set_device_lost_callback(move |reason, message| {
-                errors.report_loss(reason, &message);
-                if errors.is_lost() {
-                    wake();
-                }
-            });
-        self.device
-            .on_uncaptured_error(Arc::new(|error| eprintln!("HUD GPU error ({error})")));
+    pub fn observe_loss(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        self.errors.install(&self.device);
+        self.wake = Some(self.errors.attach(Arc::new(move |_, message, lost| {
+            eprintln!("HUD GPU error ({message})");
+            if lost {
+                wake();
+            }
+        })));
     }
 
     pub fn rebuild(&self, adapter: &wgpu::Adapter, format: wgpu::TextureFormat) -> Result<Self> {
@@ -146,15 +152,19 @@ impl Gpu {
     }
 
     pub fn prepare_shader(&self, assets: &mut FsAssetProvider) -> Result<PreparedShader> {
+        self.prepare_shader_source(Self::shader_source(assets)?)
+    }
+
+    pub fn shader_source(assets: &mut FsAssetProvider) -> Result<String> {
         let bytes = read_asset(assets, SHADER)?;
         let source = format!(
             "{QUAD_SHADER_PRELUDE}\n{}",
             std::str::from_utf8(bytes.as_ref())?
         );
-        self.prepare_shader_source(source)
+        Ok(source)
     }
 
-    fn prepare_shader_source(&self, source: String) -> Result<PreparedShader> {
+    pub fn prepare_shader_source(&self, source: String) -> Result<PreparedShader> {
         let glow = instance_glow(&source);
         if let (Some(glow), Some((material, code))) = (&glow, &self.reusable_shader)
             && *code == glow.code
@@ -259,13 +269,26 @@ impl Gpu {
         bytes: AssetBytes,
         frame: AtlasRect,
     ) -> Result<PreparedPage> {
+        self.upload_page(Self::decode_page(
+            page,
+            bytes,
+            frame,
+            self.device.limits().max_texture_dimension_2d,
+        )?)
+    }
+
+    pub fn decode_page(
+        page: AtlasPage,
+        bytes: AssetBytes,
+        frame: AtlasRect,
+        max: u32,
+    ) -> Result<DecodedPage> {
         let mut decoder = png::Decoder::new(Cursor::new(bytes.as_ref()));
         decoder.set_transformations(
             png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
         );
         let mut reader = decoder.read_info()?;
         let [width, height] = page.size;
-        let max = self.device.limits().max_texture_dimension_2d;
         if reader.info().size() != (width, height) || width > max || height > max {
             return Err(format!(
                 "{} dimensions must match the atlas page and fit the device",
@@ -296,6 +319,21 @@ impl Gpu {
             .flat_map(|row| &row[start..end])
             .copied()
             .collect();
+        Ok(DecodedPage {
+            region,
+            page,
+            bytes,
+            frame,
+        })
+    }
+
+    pub fn upload_page(&self, decoded: DecodedPage) -> Result<PreparedPage> {
+        let DecodedPage {
+            region,
+            page,
+            bytes,
+            frame,
+        } = decoded;
         let texture = upload_srgb_sprite(
             &self.device,
             &self.queue,
@@ -313,8 +351,19 @@ impl Gpu {
     }
 
     pub fn install_page(&mut self, id: NonZeroU32, page: PreparedPage) -> Result<()> {
-        self.renderer
-            .register_external_texture(TextureId(id.get()), page.texture)?;
+        self.patch_page(id, page, || Ok(()))
+    }
+
+    pub fn patch_page(
+        &mut self,
+        id: NonZeroU32,
+        page: PreparedPage,
+        patch: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let mut transaction = self.renderer.texture_transaction();
+        transaction.stage(TextureId(id.get()), Some(page.texture))?;
+        patch()?;
+        transaction.commit()?;
         self.sprite_source = Some((id, page.page, page.bytes, page.frame));
         Ok(())
     }

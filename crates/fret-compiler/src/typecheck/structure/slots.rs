@@ -447,7 +447,8 @@ fn validate_fill_params(
         );
         return false;
     }
-    count > 1 && named.is_empty()
+    // One positional binder also requires exact arity when a field is added.
+    count > 0 && named.is_empty()
 }
 
 pub(in crate::typecheck) fn parent_nodes(

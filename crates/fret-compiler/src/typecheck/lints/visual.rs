@@ -585,6 +585,13 @@ impl Lints<'_, '_> {
         let rules = VisualRules::for_node(self.source, node);
         let local = self.unavailable(node, tag, callee.is_some(), control, context);
         let (unavailable, routed) = self.redirected(node, context, local);
+        if interactive && routed & mask(&["hover", "focus_visible", "pressed"]) != 0 {
+            self.emit(
+                "visual_from_shadows_interactive_pseudo",
+                node.syntax(),
+                "project the state onto a non-interactive container so this control retains its own hover, press and focus feedback",
+            );
+        }
         if !has_directive(node, BuiltinDirective::AttachTo) {
             let mut reported = BTreeSet::new();
             for rule in rules.whens.iter().chain(&rules.part_whens) {

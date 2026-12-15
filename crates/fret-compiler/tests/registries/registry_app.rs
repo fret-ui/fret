@@ -161,7 +161,7 @@ export component RegistryApp(contrast: Bool = false) {
                 }
                 Form(label: "Login and preferences", show_submit: true) {
                     on submit => set open = false
-                    Field(label: "Account", required: true) { fill(invalid) { text_input(w: 100%, value <=> text_value, aria_invalid: invalid) } }
+                    Field(label: "Account", required: true) { fill(invalid: invalid) { text_input(w: 100%, value <=> text_value, aria_invalid: invalid) } }
                     InputGroup(prefix_text: "Path") { text_input(w: 1fr, value <=> text_value) }
                     Input(value <=> text_value, required: true, description: "Display name")
                     PasswordInput(value <=> password, show_submit: true) { on submit => set open = false }
@@ -243,7 +243,7 @@ export component RegistryApp(contrast: Bool = false) {
                 UndoToast(remaining: 0.6)
                 ScrollArea(h: 200dp) { text("Scrollable content", selectable: true) }
                 DataTable(columns: columns, rows: rows, selected: selected)
-                DataTable(columns: columns, adapter: table_window) { fill cell(row) { text(f"{row.id}", selectable: true) } }
+                DataTable(columns: columns, adapter: table_window) { fill cell(row: row) { text(f"{row.id}", selectable: true) } }
                 DataGrid(selection <=> selected) { fill tile { frame(w: 92dp, h: 54dp, skin: GridTileSkin, item_key: 1) as part tile { text("Preview", selectable: false) } } }
                 Pagination(page <=> page, page_count: 9)
                 Calendar(view: calendar)

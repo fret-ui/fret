@@ -71,7 +71,7 @@ impl FretTester {
         let audit = self.surface_audit.as_mut().unwrap();
         let target = GraftTarget {
             tree_id: GRAFT,
-            scale: f64::from(self.scale_factor),
+            scale: f64::from(self.environment.scale),
         };
         frame.dt = self.elapsed - audit.clock;
         audit.clock = self.elapsed;
@@ -249,9 +249,9 @@ impl FretTester {
         *text.font_collection_mut() = self.text.font_collection().clone();
         for (node, expected) in self.tree.clean_layout_rects(
             Some(self.root),
-            self.viewport,
+            self.environment.viewport,
             &mut text,
-            self.scale_factor,
+            self.environment.scale,
         ) {
             let actual = self.tree.local_bounds(node).expect("laid-out node");
             let values = |rect: fret_render::Rect| [rect.x, rect.y, rect.width, rect.height];

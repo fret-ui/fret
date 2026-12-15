@@ -90,12 +90,8 @@ export component Vec3Row(
         }
         fill control {
             col(w: 1fr, gap: $StudioTokens.space.xs, direction: .ltr)
-                as export part axes: Skin<Paint>
-                @visual_from(&axis_fields, .focus_visible) {
-                when .focus_visible {
-                    outline: { width: 2px, offset: 1px, color: $StudioTokens.border.focus }
-                }
-                flow &axis_fields(
+                as export part axes: Skin<Paint> {
+                flow(
                     w: 1fr,
                     h: .fit,
                     dir: .col,

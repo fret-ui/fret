@@ -7,6 +7,10 @@ use crate::{
 };
 
 type Origin = (usize, u32);
+// An origin is unique within this linked program only. Never compare IDs across builds.
+pub(super) fn node_id((module, offset): Origin) -> String {
+    format!("@{module}_{offset}")
+}
 type Exports = BTreeMap<String, LibrarySymbol>;
 
 #[derive(Default)]
@@ -85,6 +89,7 @@ impl Checker<'_> {
                 entry.insert(symbols);
             }
         }
+        let mut provenance = BTreeMap::new();
         let mut nominal_types = BTreeMap::new();
         let mut reflected = BTreeSet::new();
         while let Some(origin @ (module, start)) = library.types.pop_first() {
@@ -102,12 +107,15 @@ impl Checker<'_> {
                 Some(signature) => signature.clone(),
                 None => self.library_symbol(module, &node, components, &mut library)?,
             };
-            nominal_types.insert(identity, signature);
+            provenance.insert(node_id(origin), identity);
+            nominal_types.insert(node_id(origin), signature);
         }
         Some(LibraryApiSnapshot {
             package: root.manifest.name.clone(),
             exports,
             namespaces,
+            schema_version: crate::library_api::VERSION,
+            provenance,
             nominal_types,
         })
     }
@@ -126,6 +134,15 @@ impl Checker<'_> {
                 let signature = match binding {
                     BindingValue::Symbol(symbol) => {
                         let identity = (symbol.module, symbol.node.range().start);
+                        if matches!(symbol.node.kind(), K::Struct | K::Enum | K::Tokens) {
+                            library.types.insert(identity);
+                            return Some((
+                                alias.to_owned(),
+                                LibrarySymbol::Nominal {
+                                    id: node_id(identity),
+                                },
+                            ));
+                        }
                         match signatures.entry(identity) {
                             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
                             std::collections::btree_map::Entry::Vacant(entry) => {
@@ -371,9 +388,9 @@ impl Checker<'_> {
                 let theme = ast::Theme::cast(node.clone())?;
                 let schema_name = name(&theme.schema()?);
                 let schema = self.resolve_schema(site, &schema_name, node)?;
-                let def = self.checked.tokens.definitions.get(&schema)?;
+                types.insert(schema);
                 LibrarySymbol::Theme {
-                    schema: format!("{}::{}", module_name(self.program, def.module)?, def.name),
+                    schema: node_id(schema),
                 }
             }
             K::Skin => {
@@ -401,7 +418,7 @@ impl Checker<'_> {
     }
 
     fn api_label(&self, ty: Ty, types: &mut BTreeSet<Origin>) -> String {
-        self.checked.types.api_type_label(self.program, ty, types)
+        self.checked.types.api_type_label(ty, types)
     }
 
     fn api_type(
@@ -445,9 +462,18 @@ impl Checker<'_> {
             direction: ParameterDirection::In,
             has_default: default.is_some(),
             default_fingerprint: if self.checked.types.taint(resolved) == Taint::Public {
-                default
-                    .and_then(structure::ungroup)
-                    .map(|value| fingerprint(value.syntax()))
+                default.and_then(structure::ungroup).map(|value| {
+                    let digest = crate::linker::constant_expression(
+                        self.program,
+                        site.module,
+                        value.clone(),
+                    )
+                    .then(|| self.expr(site, env, value.clone(), Some(resolved)))
+                    .flatten()
+                    .map(tokens::fold)
+                    .and_then(value_digest);
+                    fingerprint(value.syntax(), digest)
+                })
             } else {
                 None
             },
@@ -455,10 +481,54 @@ impl Checker<'_> {
     }
 }
 
-fn fingerprint(node: &SyntaxNode) -> String {
+fn value_digest(value: Expr) -> Option<String> {
+    let mut hash = Blake3Hasher::new();
+    for item in value.preorder() {
+        match &item.kind {
+            ExprKind::Constant(Constant::Bits(bits)) => {
+                hash.update(b"bits");
+                hash.update(&bits.to_le_bytes());
+            }
+            ExprKind::Constant(Constant::Color(color)) => {
+                hash.update(b"color");
+                for lane in color {
+                    hash.update(&lane.to_le_bytes());
+                }
+            }
+            ExprKind::Constant(Constant::String(text)) => {
+                hash.update(b"text");
+                hash.update(&(text.len() as u64).to_le_bytes());
+                hash.update(text.as_bytes());
+            }
+            ExprKind::Composite { slots } => {
+                hash.update(b"composite");
+                hash.update(&(slots.len() as u64).to_le_bytes());
+            }
+            ExprKind::Enum { variant, payload } => {
+                hash.update(b"enum");
+                hash.update(&variant.to_le_bytes());
+                hash.update(&[u8::from(payload.is_some())]);
+            }
+            _ => return None,
+        }
+    }
+    Some(hex(hash))
+}
+
+fn hex(hash: Blake3Hasher) -> String {
+    use std::fmt::Write as _;
+    let mut output = String::with_capacity(32);
+    for byte in hash.finalize().into_iter().take(16) {
+        let _ = write!(output, "{byte:02x}");
+    }
+    output
+}
+
+fn fingerprint(node: &SyntaxNode, digest: Option<String>) -> String {
     fn hash_node(node: &SyntaxNode, hash: &mut Blake3Hasher) {
         use fret_syntax::SyntaxElement;
-
+        // Category names survive changes to the numeric syntax enum discriminants.
+        hash.update(format!("({:?}:", node.kind()).as_bytes());
         for child in node.children_with_tokens() {
             match child {
                 SyntaxElement::Node(node) => hash_node(&node, hash),
@@ -467,6 +537,12 @@ fn fingerprint(node: &SyntaxNode) -> String {
                     let decoded = matches!(token.kind(), K::String | K::Raw)
                         .then(|| fret_syntax::decode_string_literal(text))
                         .flatten();
+                    let kind = if decoded.is_some() {
+                        K::String
+                    } else {
+                        token.kind()
+                    };
+                    hash.update(format!("t{kind:?}:").as_bytes());
                     let text = decoded.as_deref().unwrap_or(text);
                     hash.update(&(text.len() as u64).to_le_bytes());
                     hash.update(text.as_bytes());
@@ -474,14 +550,13 @@ fn fingerprint(node: &SyntaxNode) -> String {
                 SyntaxElement::Token(_) => {}
             }
         }
+        hash.update(b")");
     }
-
-    use std::fmt::Write as _;
     let mut hash = Blake3Hasher::new();
     hash_node(node, &mut hash);
-    let mut fingerprint = String::with_capacity(32);
-    for byte in hash.finalize().into_iter().take(16) {
-        let _ = write!(fingerprint, "{byte:02x}");
-    }
-    fingerprint
+    format!(
+        "v2:{}:{}",
+        hex(hash),
+        digest.as_deref().unwrap_or("expression-only")
+    )
 }

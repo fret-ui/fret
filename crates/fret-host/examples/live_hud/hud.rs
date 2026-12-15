@@ -379,6 +379,13 @@ impl Hud {
         )? {
             return Ok((consumed, pending));
         }
+        let starting_hold = matches!(
+            event,
+            InputEvent::GamepadNavigationHold {
+                direction: Some(_),
+                ..
+            }
+        );
         let origin = self.tree.surface_origin(root);
         let before = self.controls.capture_input(&self.tree, &event);
         let mut settled = Ok(());
@@ -414,6 +421,13 @@ impl Hud {
             );
             response
         };
+        if starting_hold && !response.suppressed {
+            let (controls, store) = (&mut self.controls, &mut self.store);
+            self.tree.route_gamepad_navigation_before_motion(
+                std::time::Duration::ZERO,
+                |tree, root, event| controls.dispatch(tree, store, root, event, Default::default()),
+            );
+        }
         if let Some(tap) = self.tools.event_tap() {
             tap.record_input(origin, &event, &response);
         }

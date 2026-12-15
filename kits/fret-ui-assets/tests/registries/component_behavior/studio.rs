@@ -197,9 +197,19 @@ PropertyRow(label: "Exposure", overridden: true, can_reset: true, can_keyframe: 
     let property = part(&ui, "property");
     let reset = only(&ui, Finder::Label("Revert Exposure"));
     let keyframe = only(&ui, Finder::Label("Keyframe Exposure"));
-    let opacity =
-        |ui: &FretTester| [reset, keyframe].map(|node| ui.tree.style(node).unwrap().opacity);
-    assert_eq!(opacity(&ui), [0.0; 2]);
+    let reveal = ui.tree.parent(reset).unwrap();
+    assert_eq!(ui.tree.parent(keyframe), Some(reveal));
+    let opacity = |ui: &FretTester| {
+        [reset, keyframe].map(|node| {
+            ui.tree.style(node).unwrap().opacity * ui.tree.style(reveal).unwrap().opacity
+        })
+    };
+    assert_eq!(
+        opacity(&ui),
+        [1.0; 2],
+        "stored overrides remain discoverable"
+    );
+    let resting = ui.tree.bounds(editor).unwrap();
     let tap = |ui: &mut FretTester, node| {
         let point = center(ui, node);
         for phase in [
@@ -236,6 +246,7 @@ PropertyRow(label: "Exposure", overridden: true, can_reset: true, can_keyframe: 
     ui.pump(Duration::ZERO).unwrap();
     assert_eq!(opacity(&ui), [1.0; 2]);
     assert_eq!(ui.tree.focused(), Some(editor));
+    assert_eq!(ui.tree.bounds(editor).unwrap(), resting);
     capture_projection(&ui, "studio-property-hover.png");
     ui.dispatch(InputEvent::PointerLeave {
         id: PointerId::Mouse,
@@ -249,10 +260,19 @@ PropertyRow(label: "Exposure", overridden: true, can_reset: true, can_keyframe: 
     key(&mut ui, KeyCode::Tab);
     ui.pump(Duration::ZERO).unwrap();
     assert_eq!(ui.tree.focused(), Some(reset));
-    assert_eq!(opacity(&ui), [1.0; 2]);
+    assert!(
+        ui.tree
+            .pseudo_state(reset)
+            .contains(PseudoState::FOCUS_VISIBLE)
+    );
     assert_eq!(
         ui.tree
             .state_attr(reset, "data-visual-focus-visible-within"),
+        None
+    );
+    assert_eq!(opacity(&ui), [1.0; 2]);
+    assert_eq!(
+        ui.tree.state_attr(reveal, "data-visual-focus-within"),
         Some("true")
     );
     assert!(
@@ -514,7 +534,8 @@ extern position: Vec3 = "host.position"
             &tester,
             Finder::Label(input_label).and(Finder::Role(SemanticsRole::SpinButton)),
         );
-        let frame = ring_part.map_or(input, |name| part(&tester, name));
+        let frame = input;
+        let axes = ring_part.map(|name| part(&tester, name));
         key(&mut tester, KeyCode::Tab);
         assert_eq!(tester.tree.focused(), Some(input));
         key(&mut tester, KeyCode::Enter);
@@ -533,6 +554,16 @@ extern position: Vec3 = "host.position"
             palette("$status.danger")
         );
         assert_eq!(ring_width(&tester, frame), 2.0);
+        if let Some(axes) = axes {
+            assert_eq!(ring_width(&tester, axes), 0.0);
+            for label in ["Position Y", "Position Z"] {
+                let other = only(
+                    &tester,
+                    Finder::Label(label).and(Finder::Role(SemanticsRole::SpinButton)),
+                );
+                assert_eq!(ring_width(&tester, other), 0.0);
+            }
+        }
         let decoration = tester.tree.style(frame).unwrap().decoration.unwrap();
         assert_eq!(decoration.ring_color, palette("$border.focus"));
     }

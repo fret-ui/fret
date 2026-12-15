@@ -297,6 +297,22 @@ fn navigate(hud: &mut Hud, now: Instant) -> Result<NodeId> {
 }
 
 pub(super) fn run(repository: &Path) -> Result<()> {
+    // Offscreen acceptance nests the compiler, renderer and inspector in one call.
+    // Give it a consistent stack on platforms with a small executable stack.
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("hud-acceptance".into())
+            .stack_size(8 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                run_offscreen(repository).map_err(|e| e.to_string())
+            })?
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            .map_err(Into::into)
+    })
+}
+
+fn run_offscreen(repository: &Path) -> Result<()> {
     let scratch = tempfile::tempdir()?;
     let root = scratch.path();
     let mut original = FsAssetProvider::new(repository)?;
@@ -948,7 +964,9 @@ fn edit(
     bytes: &[u8],
 ) -> Result<(Instant, Result<Reload>)> {
     let start = Instant::now();
-    let mut temp = tempfile::NamedTempFile::new_in(file.parent().ok_or("missing edit directory")?)?;
+    // Stage beside the watched tempdir, on the same volume. Creating a file inside
+    // hud_assets can wake the worker and pin the atlas before the atomic rename.
+    let mut temp = tempfile::NamedTempFile::new()?;
     temp.write_all(bytes)?;
     temp.persist(file)?;
     let deadline = start + Duration::from_secs(5);

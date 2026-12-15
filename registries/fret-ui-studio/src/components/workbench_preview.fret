@@ -34,6 +34,7 @@ export component PreviewAssetRow(
 
 export component PreviewInspector(
     inventory: PreviewInventory = {},
+    windowed: Bool = false,
     inout open: Bool = false,
     inout query: String = "",
     feedback: String = "",
@@ -61,7 +62,7 @@ export component PreviewInspector(
                         reference: inventory.label,
                         can_clear: inventory.can_clear,
                         empty: len(inventory.options) == 0 && len(inventory.inline_items ?? []) == 0,
-                        items: inventory.inline_items,
+                        items: windowed ? null : inventory.inline_items,
                     ) as export part picker = content: Skin<Paint> {
                         on open => emit self::open()
                         on dismiss => emit self::dismiss()
@@ -69,19 +70,21 @@ export component PreviewInspector(
                         on clear => emit self::clear()
                         on search(query) => emit self::search(query)
                         fill results {
-                            for item in inventory.inline_items ?? [] key item.id {
-                                AssetPickerRow(
-                                    row_key: item.id,
-                                    label: item.label,
-                                    disabled: item.disabled,
-                                ) as part option = item {
-                                    on choose(key) => emit self::pick(key)
+                            if !windowed {
+                                for item in inventory.inline_items ?? [] key item.id {
+                                    AssetPickerRow(
+                                        row_key: item.id,
+                                        label: item.label,
+                                        disabled: item.disabled,
+                                    ) as part option = item {
+                                        on choose(key) => emit self::pick(key)
+                                    }
                                 }
-                            }
-                            for asset in inventory.options key asset.id {
-                                AssetPickerRow(row_key: asset.id, label: asset.label)
-                                    as part option = item {
-                                    on choose(key) => emit self::pick(key)
+                                for asset in inventory.options key asset.id {
+                                    AssetPickerRow(row_key: asset.id, label: asset.label)
+                                        as part option = item {
+                                        on choose(key) => emit self::pick(key)
+                                    }
                                 }
                             }
                         }

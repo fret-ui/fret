@@ -130,7 +130,7 @@ impl CapturedInput<'_> {
     fn check_point(&self, point: [f32; 2]) -> Result<(), TestError> {
         point
             .into_iter()
-            .zip(self.tester.viewport.size)
+            .zip(self.tester.viewport().size)
             .all(|(coordinate, limit)| (0.0..limit).contains(&coordinate))
             .then_some(())
             .ok_or(TestError::InvalidInput)

@@ -802,3 +802,70 @@ fn optional_allocator_samples_actionable_work() {
     let (sum, allocations) = fret_test::measure_allocations(|| (1..=8).sum::<usize>());
     assert_eq!((sum, allocations), (36, 0));
 }
+
+#[test]
+fn initial_environment_survives_pumps_and_viewport_overrides_only_geometry() {
+    use fret_data::{
+        SurfaceEnvironment,
+        patch::{EnvironmentScope, MountOptions},
+    };
+    let mut viewport = ViewportMetrics::new([320.0, 240.0]);
+    viewport.safe_area.top = 12.0;
+    viewport.root_font_size = 22.0;
+    let surface = SurfaceEnvironment::new(viewport, 2.0, 2.0).with(|env| {
+        env.pointer_coarse = true;
+        env.keyboard_inset_bottom = 42.0;
+    });
+    let options = MountOptions {
+        environment: EnvironmentScope::Initial(surface),
+        ..MountOptions::default()
+    };
+    let mut store = DataStore::new();
+    store.set_system_locale(Some("ar"), fret_core::Direction::Rtl);
+    let mut ui = FretTester::mount_with_options(
+        parse_blueprint("@fret(1)\nexport component Test() { frame(w: 100vw, h: 1rem) }\n")
+            .unwrap(),
+        "Test",
+        (80.0, 90.0),
+        &[],
+        store,
+        options,
+    )
+    .unwrap();
+    for frame in 0..4 {
+        if frame == 2 {
+            viewport.size[0] = 280.0;
+            viewport.root_font_size = 19.0;
+            viewport.safe_area.top = 7.0;
+            ui.set_viewport(viewport);
+            ui.store
+                .set_system_locale(Some("en-US"), fret_core::Direction::Ltr);
+        }
+        ui.pump(Duration::ZERO).unwrap();
+        assert_eq!(
+            ui.tree.root_locale(),
+            Some(if frame < 2 { "ar" } else { "en-US" })
+        );
+        assert_eq!(ui.scale_factor(), 2.0);
+        let bounds = ui.tree.bounds(ui.tree.children(ui.root())[0]).unwrap();
+        assert_eq!(
+            [bounds.width, bounds.height],
+            [viewport.size[0], viewport.root_font_size]
+        );
+        for (key, expected) in [
+            ("$env.safe-top", UiValue::F64(viewport.safe_area.top.into())),
+            ("$env.pointer-coarse", UiValue::Bool(true)),
+            ("$env.scale", UiValue::F64(2.0)),
+            (
+                "$env.keyboard-inset-bottom",
+                UiValue::Length(Length::Px(42.0)),
+            ),
+        ] {
+            let path = ui
+                .store
+                .surface_environment_path(ui.tree.id(), ui.root(), key)
+                .unwrap();
+            assert_eq!(ui.store.get(path), Some(&expected));
+        }
+    }
+}

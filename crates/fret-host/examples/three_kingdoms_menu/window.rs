@@ -17,7 +17,7 @@ use fret_render::UiSurface;
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
-    event::{ButtonSource, Modifiers, MouseButton, PointerKind, PointerSource, WindowEvent},
+    event::{ButtonSource, MouseButton, PointerKind, PointerSource, WindowEvent},
     event_loop::run_on_demand::EventLoopExtRunOnDemand,
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     raw_window_handle::HasWindowHandle,
@@ -285,6 +285,12 @@ impl App {
 
 #[path = "../support/native_gamepad.rs"]
 mod native_gamepad;
+#[path = "../support/overlay_window.rs"]
+mod overlay_window;
+use overlay_window::OverlayWindowAdapter;
+#[path = "../support/overlay_gpu.rs"]
+mod overlay_gpu;
+use overlay_gpu::OverlayGpu;
 
 impl ApplicationHandler for App {
     fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
@@ -314,6 +320,11 @@ impl ApplicationHandler for App {
     }
 
     fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
+        if let Some(window) = &self.window
+            && window.graphics.errors.needs_recovery()
+        {
+            window.window.request_redraw();
+        }
         while let Ok(event) = self.events.try_recv() {
             self.accessibility_event(event_loop, event);
         }
@@ -324,7 +335,7 @@ impl ApplicationHandler for App {
             return;
         };
         for _ in 0..32 {
-            let Some(event) = window.gamepads.next_input() else {
+            let Some(event) = window.overlay.gamepads.next_input() else {
                 break;
             };
             if window.window.has_focus()
@@ -338,7 +349,7 @@ impl ApplicationHandler for App {
         let deadline = window
             .redraw_deadline(now)
             .into_iter()
-            .chain(window.gamepads.poll_deadline(now))
+            .chain(window.overlay.gamepads.poll_deadline(now))
             .min();
         event_loop.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
@@ -382,16 +393,13 @@ impl PresentSchedule {
 struct MenuWindow {
     adapter: Adapter,
     window: Arc<dyn Window>,
-    surface: wgpu::Surface<'static>,
-    config: wgpu::SurfaceConfiguration,
-    gpu: Gpu,
+    graphics: OverlayGpu,
+    proxy: winit::event_loop::EventLoopProxy,
     app: Showcase,
     a11y: Accessibility,
     clock: Instant,
     present: PresentSchedule,
-    cursor: Option<[f32; 2]>,
-    modifiers: Modifiers,
-    gamepads: native_gamepad::Gamepads,
+    overlay: OverlayWindowAdapter<Option<[f32; 2]>>,
 }
 
 impl MenuWindow {
@@ -407,49 +415,29 @@ impl MenuWindow {
         );
         let mut adapter = Adapter::with_combined_handler(window.window_handle()?.as_raw(), access);
         adapter.set_focus(window.has_focus());
-        let instance = wgpu::Instance::default();
-        let surface = instance.create_surface(Arc::clone(&window))?;
-        let gpu_adapter =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                compatible_surface: Some(&surface),
-                ..Default::default()
-            }))?;
-        let size = window.surface_size();
-        let mut config = surface
-            .get_default_config(&gpu_adapter, size.width.max(1), size.height.max(1))
-            .ok_or("no compatible Three Kingdoms surface")?;
-        if let Some(format) = surface
-            .get_capabilities(&gpu_adapter)
-            .formats
-            .into_iter()
-            .find(wgpu::TextureFormat::is_srgb)
-        {
-            config.format = format;
-        }
         let app = Showcase::new()?;
-        let gpu = Gpu::new(&gpu_adapter, config.format, &app)?;
-        surface.configure(&gpu.device, &config);
+        let proxy = event_loop.create_proxy();
+        let graphics = OverlayGpu::create(&window, proxy.clone(), |adapter, format| {
+            Gpu::new(adapter, format, &app)
+        })?;
         window.set_visible(true);
         window.request_redraw();
         Ok(Self {
             window,
-            surface,
-            config,
-            gpu,
+            graphics,
+            proxy,
             app,
             adapter,
             a11y: Accessibility::default(),
             clock: Instant::now(),
             present: PresentSchedule::default(),
-            cursor: None,
-            modifiers: Modifiers::default(),
-            gamepads: native_gamepad::Gamepads::new(),
+            overlay: OverlayWindowAdapter::new(),
         })
     }
 
     fn coordinates(&self) -> SurfaceCoordinates {
         SurfaceCoordinates::new(
-            [self.config.width, self.config.height],
+            [self.graphics.config.width, self.graphics.config.height],
             self.window.scale_factor(),
             1.0,
         )
@@ -458,10 +446,12 @@ impl MenuWindow {
     fn resize(&mut self) {
         let size = self.window.surface_size();
         if size.width > 0 && size.height > 0 {
-            let limit = self.gpu.device.limits().max_texture_dimension_2d;
-            self.config.width = size.width.min(limit);
-            self.config.height = size.height.min(limit);
-            self.surface.configure(&self.gpu.device, &self.config);
+            let limit = self.graphics.gpu.device.limits().max_texture_dimension_2d;
+            self.graphics.config.width = size.width.min(limit);
+            self.graphics.config.height = size.height.min(limit);
+            self.graphics
+                .surface
+                .configure(&self.graphics.gpu.device, &self.graphics.config);
         }
     }
 
@@ -502,8 +492,9 @@ impl MenuWindow {
                 }
             }
             WindowEvent::RedrawRequested => self.redraw()?,
-            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers,
+            WindowEvent::ModifiersChanged(modifiers) => self.overlay.input.modifiers = modifiers,
             WindowEvent::Focused(focused) => {
+                self.overlay.input.focus(focused);
                 self.dispatch(InputEvent::WindowFocus(focused))?;
             }
             WindowEvent::PointerMoved {
@@ -516,7 +507,7 @@ impl MenuWindow {
                     position.x as f32 / dpi as f32,
                     position.y as f32 / dpi as f32,
                 ];
-                let previous = self.cursor.replace(point).unwrap_or(point);
+                let previous = self.overlay.input.cursor.replace(point).unwrap_or(point);
                 let delta = [point[0] - previous[0], point[1] - previous[1]];
                 self.dispatch(PointerPhase::Move(delta).at(PointerId::Mouse, point))?;
             }
@@ -524,7 +515,7 @@ impl MenuWindow {
                 kind: PointerKind::Mouse,
                 ..
             } => {
-                self.cursor = None;
+                self.overlay.input.cursor = None;
                 self.dispatch(InputEvent::PointerLeave {
                     id: PointerId::Mouse,
                 })?;
@@ -537,7 +528,7 @@ impl MenuWindow {
             } => {
                 let dpi = self.window.scale_factor() as f32;
                 let point = [position.x as f32 / dpi, position.y as f32 / dpi];
-                self.cursor = Some(point);
+                self.overlay.input.cursor = Some(point);
                 let phase = if state.is_pressed() {
                     PointerPhase::Down(PointerButton::Primary)
                 } else {
@@ -551,15 +542,15 @@ impl MenuWindow {
                 ..
             } => {
                 let mut error = None;
-                NativeKey::from_winit(&event, self.modifiers, is_synthetic).dispatch(|event| {
-                    match self.dispatch(event) {
+                NativeKey::from_winit(&event, self.overlay.input.modifiers, is_synthetic).dispatch(
+                    |event| match self.dispatch(event) {
                         Ok(response) => response,
                         Err(failure) => {
                             error = Some(failure);
                             InputResponse::default()
                         }
-                    }
-                });
+                    },
+                );
                 if let Some(error) = error {
                     return Err(error);
                 }
@@ -570,11 +561,20 @@ impl MenuWindow {
     }
 
     fn redraw(&mut self) -> Result<()> {
+        if !self.overlay.drawable(self.window.as_ref()) {
+            return Ok(());
+        }
+        if self.graphics.errors.needs_recovery() {
+            self.graphics =
+                OverlayGpu::create(&self.window, self.proxy.clone(), |adapter, format| {
+                    Gpu::new(adapter, format, &self.app)
+                })?;
+        }
         let size = self.window.surface_size();
         if size.width == 0 || size.height == 0 || self.window.is_minimized() == Some(true) {
             return Ok(());
         }
-        let (frame, suboptimal) = match self.surface.get_current_texture() {
+        let (frame, suboptimal) = match self.graphics.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -598,7 +598,7 @@ impl MenuWindow {
         let dt = now.saturating_duration_since(std::mem::replace(&mut self.clock, now));
         let surface = self.coordinates().surface();
         self.app.advance(surface, dt)?;
-        self.gpu.draw(
+        self.graphics.gpu.draw(
             &self.app,
             &frame.texture.create_view(&Default::default()),
             surface,
@@ -614,7 +614,7 @@ impl MenuWindow {
             |update| self.adapter.update_if_active(update),
         );
         self.window.pre_present_notify();
-        self.gpu.queue.present(frame);
+        self.graphics.gpu.queue.present(frame);
         self.present.presented();
         if suboptimal {
             self.resize();

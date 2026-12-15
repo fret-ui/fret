@@ -548,7 +548,31 @@ impl Assist<'_> {
                 .filter_map(|actual| actual.key()?.identifier())
                 .collect::<Vec<_>>();
             let choices = if let Some(declaration) = self.find(byte, &[K::Component], &owner) {
-                component_members(declaration.node, K::Param)
+                let mut choices = component_members(declaration.node.clone(), K::Param);
+                if let Some(component) = ast::Component::cast(declaration.node)
+                    && let Some(caps) = component.parameters().and_then(|params| {
+                        params
+                            .parameters()
+                            .find_map(|param| param.root_capabilities())
+                    })
+                    && let Some(root) = component
+                        .items()
+                        .find_map(|item| ast::Node::cast(item.syntax().clone()))
+                    && let Some(tag) = root.name().and_then(|name| self.tag(&path(&name)))
+                {
+                    let grants: Vec<_> = caps.capabilities().map(|cap| path(&cap)).collect();
+                    let mut names: std::collections::BTreeSet<_> =
+                        choices.iter().map(|choice| choice.label.clone()).collect();
+                    for property in descriptor_properties(tag) {
+                        let key = source_property_key(&property.key);
+                        if forwarded_property(tag, &key, &grants) && names.insert(key.clone()) {
+                            let mut choice = Candidate::new(key, Item::PROPERTY, &property.kind);
+                            choice.suffix = ": ";
+                            choices.push(choice);
+                        }
+                    }
+                }
+                choices
             } else {
                 let tag = self.tag(&owner)?;
                 let mut names = std::collections::BTreeSet::new();
@@ -1212,6 +1236,26 @@ impl Assist<'_> {
         };
         type_label(graph, ty)
     }
+}
+
+// Descriptor keys use runtime spellings while completions use the v1 surface.
+fn forwarded_property(tag: &TagDescriptor, key: &str, grants: &[String]) -> bool {
+    use fret_data::schema::{BindingMode, StyleGroup, forward_property};
+    let runtime = match key {
+        "w" => "width".to_owned(),
+        "h" => "height".to_owned(),
+        "pad" => "padding".to_owned(),
+        "cols" => "grid-template-columns".to_owned(),
+        "rows" => "grid-template-rows".to_owned(),
+        _ => key.replace('_', "-"),
+    };
+    let runtime = fret_data::schema::canonical_property(&tag.key, &runtime);
+    grants.iter().any(|grant| {
+        StyleGroup::named(grant).is_some_and(|group| {
+            tag.allows_forward(runtime, group, BindingMode::Fixed)
+                || (tag.package == "fret-data" && forward_property(&tag.key, runtime, grant, &[]))
+        })
+    })
 }
 
 fn component_members(node: SyntaxNode, kind: K) -> Vec<Candidate> {

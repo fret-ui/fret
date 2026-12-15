@@ -324,7 +324,7 @@ fn capture_viewport(tester: &FretTester) -> Result<([f32; 2], [u32; 2]), GoldenE
     if tester.needs_paint() {
         return Err(GoldenError::StalePaint);
     }
-    let logical = tester.viewport.size;
+    let logical = tester.viewport().size;
     let scale = tester.scale_factor();
     let pixels = logical.map(|extent| (f64::from(extent) * f64::from(scale)).round());
     if !pixels

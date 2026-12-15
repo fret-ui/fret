@@ -76,9 +76,9 @@ export(package) component AssetPickerPoolRow() {
         align_y: .center,
         skin: AssetPickerOptionSkin,
         item_key: row_key,
-        a11y_label: label,
     ) as export part item: Skin<Paint> {
-        text(label, w: 1fr, truncate: true, selectable: false)
+        // TreeView owns the accessible name while the slot is bound to a result.
+        text(label, w: 1fr, truncate: true, selectable: false, a11y: .decorative, a11y_label: "")
             as export part label: Skin<Paint, Typography>
     }
 }
@@ -166,7 +166,7 @@ export component AssetPickerPopover(
             }
         }
         col(
-            w: 288dp,
+            w: clamp(0dp, 288dp, 100vw),
             h: clamp(0dp, .fit, 264dp),
             skin: StudioPopupSkin,
             a11y_label: f"Choose {label}",

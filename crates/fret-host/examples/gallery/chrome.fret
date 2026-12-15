@@ -56,7 +56,9 @@ component ShowcaseButton(
 }
 
 export component ShowcaseBar(view: String) {
-    row &showcase_bar(
+    flow &showcase_bar(
+        dir: .row,
+        wrap: true,
         key: "showcase_bar",
         w: .fill,
         h: clamp(48dp, .fit, .unbounded),
@@ -67,7 +69,10 @@ export component ShowcaseBar(view: String) {
         bg: $AppTokens.surface.raised,
         border_bottom: { width: 1dp, color: $AppTokens.border.subtle },
     ) {
-        row(
+        flow(
+            dir: .row,
+            wrap: true,
+            w: clamp(0dp, .fit, 100%),
             align_y: .center,
             gap: $AppTokens.space.xs,
             role: .navigation,
@@ -117,7 +122,15 @@ export component ShowcaseBar(view: String) {
             role: .status,
             aria_live: .polite,
         )
-        row(align_y: .center, gap: $AppTokens.space.xs, role: .group, a11y_label: "Appearance") {
+        flow(
+            dir: .row,
+            wrap: true,
+            w: clamp(0dp, .fit, 100%),
+            align_y: .center,
+            gap: $AppTokens.space.xs,
+            role: .group,
+            a11y_label: "Appearance",
+        ) {
             ShowcaseButton(test_id: "dir-toggle", label: $view.is_rtl ? "RTL" : "LTR") {
                 on activate => emit change_direction()
             }

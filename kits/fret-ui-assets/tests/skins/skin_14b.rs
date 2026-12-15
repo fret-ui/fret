@@ -218,6 +218,48 @@ fn pin_entry_tracks_the_active_slot_and_completes_in_rtl() {
 }
 
 #[test]
+fn pressing_a_pin_digit_places_the_highlight_on_that_digit() {
+    let mut ui = story("@fret_ui/stories/app/pin_input.fret", (560.0, 544.0));
+    let editor = unique(
+        &ui,
+        Finder::Role(SemanticsRole::TextInput).within(Finder::TestId("sample-code")),
+    );
+    let control = control_for_part(&ui, editor);
+    let slots: Vec<_> = ui
+        .base
+        .state(control)
+        .unwrap()
+        .parts()
+        .iter()
+        .filter(|part| part.owner.part == PartId("slot"))
+        .map(|part| part.node)
+        .collect();
+    ui.pump_until_settled().unwrap();
+    for index in [1, 0, 2] {
+        let digit = bounds(&ui, slots[index]);
+        let center = [digit.x + digit.width * 0.5, digit.y + digit.height * 0.5];
+        ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, center));
+        ui.pump_until_settled().unwrap();
+        assert_eq!(ui.tree.focused(), Some(editor));
+        let highlighted: Vec<_> = slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &slot)| {
+                (ui.tree.state_attr(slot, "data-active") == Some("true")).then_some(i)
+            })
+            .collect();
+        assert_eq!(
+            highlighted,
+            [index],
+            "digit {digit:?}, editor {:?}",
+            bounds(&ui, editor)
+        );
+        ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, center));
+        ui.pump_until_settled().unwrap();
+    }
+}
+
+#[test]
 fn tag_input_removes_chips_with_backspace_and_pointer() {
     let mut ui = story("@fret_ui/stories/src/app/tag_input.fret", (560.0, 420.0));
     let editor = part(&ui, "input");

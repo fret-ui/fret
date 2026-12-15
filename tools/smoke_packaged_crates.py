@@ -19,7 +19,7 @@ from check_package import publishable_members
 
 DIRECT_DEPS = (
     "fret-base", "fret-core", "fret-data", "fret-dockspace", "fret-grid", "fret-host",
-    "fret-table", "fret-test", "fret-tooling", "fret-ui-assets",
+    "fret-render", "fret-table", "fret-test", "fret-tooling", "fret-ui-assets",
 )
 DIRECT_FEATURES = {"fret-host": ["hot-reload"], "fret-test": ["surface-audit"]}
 LIBRARY_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
@@ -35,6 +35,8 @@ ACTIONS = {
     # Studio's Gallery exports preview search/tint and outliner row actions.
     "studio": {
         "StudioGalleryPreviewSearch",
+        "StudioGalleryTintChannel",
+        "StudioGalleryTintSave",
         "StudioGalleryTintClose",
         "StudioGalleryTintOpen",
         "StudioOutlinerLayer",
@@ -125,6 +127,15 @@ def smoke(root: Path, mode: str, packages: list[dict]) -> None:
             raise ValueError(f"{name}: no library or binary target to check")
         print(f"Checking packaged {name} on its own", flush=True)
         cargo("check", "-p", name, *targets)
+        features = package["features"]
+        if features:
+            isolated = ("check", "-p", name, *targets, "--no-default-features")
+            cargo(*isolated)
+            for feature in ("backend-cpu", "backend-wgpu", "system-fonts", "hot-reload",
+                            "surface-audit", "cpu-golden", "stateful", "vello", "serde"):
+                if feature in features:
+                    cargo(*isolated, "--features", feature)
+            cargo("check", "-p", name, *targets, "--all-features")
     docs = cargo("run", "--quiet", "-p", "fret-cli", "--bin", "fret", "--", "docs", "select", capture=True)
     if not docs or "data-active" not in docs or "Minimal Skin" not in docs:
         raise ValueError("packaged CLI could not query the shared control schema")
@@ -174,6 +185,9 @@ export component Main() {
         for registry, expected in ACTIONS.items():
             code = cargo("run", "--quiet", "-p", "fret-cli", "--bin", "fret", "--", "bindgen",
                          "--builtin", "--entry", "Gallery", f"@fret_ui/{registry}/src/gallery.fret", capture=True)
+            # Compile against the consumer manifest, with no workspace dev dependencies.
+            (root / "src" / "lib.rs").write_text(code, encoding="utf-8")
+            cargo("check", "-p", "fret-packaged-smoke", "--lib")
             _, marker, tail = code.partition("pub enum Action {")
             body, closing, _ = tail.partition("\n}")
             if not marker or not closing:
@@ -218,6 +232,31 @@ def verify_lsp(binary: Path, root: Path) -> None:
                     or result.get("capabilities", {}).get("positionEncoding") != "utf-16"):
                 raise ValueError(f"packaged LSP did not initialize: {initialized}")
             send("initialized", params={})
+            uri = (root / "probe.fret").resolve().as_uri()
+
+            def diagnostics(version: int, invalid: bool) -> None:
+                while True:
+                    message = response()
+                    params = message.get("params", {})
+                    if (message.get("method") == "textDocument/publishDiagnostics"
+                            and params.get("uri") == uri and params.get("version") == version):
+                        issues = params["diagnostics"]
+                        if (not invalid and issues) or (invalid and not any(d["severity"] == 1 for d in issues)):
+                            raise ValueError(f"unexpected diagnostics for edit {version}: {issues}")
+                        return
+
+            prefix = 'export component Main() { text("\U0001f680"); '
+            offset = len(prefix.encode("utf-16-le")) // 2
+            send("textDocument/didOpen", params={"textDocument": {
+                "uri": uri, "languageId": "fret", "version": 1, "text": "@fret(1)\n" + prefix + "row(); }"}})
+            diagnostics(1, False)
+            for version, tag in ((2, "zzz"), (3, "row")):
+                send("textDocument/didChange", params={
+                    "textDocument": {"uri": uri, "version": version},
+                    "contentChanges": [{"text": tag, "range": {
+                        "start": {"line": 1, "character": offset},
+                        "end": {"line": 1, "character": offset + 3}}}]})
+                diagnostics(version, version == 2)
             send("shutdown", id=2)
             shutdown = response()
             if shutdown != {"jsonrpc": "2.0", "id": 2, "result": None}:

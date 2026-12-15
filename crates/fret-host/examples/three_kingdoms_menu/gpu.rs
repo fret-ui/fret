@@ -166,64 +166,9 @@ impl Gpu {
         };
         let _ = self.draw(app, &view, surface)?;
 
-        let bytes_per_row = (size[0] * 4).div_ceil(256) * 256;
-        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Three Kingdoms capture readback"),
-            size: (bytes_per_row * size[1]) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(bytes_per_row),
-                    rows_per_image: Some(size[1]),
-                },
-            },
-            wgpu::Extent3d {
-                width: size[0],
-                height: size[1],
-                depth_or_array_layers: 1,
-            },
-        );
-        self.queue.submit([encoder.finish()]);
-
-        let slice = readback.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |res| {
-            let _ = tx.send(res);
-        });
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        rx.recv()??;
-
-        let mapped = slice.get_mapped_range()?;
-        let mut pixels = Vec::with_capacity((size[0] * size[1] * 4) as usize);
-        let bgra = matches!(
-            format,
-            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
-        );
-        for row in 0..size[1] as usize {
-            let start = row * bytes_per_row as usize;
-            let row_bytes = &mapped[start..start + (size[0] as usize * 4)];
-            if bgra {
-                for px in row_bytes.as_chunks::<4>().0 {
-                    pixels.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
-                }
-            } else {
-                pixels.extend_from_slice(row_bytes);
-            }
-        }
-        drop(mapped);
-        readback.unmap();
+        let layout = fret_wgpu::Rgba8Readback::new(size, &self.device.limits())?;
+        let encoder = self.device.create_command_encoder(&Default::default());
+        let pixels = layout.read(&self.device, &self.queue, encoder, &tex)?;
 
         let file = std::fs::File::create(out_path)?;
         let mut encoder_png = png::Encoder::new(std::io::BufWriter::new(file), size[0], size[1]);

@@ -51,10 +51,12 @@ impl FrameAudit<'_> {
             ui.assert_surface_invariants();
             let mut text = TextLayoutCache::new();
             *text.font_collection_mut() = ui.text.font_collection().clone();
-            for (node, mut expected) in
-                ui.tree
-                    .clean_layout_rects(Some(ui.root), ui.viewport, &mut text, ui.scale_factor)
-            {
+            for (node, mut expected) in ui.tree.clean_layout_rects(
+                Some(ui.root),
+                ui.viewport(),
+                &mut text,
+                ui.scale_factor(),
+            ) {
                 project(&ui.tree, node, &mut expected);
                 let actual = ui.tree.local_bounds(node).expect("laid-out node");
                 let values = |rect: Rect| [rect.x, rect.y, rect.width, rect.height];

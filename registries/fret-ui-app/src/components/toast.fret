@@ -118,7 +118,6 @@ component ToastPanel(
     loading: Bool,
     ...root: Props<Layout, Paint, Typography, Transform, Motion, A11y>,
 ) {
-    event dismiss()
     row(
         w: 100%,
         skin: OverlaySurfaceSkin,
@@ -186,7 +185,6 @@ export component Toast(
                     anchor: placement == "above-start" ? .bottom_start : .bottom_end,
                     skin: PopupMotionSkin,
                 ) as export part panel = panel @portal(to: &host) {
-                    on dismiss => emit self::dismiss()
                     export part title = title
                     export part indicator = indicator
                     export part content = content
@@ -215,7 +213,6 @@ export component Toast(
             } else {
                 ToastPanel(title: title, tone: tone, loading: loading)
                     as export part panel = panel {
-                    on dismiss => emit self::dismiss()
                     export part title = title
                     export part indicator = indicator
                     export part content = content
@@ -254,7 +251,7 @@ export component UndoToast(
     message: String = "",
     tone: StatusTone = .Neutral,
     undo_label: String = "Undo",
-    shortcut: String? = "Ctrl+Z",
+    shortcut: String? = null,
     dismiss_label: String = "Dismiss notification",
     show_dismiss: Bool = true,
     remaining: Number? = null,
