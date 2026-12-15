@@ -41,10 +41,16 @@ struct Lints<'a, 'd> {
     length_tokens: &'a LengthTokens<'a>,
     path: &'a str,
     repeated: Vec<(u32, u32)>,
+    check_composition: bool,
+    reported_states: BTreeSet<(&'static str, u32)>,
     diagnostics: &'d mut Vec<CompilerDiagnostic>,
 }
 
 impl Lints<'_, '_> {
+    fn enabled(&self, rule: &str) -> bool {
+        self.manifest.lints.effective_level(rule) != Some(crate::LintLevel::Allow)
+    }
+
     fn diagnostic(
         &self,
         rule: &str,
@@ -1193,6 +1199,9 @@ impl Lints<'_, '_> {
                 "this interactive target is smaller than 44dp on at least one axis",
             );
         }
+        if callee.is_none() {
+            self.primitive_press(node, &tag, layout.location.wrapped_root);
+        }
         let target = interaction(source, node, callee.is_some(), layout.location);
         let interactive = target.owner || pointer_handler(node);
         self.text_layout(node, &tag, interactive, parent.map(|parent| parent.node));
@@ -1298,6 +1307,7 @@ pub(super) fn check_source_lints(
     diagnostics: &mut Vec<CompilerDiagnostic>,
 ) {
     let length_tokens = LengthTokens::new(program);
+    let referenced = craft::referenced_skins(program);
     for &module in program.emission_modules() {
         let Some(linked) = program.modules.get(module) else {
             continue;
@@ -1313,9 +1323,17 @@ pub(super) fn check_source_lints(
             length_tokens: &length_tokens,
             path: &linked.path,
             repeated: merged_ranges(repeated.get(&module).cloned().unwrap_or_default()),
+            check_composition: craft::check_composition(&package.manifest),
+            reported_states: BTreeSet::new(),
             diagnostics,
         };
         for item in linked.ast.items() {
+            if lints.check_composition
+                && let Some(skin) = ast::Skin::cast(item.syntax().clone())
+                && !referenced.contains(&lints.source.at(skin.syntax()))
+            {
+                lints.standalone_skin(&skin);
+            }
             if let Some(component) = ast::Component::cast(item.syntax().clone()) {
                 lints.semantic_props(&component);
                 let mut component_has_open_dismiss = component.parameters().is_some_and(|params| {
@@ -1408,6 +1426,18 @@ pub(super) fn check_source_lints(
                         },
                     );
                 }
+            } else if let Some(decl) = ast::Struct::cast(item.syntax().clone()) {
+                lints.semantic_choices(
+                    &decl,
+                    decl.type_params(),
+                    decl.fields().filter_map(|field| {
+                        Some((
+                            key(field.key())?,
+                            field.type_expr()?,
+                            field.syntax().clone(),
+                        ))
+                    }),
+                );
             } else if rtl {
                 if let Some(skin) = ast::Skin::cast(item.syntax().clone())
                     && skin

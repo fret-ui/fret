@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::super::{AstNode, Expr, K, SyntaxNode, ast, dot, literal, skins, ungroup};
 
 pub(super) const PRESSED: u8 = 1 << 6;
+pub(super) const FOCUSED: u8 = 1 << 7;
 pub(super) const HOVER: u8 = 1 << 0;
 pub(super) const SELECTED: u8 = 1 << 1;
 pub(super) const CHECKED: u8 = 1 << 2;
@@ -251,6 +252,7 @@ impl Guard {
         let mut clause = Clause::default();
         let bit = match dot(&value).as_deref() {
             Some("pressed") => PRESSED,
+            Some("focused") => FOCUSED,
             Some("hover") => HOVER,
             Some("selected") => SELECTED,
             Some("checked") => CHECKED,
@@ -280,6 +282,10 @@ impl Guard {
 
     pub(in crate::typecheck::structure::lints) fn requires(&self, any: u8) -> bool {
         !self.0.is_empty() && self.0.iter().all(|clause| clause.on & any != 0)
+    }
+
+    pub(super) fn includes(&self, any: u8) -> bool {
+        self.0.iter().any(|clause| clause.on & any != 0)
     }
 
     pub(in crate::typecheck::structure::lints) fn overlaps(&self, other: &Self) -> bool {

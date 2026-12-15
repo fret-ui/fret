@@ -147,7 +147,7 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         name: "string_semantic_prop",
         group: LintGroup::Manifest,
         default_level: LintLevel::Allow,
-        summary: "a public component uses String for a semantic choice",
+        summary: "an exported component parameter or struct field uses String for a semantic choice",
     },
     LintRuleSpec {
         name: "positional_slot_fill_cross_package",
@@ -382,10 +382,52 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         summary: "a selection rule masks pressed paint without intersection feedback",
     },
     LintRuleSpec {
+        name: "pressed_shadowed_by_state",
+        group: LintGroup::A11y,
+        default_level: LintLevel::Allow,
+        summary: "a later state or data condition masks the pressed background",
+    },
+    LintRuleSpec {
+        name: "border_color_without_border_width",
+        group: LintGroup::A11y,
+        default_level: LintLevel::Allow,
+        summary: "a border color has no visible width on the node or its skins",
+    },
+    LintRuleSpec {
+        name: "dead_press_on_primitive",
+        group: LintGroup::A11y,
+        default_level: LintLevel::Allow,
+        summary: "a primitive listens for press without a button controller",
+    },
+    LintRuleSpec {
+        name: "live_region_label_masks_body",
+        group: LintGroup::A11y,
+        default_level: LintLevel::Allow,
+        summary: "an explicit accessible label masks additional live region content",
+    },
+    LintRuleSpec {
+        name: "dead_hit_none_pseudo",
+        group: LintGroup::A11y,
+        default_level: LintLevel::Allow,
+        summary: "an ancestor with hit: .none prevents hover or press feedback",
+    },
+    LintRuleSpec {
+        name: "state_border_width_shift",
+        group: LintGroup::Layout,
+        default_level: LintLevel::Allow,
+        summary: "an interaction state changes border width and shifts layout",
+    },
+    LintRuleSpec {
         name: "unbounded_popup_width",
         group: LintGroup::Layout,
         default_level: LintLevel::Allow,
         summary: "a fixed popup width has no viewport bound",
+    },
+    LintRuleSpec {
+        name: "unbounded_popup_content_width",
+        group: LintGroup::Layout,
+        default_level: LintLevel::Allow,
+        summary: "popup content has a fixed width or a popup has a positive fixed minimum",
     },
     LintRuleSpec {
         name: "unemitted_component_event",
