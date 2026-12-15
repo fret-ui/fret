@@ -220,12 +220,14 @@ impl BaseRuntime {
     }
 
     pub(super) fn route_menu_bar_press(&mut self, input: &mut RoutedInput<'_>) -> Option<bool> {
+        let route = input.pointer_route();
         if !matches!(input.event, InputEvent::PointerUp { .. }) {
-            let route = input.pointer_route();
             self.menus.menu_bar_presses.retain(|_, press| {
                 let left = matches!(input.event, InputEvent::PointerLeave { .. })
                     && press.lease.matches_input(route);
-                if !left && !press.lease.matches_cancel(route) && press.holds_capture(input.tree) {
+                let cancelled = !press.lease.is_stale_termination(input.tree, route)
+                    && press.lease.matches_cancel(route);
+                if !left && !cancelled && press.holds_capture(input.tree) {
                     true
                 } else {
                     press.lease.release(input.tree);
@@ -311,6 +313,15 @@ impl BaseRuntime {
                 button: PointerButton::Primary,
                 ..
             } => {
+                if self
+                    .menus
+                    .menu_bar_presses
+                    .get(&gesture)?
+                    .lease
+                    .is_stale_termination(input.tree, route)
+                {
+                    return None;
+                }
                 let press = self.menus.menu_bar_presses.remove(&gesture)?;
                 let armed = press.armed || press.moved(point);
                 if press.is_current(input.tree)

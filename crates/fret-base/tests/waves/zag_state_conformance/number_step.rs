@@ -215,6 +215,26 @@ fn number_buttons_step_on_down_and_quick_release_adds_no_step() {
 }
 
 #[test]
+fn number_step_primary_hold_survives_middle_cancel_and_repeats() {
+    let mut scene = number_scene("default_value: 2.0");
+    scene.sample_time(0);
+    down(&mut scene, "increase");
+    assert_eq!(value(&scene), 3.0);
+    let point = scene.center("increase");
+    crate::common::cancel_middle_during_primary_capture(
+        &mut scene.base,
+        &mut scene.tree,
+        &mut scene.store,
+        scene.mount.root(),
+        point,
+    );
+    scene.advance_to(400);
+    assert_eq!(value(&scene), 4.0);
+    up(&mut scene, "increase");
+    assert_parked(&scene, 400);
+}
+
+#[test]
 fn held_number_buttons_repeat_until_either_boundary() {
     for (button, start, expected) in [
         ("increase", "2.0", [3.0, 4.0, 5.0]),

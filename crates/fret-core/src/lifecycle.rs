@@ -69,6 +69,9 @@ impl UiTree {
             | Transition::NodeDisabled(root)
             | Transition::SubtreeSuspended(root)
             | Transition::NodeRemoved(root) => {
+                if matches!(transition, Transition::NodeRemoved(_)) {
+                    self.retire_unmounted_captures(root);
+                }
                 self.invalidate_command_scope(root);
                 self.cancel_text_edits_in(root);
                 self.close_layers_in(root);
@@ -108,6 +111,9 @@ impl UiTree {
                 self.retire_subtree_flips(roots);
             }
             Transition::NodesRemoved(roots) => {
+                for &root in roots {
+                    self.retire_unmounted_captures(root);
+                }
                 self.retire_subtrees(roots, false);
             }
             Transition::NodeReparented {
@@ -163,6 +169,7 @@ impl UiTree {
         surface: NodeId,
         editing: LayerClose,
     ) {
+        self.retire_unmounted_captures(root);
         self.invalidate_command_scope(root);
         self.clear_layer_hover_corridors(root);
         self.cancel_nav_continuations_in(root);

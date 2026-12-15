@@ -335,6 +335,7 @@ impl BaseRuntime {
         if collection.content != Some(capture.target)
             || lease.owner().node != capture.target
             || !lease.matches_input(route)
+            || lease.is_stale_termination(input.tree, route)
         {
             return false;
         }

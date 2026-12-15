@@ -527,6 +527,9 @@ impl BaseRuntime {
             .iter()
             .filter_map(|(&id, hold)| {
                 let lease = hold.lease;
+                if lease.is_stale_termination(input.tree, route) {
+                    return None;
+                }
                 let contact = lease.matches_input(route);
                 let ended = lease.matches_cancel(route)
                     || contact

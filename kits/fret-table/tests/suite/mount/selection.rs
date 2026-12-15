@@ -177,6 +177,66 @@ fn seats_extend_from_independent_anchors_and_skip_live_disabled_rows() {
 }
 
 #[test]
+fn armed_marquee_ignores_stale_terminations_before_crossing_slop() {
+    use fret_core::input::{InputRoutingVerdict, PhysicalSequenceId, PointerSequenceKey};
+
+    let mut ui = Fixture::new();
+    let surface = ui.mounted.root();
+    let table = ui.tables.get_mut(ui.id).unwrap();
+    table
+        .table
+        .set_rows(["one", "two", "three"].map(Row::new).into())
+        .unwrap();
+    table.table.set_row_height(24.0);
+    table
+        .table
+        .set_selection_mode(SelectionMode::Multiple, SelectionMode::Single);
+    mount_window(&mut ui.tree, table, window_request([120.0, 120.0]));
+    let id = PointerId::Mouse;
+    let button = PointerButton::Primary;
+    let [old, live] = [1, 2].map(|serial| PointerSequenceKey {
+        device: InputDeviceId::DEFAULT,
+        pointer: id,
+        button,
+        sequence: PhysicalSequenceId(serial),
+    });
+    let mut send = |event: InputEvent, key| {
+        let mut response = ui.tree.dispatch_with_pointer_sequence(
+            surface,
+            event.clone(),
+            Default::default(),
+            Default::default(),
+            key,
+        );
+        let handled = table.handle_input(&mut ui.tree, &event, &mut response);
+        (handled, response, ui.tree.pointer_capture(id))
+    };
+    let start = [20.0, 6.0];
+    let end = [20.0, 54.0];
+    let down = PointerPhase::Down(button).at(id, start);
+    send(down.clone(), old);
+    send(InputEvent::PointerCancel { id }, old);
+    let (_, _, hit) = send(down, live);
+    assert_ne!(hit.unwrap().target, ui.id);
+    for event in [
+        PointerPhase::Up(button).at(id, start),
+        InputEvent::PointerCancel { id },
+    ] {
+        let (handled, response, capture) = send(event, old);
+        assert!(!handled);
+        assert!(response.suppressed);
+        assert_eq!(response.verdict, InputRoutingVerdict::CleanupOnly);
+        assert_eq!(capture, hit);
+    }
+    let (handled, _, capture) = send(PointerPhase::Move([0.0, 48.0]).at(id, end), live);
+    assert!(handled);
+    assert_eq!(capture.unwrap().target, ui.id);
+    assert!(send(PointerPhase::Up(button).at(id, end), live).0);
+    assert!(table.marquee().is_none());
+    assert!(table.table.row_selection().contains("three"));
+}
+
+#[test]
 fn marquee_preview_cancels_when_the_pointer_device_changes_seats() {
     let mut ui = Fixture::new();
     let surface = ui.mounted.root();

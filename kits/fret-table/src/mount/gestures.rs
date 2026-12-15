@@ -3,7 +3,7 @@ use std::iter::successors;
 use fret_base::NodeSlotToken;
 use fret_core::{
     InputDeviceId, InputEvent, InputResponse, NodeId, NodeKind, NodeStyle, OccupantId,
-    PointerButton, PointerFilter, PointerId, TransactionId, UiTree,
+    PointerButton, PointerFilter, PointerId, SeatStamp, TransactionId, UiTree,
     behaviors::Interaction,
     input::{DropZone, PointerCapture, PointerLease, PointerRoute, SlopDragLease},
 };
@@ -565,6 +565,7 @@ pub(super) struct Resize {
 
 #[derive(Debug)]
 pub(super) struct ResizeClick {
+    seat: SeatStamp,
     device: InputDeviceId,
     pointer: PointerId,
     occupant: OccupantId,
@@ -687,6 +688,7 @@ impl MountedTable {
                             self.queue_auto_fit(tree, &resize.column, resize.divider());
                         } else {
                             self.last_resize_click = Some(ResizeClick {
+                                seat: lease.seat_stamp(),
                                 device: lease.device(),
                                 pointer: lease.pointer(),
                                 occupant: lease.owner(),
@@ -755,7 +757,9 @@ impl MountedTable {
         };
         let slop = tree.gesture_slop(id);
         let double_click = previous_click.is_some_and(|click| {
-            click.device == lease.device()
+            tree.is_seat_stamp_live(click.seat)
+                && click.seat == lease.seat_stamp()
+                && click.device == lease.device()
                 && click.pointer == id
                 && click.occupant == lease.owner()
                 && click.column == col.key

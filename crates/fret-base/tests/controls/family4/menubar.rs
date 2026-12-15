@@ -101,6 +101,36 @@ fn menubar_trigger_closes_on_press_and_stays_closed_on_release() {
 }
 
 #[test]
+fn menubar_primary_press_survives_middle_cancel_and_selects_an_item() {
+    let mut ui = Ui::new(SOURCE);
+    let root = ui.root();
+    let point = ui.center("first_trigger");
+    let id = PointerId::Mouse;
+    let button = PointerButton::Primary;
+    ui.dispatch(InputEvent::PointerDown { id, button, point });
+    ui.pump(0);
+    assert_eq!(
+        ui.tree.pointer_capture(id).unwrap().target,
+        ui.node("first_panel")
+    );
+    crate::common::cancel_middle_during_primary_capture(
+        &mut ui.base,
+        &mut ui.tree,
+        &mut ui.store,
+        root,
+        point,
+    );
+    ui.hover("check");
+    ui.dispatch(InputEvent::PointerUp {
+        id,
+        button,
+        point: ui.center("check"),
+    });
+    assert_eq!(ui.value("check"), &UiValue::Bool(true));
+    assert!(ui.tree.pointer_capture(id).is_none());
+}
+
+#[test]
 fn menubar_press_drag_switch_waits_for_slop_and_selects_in_the_new_panel() {
     let source = SOURCE
         .replace("menu_item_radio &two(", "menu_item_checkbox &two(")

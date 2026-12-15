@@ -2884,20 +2884,54 @@ impl UiTree {
         })
     }
 
-    pub(super) fn held_press_sequence(
-        &self,
+    /// Only unmount and layer dismissal may leave a one-shot handoff on a physical press.
+    pub(crate) fn retire_unmounted_captures(&mut self, root: NodeId) {
+        loop {
+            let Some((capture, token)) = self.captures().find_map(|capture| {
+                let token = capture.token?;
+                self.is_within(capture.spec.target, root)
+                    .then_some((capture, token))
+            }) else {
+                break;
+            };
+            let key = capture.sequence_key();
+            self.cancel_pointer_for(key.device, key.pointer, ChangeReason::Programmatic);
+            if let Some(press) = self.input.buttons.iter_mut().find(|press| {
+                press.device == key.device
+                    && press.key == (key.pointer, key.button)
+                    && press.surface == Some(capture.surface)
+                    && press.sequence == Some(key.sequence)
+                    && press.state == ButtonState::Suppressed
+            }) {
+                press.state = ButtonState::Reclaimable(token);
+            }
+        }
+    }
+
+    pub(super) fn reclaim_pointer_capture(
+        &mut self,
         surface: NodeId,
         device: InputDeviceId,
-        pointer: PointerId,
-        button: PointerButton,
-    ) -> Option<PhysicalSequenceId> {
-        self.input.buttons.iter().find_map(|press| {
-            (press.device == device
-                && press.key == (pointer, button)
-                && press.surface == Some(surface)
-                && press.state != ButtonState::AwaitRelease)
-                .then_some(press.sequence?)
-        })
+        spec: PointerCapture,
+        token: super::TransactionId,
+        sequence: PhysicalSequenceId,
+    ) -> Option<super::TransactionId> {
+        if self.capture_for(device, spec.id).is_some()
+            || !self.input.buttons.iter().any(|press| {
+                press.device == device
+                    && press.key == (spec.id, spec.button)
+                    && press.surface == Some(surface)
+                    && press.sequence == Some(sequence)
+                    && press.state == ButtonState::Reclaimable(token)
+            })
+        {
+            return None;
+        }
+        // Installing capture changes the matching button back to Held, consuming the token.
+        if !self.capture_pointer(CaptureRequest::controller_pointer(spec).with_device(device)) {
+            return None;
+        }
+        self.controller_capture_token_for_device(device, spec.id)
     }
 
     pub(super) fn is_dispatched_sequence(&self, sequence: &super::arena::PointerSequence) -> bool {
@@ -2970,7 +3004,12 @@ impl UiTree {
                 self.switch_device(seat, id.device());
             }
             _ if self.input.buttons.iter().any(|p| {
-                p.device == device && p.key.0 == id && p.state == ButtonState::Suppressed
+                p.device == device
+                    && p.key.0 == id
+                    && matches!(
+                        p.state,
+                        ButtonState::Suppressed | ButtonState::Reclaimable(_)
+                    )
             }) =>
             {
                 return true;
