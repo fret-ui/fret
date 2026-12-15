@@ -557,12 +557,17 @@ impl UiTree {
             } else {
                 self.text_snap(node).map_or(view.content, |snap| snap.rect(view.content))
             };
-            let area = clip_cursor_area(world.bounds(candidate)?, world.bounds(content_clip)?);
-            let mut cursor_area = self.clip_in_surface(node).map_or_else(
-                || Rect::new(area.x, area.y, 0.0, 0.0),
-                |clip| clip_cursor_area(area, clip),
+            let is_caret = marked.is_none();
+            let (area, clipped_content) = clip_cursor_area(
+                world.bounds(candidate)?,
+                world.bounds(content_clip)?,
+                is_caret,
             );
-            let clipped = cursor_area.width <= 0.0 || cursor_area.height <= 0.0;
+            let (mut cursor_area, clipped_surface) = self.clip_in_surface(node).map_or_else(
+                || (Rect::new(area.x, area.y, 0.0, 0.0), true),
+                |clip| clip_cursor_area(area, clip, is_caret),
+            );
+            let clipped = clipped_content || clipped_surface || cursor_area.height <= 0.0;
             if clipped {
                 cursor_area.width = 0.0;
                 cursor_area.height = 0.0;
@@ -734,15 +739,24 @@ pub(super) fn byte_range(text: &str, range: Utf16Range) -> Option<Range<usize>> 
     None
 }
 accessors! {
-    fn clip_cursor_area(rect: Rect, clip: Rect) -> Rect = {
+    fn clip_cursor_area(rect: Rect, clip: Rect, is_caret: bool) -> (Rect, bool) = {
         let axis = |start: f32, length: f32, lower: f32, upper: f32| {
             if start >= lower && start + length <= upper { return (start, length); }
             let clipped_start = start.max(lower).min(upper);
             (clipped_start, ((start + length).min(upper) - clipped_start).max(0.0))
         };
-        let (x, width) = axis(rect.x, rect.width, clip.x, clip.x + clip.width);
-        let (y, height) = axis(rect.y, rect.height, clip.y, clip.y + clip.height);
-        Rect::new(x, y, width, height)
+        let clip_x_upper = clip.x + clip.width;
+        let clip_y_upper = clip.y + clip.height;
+        let (x, width) = axis(rect.x, rect.width, clip.x, clip_x_upper);
+        let (y, height) = axis(rect.y, rect.height, clip.y, clip_y_upper);
+        let x_visible = if width > 0.0 {
+            true
+        } else if is_caret || rect.width <= 0.0 {
+            clip.width >= 0.0 && rect.x >= clip.x && rect.x <= clip_x_upper
+        } else {
+            false
+        };
+        (Rect::new(x, y, width, height), !x_visible || height <= 0.0)
     };
 }
 
@@ -843,5 +857,55 @@ mod tests {
         assert!(preedit(&mut tree, id, "新", None));
         assert!(tree.commit_text(id, id, "新", ChangeSource::Keyboard));
         assert_eq!(tree.text_edit(id).unwrap().draft(), "B新");
+    }
+
+    #[test]
+    fn clip_cursor_area_preserves_visible_zero_width_caret_and_clips_offscreen_ranges() {
+        let clip = Rect::new(10.0, 20.0, 100.0, 30.0);
+        // Zero-width caret inside horizontal and vertical clip stays unclipped.
+        let (area, clipped) = clip_cursor_area(Rect::new(10.0, 22.0, 0.0, 16.0), clip, true);
+        assert!(!clipped);
+        assert_eq!(area, Rect::new(10.0, 22.0, 0.0, 16.0));
+        // 1px caret sitting on the trailing edge of a tight/empty content clip stays unclipped.
+        let (area, clipped) = clip_cursor_area(
+            Rect::new(10.0, 22.0, 1.0, 16.0),
+            Rect::new(10.0, 20.0, 0.0, 30.0),
+            true,
+        );
+        assert!(!clipped);
+        assert_eq!(area, Rect::new(10.0, 22.0, 0.0, 16.0));
+        // Zero-width caret outside horizontal clip is marked clipped.
+        let (_, clipped) = clip_cursor_area(Rect::new(9.0, 22.0, 0.0, 16.0), clip, true);
+        assert!(clipped);
+        let (_, clipped) = clip_cursor_area(Rect::new(111.0, 22.0, 0.0, 16.0), clip, true);
+        assert!(clipped);
+        // Non-empty marked range strictly outside horizontal clip is marked clipped.
+        let (_, clipped) = clip_cursor_area(Rect::new(110.0, 22.0, 12.0, 16.0), clip, false);
+        assert!(clipped);
+        // Vertically clipped caret is marked clipped.
+        let (_, clipped) = clip_cursor_area(Rect::new(20.0, 0.0, 0.0, 16.0), clip, true);
+        assert!(clipped);
+    }
+
+    #[test]
+    fn focused_empty_text_input_ime_query_is_unclipped_with_positive_height() {
+        let (mut tree, id) = editor("");
+        tree.node_mut(id)
+            .unwrap()
+            .set_bounds(Rect::new(12.0, 18.0, 160.0, 28.0))
+            .unwrap();
+        let mut cache = TextLayoutCache::new();
+        let query = tree.ime_query(id, &mut cache).unwrap();
+        assert!(!query.clipped);
+        assert!(query.cursor_area.height > 0.0);
+
+        // Even an auto-sized zero-width empty input keeps an unclipped caret height.
+        tree.node_mut(id)
+            .unwrap()
+            .set_bounds(Rect::new(12.0, 18.0, 0.0, 28.0))
+            .unwrap();
+        let tight = tree.ime_query(id, &mut cache).unwrap();
+        assert!(!tight.clipped);
+        assert!(tight.cursor_area.height > 0.0);
     }
 }
