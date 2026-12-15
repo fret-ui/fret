@@ -8,7 +8,7 @@ use super::LayerStack;
 use crate::{
     AttrChannel, DirtyFlags, NodeId, UiTree,
     layout::{ArrowLayout, PlacementDependencies},
-    spatial::{clip_projected_rect, map_rect_between_planes},
+    spatial::{TransformSpace, clip_projected_rect, map_rect_between_planes},
     tree::LayerProjection,
 };
 use geometry::ReferenceClip;
@@ -745,8 +745,8 @@ impl UiTree {
     ) -> Option<(NodeId, LayerProjection)> {
         let arrow = self.layers.layer(root)?.arrow?;
         let layout = placed.arrow?;
-        let bounds = self.bounds(root)?;
-        let child = self.bounds(arrow)?;
+        let bounds = self.local_bounds(root)?;
+        let child = self.local_bounds(arrow)?;
         if !self.is_within(arrow, root) {
             return None;
         }
@@ -757,6 +757,20 @@ impl UiTree {
         } else {
             [bounds.width, bounds.height][main]
         };
+        // Placement is floating-local, while the arrow's offset is applied
+        // inside its layout parent. Exclude the floating node's own transform.
+        let mut parent = self.layout.parent(arrow)?;
+        let mut space = TransformSpace::IDENTITY;
+        while parent != root {
+            let next = self.layout.parent(parent)?;
+            let local = self.content_parent_space(parent, Some(next))?;
+            space = self.scrolled_space(parent, local).compose(space);
+            parent = next;
+        }
+        let center = self
+            .scrolled_space(root, TransformSpace::IDENTITY)
+            .compose(space)
+            .unproject(center)?;
         Some((
             arrow,
             LayerProjection {
@@ -767,8 +781,8 @@ impl UiTree {
                     PlacementSide::Left => -std::f32::consts::FRAC_PI_2,
                 },
                 offset: [
-                    bounds.x + center[0] - child.x - child.width * 0.5,
-                    bounds.y + center[1] - child.y - child.height * 0.5,
+                    center[0] - child.x - child.width * 0.5,
+                    center[1] - child.y - child.height * 0.5,
                 ],
                 origin: [0.5; 2],
             },
@@ -848,6 +862,7 @@ impl UiTree {
             };
         let metrics_changed =
             entry.available_size.replace(placed.available_size) != Some(placed.available_size);
+        let arrow_node = entry.layer.arrow;
         self.set_layer_projection(root, Some(projection));
         if let Some((arrow, projection)) = self.arrow_projection(root, placed) {
             self.set_layer_projection(arrow, Some(projection));
@@ -857,6 +872,8 @@ impl UiTree {
                 "data-side",
                 Some(placed.side.name()),
             );
+        } else if previous.is_some_and(|placement| placement.arrow.is_some()) {
+            self.clear_layer_arrow(arrow_node);
         }
         if previous.map(|placed| (placed.side, placed.align)) != Some((placed.side, placed.align)) {
             for (key, value) in [

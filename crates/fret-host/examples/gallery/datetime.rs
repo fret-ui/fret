@@ -10,8 +10,9 @@ use fret_data::{
     patch::{MountDelta, MountedBlueprint},
 };
 use fret_datetime::{
-    CalendarKeyAction, CalendarLocaleLabels, CalendarOptions, CalendarState, Date, DateFieldState,
-    DateFormatSpec, DatePickerState, DateTimePickerState, Time, TimePickerOptions, TimePickerState,
+    CalendarKeyAction, CalendarLocaleLabels, CalendarOptions, CalendarState, CalendarView, Date,
+    DateFieldState, DateFormatSpec, DatePickerState, DateTimePickerState, Time, TimePickerOptions,
+    TimePickerState,
     mount::{
         DateTimeMount, publish_calendar, publish_date_field, publish_date_picker,
         publish_date_time_picker, publish_time_picker,
@@ -83,6 +84,7 @@ pub(super) struct ScheduleMount {
     time: DateTimeMount,
     composite: DateTimeMount,
     focus: [bool; 4],
+    editor_revision: Option<fret_core::text::DocRevision>,
     presses: HashMap<(InputDeviceId, PointerId), (SeatId, OccupantId)>,
 }
 
@@ -108,6 +110,7 @@ impl ScheduleMount {
             time: bind("time_picker", false)?,
             composite: bind("date_time_picker", false)?,
             focus: [false; 4],
+            editor_revision: None,
             presses: HashMap::new(),
         })
     }
@@ -125,13 +128,33 @@ impl ScheduleMount {
         }
     }
 
-    pub(super) fn project(&self, tree: &mut UiTree, store: &DataStore, mount: &MountedBlueprint) {
+    pub(super) fn project(
+        &mut self,
+        tree: &mut UiTree,
+        store: &DataStore,
+        mount: &MountedBlueprint,
+    ) {
         let state = &self.state;
         self.calendar
             .project_calendar(tree, store, mount, &state.calendar, &state.labels);
         self.popup
             .project_calendar(tree, store, mount, state.date.calendar(), &state.labels);
-        self.date.project_date_picker(tree, &state.date);
+        // Host publication precedes on_actions. Let input() read a new editor
+        // revision before projecting the previous controller draft over it.
+        let editor = self.date.parts().part(PartId("input"));
+        let revision = |tree: &UiTree| {
+            editor
+                .and_then(|node| tree.text_edit(node))
+                .map(|edit| edit.doc_revision())
+        };
+        let pending = self.editor_revision.is_some()
+            && self.editor_revision != revision(tree)
+            && tree.focused_seats().any(|(_, node)| Some(node) == editor)
+            && self.date.editor_text(tree) != Some(state.date.draft());
+        if !pending {
+            self.date.project_date_picker(tree, &state.date);
+            self.editor_revision = revision(tree);
+        }
         self.field.project_date_field(tree, &state.field);
         self.time.project_time_picker(tree, &state.time);
         self.composite.project_date_time_picker(
@@ -169,7 +192,7 @@ impl ScheduleMount {
             .is_some_and(|trigger| self.date.part_for_hit(&ui.tree, node) == Some(trigger))
         {
             if self.state.date.is_open() {
-                self.state.date.revert();
+                self.state.date.close_popup();
             } else {
                 self.state.date.open_calendar();
             }
@@ -295,21 +318,8 @@ impl ScheduleMount {
             InputEvent::KeyDown { stroke, repeat } if !response.ime_owned => {
                 focused.is_some_and(|node| {
                     let rtl = ui.tree.resolved_layout_direction(node).is_rtl();
-                    if self.calendar.parts().part(PartId("grid")) == Some(node) {
-                        self.state
-                            .calendar
-                            .handle_key(&stroke.key, stroke.modifiers, rtl)
-                            != CalendarKeyAction::Unchanged
-                    } else if self.popup.parts().part(PartId("grid")) == Some(node) {
-                        self.state
-                            .date
-                            .handle_calendar_key(&stroke.key, stroke.modifiers, rtl)
-                            .handled
-                    } else if self.composite.parts().part(PartId("grid")) == Some(node) {
-                        self.state
-                            .composite
-                            .handle_calendar_key(&stroke.key, stroke.modifiers, rtl)
-                            .handled
+                    if let Some(handled) = self.calendar_key(ui, mount, node, stroke, rtl, seat) {
+                        handled
                     } else if editor_focused {
                         self.state
                             .date
@@ -333,6 +343,77 @@ impl ScheduleMount {
             self.state.publish(&mut ui.store);
             ui.tree.request_anim_frame(ui.root);
         }
+    }
+
+    fn calendar_key(
+        &mut self,
+        ui: &mut HostedSurface,
+        mount: &MountedBlueprint,
+        node: NodeId,
+        stroke: &fret_core::KeyStroke,
+        rtl: bool,
+        seat: SeatId,
+    ) -> Option<bool> {
+        let target_grid = |control: &DateTimeMount, view: CalendarView| {
+            let grid = control.parts().part(PartId("grid"))?;
+            if grid == node {
+                return Some(grid);
+            }
+            if stroke.key != KeyCode::Escape || view == CalendarView::Day {
+                return None;
+            }
+            let root = control.parts().root();
+            let standalone = mount.tag(root) == Some("calendar");
+            // The composite also owns editable segments outside its calendar.
+            std::iter::successors(Some(node), |&child| ui.tree.parent(child))
+                .any(|part| {
+                    if standalone {
+                        part == root
+                    } else {
+                        part == grid
+                            || control
+                                .calendar_target(&ui.tree, &ui.store, mount, part)
+                                .is_some()
+                    }
+                })
+                .then_some(grid)
+        };
+        let calendar = if let Some(grid) = target_grid(&self.calendar, self.state.calendar.view()) {
+            let action = self
+                .state
+                .calendar
+                .handle_key(&stroke.key, stroke.modifiers, rtl);
+            Some((
+                grid,
+                !matches!(
+                    action,
+                    CalendarKeyAction::Ignored | CalendarKeyAction::Unchanged
+                ),
+            ))
+        } else if let Some(grid) = target_grid(&self.popup, self.state.date.calendar().view()) {
+            Some((
+                grid,
+                self.state
+                    .date
+                    .handle_calendar_key(&stroke.key, stroke.modifiers, rtl)
+                    .handled,
+            ))
+        } else {
+            target_grid(&self.composite, self.state.composite.calendar().view()).map(|grid| {
+                (
+                    grid,
+                    self.state
+                        .composite
+                        .handle_calendar_key(&stroke.key, stroke.modifiers, rtl)
+                        .handled,
+                )
+            })
+        };
+        let (grid, handled) = calendar?;
+        if handled && node != grid {
+            let _ = ui.tree.navigate_focus_for_seat(ui.root, seat, grid);
+        }
+        Some(handled)
     }
 
     fn segment_key(
@@ -446,5 +527,154 @@ impl ScheduleMount {
         }
         self.state.publish(store);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        HeadlessGallery, StoryCatalog, SurfaceId, UiSurface, click_node, dispatch_gallery_event,
+        gallery_key, mount_stories, mount_story, step_headless,
+    };
+    use super::*;
+
+    const SCREEN: UiSurface = UiSurface::Offscreen {
+        width: 768.0,
+        height: 320.0,
+        scale_factor: 1.0,
+    };
+
+    fn schedule() -> Result<(HeadlessGallery, SurfaceId, Box<HostedSurface>)> {
+        let (mut gallery, mut showcases) = HeadlessGallery::new()?;
+        let catalog = StoryCatalog::discover()?;
+        let stories = catalog
+            .iter()
+            .enumerate()
+            .filter(|(_, story)| story.header.id == "app.datetime");
+        let (id, mut ui) = mount_stories(
+            &mut gallery.app,
+            &mut showcases,
+            &catalog,
+            stories,
+            mount_story,
+        )?
+        .pop()
+        .ok_or("missing datetime story")?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        Ok((gallery, id, ui))
+    }
+
+    #[test]
+    fn trigger_toggle_preserves_the_editor_transaction_and_fits_a_short_viewport() -> Result<()> {
+        let (mut gallery, id, mut ui) = schedule()?;
+        let picker = &gallery.app.date_times[&id].date;
+        let [input, trigger, dialog] =
+            ["input", "trigger", "dialog"].map(|key| picker.parts().part(PartId(key)).unwrap());
+        assert!(ui.tree.set_focus_in(ui.root, input));
+        let draft = "2026-03-";
+        let event = InputEvent::TextCommit(draft.into());
+        assert!(
+            dispatch_gallery_event(&mut gallery, id, &mut ui, event)
+                .0
+                .consumed
+        );
+        let tx = gallery.app.date_times[&id]
+            .state
+            .date
+            .edit_session()
+            .active_tx()
+            .unwrap();
+        for keyboard in [true, false] {
+            click_node(&mut gallery, id, &mut ui, trigger, SCREEN)?;
+            step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+            assert!(gallery.app.date_times[&id].state.date.is_open());
+            let anchor = ui.tree.visual_bounds(trigger).unwrap();
+            let popup = ui.tree.visual_bounds(dialog).unwrap();
+            assert!(
+                popup.y >= 0.0 && popup.y + popup.height <= 320.0,
+                "{anchor:?} {popup:?}"
+            );
+            assert!(
+                popup.y >= anchor.y + anchor.height + 3.0
+                    || popup.y + popup.height <= anchor.y - 3.0
+            );
+            let scroll = ui.tree.children(dialog)[0];
+            let viewport = ui.tree.visual_bounds(scroll).unwrap();
+            assert!(viewport.height > 0.0 && viewport.y > popup.y);
+            assert!(
+                viewport.y + viewport.height < popup.y + popup.height,
+                "{viewport:?} {popup:?}"
+            );
+            let bottom = ui.tree.scroll_limit(scroll);
+            assert!(bottom[1] > 0.0);
+            if keyboard {
+                assert!(ui.tree.set_scroll_offset(scroll, bottom));
+                step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+                let grid = gallery.app.date_times[&id]
+                    .popup
+                    .parts()
+                    .part(PartId("grid"))
+                    .unwrap();
+                let dates = ui.tree.visual_bounds(grid).unwrap();
+                assert!((dates.y + dates.height - viewport.y - viewport.height).abs() < 1.0);
+                assert!(ui.tree.set_focus_in(ui.root, trigger));
+                assert!(
+                    dispatch_gallery_event(&mut gallery, id, &mut ui, gallery_key(KeyCode::Enter))
+                        .0
+                        .consumed
+                );
+            } else {
+                click_node(&mut gallery, id, &mut ui, trigger, SCREEN)?;
+            }
+            step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+            let date = &gallery.app.date_times[&id].state.date;
+            assert!(!date.is_open());
+            assert_eq!(date.draft(), draft);
+            assert_eq!(date.edit_session().active_tx(), Some(tx));
+            assert_eq!(ui.tree.text_edit(input).unwrap().draft(), draft);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn escape_drills_down_from_calendar_navigation_and_keeps_live_focus() -> Result<()> {
+        let (mut gallery, id, mut ui) = schedule()?;
+        for (view, key, expected) in [
+            (CalendarView::Month, "drill_up", CalendarView::Day),
+            (CalendarView::Year, "previous_month", CalendarView::Month),
+            (CalendarView::Month, "next_month", CalendarView::Day),
+        ] {
+            let schedule = gallery.app.date_times.get_mut(&id).unwrap();
+            schedule.state.calendar.set_view(view);
+            schedule.state.publish(&mut ui.store);
+            step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+            let nav = gallery.app.date_times[&id]
+                .calendar
+                .parts()
+                .part(PartId(key))
+                .unwrap();
+            assert!(ui.tree.set_focus_in(ui.root, nav));
+            assert!(
+                dispatch_gallery_event(&mut gallery, id, &mut ui, gallery_key(KeyCode::Escape))
+                    .0
+                    .consumed
+            );
+            step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+            let schedule = &gallery.app.date_times[&id];
+            assert_eq!(schedule.state.calendar.view(), expected);
+            let grid = schedule.calendar.parts().part(PartId("grid")).unwrap();
+            assert_eq!(ui.tree.focused(), Some(grid));
+            assert!(schedule.calendar.parts().owns(&ui.tree, grid));
+            let semantics = ui.tree.semantic_node(grid).unwrap();
+            assert!(semantics.active_descendant.is_some());
+            if expected == CalendarView::Day {
+                let header = semantics.described_by.unwrap();
+                assert_eq!(ui.tree.parent(header), Some(grid));
+                assert_eq!(semantics.size_of_set, Some(7));
+            } else {
+                assert_eq!(semantics.size_of_set, Some(3));
+            }
+        }
+        Ok(())
     }
 }

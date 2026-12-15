@@ -18,8 +18,10 @@ The calendar data is a generated projection of the CLDR 48.0.0 tables in `fret-f
   start, date bounds, disabled dates, and single or range selection. `DateRange::new` orders its
   two inclusive endpoints. `RejectCrossing` applies to range preview, endpoint eligibility, and
   selection. `DateFilter::Set` and `DateFilter::Interval` support long ranges without probing
-  each day. `MonthGrid::active_date()` identifies the visible, selectable cell that Enter or
-  Space activates. The grid keeps empty column slots at the limits of the civil date type.
+  each day. `MonthGrid::active_date()` identifies the focused cell, including a pending range
+  start. Enter and Space still validate the endpoint against the span limits. Page navigation
+  checks up to 24 candidate pages for an eligible date in the requested direction.
+  The grid keeps empty column slots at the limits of the civil date type.
 - `DatePickerState` uses a `CalendarState` and `DateFormatSpec`. Pass the whole editor draft to
   `input`, `paste`, or `commit_composition`. Enter reports an invalid draft and keeps it editable.
   A valid correction clears the error immediately. Blur commits valid input or restores the
@@ -32,6 +34,7 @@ The calendar data is a generated projection of the CLDR 48.0.0 tables in `fret-f
   to the opposite limit. Slot intervals are anchored at midnight and suggestions honor the
   inclusive time bounds. Completed digit pairs advance in clock order. Backspace restores
   the time before an unfinished pair. Delete resets the segment to its minimum.
+  In 12-hour mode, type a whole meridiem label or enough characters to distinguish the labels.
 
 Both pickers return typed `PickerEdit` intents from `PickerUpdate::edits()`. Each transaction
 retains its Begin baseline through live updates and issues one terminal Commit or Cancel. By
@@ -60,7 +63,7 @@ finds the authored parts for one controller instance.
 
 | Tag | Parts |
 | --- | --- |
-| `calendar` | `grid` contains `week` rows and `day` cells. The official skin links a fixed weekday header row to the scrolling grid with `described_by`. Put optional `previous_month`, `next_month`, `previous_year`, `next_year`, and `drill_up` buttons beside the grid. |
+| `calendar` | `grid` contains `week` rows and `day` cells. The official skin puts its weekday header row first inside `grid` and references it with `described_by`. Put optional `previous_month`, `next_month`, `previous_year`, `next_year`, and `drill_up` buttons beside the grid. |
 | `date_picker` | `input` is a `text_input`. An optional `dialog` can contain a separate calendar component. An optional `trigger` opens the calendar. |
 | `date_field` | `year`, `month`, and `date_day` are required. An optional `error` part describes invalid input. |
 | `time_picker` | `hour` and `minute` are required. Add `second` or `meridiem` for the formats that display them. |

@@ -566,3 +566,160 @@ fn elastic_header_reserves_the_full_hit_area_at_one_and_two_times_in_both_direct
         }
     }
 }
+
+#[test]
+fn studio_inline_rows_emit_typed_selection_and_expose_header_sort_order() {
+    use fret_test::Finder;
+    let source = r#"@fret(1)
+import { DataTable } from "@fret_ui/studio"
+action choose(RowKey) = "choose"
+export component Main() {
+    DataTable(
+        columns: [{ id: 1u64, label: "Keys", numeric: true, sortable: true, sort_direction: .Descending }],
+        rows: [{ id: 9u64, cells: [{ id: 1u64, label: "14", numeric: true }] }],
+    ) {
+        on select(id) => emit choose(id)
+    }
+}
+"#;
+    let blueprint =
+        MemoryFixtureAssets::new(&[("fret.toml", APP_MANIFEST), ("src/main.fret", source)])
+            .with_packages(packages())
+            .load("src/main.fret")
+            .unwrap();
+    let mut ui = FretTester::mount(blueprint, "Main", (300.0, 180.0), &[DATA_TABLE_TAG]).unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    let header = Finder::Role(SemanticsRole::ColumnHeader).find(&ui.snapshot())[0];
+    assert_eq!(
+        ui.tree
+            .semantic_node(header)
+            .unwrap()
+            .properties
+            .unwrap()
+            .sort_direction,
+        Some(SortDirection::Descending)
+    );
+    let row = *Finder::Role(SemanticsRole::Row)
+        .find(&ui.snapshot())
+        .last()
+        .unwrap();
+    assert!(ui.tree.set_focus_in(ui.root(), row));
+    ui.click(&Finder::Id(row), true).unwrap();
+    let actions = ui.take_output().actions;
+    assert!(
+        matches!(
+            actions.as_slice(),
+            [fret_core::UiAction::Trigger {
+                payload: Some(UiValue::U64(9)),
+                ..
+            }]
+        ),
+        "{actions:?}"
+    );
+}
+
+fn studio_fixture(source: &str, size: (f32, f32)) -> FretTester {
+    let blueprint =
+        MemoryFixtureAssets::new(&[("fret.toml", APP_MANIFEST), ("src/main.fret", source)])
+            .with_packages(packages())
+            .load("src/main.fret")
+            .unwrap();
+    let mut ui =
+        FretTester::mount(blueprint, "Main", size, &fret_tooling::standard_tags()).unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    ui
+}
+
+#[test]
+fn studio_compact_track_actions_are_revealed_by_tab() {
+    let mut ui = studio_fixture(
+        r#"@fret(1)
+import { DopeSheet, compact } from "@fret_ui/studio"
+export component Main() {
+    col(w: 1fr, h: 1fr) @theme(apply: compact) {
+        DopeSheet(show_ruler: false, rows: [{ id: "x", label: "Position", top: 0dp, height: 20dp }])
+    }
+}
+"#,
+        (360.0, 120.0),
+    );
+    for label in ["Mute Position", "Lock Position"] {
+        let action = fret_test::Finder::Label(label).find(&ui.snapshot())[0];
+        let cluster = ui.tree.parent(action).unwrap();
+        if label == "Mute Position" {
+            assert_eq!(ui.tree.style(cluster).unwrap().opacity, 0.0);
+        }
+        let stroke = KeyStroke::logical(KeyCode::Tab, Default::default());
+        ui.dispatch(InputEvent::KeyDown {
+            stroke: stroke.clone(),
+            repeat: false,
+        });
+        ui.dispatch(InputEvent::KeyUp { stroke });
+        ui.pump(Duration::ZERO).unwrap();
+        assert_eq!(ui.tree.focused(), Some(action), "{label}");
+        assert_eq!(ui.tree.style(cluster).unwrap().opacity, 1.0);
+        assert!(ui.tree.bounds(action).unwrap().width > 0.0);
+    }
+}
+
+#[test]
+fn studio_split_can_shrink_both_canvases_below_the_scaled_minimum() {
+    let source = |height| {
+        format!(
+            r#"@fret(1)
+import {{ TimelineEditor }} from "@fret_ui/studio"
+export component Main() {{ TimelineEditor(mode: "Split", w: 1100px, h: {height}px) }}
+"#
+        )
+    };
+    let mut ui = studio_fixture(&source(190), (1100.0, 190.0));
+    ui.set_scale_factor(2.0).unwrap();
+    ui.pump_until_settled().unwrap();
+    let divider = fret_test::Finder::Role(SemanticsRole::Splitter).find(&ui.snapshot())[0];
+    let tight = ui.tree.semantic_node(divider).unwrap().numeric.unwrap();
+    assert_eq!(tight.min, tight.max);
+    for key in ["timeline-dope-sheet", "timeline-curve-editor"] {
+        let canvas = keyed(&ui, key);
+        let rect = ui.tree.bounds(canvas).unwrap();
+        assert!(rect.height > 0.0 && rect.height < 128.0, "{rect:?}");
+        assert!(rect.y + rect.height <= 190.0, "{rect:?}");
+    }
+    let mut ui = studio_fixture(&source(650), (1100.0, 650.0));
+    ui.set_scale_factor(2.0).unwrap();
+    ui.pump_until_settled().unwrap();
+    let divider = fret_test::Finder::Role(SemanticsRole::Splitter).find(&ui.snapshot())[0];
+    let range = ui.tree.semantic_node(divider).unwrap().numeric.unwrap();
+    let panel = ui.tree.bounds(ui.tree.parent(divider).unwrap()).unwrap();
+    let available = f64::from(panel.height - ui.tree.bounds(divider).unwrap().height);
+    assert!(
+        (range.min * available - 128.0).abs() < 0.01,
+        "{range:?} {available}"
+    );
+    assert!(((1.0 - range.max) * available - 128.0).abs() < 0.01);
+}
+
+#[test]
+fn studio_auto_empty_grid_forwards_pointer_to_custom_action() {
+    let mut ui = studio_fixture(
+        r#"@fret(1)
+import { AssetGrid } from "@fret_ui/studio"
+action retry() = "retry"
+export component Main() {
+    AssetGrid(view_height: 100dp) {
+        fill empty {
+            row(key: "retry", w: 80dp, h: 24dp, a11y_role: .button, a11y_label: "Retry") {
+                on click => emit retry()
+            }
+        }
+    }
+}
+"#,
+        (300.0, 180.0),
+    );
+    let button = keyed(&ui, "retry");
+    ui.click(&fret_test::Finder::Id(button), true).unwrap();
+    assert!(matches!(
+        ui.take_output().actions.as_slice(),
+        [fret_core::UiAction::Trigger { .. }]
+    ));
+}

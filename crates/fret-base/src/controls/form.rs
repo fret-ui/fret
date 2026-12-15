@@ -3392,6 +3392,9 @@ impl BaseRuntime {
             return false;
         };
         let primary_submit = primary_multiline_submit(tree, editor, input.event);
+        // Enter that confirmed a Field-owned `.enter`/`.session` edit (or another
+        // editor like number, PIN, or collection) commits that field without
+        // simultaneously submitting the whole form.
         let single_line_submit = !input.confirmed_field_edit
             && matches!(input.event, InputEvent::KeyDown { stroke, repeat: false }
                 if matches!(stroke.key, KeyCode::Enter | KeyCode::NumpadEnter) && !stroke.modifiers.shortcut())

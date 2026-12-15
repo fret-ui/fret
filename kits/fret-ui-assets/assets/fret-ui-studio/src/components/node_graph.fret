@@ -119,7 +119,7 @@ export component NodeGraph(
             fill render {
                 GraphSurface(
                     label: title,
-                    description: projection.active_port_name ?? projection.active_descendant_name ?? "",
+                    description: projection.active_port_name ?? projection.active_descendant_name ?? "Tab through nodes. Arrows pan or move selected nodes. Plus and minus zoom, 0 resets zoom.",
                     rejected: rejected,
                 )
             }

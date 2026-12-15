@@ -368,3 +368,27 @@ fn resting_over_a_sibling_expires_even_with_subpixel_jitter() {
     corridor.tick(0.051);
     assert!(!corridor.advance(popup, side, [100.5, 32.0], [101.0, 32.0]));
 }
+
+#[test]
+fn off_axis_corridor_keeps_the_original_apex_cone() {
+    let apex = [100.0, 0.0];
+    let mut corridor = SafeCorridor::new(apex);
+    assert!(corridor.advance(
+        Rect::new(120.0, 100.0, 100.0, 40.0),
+        Some(PlacementSide::Right),
+        apex,
+        [101.0, 6.0]
+    ));
+}
+
+#[test]
+fn horizontal_menubar_slide_does_not_flare_into_sibling_trigger() {
+    let apex = [20.0, 14.0];
+    let mut corridor = SafeCorridor::new(apex);
+    assert!(!corridor.advance(
+        Rect::new(0.0, 30.0, 180.0, 60.0),
+        Some(PlacementSide::Below),
+        apex,
+        [56.0, 14.0]
+    ));
+}

@@ -34,6 +34,14 @@ impl PendingIntent<PendingClosePayload> {
 }
 
 impl Layers {
+    pub(in crate::runtime) fn pending_popup_dismissal(&self) -> Option<DismissAttempt> {
+        self.pending_close
+            .get()
+            .map(|pending| pending.payload.dismissal)
+            .or(self.close_readback)?
+            .attempt
+    }
+
     pub(super) fn modal(&self) -> bool {
         match self.kind {
             ControlKind::Dialog => self.modal,

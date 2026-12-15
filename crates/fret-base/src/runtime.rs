@@ -1554,6 +1554,8 @@ impl BaseRuntime {
         }
         affected.sort_unstable();
         affected.dedup();
+        // A toolbar reads the effective focus modes projected by its children.
+        let mut toolbars = SmallVec::<[_; 2]>::new();
         for id in affected.drain(..) {
             let Some(control) = self.controls.get_mut(id) else {
                 continue;
@@ -1710,17 +1712,25 @@ impl BaseRuntime {
             self.settle_collection_reveals(tree, store, id);
             self.sync_menu_radio(tree, store, id, false);
             self.queue_value_output(id);
+            if self.controls[id].spec.kind == crate::ControlKind::Toolbar {
+                toolbars.push(id);
+                continue;
+            }
             self.project(tree, id);
             if let Behavior::Layers(layers) = &self.controls[id].behavior {
                 layers.sync_modal_exit_bindings(mount, store);
                 self.settle_unavailable_hover(tree, store, id);
             }
         }
+        for id in toolbars {
+            self.project(tree, id);
+        }
         if affected.capacity() > self.affected_controls.capacity() {
             self.affected_controls = affected;
         }
         self.sync_changed_tab_panels(tree, delta);
         self.resume_delegated_menu_closes(tree, store);
+        self.resume_popup_contexts(tree, store);
         self.sync_open_menus(tree, Some(instance));
     }
 

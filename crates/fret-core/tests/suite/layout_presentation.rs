@@ -1185,3 +1185,67 @@ fn rtl_reveal_aligns_to_the_scrollports_logical_edges() {
     assert!(tree.scroll_into_view_aligned(root, item, [End, Nearest]));
     assert_eq!(tree.visual_bounds(item).unwrap().x, port.x);
 }
+
+#[test]
+fn sticky_reveal_corrects_newly_pinned_edges_and_only_overlapping_columns() {
+    use fret_core::layout::RevealAlignment::{End, Nearest, Start};
+    for (top, right_column, expected) in
+        [(true, false, 40.0), (false, false, 60.0), (true, true, 0.0)]
+    {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            fixed(200.0, 120.0).with(|s| {
+                s.overflow_y = Overflow::Scroll;
+                s.flex_direction = FlexDirection::Column;
+            }),
+        );
+        let band = fixed(100.0, 40.0).with(|s| {
+            s.position = Position::Sticky;
+            if top {
+                s.inset.top = Length::Px(0.0);
+            } else {
+                s.inset.bottom = Length::Px(0.0);
+            }
+        });
+        if top {
+            tree.spawn_child(root, NodeKind::Box, band.clone()).unwrap();
+        }
+        tree.spawn_child(
+            root,
+            NodeKind::Box,
+            fixed(200.0, if top { 160.0 } else { 200.0 }),
+        )
+        .unwrap();
+        let row = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                fixed(200.0, 20.0).with(|s| s.flex_direction = FlexDirection::Row),
+            )
+            .unwrap();
+        let left = tree
+            .spawn_child(row, NodeKind::Box, fixed(100.0, 20.0))
+            .unwrap();
+        let right = tree
+            .spawn_child(row, NodeKind::Box, fixed(100.0, 20.0))
+            .unwrap();
+        let target = if right_column { right } else { left };
+        tree.spawn_child(root, NodeKind::Box, fixed(200.0, 200.0))
+            .unwrap();
+        if !top {
+            tree.spawn_child(root, NodeKind::Box, band).unwrap();
+        }
+        tree.layout(pass());
+        assert_eq!(tree.visual_bounds(target).unwrap().y, 200.0);
+        if !top || right_column {
+            assert!(tree.set_scroll_offset(root, [0.0, if top { 80.0 } else { 340.0 }]));
+        }
+        assert!(tree.scroll_into_view_aligned(
+            root,
+            target,
+            [Nearest, if top { Start } else { End }]
+        ));
+        assert_eq!(tree.visual_bounds(target).unwrap().y, expected);
+    }
+}

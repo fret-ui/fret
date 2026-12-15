@@ -2,7 +2,7 @@
 
 use fret_core::{
     EditSession, KeyCode, Modifiers, NavDirection, SeatId, TransactionId, TransactionSink,
-    behaviors::SelectionOp,
+    behaviors::{SeatSelectionCursor, SelectionOp},
 };
 use fret_render::Rect;
 use rustc_hash::FxHashSet;
@@ -14,8 +14,8 @@ use crate::{
 };
 
 use super::{
-    DragKey, EditKind, Gesture, SelectionTarget, TimelineCancel, TimelineController, TimelinePane,
-    key_extent,
+    DragKey, EditKind, Gesture, SelectionTarget, SnapshotSelection, TimelineCancel,
+    TimelineController, TimelinePane, key_extent,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -33,6 +33,8 @@ pub enum TimelineKeyOutcome<Receipt> {
     Handled,
     Cancelled(TimelineCancel),
     Playhead(f64),
+    /// Request a play/pause change from the host transport.
+    TogglePlayback,
     Framed,
     Copied(usize),
     Committed(Receipt),
@@ -68,11 +70,48 @@ impl TimelineController {
             };
             return Ok(cancelled.map_or(Outcome::Ignored, Outcome::Cancelled));
         }
-        if self.session.is_active() || input.modifiers.alt {
+        if self.session.is_active() {
             return Ok(Outcome::Ignored);
         }
         let primary = input.modifiers.ctrl || input.modifiers.meta;
+        let exact_primary = (input.modifiers.ctrl ^ input.modifiers.meta)
+            && !input.modifiers.shift
+            && !input.modifiers.alt;
+        if input.modifiers.alt {
+            if primary || input.modifiers.shift {
+                return Ok(Outcome::Ignored);
+            }
+            let forward = match input.key {
+                KeyCode::Arrow(NavDirection::Left) => false,
+                KeyCode::Arrow(NavDirection::Right) => true,
+                _ => return Ok(Outcome::Ignored),
+            };
+            let next = self
+                .pane_tracks(input.pane, input.bounds)
+                .filter_map(|track| track.adjacent_key_time(self.playhead, forward))
+                .reduce(if forward { f64::min } else { f64::max });
+            return Ok(next.map_or(Outcome::Handled, |time| self.seek_outcome(time)));
+        }
         let receipt = match input.key {
+            KeyCode::Character(key) if exact_primary && key.eq_ignore_ascii_case("a") => {
+                self.select_editable_keys(input);
+                return Ok(Outcome::Handled);
+            }
+            KeyCode::Character(key) if exact_primary && key.eq_ignore_ascii_case("x") => {
+                let mut keys = self.selected_keys();
+                if input.pane == TimelinePane::CurveEditor {
+                    keys.retain(|key| self.snapshot.tracks[key.track].curve().is_some());
+                }
+                if keys.is_empty() {
+                    return Ok(Outcome::Handled);
+                }
+                let payload = self.copy_payload(&keys)?;
+                let receipt = self.delete_in_pane(input.seat, input.pane, sink)?;
+                if receipt.is_some() {
+                    self.clipboard = payload;
+                }
+                receipt
+            }
             KeyCode::Character(key) if primary && key.eq_ignore_ascii_case("d") => {
                 self.duplicate_selected_keys(input.seat, sink)?
             }
@@ -88,7 +127,16 @@ impl TimelineController {
                 self.paste_keys(input.seat, sink)?
             }
             _ if primary => return Ok(Outcome::Ignored),
-            KeyCode::Backspace | KeyCode::Delete => self.delete_selected_keys(sink)?,
+            KeyCode::Space => return Ok(Outcome::TogglePlayback),
+            KeyCode::Character(key) if matches!(key.as_str(), "+" | "=" | "-") => {
+                let x = self.time_axis.time_to_screen(self.playhead);
+                self.time_axis
+                    .zoom_at(x, if key == "-" { 0.8 } else { 1.25 });
+                return Ok(Outcome::Handled);
+            }
+            KeyCode::Backspace | KeyCode::Delete => {
+                self.delete_in_pane(input.seat, input.pane, sink)?
+            }
             KeyCode::Insert => self.insert_at_playhead(input.seat, sink)?,
             KeyCode::Character(key) if key.eq_ignore_ascii_case("i") => {
                 self.insert_at_playhead(input.seat, sink)?
@@ -125,6 +173,49 @@ impl TimelineController {
             _ => return Ok(Outcome::Ignored),
         };
         Ok(receipt.map_or(Outcome::Handled, Outcome::Committed))
+    }
+
+    fn pane_tracks(
+        &self,
+        pane: TimelinePane,
+        bounds: Rect,
+    ) -> impl Iterator<Item = &TimelineTrack> {
+        let rows = match pane {
+            TimelinePane::DopeSheet => std::borrow::Cow::Borrowed(self.snapshot.rows.as_slice()),
+            TimelinePane::CurveEditor => std::borrow::Cow::Owned(
+                self.curve_editor(bounds, self.curve_row_height(bounds))
+                    .track_indices(),
+            ),
+        };
+        (0..rows.len()).map(move |i| &self.snapshot.tracks[rows[i]])
+    }
+
+    fn select_editable_keys(&mut self, input: TimelineKeyInput<'_>) {
+        // Resolve the pane before mutating selection, since it also controls curve visibility.
+        let order: Vec<_> = self
+            .pane_tracks(input.pane, input.bounds)
+            .filter(|track| !track.locked)
+            .flat_map(|track| {
+                track
+                    .key_ids()
+                    .map(|key| TimelineSelectId::Key(track.id, key))
+            })
+            .collect();
+        let anchor = order.first().copied();
+        let topology = SnapshotSelection {
+            snapshot: &self.snapshot,
+            order: order.into(),
+        };
+        self.selection
+            .select_all(&topology, &mut self.selection_delta);
+        self.selection.set_cursor(
+            input.seat,
+            SeatSelectionCursor {
+                anchor,
+                range_head: anchor,
+            },
+        );
+        self.invalidate_selected_rows();
     }
 
     pub fn clipboard(&self) -> &TimelineClipboard {
@@ -180,13 +271,33 @@ impl TimelineController {
         &mut self,
         sink: &mut S,
     ) -> Result<Option<S::Receipt>, TimelineCommandError<S::Rejection>> {
+        self.delete_selected_keys_for_seat(SeatId::PRIMARY, sink)
+    }
+
+    pub fn delete_selected_keys_for_seat<S: TransactionSink<TimelineTransaction>>(
+        &mut self,
+        seat: SeatId,
+        sink: &mut S,
+    ) -> Result<Option<S::Receipt>, TimelineCommandError<S::Rejection>> {
+        self.delete_in_pane(seat, TimelinePane::DopeSheet, sink)
+    }
+
+    fn delete_in_pane<S: TransactionSink<TimelineTransaction>>(
+        &mut self,
+        seat: SeatId,
+        pane: TimelinePane,
+        sink: &mut S,
+    ) -> Result<Option<S::Receipt>, TimelineCommandError<S::Rejection>> {
         self.ensure_idle()?;
         let mut keys: Vec<_> = self
             .selection
             .iter()
             .filter_map(|&id| {
                 if let TimelineSelectId::Key(track, key) = id {
-                    self.editable_track(track).map(|index| (index, key))
+                    let index = self.editable_track(track)?;
+                    (pane == TimelinePane::DopeSheet
+                        || self.snapshot.tracks[index].curve().is_some())
+                    .then_some((index, key))
                 } else {
                     None
                 }
@@ -197,7 +308,7 @@ impl TimelineController {
         }
         keys.sort_unstable_by_key(|&(track, _)| track);
         let id = self.begin_structural(
-            SeatId::PRIMARY,
+            seat,
             TimelineEdit::DeleteKeys,
             keys.iter().map(|&(track, _)| track),
         );
@@ -388,18 +499,7 @@ impl TimelineController {
             }
             self.visible_key(id)
         }));
-        selected.or_else(|| match pane {
-            TimelinePane::DopeSheet => track_extent(
-                self.snapshot
-                    .rows
-                    .iter()
-                    .map(|&index| &self.snapshot.tracks[index]),
-            ),
-            TimelinePane::CurveEditor => track_extent(
-                self.curve_editor(bounds, self.curve_row_height(bounds))
-                    .tracks(),
-            ),
-        })
+        selected.or_else(|| track_extent(self.pane_tracks(pane, bounds)))
     }
 
     fn frame_keys(&mut self, pane: TimelinePane, bounds: Rect) -> bool {

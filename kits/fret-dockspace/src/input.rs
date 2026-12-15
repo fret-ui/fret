@@ -4,15 +4,17 @@ use std::time::Duration;
 
 use dockspace::{
     CloseOutcome, CloseScope, DesktopDragInput, DockEffect, DockError, Dockspace, DragModifiers,
-    DragSource, DragUpdate, FloatingId, ItemId, LayoutMetrics, LogicalPoint, NodeId, SurfaceId,
-    TabKey,
+    DragSource, DragUpdate, FloatingId, ItemId, LayoutMetrics, LogicalPoint, NodeId,
+    SplitterAdjustment, SplitterId, SurfaceId, TabKey,
 };
 use dockspace_chrome::TabStripHit;
-use fret_core::{InputDeviceId, PointerButton, PointerId};
+use fret_core::{
+    InputDeviceId, KeyCode, NavDirection, PointerButton, PointerId, SeatId, input::GestureSlop,
+};
 
 use crate::{DockChromeState, PanePlacement, PointerClearance, SolvedSurface, SurfaceHit};
 
-const DRAG_THRESHOLD_PX: f64 = 4.0;
+const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(500);
 const TAB_SCROLL_STEP_PX: f64 = 120.0;
 
 /// The last known placement and local position for an exact pointer's captured pane.
@@ -96,7 +98,10 @@ impl PendingDrag {
 #[derive(Debug, Default)]
 pub struct DockInputController {
     pending_drag: Option<PendingDrag>,
-    primary_press: bool,
+    primary_press: Option<(SeatId, DockPointerButton)>,
+    pressed_close: Option<(SurfaceId, TabPress)>,
+    splitter_click: Option<SplitterClick>,
+    slop: f64,
     middle_press: Option<MiddlePress>,
     last_drag_update: Option<DragUpdate>,
 }
@@ -120,6 +125,91 @@ impl From<PointerButton> for DockPointerButton {
     }
 }
 
+/// A host-timed down edge. Untimed button inputs support single gestures only.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DockPress {
+    edge: DockPointerButton,
+    seat: SeatId,
+    time: Option<Duration>,
+    slop: f64,
+}
+
+impl DockPress {
+    pub fn new(edge: impl Into<DockPointerButton>, seat: SeatId, time: Duration) -> Self {
+        Self {
+            seat,
+            time: Some(time),
+            ..Self::from(edge.into())
+        }
+    }
+
+    /// Supply the result of `UiTree::gesture_slop` for the pressed pointer.
+    pub fn with_slop(mut self, slop: f32) -> Self {
+        if slop.is_finite() && slop >= 0.0 {
+            self.slop = slop.into();
+        }
+        self
+    }
+}
+
+impl From<DockPointerButton> for DockPress {
+    fn from(edge: DockPointerButton) -> Self {
+        let defaults = GestureSlop::default();
+        let slop = if matches!(edge.pointer, PointerId::Touch(_)) {
+            defaults.touch
+        } else {
+            defaults.mouse
+        };
+        Self {
+            edge,
+            seat: SeatId::PRIMARY,
+            time: None,
+            slop: slop.into(),
+        }
+    }
+}
+
+/// A bare motion timestamp belongs only to the primary seat's default mouse.
+impl From<Duration> for DockPress {
+    fn from(time: Duration) -> Self {
+        Self::new(PointerButton::Primary, SeatId::PRIMARY, time)
+    }
+}
+
+impl From<PointerButton> for DockPress {
+    fn from(button: PointerButton) -> Self {
+        Self::from(DockPointerButton::from(button))
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SplitterClick {
+    surface: SurfaceId,
+    splitter: SplitterId,
+    press: DockPress,
+    point: LogicalPoint,
+}
+
+impl SplitterClick {
+    fn near(self, point: LogicalPoint) -> bool {
+        (self.point.x() - point.x()).hypot(self.point.y() - point.y()) <= self.press.slop
+    }
+
+    fn follows(self, first: Self) -> bool {
+        self.surface == first.surface
+            && self.splitter == first.splitter
+            && self.press.edge == first.press.edge
+            && self.press.seat == first.press.seat
+            && first.near(self.point)
+            && self
+                .press
+                .time
+                .zip(first.press.time)
+                .and_then(|(now, then)| now.checked_sub(then))
+                .is_some_and(|elapsed| elapsed <= DOUBLE_CLICK_INTERVAL)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct TabPress {
     tabs_node: NodeId,
@@ -128,7 +218,7 @@ struct TabPress {
 
 #[derive(Debug, Clone, Copy)]
 struct MiddlePress {
-    owner: DockPointerButton,
+    owner: (SeatId, DockPointerButton),
     surface: SurfaceId,
     tab: Option<TabPress>,
 }
@@ -139,12 +229,20 @@ impl DockInputController {
     }
 
     pub fn has_active_gesture(&self, dock: &Dockspace) -> bool {
-        self.primary_press || dock.has_active_gesture()
+        self.primary_press.is_some() || dock.has_active_gesture()
     }
 
-    /// Handles a pointer button press on `surface`.
-    /// Primary and middle presses routed to [`PointerRoute::Dock`] own their continuation.
-    /// The host retains the physical press and forwards its move, release or cancel.
+    /// A consumed click need not own a continuation (for example, strip scrolling).
+    pub fn owns_press(&self, press: impl Into<DockPress>) -> bool {
+        let press = press.into();
+        let owner = (press.seat, press.edge);
+        self.primary_press == Some(owner)
+            || self
+                .middle_press
+                .is_some_and(|middle| middle.owner == owner)
+    }
+
+    /// Handles a press. Retain the continuation only when `owns_press` returns true.
     #[allow(clippy::too_many_arguments)]
     pub fn pointer_down(
         &mut self,
@@ -152,11 +250,12 @@ impl DockInputController {
         chrome: &mut DockChromeState,
         surface: &SolvedSurface,
         point: LogicalPoint,
-        button: impl Into<DockPointerButton>,
+        button: impl Into<DockPress>,
         clearance: PointerClearance,
         metrics: &dyn LayoutMetrics,
     ) -> Result<(PointerRoute, DockInputOutcome), DockError> {
-        let edge = button.into();
+        let press = button.into();
+        let edge = press.edge;
         let button = edge.button;
         if button == PointerButton::Middle && self.middle_press.is_some() {
             return Ok((PointerRoute::Blocked, DockInputOutcome::default()));
@@ -189,7 +288,7 @@ impl DockInputController {
                 }
                 hit if button == PointerButton::Middle => {
                     self.middle_press = Some(MiddlePress {
-                        owner: edge,
+                        owner: (press.seat, edge),
                         surface: surface.surface(),
                         tab: tab_press(hit),
                     });
@@ -198,11 +297,13 @@ impl DockInputController {
                 _ => Ok((PointerRoute::Dock, outcome)),
             };
         }
-        if self.primary_press && !matches!(hit, SurfaceHit::Pane { .. } | SurfaceHit::PopupBackdrop)
+        if self.primary_press.is_some()
+            && !matches!(hit, SurfaceHit::Pane { .. } | SurfaceHit::PopupBackdrop)
         {
             return Ok((PointerRoute::Blocked, outcome));
         }
 
+        let previous = self.splitter_click.take();
         let sid = surface.surface();
         let layout = surface.layout();
         if let Some(fid) = hit.background_floating() {
@@ -210,14 +311,7 @@ impl DockInputController {
         }
         let routed: Result<_, DockError> = match hit {
             SurfaceHit::PopupRow { tabs_node, key } => {
-                let changed = dock.select_tab(tabs_node, key)?;
-                if !changed && let Some(strip) = surface.strip(tabs_node) {
-                    chrome.ensure_tab_visible(tabs_node, key, strip);
-                }
-                chrome.close_popup();
-                outcome.repaint = true;
-                outcome.take_effects(dock);
-                outcome.focus_item = outcome.focus_item.or_else(|| key.item());
+                select_popup_tab(dock, chrome, surface, tabs_node, key, &mut outcome)?;
                 Ok((PointerRoute::Dock, outcome))
             }
             SurfaceHit::PopupBody { .. } => Ok((PointerRoute::Dock, outcome)),
@@ -314,10 +408,26 @@ impl DockInputController {
             }
             SurfaceHit::Splitter { id, .. } => {
                 chrome.close_popup();
-                if dock
+                let click = SplitterClick {
+                    surface: sid,
+                    splitter: id,
+                    press,
+                    point,
+                };
+                if previous.is_some_and(|first| click.follows(first)) {
+                    outcome.repaint |= dock.adjust_splitter(
+                        sid,
+                        id,
+                        SplitterAdjustment::Equalize { all: false },
+                        layout.bounds,
+                        layout.direction,
+                        metrics,
+                    )?;
+                } else if dock
                     .begin_splitter_resize(sid, id, point, layout.bounds, layout.direction, metrics)
                     .is_ok()
                 {
+                    self.splitter_click = Some(click);
                     outcome.repaint = true;
                     outcome.manipulating = true;
                 }
@@ -355,7 +465,8 @@ impl DockInputController {
                     Ok((PointerRoute::Dock, outcome))
                 }
                 TabStripHit::TabClose(key) => {
-                    close_tab_key(dock, chrome, key, &mut outcome)?;
+                    self.pressed_close = Some((sid, TabPress { tabs_node, key }));
+                    outcome.manipulating = true;
                     Ok((PointerRoute::Dock, outcome))
                 }
                 TabStripHit::ScrollBackward => {
@@ -364,7 +475,7 @@ impl DockInputController {
                         outcome.repaint |=
                             chrome.scroll_tab_strip(tabs_node, -TAB_SCROLL_STEP_PX, strip);
                     }
-                    Ok((PointerRoute::Blocked, outcome))
+                    Ok((PointerRoute::Dock, outcome))
                 }
                 TabStripHit::ScrollForward => {
                     chrome.close_popup();
@@ -372,7 +483,7 @@ impl DockInputController {
                         outcome.repaint |=
                             chrome.scroll_tab_strip(tabs_node, TAB_SCROLL_STEP_PX, strip);
                     }
-                    Ok((PointerRoute::Blocked, outcome))
+                    Ok((PointerRoute::Dock, outcome))
                 }
                 TabStripHit::OverflowMenu => {
                     if chrome.open_popup_node() == Some(tabs_node) {
@@ -421,8 +532,9 @@ impl DockInputController {
             )),
         };
         let (route, outcome) = routed?;
-        if route == PointerRoute::Dock {
-            self.primary_press = true;
+        if outcome.manipulating {
+            self.primary_press = Some((press.seat, edge));
+            self.slop = press.slop;
         }
         Ok((route, outcome))
     }
@@ -436,10 +548,10 @@ impl DockInputController {
         surface: &SolvedSurface,
         point: LogicalPoint,
         modifiers: DragModifiers,
-        now: Duration,
+        sample: impl Into<DockPress>,
         metrics: &dyn LayoutMetrics,
     ) -> Result<DockInputOutcome, DockError> {
-        self.pointer_move_on_desktop(dock, surface, point, modifiers, now, metrics, None)
+        self.pointer_move_on_desktop(dock, surface, point, modifiers, sample, metrics, None)
     }
 
     /// Advances the same gesture using a desktop observation supplied by a native host.
@@ -450,15 +562,20 @@ impl DockInputController {
         surface: &SolvedSurface,
         point: LogicalPoint,
         modifiers: DragModifiers,
-        now: Duration,
+        sample: impl Into<DockPress>,
         metrics: &dyn LayoutMetrics,
         desktop: Option<DesktopDragInput>,
     ) -> Result<DockInputOutcome, DockError> {
         let mut outcome = DockInputOutcome::default();
+        let sample = sample.into();
+        if self.primary_press != Some((sample.seat, sample.edge)) {
+            return Ok(outcome);
+        }
+        let now = sample.time.unwrap_or_default();
         if let Some(pending) = self.pending_drag {
             let origin = pending.origin();
             let dist = (point.x() - origin.x()).hypot(point.y() - origin.y());
-            if dist < DRAG_THRESHOLD_PX {
+            if dist < self.slop {
                 outcome.manipulating = true;
                 return Ok(outcome);
             }
@@ -482,6 +599,7 @@ impl DockInputController {
                         )
                         .is_err()
                     {
+                        self.primary_press = None;
                         return Ok(outcome);
                     }
                 }
@@ -494,6 +612,7 @@ impl DockInputController {
                         .begin_drag(DragSource::Tabs(tabs_node), grab_offset, None)
                         .is_err()
                     {
+                        self.primary_press = None;
                         return Ok(outcome);
                     }
                 }
@@ -511,7 +630,7 @@ impl DockInputController {
                         dock.begin_floating_move(sid, floating, origin).is_ok()
                     };
                     if !started {
-                        self.primary_press = false;
+                        self.primary_press = None;
                         return Ok(outcome);
                     }
                 }
@@ -520,29 +639,15 @@ impl DockInputController {
 
         if dock.is_resizing() {
             let changed = dock.update_resize(point, metrics)?;
+            self.splitter_click
+                .take_if(|click| changed || !click.near(point));
             outcome.repaint = changed;
             outcome.manipulating = true;
             return Ok(outcome);
         }
 
         if dock.is_dragging() {
-            let layout = surface.layout();
-            let tab_point = desktop.as_ref().map_or(Some(point), |desktop| {
-                desktop.hovered_local_pos.filter(|_| {
-                    desktop.hovered_surface == Some(surface.surface())
-                        && !desktop.over_foreign_window
-                })
-            });
-            let update = DragUpdate {
-                surface: Some(surface.surface()),
-                local_pos: Some(point),
-                surface_bounds: Some(layout.bounds),
-                direction: layout.direction,
-                tab_slot: tab_point.and_then(|point| surface.tab_drop_slot_at(point)),
-                modifiers,
-                now,
-                desktop,
-            };
+            let update = drag_update(surface, point, modifiers, now, desktop);
             let _ = dock.update_drag(&update, metrics)?;
             self.last_drag_update = Some(update);
             outcome.repaint = true;
@@ -560,33 +665,55 @@ impl DockInputController {
         chrome: &mut DockChromeState,
         surface: &SolvedSurface,
         point: LogicalPoint,
-        button: impl Into<DockPointerButton>,
+        button: impl Into<DockPress>,
         metrics: &dyn LayoutMetrics,
     ) -> Result<DockInputOutcome, DockError> {
         let mut outcome = DockInputOutcome::default();
-        let edge = button.into();
+        let sample = button.into();
+        let edge = sample.edge;
+        let owner = (sample.seat, edge);
         let button = edge.button;
         if button == PointerButton::Middle {
-            if let Some(press) = self.middle_press.take_if(|press| press.owner == edge)
+            if let Some(press) = self.middle_press.take_if(|press| press.owner == owner)
                 && press.surface == surface.surface()
                 && let Some(tab) = press.tab
                 && surface.hit_test(point).and_then(tab_press) == Some(tab)
             {
-                close_tab_key(dock, chrome, tab.key, &mut outcome)?;
+                close_tab_key(dock, chrome, press.surface, tab, &mut outcome)?;
             }
             return Ok(outcome);
         }
-        if button != PointerButton::Primary || !self.primary_press {
+        if self.primary_press != Some(owner) {
             return Ok(outcome);
         }
-        self.primary_press = false;
+        self.primary_press = None;
+        if let Some((sid, pressed)) = self.pressed_close.take() {
+            if sid == surface.surface()
+                && let Some(SurfaceHit::TabStrip {
+                    tabs_node,
+                    hit: TabStripHit::TabClose(key),
+                    ..
+                }) = surface.hit_test(point)
+                && pressed == (TabPress { tabs_node, key })
+            {
+                close_tab_key(dock, chrome, sid, pressed, &mut outcome)?;
+            }
+            return Ok(outcome);
+        }
+        self.splitter_click
+            .take_if(|click| !click.near(point) || click.surface != surface.surface());
         if self.pending_drag.take().is_some() {
             return Ok(outcome);
         }
         if dock.is_resizing() {
-            if let Err(error) = dock.update_resize(point, metrics) {
-                dock.cancel_resize();
-                return Err(error);
+            match dock.update_resize(point, metrics) {
+                Ok(true) => self.splitter_click = None,
+                Ok(false) => {}
+                Err(error) => {
+                    self.splitter_click = None;
+                    dock.cancel_resize();
+                    return Err(error);
+                }
             }
             outcome.repaint = dock.commit_resize()?;
             return Ok(outcome);
@@ -600,10 +727,14 @@ impl DockInputController {
                     (last.modifiers, last.now, last.desktop.filter(|_| current))
                 },
             );
-            let update = self
-                .pointer_move_on_desktop(dock, surface, point, modifiers, now, metrics, desktop);
-            self.last_drag_update = None;
-            if let Err(error) = update {
+            let update = drag_update(
+                surface,
+                point,
+                modifiers,
+                sample.time.unwrap_or(now),
+                desktop,
+            );
+            if let Err(error) = dock.update_drag(&update, metrics) {
                 dock.cancel_drag();
                 return Err(error);
             }
@@ -679,30 +810,160 @@ impl DockInputController {
     ) {
         if self.middle_press.is_some_and(|press| {
             press.surface == surface
-                && press.owner.device == device
-                && press.owner.pointer == pointer
+                && press.owner.1.device == device
+                && press.owner.1.pointer == pointer
         }) {
             self.middle_press = None;
         }
     }
 
-    /// Cancels all pending and active dock gestures and closes any overflow popup.
-    /// Call on pointer cancellation or window blur.
-    pub fn cancel(&mut self, dock: &mut Dockspace, chrome: &mut DockChromeState) -> bool {
+    /// Cancel only the specified continuation. Other pointers and popup state are independent.
+    pub fn cancel_pointer(&mut self, dock: &mut Dockspace, press: impl Into<DockPress>) -> bool {
+        let press = press.into();
+        let owner = (press.seat, press.edge);
+        if self
+            .middle_press
+            .take_if(|middle| middle.owner == owner)
+            .is_some()
+        {
+            return true;
+        }
+        if self.primary_press != Some(owner) {
+            return false;
+        }
+        self.cancel_primary(dock);
+        true
+    }
+
+    fn cancel_primary(&mut self, dock: &mut Dockspace) {
+        self.primary_press = None;
         self.pending_drag = None;
         self.last_drag_update = None;
-        let had = std::mem::take(&mut self.primary_press)
-            | self.middle_press.take().is_some()
-            | dock.has_active_gesture();
+        self.splitter_click = None;
+        self.pressed_close = None;
         dock.cancel_all_gestures();
-        let closed_popup = chrome.close_popup();
-        had || closed_popup
+    }
+
+    /// Cancels all pending and active dock gestures and closes any overflow popup.
+    /// Call on window blur or global teardown.
+    pub fn cancel(&mut self, dock: &mut Dockspace, chrome: &mut DockChromeState) -> bool {
+        let had = self.has_active_gesture(dock) || self.middle_press.is_some();
+        self.middle_press = None;
+        self.cancel_primary(dock);
+        chrome.close_popup() || had
+    }
+
+    /// Routes a key down. `None` lets the focused pane handle the key.
+    pub fn handle_key(
+        &mut self,
+        dock: &mut Dockspace,
+        chrome: &mut DockChromeState,
+        surface: &SolvedSurface,
+        seat: SeatId,
+        key: &KeyCode,
+    ) -> Result<Option<DockInputOutcome>, DockError> {
+        let mut outcome = DockInputOutcome::default();
+        if *key == KeyCode::Escape {
+            if self.primary_press.is_some_and(|owner| owner.0 == seat) {
+                self.cancel_primary(dock);
+                outcome.repaint = true;
+            }
+            outcome.repaint |= self
+                .middle_press
+                .take_if(|press| press.owner.0 == seat)
+                .is_some();
+            outcome.repaint |= chrome.close_popup();
+            return Ok(outcome.repaint.then_some(outcome));
+        }
+        let Some(popup) = surface
+            .popup()
+            .filter(|p| chrome.open_popup_node() == Some(p.tabs_node))
+        else {
+            return Ok(None);
+        };
+        let rows = &popup.menu.rows;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let current = chrome
+            .popup_cursor()
+            .and_then(|key| rows.iter().position(|row| row.key == key))
+            .or_else(|| rows.iter().position(|row| row.selected))
+            .unwrap_or(0);
+        let index = match key {
+            KeyCode::Home => 0,
+            KeyCode::End => rows.len() - 1,
+            KeyCode::Arrow(NavDirection::Down | NavDirection::Right) => (current + 1) % rows.len(),
+            KeyCode::Arrow(NavDirection::Up | NavDirection::Left) => {
+                current.checked_sub(1).unwrap_or(rows.len() - 1)
+            }
+            KeyCode::Enter | KeyCode::NumpadEnter => {
+                select_popup_tab(
+                    dock,
+                    chrome,
+                    surface,
+                    popup.tabs_node,
+                    rows[current].key,
+                    &mut outcome,
+                )?;
+                return Ok(Some(outcome));
+            }
+            _ => return Ok(None),
+        };
+        chrome.focus_popup_row(&popup.menu, index);
+        outcome.repaint = true;
+        Ok(Some(outcome))
     }
 
     /// Polls native dwell-to-activate-tab timers during active drags.
     pub fn poll_timers(&mut self, dock: &mut Dockspace, now: Duration) -> bool {
         dock.poll_timers(now)
     }
+}
+
+fn drag_update(
+    surface: &SolvedSurface,
+    point: LogicalPoint,
+    modifiers: DragModifiers,
+    now: Duration,
+    desktop: Option<DesktopDragInput>,
+) -> DragUpdate {
+    let layout = surface.layout();
+    let tab_point = desktop.as_ref().map_or(Some(point), |desktop| {
+        desktop.hovered_local_pos.filter(|_| {
+            desktop.hovered_surface == Some(surface.surface()) && !desktop.over_foreign_window
+        })
+    });
+    DragUpdate {
+        surface: Some(surface.surface()),
+        local_pos: Some(point),
+        surface_bounds: Some(layout.bounds),
+        direction: layout.direction,
+        tab_slot: tab_point.and_then(|point| surface.tab_drop_slot_at(point)),
+        modifiers,
+        now,
+        desktop,
+    }
+}
+
+fn select_popup_tab(
+    dock: &mut Dockspace,
+    chrome: &mut DockChromeState,
+    surface: &SolvedSurface,
+    tabs_node: NodeId,
+    key: TabKey,
+    outcome: &mut DockInputOutcome,
+) -> Result<(), DockError> {
+    if !dock.select_tab(tabs_node, key)?
+        && let Some(strip) = surface.strip(tabs_node)
+    {
+        chrome.ensure_tab_visible(tabs_node, key, strip);
+    }
+    chrome.close_popup();
+    outcome.repaint = true;
+    outcome.take_effects(dock);
+    outcome.focus_item = outcome.focus_item.or_else(|| key.item());
+    Ok(())
 }
 
 fn tab_press(hit: SurfaceHit) -> Option<TabPress> {
@@ -797,11 +1058,20 @@ pub fn activate_tab(dock: &mut Dockspace, item: ItemId) -> Result<bool, DockErro
 fn close_tab_key(
     dock: &mut Dockspace,
     chrome: &mut DockChromeState,
-    key: TabKey,
+    surface: SurfaceId,
+    tab: TabPress,
     outcome: &mut DockInputOutcome,
 ) -> Result<(), DockError> {
+    // The presented hit map can outlive a document mutation between down and up.
+    if !dock
+        .tabs_members(tab.tabs_node)
+        .is_some_and(|members| members.iter().any(|m| m.key == tab.key && m.visible))
+        || !dock.focusable_tabs_nodes(surface).contains(&tab.tabs_node)
+    {
+        return Ok(());
+    }
     outcome.repaint |= chrome.close_popup();
-    let scope = match key {
+    let scope = match tab.key {
         TabKey::Item(item) => CloseScope::Item(item),
         TabKey::Layout(node) => CloseScope::Node(node),
     };

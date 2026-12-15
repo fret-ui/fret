@@ -173,31 +173,6 @@ export component CalendarBody(
                 icon($Icons.chevron_right, size: 12dp, mirror_rtl: true, a11y: .decorative)
             }
         }
-        // Keep column labels visible while the date rows scroll.
-        if len(view.weekdays) > 0 {
-            col(w: 100%, role: .table) {
-                grid &weekdays(
-                    w: 100%,
-                    cols: [1fr, 1fr, 1fr, 1fr, 1fr, 1fr, 1fr],
-                    gap: 2dp,
-                    role: .row,
-                ) {
-                    for weekday in view.weekdays key weekday.full {
-                        text(
-                            weekday.short,
-                            w: 100%,
-                            truncate: true,
-                            text_align: .center,
-                            font_size: $AppTokens.font.size_xs,
-                            color: $AppTokens.text.muted,
-                            role: .columnheader,
-                            a11y_label: weekday.full,
-                            selectable: false,
-                        )
-                    }
-                }
-            }
-        }
         scroll_view(
             w: 100%,
             h: clamp(0dp, .fit, 288dp),
@@ -215,6 +190,28 @@ export component CalendarBody(
                 autofocus: embedded,
                 focusable: true,
             ) as export part grid: Skin<Paint> {
+                if len(view.weekdays) > 0 {
+                    grid &weekdays(
+                        w: 100%,
+                        cols: [1fr, 1fr, 1fr, 1fr, 1fr, 1fr, 1fr],
+                        gap: 2dp,
+                        role: .row,
+                    ) {
+                        for weekday in view.weekdays key weekday.full {
+                            text(
+                                weekday.short,
+                                w: 100%,
+                                truncate: true,
+                                text_align: .center,
+                                font_size: $AppTokens.font.size_xs,
+                                color: $AppTokens.text.muted,
+                                role: .columnheader,
+                                a11y_label: weekday.full,
+                                selectable: false,
+                            )
+                        }
+                    }
+                }
                 for week in view.rows key week.key {
                     grid(
                         w: 100%,

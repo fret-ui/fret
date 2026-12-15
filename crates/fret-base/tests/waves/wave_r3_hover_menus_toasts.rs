@@ -451,6 +451,8 @@ export component Main() {
 #[test]
 fn context_close_receipt_replays_the_latest_invocation_of_the_same_menu() {
     let mut scene = Scene::new(CONTEXTS, &[("a_open", false.into())]);
+    // Two devices can update the same seat's outstanding invocation.
+    scene.tree.set_pointer_device_seat(MOUSE_A, SECONDARY);
     let [x, y] = scene.point("zone-a");
     scene.click(MOUSE_A, PointerButton::Secondary, [x, y]);
     let open = scene.request("a", true);
@@ -458,6 +460,7 @@ fn context_close_receipt_replays_the_latest_invocation_of_the_same_menu() {
     assert!(scene.opening("panel-a").is_some());
     scene.click(MOUSE_A, PointerButton::Secondary, scene.point("zone-b"));
     let close = scene.request("a", false);
+    assert_eq!(close.seat, SECONDARY);
     assert!(scene.opening("panel-a").is_some());
     let latest = [x - 80.0, y];
     scene.tree.set_pointer_device_seat(MOUSE_B, SECONDARY);
@@ -474,6 +477,32 @@ fn context_close_receipt_replays_the_latest_invocation_of_the_same_menu() {
         .find(|layer| layer.root == panel)
         .unwrap();
     assert_eq!(layer.placement_target, Some(PlacementTarget::Point(latest)));
+}
+
+#[test]
+fn another_seat_cannot_retarget_or_clear_a_pending_context_switch() {
+    for point in [[50.0, 20.0], [600.0, 350.0]] {
+        let mut scene = Scene::new(CONTEXTS, &[("a_open", false.into())]);
+        scene.tree.set_pointer_device_seat(MOUSE_B, SECONDARY);
+        scene.click(MOUSE_A, PointerButton::Secondary, scene.point("zone-a"));
+        let open = scene.request("a", true);
+        scene.accept(open, true, 1);
+        let target = scene.point("zone-b");
+        scene.click(MOUSE_A, PointerButton::Secondary, target);
+        let close = scene.request("a", false);
+        assert_eq!(close.seat, SeatId::PRIMARY);
+        scene.click(MOUSE_B, PointerButton::Secondary, point);
+        scene.accept(close, false, 2);
+        assert!(scene.opening("panel-a").is_none());
+        assert!(scene.opening("panel-b").is_some());
+        assert!(scene.tree.pending_actions().is_empty());
+        let layer = scene
+            .tree
+            .surface_layers(scene.root())
+            .find(|layer| layer.root == scene.node("panel-b"))
+            .unwrap();
+        assert_eq!(layer.placement_target, Some(PlacementTarget::Point(target)));
+    }
 }
 
 const SEATS: &str = r#"@fret(1)

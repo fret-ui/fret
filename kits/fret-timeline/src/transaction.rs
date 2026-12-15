@@ -1,7 +1,7 @@
 //! Atomic proposals for host-owned document and Undo history.
 
 use fret_canvas::{CurveKeyId, CurveTransaction, EditTransaction};
-use fret_core::TransactionId;
+use fret_core::{SeatId, TransactionId};
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 use thiserror::Error;
@@ -47,6 +47,7 @@ pub enum TimelineCommandError<Rejection> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimelineTransaction {
     pub id: TransactionId,
+    seat: SeatId,
     edit: TimelineEdit,
     changes: SmallVec<[TimelineChange; 2]>,
 }
@@ -54,10 +55,21 @@ pub struct TimelineTransaction {
 impl TimelineTransaction {
     pub(crate) fn new(
         id: TransactionId,
+        seat: SeatId,
         edit: TimelineEdit,
         changes: SmallVec<[TimelineChange; 2]>,
     ) -> Self {
-        Self { id, edit, changes }
+        Self {
+            id,
+            seat,
+            edit,
+            changes,
+        }
+    }
+
+    /// The seat that began the edit, retained through delivery to the host.
+    pub fn seat(&self) -> SeatId {
+        self.seat
     }
 
     pub fn edit(&self) -> &TimelineEdit {

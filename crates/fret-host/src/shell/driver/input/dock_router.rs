@@ -11,8 +11,8 @@ use fret_core::{
     CursorIcon, InputEvent, InputResponse, InputSample, Modifiers, PointerButton, PointerId,
 };
 use fret_dockspace::{
-    DockInputOutcome, DockPointerButton, PaneCapture, PointerClearance, PointerRoute, SurfaceHit,
-    dockspace_chrome::TabStripHit,
+    DockInputOutcome, DockPointerButton, DockPress, PaneCapture, PointerClearance, PointerRoute,
+    SurfaceHit, dockspace_chrome::TabStripHit,
 };
 use winit::event_loop::{ActiveEventLoop, DeviceEvents};
 
@@ -167,7 +167,31 @@ pub(super) fn dock_pointer_position(
     }
 }
 
+fn dock_sample(
+    tree: Option<&fret_core::UiTree>,
+    contact: DockContact,
+    button: PointerButton,
+    now: std::time::Duration,
+) -> DockPress {
+    let edge = DockPointerButton {
+        device: contact.0,
+        pointer: contact.1,
+        button,
+    };
+    if let Some(tree) = tree {
+        DockPress::new(edge, tree.pointer_device_seat(contact.0), now)
+            .with_slop(tree.gesture_slop(contact.1))
+    } else {
+        DockPress::new(edge, fret_core::SeatId::PRIMARY, now)
+    }
+}
+
 impl<A: HostApp> Driver<A> {
+    fn dock_input_tree(&self) -> Option<&fret_core::UiTree> {
+        let active = self.session.windows.get(&HostWindowId::PRIMARY)?.active?;
+        self.session.surfaces.get(&active).map(|(ui, _)| &ui.tree)
+    }
+
     pub(in crate::session::driver) fn cancel_dock_pointer(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
@@ -191,6 +215,22 @@ impl<A: HostApp> Driver<A> {
         id: HostWindowId,
         only: Option<DockContact>,
     ) -> bool {
+        let sample = only.map(|contact| {
+            dock_sample(
+                self.dock_input_tree(),
+                contact,
+                PointerButton::Primary,
+                std::time::Duration::ZERO,
+            )
+        });
+        let middle = only.map(|contact| {
+            dock_sample(
+                self.dock_input_tree(),
+                contact,
+                PointerButton::Middle,
+                std::time::Duration::ZERO,
+            )
+        });
         let Some(dock) = self
             .session
             .dock
@@ -199,6 +239,12 @@ impl<A: HostApp> Driver<A> {
         else {
             return false;
         };
+        if let (Some(contact), Some(press)) = (only, sample)
+            && dock.dock_presses.contains(&contact)
+            && !dock.input.owns_press(press)
+        {
+            return false;
+        }
         if only.is_none() || only.is_some_and(|(_, p)| p == PointerId::Mouse) {
             dock.titles.hover = None;
             dock.titles.pressed = None;
@@ -211,14 +257,18 @@ impl<A: HostApp> Driver<A> {
             .collect();
         let matching_middle = dock
             .middle_press
-            .filter(|&source| only.is_none_or(|only| only == source));
+            .filter(|&source| only.is_none_or(|only| only == source))
+            .filter(|_| middle.is_none_or(|sample| dock.middle_input.owns_press(sample)));
         let has_gesture =
             dock.has_active_manipulation() && (only.is_none() || !matching_presses.is_empty());
         let has_popup = only.is_none() && dock.chrome.has_open_popup();
         let cancelled_middle =
             matching_middle.is_some_and(|source| dock.forget_middle_press(source));
         let cancelled = ((has_gesture || has_popup)
-            && dock.input.cancel(&mut dock.dock, &mut dock.chrome))
+            && match sample {
+                Some(press) => dock.input.cancel_pointer(&mut dock.dock, press),
+                None => dock.input.cancel(&mut dock.dock, &mut dock.chrome),
+            })
             || cancelled_middle;
         if has_popup && !dock.chrome.has_open_popup() {
             dock.dismiss_overflow();
@@ -279,8 +329,26 @@ impl<A: HostApp> Driver<A> {
         press: Option<PhysicalPress>,
     ) -> Option<SurfaceId> {
         let id = HostWindowId::PRIMARY;
+        let owner = dock_sample(
+            self.dock_input_tree(),
+            contact,
+            PointerButton::Primary,
+            std::time::Duration::ZERO,
+        );
+        let middle = dock_sample(
+            self.dock_input_tree(),
+            contact,
+            PointerButton::Middle,
+            std::time::Duration::ZERO,
+        );
         let dock = self.session.dock.as_mut()?;
         let button = press.map(|press| press.button);
+        if button.is_none_or(|button| button == PointerButton::Middle)
+            && dock.middle_press == Some(contact)
+            && !dock.middle_input.owns_press(middle)
+        {
+            return None;
+        }
         if let Some(button) = button
             && button != PointerButton::Primary
         {
@@ -292,6 +360,9 @@ impl<A: HostApp> Driver<A> {
                 .map(|capture| capture.placement.item)
                 .or_else(|| dock.hovered.get(&contact).copied())
                 .map(|item| dock.surface(item));
+        }
+        if dock.dock_presses.contains(&contact) && !dock.input.owns_press(owner) {
+            return None;
         }
         if press.is_some_and(|press| dock.physical_presses.get(&contact) != Some(&press)) {
             return None;
@@ -319,8 +390,7 @@ impl<A: HostApp> Driver<A> {
         if button.is_none() {
             dock.forget_middle_press(contact);
         }
-        if dock_press && dock.has_active_manipulation() {
-            dock.input.cancel(&mut dock.dock, &mut dock.chrome);
+        if dock_press && dock.input.cancel_pointer(&mut dock.dock, owner) {
             if self.session.drag.is_empty() && !dock.has_active_manipulation() {
                 event_loop.listen_device_events(DeviceEvents::WhenFocused);
             }
@@ -343,7 +413,24 @@ impl<A: HostApp> Driver<A> {
         let modal = self.session.modal_input_lock();
         let scope = self.session.dock_modal_scope(modal);
         let chrome_blocked = scope.blocks(None);
+        let now = self.session.dock.as_ref()?.input_clock.elapsed();
+        let button = match *event {
+            InputEvent::PointerDown { button, .. } | InputEvent::PointerUp { button, .. } => button,
+            _ => PointerButton::Primary,
+        };
+        let sample = dock_sample(self.dock_input_tree(), contact, button, now);
+        let leaving = matches!(event, InputEvent::PointerLeave { .. })
+            .then(|| dock_sample(self.dock_input_tree(), contact, PointerButton::Middle, now));
         let dock = self.session.dock.as_mut()?;
+        if button == PointerButton::Primary
+            && dock.dock_presses.contains(&contact)
+            && !dock.input.owns_press(sample)
+            || button == PointerButton::Middle
+                && dock.middle_press == Some(contact)
+                && !dock.middle_input.owns_press(sample)
+        {
+            return None;
+        }
         if let Some(press) = press.filter(|press| press.button == PointerButton::Primary) {
             if matches!(event, InputEvent::PointerDown { .. }) {
                 dock.physical_presses.insert(contact, press);
@@ -405,7 +492,9 @@ impl<A: HostApp> Driver<A> {
                     .map(|surface| (surface, event.clone()));
             }
             InputEvent::PointerLeave { .. } => {
-                dock.forget_middle_press(contact);
+                if leaving.is_some_and(|press| dock.middle_input.owns_press(press)) {
+                    dock.forget_middle_press(contact);
+                }
                 if source == PointerId::Mouse
                     && !dock.has_active_manipulation()
                     && let Some(window) = self.session.windows.get_mut(&id)
@@ -632,11 +721,7 @@ impl<A: HostApp> Driver<A> {
                 &mut dock.chrome,
                 &frame.surface,
                 point,
-                DockPointerButton {
-                    device: contact.0,
-                    pointer: source,
-                    button: PointerButton::Middle,
-                },
+                sample,
                 &metrics,
             ) {
                 Ok(out) => self.apply_dock_outcome(event_loop, out),
@@ -650,7 +735,7 @@ impl<A: HostApp> Driver<A> {
             if ending {
                 self.retire_dock_pointer(event_loop, contact, press);
             } else {
-                let _ = self.cancel_dock_pointer(event_loop, id);
+                let _ = self.cancel_dock_pointers(event_loop, id, Some(contact));
             }
             return None;
         }
@@ -664,7 +749,6 @@ impl<A: HostApp> Driver<A> {
             preserve_group_as_layout_tab: false,
         };
 
-        let now = dock.input_clock.elapsed();
         let mut outcome = DockInputOutcome::default();
         let previous_popup = dock.chrome.open_popup_node();
         let mut route = if dock_press {
@@ -680,13 +764,13 @@ impl<A: HostApp> Driver<A> {
                                 &frame.surface,
                                 pos,
                                 modifiers,
-                                now,
+                                sample,
                                 &metrics,
                                 desktop,
                             )
                         })
                         .transpose(),
-                    Mouse::Up(button) => position
+                    Mouse::Up(_) => position
                         .map(|point| {
                             if dock.dock.is_dragging()
                                 && let Some(desktop) = desktop
@@ -696,7 +780,7 @@ impl<A: HostApp> Driver<A> {
                                     &frame.surface,
                                     point,
                                     modifiers,
-                                    now,
+                                    sample,
                                     &metrics,
                                     Some(desktop),
                                 );
@@ -706,17 +790,17 @@ impl<A: HostApp> Driver<A> {
                                 &mut dock.chrome,
                                 &frame.surface,
                                 point,
-                                DockPointerButton {
-                                    device: contact.0,
-                                    pointer: source,
-                                    button,
-                                },
+                                sample,
                                 &metrics,
                             )
                         })
                         .transpose(),
                     _ => Ok(None),
                 };
+                if matches!(phase, Mouse::Move(_)) && !dock.input.owns_press(sample) {
+                    dock.dock_presses.remove(&contact);
+                    dock.swallowed_release.insert(contact);
+                }
                 match result {
                     Ok(Some(out)) => outcome = out,
                     Ok(None) => {}
@@ -766,17 +850,13 @@ impl<A: HostApp> Driver<A> {
                     &mut dock.chrome,
                     &frame.surface,
                     pos,
-                    DockPointerButton {
-                        device: contact.0,
-                        pointer: source,
-                        button,
-                    },
+                    sample,
                     clearance,
                     &metrics,
                 ) {
                     Ok((route, out)) => {
                         outcome = out;
-                        if route == PointerRoute::Dock {
+                        if route == PointerRoute::Dock && input.owns_press(sample) {
                             if button == PointerButton::Primary {
                                 dock.dock_presses.insert(contact);
                             } else if button == PointerButton::Middle {
@@ -1527,5 +1607,32 @@ impl<A: HostApp> Driver<A> {
             Some(press.id),
         );
         true
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn native_dock_sample_preserves_device_seat_clock_and_pointer_slop() {
+    use fret_core::{SeatId, UiTree, input::GestureSlop};
+    let mut tree = UiTree::new();
+    let device = InputDeviceId(42);
+    tree.set_pointer_device_seat(device, SeatId(3));
+    let slop = GestureSlop {
+        mouse: 2.0,
+        touch: 19.0,
+    };
+    tree.set_gesture_slop(slop);
+    for (pointer, tolerance) in [(PointerId::Mouse, 2.0), (PointerId::Touch(7), 19.0)] {
+        let now = std::time::Duration::from_millis(125);
+        let button = PointerButton::Primary;
+        let edge = DockPointerButton {
+            device,
+            pointer,
+            button,
+        };
+        assert_eq!(
+            dock_sample(Some(&tree), (device, pointer), button, now),
+            DockPress::new(edge, SeatId(3), now).with_slop(tolerance)
+        );
     }
 }

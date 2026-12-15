@@ -1695,3 +1695,47 @@ export component Main() {{
         assert_eq!(tree.state_attr(tip, "data-side"), Some("bottom"));
     }
 }
+
+#[test]
+fn portal_arrow_in_a_translated_wrapper_tracks_its_anchor() {
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let source = r#"@fret(1)
+export component Main() {
+    stack &panel(w: 200px, h: 150px) @portal_host(space: .local, clip: .surface, modal: .local) {
+        frame &trigger(w: 24px, h: 10px, anchor: .top_start, offset_x: 30px, offset_y: 40px)
+        stack &overlay(w: 80px, h: 40px) @portal(to: &panel)
+            @anchor_to(&trigger, placement: .bottom_start) {
+            stack &wrapper(w: 80px, h: 40px) {
+                frame &tip(w: 8px, h: 8px) as part arrow
+            }
+        }
+    }
+}
+"#;
+    let mount = mount_blueprint(
+        &mut tree,
+        &mut store,
+        parse_blueprint(source).unwrap(),
+        "Main",
+        None,
+    )
+    .unwrap();
+    let wrapper = mount.named_node("wrapper").unwrap();
+    let tip = mount.named_node("tip").unwrap();
+    for translate in [[9.0, 4.0], [-8.0, 7.0]] {
+        tree.node_mut(wrapper)
+            .unwrap()
+            .set_transform(fret_core::Transform2d {
+                translate,
+                ..Default::default()
+            })
+            .unwrap();
+        layout(&mut tree, mount.root());
+        assert_eq!(
+            tree.visual_bounds(tip),
+            Some(Rect::new(38.0, 46.0, 8.0, 8.0))
+        );
+        assert_eq!(tree.state_attr(tip, "data-side"), Some("bottom"));
+    }
+}

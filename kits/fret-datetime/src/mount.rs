@@ -957,7 +957,20 @@ impl DateTimeMount {
             Vec::new()
         };
         let periods: Vec<_> = state.periods().collect();
-        let mut row_count = 0;
+        // Only count an authored header inside this grid. Headerless skins and
+        // period views start their data rows at zero.
+        let header = tree
+            .authored_semantics(grid_node)
+            .and_then(|grid| grid.described_by);
+        let mut row_count = usize::from(
+            state.view() == CalendarView::Day
+                && header.is_some_and(|row| {
+                    tree.parent(row) == Some(grid_node)
+                        && tree
+                            .authored_semantics(row)
+                            .is_some_and(|node| node.role == SemanticsRole::Row)
+                }),
+        );
         let offsets: Vec<_> = grids
             .iter()
             .map(|grid| {
@@ -1568,12 +1581,16 @@ impl DateTimeMount {
             // A numeric child resolves LTR even when its surrounding clock is RTL.
             let rtl = rtl || tree.resolved_layout_direction(self.parts.root()).is_rtl();
             let update = state.handle_key(&stroke.key, stroke.modifiers, rtl);
-            self.focus_segment(
+            if !self.focus_segment(
                 tree,
                 node,
                 seat,
                 self.time_segment_node(state.active_segment()),
-            );
+            ) {
+                // An optional part can be absent or lose focus eligibility. Keep the
+                // completed value, but do not move the cursor away from real focus.
+                state.set_active_segment(segment);
+            }
             return update;
         }
         PickerUpdate::ignored()
@@ -1612,51 +1629,67 @@ impl DateTimeMount {
         } else {
             (NavDirection::Right, NavDirection::Left)
         };
-        let (update, next) = if let Some(segment) = self.date_segment(tree, node) {
+        if let Some(segment) = self.date_segment(tree, node) {
             state.set_active_date_segment(segment);
             let update = state.handle_date_key(&stroke.key, stroke.modifiers, rtl);
             let active = state.date_field().active_segment();
-            let next =
-                if update.handled && active == segment && stroke.key == KeyCode::Arrow(toward_time)
-                {
-                    let edge = if rtl {
-                        state.time_picker().last_digit_segment()
-                    } else {
-                        TimeSegment::Hour
-                    };
-                    state.set_active_time_segment(edge);
-                    self.time_segment_node(edge)
+            if update.handled && active == segment && stroke.key == KeyCode::Arrow(toward_time) {
+                let mut digits = state
+                    .time_picker()
+                    .segments()
+                    .iter()
+                    .copied()
+                    .rev()
+                    .filter(|&part| part != TimeSegment::Meridiem);
+                let edge = if rtl {
+                    digits.find(|&part| {
+                        self.focus_segment(tree, node, seat, self.time_segment_node(part))
+                    })
                 } else {
-                    self.date_segment_node(active)
+                    self.focus_segment(tree, node, seat, self.time_segment_node(TimeSegment::Hour))
+                        .then_some(TimeSegment::Hour)
                 };
-            (update, next)
-        } else if let Some(segment) = self.time_segment(tree, node)
+                if let Some(edge) = edge {
+                    state.set_active_time_segment(edge);
+                }
+            } else if !self.focus_segment(tree, node, seat, self.date_segment_node(active)) {
+                state.set_active_date_segment(segment);
+            }
+            return update;
+        }
+        if let Some(segment) = self.time_segment(tree, node)
             && state.set_active_time_segment(segment)
         {
             let update = state.handle_time_key(&stroke.key, stroke.modifiers, rtl);
             let active = state.time_picker().active_segment();
-            let next =
-                if update.handled && active == segment && stroke.key == KeyCode::Arrow(toward_date)
-                {
-                    let edge = state.date_field().segments()[if rtl { 0 } else { 2 }];
+            if update.handled && active == segment && stroke.key == KeyCode::Arrow(toward_date) {
+                let edge = state.date_field().segments()[if rtl { 0 } else { 2 }];
+                if self.focus_segment(tree, node, seat, self.date_segment_node(edge)) {
                     state.set_active_date_segment(edge);
-                    self.date_segment_node(edge)
-                } else {
-                    self.time_segment_node(active)
-                };
-            (update, next)
-        } else {
-            return PickerUpdate::ignored();
-        };
-        self.focus_segment(tree, node, seat, next);
-        update
+                }
+            } else if !self.focus_segment(tree, node, seat, self.time_segment_node(active)) {
+                state.set_active_time_segment(segment);
+            }
+            return update;
+        }
+        PickerUpdate::ignored()
     }
 
-    fn focus_segment(&self, tree: &mut UiTree, node: NodeId, seat: SeatId, next: Option<NodeId>) {
-        if let Some(next) = next.filter(|&next| next != node && self.parts.owns(tree, next)) {
-            let surface = tree.interaction_root(node);
-            let _ = tree.set_focus_for_seat(surface, seat, next);
+    fn focus_segment(
+        &self,
+        tree: &mut UiTree,
+        node: NodeId,
+        seat: SeatId,
+        next: Option<NodeId>,
+    ) -> bool {
+        let Some(next) = next else { return false };
+        if next == node {
+            return true;
         }
+        let surface = tree.interaction_root(node);
+        self.parts.owns(tree, next)
+            && tree.can_interact_for_seat(surface, seat, next, Interaction::Focus)
+            && tree.set_focus_for_seat(surface, seat, next)
     }
 
     fn segment_key_allowed(

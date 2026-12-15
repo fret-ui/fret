@@ -1243,15 +1243,24 @@ impl BaseRuntime {
             pointer_device: device,
             cleanup_only: false,
         };
-        // Resolve the outgoing popup before a context menu can claim focus
-        // and invalidate the outside-press receipt. Menus coordinate their own
-        // switch, including a deferred continuation for controlled writes.
+        if let InputEvent::PointerDown {
+            button: PointerButton::Secondary,
+            point,
+            ..
+        } = event
+            && physical_pointer
+            && capture_before.is_none()
+        {
+            self.stage_popup_context(&mut input, *point);
+        }
         if !defer_dismissals
-            && let InputEvent::PointerDown {
-                button: button @ (PointerButton::Secondary | PointerButton::Middle),
-                point,
-                ..
-            } = event
+            && matches!(
+                event,
+                InputEvent::PointerDown {
+                    button: PointerButton::Secondary | PointerButton::Middle,
+                    ..
+                }
+            )
         {
             let attempts = input.tree.take_matching_dismiss_attempts(|attempt| {
                 attempt.surface == surface
@@ -1266,17 +1275,6 @@ impl BaseRuntime {
             });
             for attempt in attempts {
                 response.consumed |= self.dismiss_attempt(input.tree, input.store, attempt);
-                if *button == PointerButton::Secondary {
-                    // A select shield swallowed the press. Re-hit through the same
-                    // filter only for a context invoker after a successful close.
-                    input.target = input
-                        .tree
-                        .opening_id(attempt.root)
-                        .is_none()
-                        .then(|| input.hit_at(*point))
-                        .flatten()
-                        .filter(|&node| self.context_menu_at(input.tree, node).is_some());
-                }
             }
         }
         response.consumed |= self.route_number_pointer(&mut input);
@@ -1564,9 +1562,11 @@ impl BaseRuntime {
         let Some(owner) = self.part_owner(attempt.root) else {
             return false;
         };
-        self.dismiss_menus(tree, store, owner.control, attempt)
+        let handled = self.dismiss_menus(tree, store, owner.control, attempt)
             || self.dismiss_layers(tree, store, owner.control, attempt)
-            || self.resolve_collection_dismissal(tree, store, attempt, true)
+            || self.resolve_collection_dismissal(tree, store, attempt, true);
+        self.resume_popup_contexts(tree, store);
+        handled
     }
 
     /// Routes an accessibility request and returns its edit key, if any.
