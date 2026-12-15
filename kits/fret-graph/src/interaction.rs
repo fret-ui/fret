@@ -1,6 +1,7 @@
 //! Pane-local selection and gestures driven by routed input and caller-supplied time.
 
 mod keyboard;
+mod pointer;
 
 use fret_canvas::{SelectionLasso, SelectionMatch, SelectionRect, ViewPanner, cubic_wire};
 use fret_core::{
@@ -8,6 +9,7 @@ use fret_core::{
     PointerButton, PointerId, SeatId, SelectionCore, SelectionDelta, TransactionId,
     TransactionSink,
     behaviors::{SelectionMode, SelectionOp},
+    input::GestureSlop,
 };
 use fret_render::Rect;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -28,8 +30,9 @@ use crate::{
     transaction::MoveBaseline,
 };
 use keyboard::{KeyboardEdit, KeyboardOwner};
+pub use pointer::GraphPointerOptions;
+use pointer::RoutedCapture;
 
-const DRAG_SLOP: f32 = 3.0;
 const MAX_AUTO_PAN_STEP: f64 = 0.05;
 const RESIZE_GRIP_SIZE: f32 = 8.0;
 
@@ -426,6 +429,7 @@ struct GraphPointer {
 struct Drag {
     owner: GraphPointer,
     position: GraphPoint,
+    slop: f32,
     action: DragAction,
 }
 
@@ -441,6 +445,7 @@ pub struct GraphController {
     selection: GraphSelection,
     hover: GraphHit,
     drag: Option<Drag>,
+    routed_capture: Option<RoutedCapture>,
     keyboard: Option<KeyboardEdit>,
     keyboard_ports: FxHashMap<SeatId, PortRef>,
     held_wire_keys: FxHashSet<(KeyboardOwner, KeyCode)>,
@@ -476,6 +481,7 @@ impl GraphController {
             selection: GraphSelection::default(),
             hover: GraphHit::Canvas,
             drag: None,
+            routed_capture: None,
             keyboard: None,
             keyboard_ports: FxHashMap::default(),
             held_wire_keys: FxHashSet::default(),
@@ -776,6 +782,29 @@ impl GraphController {
         validator: &dyn GraphValidator,
         sink: &mut S,
     ) -> Result<bool, S::Rejection> {
+        let default_slop = GestureSlop::default();
+        let slop = match &input {
+            GraphInput::Press {
+                pointer: PointerId::Touch(_),
+                ..
+            }
+            | GraphInput::Reconnect {
+                pointer: PointerId::Touch(_),
+                ..
+            } => default_slop.touch,
+            _ => default_slop.mouse,
+        };
+        self.handle_input_with_slop(KeyboardOwner { device, seat }, input, slop, validator, sink)
+    }
+
+    fn handle_input_with_slop<S: TransactionSink<GraphTransaction> + ?Sized>(
+        &mut self,
+        KeyboardOwner { device, seat }: KeyboardOwner,
+        input: GraphInput,
+        slop: f32,
+        validator: &dyn GraphValidator,
+        sink: &mut S,
+    ) -> Result<bool, S::Rejection> {
         let owner = |pointer| GraphPointer {
             device,
             pointer,
@@ -804,7 +833,14 @@ impl GraphController {
                 if button != PointerButton::Primary {
                     return Ok(false);
                 }
-                self.press(owner(pointer), position, modifiers, selection_tool, sink)
+                self.press(
+                    owner(pointer),
+                    position,
+                    modifiers,
+                    selection_tool,
+                    slop,
+                    sink,
+                )
             }
             GraphInput::Move { pointer, position } => {
                 self.move_pointer(owner(pointer), position, validator, sink)
@@ -859,6 +895,7 @@ impl GraphController {
                         try_reverse: false,
                         original: Some(original),
                     },
+                    slop,
                     sink,
                 )
             }
@@ -900,6 +937,7 @@ impl GraphController {
         position: GraphPoint,
         modifiers: Modifiers,
         tool: SelectionTool,
+        slop: f32,
         sink: &mut S,
     ) -> Result<bool, S::Rejection> {
         self.keyboard_ports.remove(&owner.seat);
@@ -907,6 +945,7 @@ impl GraphController {
             self.drag = Some(Drag {
                 owner,
                 position,
+                slop,
                 action: DragAction::Knife(smallvec![position]),
             });
             return Ok(true);
@@ -941,6 +980,7 @@ impl GraphController {
                     owner,
                     position,
                     ConnectionStart::new(fixed, port.direction),
+                    slop,
                     sink,
                 );
             }
@@ -968,6 +1008,7 @@ impl GraphController {
         self.drag = Some(Drag {
             owner,
             position,
+            slop,
             action,
         });
         Ok(true)
@@ -978,6 +1019,7 @@ impl GraphController {
         owner: GraphPointer,
         position: GraphPoint,
         start: ConnectionStart,
+        slop: f32,
         sink: &mut S,
     ) -> Result<bool, S::Rejection> {
         let Some(gesture) = self.start_connection(position, start, sink)? else {
@@ -986,6 +1028,7 @@ impl GraphController {
         self.drag = Some(Drag {
             owner,
             position,
+            slop,
             action: DragAction::Connect(Box::new(ConnectionDrag {
                 start_screen: position,
                 moved: false,
@@ -1059,7 +1102,7 @@ impl GraphController {
             screen,
             world,
         } = drag.action
-            && exceeds_slop(screen, position)
+            && exceeds_slop(screen, position, drag.slop)
             && let Some(baseline) = self.move_baseline(key)
         {
             let id = TransactionId::allocate();
@@ -1109,7 +1152,7 @@ impl GraphController {
             }
             DragAction::Resize(resize) => self.update_resize(resize, position, sink)?,
             DragAction::Connect(connection) => {
-                self.update_connection(connection, position, validator, sink)?
+                self.update_connection(connection, position, drag.slop, validator, sink)?
             }
         }
         Ok(())
@@ -1119,13 +1162,14 @@ impl GraphController {
         &mut self,
         connection: &mut ConnectionDrag,
         position: GraphPoint,
+        slop: f32,
         validator: &dyn GraphValidator,
         sink: &mut S,
     ) -> Result<(), S::Rejection> {
         let Some(baseline) = connection.gesture.edit.baseline() else {
             return Ok(());
         };
-        connection.moved |= exceeds_slop(connection.start_screen, position);
+        connection.moved |= exceeds_slop(connection.start_screen, position, slop);
         let target = if connection.moved && self.pane_geometry().contains(position) {
             self.snap_target(baseline, position, validator)
         } else {
@@ -1305,7 +1349,7 @@ impl GraphController {
                 screen,
                 ..
             } => {
-                if !toggle && !exceeds_slop(screen, position) {
+                if !toggle && !exceeds_slop(screen, position, drag.slop) {
                     self.selection.click(owner.seat, &self.snapshot, key, false);
                 }
                 Ok(())
@@ -1848,6 +1892,6 @@ fn submit_edit<S: TransactionSink<GraphTransaction> + ?Sized>(
     .map(|_| ())
 }
 
-fn exceeds_slop(start: GraphPoint, end: GraphPoint) -> bool {
-    screen_distance(start, end) >= DRAG_SLOP
+fn exceeds_slop(start: GraphPoint, end: GraphPoint, slop: f32) -> bool {
+    screen_distance(start, end) > slop
 }

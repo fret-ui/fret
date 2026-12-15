@@ -108,6 +108,79 @@ fn position(model: &TimelineSnapshot, track: TrackId, key: impl Into<KeyId>) -> 
 }
 
 #[test]
+fn routed_scrub_checks_the_pointer_lease_before_moving_or_finishing() {
+    use fret_core::{
+        InputDeviceId, NodeKind, NodeStyle, PointerButton, PointerId, UiTree,
+        input::{PointerPhase, PointerRoute},
+        layout::{LayoutPass, Length, ViewportMetrics},
+    };
+    use fret_timeline::TimelinePointerOutcome;
+
+    let mut tree = UiTree::new();
+    let pane = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|style| {
+            style.width = Length::Px(PANE.width);
+            style.height = Length::Px(PANE.height);
+        }),
+    );
+    tree.layout(LayoutPass::new(ViewportMetrics::new([
+        PANE.width,
+        PANE.height,
+    ])));
+    let mut timeline = TimelineController::new(snapshot().0);
+    let mouse = PointerId::Mouse;
+    let button = PointerButton::Primary;
+    let down = PointerPhase::Down(button).at(mouse, [100.0, 20.0]);
+    let response = tree.dispatch(pane, down.clone(), Default::default());
+    assert_eq!(response.target, Some(pane));
+    let press = PointerRoute::new(pane, response.seat, response.pointer_device, &down)
+        .with_target(response.target);
+    let begin = timeline
+        .begin_pointer_gesture(&mut tree, pane, press, |timeline, seat| {
+            timeline.begin_scrub_for_seat(seat, 100.0)
+        })
+        .unwrap();
+
+    let movement = PointerPhase::Move([150.0, 0.0]).at(mouse, [250.0, 20.0]);
+    let foreign = PointerRoute::new(pane, SeatId::PRIMARY, InputDeviceId(7), &movement);
+    assert_eq!(
+        timeline.handle_pointer_route(&mut tree, foreign, None),
+        TimelinePointerOutcome::Ignored
+    );
+    let response = tree.dispatch(pane, movement.clone(), Default::default());
+    let route = PointerRoute::new(pane, response.seat, response.pointer_device, &movement)
+        .with_target(response.target);
+    let TimelinePointerOutcome::Move { id, point } =
+        timeline.handle_pointer_route(&mut tree, route, None)
+    else {
+        panic!("captured motion must route to the scrub");
+    };
+    assert_eq!(id, begin.id);
+    assert_eq!(
+        timeline
+            .scrub_to(id, f64::from(point[0]))
+            .unwrap()
+            .time_secs,
+        2.5
+    );
+
+    let capture = tree.pointer_capture(mouse);
+    let token = tree.controller_capture_token_for_device(InputDeviceId::DEFAULT, mouse);
+    let up = PointerPhase::Up(button).at(mouse, [250.0, 20.0]);
+    let response = tree.dispatch(pane, up.clone(), Default::default());
+    let route = PointerRoute::new(pane, response.seat, response.pointer_device, &up)
+        .with_target(response.target)
+        .with_capture_before(token, None);
+    assert_eq!(
+        timeline.handle_pointer_route(&mut tree, route, capture),
+        TimelinePointerOutcome::Release { id, point }
+    );
+    assert_eq!(timeline.commit_scrub(id).unwrap().phase, EditPhase::Commit);
+    assert!(tree.pointer_capture(mouse).is_none());
+}
+
+#[test]
 fn accepted_commit_revision_supersedes_a_busy_snapshot_retry() {
     struct VersionedDocument {
         host: Document,

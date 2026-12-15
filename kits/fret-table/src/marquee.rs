@@ -3,6 +3,7 @@ use std::ops::Range;
 use fret_core::{
     SeatId,
     behaviors::{ItemEligibility, SelectionMode},
+    input::edge_scroll::edge_scroll_velocity,
     layout::Direction,
 };
 
@@ -100,17 +101,7 @@ impl MarqueeViewport {
 
     pub fn scroll_direction(&self, point: [f64; 2], margin: f64) -> [f64; 2] {
         let edge = |point: f64, clip: Range<f64>| {
-            let margin = margin.min((clip.end - clip.start) * 0.5);
-            if !point.is_finite() || !margin.is_finite() || margin <= 0.0 {
-                return 0.0;
-            }
-            if point < clip.start + margin {
-                ((point - clip.start) / margin - 1.0).clamp(-1.0, 0.0)
-            } else if point > clip.end - margin {
-                ((point - clip.end) / margin + 1.0).clamp(0.0, 1.0)
-            } else {
-                0.0
-            }
+            edge_scroll_velocity(point - clip.start, clip.end - clip.start, margin, 1.0)
         };
         let mut direction = [
             edge(point[0], self.center_clip.clone()),

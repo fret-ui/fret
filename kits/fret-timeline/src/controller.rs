@@ -1,6 +1,7 @@
 //! The shared interaction owner for both timeline panes.
 
 mod authoring;
+mod pointer;
 mod transport;
 
 use std::cell::OnceCell;
@@ -25,6 +26,8 @@ use crate::{
 };
 
 pub use authoring::{TimelineKeyInput, TimelineKeyOutcome};
+use pointer::PointerGesture;
+pub use pointer::TimelinePointerOutcome;
 use transport::TransportDrag;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +96,7 @@ pub struct TimelineController {
     selection: SelectionCore<TimelineSelectId>,
     selection_delta: SelectionDelta<TimelineSelectId>,
     session: EditSession<(SeatId, Gesture), ()>,
+    pointer: Option<PointerGesture>,
     motion: Vec<(usize, [f64; 2])>,
 }
 
@@ -188,6 +192,7 @@ impl TimelineController {
             selection: SelectionCore::new(SelectionMode::Multiple),
             selection_delta: SelectionDelta::default(),
             session: EditSession::default(),
+            pointer: None,
             motion: Vec::new(),
         }
     }

@@ -65,10 +65,12 @@ impl GraphController {
             return Ok(false);
         }
         if pressed && *key == KeyCode::Escape {
-            if self
-                .drag
-                .as_ref()
-                .is_some_and(|drag| drag.owner.seat != owner.seat)
+            if modifiers.shortcut()
+                || self.routed_capture.is_some()
+                || self
+                    .drag
+                    .as_ref()
+                    .is_some_and(|drag| drag.owner.seat != owner.seat)
                 || self.view.captured_pointer().is_some() && self.pan_owner.seat != owner.seat
             {
                 return Ok(false);

@@ -302,7 +302,10 @@ fn auto_pan_preserves_the_long_axis_band_and_fractional_world_center() {
     let mut host = Host::default();
     send(&mut graph, press([120.0, 42.0]), &Rules, &mut host);
     send(&mut graph, movement([184.0, 42.0]), &Rules, &mut host);
-    assert!(graph.advance_auto_pan(0.5, &Rules, &mut host).unwrap());
+    let (_, allocations) = measure_allocations(|| {
+        assert!(graph.advance_auto_pan(0.5, &Rules, &mut host).unwrap());
+    });
+    assert_eq!(allocations, 0);
     assert_eq!(graph.view().center(), [center_x + 2.625, 0.0]);
     assert!(host.0.is_empty());
 }

@@ -25,7 +25,9 @@ pub use gradient::{
     GradientTransaction,
 };
 pub use painter::{CanvasCmd, CanvasTriangle, Painter2D, Stroke};
-pub use panner::{GridAxis, GridTick, MAX_GRID_LINES, ViewGrid, ViewPanner};
+pub use panner::{
+    AxisTick, AxisTicks, AxisTransform, GridAxis, GridTick, MAX_GRID_LINES, ViewGrid, ViewPanner,
+};
 pub use path::{
     FlattenedEdge, PathBuilder, PathHit, PathSample, VectorPath, flatten_arc, flatten_cubic,
     hit_test_cubic, hit_test_path, hit_test_polyline, sample_cubic_at_arc_fraction,

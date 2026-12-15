@@ -9,7 +9,10 @@ use std::{
     },
 };
 
-use fret_base::{NodePool, NodeSlotToken, VirtualFocus, VirtualFocusRequest};
+use fret_base::{
+    CachedEligibility, NodePool, NodeSlotToken, VirtualFocus, VirtualFocusAnchor,
+    VirtualFocusRequest,
+};
 use fret_core::{
     DragEffect, DragPreview, DragPreviewContent, FocusMode, ItemEligibility, Modifiers,
     NavDirection, NodeEligibility, NodeId, NodeKind, NodeStyle, OccupantId, PointerFilter,
@@ -52,7 +55,7 @@ pub(crate) struct Slots {
     collection: Option<CollectionRoot>,
     rows: HashMap<usize, NodeId>,
     targets: HashMap<NodeId, ResidentSlot>,
-    pub(super) cached_eligibility: HashMap<RowKey, (u64, ItemEligibility, bool)>,
+    pub(super) cached_eligibility: CachedEligibility<RowKey>,
     pub(super) selection_presses: HashMap<PointerId, (OccupantId, Modifiers)>,
     drag_mapper: Option<DragPayloadMapper>,
     group_payload: Option<CachedGroupPayload>,
@@ -135,7 +138,7 @@ impl Default for Slots {
             collection: None,
             rows: HashMap::new(),
             targets: HashMap::new(),
-            cached_eligibility: HashMap::new(),
+            cached_eligibility: CachedEligibility::default(),
             selection_presses: HashMap::new(),
             drag_mapper: None,
             group_payload: None,
@@ -880,7 +883,11 @@ impl Grid {
                 && let Some(location) = self.locations.get(key)
             {
                 let semantics = tree.semantic_flags(node);
-                let mut flags = ItemEligibility::all();
+                let (mut flags, mut read_only) = self
+                    .slots
+                    .cached_eligibility
+                    .get(key, location.generation)
+                    .unwrap_or((ItemEligibility::all(), false));
                 if parent_visible {
                     flags.set(
                         ItemEligibility::VISIBLE,
@@ -894,33 +901,17 @@ impl Grid {
                         enabled,
                     );
                 }
-                let read_only = if parent_read_only {
-                    self.slots.cached_eligibility.get(key).is_some_and(
-                        |&(generation, _, read_only)| {
-                            generation == location.generation && read_only
-                        },
-                    )
-                } else {
-                    semantics.contains(SemanticsFlags::READ_ONLY)
-                };
-                let generation = location.generation;
-                let key = key.clone();
-                if flags == ItemEligibility::all() && !read_only {
-                    self.slots.cached_eligibility.remove(&key);
-                } else {
-                    self.slots
-                        .cached_eligibility
-                        .insert(key, (generation, flags, read_only));
+                if !parent_read_only {
+                    read_only = semantics.contains(SemanticsFlags::READ_ONLY);
                 }
+                self.slots
+                    .cached_eligibility
+                    .record(key, location.generation, flags, read_only);
             }
         }
         self.slots
             .cached_eligibility
-            .retain(|key, (generation, _, _)| {
-                self.locations
-                    .get(key)
-                    .is_some_and(|loc| loc.generation == *generation)
-            });
+            .retain_current(|key| self.locations.get(key).map(|loc| loc.generation));
     }
 
     fn recover_recycled_focus(&mut self, tree: &mut UiTree, parent: NodeId, plan: &GridPlan) {
@@ -945,7 +936,27 @@ impl Grid {
                     let surface = tree
                         .focus_surface(seat)
                         .unwrap_or_else(|| tree.interaction_root(parent));
-                    (seat, surface, current.cloned())
+                    let anchor = VirtualFocusAnchor::new(item, resident.tile.cell.row);
+                    let eligible = |key| self.item_eligible(tree, seat, Some(surface), key);
+                    let item = current.filter(|key| eligible(key)).or_else(|| {
+                        let candidates = || {
+                            plan.tiles.iter().filter_map(|tile| {
+                                let GridSlot::Item(key) = &tile.slot else {
+                                    return None;
+                                };
+                                (plan.visible_rows.contains(&tile.cell.row)
+                                    && plan.visible_columns.contains(&tile.cell.column)
+                                    && eligible(key))
+                                .then_some((tile.cell, key))
+                            })
+                        };
+                        let row = anchor.nearest_index(candidates().map(|(cell, _)| cell.row))?;
+                        candidates()
+                            .filter(|(cell, _)| cell.row == row)
+                            .min_by_key(|(cell, _)| cell.column.abs_diff(resident.tile.cell.column))
+                            .map(|(_, key)| key)
+                    });
+                    (seat, surface, item.cloned())
                 })
             })
             .collect();
@@ -1375,11 +1386,10 @@ impl Grid {
                 if let Some(occupant) = self.slots.item_occupant(tree, key, location.place) {
                     tree.can_interact_for_seat(surface, seat, occupant.node, Interaction::Edit)
                 } else {
-                    self.slots.cached_eligibility.get(key).is_none_or(
-                        |&(generation, flags, read_only)| {
-                            generation != location.generation || flags.is_selectable() && !read_only
-                        },
-                    )
+                    self.slots
+                        .cached_eligibility
+                        .get(key, location.generation)
+                        .is_none_or(|(flags, read_only)| flags.is_selectable() && !read_only)
                 }
             })
         };

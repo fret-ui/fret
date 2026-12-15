@@ -307,8 +307,7 @@ impl CollectionTopology<RowKey> for Items<'_> {
                     ItemEligibility::FOCUSABLE | ItemEligibility::SELECTABLE,
                     enabled,
                 );
-            } else if let Some(&(generation, cached, _)) = slots.cached_eligibility.get(key)
-                && generation == location.generation
+            } else if let Some((cached, _)) = slots.cached_eligibility.get(key, location.generation)
             {
                 flags = cached;
             }

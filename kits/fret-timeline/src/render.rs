@@ -1,8 +1,8 @@
 //! Timeline painting in the shared DrawList ABI, with reusable GPU stroke batches.
 
 use fret_canvas::{
-    CanvasCmd, GridAxis, Painter2D, PathBuilder, Stroke, StrokeBatch, StrokeMesh, StrokeOptions,
-    StrokePaint, VectorPath, ViewPanner,
+    CanvasCmd, Painter2D, PathBuilder, Stroke, StrokeBatch, StrokeMesh, StrokeOptions, StrokePaint,
+    VectorPath,
 };
 use fret_core::{
     NodeId, UiTree,
@@ -350,7 +350,7 @@ fn grid_paths(
     let pane = editor.bounds();
     let right = right(pane);
     let bottom = bottom(pane) as f32;
-    let value_grid = editor.value_axis().panner(pane);
+    let value_grid = editor.value_axis().ticks(pane);
     for (major, color) in [(false, style.minor_grid), (true, style.major_grid)] {
         path.clear();
         for tick in timeline
@@ -362,9 +362,10 @@ fn grid_paths(
             path.move_to([x, pane.y]).line_to([x, bottom]);
         }
         for tick in value_grid
-            .iter()
-            .flat_map(ViewPanner::grid_lines)
-            .filter(|tick| tick.axis == GridAxis::Y && tick.major == major)
+            .clone()
+            .into_iter()
+            .flatten()
+            .filter(|tick| tick.major == major)
         {
             let y = tick.screen as f32;
             path.move_to([pane.x, y]).line_to([right as f32, y]);

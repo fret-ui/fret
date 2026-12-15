@@ -230,6 +230,147 @@ fn marquee_preview_cancels_when_the_pointer_device_changes_seats() {
 }
 
 #[test]
+fn table_drags_survive_ctrl_escape_and_ime_escape() {
+    use fret_core::{FocusMode, NodeStyle, text::TextEditConfig};
+
+    for resize in [false, true] {
+        let mut ui = Fixture::new();
+        let surface = ui.mounted.root();
+        let divider = ui.divider;
+        let table = ui.tables.get_mut(ui.id).unwrap();
+        if resize {
+            set_columns(table, [("name", 40.0)]);
+            layout(&mut ui.tree, [120.0, 120.0]);
+        } else {
+            table
+                .table
+                .set_rows(["one", "two", "three"].map(Row::new).into())
+                .unwrap();
+            table.table.set_row_height(24.0);
+            table
+                .table
+                .set_selection_mode(SelectionMode::Multiple, SelectionMode::Single);
+            mount_window(&mut ui.tree, table, window_request([120.0, 120.0]));
+        }
+
+        let mouse = PointerId::Mouse;
+        let primary = PointerButton::Primary;
+        let (start, end) = if resize {
+            let bounds = ui.tree.bounds(divider).unwrap();
+            let point = [
+                bounds.x + bounds.width / 2.0,
+                bounds.y + bounds.height / 2.0,
+            ];
+            (point, [point[0] + 30.0, point[1]])
+        } else {
+            ([20.0, 6.0], [20.0, 54.0])
+        };
+        let send = |tree: &mut UiTree, table: &mut MountedTable, event: InputEvent, start: bool| {
+            let mut response = tree.dispatch(surface, event.clone(), Default::default());
+            let handled = if resize {
+                table.handle_resize_input(
+                    tree,
+                    start.then_some((divider, "name")),
+                    &event,
+                    &mut response,
+                )
+            } else {
+                table.handle_input(tree, &event, &mut response)
+            };
+            (handled, response.ime_owned)
+        };
+        assert_eq!(
+            send(
+                &mut ui.tree,
+                table,
+                PointerPhase::Down(primary).at(mouse, start),
+                true
+            ),
+            (resize, false)
+        );
+        let delta = [end[0] - start[0], end[1] - start[1]];
+        assert!(
+            send(
+                &mut ui.tree,
+                table,
+                PointerPhase::Move(delta).at(mouse, end),
+                false
+            )
+            .0,
+            "drag did not start (resize: {resize})"
+        );
+        let capture = ui.tree.pointer_capture(mouse).unwrap();
+        assert_eq!(capture.target, if resize { divider } else { ui.id });
+        let escape = |ctrl| InputEvent::KeyDown {
+            stroke: KeyStroke::logical(
+                KeyCode::Escape,
+                Modifiers {
+                    ctrl,
+                    ..Default::default()
+                },
+            ),
+            repeat: false,
+        };
+        assert_eq!(
+            send(&mut ui.tree, table, escape(true), false),
+            (false, false)
+        );
+        assert_eq!(ui.tree.pointer_capture(mouse), Some(capture));
+
+        let editor = ui
+            .tree
+            .spawn_child(
+                surface,
+                NodeKind::Text("".into()),
+                NodeStyle::default().with(|style| style.focus_mode = FocusMode::All),
+            )
+            .unwrap();
+        ui.tree
+            .set_text_input(editor, Some(TextEditConfig::default()));
+        assert!(ui.tree.set_focus_in(surface, editor));
+        assert!(
+            ui.tree
+                .dispatch(
+                    surface,
+                    InputEvent::ImePreedit {
+                        text: "あ".into(),
+                        selection_utf16: None
+                    },
+                    Default::default()
+                )
+                .consumed
+        );
+        assert_eq!(
+            send(&mut ui.tree, table, escape(false), false),
+            (false, true)
+        );
+        assert_eq!(ui.tree.pointer_capture(mouse), Some(capture));
+        if resize {
+            assert_eq!(table.table.column("name").unwrap().size, 70.0);
+        } else {
+            assert!(table.marquee().is_some());
+        }
+
+        assert!(
+            send(
+                &mut ui.tree,
+                table,
+                PointerPhase::Up(primary).at(mouse, end),
+                false
+            )
+            .0
+        );
+        assert!(ui.tree.pointer_capture(mouse).is_none());
+        if resize {
+            assert_eq!(table.table.column("name").unwrap().size, 70.0);
+        } else {
+            assert!(table.marquee().is_none());
+            assert!(table.table.row_selection().contains("three"));
+        }
+    }
+}
+
+#[test]
 fn virtual_cell_paging_reveals_the_same_column_and_extends_from_the_shift_anchor() {
     let mut ui = Fixture::new();
     let surface = ui.mounted.root();

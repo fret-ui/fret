@@ -1,0 +1,1083 @@
+mod focus;
+mod gestures;
+mod headers;
+mod keyboard;
+mod measurements;
+
+use focus::{FocusRequest, ReadyFocus, RevealViewport};
+pub use gestures::ColumnDropSlot;
+use gestures::{PointerGesture, Resize, ResizeClick};
+use headers::{clear_header_activation, column_x, has_role};
+use measurements::ResidentMeasurements;
+pub use measurements::RowMeasurementToken;
+
+use crate::{AutoFitRequest, ColumnOrderChange, marquee::MarqueeViewport};
+
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    iter::successors,
+};
+
+use fret_base::{CachedEligibility, NodePool, NodeSlotToken, PoolChange, Typeahead, VirtualFocus};
+use fret_core::{
+    Modifiers, NodeId, NodeKind, NodeStyle, OccupantId, PointerFilter, PseudoState, SeatId,
+    SeatStamp, TreeError, UiTree,
+    behaviors::Interaction,
+    layout::{EdgeInsets, Length, OverflowAnchor, Position},
+    runtime::AxisSizing,
+    semantics::{SemanticsActions, SemanticsFlags, SemanticsRole},
+};
+use fret_data::{
+    DataStore, ValueKind,
+    patch::{CustomPropSpec, CustomTagSpec, MountDelta, MountedBlueprint},
+    schema::{AdapterDescriptor, AdapterTopology, VirtualSourcePolicy},
+};
+
+use crate::{
+    CellKey, ColumnKey, ColumnPin, DEFAULT_ROW_HEIGHT, RowKey, Table, TableRowKey, TableWindow,
+    VisibleColumn, VisibleRow, WindowRequest, finite, selection_op,
+};
+
+const ROW_HEIGHT_PROP: &str = "row_height";
+
+/// Compile with this spec and enable `MountOptions::track_changes` when mounting.
+/// `row_height` accepts a positive logical pixel length and defaults to 24.
+/// A viewport with `role: .box` can share its parent table's semantics with a fixed header.
+pub const DATA_TABLE_TAG: CustomTagSpec = CustomTagSpec::new(
+    "data_table",
+    &[CustomPropSpec {
+        name: ROW_HEIGHT_PROP,
+        kind: ValueKind::Length,
+        required: false,
+    }],
+)
+.with_virtual_source_policy(VirtualSourcePolicy::SlotThenRows {
+    slot: "row",
+    rows: "rows",
+})
+.with_adapters(table_adapters)
+.with_projected_contract("fret-table", 1);
+
+fn table_adapters() -> Vec<AdapterDescriptor> {
+    vec![AdapterDescriptor {
+        id: "data-table".into(),
+        viewport: "root".into(),
+        topology: AdapterTopology::Bounded,
+        capacity: 128,
+        dimensions: 1,
+        row_type: Some("Any".into()),
+        cell_type: None,
+        writable_fields: Default::default(),
+        reset: fret_base::VIRTUAL_ROW_RESET.id.into(),
+        lease: "fret-table.rows".into(),
+    }]
+}
+
+/// Dispatch the same delta to every kit that owns nodes in this tree.
+#[derive(Debug, Default)]
+pub struct Tables {
+    tables: HashMap<NodeId, MountedTable>,
+}
+
+impl Tables {
+    /// Applies `MountedBlueprint::take_delta` after a mount, flush, or hot reload.
+    /// Pass `None` for `mounted` with the final delta returned by `unmount`.
+    /// `on_remove` receives each removed cell and row before deletion if it is still in the tree.
+    pub fn apply_delta(
+        &mut self,
+        tree: &mut UiTree,
+        store: &DataStore,
+        mounted: Option<&MountedBlueprint>,
+        delta: &MountDelta,
+        mut on_remove: impl FnMut(&UiTree, NodeId),
+    ) {
+        for &id in &delta.removed {
+            self.remove(tree, id, false, &mut on_remove);
+        }
+        let mut reset = Vec::new();
+        for &id in &delta.sessions_reset {
+            if let Some(table) = self.tables.get_mut(&id) {
+                table.focus.clear();
+                table.focus_ready.clear();
+                table.typeahead.clear();
+                table.cancel_pointer_gesture(tree);
+                table.last_resize_click = None;
+                table.auto_fit = None;
+                table.resident_measurements = None;
+                table.table.invalidate_row_measurements();
+                table.table.geometry_changed(true);
+                let divider = table
+                    .rollback_resize()
+                    .filter(|(resize, _)| resize.captured(tree));
+                reset.extend(divider.map(|(resize, _)| resize.divider()));
+                reset.extend(table.rows.nodes().chain(table.cells.nodes()));
+            }
+        }
+        tree.reset_interactive_subtrees(reset);
+        let Some(mounted) = mounted else { return };
+        for (&id, refresh) in delta
+            .spawned
+            .iter()
+            .map(|id| (id, false))
+            .chain(delta.props_changed.iter().map(|id| (id, true)))
+        {
+            if mounted.tag(id) != Some(DATA_TABLE_TAG.tag) || tree.kind(id).is_none() {
+                let keep_role = self.tables.contains_key(&id)
+                    && mounted.active_prop(store, id, "role").is_some_and(|value| {
+                        value.as_str().and_then(SemanticsRole::from_name)
+                            == Some(SemanticsRole::Table)
+                    });
+                self.remove(tree, id, keep_role, &mut on_remove);
+                continue;
+            }
+            let state = self
+                .tables
+                .entry(id)
+                .or_insert_with(|| MountedTable::new(id));
+            state.sync_direction(tree);
+            if refresh {
+                state.table.refresh_bindings();
+            }
+            state.publish_collection_semantics(tree, None);
+            let height = mounted
+                .active_prop(store, id, ROW_HEIGHT_PROP)
+                .and_then(|value| value.length());
+            let height = match height {
+                Some(Length::Px(px)) if px.is_finite() && px > 0.0 => px,
+                _ => DEFAULT_ROW_HEIGHT,
+            };
+            if state.authored_row_height != height {
+                state.authored_row_height = height;
+                state.table.set_row_height(height);
+            }
+        }
+        for &id in delta.spawned.iter().chain(&delta.props_changed) {
+            if !has_role(tree, id, SemanticsRole::ColumnHeader) {
+                continue;
+            }
+            let Some(root) = successors(tree.parent(id), |&node| tree.parent(node))
+                .find(|&node| has_role(tree, node, SemanticsRole::Table))
+            else {
+                continue;
+            };
+            let viewport = std::iter::once(&root)
+                .chain(tree.children(root))
+                .find(|node| self.tables.contains_key(node));
+            if let Some(table) = viewport.and_then(|node| self.tables.get_mut(node)) {
+                if let Some(key) = mounted
+                    .active_prop(store, id, "item_key")
+                    .as_ref()
+                    .and_then(fret_base::RowKey::from_value)
+                {
+                    table.header_keys.insert(id, key.focus_key());
+                } else {
+                    table.header_keys.remove(&id);
+                }
+            }
+        }
+    }
+
+    pub fn get(&self, id: NodeId) -> Option<&MountedTable> {
+        self.tables.get(&id)
+    }
+
+    pub fn get_mut(&mut self, id: NodeId) -> Option<&mut MountedTable> {
+        self.tables.get_mut(&id)
+    }
+
+    fn remove(
+        &mut self,
+        tree: &mut UiTree,
+        root: NodeId,
+        keep_role: bool,
+        on_remove: &mut impl FnMut(&UiTree, NodeId),
+    ) {
+        if let Some(mut table) = self.tables.remove(&root) {
+            table.release_resize(tree);
+            table.cancel_pointer_gesture(tree);
+            table.clear_nodes(tree, |tree, change| {
+                if let TableNodeChange::Cell(PoolChange::Remove { node, .. })
+                | TableNodeChange::Row(PoolChange::Remove { node, .. }) = change
+                {
+                    on_remove(tree, node);
+                }
+            });
+            table.clear_collection_semantics(tree, keep_role);
+            if table.disabled_core_anchor
+                && let Ok(mut node) = tree.node_mut(root)
+            {
+                let _ = node.edit_style(|style| style.overflow_anchor = OverflowAnchor::Auto);
+            }
+        }
+    }
+}
+
+/// The skin can replace node content and subscriptions when a key changes.
+#[derive(Debug)]
+pub enum TableNodeChange<'a> {
+    Row(PoolChange<'a, TableRowKey>),
+    Cell(PoolChange<'a, CellKey>),
+}
+
+type SlotTargets<K> = HashMap<NodeId, (K, OccupantId)>;
+
+/// The table model, retained node slots, and active resize gesture for one custom tag.
+#[derive(Debug)]
+pub struct MountedTable {
+    pub table: Table,
+    root: NodeId,
+    authored_row_height: f32,
+    semantic_root: Option<NodeId>,
+    defaulted_role: bool,
+    header_height: Option<(NodeId, Option<AxisSizing>, AxisSizing)>,
+    hidden_headers: HashSet<NodeId>,
+    previous_hidden_headers: HashSet<NodeId>,
+    /// Authored RowKeys encoded as column addresses, the same way as logical focus keys.
+    header_keys: HashMap<NodeId, ColumnKey>,
+    header_targets: HashMap<NodeId, ColumnKey>,
+    resize_targets: HashMap<NodeId, ColumnKey>,
+    rows: NodePool<TableRowKey>,
+    cells: NodePool<CellKey>,
+    pending_cells: Vec<(CellKey, NodeId, Option<CellKey>)>,
+    bands: [Option<NodeId>; 3],
+    clips: HashMap<NodeId, [Option<NodeId>; 3]>,
+    row_targets: SlotTargets<TableRowKey>,
+    cell_targets: SlotTargets<CellKey>,
+    row_eligibility: CachedEligibility<TableRowKey>,
+    cell_eligibility: CachedEligibility<CellKey>,
+    eligibility_binding_revision: u64,
+    resident_measurements: Option<ResidentMeasurements>,
+    disabled_core_anchor: bool,
+    focus: VirtualFocus<FocusRequest>,
+    focus_ready: HashMap<SeatId, ReadyFocus>,
+    focus_revision: u64,
+    managed_focus_mode: bool,
+    typeahead: HashMap<SeatId, (SeatStamp, Typeahead)>,
+    scroll_requests: Vec<(SeatId, u64)>,
+    reveal_viewport: Option<RevealViewport>,
+    resize: Option<Resize>,
+    last_resize_click: Option<ResizeClick>,
+    auto_fit: Option<AutoFitRequest>,
+    gesture: Option<PointerGesture>,
+    gesture_viewport: Option<MarqueeViewport>,
+    gesture_columns: Vec<VisibleColumn>,
+    drop_slot: Option<ColumnDropSlot>,
+    drop_indicator: Option<NodeId>,
+    column_order_change: Option<ColumnOrderChange>,
+}
+
+impl MountedTable {
+    fn new(root: NodeId) -> Self {
+        let table = Table::default();
+        let eligibility_binding_revision = table.binding_revision;
+        Self {
+            table,
+            root,
+            authored_row_height: DEFAULT_ROW_HEIGHT,
+            semantic_root: None,
+            defaulted_role: false,
+            header_height: None,
+            hidden_headers: HashSet::new(),
+            previous_hidden_headers: HashSet::new(),
+            header_keys: HashMap::new(),
+            header_targets: HashMap::new(),
+            resize_targets: HashMap::new(),
+            rows: NodePool::default(),
+            cells: NodePool::default(),
+            pending_cells: Vec::new(),
+            bands: [None; 3],
+            clips: HashMap::new(),
+            row_targets: HashMap::new(),
+            cell_targets: HashMap::new(),
+            row_eligibility: CachedEligibility::default(),
+            cell_eligibility: CachedEligibility::default(),
+            eligibility_binding_revision,
+            resident_measurements: None,
+            disabled_core_anchor: false,
+            focus: VirtualFocus::default(),
+            focus_ready: HashMap::new(),
+            focus_revision: 0,
+            managed_focus_mode: false,
+            typeahead: HashMap::new(),
+            scroll_requests: Vec::new(),
+            reveal_viewport: None,
+            resize: None,
+            last_resize_click: None,
+            auto_fit: None,
+            gesture: None,
+            gesture_viewport: None,
+            gesture_columns: Vec::new(),
+            drop_slot: None,
+            drop_indicator: None,
+            column_order_change: None,
+        }
+    }
+
+    pub fn row_node(&self, key: &TableRowKey) -> Option<NodeId> {
+        self.rows.get(key)
+    }
+
+    pub fn cell_node(&self, key: &CellKey) -> Option<NodeId> {
+        self.cells.get(key)
+    }
+
+    /// Plans the next window using settled resident heights. A live navigation reveal
+    /// takes precedence over reading-anchor compensation. Feed `TableWindow::scroll`
+    /// back to the table's scroll owner and reconcile the returned window.
+    pub fn window(&mut self, tree: &UiTree, request: WindowRequest<'_>) -> TableWindow {
+        let explicit = self.table.scroll_was_requested(finite(request.scroll[1]));
+        self.plan_window(tree, request, explicit)
+    }
+
+    /// Plans an explicit scroll, including a user gesture that resolves to the previous
+    /// offset. The user scroll supersedes any pending reveal and reading-anchor compensation.
+    pub fn window_at(&mut self, tree: &UiTree, request: WindowRequest<'_>) -> TableWindow {
+        self.plan_window(tree, request, true)
+    }
+
+    fn plan_window(
+        &mut self,
+        tree: &UiTree,
+        request: WindowRequest<'_>,
+        explicit: bool,
+    ) -> TableWindow {
+        self.sync_direction(tree);
+        let size = request
+            .viewport
+            .map(|size| crate::viewport::normalize_viewport_extent(size).1);
+        self.table.update_measurement_width(size[0]);
+        self.measure_resident_rows(tree);
+        if explicit {
+            self.focus.retain(|request| !request.key.reveal);
+            self.validate_focus_requests(tree);
+            return self.table.window_at(request);
+        }
+        let viewport = RevealViewport {
+            scroll: request.scroll.map(finite),
+            size,
+            sticky_groups: request.sticky_groups,
+        };
+        if let Some(scroll) = self.take_scroll_offsets(Some(tree), Some(viewport)) {
+            let mut window = self.table.window_at(WindowRequest { scroll, ..request });
+            window.scroll_delta =
+                std::array::from_fn(|axis| window.scroll[axis] - viewport.scroll[axis]);
+            window
+        } else {
+            self.table.window(request)
+        }
+    }
+
+    fn sync_direction(&mut self, tree: &UiTree) {
+        let direction = tree.resolved_layout_direction(self.root);
+        if self.table.direction != direction {
+            self.table.direction = direction;
+            self.table.geometry_changed(true);
+        }
+    }
+
+    /// Captures the current row binding for work deferred past reconciliation.
+    pub fn row_slot_token(&self, key: &TableRowKey) -> Option<NodeSlotToken> {
+        self.rows.slot_token(key)
+    }
+
+    /// Returns the row if the captured binding still occupies its slot in this tree.
+    pub fn resolve_row_slot(
+        &self,
+        tree: &UiTree,
+        key: &TableRowKey,
+        token: NodeSlotToken,
+    ) -> Option<NodeId> {
+        self.rows
+            .resolve_slot(tree, key, token)
+            .filter(|&node| within(tree, node, self.root))
+    }
+
+    /// Applies a body row's selection gesture using the slot captured at activation time.
+    pub fn select_row_slot(
+        &mut self,
+        tree: &UiTree,
+        surface: NodeId,
+        seat: SeatId,
+        token: NodeSlotToken,
+        modifiers: Modifiers,
+    ) -> bool {
+        let Some(key @ TableRowKey::Data(row)) =
+            slot_target(&self.row_targets, tree, token.occupant().node)
+        else {
+            return false;
+        };
+        if self.resolve_row_slot(tree, key, token).is_none() {
+            return false;
+        }
+        let row = row.clone();
+        let access = self.interaction(tree, surface, seat);
+        self.select_row_for_seat(
+            access,
+            &row,
+            selection_op(
+                modifiers.shift,
+                tree.shortcut_platform().is_primary(modifiers),
+            ),
+        )
+    }
+
+    /// Reconciles absolute, clipped row and cell slots. The callback binds content and subscriptions.
+    /// Recycled cells move to their new row before they receive a bind notification.
+    pub fn reconcile_nodes(
+        &mut self,
+        tree: &mut UiTree,
+        window: &TableWindow,
+        mut change: impl FnMut(&mut UiTree, TableNodeChange<'_>),
+    ) -> Result<(), TreeError> {
+        let root = self.root;
+        let style = tree.style(root).ok_or(TreeError::MissingNode)?;
+        if style.overflow_anchor != OverflowAnchor::None {
+            // The resolved table offset already positions every pooled row.
+            tree.node_mut(root)?
+                .edit_style(|style| style.overflow_anchor = OverflowAnchor::None)?;
+            self.disabled_core_anchor = true;
+        }
+        self.sync_direction(tree);
+        let direction = self.table.direction;
+        let columns = if window.direction == direction {
+            Cow::Borrowed(window.columns.as_slice())
+        } else {
+            let mut columns = window.columns.clone();
+            for column in &mut columns {
+                column.x = column_x(window, column, direction);
+            }
+            Cow::Owned(columns)
+        };
+        self.resident_measurements = None;
+        self.validate_focus_requests(tree);
+        let existing_focus: Vec<_> = self
+            .focus
+            .iter()
+            .filter_map(|request| {
+                Some((
+                    request.seat,
+                    request.key.target().occupant(&self.rows, &self.cells)?,
+                ))
+            })
+            .collect();
+        self.park_recycled_focus(tree, window);
+        let pins = self.editing_pins(tree, window, &columns);
+        let slots = ResidentSlots::new(window, &columns, pins);
+        let [width, height] = window.viewport;
+        let sticky_row = slots.rows.iter().find(|row| row.sticky);
+        let header = window.sticky_inset;
+        let body = clip_node(
+            tree,
+            root,
+            &mut self.bands[0],
+            [0.0, header, width, height - header],
+            0,
+        )?;
+        let sticky = clip_node(tree, root, &mut self.bands[1], [0.0, 0.0, width, header], 1)?;
+        let body_after = if sticky_row.is_some() {
+            clip_node(
+                tree,
+                root,
+                &mut self.bands[2],
+                [0.0, header, width, height - header],
+                0,
+            )?
+        } else {
+            body
+        };
+        let row_bands: HashMap<_, _> = slots
+            .rows
+            .iter()
+            .map(|row| {
+                let parent = if row.sticky {
+                    sticky
+                } else if sticky_row.is_some_and(|sticky| row.index > sticky.index) {
+                    body_after
+                } else {
+                    body
+                };
+                (&row.row.key, parent)
+            })
+            .collect();
+        let mut error = None;
+        let cells = slots.rows.iter().flat_map(|row| {
+            slots.columns(row).map(move |(key, column)| CellKey {
+                row: key.clone(),
+                column: column.key.clone(),
+            })
+        });
+        let revision = self.table.binding_revision;
+        if self.eligibility_binding_revision == revision {
+            self.snapshot_slot_eligibility(tree);
+        } else {
+            self.row_eligibility.clear();
+            self.cell_eligibility.clear();
+            self.eligibility_binding_revision = revision;
+        }
+        let pending = &mut self.pending_cells;
+        pending.clear();
+        self.cells
+            .reconcile_revision(tree, cells, revision, |tree, event| match event {
+                PoolChange::Bind {
+                    key,
+                    node,
+                    previous,
+                } => {
+                    if previous.is_some_and(|previous| previous != key)
+                        && let Err(err) = tree.detach_subtree(node)
+                    {
+                        error = Some(err);
+                    }
+                    pending.push((key.clone(), node, previous.cloned()));
+                }
+                PoolChange::Remove { .. } => change(tree, TableNodeChange::Cell(event)),
+            });
+        if error.is_none() {
+            self.rows.reconcile_revision(
+                tree,
+                slots.rows.iter().map(|row| row.row.key.clone()),
+                revision,
+                |tree, event| {
+                    if let PoolChange::Bind {
+                        key,
+                        node,
+                        previous,
+                    } = event
+                    {
+                        if let Some(&parent) = row_bands.get(key)
+                            && let Err(err) = attach(tree, parent, node)
+                        {
+                            error = Some(err);
+                        }
+                        if let Some(previous) = previous
+                            && previous != key
+                            && let Some(mut sem) = tree.authored_semantics(node).cloned()
+                            && sem.label.as_deref() == Some(row_name(previous))
+                        {
+                            sem.label = None;
+                            tree.node_mut(node)
+                                .and_then(|mut node| node.set_semantics(Some(sem)))
+                                .unwrap_or_default();
+                        }
+                    }
+                    change(tree, TableNodeChange::Row(event));
+                },
+            );
+        }
+        if error.is_none() {
+            error = self.position_nodes(tree, &slots, &row_bands, header).err();
+        }
+        let pending = &mut self.pending_cells;
+        if error.is_none() {
+            // Row callbacks can start an edit on a detached cell before its new binding arrives.
+            tree.reset_interactive_subtrees(pending.iter().filter_map(|(key, node, previous)| {
+                previous
+                    .as_ref()
+                    .is_some_and(|previous| previous != key)
+                    .then_some(*node)
+            }));
+            for (key, node, previous) in pending.drain(..) {
+                change(
+                    tree,
+                    TableNodeChange::Cell(PoolChange::Bind {
+                        key: &key,
+                        node,
+                        previous: previous.as_ref(),
+                    }),
+                );
+            }
+        }
+        pending.clear();
+        if let Some(error) = error {
+            self.clear_nodes(tree, change);
+            return Err(error);
+        }
+        self.publish_collection_semantics(tree, Some(window));
+        let header_count = self.publish_header_semantics(tree, window, &columns)?;
+        self.refresh_gesture_window(tree, window, &columns);
+        self.row_targets.clear();
+        self.cell_targets.clear();
+        for row in slots.rows.iter() {
+            if let Some(node) = self.rows.set_item_semantics(
+                tree,
+                &row.row.key,
+                SemanticsRole::Row,
+                Some((row.index + header_count, window.row_count + header_count)),
+                Some(window.column_count),
+            ) {
+                if let Some(token) = self.rows.slot_token(&row.row.key) {
+                    self.row_targets
+                        .insert(node, (row.row.key.clone(), token.occupant()));
+                }
+                let mut sem = tree.authored_semantics(node).cloned().unwrap_or_default();
+                sem.actions.set(
+                    SemanticsActions::EXPAND,
+                    row.row.has_children && !row.row.expanded,
+                );
+                sem.actions
+                    .set(SemanticsActions::COLLAPSE, row.row.expanded);
+                sem.flags.set(SemanticsFlags::EXPANDED, row.row.expanded);
+                sem.flags.set(
+                    SemanticsFlags::COLLAPSED,
+                    row.row.has_children && !row.row.expanded,
+                );
+                sem.label
+                    .get_or_insert_with(|| row_name(&row.row.key).into());
+                if let TableRowKey::Data(key) = &row.row.key {
+                    sem.actions.insert(SemanticsActions::ACTIVATE);
+                    let selected = self.table.row_selection().contains(key);
+                    sem.flags.set(SemanticsFlags::SELECTED, selected);
+                    tree.set_pseudo_state(node, PseudoState::SELECTED, selected);
+                } else {
+                    sem.actions.remove(SemanticsActions::ACTIVATE);
+                    sem.flags.remove(SemanticsFlags::SELECTED);
+                    tree.set_pseudo_state(node, PseudoState::SELECTED, false);
+                }
+                tree.node_mut(node)?.set_semantics(Some(sem))?;
+                let style = tree.style(node).ok_or(TreeError::MissingNode)?;
+                if style.focus_mode == fret_core::FocusMode::None {
+                    tree.node_mut(node)?.set_style(
+                        style.with(|style| style.focus_mode = fret_core::FocusMode::All),
+                    )?;
+                }
+            }
+            for (key, column) in slots.columns(row) {
+                let key = CellKey {
+                    row: key.clone(),
+                    column: column.key.clone(),
+                };
+                if let Some(node) = self.cells.set_item_semantics(
+                    tree,
+                    &key,
+                    SemanticsRole::Cell,
+                    Some((column.index, window.column_count)),
+                    None,
+                ) {
+                    let selected = self.table.selected_cells.contains(&key);
+                    tree.set_pseudo_state(node, PseudoState::SELECTED, selected);
+                    let mut sem = tree.authored_semantics(node).cloned().unwrap_or_default();
+                    sem.flags.set(SemanticsFlags::SELECTED, selected);
+                    sem.actions.insert(SemanticsActions::ACTIVATE);
+                    tree.node_mut(node)?.set_semantics(Some(sem))?;
+                    if tree.focus_mode(node) == fret_core::FocusMode::None {
+                        tree.set_control_focus_mode(
+                            node,
+                            Some(fret_core::FocusMode::Accessibility),
+                        );
+                    }
+                    if let Some(token) = self.cells.slot_token(&key) {
+                        self.cell_targets.insert(node, (key, token.occupant()));
+                    }
+                }
+            }
+        }
+        self.snapshot_slot_eligibility(tree);
+        self.stage_focus(tree, window, &existing_focus);
+        self.commit_ready_focus(tree, false);
+        self.resident_measurements = ResidentMeasurements::for_window(window);
+        Ok(())
+    }
+
+    fn position_nodes(
+        &mut self,
+        tree: &mut UiTree,
+        slots: &ResidentSlots<'_>,
+        row_bands: &HashMap<&TableRowKey, NodeId>,
+        header: f64,
+    ) -> Result<(), TreeError> {
+        self.clips.retain(|row, _| tree.kind(*row).is_some());
+        let window = slots.window;
+        let width = window.viewport[0];
+        let regions =
+            [ColumnPin::Left, ColumnPin::None, ColumnPin::Right].map(|pin| window.column_clip(pin));
+        let mut bands = HashMap::<_, Vec<_>>::new();
+        let mut cell_order = [Vec::new(), Vec::new(), Vec::new()];
+        for row in slots.rows.iter() {
+            let node = self.rows.get(&row.row.key).ok_or(TreeError::MissingNode)?;
+            let parent = row_bands[&row.row.key];
+            let offset = if row.sticky { row.y } else { row.y - header };
+            attach(tree, parent, node)?;
+            position(tree, node, [0.0, offset, width, row.height])?;
+            bands.entry(parent).or_default().push(node);
+            if !matches!(&row.row.key, TableRowKey::Data(_)) {
+                continue;
+            }
+            for order in &mut cell_order {
+                order.clear();
+            }
+            let clips = self.clips.entry(node).or_default();
+            for clip in clips.iter_mut() {
+                if clip.is_some_and(|id| tree.kind(id).is_none()) {
+                    *clip = None;
+                }
+            }
+            let mut positioned = [false; 3];
+            for (row_key, column) in slots.columns(row) {
+                let index = match column.pin {
+                    ColumnPin::Left => 0,
+                    ColumnPin::None => 1,
+                    ColumnPin::Right => 2,
+                };
+                let clip = &regions[index];
+                if !positioned[index] {
+                    clip_node(
+                        tree,
+                        node,
+                        &mut clips[index],
+                        [clip.start, 0.0, clip.end - clip.start, row.height],
+                        0,
+                    )?;
+                    positioned[index] = true;
+                }
+                let parent = clips[index].ok_or(TreeError::MissingNode)?;
+                let key = CellKey {
+                    row: row_key.clone(),
+                    column: column.key.clone(),
+                };
+                let cell = self.cells.get(&key).ok_or(TreeError::MissingNode)?;
+                attach(tree, parent, cell)?;
+                cell_order[index].push((column.index, cell));
+                position_slot(
+                    tree,
+                    cell,
+                    [
+                        column.x - regions[index].start,
+                        0.0,
+                        column.width,
+                        row.height,
+                    ],
+                    window.measurement_revision.is_some(),
+                )?;
+            }
+            for (clip, order) in clips.iter().zip(&mut cell_order) {
+                if let Some(clip) = clip {
+                    order.sort_unstable_by_key(|&(index, _)| index);
+                    reorder_slots(tree, *clip, order.iter().map(|&(_, node)| node).collect())?;
+                }
+            }
+            reorder_slots(tree, node, clips.iter().flatten().copied().collect())?;
+        }
+        for (band, order) in bands {
+            reorder_slots(tree, band, order)?;
+        }
+        Ok(())
+    }
+
+    fn publish_collection_semantics(&mut self, tree: &mut UiTree, window: Option<&TableWindow>) {
+        use SemanticsRole::{Auto, Box, Table};
+
+        let role = |id| tree.authored_semantics(id).map_or(Auto, |sem| sem.role);
+        let root = match role(self.root) {
+            Auto | Table => Some(self.root),
+            Box => tree
+                .parent(self.root)
+                .filter(|&parent| role(parent) == Table),
+            _ => None,
+        };
+        if self.semantic_root != root {
+            self.clear_collection_semantics(tree, false);
+        }
+        let Some(root) = root else {
+            return;
+        };
+        let current = tree.authored_semantics(root);
+        self.semantic_root = Some(root);
+        self.defaulted_role |= current.is_none_or(|sem| sem.role == Auto);
+        let mut sem = current.cloned().unwrap_or_default();
+        sem.role = Table;
+        if let Some(window) = window {
+            sem.multiselectable = self.table.selected_rows.mode() == crate::SelectionMode::Multiple
+                || self.table.selected_cells.mode() == crate::SelectionMode::Multiple;
+            sem.size_of_set.get_or_insert(window.row_count);
+        } else {
+            sem.size_of_set.get_or_insert(0);
+        }
+        tree.node_mut(root)
+            .and_then(|mut node| node.set_semantics(Some(sem)))
+            .unwrap_or_default();
+    }
+
+    fn editing_pins(
+        &self,
+        tree: &UiTree,
+        window: &TableWindow,
+        columns: &[VisibleColumn],
+    ) -> Vec<(VisibleRow, VisibleColumn)> {
+        let mut pins = Vec::new();
+        for (seat, node) in tree.focused_seats() {
+            if !tree.is_text_editing(node)
+                || !tree.focus_surface(seat).is_some_and(|surface| {
+                    tree.can_interact_for_seat(surface, seat, node, Interaction::Edit)
+                })
+            {
+                continue;
+            }
+            let Some(key) = successors(Some(node), |&node| tree.parent(node))
+                .take_while(|&node| node != self.root)
+                .find_map(|node| slot_target(&self.cell_targets, tree, node))
+            else {
+                continue;
+            };
+            let Some(index) = self.table.data_index(&key.row) else {
+                continue;
+            };
+            let natural_row = window
+                .rows
+                .binary_search_by_key(&index, |row| row.index)
+                .ok();
+            let Some(rank) = self.table.column_view().rank(&key.column) else {
+                continue;
+            };
+            let natural_column = columns.binary_search_by_key(&rank, |col| col.index).ok();
+            if natural_row.is_some() && natural_column.is_some() {
+                continue;
+            }
+            let row = natural_row
+                .map(|index| window.rows[index].clone())
+                .or_else(|| self.table.offscreen_row(index, window));
+            let column = natural_column
+                .map(|index| columns[index].clone())
+                .or_else(|| {
+                    self.table.column_view().offscreen_column(
+                        &key.column,
+                        &window.center_clip,
+                        window.scroll[0],
+                        self.table.direction,
+                    )
+                });
+            if let (Some(row), Some(column)) = (row, column) {
+                pins.push((row, column));
+            }
+        }
+        pins
+    }
+
+    fn clear_collection_semantics(&mut self, tree: &mut UiTree, keep_role: bool) {
+        self.restore_header_height(tree).unwrap_or_default();
+        for node in self
+            .hidden_headers
+            .drain()
+            .chain(self.previous_hidden_headers.drain())
+        {
+            tree.set_control_hidden(node, false);
+        }
+        for (node, _) in self.header_targets.drain() {
+            clear_header_activation(tree, node);
+        }
+        self.resize_targets.clear();
+        let defaulted_role = std::mem::take(&mut self.defaulted_role);
+        let Some(root) = self.semantic_root.take() else {
+            return;
+        };
+        let Some(mut sem) = tree.authored_semantics(root).cloned() else {
+            return;
+        };
+        if defaulted_role && !keep_role && sem.role == SemanticsRole::Table {
+            sem.role = SemanticsRole::Auto;
+        }
+        sem.size_of_set = None;
+        sem.active_descendant = None;
+        tree.node_mut(root)
+            .and_then(|mut node| node.set_semantics(Some(sem)))
+            .unwrap_or_default();
+    }
+
+    fn clear_nodes(
+        &mut self,
+        tree: &mut UiTree,
+        mut change: impl FnMut(&mut UiTree, TableNodeChange<'_>),
+    ) {
+        self.cancel_pointer_gesture(tree);
+        self.gesture_viewport = None;
+        self.gesture_columns.clear();
+        self.cells.reconcile(tree, [], |tree, event| {
+            change(tree, TableNodeChange::Cell(event))
+        });
+        self.rows.reconcile(tree, [], |tree, event| {
+            change(tree, TableNodeChange::Row(event))
+        });
+        self.clips.clear();
+        self.row_targets.clear();
+        self.cell_targets.clear();
+        self.row_eligibility.clear();
+        self.cell_eligibility.clear();
+        self.resident_measurements = None;
+        self.focus.clear();
+        self.focus_ready.clear();
+        self.typeahead.clear();
+        if std::mem::take(&mut self.managed_focus_mode)
+            && tree.focus_mode(self.root) == fret_core::FocusMode::Accessibility
+        {
+            tree.set_control_focus_mode(self.root, None);
+        }
+        self.scroll_requests.clear();
+        self.reveal_viewport = None;
+        for band in self.bands.iter_mut().filter_map(Option::take) {
+            let _ = tree.remove_subtree(band);
+        }
+    }
+}
+
+struct ResidentSlots<'a> {
+    window: &'a TableWindow,
+    columns: &'a [VisibleColumn],
+    rows: Cow<'a, [VisibleRow]>,
+    extra_columns: HashMap<RowKey, Vec<VisibleColumn>>,
+}
+
+impl<'a> ResidentSlots<'a> {
+    fn new(
+        window: &'a TableWindow,
+        columns: &'a [VisibleColumn],
+        pins: Vec<(VisibleRow, VisibleColumn)>,
+    ) -> Self {
+        let mut slots = Self {
+            window,
+            columns,
+            rows: Cow::Borrowed(&window.rows),
+            extra_columns: HashMap::new(),
+        };
+        for (row, column) in pins {
+            let TableRowKey::Data(key) = &row.row.key else {
+                continue;
+            };
+            let columns = slots.extra_columns.entry(key.clone()).or_default();
+            if !columns.iter().any(|extra| extra.index == column.index) {
+                columns.push(column);
+            }
+            if let Err(index) = slots.rows.binary_search_by_key(&row.index, |row| row.index) {
+                slots.rows.to_mut().insert(index, row);
+            }
+        }
+        slots
+    }
+
+    fn columns<'b>(
+        &'b self,
+        row: &'b VisibleRow,
+    ) -> impl Iterator<Item = (&'b RowKey, &'b VisibleColumn)> + 'b {
+        let key = match &row.row.key {
+            TableRowKey::Data(key) => Some(key),
+            TableRowKey::Group { .. } => None,
+        };
+        key.into_iter().flat_map(move |key| {
+            let columns = self.extra_columns.get(key).map_or(self.columns, |_| {
+                if self
+                    .window
+                    .rows
+                    .binary_search_by_key(&row.index, |row| row.index)
+                    .is_ok()
+                {
+                    self.columns
+                } else {
+                    &[]
+                }
+            });
+            columns
+                .iter()
+                .chain(self.extra_columns.get(key).into_iter().flatten())
+                .map(move |column| (key, column))
+        })
+    }
+}
+
+fn slot_target<'a, K>(targets: &'a SlotTargets<K>, tree: &UiTree, node: NodeId) -> Option<&'a K> {
+    let (key, occupant) = targets.get(&node)?;
+    occupant.is_live_in(tree).then_some(key)
+}
+
+fn reorder_slots(tree: &mut UiTree, parent: NodeId, order: Vec<NodeId>) -> Result<(), TreeError> {
+    let children = tree.children(parent);
+    if children.len() == order.len() {
+        return tree.reorder_children(parent, &order);
+    }
+    let mut ordered_slots = order.iter().copied();
+    let children: Vec<_> = children
+        .iter()
+        .copied()
+        .map(|child| {
+            if order.contains(&child) {
+                ordered_slots.next().unwrap_or(child)
+            } else {
+                child
+            }
+        })
+        .collect();
+    tree.reorder_children(parent, &children)
+}
+
+fn row_name(key: &TableRowKey) -> &str {
+    match key {
+        TableRowKey::Data(key) => key.as_str(),
+        TableRowKey::Group { column, .. } => column.as_str(),
+    }
+}
+
+fn attach(tree: &mut UiTree, parent: NodeId, node: NodeId) -> Result<(), TreeError> {
+    if tree.parent(node) != Some(parent) {
+        tree.append_child(parent, node)?;
+    }
+    Ok(())
+}
+
+fn clip_node(
+    tree: &mut UiTree,
+    parent: NodeId,
+    slot: &mut Option<NodeId>,
+    rect: [f64; 4],
+    z_index: i32,
+) -> Result<NodeId, TreeError> {
+    let node = if let Some(id) = slot.filter(|&node| tree.kind(node).is_some()) {
+        id
+    } else {
+        let node = tree.spawn_child(
+            parent,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.clip_children = true;
+                style.pointer_filter = PointerFilter::IgnoreSelf;
+                style.z_index = z_index;
+            }),
+        )?;
+        *slot = Some(node);
+        node
+    };
+    position(tree, node, rect)?;
+    Ok(node)
+}
+
+fn position(tree: &mut UiTree, node: NodeId, rect: [f64; 4]) -> Result<(), TreeError> {
+    position_slot(tree, node, rect, false)
+}
+
+fn position_slot(
+    tree: &mut UiTree,
+    node: NodeId,
+    rect: [f64; 4],
+    natural_height: bool,
+) -> Result<(), TreeError> {
+    let [left, top, width, height] = rect.map(|value| Length::Px(value as f32));
+    let height = if natural_height { Length::Auto } else { height };
+    let style = tree.style(node).ok_or(TreeError::MissingNode)?;
+    let inset = EdgeInsets {
+        left: Some(left),
+        top,
+        ..Default::default()
+    };
+    if (style.position, style.width, style.height, style.inset)
+        != (Position::Absolute, width, height, inset)
+    {
+        tree.node_mut(node)?.set_style(style.with(|style| {
+            style.position = Position::Absolute;
+            style.width = width;
+            style.height = height;
+            style.inset = inset;
+        }))?;
+    }
+    Ok(())
+}
+
+fn within(tree: &UiTree, node: NodeId, root: NodeId) -> bool {
+    successors(Some(node), |&node| tree.parent(node)).any(|node| node == root)
+}
