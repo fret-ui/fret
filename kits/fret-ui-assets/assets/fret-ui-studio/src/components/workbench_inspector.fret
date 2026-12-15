@@ -5,7 +5,11 @@ import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens } from "../themes/density.fret"
 
-import { IconButton, StudioSelectionSkin } from "./icon_button.fret"
+import { studio_popup_enter, studio_popup_exit } from "./context_menu.fret"
+
+import { ToggleButton } from "./toggle_button.fret"
+
+import { StudioSelectionSkin } from "./icon_button.fret"
 
 import { InspectorSection } from "./inspector_section.fret"
 
@@ -30,8 +34,26 @@ export enum InspectorValue {
 
 export enum InspectorConsensus { Same(Number), SameNull, Mixed, Unavailable(String) }
 
+export enum InspectorNumberKind { Float, Int, UInt }
+
+export enum InspectorFieldKind {
+    Unavailable,
+    Number,
+    Int,
+    UInt,
+    Boolean,
+    Text,
+    Choice,
+    Color,
+    Rgb,
+    Asset,
+    List,
+    Map,
+    Record,
+}
+
 export struct InspectorNumeric {
-    kind: String = "float"
+    kind: InspectorNumberKind = .Float
     min: Number? = null
     max: Number? = null
     mixed_min: Number? = null
@@ -50,6 +72,8 @@ export struct InspectorChannel {
     value: Number? = null
     consensus: InspectorConsensus = .SameNull
     mixed: Bool = false
+    mixed_min: Number? = null
+    mixed_max: Number? = null
     axis: ScrubAxis = .None
     read_only: Bool = false
     reason: String = ""
@@ -82,7 +106,7 @@ export struct InspectorField {
     label: String
     path: String? = null
     address: String = ""
-    kind: String = ""
+    kind: InspectorFieldKind = .Unavailable
     depth: Int = 0
     count: Int = 0
     asset_types: List<String> = []
@@ -134,12 +158,16 @@ component InspectorCheckbox(label: String, value: Bool?, disabled: Bool, reason:
             a11y_description: reason,
             border: { width: 1px, color: $StudioTokens.border.control },
         ) as part trigger {
-            when .checked || value == true { bg: $StudioTokens.accent.primary }
+            when .checked || value == true || value == null {
+                bg: $StudioTokens.accent.primary
+                color: $StudioTokens.text.on_accent
+                when .pressed && !.disabled { bg: $StudioTokens.accent.active }
+            }
             when .focus_visible {
                 outline: {
                     width: 2px,
                     offset: -2px,
-                    color: value == true ? $StudioTokens.text.on_accent : $StudioTokens.border.focus,
+                    color: value != false ? $StudioTokens.text.on_accent : $StudioTokens.border.focus,
                 }
             }
             if value == true {
@@ -156,7 +184,7 @@ skin InspectorOptionSkin(high_contrast: Bool) {
     border: { width: 0px, color: #0000 }
     border_start_width: high_contrast ? 4dp : $StudioTokens.border.choice_focus_width
     when .selected { box_shadow: { inset: true, spread: 2px, color: $StudioTokens.accent.primary } }
-    when .active {
+    when .active && !.pressed {
         bg: $StudioTokens.surface.hover
         border_color: $StudioTokens.border.focus
     }
@@ -180,18 +208,42 @@ component InspectorChoiceField(
             a11y_label: label,
             a11y_description: reason,
         ) as part trigger {
-            text("Choose value", w: 1fr, truncate: true, selectable: false) as part value_label
+            text(
+                "Choose value",
+                w: 1fr,
+                truncate: true,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+                selectable: false,
+            ) as part value_label {
+                when .disabled { color: $StudioTokens.text.disabled }
+            }
             icon($Icons.chevron_down, size: 14dp, a11y: .decorative)
         }
         scroll_view(
-            w: 176dp,
+            w: clamp(0dp, max(176dp, pct(100.0)), 100vw),
+            radius: $StudioTokens.radius.md,
             h: clamp(24dp, .fit, 220dp),
             axis: .y,
             overscroll: .contain,
             bg: $StudioTokens.surface.overlay,
             border: { width: 1px, color: $StudioTokens.border.control },
             pad: $StudioTokens.space.xs,
-        ) as part content {
+        )
+            as part content
+            @animation(
+                frames: studio_popup_enter,
+                duration: 120ms,
+                track: "studio.choice.enter",
+                curve: .ease_out,
+                phase: .enter,
+            )
+            @animation(
+                frames: studio_popup_exit,
+                duration: 100ms,
+                track: "studio.choice.exit",
+                curve: .ease_in,
+                phase: .exit,
+            ) {
             for choice in choices key choice.id {
                 row(
                     w: 1fr,
@@ -200,8 +252,15 @@ component InspectorChoiceField(
                     item_key: choice.id,
                     a11y_label: choice.label,
                 ) as part option {
-                    text(choice.label, w: 1fr, truncate: true, selectable: false)
-                        as part option_label
+                    text(
+                        choice.label,
+                        w: 1fr,
+                        truncate: true,
+                        color: $StudioTokens.text.primary,
+                        selectable: false,
+                    ) as part option_label {
+                        when .disabled { color: $StudioTokens.text.disabled }
+                    }
                 }
             }
         }
@@ -240,7 +299,7 @@ component InspectorFieldEditor(field: InspectorField) {
 
     col(w: 1fr, gap: $StudioTokens.space.xs) {
         let uint_text = field.uint_value == null ? "" : f"{field.uint_value ?? 0u64}"
-        let editor_value: InspectorValue = field.kind == "uint" && !field.status.mixed ? .Text(
+        let editor_value: InspectorValue = field.kind == .UInt && !field.status.mixed ? .Text(
             uint_text,
         ) : field.value
         match editor_value {
@@ -334,12 +393,23 @@ component InspectorFieldEditor(field: InspectorField) {
                         reference == "" ? "No asset" : reference,
                         w: 1fr,
                         truncate: true,
+                        color: $StudioTokens.text.primary,
                         selectable: true,
                     )
                 }
             }
             .Collection => {
-                text(f"{field.kind} ({field.count})", w: 1fr, selectable: false)
+                let collection_label = match field.kind {
+                    .List => "list",
+                    .Map => "map",
+                    _ => "record",
+                }
+                text(
+                    f"{collection_label} ({field.count})",
+                    w: 1fr,
+                    color: $StudioTokens.text.primary,
+                    selectable: false,
+                )
             }
             .Unavailable => {
                 if len(field.channels) == 0 {
@@ -387,8 +457,9 @@ component InspectorChannelField(
             placeholder: channel.mixed ? "Mixed" : "—",
             min: numeric.min,
             max: numeric.max,
-            soft_min: numeric.soft_min,
-            soft_max: numeric.soft_max,
+            soft_min: channel.mixed ? channel.mixed_min : numeric.soft_min,
+            soft_max: channel.mixed ? channel.mixed_max : numeric.soft_max,
+            wheel_adjust: true,
             step: numeric.step,
             precision: numeric.precision,
             drag_speed: numeric.speed,
@@ -439,14 +510,14 @@ export component WorkbenchInspector(
             ) as export part filter: Skin<Paint, Typography> {
                 on change(value) => emit self::filter(value)
             }
-            IconButton(
+            ToggleButton(
                 key: "inspector-pin",
                 label: pinned ? "Follow selection" : "Pin inspector",
                 icon: $Icons.pin,
-                icon_color: pinned ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
+                checked: pinned,
                 disabled: !pinned && len(model.targets) == 0,
             ) {
-                on activate => emit self::pin()
+                on change => emit self::pin()
             }
         }
         scroll_view(w: 1fr, h: clamp(64dp, 1fr, .unbounded), axis: .y) {
@@ -510,6 +581,7 @@ export component WorkbenchInspector(
                                                             reference == "" ? "No asset" : reference,
                                                             w: 1fr,
                                                             truncate: true,
+                                                            color: $StudioTokens.text.primary,
                                                             selectable: true,
                                                         )
                                                     }
@@ -559,6 +631,7 @@ export component PropertyInspector(
     event color_preview(request: InspectorColorEdit)
     event color_edit(request: InspectorColorEdit)
     event revert_override(path: String)
+    event keyframe(address: String)
 
     WorkbenchInspector(
         model: model,
@@ -568,6 +641,13 @@ export component PropertyInspector(
         label_ratio: label_ratio,
         ...root,
     ) as export part sections = sections: Skin<Paint> {
+        fill editor(field: field, relay: true) {
+            slot editor(field: field)
+        }
+        fill asset(field: field, reference: reference, relay: true) {
+            slot asset(field: field, reference: reference)
+        }
+        on keyframe(address) => emit self::keyframe(address)
         on filter(query) => emit self::filter(query)
         on pin => emit self::pin()
         on edit(request) => emit self::edit(request)

@@ -30,6 +30,7 @@ pub(super) struct Projection {
     pub(super) busy: Option<Option<bool>>,
     pub(super) live: Option<Option<Option<LiveRegion>>>,
     pub(super) keyshortcuts: Option<Option<SmolStr>>,
+    pub(super) pressed: Option<Option<bool>>,
     pub(super) expanded: Option<Option<bool>>,
     pub(super) required: Option<Option<bool>>,
     pub(super) error_message: Option<Option<NodeId>>,
@@ -58,6 +59,7 @@ enum Field {
     Busy,
     Live,
     Keyshortcuts,
+    Pressed,
     Expanded,
     Required,
     ErrorMessage,
@@ -129,6 +131,7 @@ impl Projection {
         if let Some(role) = sample!(Role, self.role) {
             edit!().role = role.unwrap_or(baseline.role);
         }
+        assign!(Pressed, self.pressed, pressed);
         assign!(Label, self.label, label);
         assign!(Description, self.description, description);
         assign!(Placeholder, self.placeholder, placeholder);

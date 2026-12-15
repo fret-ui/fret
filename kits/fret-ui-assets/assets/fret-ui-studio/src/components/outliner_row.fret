@@ -3,7 +3,7 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
-import { StudioDensityTokens } from "../themes/density.fret"
+import { StudioDensityTokens, studio_target } from "../themes/density.fret"
 
 import { StudioInputSkin } from "./scrub_number.fret"
 
@@ -22,6 +22,7 @@ export struct OutlinerItem {
 skin OutlinerDisclosureSkin {
     radius: $StudioTokens.radius.xs
     when .hover && !.disabled { bg: $StudioTokens.surface.hover }
+    when .pressed && !.disabled { bg: $StudioTokens.surface.pressed }
     when .focus_visible { outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus } }
 }
 
@@ -63,6 +64,46 @@ skin OutlinerRowSkin(selected: Bool = false, compact: Bool = false) {
     when .disabled { color: $StudioTokens.text.disabled }
 }
 
+component OutlinerDisclosure(expanded: Bool, compact: Bool, disabled: Bool) wraps headless::Button {
+    event toggle()
+    row(
+        disabled: disabled,
+        aria_expanded: expanded,
+        w: studio_target($env.pointer_coarse, compact ? 16dp : 20dp),
+        h: 1fr,
+        align_x: .center,
+        align_y: .center,
+        skin: OutlinerDisclosureSkin,
+        a11y_label: t("fret-ui-studio-tree-outliner-toggle"),
+    ) as export part trigger: Skin<Paint> {
+        on press => emit self::toggle()
+        icon(
+            expanded ? $Icons.chevron_down : $Icons.chevron_right,
+            size: compact ? 12dp : 14dp,
+            mirror_rtl: !expanded,
+            hit: .none,
+            a11y: .decorative,
+        )
+    }
+}
+
+// Each edit session starts from the owner's latest accepted label.
+component RenameEditor(label: String, disabled: Bool) {
+    event rename(next: String)
+    state draft: String = label
+
+    text_input &rename_input(
+        autofocus: true,
+        w: 1fr,
+        skin: StudioInputSkin,
+        value <=> draft using .change,
+        a11y_label: t("fret-ui-studio-tree-outliner-rename"),
+        disabled: disabled,
+    ) as export part input: Skin<Paint, Typography> {
+        on submit => emit self::rename(draft)
+    }
+}
+
 export component OutlinerRow(
     label: String = "Object",
     row_key: RowKey = 0u64,
@@ -78,11 +119,11 @@ export component OutlinerRow(
 ) {
     event expand(key: RowKey)
     event rename(key: RowKey, label: String)
-    state draft: String = label
 
     row(
         w: 1fr,
         align_y: .center,
+        h: clamp(studio_target($env.pointer_coarse, $StudioDensityTokens.density.row), .fit, 64dp),
         skin: OutlinerRowSkin(selected: selected, compact: compact),
         hit: .opaque,
         ...root,
@@ -94,24 +135,12 @@ export component OutlinerRow(
             slot guides
         }
         if branch {
-            row(
-                w: compact ? 16dp : 20dp,
-                h: 1fr,
-                align_x: .center,
-                align_y: .center,
-                skin: OutlinerDisclosureSkin,
-                a11y_label: t("fret-ui-studio-tree-outliner-toggle"),
-            ) as export part trigger: Skin<Paint> {
-                on press => emit self::expand(row_key)
-                icon(
-                    expanded ? $Icons.chevron_down : $Icons.chevron_right,
-                    size: compact ? 12dp : 14dp,
-                    mirror_rtl: !expanded,
-                    a11y: .decorative,
-                )
+            OutlinerDisclosure(expanded: expanded, compact: compact, disabled: disabled)
+                as export part trigger = trigger: Skin<Paint> {
+                on toggle => emit self::expand(row_key)
             }
         } else {
-            spacer(compact ? 16dp : 20dp)
+            spacer(studio_target($env.pointer_coarse, compact ? 16dp : 20dp))
         }
         if let icon = glyph {
             Icon(glyph: icon, size: 14dp, a11y: .decorative)
@@ -123,17 +152,16 @@ export component OutlinerRow(
                 display: editing ? .none : .auto,
                 truncate: true,
                 max_lines: 1,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
                 selectable: false,
             ) as export part label: Skin<Paint, Typography>
-            text_input(
-                w: 1fr,
-                display: editing ? .auto : .none,
-                skin: StudioInputSkin,
-                value <=> draft using .change,
-                a11y_label: t("fret-ui-studio-tree-outliner-rename"),
-                disabled: disabled,
-            ) as export part input: Skin<Paint, Typography> {
-                on submit => emit self::rename(row_key, draft)
+            if editing {
+                for identity in [row_key] key f"{identity}:{label}" {
+                    RenameEditor(label: label, disabled: disabled)
+                        as export part input = input: Skin<Paint, Typography> {
+                        on rename(next) => emit self::rename(identity, next)
+                    }
+                }
             }
         }
         slot accessories
@@ -141,8 +169,8 @@ export component OutlinerRow(
 }
 
 // The Studio body uses 12dp at 1× with 1.4× leading.
-export(package) fn outliner_pool_row_height(text_scale: Number) -> Length {
-    max($StudioDensityTokens.density.row, 16.8dp * text_scale + 4dp)
+export(package) fn outliner_pool_row_height(text_scale: Number, coarse: Bool) -> Length {
+    max(studio_target(coarse, $StudioDensityTokens.density.row), 16.8dp * text_scale + 4dp)
 }
 
 export(package) component OutlinerPoolRow(
@@ -153,7 +181,7 @@ export(package) component OutlinerPoolRow(
 ) {
     row(
         w: 1fr,
-        h: outliner_pool_row_height($view.text_a11y_scale),
+        h: outliner_pool_row_height($view.text_a11y_scale, $env.pointer_coarse),
         overflow: .clip,
         align_y: .center,
         skin: OutlinerRowSkin(compact: compact),
@@ -168,7 +196,11 @@ export(package) component OutlinerPoolRow(
             box_shadow: { inset: true, offset_y: -1px, color: $StudioTokens.border.focus }
         }
         host_slot(key: "indent-guides", h: 1fr, hit: .none) as export part indent: Skin<Paint>
-        frame(w: compact ? 16dp : 20dp, h: 1fr, hit: .passthrough) {
+        frame(
+            w: studio_target($env.pointer_coarse, compact ? 16dp : 20dp),
+            h: 1fr,
+            hit: .passthrough,
+        ) {
             row &trigger(
                 w: 1fr,
                 h: 1fr,
@@ -191,8 +223,15 @@ export(package) component OutlinerPoolRow(
             }
         }
         stack(w: 1fr, h: .fit) {
-            text(label, key: "label", w: 1fr, truncate: true, max_lines: 1, selectable: false)
-                as export part label: Skin<Paint, Typography>
+            text(
+                label,
+                key: "label",
+                w: 1fr,
+                truncate: true,
+                max_lines: 1,
+                color: $StudioTokens.text.primary,
+                selectable: false,
+            ) as export part label: Skin<Paint, Typography>
             text_input(
                 w: 1fr,
                 h: 1fr,

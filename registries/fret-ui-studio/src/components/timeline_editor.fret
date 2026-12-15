@@ -107,6 +107,7 @@ component TimelineRuler(
             pad_start: $StudioTokens.space.lg,
             font_weight: 600,
             truncate: true,
+            color: $StudioTokens.text.primary,
             selectable: false,
         )
         stack(w: 1fr, h: 1fr, direction: .ltr, overflow: .clip) {
@@ -401,7 +402,11 @@ component TimelineToggle(label: String, inout checked: Bool = false) wraps headl
             outline: { width: 2px, offset: 0px, color: $StudioTokens.border.focus }
         }
         on change(next) => emit self::change(next)
-        text(checked ? f"{label} on" : f"{label} off", selectable: false)
+        text(
+            checked ? f"{label} on" : f"{label} off",
+            color: checked ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
+            selectable: false,
+        )
     }
 }
 
@@ -424,7 +429,13 @@ component TimelineModeControl(inout mode: String = "DopeSheet") wraps headless::
                 item_key: choice.id,
                 a11y_label: choice.label,
             ) as part item {
-                text(choice.label, selectable: false)
+                text(
+                    choice.label,
+                    color: choice.id == mode ? $StudioTokens.accent.text : $StudioTokens.text.primary,
+                    selectable: false,
+                ) {
+                    when .disabled { color: $StudioTokens.text.disabled }
+                }
             }
         }
     }
@@ -544,12 +555,14 @@ export component TimelineEditor(
                         text(
                             timecode ?? f"Frame {round(playhead * fps):.0}",
                             key: "timeline-playhead",
+                            color: $StudioTokens.text.primary,
                             selectable: false,
                         )
                     }
                     row(skin: TimelineReadoutSkin, direction: .ltr) {
                         text(
                             fps == round(fps) ? f"{fps:.0} fps" : f"{fps:.2} fps",
+                            color: $StudioTokens.text.secondary,
                             selectable: false,
                         )
                     }
@@ -570,7 +583,11 @@ export component TimelineEditor(
                         on change(next) => emit self::snap_change(next)
                     }
                     row(skin: TimelineReadoutSkin, direction: .ltr) {
-                        text(f"{selection_count:.0} selected", selectable: false)
+                        text(
+                            f"{selection_count:.0} selected",
+                            color: $StudioTokens.text.secondary,
+                            selectable: false,
+                        )
                     }
                     slot actions
                 }

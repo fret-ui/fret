@@ -17,6 +17,7 @@ pub(super) struct OptionItem {
 }
 
 pub(super) enum OptionChoice {
+    Replace,
     Toggle,
     Extend { fallback_anchor: Option<RowKey> },
 }
@@ -395,6 +396,7 @@ impl Collection {
         let topology = OptionsTopology::new(self, tree);
         let cursor = selection.cursor(seat).cloned().unwrap_or_default();
         let op = match choice {
+            OptionChoice::Replace => SelectionOp::Replace,
             OptionChoice::Toggle => SelectionOp::Toggle,
             OptionChoice::Extend { fallback_anchor } => {
                 prepare_range_cursor(&mut selection, seat, &topology, fallback_anchor);

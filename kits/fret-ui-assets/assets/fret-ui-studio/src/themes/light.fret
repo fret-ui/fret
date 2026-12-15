@@ -29,6 +29,7 @@ export theme studio_light for StudioTokens {
         subtle = #DCE7F5
     }
     scrub {
+        range = #235B9F
         fill = #DEE9F8
     }
     border {

@@ -5,6 +5,8 @@ import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens } from "../themes/density.fret"
 
+import { studio_popup_enter, studio_popup_exit } from "./context_menu.fret"
+
 import { StudioPopupSkin } from "./asset_picker_popover.fret"
 
 import { StudioButtonSkin, StudioIconButtonSkin } from "./icon_button.fret"
@@ -87,7 +89,7 @@ component PickerFocusStroke(radius: Length, ...root: Props<Paint>) {
         h: 100%,
         radius: radius,
         border: { width: 2px, color: $StudioTokens.picker.marker_dark },
-        outline: { width: 2px, offset: -4dp, color: $StudioTokens.picker.marker_light },
+        outline: { width: 2px, offset: -4px, color: $StudioTokens.picker.marker_light },
         opacity: 0.0,
         ...root,
         hit: .none,
@@ -109,7 +111,11 @@ export(package) component PickerButton(
         as export part action: Skin<Paint> {
         on click => emit self::activate()
         when selected { bg: $StudioTokens.accent.subtle }
-        text(label, selectable: false)
+        text(
+            label,
+            color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+            selectable: false,
+        )
     }
 }
 
@@ -254,6 +260,54 @@ component ColorPickerControls(
     }
 }
 
+// Four alternating cells per tile keep the checkerboard aligned at fractional widths.
+fn alpha_checks(light: Color, dark: Color) -> Gradient {
+    linear_gradient(
+        0deg,
+        [
+            (light, 0.0),
+            (light, 0.25),
+            (dark, 0.25),
+            (dark, 0.5),
+            (light, 0.5),
+            (light, 0.75),
+            (dark, 0.75),
+            (dark, 1.0),
+        ],
+    )
+}
+
+component AlphaRamp(color: Color) {
+    let dark = $StudioTokens.surface.input
+    let light = mix_color(dark, $StudioTokens.text.primary, 0.18)
+    stack(
+        w: 1fr,
+        h: 12dp,
+        hit: .none,
+        a11y: .decorative,
+        radius: $StudioTokens.radius.md == 0dp ? 0dp : $StudioTokens.radius.pill,
+        overflow: .clip,
+    ) {
+        row(w: 1fr, h: 12dp) {
+            for tile in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] key tile {
+                col(w: 1fr, h: 12dp) {
+                    frame(w: 1fr, h: 6dp, bg: alpha_checks(light, dark)) {}
+                    frame(w: 1fr, h: 6dp, bg: alpha_checks(dark, light)) {}
+                }
+            }
+        }
+        frame(
+            w: 1fr,
+            h: 12dp,
+            radius: $StudioTokens.radius.md == 0dp ? 0dp : $StudioTokens.radius.pill,
+            bg: linear_gradient(
+                0deg,
+                [(with_alpha(color, 0.0), 0.0), (with_alpha(color, 1.0), 1.0)],
+            ),
+        ) {}
+    }
+}
+
 component PickerHueSlider(hue: Number, disabled: Bool) wraps headless::Slider {
     event change(value: Number)
 
@@ -272,8 +326,32 @@ component PickerHueSlider(hue: Number, disabled: Bool) wraps headless::Slider {
             bg: hue_ramp(),
             radius: ($StudioTokens.radius.md == 0dp ? 0dp : $StudioTokens.radius.pill),
         ) as part track {}
-        frame(w: 12dp, h: 12dp, anchor: .top_start, skin: ColorMarkerSkin, a11y_label: "Hue")
-            as part thumb {
+        frame(
+            w: 12dp,
+            h: 12dp,
+            anchor: .top_start,
+            skin: ColorMarkerSkin,
+            a11y_label: "Hue",
+            aria_valuetext: f"{round(hue):.0}°",
+        ) as part thumb {
+            when .focus_visible { outline: { width: 2px, color: $StudioTokens.border.focus } }
+        }
+    }
+}
+
+component PickerAlphaSlider(alpha: Number, disabled: Bool) wraps headless::Slider {
+    event change(value: Number)
+
+    stack(w: 1fr, h: 12dp, direction: .ltr, value: alpha * 100.0, step: 1.0, disabled: disabled) {
+        frame(w: 1fr, h: 12dp) as part track {}
+        frame(
+            w: 12dp,
+            h: 12dp,
+            anchor: .top_start,
+            skin: ColorMarkerSkin,
+            a11y_label: "Opacity",
+            aria_valuetext: f"{round(alpha * 100.0):.0}%",
+        ) as part thumb {
             when .focus_visible { outline: { width: 2px, color: $StudioTokens.border.focus } }
         }
     }
@@ -347,19 +425,40 @@ export component ColorPickerPopover(
                     }
                 }
                 slot trigger {
-                    text(label, w: 1fr, truncate: true, selectable: false)
+                    text(
+                        label,
+                        w: 1fr,
+                        truncate: true,
+                        color: locked && !open ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+                        selectable: false,
+                    )
                 }
             }
         }
         scroll_view(
-            w: clamp(184dp, 94%, 288dp),
+            w: clamp(0dp, 288dp, 100vw),
             h: clamp(0px, .fit, 432dp),
             axis: .y,
             overscroll: .contain,
             skin: StudioPopupSkin,
             key: "color-picker-panel",
             a11y_label: label,
-        ) as export part content: Skin<Paint> {
+        )
+            as export part content: Skin<Paint>
+            @animation(
+                frames: studio_popup_enter,
+                duration: 120ms,
+                track: "studio.color_picker.enter",
+                curve: .ease_out,
+                phase: .enter,
+            )
+            @animation(
+                frames: studio_popup_exit,
+                duration: 100ms,
+                track: "studio.color_picker.exit",
+                curve: .ease_in,
+                phase: .exit,
+            ) {
             on dismiss => {
                 set previewing = false
                 emit self::dismiss()
@@ -444,6 +543,7 @@ export component ColorPickerPopover(
                             focusable: !locked,
                             hit: locked ? .none : .opaque,
                             a11y_label: "Hue",
+                            aria_valuetext: f"{round(view.hue):.0}°",
                         ) as export part hue_track: Skin<Paint> {
                             when .focus_visible {
                                 outline: {
@@ -474,33 +574,33 @@ export component ColorPickerPopover(
                     stack(
                         w: 1fr,
                         h: 12dp,
-                        display: has_projection && has_alpha ? .auto : .none,
+                        display: has_alpha ? .auto : .none,
                         direction: .ltr,
                         radius: ($StudioTokens.radius.md == 0dp ? 0dp : $StudioTokens.radius.pill),
-                        bg: linear_gradient(
-                            0deg,
-                            [
-                                ($StudioTokens.surface.input, 0.0),
-                                (view.linear ?? view.plane_color, 1.0),
-                            ],
-                        ),
-                        focusable: !locked,
+                        focusable: has_projection && !locked,
                         hit: locked ? .none : .opaque,
-                        a11y_label: "Opacity",
+                        a11y_label: has_projection ? "Opacity" : "",
                     ) as export part alpha_track: Skin<Paint> {
                         when .focus_visible {
                             outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus }
                         }
+                        AlphaRamp(color: view.linear ?? view.plane_color)
                         slot alpha_track
-                        frame(
-                            w: 12dp,
-                            h: 12dp,
-                            offset_x: view.alpha_x - 6dp,
-                            anchor: .top_start,
-                            skin: ColorMarkerSkin,
-                            hit: .none,
-                            a11y: .decorative,
-                        ) {}
+                        if !has_projection {
+                            PickerAlphaSlider(alpha: view.alpha, disabled: locked) {
+                                on change(value) => emit self::channel_change(.Alpha, value / 100.0)
+                            }
+                        } else {
+                            frame(
+                                w: 12dp,
+                                h: 12dp,
+                                offset_x: view.alpha_x - 6dp,
+                                anchor: .top_start,
+                                skin: ColorMarkerSkin,
+                                hit: .none,
+                                a11y: .decorative,
+                            ) {}
+                        }
                     }
                     if hdr {
                         stack(
@@ -631,8 +731,8 @@ export component ColorPickerPopover(
                                 )
                             }
                             ColorChannelField(
-                                label: "V",
-                                accessible_name: "Tone",
+                                label: view.plane_mode == 1.0 ? "L" : "V",
+                                accessible_name: view.plane_mode == 1.0 ? "Lightness" : "Value",
                                 channel: .Tone,
                                 value: view.tone,
                                 disabled: disabled,

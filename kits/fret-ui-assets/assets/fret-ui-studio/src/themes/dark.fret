@@ -32,6 +32,7 @@ export tokens StudioTokens as studio {
     }
     scrub {
         fill: Color = #252F3E
+        range: Color = #7CB4FF
     }
     control {
         disabled_opacity: Ratio = 0.5
@@ -136,6 +137,7 @@ export tokens StudioTokens as studio {
         ui: String = $studio.font.sans
         mono: String = "JetBrains Mono, ui-monospace, monospace"
         size_2xs: Length = 0.6875rem
+        xs: Length = $studio.font.size_2xs
         size_sm: Length = 0.6875rem
         size_md: Length = 0.75rem
         size_lg: Length = 1rem
