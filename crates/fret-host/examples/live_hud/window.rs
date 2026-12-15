@@ -139,7 +139,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Focused(focused) => {
-                state.overlay.input.focus(focused);
+                state.overlay.focus(focused);
                 if !focused {
                     state.sync_ime(false);
                 }
@@ -245,8 +245,20 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Ime(event) => {
-                if !state.window.has_focus() || !state.ime.owns(state.live.hud.ime_query().as_ref())
-                {
+                use fret_driver::native::ImeWindowEvent;
+
+                if !state.window.has_focus() {
+                    return;
+                }
+                let kind = match &event {
+                    Ime::Enabled => ImeWindowEvent::Enabled,
+                    Ime::Disabled => ImeWindowEvent::Disabled,
+                    Ime::Preedit(..) => ImeWindowEvent::Preedit,
+                    Ime::Commit(_) => ImeWindowEvent::Commit,
+                    Ime::DeleteSurrounding { .. } => return,
+                };
+                let query = state.live.hud.ime_query();
+                if !state.ime.admit(&state.live.hud.tree, query.as_ref(), kind) {
                     return;
                 }
                 let input = match event {
@@ -262,13 +274,10 @@ impl ApplicationHandler for App {
                         }
                     }
                     Ime::Commit(text) => InputEvent::TextCommit(text.into()),
-                    Ime::Disabled => {
-                        state.ime = Default::default();
-                        InputEvent::ImePreedit {
-                            text: Default::default(),
-                            selection_utf16: None,
-                        }
-                    }
+                    Ime::Disabled => InputEvent::ImePreedit {
+                        text: Default::default(),
+                        selection_utf16: None,
+                    },
                     Ime::Enabled | Ime::DeleteSurrounding { .. } => return,
                 };
                 state.dispatch(input);
@@ -287,6 +296,9 @@ impl ApplicationHandler for App {
         let now = Instant::now();
         if state.ime.retry().is_some_and(|time| time <= now) {
             state.sync_ime(state.window.has_focus());
+        }
+        if state.ime.finish_event_batch() {
+            state.window.request_redraw();
         }
         let deadline = state.redraw_deadline(now);
         let deadline = deadline
@@ -430,25 +442,31 @@ impl Windowed {
 
     fn sync_ime(&mut self, focused: bool) {
         let query = focused.then(|| self.live.hud.ime_query()).flatten();
-        self.ime.sync(Instant::now(), query.as_ref(), |area| {
-            let Some(bounds) = area else {
-                return self.window.request_ime_update(ImeRequest::Disable).is_ok();
-            };
-            let data = ImeRequestData::default().with_cursor_area(
-                LogicalPosition::new(bounds.x, bounds.y).into(),
-                LogicalSize::new(bounds.width, bounds.height).into(),
-            );
-            let request = if self.window.ime_capabilities().is_some() {
-                ImeRequest::Update(data)
-            } else if let Some(enable) =
-                ImeEnableRequest::new(ImeCapabilities::new().with_cursor_area(), data)
-            {
-                ImeRequest::Enable(enable)
-            } else {
-                return false;
-            };
-            self.window.request_ime_update(request).is_ok()
-        });
+        self.ime.sync(
+            Instant::now(),
+            &self.live.hud.tree,
+            query.as_ref(),
+            |area| {
+                let Some(bounds) = area else {
+                    return self.window.ime_capabilities().is_none()
+                        || self.window.request_ime_update(ImeRequest::Disable).is_ok();
+                };
+                let data = ImeRequestData::default().with_cursor_area(
+                    LogicalPosition::new(bounds.x, bounds.y).into(),
+                    LogicalSize::new(bounds.width, bounds.height).into(),
+                );
+                let request = if self.window.ime_capabilities().is_some() {
+                    ImeRequest::Update(data)
+                } else if let Some(enable) =
+                    ImeEnableRequest::new(ImeCapabilities::new().with_cursor_area(), data)
+                {
+                    ImeRequest::Enable(enable)
+                } else {
+                    return false;
+                };
+                self.window.request_ime_update(request).is_ok()
+            },
+        );
     }
     fn redraw(&mut self) -> Result<()> {
         if self.inner_size.width == 0 || self.inner_size.height == 0 {

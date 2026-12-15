@@ -1,6 +1,128 @@
 use super::*;
 
 #[test]
+fn overflow_keyboard_visits_visible_members_and_reveals_clipped_rows() {
+    use crate::session::driver::native_shutdown::NoWindows;
+    use dockspace::{DockLayout, DockNode, TabKey};
+    use fret_core::{KeyCode, KeyStroke, NavDirection, NodeKind, NodeStyle};
+
+    let surface = || {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        HostedSurface::new(tree, Default::default(), Default::default(), root)
+    };
+    let ids = (SurfaceId::ROOT.0..SurfaceId::ROOT.0 + 16)
+        .map(|id| ItemId::try_new(id).unwrap())
+        .collect::<Vec<_>>();
+    let mut session = crate::session::HostSession::new_with_fonts(
+        Default::default(),
+        surface(),
+        crate::FontPolicy::BundledOnly,
+    );
+    for item in &ids[1..] {
+        assert!(session.add_tab(
+            SurfaceId(item.get()),
+            surface(),
+            fret_core::behaviors::KeepLifecycle::Keep
+        ));
+    }
+    session
+        .set_dockspace(
+            DockLayout::single(DockNode::tabs(ids.iter().copied())).with_hidden_items([ids[1]]),
+        )
+        .unwrap();
+    let mut driver = Driver::new(session, ());
+    let mapping = SurfaceCoordinates::new([280, 194], 1., 1.).mapping();
+    let present = |driver: &mut Driver<()>| {
+        let dock = driver.session.dock.as_mut().unwrap();
+        let frame = dock
+            .prepare(&(), &mut driver.session.text, mapping.logical_size(), 1.)
+            .unwrap();
+        dock.commit_presentation(frame, mapping).unwrap();
+    };
+    present(&mut driver);
+    let dock = driver.session.dock.as_mut().unwrap();
+    let node = dock.dock.item_location(ids[0]).unwrap().node;
+    let anchor = dock
+        .presented
+        .as_ref()
+        .unwrap()
+        .surface
+        .strip(node)
+        .unwrap()
+        .overflow_menu
+        .unwrap();
+    dock.chrome.open_popup(node, anchor);
+    present(&mut driver);
+    let key = |driver: &mut Driver<()>, key| {
+        assert!(driver.handle_dock_popup_key(
+            &NoWindows,
+            &InputEvent::KeyDown {
+                stroke: KeyStroke::logical(key, Modifiers::default()),
+                repeat: false,
+            }
+        ));
+        present(driver);
+    };
+    let popup = |driver: &Driver<()>| {
+        let dock = driver.session.dock.as_ref().unwrap();
+        let menu = &dock
+            .presented
+            .as_ref()
+            .unwrap()
+            .surface
+            .popup()
+            .unwrap()
+            .menu;
+        let selected = dock.popup_highlight.unwrap();
+        let row = menu.rows.iter().find(|row| row.key == selected).unwrap();
+        assert_eq!(row.visible_bounds, Some(row.bounds));
+        assert!(dock.dock.item_location(ids[0]).unwrap().active);
+        (selected, menu.scroll_offset, menu.max_scroll_offset)
+    };
+    key(&mut driver, KeyCode::Home);
+    assert_eq!(popup(&driver).0, TabKey::Item(ids[0]));
+    key(&mut driver, KeyCode::Arrow(NavDirection::Down));
+    assert_eq!(popup(&driver).0, TabKey::Item(ids[2]));
+
+    let dock = driver.session.dock.as_ref().unwrap();
+    let menu = &dock
+        .presented
+        .as_ref()
+        .unwrap()
+        .surface
+        .popup()
+        .unwrap()
+        .menu;
+    let partial = menu
+        .rows
+        .iter()
+        .find(|row| {
+            row.visible_bounds
+                .is_some_and(|bounds| bounds != row.bounds)
+        })
+        .unwrap();
+    let partial_key = partial.key;
+    let ordinal = partial.ordinal;
+    for _ in 1..ordinal {
+        key(&mut driver, KeyCode::Arrow(NavDirection::Down));
+    }
+    let (highlight, offset, max) = popup(&driver);
+    assert_eq!(highlight, partial_key);
+    assert!(0. < offset && offset < max);
+
+    key(&mut driver, KeyCode::End);
+    let last = TabKey::Item(*ids.last().unwrap());
+    assert_eq!(popup(&driver), (last, max, max));
+    key(&mut driver, KeyCode::Arrow(NavDirection::Down));
+    assert_eq!(popup(&driver), (TabKey::Item(ids[0]), 0., max));
+    key(&mut driver, KeyCode::Arrow(NavDirection::Up));
+    assert_eq!(popup(&driver), (last, max, max));
+    key(&mut driver, KeyCode::Home);
+    assert_eq!(popup(&driver), (TabKey::Item(ids[0]), 0., max));
+}
+
+#[test]
 fn empty_preedit_fence_cannot_end_a_replacement_editor_composition() {
     use fret_core::{FocusMode, NodeKind, NodeStyle};
 

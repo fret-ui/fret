@@ -1,7 +1,8 @@
 use super::*;
 use fret_base::{BaseRuntime, CONTROL_TAGS, PartId, WriteOutcome};
 use fret_core::{
-    PointerButton, PointerId, input::PointerPhase, layout::RootSizing, value::VectorChannel,
+    NavDirection, PointerButton, PointerId, input::PointerPhase, layout::RootSizing,
+    value::VectorChannel,
 };
 use fret_data::{UiBlueprint, frame::PublishedAction};
 use fret_inspector::{
@@ -254,6 +255,62 @@ impl StudioInspector {
             LayoutPass::new(ViewportMetrics::new([1000.0, 1000.0]))
                 .for_root(self.mount.root(), RootSizing::Surface),
         );
+    }
+
+    fn configure_weight(&mut self, kind: FieldKind, values: [UiValue; 2]) -> NodeId {
+        for (id, value) in [A, B].into_iter().zip(values) {
+            let entry = self.entries.0.get_mut(&target(id)).unwrap();
+            entry.weight_kind = Some(kind.clone());
+            entry.local = Some(value);
+        }
+        self.refresh();
+        self.base
+            .flush(&mut self.tree, &mut self.store, &mut self.mount)
+            .unwrap();
+        self.layout();
+        let input = self
+            .mount
+            .live_nodes()
+            .find(|&node| {
+                self.tree
+                    .semantic_node(node)
+                    .is_some_and(|sem| sem.label.as_deref() == Some("Weight"))
+                    && self.mount.part(node) == Some("input")
+            })
+            .unwrap();
+        let _ = self.tree.scroll_into_view(self.mount.root(), input);
+        self.layout();
+        input
+    }
+
+    fn place_scrub(&mut self, input: NodeId) {
+        let owner = self.base.part_owner(input).unwrap();
+        self.handle = self
+            .base
+            .state(owner.control)
+            .unwrap()
+            .part(PartId("handle"))
+            .unwrap();
+        let bounds = self.tree.visual_bounds(self.handle).unwrap();
+        self.start = [
+            bounds.x + bounds.width * 0.5,
+            bounds.y + bounds.height * 0.5,
+        ];
+        assert_eq!(
+            self.tree.hit_test(self.mount.root(), self.start),
+            Some(self.handle)
+        );
+    }
+
+    fn weight(&self) -> [UiValue; 2] {
+        [A, B].map(|id| self.entries.0[&target(id)].local.clone().unwrap())
+    }
+
+    fn key(&mut self, key: KeyCode) -> Vec<PublishedAction> {
+        self.dispatch(InputEvent::KeyDown {
+            stroke: KeyStroke::logical(key, Default::default()),
+            repeat: false,
+        })
     }
 
     fn set_positions(&mut self, values: [f32; 2]) {
@@ -1428,45 +1485,266 @@ fn fractional_integer_drag_settles_and_allows_an_immediate_second_transaction() 
     }
 }
 
+fn sibling_axis_gesture(ui: &mut StudioInspector, y_delta: f64) -> PublishedAction {
+    let before = ui.positions();
+    let undo_len = ui.history.undo_len();
+    ui.drag(PointerPhase::Down(PointerButton::Primary), 0.);
+    let moves = ui.drag(PointerPhase::Move([200., 0.]), 200.);
+    let end = ui.drag(PointerPhase::Up(PointerButton::Primary), 200.);
+    let field = projected_field(ui, "position");
+    let [x, y] = [0, 1].map(|i| scrub_request(&moves[0], field, Some(i), 0.));
+    let commit_x = scrub_request(&end[0], field, Some(0), 2.);
+    let commit_y = scrub_request(&end[0], field, Some(1), y_delta);
+    for request in [x, y, commit_x] {
+        assert_eq!(ui.deliver(&request), InspectorAction::Handled);
+    }
+    assert_eq!(ui.history.undo_len(), undo_len);
+    assert_eq!(ui.positions(), before);
+    commit_y
+}
+
 #[test]
-fn sibling_axis_terminals_commit_one_vector_or_reject_both() {
-    for reject in [false, true] {
+fn sibling_axis_terminals_commit_one_vector_and_undo_both_axes() {
+    let mut ui = StudioInspector::new();
+    let before = ui.positions();
+    let commit = sibling_axis_gesture(&mut ui, 3.);
+    assert!(matches!(ui.deliver(&commit), InspectorAction::Applied(_)));
+    for axis in [VectorChannel::X, VectorChannel::Y] {
+        assert!(ui.inspector.draft("position", Some(axis)).is_none());
+    }
+    assert_eq!(
+        ui.positions(),
+        [UiValue::Vec3([3., 13., 3.]), UiValue::Vec3([6., 33., 9.])]
+    );
+    assert_eq!(ui.history.undo_len(), 1);
+    assert!(
+        ui.history
+            .try_undo(|edits| ReflectedSink(&mut ui.entries)
+                .apply(edits[0].reversed())
+                .map(drop))
+            .unwrap()
+    );
+    assert_eq!(ui.positions(), before);
+}
+
+#[test]
+fn vector_validation_and_sink_rejection_preserve_axis_drafts_until_corrected() {
+    for sink_rejects in [false, true] {
         let mut ui = StudioInspector::new();
         let before = ui.positions();
-        ui.drag(PointerPhase::Down(PointerButton::Primary), 0.);
-        let moves = ui.drag(PointerPhase::Move([200., 0.]), 200.);
-        let end = ui.drag(PointerPhase::Up(PointerButton::Primary), 200.);
-        let field = projected_field(&ui, "position");
-        let [x, y] = [0, 1].map(|i| scrub_request(&moves[0], field, Some(i), 0.));
-        let commit_x = scrub_request(&end[0], field, Some(0), 2.);
-        let commit_y = scrub_request(&end[0], field, Some(1), if reject { f64::MAX } else { 3. });
-        for request in [x, y, commit_x] {
-            assert_eq!(ui.deliver(&request), InspectorAction::Handled);
-        }
+        // Reject the second target to also exercise rollback of the first write.
+        ui.entries.0.get_mut(&target(B)).unwrap().rejects_position = sink_rejects;
+        let y_delta = if sink_rejects { 7. } else { f64::MAX };
+        let commit = sibling_axis_gesture(&mut ui, y_delta);
+        let InspectorAction::Rejected(issue) = ui.deliver(&commit) else {
+            panic!("expected vector rejection");
+        };
+        assert_eq!(
+            issue.code.as_str(),
+            if sink_rejects {
+                "position.rejected"
+            } else {
+                "field.invalid_value"
+            }
+        );
         assert_eq!(ui.history.undo_len(), 0);
         assert_eq!(ui.positions(), before);
-        let result = ui.deliver(&commit_y);
+        assert_eq!(ui.deliver(&commit), InspectorAction::Handled);
+        ui.refresh();
+        for (axis, delta) in [(VectorChannel::X, 2.), (VectorChannel::Y, y_delta)] {
+            let draft = ui.inspector.draft("position", Some(axis)).unwrap();
+            assert_eq!(draft.mode, EditMode::RelativeDelta(delta));
+            assert_eq!(draft.issue.as_ref(), Some(&issue));
+        }
+        let key = ui.base.edit_key_for_action(&commit.action).unwrap();
+        assert!(ui.base.acknowledge_write(
+            &mut ui.tree,
+            &mut ui.store,
+            key,
+            WriteOutcome::Rejected(issue)
+        ));
+        ui.entries.0.get_mut(&target(B)).unwrap().rejects_position = false;
+        let corrected = sibling_axis_gesture(&mut ui, 3.);
+        assert!(matches!(
+            ui.deliver(&corrected),
+            InspectorAction::Applied(_)
+        ));
+        assert_eq!(
+            ui.positions(),
+            [UiValue::Vec3([3., 13., 3.]), UiValue::Vec3([6., 33., 9.])]
+        );
+        assert_eq!(ui.history.undo_len(), 1);
         for axis in [VectorChannel::X, VectorChannel::Y] {
             assert!(ui.inspector.draft("position", Some(axis)).is_none());
         }
-        if reject {
-            assert!(matches!(result, InspectorAction::Rejected(_)));
-            assert_eq!(ui.history.undo_len(), 0);
-        } else {
-            assert!(matches!(result, InspectorAction::Applied(_)));
-            assert_eq!(
-                ui.positions(),
-                [UiValue::Vec3([3., 13., 3.]), UiValue::Vec3([6., 33., 9.])]
-            );
-            assert_eq!(ui.history.undo_len(), 1);
-            assert!(
-                ui.history
-                    .try_undo(|edits| ReflectedSink(&mut ui.entries)
-                        .apply(edits[0].reversed())
-                        .map(drop))
-                    .unwrap()
-            );
+    }
+}
+
+#[test]
+fn studio_mixed_drag_wheel_and_step_share_signed_bounds() {
+    let float = |min, max| FieldKind::Float {
+        min: Some(min),
+        max: Some(max),
+        drag_speed: 0.5,
+    };
+    let unsigned = FieldKind::UInt {
+        min: Some(10),
+        max: Some(u64::MAX),
+    };
+    for (kind, initial, bounds, expected) in [
+        (
+            float(0., 100.),
+            [20.0.into(), 80.0.into()],
+            [-20., 20.],
+            [[15.0.into(), 75.0.into()], [25.0.into(), 85.0.into()]],
+        ),
+        (
+            float(10., 100.),
+            [20.0.into(), 80.0.into()],
+            [-10., 20.],
+            [[15.0.into(), 75.0.into()], [25.0.into(), 85.0.into()]],
+        ),
+        (
+            float(-50., 50.),
+            [(-40.0).into(), 40.0.into()],
+            [-10., 10.],
+            [[(-45.0).into(), 35.0.into()], [(-35.0).into(), 45.0.into()]],
+        ),
+        (
+            unsigned,
+            [13_u64.into(), (u64::MAX - 2).into()],
+            [-3., 2.],
+            [
+                [10_u64.into(), (u64::MAX - 5).into()],
+                [15_u64.into(), u64::MAX.into()],
+            ],
+        ),
+    ] {
+        let mut ui = StudioInspector::new();
+        for (sign, expected) in [-1.0_f64, 1.0].into_iter().zip(expected) {
+            for input in ["drag", "wheel", "keyboard"] {
+                let editor = ui.configure_weight(kind.clone(), initial.clone());
+                let numeric = projected_field(&ui, "weight")["numeric"]
+                    .as_object()
+                    .unwrap();
+                assert_eq!(
+                    [
+                        numeric["mixed_min"].as_f64().unwrap(),
+                        numeric["mixed_max"].as_f64().unwrap()
+                    ],
+                    bounds
+                );
+                assert!(ui.tree.set_focus_in(ui.mount.root(), editor));
+                let events = match input {
+                    "drag" => {
+                        ui.place_scrub(editor);
+                        // Ten pixels request five units for floats and reach both unsigned bounds.
+                        let dx = sign as f32 * 10.;
+                        assert!(
+                            ui.drag(PointerPhase::Down(PointerButton::Primary), 0.)
+                                .is_empty()
+                        );
+                        let mut actions = ui.drag(PointerPhase::Move([dx, 0.0]), dx);
+                        actions.extend(ui.drag(PointerPhase::Up(PointerButton::Primary), dx));
+                        actions
+                    }
+                    "wheel" => {
+                        let bounds = ui.tree.visual_bounds(editor).unwrap();
+                        ui.dispatch(InputEvent::Wheel {
+                            id: PointerId::Mouse,
+                            point: [
+                                bounds.x + bounds.width * 0.5,
+                                bounds.y + bounds.height * 0.5,
+                            ],
+                            delta: [0.0, -sign as f32],
+                            modifiers: Default::default(),
+                        })
+                    }
+                    _ => ui.key(KeyCode::Arrow(if sign < 0. {
+                        NavDirection::Down
+                    } else {
+                        NavDirection::Up
+                    })),
+                };
+                let (commit, previews) = events
+                    .split_last()
+                    .unwrap_or_else(|| panic!("{kind:?} produced no {input} action"));
+                for event in previews {
+                    assert_eq!(ui.deliver(event), InspectorAction::Handled);
+                }
+                assert_eq!(ui.weight(), initial);
+                let edit = commit.edit.as_ref().unwrap();
+                assert_eq!(edit.phase, EditPhase::Commit);
+                assert_eq!(
+                    edit.mode,
+                    EditMode::RelativeDelta((sign * 5.0).clamp(bounds[0], bounds[1])),
+                    "{kind:?} {input}"
+                );
+                assert!(
+                    matches!(ui.deliver(commit), InspectorAction::Applied(_)),
+                    "{kind:?} {input}"
+                );
+                assert_eq!(ui.weight(), expected, "{kind:?} {input}");
+                let key = ui.base.edit_key_for_action(&commit.action).unwrap();
+                let revision = ui.base.state(key.control).unwrap().revision();
+                assert!(ui.base.acknowledge_write(
+                    &mut ui.tree,
+                    &mut ui.store,
+                    key,
+                    WriteOutcome::Accepted {
+                        canonical: UiValue::Null,
+                        revision
+                    }
+                ));
+            }
         }
-        assert_eq!(ui.positions(), before);
+        assert_eq!(ui.history.undo_len(), 6);
+    }
+}
+
+#[test]
+fn studio_unsigned_text_edits_preserve_the_entire_u64_range() {
+    let mut ui = StudioInspector::new();
+    let kind = FieldKind::UInt {
+        min: None,
+        max: None,
+    };
+    let values = [0_u64, i64::MAX as u64 + 2, u64::MAX];
+    for (from, to) in values.into_iter().zip(values.into_iter().cycle().skip(1)) {
+        let input = ui.configure_weight(kind.clone(), [from.into(), from.into()]);
+        let field = projected_field(&ui, "weight");
+        assert_eq!(field["kind"].as_str(), Some("uint"));
+        assert_eq!(field["uint_value"], UiValue::U64(from));
+        assert!(ui.tree.set_focus_in(ui.mount.root(), input));
+        ui.tree.set_text_editing(input, true);
+        let previous = from.to_string();
+        assert_eq!(ui.tree.text_edit(input).unwrap().draft(), previous);
+        let _ = ui.tree.set_text_selection_utf16(input, [0, previous.len()]);
+        let mut actions = ui.dispatch(InputEvent::TextCommit(to.to_string().into()));
+        actions.extend(ui.key(KeyCode::Enter));
+        let mut applied = 0;
+        for action in &actions {
+            match ui.deliver(action) {
+                InspectorAction::Applied(_) => {
+                    applied += 1;
+                    if let Some(key) = ui.base.edit_key_for_action(&action.action) {
+                        let revision = ui.base.state(key.control).unwrap().revision();
+                        assert!(ui.base.acknowledge_write(
+                            &mut ui.tree,
+                            &mut ui.store,
+                            key,
+                            WriteOutcome::Accepted {
+                                canonical: to.to_string().into(),
+                                revision
+                            }
+                        ));
+                    }
+                }
+                InspectorAction::Handled => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(applied, 1);
+        assert_eq!(ui.weight(), [to.into(), to.into()]);
     }
 }

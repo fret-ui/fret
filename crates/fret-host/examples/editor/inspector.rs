@@ -790,6 +790,7 @@ mod tests {
     use fret_core::{
         ChangeSource, EditMode, EventKind, KeyCode, KeyStroke, Modifiers, PointerId,
         input::{PhysicalSequenceId, PointerPhase, PointerSequenceKey},
+        text::TextLayoutCache,
         value::VectorChannel,
     };
     use fret_data::UiReflect;
@@ -873,6 +874,108 @@ mod tests {
             bounds.x + bounds.width * 0.5,
             bounds.y + bounds.height * 0.5,
         ]
+    }
+
+    #[test]
+    fn editor_uint_binds_exact_decimal_text_to_the_unsigned_row() -> Result<()> {
+        use fret_inspector::{InspectorTargets, ReflectedSink, TargetRef};
+
+        struct Count(u64);
+        impl UiReflect for Count {
+            fn schema(&self) -> std::borrow::Cow<'static, fret_data::UiSchema> {
+                std::borrow::Cow::Owned(fret_data::fret_schema!("Counter";
+                    "count" => "Exact count", fret_data::FieldKind::UInt { min: None, max: None }, category = "Object";
+                ))
+            }
+            fn get_field(&self, path: &str) -> Option<UiValue> {
+                (path == "count").then(|| self.0.into())
+            }
+            fn set_field(&mut self, path: &str, value: UiValue) -> bool {
+                if path != "count" {
+                    return false;
+                }
+                self.0 = value.as_u64().unwrap();
+                true
+            }
+        }
+        impl InspectorTargets for Count {
+            fn resolve(&self, target: TargetRef) -> Option<&dyn UiReflect> {
+                (target.document == DOCUMENT && target.target == TargetId(0)).then_some(self)
+            }
+            fn resolve_mut(&mut self, target: TargetRef) -> Option<&mut dyn UiReflect> {
+                (target.document == DOCUMENT && target.target == TargetId(0)).then_some(self)
+            }
+        }
+        super::super::with_workbench_stack(|| {
+            let mut text = super::super::editor_fonts(false);
+            let (editor, mut ui, _, _) = super::super::Editor::new(&mut text)?;
+            let mut inspector = editor.workspace.inspector;
+            let mut count = Count(0);
+            let propose = |inspector: &mut WorkbenchInspector,
+                           ui: &mut HostedSurface,
+                           text: &mut TextLayoutCache,
+                           count: &mut Count,
+                           to: u64|
+             -> Result<()> {
+                inspector.controller.refresh(count);
+                inspector.parts.publish(
+                    &mut inspector.controller,
+                    &mut ui.tree,
+                    &mut ui.store,
+                    &mut inspector.mount,
+                )?;
+                inspector.flush(ui)?;
+                ui.layout(super::super::screen(super::super::SIZE), text)?;
+                let input = inspector
+                    .mount
+                    .live_nodes()
+                    .find(|&node| {
+                        ui.tree
+                            .semantic_node(node)
+                            .is_some_and(|sem| sem.label.as_deref() == Some("Exact count"))
+                    })
+                    .unwrap();
+                assert!(ui.tree.set_focus_in(ui.root, input));
+                ui.tree.set_text_editing(input, true);
+                let previous = count.0.to_string();
+                assert_eq!(ui.tree.text_edit(input).unwrap().draft(), previous);
+                let _ = ui.tree.set_text_selection_utf16(input, [0, previous.len()]);
+                for event in [
+                    InputEvent::TextCommit(to.to_string().into()),
+                    InputEvent::KeyDown {
+                        stroke: KeyStroke::logical(KeyCode::Enter, Modifiers::default()),
+                        repeat: false,
+                    },
+                ] {
+                    pointer(ui, inspector, event);
+                }
+                let batch =
+                    ui.publish_with_mount_deltas(text, [&mut inspector.mount], |_, _, _, _| {})?;
+                let mut commits = 0;
+                for action in batch.actions {
+                    let result = inspector.parts.handle_published_action(
+                        &mut inspector.controller,
+                        &ui.tree,
+                        &ui.store,
+                        &inspector.mount,
+                        &action,
+                        &mut ReflectedSink(count),
+                    );
+                    match result {
+                        InspectorAction::Applied(_) => commits += 1,
+                        InspectorAction::Handled => {}
+                        other => panic!("{other:?}"),
+                    }
+                }
+                assert_eq!(commits, 1);
+                assert_eq!(count.0, to);
+                Ok(())
+            };
+            for to in [i64::MAX as u64 + 2, u64::MAX, 0] {
+                propose(&mut inspector, &mut ui, &mut text, &mut count, to)?;
+            }
+            Ok(())
+        })
     }
 
     #[test]

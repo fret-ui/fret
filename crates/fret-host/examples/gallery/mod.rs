@@ -926,14 +926,14 @@ impl HostApp for GalleryApp {
             if !published.is_deliverable_in(&ui.tree) {
                 continue;
             }
-            let action = published.action;
             if let Some(tint) = self.gallery_tints.get_mut(&id) {
-                match tint.action(ui, &self.mounts[&id], &action) {
+                match tint.action(ui, &self.mounts[&id], &published) {
                     Ok(true) => continue,
                     Ok(false) => {}
                     Err(error) => self.status = error.to_string(),
                 }
             }
+            let action = published.action;
             if let UiAction::SetPath {
                 path,
                 mode,
@@ -1004,9 +1004,9 @@ impl HostApp for GalleryApp {
                 continue;
             }
             match name.as_str() {
-                "studio.gallery.tint.save" | "studio.gallery.tint.channel" => {
+                "studio.gallery.tint.save" => {
                     if let Some(tint) = self.gallery_tints.get_mut(&id)
-                        && let Err(error) = tint.update(ui, payload.as_ref())
+                        && let Err(error) = tint.save(ui)
                     {
                         self.status = error.to_string();
                     }
@@ -2602,6 +2602,100 @@ mod tests {
                 .0
                 .consumed
         );
+        Ok(())
+    }
+
+    #[test]
+    fn gallery_channel_scrub_preserves_live_cancel_hue_and_exposure() -> Result<()> {
+        use fret_inspector::color::{ColorNumber, ColorPicker};
+        use verification::{by_label, by_role_label};
+
+        let (mut gallery, id, mut ui) = headless_story("studio.gallery")?;
+        let path = ui.store.path("studio.gallery.tint");
+        let gray = Color::from_linear(0.25, 0.25, 0.25, 0.6);
+        assert!(ui.store.set(path, gray.into()));
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        let tint = by_label(&ui, "Tint")?;
+        click_node(&mut gallery, id, &mut ui, tint, SCREEN)?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        let current = |ui: &HostedSurface| ui.store.get(path).unwrap().as_color().unwrap();
+        let compare = |left: Color, right: Color| {
+            assert!(
+                left.to_array()
+                    .into_iter()
+                    .zip(right.to_array())
+                    .all(|(l, r)| (l - r).abs() < 1e-5),
+                "{left:?} != {right:?}"
+            );
+        };
+
+        let hue = by_role_label(&ui, SemanticsRole::SpinButton, "Hue in degrees")?;
+        replace_text(&mut gallery, id, &mut ui, hue, "120")?;
+        press_key(&mut gallery, id, &mut ui, KeyCode::Enter);
+        compare(current(&ui), gray);
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+
+        let handle = gallery.app.mounts[&id]
+            .live_nodes()
+            .find_map(|node| {
+                let owner = ui.controls.part_owner(node)?;
+                let control = ui.controls.state(owner.control)?;
+                (ui.tree.semantic_node(node)?.label.as_deref() == Some("Saturation"))
+                    .then(|| control.part(fret_base::PartId("handle")))
+                    .flatten()
+            })
+            .ok_or("Missing saturation scrub handle")?;
+        let bounds = ui.tree.visual_bounds(handle).unwrap();
+        let start = [
+            bounds.x + bounds.width * 0.5,
+            bounds.y + bounds.height * 0.5,
+        ];
+        assert_eq!(ui.tree.hit_test(ui.root, start), Some(handle));
+        let primary = PointerButton::Primary;
+        let mut reference = ColorPicker::new(gray)?;
+        reference.set_number(ColorNumber::Hue, 120.)?;
+        for commit in [false, true] {
+            dispatch_gallery_event(
+                &mut gallery,
+                id,
+                &mut ui,
+                PointerPhase::Down(primary).at(PointerId::Mouse, start),
+            );
+            for (total, saturation) in [(20., 0.2), (40., 0.4)] {
+                dispatch_gallery_event(
+                    &mut gallery,
+                    id,
+                    &mut ui,
+                    PointerPhase::Move([20., 0.])
+                        .at(PointerId::Mouse, [start[0] + total, start[1]]),
+                );
+                reference.set_number(ColorNumber::Saturation, saturation)?;
+                compare(current(&ui), reference.linear());
+                step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+            }
+            let terminal = if commit {
+                PointerPhase::Up(primary).at(PointerId::Mouse, [start[0] + 40., start[1]])
+            } else {
+                InputEvent::PointerCancel {
+                    id: PointerId::Mouse,
+                }
+            };
+            dispatch_gallery_event(&mut gallery, id, &mut ui, terminal);
+            compare(current(&ui), if commit { reference.linear() } else { gray });
+            step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        }
+
+        let base = reference.linear();
+        let initial_ev = reference.exposure().ev();
+        for ev in [initial_ev + 1., initial_ev] {
+            let input = by_role_label(&ui, SemanticsRole::SpinButton, "Exposure in stops")?;
+            replace_text(&mut gallery, id, &mut ui, input, &format!("={ev}"))?;
+            press_key(&mut gallery, id, &mut ui, KeyCode::Enter);
+            reference.set_number(ColorNumber::Exposure, ev)?;
+            compare(current(&ui), reference.linear());
+            step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        }
+        compare(current(&ui), base);
         Ok(())
     }
 

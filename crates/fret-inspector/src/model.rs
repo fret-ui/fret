@@ -787,7 +787,9 @@ impl ModelInspectorParts {
             let [UiValue::U64(variant), value] = fields.get("value")?.as_list()? else {
                 return None;
             };
-            if *variant != kind.ordinal() {
+            let uint_text = matches!(kind, StudioValueKind::UInt)
+                && *variant == StudioValueKind::Text.ordinal();
+            if *variant != kind.ordinal() && !uint_text {
                 return None;
             }
             let value = match (kind, value) {
@@ -807,6 +809,7 @@ impl ModelInspectorParts {
                 {
                     UiValue::U64(*number as u64)
                 }
+                (StudioValueKind::UInt, UiValue::Str(_)) if uint_text => value.clone(),
                 (StudioValueKind::Int | StudioValueKind::UInt, value)
                     if *value != UiValue::Null =>
                 {
@@ -1110,6 +1113,12 @@ impl StudioProjection {
             ),
             ("value", value),
             (
+                "uint_value",
+                same_value(&scalar["unsigned"])
+                    .cloned()
+                    .unwrap_or(UiValue::Null),
+            ),
+            (
                 "status",
                 object([
                     ("overridden", (status == "overridden").into()),
@@ -1255,7 +1264,7 @@ pub(crate) fn numeric_settings(
         .soft_bounds
         .get(&meta.path)
         .map_or([min, max], |bounds| bounds.map(Some));
-    let [mixed_min, mixed_max] = controller.relative_bounds(&meta.path, soft_min, soft_max);
+    let [mixed_min, mixed_max] = controller.relative_bounds(&meta.path, min, max);
     let number = |n: Option<f64>| n.map_or(UiValue::Null, UiValue::F64);
     let integer = kind != "float";
     object([

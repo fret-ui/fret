@@ -111,6 +111,7 @@ pub(crate) struct DragNumber {
     max: f64,
     soft_min: f64,
     soft_max: f64,
+    relative_bounds: Option<[f64; 2]>,
     step: f64,
     snap_step: f64,
     speed: f64,
@@ -248,6 +249,14 @@ pub(crate) fn step(
                         EditPhase::Begin,
                         ChangeReason::Drag,
                     )
+                } else if state.mixed_delta_bounds(view.accepted).is_some() {
+                    state.mixed_delta_proposal(
+                        view.accepted,
+                        0.0,
+                        false,
+                        EditPhase::Begin,
+                        ChangeReason::Drag,
+                    )
                 } else if state.relative && !state.wrap_around {
                     EditProposal::relative(
                         UiValue::F64(baseline),
@@ -308,7 +317,16 @@ pub(crate) fn step(
                 output.changes = Some(scrub);
                 return output;
             }
-            if let Some(value) =
+            if state.mixed_delta_bounds(view.accepted).is_some() {
+                output.proposal = state.mixed_delta_proposal(
+                    view.accepted,
+                    scrub.anchor - scrub.baseline + travel,
+                    scrub.snapped,
+                    EditPhase::Live,
+                    ChangeReason::Drag,
+                );
+                output.changes = Some(scrub);
+            } else if let Some(value) =
                 state.scrub_value(scrub.baseline, scrub.anchor, travel, scrub.snapped)
             {
                 output.proposal = if state.relative && state.logarithmic && scrub.baseline > 0.0 {
@@ -345,6 +363,7 @@ impl Default for DragNumber {
             max: f64::MAX,
             soft_min: -f64::MAX,
             soft_max: f64::MAX,
+            relative_bounds: None,
             step: 1.0,
             snap_step: 1.0,
             speed: 1.0,
@@ -401,10 +420,18 @@ impl DragNumber {
         let max = max
             .unwrap_or(if wrap_around { 360.0 } else { f64::MAX })
             .max(min);
-        let soft_min = scalar(&prop("soft-min")).unwrap_or(min).clamp(min, max);
-        let soft_max = scalar(&prop("soft-max"))
-            .unwrap_or(max)
-            .clamp(soft_min, max);
+        let authored_min = scalar(&prop("soft-min"));
+        let authored_max = scalar(&prop("soft-max"));
+        let soft_min = authored_min.unwrap_or(min).clamp(min, max);
+        let soft_max = authored_max.unwrap_or(max).clamp(soft_min, max);
+        // Mixed controls author a soft interval around their zero delta baseline.
+        let relative_bounds = ((authored_min.is_some() || authored_max.is_some())
+            && authored_min.is_none_or(|min| min <= 0.0)
+            && authored_max.is_none_or(|max| max >= 0.0))
+        .then_some([
+            authored_min.unwrap_or(-f64::MAX),
+            authored_max.unwrap_or(f64::MAX),
+        ]);
         let step = scalar(&prop("step"))
             .filter(|&value| value > 0.0)
             .unwrap_or(1.0);
@@ -419,6 +446,7 @@ impl DragNumber {
             max,
             soft_min,
             soft_max,
+            relative_bounds,
             step,
             snap_step,
             speed,
@@ -605,11 +633,51 @@ impl DragNumber {
     }
 
     pub fn scrub_baseline(&self, value: &UiValue) -> Option<f64> {
+        if self.valid() && self.mixed_delta_bounds(value).is_some() {
+            return Some(0.0);
+        }
         let numeric = self.numeric(value);
         numeric
             .is_valid()
             .then(|| self.value(numeric.value))
             .and_then(|value| scalar(&value))
+    }
+
+    fn mixed_delta_bounds(&self, current: &UiValue) -> Option<[f64; 2]> {
+        (*current == UiValue::Null
+            && self.relative
+            && !self.wrap_around
+            && !self.logarithmic
+            && !self.proportional)
+            .then_some(self.relative_bounds)
+            .flatten()
+    }
+
+    fn mixed_delta_proposal(
+        &self,
+        current: &UiValue,
+        travel: f64,
+        snap: bool,
+        phase: EditPhase,
+        reason: ChangeReason,
+    ) -> Option<EditProposal> {
+        let [min, max] = self.mixed_delta_bounds(current)?;
+        let delta = travel.clamp(min, max);
+        let snapped = (delta / self.snap_step).round() * self.snap_step;
+        let delta = if snap && snapped.is_finite() {
+            snapped.clamp(min, max)
+        } else {
+            delta
+        };
+        // Keep the signed preview and let each reflected integer baseline round the delta.
+        let preview = if self.integer {
+            UiValue::I64(delta.round() as i64)
+        } else {
+            UiValue::F64(delta)
+        };
+        (delta != 0.0 || phase != EditPhase::Commit)
+            .then(|| EditProposal::relative(preview, delta, phase, reason))
+            .flatten()
     }
 
     fn scrub_value(&self, baseline: f64, anchor: f64, travel: f64, snap: bool) -> Option<UiValue> {
@@ -647,6 +715,15 @@ impl DragNumber {
             return None;
         }
         let travel = ((steps * step_factor(modifiers)) * self.step).clamp(-f64::MAX, f64::MAX);
+        if self.mixed_delta_bounds(current).is_some() {
+            return self.mixed_delta_proposal(
+                current,
+                travel,
+                false,
+                EditPhase::Commit,
+                ChangeReason::Wheel,
+            );
+        }
         let value = self.scrub_value(baseline, baseline, travel, false)?;
         if scalar(&value) == scalar(current) {
             return None;
@@ -705,6 +782,15 @@ impl DragNumber {
     fn step_proposal(&self, current: &UiValue, steps: f64, snap: bool) -> Option<EditProposal> {
         let baseline = self.scrub_baseline(current)?;
         let delta = (self.step * steps).clamp(-f64::MAX, f64::MAX);
+        if self.mixed_delta_bounds(current).is_some() {
+            return self.mixed_delta_proposal(
+                current,
+                delta,
+                snap,
+                EditPhase::Commit,
+                ChangeReason::StepKey,
+            );
+        }
         let value = if snap {
             self.scrub_value(baseline, baseline, delta, true)?
         } else {

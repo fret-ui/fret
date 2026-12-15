@@ -763,9 +763,7 @@ impl Preview {
         document: &Document,
         text: &mut TextLayoutCache,
     ) -> Result<(Self, Box<HostedSurface>)> {
-        let mut store = DataStore::new();
-        super::docking::DockChrome::seed(&mut store, super::PREVIEW);
-        let (mut ui, mount) = mount_surface(blueprint, "EditorPreview", store, text)?;
+        let (mut ui, mount) = mount_surface(blueprint, "EditorPreview", DataStore::new(), text)?;
         for command in [UNDO, REDO] {
             let action = ui.store.action_interner_mut().intern(command.name);
             ui.tree

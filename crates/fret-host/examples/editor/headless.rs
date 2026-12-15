@@ -964,6 +964,128 @@ mod tests {
         })
     }
 
+    #[test]
+    fn editor_picker_paints_okhsl_hue_and_checkerboard_alpha_tracks() -> Result<()> {
+        with_workbench_stack(|| {
+            let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+            descriptor.backends =
+                (wgpu::Instance::enabled_backend_features() - wgpu::Backends::NOOP).with_env();
+            let instance = wgpu::Instance::new(descriptor);
+            let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default()))
+            else {
+                eprintln!("Editor color track readback requires a GPU adapter");
+                return Ok(());
+            };
+            let mut gpu = Gpu::new(&adapter)?;
+            let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+            let trigger = super::super::color_trigger(&scene)?;
+            click(&mut editor, SCENE, &mut scene, trigger)?;
+            editor.frame(SCENE, &mut scene, SIZE, Duration::from_millis(200))?;
+            let mut images = Vec::new();
+            for (mode, name) in [(0., "hsv"), (1., "okhsl")] {
+                if mode == 1. {
+                    let button = labelled(&scene, "OKHSL")?;
+                    click(&mut editor, SCENE, &mut scene, button)?;
+                }
+                let (_, submission) = gpu.frame(&mut editor, SCENE, &mut scene, SIZE)?;
+                gpu.wait(submission)?;
+                let list = scene.draw_list();
+                let picker = gpu
+                    .renderer
+                    .material_id(fret_wgpu::studio_materials::SV_MATERIAL)
+                    .unwrap();
+                let tracks = list
+                    .commands()
+                    .iter()
+                    .filter_map(|cmd| {
+                        let DrawCmd::CustomMaterial {
+                            bounds,
+                            material,
+                            payload,
+                            ..
+                        } = cmd
+                        else {
+                            return None;
+                        };
+                        (*material == picker).then(|| {
+                            (
+                                *bounds,
+                                bytemuck::pod_read_unaligned::<[f32; 8]>(
+                                    list.material_payload(*payload).unwrap(),
+                                ),
+                            )
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(tracks.len(), 3);
+                let (_, hue_params) = tracks.iter().find(|(_, params)| params[0] == 2.).unwrap();
+                let (_, alpha_params) = tracks.iter().find(|(_, params)| params[0] == 3.).unwrap();
+                assert_eq!(hue_params[1], mode);
+                let tint = editor.app.workspace.document.targets.objects[0].tint;
+                for (actual, expected) in alpha_params[4..].iter().zip(tint.to_array()) {
+                    assert!((actual - expected).abs() < 1e-5);
+                }
+
+                let mount = editor.app.workspace.inspector.skin_mount();
+                let [hue, alpha] = ["hue_track", "alpha_track"].map(|part| {
+                    mount.live_nodes().find_map(|node| {
+                        if mount.part(node) == Some(part) && scene.tree.eligibility(node).is_painted() {
+                            return scene.tree.visual_bounds(node);
+                        }
+                        None
+                    }).unwrap()
+                });
+                let pixels = gpu.pixels()?;
+                let pixel = |bounds: Rect, u: f32, v: f32| {
+                    let x = (bounds.x + bounds.width * u) as usize;
+                    let y = (bounds.y + bounds.height * v) as usize;
+                    let index = (y * SIZE[0] as usize + x) * 4;
+                    <[u8; 4]>::try_from(&pixels[index..index + 4]).unwrap()
+                };
+                if let Some(dir) = std::env::var_os("FRET_GOLDEN_ARTIFACT_DIR") {
+                    let path =
+                        std::path::PathBuf::from(dir).join(format!("editor-picker-{name}.png"));
+                    let mut png = png::Encoder::new(std::fs::File::create(path)?, SIZE[0], SIZE[1]);
+                    png.set_color(png::ColorType::Rgba);
+                    png.write_header()?.write_image_data(&pixels)?;
+                }
+                let bright = pixel(alpha, 0.07, 0.75);
+                let dark = pixel(alpha, 0.11, 0.75);
+                assert!(
+                    bright[1].saturating_sub(dark[1]) > 25,
+                    "alpha checkerboard in {alpha:?}: {bright:?}, {dark:?}"
+                );
+                images.push([0.23, 0.43, 0.69].map(|u| pixel(hue, u, 0.5)));
+            }
+            assert_ne!(images[0], images[1]);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn editor_dock_preferences_apply_without_a_scene_frame() -> Result<()> {
+        with_workbench_stack(|| {
+            let (mut text, mut preferences) = (
+                super::super::editor_fonts(false),
+                fret_host::session::HostEnvironment::default(),
+            );
+            let (mut editor, _, _, _) = Editor::new(&mut text)?;
+            assert_eq!(editor.dock_chrome_theme(), None);
+            for (locale, factor, direction) in [
+                ("ar", 2., LayoutDirection::Rtl),
+                ("en", 1., LayoutDirection::Ltr),
+            ] {
+                preferences.locale = Some(locale.into());
+                preferences.text_scale_factor = factor;
+                editor.dock_environment(&preferences);
+                let metrics = editor.dock_metrics().unwrap();
+                assert_eq!(metrics.direction, direction);
+                assert_eq!(metrics.font_scale, factor);
+            }
+            Ok(())
+        })
+    }
+
     fn primary() -> Modifiers {
         Modifiers {
             meta: cfg!(target_os = "macos"),

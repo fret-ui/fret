@@ -883,6 +883,44 @@ impl ColorPickerController {
         published: &fret_data::frame::PublishedAction,
     ) -> Result<bool, ColorSkinError> {
         let UiAction::Trigger {
+            payload: Some(payload),
+            ..
+        } = &published.action
+        else {
+            return Ok(false);
+        };
+        let channels = [
+            ColorNumber::Hue,
+            ColorNumber::Saturation,
+            ColorNumber::Tone,
+            ColorNumber::Red,
+            ColorNumber::Green,
+            ColorNumber::Blue,
+            ColorNumber::Alpha,
+            ColorNumber::Exposure,
+        ];
+        let Some(&field) = payload
+            .as_object()
+            .and_then(|args| args.get("channel"))
+            .and_then(UiValue::as_u64)
+            .and_then(|index| usize::try_from(index).ok())
+            .and_then(|index| channels.get(index))
+        else {
+            return Ok(false);
+        };
+        self.handle_channel_edit(tree, store, mount, published, field)
+    }
+
+    /// Routes an authored channel edit after the caller resolves its channel identifier.
+    pub fn handle_channel_edit(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &MountedBlueprint,
+        published: &fret_data::frame::PublishedAction,
+        field: ColorNumber,
+    ) -> Result<bool, ColorSkinError> {
+        let UiAction::Trigger {
             source,
             tx,
             payload: Some(payload),
@@ -915,23 +953,6 @@ impl ColorPickerController {
             return Ok(false);
         }
         let Some(args) = payload.as_object() else {
-            return Ok(false);
-        };
-        let channels = [
-            ColorNumber::Hue,
-            ColorNumber::Saturation,
-            ColorNumber::Tone,
-            ColorNumber::Red,
-            ColorNumber::Green,
-            ColorNumber::Blue,
-            ColorNumber::Alpha,
-            ColorNumber::Exposure,
-        ];
-        let Some(&field) = args
-            .get("channel")
-            .and_then(UiValue::as_u64)
-            .and_then(|index| channels.get(index as usize))
-        else {
             return Ok(false);
         };
         let before = match self.channel {
@@ -1991,6 +2012,10 @@ impl ColorPickerController {
         let rgb = picker.rgb_readout();
         if self.parts.studio {
             view.remove("base_rgba");
+            view.insert(
+                "linear_rgba".into(),
+                UiValue::List(color.to_array().map(UiValue::from).into()),
+            );
             let [red, green, blue] =
                 super::space::from_hsv([hue, 1.0, 1.0]).map(|value| value as f32);
             view.insert(

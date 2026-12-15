@@ -20,6 +20,7 @@ export enum ColorChannel { Hue, Saturation, Tone, Red, Green, Blue, Alpha, Expos
 export struct ColorPickerView {
     open: Bool = false
     linear: Color? = null
+    linear_rgba: (Number, Number, Number, Number) = (0.0, 0.0, 0.0, 1.0)
     plane_color: Color = $StudioTokens.picker.hue_red
     hue: Number = 0.0
     saturation: Number = 0.0
@@ -431,7 +432,7 @@ export component ColorPickerPopover(
                             @visual_from(&plane, .focus_visible)
                     }
                     stack(w: 1fr, h: 12dp) {
-                        stack(
+                        frame(
                             w: 1fr,
                             h: 12dp,
                             display: has_projection ? .auto : .none,
@@ -451,6 +452,14 @@ export component ColorPickerPopover(
                                     color: $StudioTokens.border.focus,
                                 }
                             }
+                        }
+                        if !has_projection {
+                            PickerHueSlider(hue: view.hue, disabled: locked) {
+                                on change(value) => emit self::channel_change(.Hue, value * 3.6)
+                            }
+                        }
+                        slot hue_track
+                        if has_projection {
                             frame(
                                 w: 12dp,
                                 h: 12dp,
@@ -461,12 +470,6 @@ export component ColorPickerPopover(
                                 a11y: .decorative,
                             ) {}
                         }
-                        if !has_projection {
-                            PickerHueSlider(hue: view.hue, disabled: locked) {
-                                on change(value) => emit self::channel_change(.Hue, value * 3.6)
-                            }
-                        }
-                        slot hue_track
                     }
                     stack(
                         w: 1fr,

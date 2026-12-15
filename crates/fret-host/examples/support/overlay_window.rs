@@ -15,6 +15,10 @@ impl<P: Default> OverlayWindowAdapter<P> {
             ..Self::default()
         }
     }
+    pub fn focus(&mut self, focused: bool) {
+        self.input.focus(focused);
+        self.gamepads.focus(focused);
+    }
     pub fn drawable(&self, window: &dyn Window) -> bool {
         let size = window.surface_size();
         self.visibility.drawable(

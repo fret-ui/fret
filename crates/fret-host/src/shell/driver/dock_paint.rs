@@ -341,7 +341,7 @@ impl<F> Painter<'_, F> {
     }
 
     fn theme(&self) -> DockPalette {
-        self.titles.theme.unwrap_or(self.palette)
+        self.palette
     }
 
     fn tab_control(&mut self, node: NodeId, hit: TabStripHit, bounds: LogicalRect, active: bool) {
@@ -483,13 +483,18 @@ where
                 self.control(close, &CLOSE);
             }
         }
-        if let Some(bounds) = strip.scroll_backward {
-            self.fill(bounds, palette.chrome);
-            self.control(bounds, &LEFT);
-        }
-        if let Some(bounds) = strip.scroll_forward {
-            self.fill(bounds, palette.chrome);
-            self.control(bounds, &RIGHT);
+        let (backward, forward) = match strip.direction {
+            LayoutDirection::Ltr => (&*LEFT, &*RIGHT),
+            LayoutDirection::Rtl => (&*RIGHT, &*LEFT),
+        };
+        for (bounds, hit, icon) in [
+            (strip.scroll_backward, TabStripHit::ScrollBackward, backward),
+            (strip.scroll_forward, TabStripHit::ScrollForward, forward),
+        ] {
+            if let Some(bounds) = bounds {
+                self.tab_control(tabs.node, hit, bounds, false);
+                self.control(bounds, icon);
+            }
         }
         if let Some(bounds) = strip.overflow_menu {
             self.tab_control(
@@ -608,6 +613,171 @@ pub(super) fn compose_pane(
         destination.append_remapped(source, Some((transform, SnapMode::Pixel)), place_slot);
     destination.push(DrawCmd::PopClip);
     result.map_err(|_| HostError::InvalidDockDrawList)
+}
+
+#[test]
+fn scroll_buttons_paint_and_scroll_logically_in_ltr_and_rtl() {
+    use dockspace::{DockLayout, DockNode, DockPolicy, Dockspace, ItemId};
+    use fret_core::{PointerButton, PointerId};
+    use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
+    use fret_dockspace::{
+        DockChromeState, DockInputController, DockPointerButton, PointerClearance, StaticMetrics,
+        SurfaceHit,
+    };
+    use fret_render::DamageRegion;
+
+    const SIZE: [u32; 2] = [280, 80];
+    let surface = SurfaceId::const_new::<1>();
+    let metrics = StaticMetrics::default();
+    for (direction, suffix) in [(LayoutDirection::Ltr, "ltr"), (LayoutDirection::Rtl, "rtl")] {
+        let ids = (1..=8).map(|id| ItemId::try_new(id).unwrap());
+        let mut dock = Dockspace::from_layout(
+            DockLayout::single(DockNode::tabs(ids)),
+            DockPolicy::default(),
+        )
+        .unwrap();
+        let mut chrome = DockChromeState::new();
+        chrome.strip_config.min_tab_width = 82.;
+        chrome.strip_config.max_tab_width = 82.;
+        let mut text = TextLayoutCache::new();
+        let mut titles = DockTitles::default();
+        let solve = |dock: &mut Dockspace,
+                     chrome: &mut DockChromeState,
+                     text: &mut TextLayoutCache,
+                     titles: &mut DockTitles| {
+            let mut measurer =
+                TabLabelMeasurer::new(text, &mut titles.nodes, titles.metrics.style(), 1.);
+            chrome
+                .solve_frame(
+                    dock,
+                    surface,
+                    LogicalRect::new(0., 0., SIZE[0].into(), SIZE[1].into()).unwrap(),
+                    direction,
+                    &metrics,
+                    &mut measurer,
+                )
+                .unwrap()
+        };
+        let frame = solve(&mut dock, &mut chrome, &mut text, &mut titles);
+        let tabs = frame.layout().all_tabs().next().unwrap();
+        let strip = frame.strip(tabs.node).unwrap();
+        let backward = strip.scroll_backward.unwrap();
+        let forward = strip.scroll_forward.unwrap();
+        let palette = DockPalette {
+            ink: Color::WHITE,
+            hover: Color::from_srgb8(40, 60, 80, 255),
+            pressed: Color::from_srgb8(10, 30, 50, 255),
+            focus: Color::from_srgb8(0, 255, 0, 255),
+            ..DockPalette::dark()
+        };
+        titles.focus = Some((tabs.node, TabStripHit::ScrollBackward));
+        titles.hover = Some((tabs.node, TabStripHit::ScrollForward));
+        for (pressed, fill) in [(false, [40, 60, 80, 255]), (true, [10, 30, 50, 255])] {
+            titles.pressed = pressed.then_some((tabs.node, TabStripHit::ScrollForward));
+            let mut list = DrawList::new();
+            Painter {
+                list: &mut list,
+                text: &mut text,
+                titles: &mut titles,
+                strips: frame.strips(),
+                floating: &[],
+                scale: 1.,
+                palette,
+                pane: |_: PanePlacement, _: &mut DrawList, _: &mut TextLayoutCache| Ok(()),
+                #[cfg(feature = "backend-cpu")]
+                chrome: None,
+            }
+            .paint_tabs_chrome(surface, tabs, Some(strip))
+            .unwrap();
+            let mut pixels = vec![0; (SIZE[0] * SIZE[1] * 4) as usize];
+            CpuUiRenderer::new()
+                .render(
+                    &list,
+                    CpuTarget {
+                        pixels: &mut pixels,
+                        width: SIZE[0],
+                        height: SIZE[1],
+                        stride: SIZE[0] as usize * 4,
+                        format: CpuPixelFormat::Rgba8Srgb,
+                        scale_factor: 1.,
+                    },
+                    DamageRegion::FULL,
+                    &text,
+                )
+                .unwrap();
+            let pixel = |x: f64, y: f64| -> [u8; 4] {
+                let start = (y as usize * SIZE[0] as usize + x as usize) * 4;
+                pixels[start..start + 4].try_into().unwrap()
+            };
+            assert_eq!(pixel(forward.center().x(), forward.y() + 2.), fill);
+            assert_eq!(pixel(backward.center().x(), backward.y()), [0, 255, 0, 255]);
+            for (bounds, points_left) in [
+                (backward, direction == LayoutDirection::Ltr),
+                (forward, direction == LayoutDirection::Rtl),
+            ] {
+                let center = bounds.center();
+                let left = pixel(center.x() - 2., center.y())[0];
+                let right = pixel(center.x() + 1., center.y())[0];
+                assert!(
+                    left.abs_diff(right) > 45,
+                    "{suffix} {bounds:?}: {left} {right}"
+                );
+                assert_eq!(left > right, points_left, "{suffix} {bounds:?}");
+            }
+            if pressed && let Some(dir) = std::env::var_os("FRET_GOLDEN_ARTIFACT_DIR") {
+                let path = std::path::PathBuf::from(dir).join(format!("dock-scroll-{suffix}.png"));
+                let mut png =
+                    png::Encoder::new(std::fs::File::create(path).unwrap(), SIZE[0], SIZE[1]);
+                png.set_color(png::ColorType::Rgba);
+                png.write_header()
+                    .unwrap()
+                    .write_image_data(&pixels)
+                    .unwrap();
+            }
+        }
+
+        let mut input = DockInputController::new();
+        let press = DockPointerButton {
+            device: Default::default(),
+            pointer: PointerId::Mouse,
+            button: PointerButton::Primary,
+        };
+        let mut frame = frame;
+        let mut advanced = 0.;
+        for (hit, point) in [
+            (TabStripHit::ScrollForward, forward.center()),
+            (TabStripHit::ScrollBackward, backward.center()),
+        ] {
+            assert!(
+                matches!(frame.hit_test(point), Some(SurfaceHit::TabStrip { hit: actual, .. }) if actual == hit)
+            );
+            let (_, outcome) = input
+                .pointer_down(
+                    &mut dock,
+                    &mut chrome,
+                    &frame,
+                    point,
+                    press,
+                    PointerClearance::Unobstructed,
+                    &metrics,
+                )
+                .unwrap();
+            assert!(outcome.repaint);
+            input
+                .pointer_up(&mut dock, &mut chrome, &frame, point, press, &metrics)
+                .unwrap();
+            frame = solve(&mut dock, &mut chrome, &mut text, &mut titles);
+            let tabs = frame.layout().all_tabs().next().unwrap();
+            let offset = frame.strip(tabs.node).unwrap().scroll_offset;
+            if hit == TabStripHit::ScrollForward {
+                assert!(offset > advanced);
+                advanced = offset;
+            } else {
+                assert!(offset < advanced);
+                assert_eq!(offset, 0.);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

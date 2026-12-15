@@ -2,10 +2,10 @@ use fret_core::{
     EditPhase, InputEvent, InputResponse, NodeId, UiAction, UiTree,
     semantics::SemanticActionRequest,
 };
-use fret_data::DataStore;
 use fret_data::patch::MountedBlueprint;
+use fret_data::{DataStore, UiValue, frame::PublishedAction};
 use fret_host::session::HostedSurface;
-use fret_inspector::color::{ColorPicker, ColorPickerController, ColorPickerEvent};
+use fret_inspector::color::{ColorNumber, ColorPicker, ColorPickerController, ColorPickerEvent};
 use fret_render::Color;
 
 use super::Result;
@@ -26,7 +26,9 @@ impl GalleryTint {
     ) -> Result<()> {
         self.close(ui)?;
         let picker = if let Some(mut picker) = self.previous.take() {
-            picker.replace_color(color)?;
+            if picker.linear() != color {
+                picker.replace_color(color)?;
+            }
             picker
         } else {
             let mut picker = ColorPicker::new(color)?;
@@ -57,48 +59,17 @@ impl GalleryTint {
         Ok(())
     }
 
-    pub(super) fn update(
-        &mut self,
-        ui: &mut HostedSurface,
-        edit: Option<&fret_data::UiValue>,
-    ) -> Result<()> {
-        use fret_inspector::color::ColorNumber;
+    pub(super) fn save(&mut self, ui: &mut HostedSurface) -> Result<()> {
         let Some(controller) = self.controller.as_mut() else {
             return Ok(());
         };
+        Self::apply_edits(ui, controller)?;
         let current = controller.picker();
-        let Some(edit) = edit else {
-            let mut saved = current.saved_swatches().to_vec();
-            if !saved.contains(&current.linear()) {
-                saved.push(current.linear());
-                controller.set_saved_swatches(&ui.tree, &mut ui.store, saved)?;
-            }
-            return Ok(());
-        };
-        let fields = edit.as_object().ok_or("Missing tint edit")?;
-        let channel = match fields.get("channel").and_then(|v| v.as_str()) {
-            Some("hue") => ColorNumber::Hue,
-            Some("saturation") => ColorNumber::Saturation,
-            Some("tone") => ColorNumber::Tone,
-            Some("red") => ColorNumber::Red,
-            Some("green") => ColorNumber::Green,
-            Some("blue") => ColorNumber::Blue,
-            Some("alpha") => ColorNumber::Alpha,
-            Some("exposure") => ColorNumber::Exposure,
-            _ => return Err("Unknown tint channel".into()),
-        };
-        let value = fields
-            .get("value")
-            .and_then(|v| v.as_f64())
-            .ok_or("Missing channel value")?;
-        let mut picker = ColorPicker::new(current.linear())?;
-        picker.set_plane(current.plane());
-        picker.set_readout(current.readout());
-        picker.set_number(channel, value)?;
-        let color = picker.linear();
-        controller.replace_color(&mut ui.tree, &mut ui.store, color)?;
-        let path = ui.store.path("studio.gallery.tint");
-        let _ = ui.store.set(path, color.into());
+        let mut saved = current.saved_swatches().to_vec();
+        if !saved.contains(&current.linear()) {
+            saved.push(current.linear());
+            controller.set_saved_swatches(&ui.tree, &mut ui.store, saved)?;
+        }
         Ok(())
     }
 
@@ -142,13 +113,43 @@ impl GalleryTint {
         &mut self,
         ui: &mut HostedSurface,
         mount: &MountedBlueprint,
-        action: &UiAction,
+        published: &PublishedAction,
     ) -> Result<bool> {
-        Ok(if let Some(controller) = &mut self.controller {
-            controller.handle_action(&mut ui.tree, &mut ui.store, mount, action)?
-        } else {
-            false
-        })
+        let Some(controller) = &mut self.controller else {
+            return Ok(false);
+        };
+        if let UiAction::Trigger {
+            action, payload, ..
+        } = &published.action
+            && ui.store.action_interner().resolve(*action) == Some("studio.gallery.tint.channel")
+        {
+            let channel = payload
+                .as_ref()
+                .and_then(UiValue::as_object)
+                .and_then(|fields| fields.get("channel"))
+                .and_then(UiValue::as_str);
+            let channel = match channel {
+                Some("hue") => ColorNumber::Hue,
+                Some("saturation") => ColorNumber::Saturation,
+                Some("tone") => ColorNumber::Tone,
+                Some("red") => ColorNumber::Red,
+                Some("green") => ColorNumber::Green,
+                Some("blue") => ColorNumber::Blue,
+                Some("alpha") => ColorNumber::Alpha,
+                Some("exposure") => ColorNumber::Exposure,
+                _ => return Err("Unknown tint channel".into()),
+            };
+            controller.handle_channel_edit(
+                &mut ui.tree,
+                &mut ui.store,
+                mount,
+                published,
+                channel,
+            )?;
+            Self::apply_edits(ui, controller)?;
+            return Ok(true);
+        }
+        Ok(controller.handle_action(&mut ui.tree, &mut ui.store, mount, &published.action)?)
     }
 
     pub(super) fn settle(

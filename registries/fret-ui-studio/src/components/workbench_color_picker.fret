@@ -97,6 +97,12 @@ export component WorkbenchColorPicker(
         fill plane {
             slot plane
         }
+        fill hue_track {
+            slot hue_track
+        }
+        fill alpha_track {
+            slot alpha_track
+        }
         fill tools(view: view) {
             flow(w: 1fr, wrap: true, align_y: .center, gap: $StudioTokens.space.xs) {
                 PickerButton(label: "HSV", disabled: locked, selected: view.plane_mode == 0.0)

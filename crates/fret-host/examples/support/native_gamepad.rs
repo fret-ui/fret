@@ -2,6 +2,13 @@ use std::time::{Duration, Instant};
 
 use fret_core::{InputEvent, KeyCode, NavDirection, SeatId, input::GamepadAxis};
 
+const DPAD_PRIORITY: [NavDirection; 4] = [
+    NavDirection::Up,
+    NavDirection::Right,
+    NavDirection::Down,
+    NavDirection::Left,
+];
+
 #[derive(Default)]
 pub(super) struct NativeGamepadSource {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -10,7 +17,9 @@ pub(super) struct NativeGamepadSource {
     source: Option<std::fs::File>,
     #[cfg(target_os = "linux")]
     retry: Option<Instant>,
-    reset: Option<std::array::IntoIter<InputEvent, 8>>,
+    reset: Option<std::array::IntoIter<InputEvent, 7>>,
+    dpad: [bool; DPAD_PRIORITY.len()],
+    unfocused: bool,
 }
 
 impl NativeGamepadSource {
@@ -18,7 +27,7 @@ impl NativeGamepadSource {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         return Self {
             source: gilrs::Gilrs::new().ok(),
-            reset: None,
+            ..Self::default()
         };
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         Self::default()
@@ -34,10 +43,46 @@ impl NativeGamepadSource {
         None
     }
 
+    pub(super) fn focus(&mut self, focused: bool) {
+        self.unfocused = !focused;
+        if !focused {
+            self.dpad.fill(false);
+            self.reset = None;
+        }
+    }
+
+    fn dpad_direction(&self) -> Option<NavDirection> {
+        DPAD_PRIORITY
+            .into_iter()
+            .zip(self.dpad)
+            .find_map(|(direction, pressed)| pressed.then_some(direction))
+    }
+
+    fn update_dpad(
+        &mut self,
+        updates: impl IntoIterator<Item = (NavDirection, bool)>,
+    ) -> Option<InputEvent> {
+        if self.unfocused {
+            return None;
+        }
+        let previous = self.dpad_direction();
+        for (direction, pressed) in updates {
+            if let Some(index) = DPAD_PRIORITY
+                .iter()
+                .position(|&candidate| candidate == direction)
+            {
+                self.dpad[index] = pressed;
+            }
+        }
+        let current = self.dpad_direction();
+        (previous != current).then(|| direction(current))
+    }
+
     fn reset_navigation(&mut self) -> Option<InputEvent> {
+        let held = self.dpad_direction().is_some();
+        self.dpad.fill(false);
         self.reset = Some(
             [
-                direction(NavDirection::Up, false),
                 axis(GamepadAxis::LeftStickX, 0.0),
                 axis(GamepadAxis::LeftStickY, 0.0),
                 axis(GamepadAxis::RightStickX, 0.0),
@@ -48,7 +93,11 @@ impl NativeGamepadSource {
             ]
             .into_iter(),
         );
-        self.reset.as_mut()?.next()
+        if held {
+            Some(direction(None))
+        } else {
+            self.reset.as_mut()?.next()
+        }
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -57,19 +106,27 @@ impl NativeGamepadSource {
         if let Some(input) = self.reset.as_mut().and_then(Iterator::next) {
             return Some(input);
         }
-        let source = self.source.as_mut()?;
-        while let Some(event) = source.next_event() {
+        while let Some(event) = self.source.as_mut()?.next_event() {
             let input = match event.event {
                 EventType::ButtonPressed(button, _) | EventType::ButtonReleased(button, _) => {
                     let pressed = matches!(event.event, EventType::ButtonPressed(..));
+                    let dpad = match button {
+                        Button::DPadUp => Some(NavDirection::Up),
+                        Button::DPadDown => Some(NavDirection::Down),
+                        Button::DPadLeft => Some(NavDirection::Left),
+                        Button::DPadRight => Some(NavDirection::Right),
+                        _ => None,
+                    };
+                    if let Some(direction) = dpad {
+                        if let Some(input) = self.update_dpad([(direction, pressed)]) {
+                            return Some(input);
+                        }
+                        continue;
+                    }
                     let code = match button {
                         Button::South => KeyCode::GamepadSouth,
                         Button::East => KeyCode::GamepadEast,
                         Button::Start => KeyCode::GamepadStart,
-                        Button::DPadUp => return Some(direction(NavDirection::Up, pressed)),
-                        Button::DPadDown => return Some(direction(NavDirection::Down, pressed)),
-                        Button::DPadLeft => return Some(direction(NavDirection::Left, pressed)),
-                        Button::DPadRight => return Some(direction(NavDirection::Right, pressed)),
                         _ => continue,
                     };
                     button_event(code, pressed)
@@ -121,10 +178,9 @@ impl NativeGamepadSource {
                 .is_none()
                 .then(|| now + Duration::from_millis(500));
         }
-        let source = self.source.as_mut()?;
         for _ in 0..32 {
             let mut event = [0; 8];
-            match source.read(&mut event) {
+            match self.source.as_mut()?.read(&mut event) {
                 Ok(8) => {}
                 Err(error) if error.kind() == ErrorKind::WouldBlock => return None,
                 _ => {
@@ -136,6 +192,18 @@ impl NativeGamepadSource {
             let value = i16::from_ne_bytes([event[4], event[5]]);
             let normalized = (f32::from(value) / f32::from(i16::MAX)).max(-1.0);
             // Ignore initialization packets. Map the standard joystick axes and buttons.
+            if let Some([negative, positive]) = match (event[6], event[7]) {
+                (2, 6) => Some([NavDirection::Left, NavDirection::Right]),
+                (2, 7) => Some([NavDirection::Up, NavDirection::Down]),
+                _ => None,
+            } {
+                if let Some(input) =
+                    self.update_dpad([(negative, value < 0), (positive, value > 0)])
+                {
+                    return Some(input);
+                }
+                continue;
+            }
             let input = match (event[6], event[7]) {
                 (1, 0) => button_event(KeyCode::GamepadSouth, value != 0),
                 (1, 1) => button_event(KeyCode::GamepadEast, value != 0),
@@ -144,22 +212,6 @@ impl NativeGamepadSource {
                 (2, 1) => axis(GamepadAxis::LeftStickY, normalized),
                 (2, 3) => axis(GamepadAxis::RightStickX, normalized),
                 (2, 4) => axis(GamepadAxis::RightStickY, normalized),
-                (2, 6) => direction(
-                    if value < 0 {
-                        NavDirection::Left
-                    } else {
-                        NavDirection::Right
-                    },
-                    value != 0,
-                ),
-                (2, 7) => direction(
-                    if value < 0 {
-                        NavDirection::Up
-                    } else {
-                        NavDirection::Down
-                    },
-                    value != 0,
-                ),
                 _ => continue,
             };
             return Some(input);
@@ -182,11 +234,47 @@ fn button_event(button: KeyCode, pressed: bool) -> InputEvent {
     }
 }
 
-fn direction(direction: NavDirection, pressed: bool) -> InputEvent {
+fn direction(direction: Option<NavDirection>) -> InputEvent {
     InputEvent::GamepadNavigationHold {
         seat: SeatId::PRIMARY,
-        direction: pressed.then_some(direction),
+        direction,
     }
+}
+
+#[test]
+fn dpad_overlap_emits_only_effective_direction_changes() {
+    use NavDirection::{Right, Up};
+    let mut source = NativeGamepadSource::default();
+    assert_eq!(source.update_dpad([(Up, true)]), Some(direction(Some(Up))));
+    assert_eq!(source.update_dpad([(Right, true)]), None);
+    assert_eq!(source.update_dpad([(Up, true)]), None);
+    assert_eq!(
+        source.update_dpad([(Up, false)]),
+        Some(direction(Some(Right)))
+    );
+    assert_eq!(source.update_dpad([(Up, false)]), None);
+    assert_eq!(source.update_dpad([(Right, false)]), Some(direction(None)));
+}
+
+#[test]
+fn dpad_disconnect_and_window_blur_clear_held_directions() {
+    use NavDirection::{Right, Up};
+    let mut source = NativeGamepadSource::default();
+    assert_eq!(
+        source.update_dpad([(Up, true), (Right, true)]),
+        Some(direction(Some(Up)))
+    );
+    assert_eq!(source.reset_navigation(), Some(direction(None)));
+    assert_eq!(source.update_dpad([(Up, false)]), None);
+    assert_eq!(
+        source.update_dpad([(Right, true)]),
+        Some(direction(Some(Right)))
+    );
+    source.focus(false);
+    assert_eq!(source.update_dpad([(Up, true)]), None);
+    source.focus(true);
+    assert_eq!(source.update_dpad([(Right, false)]), None);
+    assert_eq!(source.update_dpad([(Up, true)]), Some(direction(Some(Up))));
 }
 
 fn axis(axis: GamepadAxis, value: f32) -> InputEvent {

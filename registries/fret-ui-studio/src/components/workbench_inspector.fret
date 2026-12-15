@@ -88,6 +88,7 @@ export struct InspectorField {
     asset_types: List<String> = []
     numeric: InspectorNumeric = {}
     value: InspectorValue = .Unavailable
+    uint_value: u64? = null
     status: InspectorRowStatus = {}
     channels: List<InspectorChannel> = []
     choices: List<InspectorChoice> = []
@@ -238,7 +239,9 @@ component InspectorFieldEditor(field: InspectorField) {
     let reason = field.status.reason ?? ""
 
     col(w: 1fr, gap: $StudioTokens.space.xs) {
-        match field.value {
+        let uint_text = field.uint_value == null ? "" : f"{field.uint_value ?? 0u64}"
+        let editor_value: InspectorValue = field.kind == "uint" && !field.status.mixed ? .Text(uint_text) : field.value
+        match editor_value {
             .Number(value) => {
                 ScrubField(
                     value: value,
@@ -254,6 +257,7 @@ component InspectorFieldEditor(field: InspectorField) {
                         soft_min: field.status.mixed ? field.numeric.mixed_min : field.numeric.soft_min,
                         soft_max: field.status.mixed ? field.numeric.mixed_max : field.numeric.soft_max,
                         step: field.numeric.step,
+                        wheel_adjust: true,
                         precision: field.numeric.precision,
                         drag_speed: field.numeric.speed,
                         unit: field.numeric.unit,

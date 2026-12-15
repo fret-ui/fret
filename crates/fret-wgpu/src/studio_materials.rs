@@ -67,12 +67,14 @@ pub fn register_studio_materials(
         immediate_size: 0,
     });
     let mut id = MaterialId(0);
-    // Native windows prefer an sRGB surface. The unorm formats cover the host's fallback.
+    // Match the host's SDR and HDR surface formats.
     for format in [
         wgpu::TextureFormat::Bgra8UnormSrgb,
         wgpu::TextureFormat::Rgba8UnormSrgb,
         wgpu::TextureFormat::Bgra8Unorm,
         wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureFormat::Rgba16Float,
+        wgpu::TextureFormat::Rgb10a2Unorm,
     ] {
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(SV_MATERIAL),
@@ -217,6 +219,11 @@ fn okhsl_rgb(hue: f32, saturation: f32, tone: f32) -> vec3f {
     return clamp(linear_rgb(lightness, chroma, direction), vec3f(0.0), vec3f(1.0));
 }
 
+fn checkerboard(uv: vec2f, cells: vec2f) -> vec3f {
+    let cell = vec2u(clamp(floor(uv * cells), vec2f(0.0), cells - 1.0));
+    return vec3f(select(0.32, 0.60, (cell.x + cell.y) % 2u == 0u));
+}
+
 fn workbench_color(item: FretMaterialInstance, params: vec4f, uv: vec2f) -> vec3f {
     if params.x == 1.0 {
         return okhsl_rgb(params.y / 360.0, uv.x, 1.0 - uv.y);
@@ -228,13 +235,11 @@ fn workbench_color(item: FretMaterialInstance, params: vec4f, uv: vec2f) -> vec3
         return fret_srgb_to_linear(hue_srgb(uv.x));
     }
     if params.x == 4.0 {
-        let checker = (u32(uv.x * params.y) + u32(uv.y * params.z)) % 2u;
-        return vec3f(select(0.32, 0.60, checker == 0u));
+        return checkerboard(uv, params.yz);
     }
     if params.x == 3.0 {
         let base = fret_material_payload_vec4(item, 1u).rgb;
-        let checker = (u32(uv.x * 24.0) + u32(uv.y * 2.0)) % 2u;
-        return mix(vec3f(select(0.32, 0.60, checker == 0u)), base, uv.x);
+        return mix(checkerboard(uv, vec2f(24.0, 2.0)), base, uv.x);
     }
     return fret_srgb_to_linear((1.0 - uv.y) * mix(vec3f(1.0), hue_srgb(params.y / 360.0), uv.x));
 }
@@ -259,4 +264,127 @@ fn studio_material_wgsl_validates_without_a_gpu() {
     valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::empty())
         .validate(&module)
         .expect("Studio color plane shader");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn studio_materials_prepare_hdr_draws_and_preserve_checkerboard_edge_parity() {
+    use fret_render::{DrawList, Rect, UiSurface};
+
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends =
+        (wgpu::Instance::enabled_backend_features() - wgpu::Backends::NOOP).with_env();
+    let instance = wgpu::Instance::new(descriptor);
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        eprintln!("Studio HDR and shader parity checks require a GPU adapter");
+        return;
+    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let material = register_studio_materials(&device, &mut renderer);
+    assert_eq!(register_studio_materials(&device, &mut renderer), material);
+    let mut state = renderer.create_pass_state();
+    let mut list = DrawList::new();
+    list.push_material(
+        Rect::new(0., 0., 32., 16.),
+        material,
+        bytemuck::bytes_of(
+            &PickerUniforms::Alpha(Color::from_linear(2., 0.25, 0.1, 0.5)).payload(),
+        ),
+        1.,
+        4,
+    );
+    for format in [
+        wgpu::TextureFormat::Rgba16Float,
+        wgpu::TextureFormat::Rgb10a2Unorm,
+    ] {
+        renderer
+            .prepare(
+                &mut state,
+                &queue,
+                &list,
+                PassTargetKey::new(format),
+                UiSurface::Offscreen {
+                    width: 32.,
+                    height: 16.,
+                    scale_factor: 1.,
+                },
+            )
+            .unwrap();
+    }
+
+    // Evaluate the exact UV boundaries, which regular half-pixel fragment centers can miss.
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Studio checkerboard edge test"),
+        source: wgpu::ShaderSource::Wgsl(
+            format!(
+                r#"
+{QUAD_SHADER_PRELUDE}
+{COLOR_SHADER}
+@group(0) @binding(3) var<storage, read_write> values: array<f32, 6>;
+@compute @workgroup_size(1) fn test_edges() {{
+    let uv = array(vec2f(0.99, 0.0), vec2f(1.0, 0.0), vec2f(0.0, 0.99),
+                   vec2f(0.0, 1.0), vec2f(0.99, 0.99), vec2f(1.0, 1.0));
+    for (var i = 0u; i < 6u; i++) {{
+        values[i] = checkerboard(uv[i], vec2f(4.0, 2.0)).r;
+    }}
+}}
+"#
+            )
+            .into(),
+        ),
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &shader,
+        entry_point: Some("test_edges"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let size = std::mem::size_of::<[f32; 6]>() as u64;
+    let buffer = |usage| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage,
+            mapped_at_creation: false,
+        })
+    };
+    let values = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+    let readback = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry {
+            binding: 3,
+            resource: values.as_entire_binding(),
+        }],
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+    encoder.copy_buffer_to_buffer(&values, 0, &readback, 0, size);
+    let submission = queue.submit([encoder.finish()]);
+    let (send, receive) = std::sync::mpsc::channel();
+    readback.map_async(wgpu::MapMode::Read, .., move |result| {
+        send.send(result).unwrap()
+    });
+    let timeout = std::time::Duration::from_secs(10);
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: Some(submission),
+            timeout: Some(timeout),
+        })
+        .unwrap();
+    receive.recv_timeout(timeout).unwrap().unwrap();
+    let mapped = readback.get_mapped_range(..).unwrap();
+    assert_eq!(
+        bytemuck::cast_slice::<u8, f32>(&mapped),
+        &[0.32, 0.32, 0.32, 0.32, 0.60, 0.60]
+    );
 }

@@ -114,6 +114,12 @@ impl DraftSession {
     fn owner(&self) -> Option<EditOrigin> {
         self.origin.filter(|_| self.draft.issue.is_none())
     }
+
+    fn reject(&mut self, issue: &WriteRejection) {
+        self.origin = None;
+        self.committed = false;
+        self.draft.issue = Some(issue.clone());
+    }
 }
 
 #[derive(Debug)]
@@ -257,14 +263,41 @@ impl InspectorController {
         let mut bounds = [None::<f64>, None::<f64>];
         if let Some(field) = self.fields.get(path) {
             for sample in &field.samples {
-                let value = match sample.value.as_ref() {
-                    Ok(UiValue::I64(v)) => *v as f64,
-                    Ok(UiValue::U64(v)) => *v as f64,
-                    Ok(UiValue::F64(v)) => *v,
-                    _ => continue,
+                let integer_delta = |value: i128, endpoints: [i128; 2]| {
+                    (
+                        value as f64,
+                        endpoints.map(|bound| Some((bound - value) as f64)),
+                    )
                 };
-                bounds[0] = min.map(|lo| (lo - value).min(0.).max(bounds[0].unwrap_or(f64::MIN)));
-                bounds[1] = max.map(|hi| (hi - value).max(0.).min(bounds[1].unwrap_or(f64::MAX)));
+                let (value, [lo, hi]) =
+                    match (sample.value.as_ref(), payload_kind(&field.meta.kind)) {
+                        (Ok(UiValue::I64(v)), FieldKind::Int { min, max }) => integer_delta(
+                            (*v).into(),
+                            [
+                                min.unwrap_or(i64::MIN).into(),
+                                max.unwrap_or(i64::MAX).into(),
+                            ],
+                        ),
+                        (Ok(UiValue::U64(v)), FieldKind::UInt { min, max }) => integer_delta(
+                            (*v).into(),
+                            [min.unwrap_or(0).into(), max.unwrap_or(u64::MAX).into()],
+                        ),
+                        (Ok(UiValue::F64(v)), _) => {
+                            (*v, [min.map(|lo| lo - v), max.map(|hi| hi - v)])
+                        }
+                        _ => continue,
+                    };
+                let [lo, hi] = self
+                    .soft_bounds
+                    .get(path)
+                    .map_or([lo, hi], |[soft_lo, soft_hi]| {
+                        [
+                            Some(lo.unwrap_or(f64::MIN).max(soft_lo - value)),
+                            Some(hi.unwrap_or(f64::MAX).min(soft_hi - value)),
+                        ]
+                    });
+                bounds[0] = lo.map(|lo| lo.min(0.).max(bounds[0].unwrap_or(f64::MIN)));
+                bounds[1] = hi.map(|hi| hi.max(0.).min(bounds[1].unwrap_or(f64::MAX)));
             }
         }
         bounds
@@ -690,8 +723,7 @@ impl InspectorController {
             }
             Err(issue) => {
                 if let Some(session) = self.drafts.get_mut(&key) {
-                    session.origin = None;
-                    session.draft.issue = Some(issue.clone());
+                    session.reject(issue);
                 }
             }
         }
@@ -798,9 +830,22 @@ impl InspectorController {
             }
         }
         let baseline = &self.drafts[&key].baseline;
-        let edit = self.vector_edit(path, baseline, &axes);
+        let result = self
+            .vector_edit(path, baseline, &axes)
+            .and_then(|edit| sink.apply(edit));
+        let receipt = match result {
+            Ok(receipt) => receipt,
+            Err(issue) => {
+                for (axis, _) in axes {
+                    self.drafts
+                        .get_mut(&(key.0.clone(), Some(axis)))
+                        .expect("participating axis has a draft")
+                        .reject(&issue);
+                }
+                return Err(issue);
+            }
+        };
         self.retire_gesture(owner);
-        let receipt = sink.apply(edit?)?;
         self.observe_field_edit(path, &receipt);
         Ok(Some(receipt))
     }
@@ -1260,6 +1305,11 @@ fn coerce_value(kind: &FieldKind, current: &UiValue, next: UiValue) -> Option<Ui
     let next = match (kind, next) {
         (K::Int { .. }, V::Str(text)) => V::I64(text.trim().parse().ok()?),
         (K::UInt { .. }, V::Str(text)) => V::U64(text.trim().parse().ok()?),
+        (K::UInt { .. }, V::F64(number))
+            if (0.0..=9_007_199_254_740_992.0).contains(&number) && number.fract() == 0.0 =>
+        {
+            V::U64(number as u64)
+        }
         (K::Float { .. }, V::Str(text)) => V::F64(text.trim().parse().ok()?),
         (K::Float { .. }, V::I64(number)) => V::F64(number as f64),
         (K::Bool, V::Str(text)) => V::Bool(text.trim().parse().ok()?),
@@ -1418,7 +1468,7 @@ mod unsigned_tests {
             min: Some(1),
             max: Some(u64::MAX - 1),
         };
-        assert_eq!(crate::FieldKindId::of(&kind), crate::FieldKindId::Int);
+        assert_eq!(crate::FieldKindId::of(&kind), crate::FieldKindId::UInt);
         assert_eq!(
             coerce_value(
                 &kind,

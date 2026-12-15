@@ -71,10 +71,7 @@ pub(super) fn install_workspace(
             (items.preview, PREVIEW),
         ],
     )?;
-    host.set_dock_chrome(
-        Some(fret_host::session::DockChromeTheme::dark()),
-        Default::default(),
-    )?;
+    host.set_dock_chrome(None, Default::default())?;
     Ok(items)
 }
 
@@ -143,10 +140,4 @@ pub(super) fn shares_tab_group(surface: &SolvedSurface, first: ItemId, second: I
             .map(|tab| tab.tabs_node)
     };
     tab_group(first).is_some_and(|group| tab_group(second) == Some(group))
-}
-
-pub(super) struct DockChrome;
-
-impl DockChrome {
-    pub(super) fn seed(_: &mut fret_data::DataStore, _: PaneId) {}
 }

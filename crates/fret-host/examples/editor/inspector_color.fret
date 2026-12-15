@@ -4,6 +4,7 @@ import {
     ColorChannel,
     ColorPickerView,
     ColorPickerSwatches,
+    StudioTokens,
 } from "@fret_ui/studio"
 
 action show(String) = "editor.inspector_color_show"
@@ -20,6 +21,23 @@ struct ChannelChange {
 }
 
 action number(ChannelChange) = "editor.inspector_color_channel"
+
+component ColorTrackMaterial(
+    mode: Number,
+    hue: Number = 0.0,
+    linear: (Number, Number, Number, Number) = (0.0, 0.0, 0.0, 0.0),
+) {
+    frame(
+        anchor: .fill,
+        radius: $StudioTokens.radius.md == 0dp ? 0dp : $StudioTokens.radius.pill,
+        overflow: .clip,
+        hit: .none,
+        a11y: .decorative,
+    ) {
+        frame(anchor: .fill, hit: .none, a11y: .decorative)
+            @material("editor.color_plane", params: { mode: mode, hue: hue, linear: linear })
+    }
+}
 
 export component InspectorColor(
     row_id: String,
@@ -60,6 +78,12 @@ export component InspectorColor(
                         linear: (0.0, 0.0, 0.0, 0.0),
                     },
                 )
+        }
+        fill hue_track {
+            ColorTrackMaterial(mode: 2.0, hue: picker_view.plane_mode)
+        }
+        fill alpha_track {
+            ColorTrackMaterial(mode: 3.0, linear: picker_view.linear_rgba)
         }
     }
 }
