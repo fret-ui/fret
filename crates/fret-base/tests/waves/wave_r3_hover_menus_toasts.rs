@@ -970,10 +970,7 @@ fn nested_slot_transfer_keeps_capture_and_hits_with_the_pressing_seat_and_filter
                 &mut scene.store,
                 root,
                 event,
-                fret_core::DispatchOptions {
-                    hit_filter: Some(&filter),
-                    ..Default::default()
-                },
+                fret_core::DispatchOptions::default().with_hit_filter(&filter),
                 (Some(MOUSE_B), None),
             );
             assert!(response.consumed);

@@ -4,7 +4,8 @@ use super::*;
 
 const MAX_ENTRIES: usize = 2048;
 const MAX_DEPTH: usize = 24;
-const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
+// Aggregate discovery budget for optional suggestions on an unresolved name.
+const MAX_SUGGESTION_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 
 type Sources = BTreeMap<String, ast::Module>;
 
@@ -181,7 +182,7 @@ fn exported_names(node: &SyntaxNode) -> Vec<String> {
 fn scan_sources(fs: &dyn PackageFs, root: &str, linked: &BTreeSet<&str>) -> Option<Sources> {
     let mut sources = BTreeMap::new();
     let mut remaining_entries = MAX_ENTRIES;
-    let mut remaining_bytes = MAX_SOURCE_BYTES;
+    let mut remaining_bytes = MAX_SUGGESTION_SOURCE_BYTES;
     let mut pending = vec![(String::new(), fs.list_import_dir(root)?, 0)];
     while let Some((directory, mut entries, depth)) = pending.pop() {
         remaining_entries = remaining_entries.checked_sub(entries.len())?;

@@ -304,15 +304,15 @@ fn decorated_frame_reuses_shadow_and_stop_storage_without_allocating() {
     let node = tree.spawn(
         NodeKind::Box,
         NodeStyle::default().with(|style| {
-            style.decoration = Some(QuadDecoration {
-                shadows: (0..5)
+            style.decoration = Some(QuadDecoration::default().with(|decoration| {
+                decoration.shadows = (0..5)
                     .map(|index| BoxShadow {
                         blur: index as f32,
                         color: Color::BLACK,
                         ..BoxShadow::default()
                     })
-                    .collect(),
-                gradient: Some(fret_render::Gradient::Linear {
+                    .collect();
+                decoration.gradient = Some(fret_render::Gradient::Linear {
                     angle: 0.0,
                     stops: (0..6)
                         .map(|index| fret_render::GradientStop {
@@ -321,9 +321,8 @@ fn decorated_frame_reuses_shadow_and_stop_storage_without_allocating() {
                         })
                         .collect(),
                     color_space: Default::default(),
-                }),
-                ..QuadDecoration::default()
-            });
+                });
+            }));
         }),
     );
     tree.node_mut(node)
@@ -981,14 +980,15 @@ fn clipped_scroll_view_culls_rows_and_keeps_visible_overflow() {
             NodeStyle::default().with(|style| {
                 style.position = Position::Absolute;
                 style.background = Color::BLACK;
-                style.decoration = shadow.map(|(blur, inset)| QuadDecoration {
-                    shadows: smallvec::smallvec![BoxShadow {
-                        blur,
-                        inset,
-                        color: Color::BLACK,
-                        ..Default::default()
-                    }],
-                    ..Default::default()
+                style.decoration = shadow.map(|(blur, inset)| {
+                    QuadDecoration::default().with(|decoration| {
+                        decoration.shadows = smallvec::smallvec![BoxShadow {
+                            blur,
+                            inset,
+                            color: Color::BLACK,
+                            ..Default::default()
+                        }];
+                    })
                 });
                 style.border_width = border_width;
                 style.border_color = Color::BLACK;
@@ -1260,14 +1260,13 @@ fn transformed_clips_layers_and_opacity_share_the_paint_order() {
         NodeKind::Box,
         NodeStyle::default().with(|style| {
             style.clip_children = true;
-            style.decoration = Some(QuadDecoration {
-                shadows: smallvec::smallvec![BoxShadow {
+            style.decoration = Some(QuadDecoration::default().with(|decoration| {
+                decoration.shadows = smallvec::smallvec![BoxShadow {
                     blur: 2.0,
                     color: Color::BLACK,
                     ..Default::default()
-                }],
-                ..Default::default()
-            });
+                }];
+            }));
         }),
     );
     let effect = tree.spawn(

@@ -490,10 +490,7 @@ fn why_not_separates_skipped_hits_from_modal_and_ime_blockers() {
     let _ = scene.tree.dispatch(
         root,
         probe.clone(),
-        DispatchOptions {
-            hit_filter: Some(&|node, _| node != front),
-            ..Default::default()
-        },
+        DispatchOptions::default().with_hit_filter(&|node, _| node != front),
     );
     let input = scene.latest();
     assert_eq!(input.route.hit_path, [underlay, root]);

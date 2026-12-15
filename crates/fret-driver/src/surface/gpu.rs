@@ -293,6 +293,7 @@ fn poisoned_error_state_still_records_device_loss() {
 /// The engine supplies an associated instance, adapter, device and queue. Forward the
 /// device's callbacks to `errors`; installing Fret does not replace engine callbacks.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct SharedGpuConfig {
     pub instance: wgpu::Instance,
     pub adapter: wgpu::Adapter,
@@ -338,6 +339,34 @@ impl GpuRequirements {
 }
 
 impl SharedGpuConfig {
+    /// Supplies the engine's GPU and its device error observer.
+    pub fn new(
+        instance: wgpu::Instance,
+        adapter: wgpu::Adapter,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        errors: Arc<DeviceErrorState>,
+    ) -> Self {
+        let GpuRequirements { features, limits } = GpuRequirements::default();
+        Self {
+            instance,
+            adapter,
+            device,
+            queue,
+            required_features: features,
+            required_limits: limits,
+            errors,
+        }
+    }
+
+    /// Requires features and limits on both the initial and any replacement device.
+    #[must_use]
+    pub fn with_requirements(mut self, features: wgpu::Features, limits: wgpu::Limits) -> Self {
+        self.required_features = features;
+        self.required_limits = limits;
+        self
+    }
+
     pub fn requirements(&self) -> GpuRequirements {
         GpuRequirements {
             features: self.required_features,

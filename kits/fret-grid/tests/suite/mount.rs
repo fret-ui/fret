@@ -330,11 +330,10 @@ export component Inventory() {
     .unwrap();
     grid.resize_column(0, 12.0).unwrap();
     grid.resize_row(1, 13.5).unwrap();
-    let options = GridOptions {
-        overscan: 3,
-        sticky_headers: false,
-        anchors: [ScrollAnchor::End, ScrollAnchor::Start],
-    };
+    let options = GridOptions::default()
+        .with_overscan(3)
+        .with_sticky_headers(false)
+        .with_anchors([ScrollAnchor::End, ScrollAnchor::Start]);
     grid.set_options(options);
     assert_eq!(grid.content_size(), [42.0, 19.0]);
 
@@ -366,10 +365,7 @@ export component Inventory() {
     assert!(errors.is_empty(), "{errors:?}");
     let grid = runtime.get(id).unwrap();
     assert_eq!(grid.content_size(), [42.0, 18.0]);
-    let updated_options = GridOptions {
-        overscan: 7,
-        ..options
-    };
+    let updated_options = options.with_overscan(7);
     assert_eq!(grid.options(), updated_options);
 
     let _ = store.set(columns, UiValue::List(vec![UiValue::F64(9.0)].into()));
@@ -394,13 +390,7 @@ export component Inventory() {
     assert!(errors.is_empty(), "{errors:?}");
     let grid = runtime.get(id).unwrap();
     assert_eq!(grid.content_size(), [42.0, 19.0]);
-    assert_eq!(
-        grid.options(),
-        GridOptions {
-            overscan: 2,
-            ..options
-        }
-    );
+    assert_eq!(grid.options(), options.with_overscan(2));
 
     runtime
         .get_mut(id)

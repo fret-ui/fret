@@ -400,10 +400,7 @@ export component Main() {
     let scene = Scene::new(
         &bundle,
         DataStore::new(),
-        BundleMountOptions {
-            textures: &textures,
-            ..Default::default()
-        },
+        BundleMountOptions::default().with_textures(&textures),
     );
     for (name, sampling) in [
         ("image_near", TextureSampling::Nearest),
@@ -486,10 +483,7 @@ export component Main() {
     let mut scene = Scene::new(
         &bundle,
         store,
-        BundleMountOptions {
-            extern_paths: &[target],
-            ..Default::default()
-        },
+        BundleMountOptions::default().with_extern_paths(&[target]),
     );
     let lane = scene.node("lane");
     assert_eq!(scene.tree.scroll_axes(lane), [true, false]);
@@ -524,10 +518,7 @@ export component Main() {
     let mut scene = Scene::new(
         &bundle,
         store,
-        BundleMountOptions {
-            extern_paths: &[blur, wheel],
-            ..Default::default()
-        },
+        BundleMountOptions::default().with_extern_paths(&[blur, wheel]),
     );
     scene.layout(100.0, 100.0);
     let overlay = scene.node("overlay");
@@ -671,11 +662,9 @@ fn builtin_keyword_domains_survive_the_bundle_and_reach_runtime_projection() {
     let mut scene = Scene::new(
         &bundle,
         DataStore::new(),
-        BundleMountOptions {
-            textures: &textures,
-            capture_properties: true,
-            ..Default::default()
-        },
+        BundleMountOptions::default()
+            .with_textures(&textures)
+            .with(|options| options.capture_properties = true),
     );
     let mut mismatches = Vec::new();
     for (prop, keyword) in representatives {
@@ -822,10 +811,7 @@ fn every_controller_keyword_decodes_to_its_runtime_property_value() {
     let scene = Scene::new(
         &app(&source),
         DataStore::new(),
-        BundleMountOptions {
-            capture_properties: true,
-            ..Default::default()
-        },
+        BundleMountOptions::default().with(|options| options.capture_properties = true),
     );
     for (handle, prop, keyword) in expected {
         assert_eq!(
@@ -852,10 +838,7 @@ export component Main() {
     let mut scene = Scene::new(
         &bundle,
         store,
-        BundleMountOptions {
-            extern_paths: &[clear],
-            ..Default::default()
-        },
+        BundleMountOptions::default().with_extern_paths(&[clear]),
     );
     let card = scene.node("card");
     assert_eq!(scene.style("card").background, color("#369"));
@@ -955,10 +938,7 @@ export component Main() {
     let mut scene = Scene::new(
         &bundle,
         store,
-        BundleMountOptions {
-            actions: &["observed", "accept"],
-            ..Default::default()
-        },
+        BundleMountOptions::default().with_actions(&["observed", "accept"]),
     );
     let root = scene.mount.root();
     let trigger = scene.tree.find_by_key(root, "trigger").unwrap();
@@ -1168,11 +1148,9 @@ export component Main() {
     let mut scene = Scene::new(
         &bundle,
         store,
-        BundleMountOptions {
-            textures: &textures,
-            extern_paths: &[tint],
-            ..Default::default()
-        },
+        BundleMountOptions::default()
+            .with_textures(&textures)
+            .with_extern_paths(&[tint]),
     );
     scene.layout(48.0, 96.0);
     for dynamic in [first, Color::from_linear(0.25, 0.75, 0.5, 0.25)] {
@@ -1270,10 +1248,7 @@ export component Main() {{
         let mut scene = Scene::new(
             &bundle,
             store,
-            BundleMountOptions {
-                extern_paths: &[changed],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[changed]),
         );
         let animated = scene.node("animated");
         let transitioned = scene.node("transitioned");
@@ -1384,10 +1359,7 @@ const replacement: Params = {a: 0.5, z: 1.0}
 }
 "#,
     );
-    let options = CompileOptions {
-        pack_mod: true,
-        ..Default::default()
-    };
+    let options = CompileOptions::default().with_pack_mod(true);
     let output = compile_package(&fs, "host", None, &options);
     let field_names: Vec<_> = output
         .host_types
@@ -1443,12 +1415,10 @@ const replacement: Params = {a: 0.5, z: 1.0}
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                package: Some("projection_host"),
-                record_fields: &records,
-                materials: &[binding],
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with(|options| options.package = Some("projection_host"))
+                .with_record_fields(&records)
+                .with_materials(&[binding]),
         )
         .unwrap();
 
@@ -1498,10 +1468,7 @@ fn mod_allowlist_and_part_guards_survive_section_0x0e() {
     }
     source.push_str("        when .hover { pixel_snap: false; border_top_color: #0f0 }\n    }\n    part badge { opacity: 0.5 }\n}\n");
     fs.insert_text("patch/main.fret", source);
-    let options = CompileOptions {
-        pack_mod: true,
-        ..Default::default()
-    };
+    let options = CompileOptions::default().with_pack_mod(true);
     let host = load(compile_package(&fs, "host", None, &options));
     let output = compile_package(&fs, "patch", None, &options);
     let bytes = output
@@ -1533,10 +1500,7 @@ fn mod_allowlist_and_part_guards_survive_section_0x0e() {
     let mut scene = Scene::new(
         &host,
         DataStore::new(),
-        BundleMountOptions {
-            package: Some("projection_host"),
-            ..Default::default()
-        },
+        BundleMountOptions::default().with(|options| options.package = Some("projection_host")),
     );
     let admitted = scene
         .mount
@@ -1719,10 +1683,7 @@ export component Main() {
     let mut scene = Scene::new(
         &bundle,
         store,
-        BundleMountOptions {
-            extern_paths: &[roomy],
-            ..Default::default()
-        },
+        BundleMountOptions::default().with_extern_paths(&[roomy]),
     );
     let child = scene.node("child");
     for (width, height, theme, active) in [
@@ -2045,10 +2006,7 @@ export component Main() {
     let mut scene = Scene::new(
         &bundle,
         store,
-        BundleMountOptions {
-            extern_paths: &[shown, caption],
-            ..Default::default()
-        },
+        BundleMountOptions::default().with_extern_paths(&[shown, caption]),
     );
     let panel = scene.node("panel");
     let label = scene.node("caption");

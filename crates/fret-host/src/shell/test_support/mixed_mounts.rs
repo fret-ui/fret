@@ -126,13 +126,11 @@ export component Main() {
         "Main",
         &mut tree,
         &mut store,
-        BundleMountOptions {
-            parent: source.host_slot("bundle"),
-            tags: CONTROL_TAGS,
-            actions: &["written"],
-            capture_properties: true,
-            ..Default::default()
-        },
+        BundleMountOptions::default()
+            .with(|options| options.parent = source.host_slot("bundle"))
+            .with_tags(CONTROL_TAGS)
+            .with_actions(&["written"])
+            .with(|options| options.capture_properties = true),
     )
     .unwrap();
     controls
@@ -654,11 +652,7 @@ export component Main() {
         frame &explicit(direction: .ltr) { on click => emit measured(width: $view.w / 1px, rtl: $view.is_rtl) }
     }
 }
-"#).mount("Main", &mut ui.tree, &mut ui.store, BundleMountOptions {
-        parent: app.source.host_slot("bundle"),
-        actions: &["measured"],
-        ..Default::default()
-    }).unwrap();
+"#).mount("Main", &mut ui.tree, &mut ui.store, BundleMountOptions::default().with(|options| options.parent = app.source.host_slot("bundle")).with_actions(&["measured"])).unwrap();
     ui.unmount_bundle(std::mem::replace(&mut app.bundle, bundle))
         .unwrap();
     let mut text = TextLayoutCache::new();

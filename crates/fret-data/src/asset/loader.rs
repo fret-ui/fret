@@ -353,10 +353,7 @@ fn load(
         &fs,
         fs.mode.compiler_root(),
         None,
-        &CompileOptions {
-            pack_mod: false,
-            ..CompileOptions::default()
-        },
+        &CompileOptions::default().with_pack_mod(false),
         &host_tags,
     );
     let ProviderPackage { mode, state, .. } = fs;

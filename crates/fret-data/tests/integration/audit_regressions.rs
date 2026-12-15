@@ -179,10 +179,7 @@ export component App() {
             "App",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[flip],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[flip]),
         )
         .unwrap();
     let dst = mounted.named_node("dst").unwrap();
@@ -219,11 +216,9 @@ export component App() {
     let hud_seat = SeatId::PRIMARY;
     let player_seat = SeatId(2);
     let roles = [("hud".into(), hud_seat), ("player".into(), player_seat)];
-    let options = BundleMountOptions {
-        input_roles: &roles,
-        presentation_seat: hud_seat,
-        ..Default::default()
-    };
+    let options = BundleMountOptions::default()
+        .with_input_roles(&roles)
+        .with(|options| options.presentation_seat = hud_seat);
     let mut mounted = v1.mount("App", &mut tree, &mut store, options).unwrap();
     let panel = mounted.named_node("panel").unwrap();
     let _ = mounted.take_delta();

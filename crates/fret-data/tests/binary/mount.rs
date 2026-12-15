@@ -329,11 +329,9 @@ fn bundle_frame_freezes_closing_controller_layer_bindings() {
             "Presence",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[shown, message],
-                tags: &[DIALOG],
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[shown, message])
+                .with_tags(&[DIALOG]),
         )
         .unwrap();
     let owner = mount.named_node("dialog").unwrap();

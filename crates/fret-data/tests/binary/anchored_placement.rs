@@ -28,10 +28,7 @@ fn mount(tree: &mut UiTree, store: &mut DataStore) -> MountedBundle {
         "Main",
         tree,
         store,
-        BundleMountOptions {
-            extern_paths: &[path],
-            ..Default::default()
-        },
+        BundleMountOptions::default().with_extern_paths(&[path]),
     )
     .unwrap()
 }

@@ -183,10 +183,7 @@ fn every_builtin_property_reaches_the_verified_cascade() {
     let mut scene = Scene::new(
         &bundle,
         DataStore::new(),
-        BundleMountOptions {
-            capture_properties: true,
-            ..Default::default()
-        },
+        BundleMountOptions::default().with(|options| options.capture_properties = true),
     );
     scene.flush();
     let mut missing = Vec::new();
@@ -256,11 +253,9 @@ export component Main() {
     let mut scene = Scene::new(
         &bundle,
         store,
-        BundleMountOptions {
-            extern_paths: &[enabled],
-            textures: &textures,
-            ..Default::default()
-        },
+        BundleMountOptions::default()
+            .with_extern_paths(&[enabled])
+            .with_textures(&textures),
     );
     let [card, after, photo, editor, overlay] =
         ["card", "after", "photo", "editor", "overlay"].map(|name| scene.node(name));

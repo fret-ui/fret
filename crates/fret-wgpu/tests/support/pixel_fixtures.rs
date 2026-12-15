@@ -125,17 +125,16 @@ pub(super) fn add_shadow(
     blur: f32,
     inset: bool,
 ) -> fret_render::QuadDecorationId {
-    list.push_decoration(&QuadDecoration {
-        shadows: [BoxShadow {
+    list.push_decoration(&QuadDecoration::default().with(|decoration| {
+        decoration.shadows = [BoxShadow {
             blur,
             inset,
             color: Color::BLACK.modulate_alpha(0.5),
             ..Default::default()
         }]
         .into_iter()
-        .collect(),
-        ..Default::default()
-    })
+        .collect();
+    }))
 }
 
 pub(super) fn static_panel(fill: Color) -> DrawList {
@@ -251,9 +250,9 @@ pub(super) fn register_quad_material(
     });
     renderer.register_material(
         name,
-        MaterialDesc {
+        MaterialDesc::new(
             target,
-            pipeline: pipeline(
+            pipeline(
                 device,
                 &material_layout,
                 &material_shader,
@@ -261,10 +260,9 @@ pub(super) fn register_quad_material(
                 wgpu::PrimitiveTopology::TriangleStrip,
                 wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
             ),
-            shader_clipped,
-            batchable,
-            extra_layouts: [None; 3],
-        },
+        )
+        .with_shader_clipping(shader_clipped)
+        .with_batching(batchable),
     )
 }
 

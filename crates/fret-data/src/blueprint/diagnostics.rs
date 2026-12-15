@@ -91,6 +91,7 @@ impl fmt::Display for Diagnostic {
 
 #[derive(Debug)]
 /// A blueprint parse, link, validation, or mount failure.
+#[non_exhaustive]
 pub struct BlueprintError {
     /// Primary source location of the error.
     pub span: SourceSpan,
@@ -118,6 +119,11 @@ impl BlueprintError {
             ValidationKind::ControlAttachment(error) => Some(**error),
             _ => None,
         }
+    }
+
+    /// Returns whether the host omitted an input seat role required by the blueprint.
+    pub fn is_unknown_input_seat_role(&self) -> bool {
+        matches!(self.kind, ValidationKind::UnknownInputSeatRole)
     }
 
     pub(crate) fn with_source(mut self, source: Arc<SourceSnapshot>) -> Self {

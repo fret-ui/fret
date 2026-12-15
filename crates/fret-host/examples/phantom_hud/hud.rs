@@ -214,19 +214,17 @@ impl Hud {
             "PhantomHud",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &extern_paths,
-                actions: &[
+            BundleMountOptions::default()
+                .with_extern_paths(&extern_paths)
+                .with_actions(&[
                     "phantom.strike",
                     "phantom.relay",
                     "phantom.wheel",
                     "phantom.pause",
                     "phantom.ultimate",
-                ],
-                tags: fret_base::CONTROL_TAGS,
-                textures: &assets.textures,
-                ..Default::default()
-            },
+                ])
+                .with_tags(fret_base::CONTROL_TAGS)
+                .with_textures(&assets.textures),
         )?;
         base.attach_bundle(&mut tree, &mut store, &mount)?;
         let mut text = TextLayoutCache::new();
@@ -519,10 +517,7 @@ impl Hud {
             });
         let crest_hit = crest_uv.is_none_or(|uv| mask.hit_uv(uv));
         let filter = |node, _local| node != crest || crest_hit;
-        let options = DispatchOptions {
-            hit_filter: Some(&filter),
-            ..Default::default()
-        };
+        let options = DispatchOptions::default().with_hit_filter(&filter);
         let response = if confirming_wheel {
             let source = if matches!(key, Some(KeyCode::GamepadSouth))
                 || matches!(event, InputEvent::Confirm { .. })
@@ -544,10 +539,7 @@ impl Hud {
                     },
                 );
             }
-            InputResponse {
-                consumed: true,
-                ..Default::default()
-            }
+            InputResponse::default().with(|response| response.consumed = true)
         } else {
             self.base
                 .dispatch(&mut self.tree, &mut self.store, root, event, options)

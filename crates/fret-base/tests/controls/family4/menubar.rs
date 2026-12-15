@@ -732,10 +732,7 @@ fn assert_filtered_drag_release(split_dispatch: bool) {
         Some(ui.node("check_child"))
     );
     let event = InputEvent::PointerUp { id, button, point };
-    let options = fret_core::input::DispatchOptions {
-        hit_filter: Some(&filter),
-        ..Default::default()
-    };
+    let options = fret_core::input::DispatchOptions::default().with_hit_filter(&filter);
     if split_dispatch {
         let snapshot = ui.base.capture_input(&ui.tree, &event);
         assert!(

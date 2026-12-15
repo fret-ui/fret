@@ -18,6 +18,7 @@ pub enum DisplayColor {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct GpuOptions {
     pub clear_color: Color,
     pub present_mode: wgpu::PresentMode,
@@ -25,19 +26,37 @@ pub struct GpuOptions {
     pub color: DisplayColor,
 }
 
+impl GpuOptions {
+    /// Sets the clear, presentation, transparency, and display color policy.
+    pub const fn new(
+        clear_color: Color,
+        present_mode: wgpu::PresentMode,
+        transparent: bool,
+        color: DisplayColor,
+    ) -> Self {
+        Self {
+            clear_color,
+            present_mode,
+            transparent,
+            color,
+        }
+    }
+}
+
 impl Default for GpuOptions {
     fn default() -> Self {
-        Self {
-            clear_color: Color::BLACK,
-            present_mode: wgpu::PresentMode::AutoVsync,
-            transparent: false,
-            color: DisplayColor::Sdr,
-        }
+        Self::new(
+            Color::BLACK,
+            wgpu::PresentMode::AutoVsync,
+            false,
+            DisplayColor::Sdr,
+        )
     }
 }
 
 /// Native presentation settings and a low-latency swapchain hint.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct SwapchainPolicy {
     pub options: GpuOptions,
     /// The desired frame latency, clamped to 1–3 during configuration.

@@ -79,12 +79,11 @@ pub(crate) use records;
 /// Selects how the host presents frames on desktop or in the browser.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum HostBackend {
-    /// Prefer a hardware GPU and fall back to software at startup with `backend-cpu` enabled.
+    /// Select an enabled backend, preferring hardware WGPU when both are enabled.
+    #[default]
     Auto,
     /// Use WGPU.
-    #[cfg_attr(any(feature = "backend-wgpu", not(feature = "backend-cpu")), default)]
     Wgpu,
     /// Present with softbuffer or Canvas2D using the `backend-cpu` feature.
-    #[cfg_attr(all(feature = "backend-cpu", not(feature = "backend-wgpu")), default)]
     Cpu,
 }

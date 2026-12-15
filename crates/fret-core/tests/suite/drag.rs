@@ -895,10 +895,7 @@ fn host_drop_veto_is_checked_on_hover_and_again_on_release() {
     let _ = tree.dispatch(
         root,
         hover.clone(),
-        fret_core::DispatchOptions {
-            drop_allowed: Some(&deny),
-            ..Default::default()
-        },
+        fret_core::DispatchOptions::default().with_drop_allowed(&deny),
     );
     assert_eq!(tree.drag_over(), None);
     let _ = tree.dispatch(root, hover, Default::default());
@@ -912,10 +909,7 @@ fn host_drop_veto_is_checked_on_hover_and_again_on_release() {
         tree.dispatch(
             root,
             up,
-            fret_core::DispatchOptions {
-                drop_allowed: Some(&deny),
-                ..Default::default()
-            }
+            fret_core::DispatchOptions::default().with_drop_allowed(&deny)
         )
         .consumed
     );
@@ -944,10 +938,9 @@ fn a_single_dispatch_honors_both_hit_shape_and_drop_policy() {
         policy_calls.set(policy_calls.get() + 1);
         can_drop.get()
     };
-    let options = fret_core::DispatchOptions {
-        hit_filter: Some(&hit_filter),
-        drop_allowed: Some(&drop_allowed),
-    };
+    let options = fret_core::DispatchOptions::default()
+        .with_hit_filter(&hit_filter)
+        .with_drop_allowed(&drop_allowed);
     let motion = PointerPhase::Move([70.0, 30.0]).at(POINTER, [75.0, 35.0]);
     let _ = tree.dispatch(root, motion.clone(), options);
     assert!(tree.drag_session().is_some());
@@ -1272,10 +1265,7 @@ fn descendant_opt_in_still_requires_host_drop_policy() {
             assert_eq!((from, target), (Some(source), descendant));
             host_accepts
         };
-        let opts = fret_core::DispatchOptions {
-            drop_allowed: Some(&allowed),
-            ..Default::default()
-        };
+        let opts = fret_core::DispatchOptions::default().with_drop_allowed(&allowed);
         down(&mut tree, root);
         let _ = tree.dispatch(
             root,

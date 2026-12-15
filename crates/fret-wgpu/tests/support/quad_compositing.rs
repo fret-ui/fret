@@ -274,12 +274,12 @@ fn translucent_quad_decorations_composite_before_opacity() {
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let mut state = renderer.create_pass_state();
     let mut list = DrawList::new();
-    let decoration = list.push_decoration(&QuadDecoration {
-        background_clip: BackgroundClip::PaddingBox,
-        ring_color: BLUE.modulate_alpha(0.5),
-        ring_width: 2.0,
-        ring_offset: 2.0,
-        shadows: [
+    let decoration = list.push_decoration(&QuadDecoration::default().with(|decoration| {
+        decoration.background_clip = BackgroundClip::PaddingBox;
+        decoration.ring_color = BLUE.modulate_alpha(0.5);
+        decoration.ring_width = 2.0;
+        decoration.ring_offset = 2.0;
+        decoration.shadows = [
             BoxShadow {
                 offset: [0.0, 1.0],
                 color: BLUE.modulate_alpha(0.5),
@@ -293,9 +293,8 @@ fn translucent_quad_decorations_composite_before_opacity() {
             },
         ]
         .into_iter()
-        .collect(),
-        ..QuadDecoration::default()
-    });
+        .collect();
+    }));
     list.push_quad(
         Rect::new(32.0, 32.0, 32.0, 24.0),
         GREEN.modulate_alpha(0.5),
@@ -481,11 +480,10 @@ fn scrolled_hairline_keeps_coverage_and_clipped_input_loses_its_ring() {
                 style.focus_mode = fret_core::FocusMode::All;
                 style.text_color = Color::TRANSPARENT;
                 style.background = BLUE;
-                style.decoration = Some(QuadDecoration {
-                    ring_color: RED,
-                    ring_width: 12.0,
-                    ..Default::default()
-                });
+                style.decoration = Some(QuadDecoration::default().with(|decoration| {
+                    decoration.ring_color = RED;
+                    decoration.ring_width = 12.0;
+                }));
             }),
         )
         .unwrap();

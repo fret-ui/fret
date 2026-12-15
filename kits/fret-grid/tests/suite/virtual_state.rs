@@ -24,10 +24,7 @@ fn fixture() -> (Grid, UiTree, NodeId, NodeId) {
     })
     .unwrap();
     grid.set_viewport([20.0; 2]).unwrap();
-    grid.set_options(GridOptions {
-        overscan: 0,
-        ..Default::default()
-    });
+    grid.set_options(GridOptions::default().with_overscan(0));
     grid.insert_cell(Cell::new(0, 0), item("first")).unwrap();
     grid.insert_cell(Cell::new(9, 9), item("last")).unwrap();
     let (mut tree, surface, owner) = tree_with_owner();
@@ -217,10 +214,7 @@ fn shift_range_skips_a_disabled_recycled_cell_until_it_is_enabled() {
     })
     .unwrap();
     grid.set_viewport([20.0; 2]).unwrap();
-    grid.set_options(GridOptions {
-        overscan: 0,
-        ..Default::default()
-    });
+    grid.set_options(GridOptions::default().with_overscan(0));
     for (row, key) in ["a", "b", "c"].into_iter().enumerate() {
         grid.insert_cell(Cell::new(row, 0), item(key)).unwrap();
     }
@@ -586,10 +580,7 @@ fn focus_reveal_clears_the_sticky_header_in_one_scroll() {
     })
     .unwrap();
     grid.set_viewport([20.0, 60.0]).unwrap();
-    grid.set_options(GridOptions {
-        overscan: 0,
-        ..Default::default()
-    });
+    grid.set_options(GridOptions::default().with_overscan(0));
     grid.set_sections(vec![GridSection {
         category: Some(GridCategory {
             key: "header".into(),
@@ -763,10 +754,7 @@ fn gamepad_navigates_virtual_cells_and_exits_each_outer_edge() {
         })
         .unwrap();
         grid.set_viewport([40.0; 2]).unwrap();
-        grid.set_options(GridOptions {
-            overscan: 0,
-            ..Default::default()
-        });
+        grid.set_options(GridOptions::default().with_overscan(0));
         let start = Cell::new(2, 2);
         for (cell, key) in [(start, "start"), (middle, "middle"), (edge, "edge")] {
             grid.insert_cell(cell, item(key)).unwrap();
@@ -820,10 +808,7 @@ fn pointer_marquee_keeps_extending_across_both_virtual_axes_on_frame_ticks() {
     })
     .unwrap();
     grid.set_viewport([60.0; 2]).unwrap();
-    grid.set_options(GridOptions {
-        overscan: 0,
-        ..Default::default()
-    });
+    grid.set_options(GridOptions::default().with_overscan(0));
     for (cell, key) in [
         (Cell::new(1, 1), "near"),
         (Cell::new(5, 5), "far"),

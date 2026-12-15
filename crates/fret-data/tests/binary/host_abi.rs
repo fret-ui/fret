@@ -290,12 +290,10 @@ fn binary_tables_reflect_unbound_declarations_and_mounted_authority() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &paths,
-                actions: &["host.choose"],
-                host_schema_hash: Some(hash),
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&paths)
+                .with_actions(&["host.choose"])
+                .with(|options| options.host_schema_hash = Some(hash)),
         )
         .unwrap();
     assert_eq!(mount.entry_name(), "Main");
@@ -332,11 +330,9 @@ fn binary_hot_swap_reports_paint_and_structural_impact_and_rejects_bad_images() 
     assert_eq!(hash, structure.host_schema_hash());
     let mut tree = UiTree::new();
     let (mut store, paths) = host_store();
-    let options = BundleMountOptions {
-        extern_paths: &paths,
-        actions: &["host.choose"],
-        ..Default::default()
-    };
+    let options = BundleMountOptions::default()
+        .with_extern_paths(&paths)
+        .with_actions(&["host.choose"]);
     let mut mount = initial
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();
@@ -351,10 +347,7 @@ fn binary_hot_swap_reports_paint_and_structural_impact_and_rejects_bad_images() 
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                host_schema_hash: hash,
-                ..options
-            },
+            options.with(|options| options.host_schema_hash = hash),
         )
         .unwrap();
     assert_eq!(

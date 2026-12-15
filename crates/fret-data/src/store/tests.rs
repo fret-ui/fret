@@ -183,7 +183,10 @@ fn secret_string_channel_avoids_legacy_arc_and_zeroizes_on_transition() {
             .has_legacy_view()
     );
     // Calling legacy DataStore::get() still works on demand.
-    assert_eq!(store.get(path), Some(&UiValue::from("rotated-secret-value")));
+    assert_eq!(
+        store.get(path),
+        Some(&UiValue::from("rotated-secret-value"))
+    );
     assert!(
         store.state.paths[idx]
             .secret

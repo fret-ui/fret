@@ -493,10 +493,7 @@ impl AssetPicker {
             store,
             self.surface.root,
             event.clone(),
-            DispatchOptions {
-                drop_allowed: Some(&drop_allowed),
-                ..options
-            },
+            options.with_drop_allowed(&drop_allowed),
         );
         if !response.suppressed {
             let target = response.target;

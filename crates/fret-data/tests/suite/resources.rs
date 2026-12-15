@@ -438,10 +438,7 @@ export component Main() { image &thumbnail("assets/hero.png", w: 20px, h: 20px) 
     let replacement = [(blake3_128(NEXT_IMAGE), TextureId(14))];
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
-    let options = BundleMountOptions {
-        textures: &hero,
-        ..Default::default()
-    };
+    let options = BundleMountOptions::default().with_textures(&hero);
     let mut mounted = prior.mount("Main", &mut tree, &mut store, options).unwrap();
     let root = mounted.root();
     let id = mounted.named_node("thumbnail").unwrap();
@@ -467,10 +464,7 @@ export component Main() { image &thumbnail("assets/hero.png", w: 20px, h: 20px) 
     extract_draw_list(&tree, root, &mut text, &mut paint, 1.0, &mut list);
     assert!(list.commands().is_empty());
 
-    let options = BundleMountOptions {
-        textures: &replacement,
-        ..Default::default()
-    };
+    let options = BundleMountOptions::default().with_textures(&replacement);
     mounted
         .reload(&next, "Main", &mut tree, &mut store, options)
         .unwrap();

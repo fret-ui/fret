@@ -93,11 +93,9 @@ struct Harness {
 }
 
 fn options(paths: &[PathId]) -> BundleMountOptions<'_> {
-    BundleMountOptions {
-        extern_paths: paths,
-        actions: &["outgoing_click", "started", "finished"],
-        ..Default::default()
-    }
+    BundleMountOptions::default()
+        .with_extern_paths(paths)
+        .with_actions(&["outgoing_click", "started", "finished"])
 }
 
 impl Harness {

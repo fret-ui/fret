@@ -135,10 +135,7 @@ fn radial_release_does_not_reelect_a_filtered_sector_by_angle() {
             &mut ui.store,
             root,
             InputEvent::PointerUp { id, button, point },
-            fret_core::input::DispatchOptions {
-                hit_filter: Some(&filter),
-                ..Default::default()
-            },
+            fret_core::input::DispatchOptions::default().with_hit_filter(&filter),
         );
         assert_eq!(ui.value("dial"), &UiValue::Null);
         assert!(ui.tree.pointer_capture(id).is_none());

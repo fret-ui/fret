@@ -10,7 +10,8 @@ pub(super) use fret_tooling::registry_lock::validate_relative_path as portable_p
 use crate::CliResult;
 
 pub(super) const MAX_ASSET_BYTES: usize = 64 * 1024 * 1024;
-pub(super) const MAX_JSON_BYTES: usize = 4 * 1024 * 1024;
+// Registry manifests and registry lock metadata have a separate 4 MiB limit.
+pub(super) const MAX_REGISTRY_METADATA_BYTES: usize = 4 * 1024 * 1024;
 
 pub(super) fn package_path(package: &str) -> CliResult<&str> {
     PackageRoots::new().insert(package)?;

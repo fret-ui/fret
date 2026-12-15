@@ -127,10 +127,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                environment: Some(environment),
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_environment(environment),
         )
         .unwrap();
     let contrast = mount.named_node("contrast").unwrap();
@@ -273,11 +270,9 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[alpha],
-                environment: Some(environment),
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[alpha])
+                .with_environment(environment),
         )
         .unwrap();
     let nodes = ["direct", "skinned", "caller"].map(|name| mount.named_node(name).unwrap());

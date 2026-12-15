@@ -94,12 +94,36 @@ pub enum GridLayout {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct GridOptions {
     /// Number of extra bands at each end of each visible range.
     pub overscan: usize,
     pub sticky_headers: bool,
     /// Scroll anchoring for `[columns, rows]`.
     pub anchors: [ScrollAnchor; 2],
+}
+
+impl GridOptions {
+    /// Sets the number of bands rendered beyond each visible range.
+    #[must_use]
+    pub fn with_overscan(mut self, overscan: usize) -> Self {
+        self.overscan = overscan;
+        self
+    }
+
+    /// Controls whether headers stick to the viewport while scrolling.
+    #[must_use]
+    pub fn with_sticky_headers(mut self, sticky_headers: bool) -> Self {
+        self.sticky_headers = sticky_headers;
+        self
+    }
+
+    /// Sets the scroll anchors for columns and rows, in that order.
+    #[must_use]
+    pub fn with_anchors(mut self, anchors: [ScrollAnchor; 2]) -> Self {
+        self.anchors = anchors;
+        self
+    }
 }
 
 impl Default for GridOptions {

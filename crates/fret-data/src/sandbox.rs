@@ -71,6 +71,7 @@ data_records! {
     #[non_exhaustive]
     [Clone, PartialEq, Eq] pub enum ValidationKind {
         Limit(SandboxLimit), Namespace, Tag, ReadPath, WritePath, Action, Asset, StaleDraft, Unmounted, MissingNode, Blueprint,
+        UnknownInputSeatRole,
         Arithmetic(crate::expr::EvalFault),
         GpuLimit(GpuAdmissionResource), GpuBoundsUnproved,
         ControlAttachment(Box<crate::schema::ControlAttachError>),

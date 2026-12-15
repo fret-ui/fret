@@ -20,6 +20,7 @@ pub struct PoolRelocationBase {
 
 /// Host admission budgets and security policies for loading `App` and `Mod` bundles (`§4.1`).
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct MountProfile {
     pub max_app_bundle_bytes: u32,
     pub max_mod_bundle_bytes: u32,
@@ -37,6 +38,15 @@ pub struct MountProfile {
     pub max_mod_font_atlas_bytes: u32,
     pub max_mod_texture_atlas_bytes: u32,
     pub min_mod_cue_interval_ms: u16,
+}
+
+impl MountProfile {
+    /// Configures the host's admission limits and signature policy.
+    #[must_use]
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
 }
 
 impl Default for MountProfile {

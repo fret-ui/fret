@@ -82,11 +82,10 @@ export component Main() {
             &mut mount,
             &next,
             "Main",
-            BundleMountOptions {
-                sandbox: Some(&policy),
-                namespace: Some(&namespace),
-                ..Default::default()
-            },
+            BundleMountOptions::default().with(|options| {
+                options.sandbox = Some(&policy);
+                options.namespace = Some(&namespace);
+            }),
             &mut (),
         );
         if limit == 1 {
@@ -149,21 +148,17 @@ export component Main() {
     ] {
         let next = FretBundle::compile_single_module(&next).unwrap();
         let (mut tree, mut store) = (UiTree::new(), DataStore::new());
-        let options = BundleMountOptions {
-            sandbox: Some(&policy),
-            namespace: Some(&namespace),
-            ..Default::default()
-        };
+        let options = BundleMountOptions::default().with(|options| {
+            options.sandbox = Some(&policy);
+            options.namespace = Some(&namespace);
+        });
         let mut mount = image.mount("Main", &mut tree, &mut store, options).unwrap();
         let root = mount.root();
         let keep = mount.named_node("keep").unwrap();
         let retire = mount.named_node("retire").unwrap();
         let keep_opening = tree.opening_id(keep).unwrap();
         assert_eq!(tree.surface_layers(root).count(), 2);
-        let tightened_options = BundleMountOptions {
-            sandbox: Some(&tighter),
-            ..options
-        };
+        let tightened_options = options.with(|options| options.sandbox = Some(&tighter));
         if animated_close {
             let opening = tree.opening_id(retire).unwrap();
             tree.set_exit_transition(retire, true);
@@ -1588,12 +1583,10 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[extra],
-                presentation_seat: presentation,
-                input_roles: &[("operator".into(), role)],
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[extra])
+                .with(|options| options.presentation_seat = presentation)
+                .with_input_roles(&[("operator".into(), role)]),
         )
         .unwrap();
     let ordinary = mount.named_node("ordinary").unwrap();

@@ -88,12 +88,10 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                tags: CONTROL_TAGS,
-                capture_properties: true,
-                input_roles: &[("editor".into(), SeatId::PRIMARY)],
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_tags(CONTROL_TAGS)
+                .with(|options| options.capture_properties = true)
+                .with_input_roles(&[("editor".into(), SeatId::PRIMARY)]),
         )
         .unwrap();
     tree.append_child(parent.host_slot("child").unwrap(), child.root())

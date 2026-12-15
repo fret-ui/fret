@@ -244,10 +244,7 @@ fn assert_wheel_stays_in_menu_chain(expected_side: PlacementSide) {
     let scroller = chain.node("scroller");
     let scroll_content = chain.node("scroll_content");
     let filter = |node, _| node != scroll_content;
-    let options = DispatchOptions {
-        hit_filter: Some(&filter),
-        ..Default::default()
-    };
+    let options = DispatchOptions::default().with_hit_filter(&filter);
     for (phase, point, target) in [
         (PointerPhase::Move([0.0; 2]), aim, Some(trigger)),
         (PointerPhase::Move([0.0; 2]), gap, Some(trigger)),

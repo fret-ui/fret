@@ -227,11 +227,9 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[cropped],
-                textures: &[(bundle.asset(0).unwrap().digest, texture)],
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[cropped])
+                .with_textures(&[(bundle.asset(0).unwrap().digest, texture)]),
         )
         .unwrap();
     let mut list = DrawList::new();

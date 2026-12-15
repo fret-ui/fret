@@ -161,12 +161,11 @@ fn focus_ring_insets_at_a_rounded_scroll_edge_and_recovers_inside_the_scrollport
                 style.inset.top = Length::Px(48.0);
                 style.width = Length::Px(24.0);
                 style.height = Length::Px(12.0);
-                style.decoration = Some(QuadDecoration {
-                    ring_width: 2.0,
-                    ring_offset: 1.0,
-                    ring_color: Color::WHITE,
-                    ..Default::default()
-                });
+                style.decoration = Some(QuadDecoration::default().with(|decoration| {
+                    decoration.ring_width = 2.0;
+                    decoration.ring_offset = 1.0;
+                    decoration.ring_color = Color::WHITE;
+                }));
             }),
         )
         .unwrap();

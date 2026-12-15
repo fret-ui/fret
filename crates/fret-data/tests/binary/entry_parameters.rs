@@ -85,10 +85,7 @@ fn original_component_name_and_public_alias_enforce_the_same_arguments() {
                 entry,
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    parameters: &parameters,
-                    ..Default::default()
-                },
+                BundleMountOptions::default().with_parameters(&parameters),
             )
             .unwrap();
         let root = mounted.root();
@@ -101,10 +98,7 @@ fn original_component_name_and_public_alias_enforce_the_same_arguments() {
         ] {
             let mut parameters = vec![("subtitle", UiValue::Null)];
             parameters.extend(value.map(|value| ("title", value)));
-            let options = BundleMountOptions {
-                parameters: &parameters,
-                ..Default::default()
-            };
+            let options = BundleMountOptions::default().with_parameters(&parameters);
             let nodes = tree.node_ids().count();
             assert_entry_rejected(
                 bundle
@@ -168,16 +162,16 @@ fn nominal_nullable_arguments_use_the_compiled_parameter_type_without_externs() 
                 "Main",
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    parameters: &[
+                BundleMountOptions::default()
+                    .with_parameters(&[
                         ("title", "Inspector".into()),
                         ("subtitle", UiValue::Null),
                         ("detail", detail),
-                    ],
-                    allow_incomplete_parameters,
-                    record_fields: &fields,
-                    ..Default::default()
-                },
+                    ])
+                    .with(|options| {
+                        options.allow_incomplete_parameters = allow_incomplete_parameters
+                    })
+                    .with_record_fields(&fields),
             );
             if let Some(expected) = expected {
                 let count = mounted.unwrap().named_node("count").unwrap();
@@ -204,11 +198,9 @@ fn valid_entry_arguments_distinguish_nullable_values_and_defaults() {
                 "Main",
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    parameters: &[("title", "Inspector".into()), ("subtitle", subtitle)],
-                    host_schema_hash: bundle.host_schema_hash(),
-                    ..Default::default()
-                },
+                BundleMountOptions::default()
+                    .with_parameters(&[("title", "Inspector".into()), ("subtitle", subtitle)])
+                    .with(|options| options.host_schema_hash = bundle.host_schema_hash()),
             )
             .unwrap();
         for (node, expected) in [
@@ -262,10 +254,7 @@ fn strict_mount_rejects_omissions_and_bad_supplied_arguments() {
                 "Main",
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    parameters: &parameters,
-                    ..Default::default()
-                },
+                BundleMountOptions::default().with_parameters(&parameters),
             )
             .err()
             .unwrap();
@@ -278,11 +267,10 @@ fn strict_mount_rejects_omissions_and_bad_supplied_arguments() {
 fn partial_preview_allows_omission_and_strict_reload_checks_it_again() {
     let bundle = bundle();
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
-    let options = BundleMountOptions {
-        parameters: &[("title", "Preview".into())],
-        allow_incomplete_parameters: true,
-        ..Default::default()
-    };
+    let parameters = &[("title", "Preview".into())];
+    let options = BundleMountOptions::default()
+        .with_parameters(parameters)
+        .with(|options| options.allow_incomplete_parameters = true);
     let mut mount = bundle
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();
@@ -297,10 +285,7 @@ fn partial_preview_allows_omission_and_strict_reload_checks_it_again() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                allow_incomplete_parameters: false,
-                ..options
-            },
+            options.with(|options| options.allow_incomplete_parameters = false),
         )
         .unwrap_err();
     assert_rejected(error, "subtitle", EntryParameterError::MissingRequired);
@@ -313,10 +298,7 @@ fn partial_preview_allows_omission_and_strict_reload_checks_it_again() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                parameters: &[("title", 17.into())],
-                ..options
-            },
+            options.with_parameters(&[("title", 17.into())]),
         )
         .unwrap_err();
     assert_rejected(error, "title", EntryParameterError::TypeMismatch);
@@ -326,11 +308,10 @@ fn partial_preview_allows_omission_and_strict_reload_checks_it_again() {
 fn rejected_reload_keeps_the_mounted_tree_focus_and_uncommitted_draft() {
     let bundle = bundle();
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
-    let options = BundleMountOptions {
-        parameters: &[("title", "Inspector".into()), ("subtitle", UiValue::Null)],
-        host_schema_hash: bundle.host_schema_hash(),
-        ..Default::default()
-    };
+    let parameters = &[("title", "Inspector".into()), ("subtitle", UiValue::Null)];
+    let options = BundleMountOptions::default()
+        .with_parameters(parameters)
+        .with(|options| options.host_schema_hash = bundle.host_schema_hash());
     let mut mount = bundle
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();
@@ -358,10 +339,7 @@ fn rejected_reload_keeps_the_mounted_tree_focus_and_uncommitted_draft() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                parameters: &[("title", "New title".into())],
-                ..options
-            },
+            options.with_parameters(&[("title", "New title".into())]),
         )
         .unwrap_err();
     assert_rejected(error, "subtitle", EntryParameterError::MissingRequired);

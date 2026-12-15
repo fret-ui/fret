@@ -168,16 +168,11 @@ fn tabs_middle_close_requires_accepted_hits_and_stays_within_slop() {
     let filter = |node, _| node != header;
     for (down_filtered, up_filtered) in [(true, false), (false, true)] {
         for (event, filtered) in [(down.clone(), down_filtered), (up.clone(), up_filtered)] {
-            base.dispatch(
-                &mut tree,
-                &mut store,
-                surface,
-                event,
-                DispatchOptions {
-                    hit_filter: filtered.then_some(&filter),
-                    ..Default::default()
-                },
-            );
+            base.dispatch(&mut tree, &mut store, surface, event, {
+                let mut options = DispatchOptions::default();
+                options.hit_filter = filtered.then_some(&filter);
+                options
+            });
         }
         assert!(
             store

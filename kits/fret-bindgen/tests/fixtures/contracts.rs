@@ -90,7 +90,7 @@ fn fret_encode_3(value: ::core::primitive::f64) -> ::core::option::Option<::fret
 fn fret_decode_3(value: &::fret_data::UiValue) -> ::core::option::Option<::core::primitive::f64> {
     match value {
         ::fret_data::UiValue::F64(value) if value.is_finite() => ::core::option::Option::Some(*value),
-        ::fret_data::UiValue::I64(value) if value.unsigned_abs() <= 1 << 53 => ::core::option::Option::Some(*value as ::core::primitive::f64),
+        ::fret_data::UiValue::I64(value) if value.unsigned_abs() <= ::fret_data::MAX_EXACT_INTEGER => ::core::option::Option::Some(*value as ::core::primitive::f64),
         _ => ::core::option::Option::None,
     }
 }

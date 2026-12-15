@@ -51,12 +51,10 @@ export component Main() {
         "Main",
         &mut tree,
         &mut store,
-        BundleMountOptions {
-            extern_paths: &[open],
-            tags: CONTROL_TAGS,
-            capture_properties: true,
-            ..Default::default()
-        },
+        BundleMountOptions::default()
+            .with_extern_paths(&[open])
+            .with_tags(CONTROL_TAGS)
+            .with(|options| options.capture_properties = true),
     )
     .unwrap();
     base.attach_bundle(&mut tree, &mut store, &mounted).unwrap();

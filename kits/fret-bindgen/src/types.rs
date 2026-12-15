@@ -278,14 +278,14 @@ impl<'a> Codecs<'a> {
                 (
                     format!("(value.is_finite() && value >= 0.0).then_some({VALUE}::F64(value))"),
                     format!(
-                        "match value {{\n    {VALUE}::F64(value) if value.is_finite() && *value >= 0.0 => {OPTION}::Some(*value),\n    {VALUE}::I64(value) if *value >= 0 && value.unsigned_abs() <= 1 << 53 => {OPTION}::Some(*value as {rust}),\n    _ => {OPTION}::None,\n}}"
+                        "match value {{\n    {VALUE}::F64(value) if value.is_finite() && *value >= 0.0 => {OPTION}::Some(*value),\n    {VALUE}::I64(value) if *value >= 0 && value.unsigned_abs() <= ::fret_data::MAX_EXACT_INTEGER => {OPTION}::Some(*value as {rust}),\n    _ => {OPTION}::None,\n}}"
                     ),
                 )
             } else if kind == ValueKind::F64 {
                 (
                     format!("value.is_finite().then_some({VALUE}::F64(value))"),
                     format!(
-                        "match value {{\n    {VALUE}::F64(value) if value.is_finite() => {OPTION}::Some(*value),\n    {VALUE}::I64(value) if value.unsigned_abs() <= 1 << 53 => {OPTION}::Some(*value as {rust}),\n    _ => {OPTION}::None,\n}}"
+                        "match value {{\n    {VALUE}::F64(value) if value.is_finite() => {OPTION}::Some(*value),\n    {VALUE}::I64(value) if value.unsigned_abs() <= ::fret_data::MAX_EXACT_INTEGER => {OPTION}::Some(*value as {rust}),\n    _ => {OPTION}::None,\n}}"
                     ),
                 )
             } else {

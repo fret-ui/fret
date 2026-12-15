@@ -121,10 +121,7 @@ impl InspectorSession {
             ENTRY,
             &mut session.tree,
             &mut session.store,
-            BundleMountOptions {
-                extern_paths: &paths,
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&paths),
         )?);
         Ok(session)
     }
@@ -173,11 +170,10 @@ impl InspectorSession {
             }
             _ => return self.route_panel(event),
         }
-        Some(InputResponse {
-            verdict: InputRoutingVerdict::ConsumedByUi,
-            consumed: true,
-            ..Default::default()
-        })
+        Some(InputResponse::default().with(|response| {
+            response.verdict = InputRoutingVerdict::ConsumedByUi;
+            response.consumed = true;
+        }))
     }
 
     fn route_panel(&mut self, event: InputEvent) -> Option<InputResponse> {

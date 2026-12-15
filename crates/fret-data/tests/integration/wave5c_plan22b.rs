@@ -63,11 +63,10 @@ fn abi_schema_pin_preflights_retyped_or_missing_host_paths() {
     let mut store = DataStore::new();
     let value = store.path("model.value");
     assert!(store.set(value, 1.into()));
-    let options = BundleMountOptions {
-        host_schema_hash: Some(pinned),
-        extern_paths: &[value],
-        ..Default::default()
-    };
+    let extern_paths = &[value];
+    let options = BundleMountOptions::default()
+        .with(|options| options.host_schema_hash = Some(pinned))
+        .with_extern_paths(extern_paths);
     let mut mount = original
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();

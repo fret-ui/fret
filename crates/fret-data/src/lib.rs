@@ -69,6 +69,9 @@ pub use value::{
     ValueKey, ValueKeyError, ValueKind,
 };
 
+/// Largest magnitude in the contiguous range of integers that `f64` can represent exactly.
+pub const MAX_EXACT_INTEGER: u64 = 1 << f64::MANTISSA_DIGITS;
+
 #[doc(hidden)]
 mod public_boundary_contracts {
     //! Mounting and patching enter through the public admission APIs.

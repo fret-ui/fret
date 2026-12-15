@@ -538,17 +538,16 @@ fn isolated_gradient_and_icon_masks_cut_out_a_card_and_its_children_without_mask
         card_bounds,
         NodeStyle::default().with(|style| {
             style.blend_mode = BlendMode::DstIn;
-            style.decoration = Some(QuadDecoration {
-                gradient: Some(Gradient::Linear {
+            style.decoration = Some(QuadDecoration::default().with(|decoration| {
+                decoration.gradient = Some(Gradient::Linear {
                     angle: 0.0,
                     stops: [(0.25, mask_tint), (0.75, Color::TRANSPARENT)]
                         .map(|(offset, color)| GradientStop { offset, color })
                         .into_iter()
                         .collect(),
                     color_space: GradientColorSpace::Linear,
-                }),
-                ..Default::default()
-            });
+                });
+            }));
         }),
     );
     spawn_bounded_child(
@@ -1182,12 +1181,11 @@ fn signed_focus_rings_match_cpu_pixels_and_screen_snapping_at_each_dpi() {
             physical_rect(7.6, 10.4, 100.0, 36.0),
         );
         for (x, ring_offset) in [(8.0, -2.0), (42.0, 0.0), (76.0, 2.0)] {
-            let decoration = list.push_decoration(&QuadDecoration {
-                ring_width: 2.0,
-                ring_offset,
-                ring_color: RED,
-                ..Default::default()
-            });
+            let decoration = list.push_decoration(&QuadDecoration::default().with(|decoration| {
+                decoration.ring_width = 2.0;
+                decoration.ring_offset = ring_offset;
+                decoration.ring_color = RED;
+            }));
             list.push_quad(
                 physical_rect(x + 0.4, 16.4, 24.0, 24.0),
                 GREEN,
@@ -1299,13 +1297,12 @@ fn rounded_padding_box_border_and_inset_ring_keep_shared_aa_samples_opaque() {
     let mut list = DrawList::new();
     list.push(quad(Rect::new(0.0, 0.0, SIDE as f32, SIDE as f32), BLUE));
     for (x, ring_width) in [(8.0, 0.0), (60.0, 2.0)] {
-        let decoration = list.push_decoration(&QuadDecoration {
-            background_clip: BackgroundClip::PaddingBox,
-            ring_color: Color::WHITE,
-            ring_width,
-            ring_offset: -2.0,
-            ..Default::default()
-        });
+        let decoration = list.push_decoration(&QuadDecoration::default().with(|decoration| {
+            decoration.background_clip = BackgroundClip::PaddingBox;
+            decoration.ring_color = Color::WHITE;
+            decoration.ring_width = ring_width;
+            decoration.ring_offset = -2.0;
+        }));
         list.push_quad(
             Rect::new(x, 8.0, 40.0, 40.0),
             GREEN,

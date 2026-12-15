@@ -4,13 +4,12 @@ use std::time::{Duration, Instant};
 use fret_core::LockOwner;
 use fret_core::{CursorIcon, SurfaceMapping, UiScalePolicy, UiScaleSnap, layout::Edges};
 use fret_render::UiSurface;
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+use winit::window::{ImeCapabilities, ImeEnableRequest, ImeSurroundingText};
 use winit::{
     dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize},
     event_loop::{ActiveEventLoop, ControlFlow},
-    window::{
-        CursorGrabMode, ImeCapabilities, ImeEnableRequest, ImeRequest, ImeRequestData,
-        ImeRequestError, ImeSurroundingText, Window,
-    },
+    window::{CursorGrabMode, ImeRequest, ImeRequestData, ImeRequestError, Window},
 };
 
 use super::super::HostedSurface;
@@ -50,6 +49,7 @@ pub(in crate::session) trait PlatformWindowSeam {
     fn warp_cursor(&self, _position: PhysicalPosition<f64>) -> bool {
         false
     }
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     fn supports_surrounding_text(&self) -> bool;
     fn ime_update(&self, update: ImeUpdate) -> bool;
 
@@ -150,6 +150,7 @@ impl PlatformWindowSeam for dyn Window + '_ {
         self.set_cursor_position(position.into()).is_ok()
     }
 
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     fn supports_surrounding_text(&self) -> bool {
         #[cfg(target_os = "linux")]
         {
@@ -171,6 +172,7 @@ impl PlatformWindowSeam for dyn Window + '_ {
             )
         };
         let request = match update {
+            #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
             ImeUpdate::Enable(rect) => {
                 let mut caps = ImeCapabilities::new().with_cursor_area();
                 let mut data = area(rect);

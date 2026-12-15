@@ -2839,15 +2839,14 @@ impl BaseRuntime {
             return None;
         }
         tree.cancel_key_chord_for_seat(surface, seat);
-        Some(InputResponse {
-            target: Some(node),
-            consumed: true,
-            ime_owned: true,
-            seat,
-            pointer_device: device,
-            verdict: InputRoutingVerdict::ControlDefault,
-            ..Default::default()
-        })
+        Some(InputResponse::default().with(|response| {
+            response.target = Some(node);
+            response.consumed = true;
+            response.ime_owned = true;
+            response.seat = seat;
+            response.pointer_device = device;
+            response.verdict = InputRoutingVerdict::ControlDefault;
+        }))
     }
 
     /// Applies a keyboard clipboard request before [`Self::route_host_input`].

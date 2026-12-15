@@ -65,10 +65,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[allowed],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[allowed]),
         )
         .unwrap();
     let provider = mount.named_node("provider").unwrap();
@@ -109,10 +106,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[count],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[count]),
         )
         .unwrap();
     let yes = mount.named_node("yes").unwrap();
@@ -156,10 +150,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[items],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[items]),
         )
         .unwrap();
     assert!(mount.named_node("rtl").is_some());
@@ -239,10 +230,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut DataStore::new(),
-            BundleMountOptions {
-                tags: &tags,
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_tags(&tags),
         )
         .unwrap();
     let confirm = tree.find_by_key(mount.root(), "confirm").unwrap();
@@ -283,11 +271,9 @@ export component Main() {
             "Main",
             &mut tree,
             &mut DataStore::new(),
-            BundleMountOptions {
-                input_roles: &[("player".into(), SeatId::PRIMARY)],
-                tags: &tags,
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_input_roles(&[("player".into(), SeatId::PRIMARY)])
+                .with_tags(&tags),
         )
         .unwrap();
     let primary = mount.named_node("save").unwrap();
@@ -331,10 +317,7 @@ export component Main() {
         .unwrap()
         .compile(&tags)
         .unwrap();
-    let options = BundleMountOptions {
-        tags: &tags,
-        ..Default::default()
-    };
+    let options = BundleMountOptions::default().with_tags(&tags);
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let mut mount = bundle_with_tags(SOURCE, &tags)
@@ -440,10 +423,7 @@ export component Main() {
 "#,
         &tags,
     );
-    let options = BundleMountOptions {
-        tags: &tags,
-        ..Default::default()
-    };
+    let options = BundleMountOptions::default().with_tags(&tags);
     let mut store = DataStore::new();
     let mut tree = UiTree::new();
     let mut mount = valid.mount("Main", &mut tree, &mut store, options).unwrap();
@@ -540,10 +520,8 @@ export component Main() {
     let mut store = DataStore::new();
     let shown = store.path("shown");
     assert!(store.set(shown, false.into()));
-    let options = BundleMountOptions {
-        extern_paths: &[shown],
-        ..Default::default()
-    };
+    let extern_paths = &[shown];
+    let options = BundleMountOptions::default().with_extern_paths(extern_paths);
     let mut mount = bundle(source)
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();
@@ -606,10 +584,7 @@ export component Main() { Receiver &receiver() { fill body { Projected() } } }
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[shown],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[shown]),
         )
         .unwrap();
     let receiver = mount.named_node("receiver").unwrap();
@@ -666,10 +641,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                actions: &["activate"],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_actions(&["activate"]),
         )
         .unwrap();
     let owner = mount.named_node("owner").unwrap();
@@ -838,10 +810,7 @@ export component Main() { Wrapper &editor(value <=> target using .enter) }
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[target],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[target]),
         )
         .unwrap();
     let editor = mount.named_node("editor").unwrap();
@@ -892,10 +861,7 @@ component Receiver(inout! value: Number?) { slider(value <=> value) }
         "Main",
         &mut tree,
         &mut store,
-        BundleMountOptions {
-            extern_paths: &[target],
-            ..Default::default()
-        },
+        BundleMountOptions::default().with_extern_paths(&[target]),
     )
     .unwrap();
     let editor = mount.named_node("editor").unwrap();
@@ -951,11 +917,9 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[locked],
-                capture_properties: true,
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[locked])
+                .with(|options| options.capture_properties = true),
         )
         .unwrap();
     let mut stack = vec![mount.root()];
@@ -1033,11 +997,9 @@ export component Controlled() {
                 "Uncontrolled",
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    extern_paths: &[shown],
-                    capture_properties: true,
-                    ..Default::default()
-                },
+                BundleMountOptions::default()
+                    .with_extern_paths(&[shown])
+                    .with(|options| options.capture_properties = true),
             )
             .unwrap();
         let ctrl = find_ctrl(&tree, mount.root());
@@ -1056,11 +1018,9 @@ export component Controlled() {
                 "ReadOnly",
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    extern_paths: &[shown],
-                    capture_properties: true,
-                    ..Default::default()
-                },
+                BundleMountOptions::default()
+                    .with_extern_paths(&[shown])
+                    .with(|options| options.capture_properties = true),
             )
             .unwrap();
         let ctrl = find_ctrl(&tree, mount.root());
@@ -1082,11 +1042,9 @@ export component Controlled() {
                 "Controlled",
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    extern_paths: &[shown],
-                    capture_properties: true,
-                    ..Default::default()
-                },
+                BundleMountOptions::default()
+                    .with_extern_paths(&[shown])
+                    .with(|options| options.capture_properties = true),
             )
             .unwrap();
         let ctrl = find_ctrl(&tree, mount.root());

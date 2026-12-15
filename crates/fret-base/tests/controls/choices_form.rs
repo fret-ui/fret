@@ -967,11 +967,9 @@ export component Page() {
             "Page",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                actions: &["clicked", "held", "switched"],
-                tags: CONTROL_TAGS,
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_actions(&["clicked", "held", "switched"])
+                .with_tags(CONTROL_TAGS),
         )
         .unwrap();
     runtime

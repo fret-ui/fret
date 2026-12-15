@@ -529,10 +529,10 @@ fn rich_group(tree: &mut UiTree, root: NodeId, x: f32, y: f32) -> RichGroup {
     leaf(
         NodeKind::Box,
         sized(16.0, 16.0).with(|style| {
-            style.decoration = Some(QuadDecoration {
-                gradient: Some(linear_gradient(0.5)),
-                ..Default::default()
-            });
+            style.decoration = Some(
+                QuadDecoration::default()
+                    .with(|decoration| decoration.gradient = Some(linear_gradient(0.5))),
+            );
         }),
         Rect::new(46.0, 2.0, 16.0, 16.0),
     );
@@ -656,14 +656,13 @@ fn rich_revision_rebuilds_after_visual_mutations_and_editor_transitions() {
     tree.node_mut(tile)
         .unwrap()
         .edit_style(|style| {
-            style.decoration = Some(QuadDecoration {
-                shadows: smallvec::smallvec![BoxShadow {
+            style.decoration = Some(QuadDecoration::default().with(|decoration| {
+                decoration.shadows = smallvec::smallvec![BoxShadow {
                     color: Color::BLACK,
                     blur: 4.0,
                     ..Default::default()
-                }],
-                ..Default::default()
-            });
+                }];
+            }));
         })
         .unwrap();
     check(&mut tree, "shadow", true, true);
@@ -869,13 +868,13 @@ fn oracle_covers_clips_transforms_text_icons_themes_layers_and_side_payloads() {
                 style.blend_mode = BlendMode::Screen;
                 style.clip_path =
                     ClipPath::parse("polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%)").unwrap();
-                style.decoration = Some(QuadDecoration {
-                    shadows: smallvec::smallvec![BoxShadow {
+                style.decoration = Some(QuadDecoration::default().with(|decoration| {
+                    decoration.shadows = smallvec::smallvec![BoxShadow {
                         blur: 3.0,
                         color: Color::BLACK,
                         ..Default::default()
-                    }],
-                    gradient: Some(Gradient::Linear {
+                    }];
+                    decoration.gradient = Some(Gradient::Linear {
                         angle: 0.5,
                         stops: smallvec::smallvec![
                             GradientStop {
@@ -888,9 +887,8 @@ fn oracle_covers_clips_transforms_text_icons_themes_layers_and_side_payloads() {
                             }
                         ],
                         color_space: Default::default(),
-                    }),
-                    ..Default::default()
-                });
+                    });
+                }));
             }),
         )
         .unwrap();

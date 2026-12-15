@@ -146,10 +146,7 @@ fn mount_binary_rows(
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                virtual_adapters: Some(&adapters),
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_virtual_adapters(&adapters),
         )
         .unwrap();
     (tree, store, mounted)
@@ -233,11 +230,9 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[height],
-                virtual_adapters: Some(&adapters),
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[height])
+                .with_virtual_adapters(&adapters),
         )
         .unwrap();
     let list = mount.named_node("list").unwrap();
@@ -299,11 +294,9 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[height, width],
-                virtual_adapters: Some(&adapters),
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[height, width])
+                .with_virtual_adapters(&adapters),
         )
         .unwrap();
     let grid = mount.named_node("grid").unwrap();
@@ -368,12 +361,10 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[height],
-                virtual_adapters: Some(&adapters),
-                environment: Some(environment(1.0)),
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[height])
+                .with_virtual_adapters(&adapters)
+                .with_environment(environment(1.0)),
         )
         .unwrap();
     let list = mount.named_node("list").unwrap();
@@ -433,11 +424,9 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[result],
-                virtual_adapters: Some(&adapters),
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[result])
+                .with_virtual_adapters(&adapters),
         )
         .unwrap();
     let list = mount.named_node("list").unwrap();
@@ -492,10 +481,7 @@ export component Main() {{
                 "Main",
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    virtual_adapters: Some(&adapters),
-                    ..Default::default()
-                },
+                BundleMountOptions::default().with_virtual_adapters(&adapters),
             )
             .unwrap();
         let list = mount.named_node("list").unwrap();
@@ -546,10 +532,7 @@ export component Main() {{
                 "Main",
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    virtual_adapters: Some(&adapters),
-                    ..Default::default()
-                },
+                BundleMountOptions::default().with_virtual_adapters(&adapters),
             )
             .unwrap();
         let list = mount.named_node("list").unwrap();
@@ -586,10 +569,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                virtual_adapters: Some(&adapters),
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_virtual_adapters(&adapters),
         )
         .unwrap();
     let list = mount.named_node("list").unwrap();
@@ -621,11 +601,9 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[extent_path, show_path],
-                virtual_adapters: Some(&adapters),
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[extent_path, show_path])
+                .with_virtual_adapters(&adapters),
         )
         .unwrap();
     let list = mount.named_node("list").unwrap();
@@ -666,10 +644,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[extent_path, show_path],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[extent_path, show_path]),
         )
         .unwrap();
     assert!(store.set(show_path, true.into()));
@@ -708,11 +683,9 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[height, show_detail],
-                virtual_adapters: Some(&adapters),
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[height, show_detail])
+                .with_virtual_adapters(&adapters),
         )
         .unwrap();
     let list = mount.named_node("list").unwrap();
@@ -814,12 +787,10 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[height, width],
-                virtual_adapters: Some(&adapters),
-                environment: Some(environment(100.0, 1.0)),
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[height, width])
+                .with_virtual_adapters(&adapters)
+                .with_environment(environment(100.0, 1.0)),
         )
         .unwrap();
     let grid = mount.named_node("grid").unwrap();
@@ -1001,10 +972,7 @@ export component Main() {
             .unwrap(),
         )
         .unwrap();
-    let options = BundleMountOptions {
-        virtual_adapters: Some(&adapters),
-        ..Default::default()
-    };
+    let options = BundleMountOptions::default().with_virtual_adapters(&adapters);
     let base = FretBundle::compile_single_module(before).unwrap();
     let replacement = FretBundle::compile_single_module(after).unwrap();
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
@@ -1494,10 +1462,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                virtual_adapters: Some(&adapters),
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_virtual_adapters(&adapters),
         )
         .unwrap();
     let editors = mounted.named_node("editors").unwrap();
@@ -1652,10 +1617,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                virtual_adapters: Some(&adapters),
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_virtual_adapters(&adapters),
         )
         .unwrap();
     let list = mount.named_node("list").unwrap();
@@ -1742,11 +1704,9 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                virtual_adapters: Some(&adapters),
-                environment: Some(environment(180.0, 1.0)),
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_virtual_adapters(&adapters)
+                .with_environment(environment(180.0, 1.0)),
         )
         .unwrap();
     let list = mount.named_node("list").unwrap();
@@ -2015,10 +1975,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                virtual_adapters: Some(&adapters),
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_virtual_adapters(&adapters),
         )
         .unwrap();
     let list = mount.named_node("list").unwrap();
@@ -2400,10 +2357,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                virtual_adapters: Some(&adapters),
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_virtual_adapters(&adapters),
         )
         .unwrap();
     let grid = mount.named_node("grid").unwrap();
@@ -2491,10 +2445,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                virtual_adapters: Some(&adapters),
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_virtual_adapters(&adapters),
         )
         .unwrap();
     let list = mount.named_node("list").unwrap();
@@ -2598,11 +2549,9 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[shown],
-                virtual_adapters: Some(&adapters),
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[shown])
+                .with_virtual_adapters(&adapters),
         )
         .unwrap();
     let list = mount.named_node("list").unwrap();
@@ -2662,10 +2611,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[extra],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[extra]),
         )
         .unwrap();
     let root = mount.root();
@@ -2853,10 +2799,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                virtual_adapters: Some(&adapters),
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_virtual_adapters(&adapters),
         )
         .unwrap();
     let list = mount.named_node("list").unwrap();
@@ -2915,10 +2858,7 @@ export component Main() { Rows &viewport(input: rows) }
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                virtual_adapters: Some(&adapters),
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_virtual_adapters(&adapters),
         )
         .unwrap();
     let viewport = mount.named_node("viewport").unwrap();

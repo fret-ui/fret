@@ -832,25 +832,24 @@ fn draw_gradient(out: &mut DrawList, gradient: &GradientRamp, track: Rect, opaci
             continue;
         }
         let decoration = (first != last && mode != GradientInterpolation::Step).then(|| {
-            out.push_decoration(&QuadDecoration {
-                gradient: Some(Gradient::Linear {
-                    angle: 0.0,
-                    stops: [
-                        PaintStop {
-                            color: first,
-                            offset: 0.0,
-                        },
-                        PaintStop {
-                            color: last,
-                            offset: 1.0,
-                        },
-                    ]
-                    .into_iter()
-                    .collect(),
-                    color_space,
-                }),
-                ..QuadDecoration::default()
-            })
+            let mut decoration = QuadDecoration::default();
+            decoration.gradient = Some(Gradient::Linear {
+                angle: 0.0,
+                stops: [
+                    PaintStop {
+                        color: first,
+                        offset: 0.0,
+                    },
+                    PaintStop {
+                        color: last,
+                        offset: 1.0,
+                    },
+                ]
+                .into_iter()
+                .collect(),
+                color_space,
+            });
+            out.push_decoration(&decoration)
         });
         out.push_quad(
             Rect::new(x, track.y, width, track.height),

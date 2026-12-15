@@ -769,10 +769,7 @@ pub(super) fn finish_presentation<H>(
     if let Some(lock) = take_lock(host) {
         apply_lock(
             host,
-            InputResponse {
-                pointer_lock: Some(lock),
-                ..Default::default()
-            },
+            InputResponse::default().with(|response| response.pointer_lock = Some(lock)),
         );
     }
     true

@@ -225,6 +225,36 @@ fn wait_for_change(assets: &mut FsAssetProvider, wake: &Receiver<()>, uri: &str)
 }
 
 #[test]
+fn watcher_survives_a_panicking_wake_callback() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("asset.fret");
+    fs::write(&path, b"original").unwrap();
+    let (first_call, panicked) = mpsc::channel();
+    let (send, wake) = mpsc::channel();
+    let first = std::cell::Cell::new(true);
+    let mut assets = FsAssetProvider::with_wakeup(&root, move || {
+        if first.replace(false) {
+            first_call.send(()).unwrap();
+            panic!("host wake callback failed");
+        }
+        let _ = send.send(());
+    })
+    .unwrap();
+    let revision = ready(&mut assets, "asset.fret", b"original");
+
+    fs::write(&path, b"first").unwrap();
+    panicked.recv_timeout(Duration::from_secs(5)).unwrap();
+    drop(assets.wake.call.lock().unwrap());
+    wait_for_change(&mut assets, &wake, "asset.fret");
+    assert_eq!(ready(&mut assets, "asset.fret", b"first"), revision + 1);
+
+    fs::write(&path, b"second").unwrap();
+    wait_for_change(&mut assets, &wake, "asset.fret");
+    assert_eq!(ready(&mut assets, "asset.fret", b"second"), revision + 2);
+}
+
+#[test]
 fn wake_requests_coalesce_and_rearm_on_poll() {
     let (send, receive) = mpsc::channel();
     let wake = Wake::new(move || send.send(()).unwrap());

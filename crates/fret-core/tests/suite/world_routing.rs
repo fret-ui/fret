@@ -317,10 +317,7 @@ fn alpha_mask_passes_transparent_hud_clicks_and_panel_rays_to_scene() {
                 false,
             )
         });
-        let options = DispatchOptions {
-            hit_filter: Some(&filter),
-            ..Default::default()
-        };
+        let options = DispatchOptions::default().with_hit_filter(&filter);
         let mapping = SurfaceMapping::new(
             [160.0; 2],
             Rect::new(0.0, 0.0, 160.0, 160.0),

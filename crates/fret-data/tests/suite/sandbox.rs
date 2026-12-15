@@ -37,10 +37,7 @@ fn compile_mod(source: &str) -> CompileOutput {
         &package(source, ">=1.0, <2.0"),
         "theme",
         None,
-        &CompileOptions {
-            pack_mod: true,
-            ..Default::default()
-        },
+        &CompileOptions::default().with_pack_mod(true),
     )
 }
 
@@ -70,13 +67,11 @@ fn mount_host(tree: &mut UiTree, store: &mut DataStore, profile: MountProfile) -
             "Main",
             tree,
             store,
-            BundleMountOptions {
-                package: Some("host"),
-                extern_paths: &[title, secret],
-                actions: &["host.save"],
-                profile,
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with(|options| options.package = Some("host"))
+                .with_extern_paths(&[title, secret])
+                .with_actions(&["host.save"])
+                .with(|options| options.profile = profile),
         )
         .unwrap()
 }
@@ -211,10 +206,7 @@ fn mod_profile_rechecks_compositing_before_publishing() {
         .fretpak
         .unwrap_or_else(|| panic!("{:?}", output.diagnostics));
     let candidate = ModArchive::from_fretpak(&bytes, &generous).unwrap();
-    let tight = MountProfile {
-        max_mod_blur_radius_dp: 8.0,
-        ..generous
-    };
+    let tight = generous.with(|profile| profile.max_mod_blur_radius_dp = 8.0);
     assert!(ModArchive::from_fretpak(&bytes, &tight).is_err());
     let mut tree = UiTree::new();
     let mut store = DataStore::new();

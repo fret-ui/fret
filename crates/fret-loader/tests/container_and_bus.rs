@@ -133,10 +133,7 @@ fn fretb_envelope_valid_signed_and_tamper_rejected() {
         ],
         Some(sig),
     );
-    let strict_profile = MountProfile {
-        require_ed25519_signature: true,
-        ..profile
-    };
+    let strict_profile = profile.with(|profile| profile.require_ed25519_signature = true);
     let (shdr, _) = verify_fretb_envelope(
         &signed_mod,
         Some(host_hash),

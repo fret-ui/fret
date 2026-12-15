@@ -44,7 +44,7 @@ pub(super) fn report_unmapped(
     roles: &BTreeMap<String, SeatId>,
     error: &BlueprintError,
 ) -> bool {
-    if !error.message.contains("unknown input seat role") {
+    if !error.is_unknown_input_seat_role() {
         return false;
     }
     let file_uris = candidate.source_uris();

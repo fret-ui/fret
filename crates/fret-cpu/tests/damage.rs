@@ -401,12 +401,12 @@ fn decorated_card(ring_offset: f32) -> NodeStyle {
         style.border_color = Color::from_srgb8(47, 33, 78, 240);
         style.border_width = 2.75;
         style.corners = Corners::all(10.5);
-        style.decoration = Some(QuadDecoration {
-            background_clip: BackgroundClip::PaddingBox,
-            ring_width: 2.0,
-            ring_offset,
-            ring_color: Color::from_srgb8(56, 225, 220, 240),
-            shadows: [BoxShadow {
+        style.decoration = Some(QuadDecoration::default().with(|decoration| {
+            decoration.background_clip = BackgroundClip::PaddingBox;
+            decoration.ring_width = 2.0;
+            decoration.ring_offset = ring_offset;
+            decoration.ring_color = Color::from_srgb8(56, 225, 220, 240);
+            decoration.shadows = [BoxShadow {
                 offset: [3.25, 4.5],
                 blur: 3.75,
                 spread: 0.75,
@@ -414,9 +414,8 @@ fn decorated_card(ring_offset: f32) -> NodeStyle {
                 inset: false,
             }]
             .into_iter()
-            .collect(),
-            ..QuadDecoration::default()
-        });
+            .collect();
+        }));
     })
 }
 

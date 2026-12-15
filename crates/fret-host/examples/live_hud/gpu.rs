@@ -237,13 +237,9 @@ impl Gpu {
         };
         let material = self.renderer.register_material(
             MATERIAL_NAME,
-            MaterialDesc {
-                pipeline,
-                target: self.target,
-                shader_clipped: true,
-                batchable: true,
-                extra_layouts: [None; 3],
-            },
+            MaterialDesc::new(self.target, pipeline)
+                .with_shader_clipping(true)
+                .with_batching(true),
         );
         match glow {
             Some(InstanceGlow { code, rgb }) => {

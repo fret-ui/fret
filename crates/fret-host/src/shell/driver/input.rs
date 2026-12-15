@@ -1763,10 +1763,7 @@ impl<A: HostApp> Driver<A> {
     ) -> InputResponse {
         self.session.driver.note_input();
         if self.session.modal_blocks_window(id) && !stamp.modal_cleanup(&mut sample.event) {
-            return InputResponse {
-                consumed: true,
-                ..Default::default()
-            };
+            return InputResponse::default().with(|response| response.consumed = true);
         }
         if id == HostWindowId::PRIMARY
             && self.session.dock.is_some()
@@ -2008,10 +2005,7 @@ impl<A: HostApp> Driver<A> {
     ) -> InputResponse {
         let blocked = self.session.modal_blocks_target(id, target);
         if blocked && !stamp.modal_cleanup(&mut event) {
-            return InputResponse {
-                consumed: true,
-                ..Default::default()
-            };
+            return InputResponse::default().with(|response| response.consumed = true);
         }
         let now = Instant::now();
         let Some(surface) = self
@@ -2069,10 +2063,7 @@ impl<A: HostApp> Driver<A> {
                 );
             }
             if !stamp.modal_cleanup(&mut event) {
-                return InputResponse {
-                    consumed: true,
-                    ..Default::default()
-                };
+                return InputResponse::default().with(|response| response.consumed = true);
             }
         }
         if let Some(interrupt) = crate::driver_core::EditInterrupt::from_event(&event)
@@ -2091,10 +2082,7 @@ impl<A: HostApp> Driver<A> {
                 );
             }
             if interrupt == crate::driver_core::EditInterrupt::Escape {
-                return InputResponse {
-                    consumed: true,
-                    ..response
-                };
+                return response.with(|response| response.consumed = true);
             }
         }
         if let InputStamp::FileDrop(target) = stamp
@@ -2173,10 +2161,7 @@ impl<A: HostApp> Driver<A> {
                 }
                 ui.tree
                     .flush_diagnostics(ui.next_native_frame_epoch(), FrameStage::InputArbitration);
-                return InputResponse {
-                    suppressed: true,
-                    ..Default::default()
-                };
+                return InputResponse::default().with(|response| response.suppressed = true);
             }
             Err(error) => {
                 self.app.on_error(id, &error.to_string());
@@ -2202,11 +2187,10 @@ impl<A: HostApp> Driver<A> {
                     id,
                     surface,
                     None,
-                    InputResponse {
-                        consumed: true,
-                        pointer_lock: Some(lock),
-                        ..Default::default()
-                    },
+                    InputResponse::default().with(|response| {
+                        response.consumed = true;
+                        response.pointer_lock = Some(lock);
+                    }),
                 );
             }
             window.apply_input_effects(
@@ -2216,10 +2200,7 @@ impl<A: HostApp> Driver<A> {
             );
             ui.tree
                 .flush_diagnostics(ui.next_native_frame_epoch(), FrameStage::InputArbitration);
-            return InputResponse {
-                consumed: true,
-                ..Default::default()
-            };
+            return InputResponse::default().with(|response| response.consumed = true);
         }
         let mut clipboard_error = None;
         let mut response = dispatch_stamped_input(ui, &event, origin, stamp, |write| {
@@ -3580,20 +3561,14 @@ impl<A: HostApp> Driver<A> {
                 if matches!(event, InputEvent::KeyUp { .. }) {
                     return self.dispatch(event_loop, source, event);
                 }
-                InputResponse {
-                    consumed: true,
-                    ..Default::default()
-                }
+                InputResponse::default().with(|response| response.consumed = true)
             });
             return;
         }
         let id = self.session.popup_keyboard_target(source);
         let cancels_drag = key.cancels_drag();
         key.dispatch(|event| {
-            let consumed = InputResponse {
-                consumed: true,
-                ..Default::default()
-            };
+            let consumed = InputResponse::default().with(|response| response.consumed = true);
             match &event {
                 InputEvent::KeyUp { stroke }
                     if stroke.key == fret_core::KeyCode::Escape && self.popup_escape =>
@@ -3639,10 +3614,7 @@ impl<A: HostApp> Driver<A> {
                             window.ime_owns_key(surface, ui, &event)
                         })
             {
-                return InputResponse {
-                    ime_owned: true,
-                    ..consumed
-                };
+                return consumed.with(|response| response.ime_owned = true);
             }
             if escape_pressed && self.cancel_dock_pointer(event_loop, id) {
                 if let Some(window) = self.session.windows.get_mut(&id) {

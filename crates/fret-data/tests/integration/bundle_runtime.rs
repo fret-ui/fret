@@ -88,10 +88,8 @@ component Internal(label: String) { text(label) }
     assert_eq!(bytes, compile());
     assert!(bytes.starts_with(&fret_loader::FRETB_MAGIC));
 
-    let tight = MountProfile {
-        max_app_bundle_bytes: u32::try_from(bytes.len() - 1).unwrap(),
-        ..MountProfile::default()
-    };
+    let tight = MountProfile::default()
+        .with(|profile| profile.max_app_bundle_bytes = u32::try_from(bytes.len() - 1).unwrap());
     assert!(FretBundle::from_fretb(&bytes, &tight).is_err());
     let bundle = FretBundle::from_fretb(&bytes, &MountProfile::default()).unwrap();
     let mut tree = UiTree::new();
@@ -120,10 +118,7 @@ component Internal(label: String) { text(label) }
             "App",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                host_schema_hash: Some([0; 16]),
-                ..Default::default()
-            },
+            BundleMountOptions::default().with(|options| options.host_schema_hash = Some([0; 16])),
         )
         .unwrap_err();
     assert_eq!(error.diagnostic_code(), "E609");
@@ -142,10 +137,8 @@ export component App() {
     let mut store = DataStore::new();
     let path = store.path("editor.title");
     assert!(store.set(path, UiValue::Str("Before".into())));
-    let options = BundleMountOptions {
-        extern_paths: &[path],
-        ..Default::default()
-    };
+    let extern_paths = &[path];
+    let options = BundleMountOptions::default().with_extern_paths(extern_paths);
     let mount = bundle.mount("App", &mut tree, &mut store, options).unwrap();
     let editor = mount.named_node("editor").unwrap();
     assert_eq!(text(&tree, editor), "Before");
@@ -197,10 +190,8 @@ export component Hud() {
     let mut store = DataStore::new();
     let path = store.path("hud.energy");
     assert!(store.set(path, UiValue::I64(100)));
-    let options = BundleMountOptions {
-        extern_paths: &[path],
-        ..Default::default()
-    };
+    let extern_paths = &[path];
+    let options = BundleMountOptions::default().with_extern_paths(extern_paths);
     let mut mount = bundle.mount("Hud", &mut tree, &mut store, options).unwrap();
     let counter = mount.named_node("counter").unwrap();
     assert_eq!(text(&tree, counter), "Energy reserves: 100");
@@ -230,11 +221,9 @@ export component App() wraps headless::AuditControl {
             "App",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[amount],
-                tags: &tags,
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[amount])
+                .with_tags(&tags),
         )
         .unwrap();
     let control = mount.named_node("control").unwrap();
@@ -294,11 +283,9 @@ export component Hud() {
             "Hud",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[energy, gain],
-                actions: &["hud.acknowledge"],
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[energy, gain])
+                .with_actions(&["hud.acknowledge"]),
         )
         .unwrap();
     assert_eq!(mounted.extern_path(0), Some(energy));
@@ -448,10 +435,7 @@ export component App() {
             "App",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[night],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[night]),
         )
         .unwrap();
     let scope = mounted.named_node("scope").unwrap();
@@ -498,10 +482,7 @@ export component App() {
             "App",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[alpha],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[alpha]),
         )
         .unwrap();
     let changing = mount.named_node("changing").unwrap();
@@ -586,11 +567,9 @@ export component App() {
             "App",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[serial],
-                actions: &["completed"],
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[serial])
+                .with_actions(&["completed"]),
         )
         .unwrap();
     let pulse = mount.named_node("pulse_target").unwrap();
@@ -679,10 +658,7 @@ export component App() {
             "App",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                actions: &["completed"],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_actions(&["completed"]),
         )
         .unwrap();
     let panel = mount.named_node("panel").unwrap();
@@ -733,10 +709,7 @@ export component App() {
             "App",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[shown, title],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[shown, title]),
         )
         .unwrap();
     let panel = mount.named_node("panel").unwrap();
@@ -936,10 +909,7 @@ export component Hud() {
             "Hud",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[pilot, charge],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[pilot, charge]),
         )
         .unwrap();
     assert_eq!(text(&tree, mounted.named_node("name").unwrap()), "Vega");
@@ -1038,10 +1008,7 @@ export component ModHost() {
             &fs,
             "patch",
             None,
-            &CompileOptions {
-                pack_mod: true,
-                ..CompileOptions::default()
-            },
+            &CompileOptions::default().with_pack_mod(true),
         );
         output
             .fretpak
@@ -1202,10 +1169,8 @@ export component ModHost() { Items() { export part card = item } }
                     "Main",
                     &mut tree,
                     &mut store,
-                    BundleMountOptions {
-                        package: Some("mod_host"),
-                        ..Default::default()
-                    },
+                    BundleMountOptions::default()
+                        .with(|options| options.package = Some("mod_host")),
                 )
                 .unwrap();
             let admitted = mount.mount_mod(&archive, &mut tree, &mut store).unwrap();
@@ -1291,10 +1256,8 @@ export component ModHost() { Items() { export part card = item } }
                         entry,
                         &mut tree,
                         &mut store,
-                        BundleMountOptions {
-                            package: Some("mod_host"),
-                            ..Default::default()
-                        },
+                        BundleMountOptions::default()
+                            .with(|options| options.package = Some("mod_host")),
                     )
                     .unwrap();
                 let card = tree.find_by_key(mounted.root(), "card").unwrap();
@@ -1332,12 +1295,10 @@ export component ModHost() { Items() { export part card = item } }
             "ModHost",
             tree,
             store,
-            BundleMountOptions {
-                package: Some("mod_host"),
-                schema_names: &["ModPalette"],
-                profile,
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with(|options| options.package = Some("mod_host"))
+                .with_schema_names(&["ModPalette"])
+                .with(|options| options.profile = profile),
         )
     }
 
@@ -1481,33 +1442,23 @@ export component ModHost() { Items() { export part card = item } }
         let bytes = mod_pack(MOD_PRIOR, None)?;
         let raw = SafeBytes(&bytes);
         let bundle_len = raw.u32_le(FRETPAK_HEADER_LEN + 24).ok_or(BAD_FIXTURE)?;
-        let wide = MountProfile {
-            max_mod_pak_bytes: (1u64 << 32) + bytes.len() as u64 - 1,
-            max_mod_bundle_bytes: bundle_len,
-            ..Default::default()
-        };
+        let wide = MountProfile::default().with(|profile| {
+            profile.max_mod_pak_bytes = (1u64 << 32) + bytes.len() as u64 - 1;
+            profile.max_mod_bundle_bytes = bundle_len;
+        });
         let archive = ModArchive::from_fretpak(&bytes, &wide)?;
         for (profile, expected) in [
             (wide, None),
             (
-                MountProfile {
-                    max_mod_bundle_bytes: bundle_len - 1,
-                    ..wide
-                },
+                wide.with(|profile| profile.max_mod_bundle_bytes = bundle_len - 1),
                 Some("E608"),
             ),
             (
-                MountProfile {
-                    max_mod_pak_bytes: bytes.len() as u64 - 1,
-                    ..wide
-                },
+                wide.with(|profile| profile.max_mod_pak_bytes = bytes.len() as u64 - 1),
                 Some("E608"),
             ),
             (
-                MountProfile {
-                    require_ed25519_signature: true,
-                    ..wide
-                },
+                wide.with(|profile| profile.require_ed25519_signature = true),
                 Some("E614"),
             ),
         ] {
@@ -1526,10 +1477,8 @@ export component ModHost() { Items() { export part card = item } }
     #[test]
     fn mod_decoded_asset_quota_is_cumulative_and_rolls_back_at_frame_boundary()
     -> Result<(), BundleError> {
-        let profile = MountProfile {
-            max_mod_texture_atlas_bytes: 16,
-            ..MountProfile::default()
-        };
+        let profile =
+            MountProfile::default().with(|profile| profile.max_mod_texture_atlas_bytes = 16);
         let a = ModArchive::from_fretpak(&mod_pack(MOD_PRIOR, Some((2, 2)))?, &profile)?;
         let b = ModArchive::from_fretpak(&mod_pack(MOD_TWO_PARTS, Some((4, 1)))?, &profile)?;
         assert_eq!(a.bundle().admission().texture_atlas_bytes, 16);
@@ -1692,12 +1641,10 @@ export component ModHost() { Items() { export part card = item } }
             "App",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                package: Some("mod_host"),
-                schema_names: &["ModPalette"],
-                profile,
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with(|options| options.package = Some("mod_host"))
+                .with_schema_names(&["ModPalette"])
+                .with(|options| options.profile = profile),
         )?;
         let prior = mod_mount_prior_for_repeated_parts(&mut mount, &mut tree, &mut store)?;
         let watermark = mount.pool_watermark();

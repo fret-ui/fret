@@ -837,10 +837,7 @@ mod tests {
             &fs,
             "patch",
             None,
-            &CompileOptions {
-                pack_mod: true,
-                ..Default::default()
-            },
+            &CompileOptions::default().with_pack_mod(true),
         );
         let bytes = patch
             .fretpak

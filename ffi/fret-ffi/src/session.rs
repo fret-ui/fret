@@ -529,10 +529,8 @@ impl Session {
             actions,
             input_roles,
         } = asset;
-        let profile = MountProfile {
-            max_app_bundle_bytes: self.max_asset as u32,
-            ..MountProfile::default()
-        };
+        let profile = MountProfile::default()
+            .with(|profile| profile.max_app_bundle_bytes = self.max_asset as u32);
         let bundle = FretBundle::from_fretb(bytes, &profile).map_err(|_| FRET_ERR_ASSET)?;
         let host_bus = bundle
             .section(SectionKind::HostBusBindings)
@@ -573,17 +571,15 @@ impl Session {
                 if entry.is_empty() { "Main" } else { entry },
                 &mut self.ui.tree,
                 &mut self.ui.store,
-                BundleMountOptions {
-                    extern_paths: &extern_paths,
-                    actions,
-                    input_roles: &input_roles,
-                    tags: CONTROL_TAGS,
-                    host_schema_hash: Some(host_schema_hash),
-                    environment: Some(self.size.environment()),
-                    virtual_adapters: Some(&self.staged_rows),
-                    profile,
-                    ..Default::default()
-                },
+                BundleMountOptions::default()
+                    .with_extern_paths(&extern_paths)
+                    .with_actions(actions)
+                    .with_input_roles(&input_roles)
+                    .with_tags(CONTROL_TAGS)
+                    .with(|options| options.host_schema_hash = Some(host_schema_hash))
+                    .with_environment(self.size.environment())
+                    .with_virtual_adapters(&self.staged_rows)
+                    .with(|options| options.profile = profile),
             )
             .map_err(|_| FRET_ERR_ASSET)?;
         if self

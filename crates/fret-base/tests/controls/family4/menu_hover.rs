@@ -78,10 +78,7 @@ fn filtered_submenu_hover_cannot_open_on_a_timer_or_a_late_receipt() {
         delta: [0.0; 2],
     };
     let filter = |node, _| node != trigger;
-    let options = fret_core::input::DispatchOptions {
-        hit_filter: Some(&filter),
-        ..Default::default()
-    };
+    let options = fret_core::input::DispatchOptions::default().with_hit_filter(&filter);
     ui.base
         .dispatch(&mut ui.tree, &mut ui.store, surface, event.clone(), options);
     ui.pump(200);

@@ -595,6 +595,7 @@ records! {
     }
     #[derive(Clone, PartialEq, Copy, Default)]
     /// Routing result and platform follow-up requests from one input dispatch.
+    #[non_exhaustive]
     pub struct InputResponse {
         /// The routing outcome for this event, including cleanup that did not execute a UI action.
         pub verdict: InputRoutingVerdict,
@@ -1580,11 +1581,28 @@ enum HoverTracking {
 
 /// Caller policies used together for the duration of one input dispatch.
 #[derive(Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct DispatchOptions<'a> {
     /// Optional host validation of the model-level drop policy after core hit testing.
     pub drop_allowed: Option<&'a DropAllowed<'a>>,
     /// Optional additional admission filter for pointer hits.
     pub hit_filter: Option<&'a HitFilter<'a>>,
+}
+
+impl<'a> DispatchOptions<'a> {
+    /// Adds host validation for model-level drop destinations.
+    #[must_use]
+    pub fn with_drop_allowed(mut self, drop_allowed: &'a DropAllowed<'a>) -> Self {
+        self.drop_allowed = Some(drop_allowed);
+        self
+    }
+
+    /// Adds a host admission filter for pointer hits.
+    #[must_use]
+    pub fn with_hit_filter(mut self, hit_filter: &'a HitFilter<'a>) -> Self {
+        self.hit_filter = Some(hit_filter);
+        self
+    }
 }
 
 fn find_write_binding(
@@ -1770,6 +1788,13 @@ impl InputEvent {
 }
 
 impl InputResponse {
+    /// Configures a routing response synthesized by a host or an extension.
+    #[must_use]
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
+
     accessors! {
         fn routed(target: Option<NodeId>, blocked: bool) -> Self =
             Self { target, consumed: blocked || target.is_some(), ..Self::default() };

@@ -284,10 +284,7 @@ fn replay_grid_window(source: &'static str, viewport_key: &str, ops: &[WindowOp]
     let grid = grids.get_mut(viewport).unwrap();
     let extent = 72.0;
     grid.set_viewport([42.0, extent]).unwrap();
-    grid.set_options(fret_grid::GridOptions {
-        overscan: 0,
-        ..Default::default()
-    });
+    grid.set_options(fret_grid::GridOptions::default().with_overscan(0));
     grid.set_layout(GridLayout::Responsive {
         tile_width: 42.0,
         tile_height: BAND_HEIGHT,

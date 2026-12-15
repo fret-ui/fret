@@ -346,10 +346,7 @@ fn stationary_menu_hover_tracks_filtered_scroll_without_moving_focus() {
     let bounds = tree.visual_bounds(panel).unwrap();
     let point = [bounds.x + 5.0, bounds.y + 5.0];
     let filter = |id, _| id != third;
-    let options = DispatchOptions {
-        hit_filter: Some(&filter),
-        ..Default::default()
-    };
+    let options = DispatchOptions::default().with_hit_filter(&filter);
     let _ = tree.dispatch(
         surface,
         PointerPhase::Move([0.0; 2]).at(MOUSE, point),

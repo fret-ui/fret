@@ -2032,13 +2032,12 @@ fn security_and_budget_helpers_are_monotonic() {
 
     // Tightening MountProfile quotas never flips Err -> Ok.
     let loose = MountProfile::default();
-    let tight = MountProfile {
-        max_mod_offscreen_layers: 2,
-        max_mod_blur_radius_dp: 16.0,
-        max_mod_dynamic_ink_slots: 16,
-        max_mod_texture_atlas_bytes: 4 * 1024 * 1024,
-        ..loose
-    };
+    let tight = loose.with(|profile| {
+        profile.max_mod_offscreen_layers = 2;
+        profile.max_mod_blur_radius_dp = 16.0;
+        profile.max_mod_dynamic_ink_slots = 16;
+        profile.max_mod_texture_atlas_bytes = 4 * 1024 * 1024;
+    });
     let already = StaticAdmissionSummary::default();
     let derived = StaticAdmissionSummary {
         offscreen_layers: 1,
@@ -2066,10 +2065,7 @@ fn security_and_budget_helpers_are_monotonic() {
     }
 
     // NaN MountProfile blur cap fails closed.
-    let nan_profile = MountProfile {
-        max_mod_blur_radius_dp: f32::NAN,
-        ..loose
-    };
+    let nan_profile = loose.with(|profile| profile.max_mod_blur_radius_dp = f32::NAN);
     assert_eq!(
         check_mod_admission_and_semver([1, 2, 0], &already, &derived, &derived, &nan_profile),
         Err(LoadError::ModPolicyOrBoundsViolation)

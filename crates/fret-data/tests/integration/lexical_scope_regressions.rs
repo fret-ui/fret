@@ -156,10 +156,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[selector, first, second],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[selector, first, second]),
         )
         .unwrap();
     let list = view.named_node("list").unwrap();
@@ -246,10 +243,7 @@ export component Main() {
     let [items, highlight] = paths;
     assert!(store.set(items, rows(&[1, 2])));
     assert!(store.set(highlight, true.into()));
-    let options = BundleMountOptions {
-        extern_paths: &paths,
-        ..Default::default()
-    };
+    let options = BundleMountOptions::default().with_extern_paths(&paths);
     let mut mount = FretBundle::compile_single_module(source)
         .unwrap()
         .mount("Main", &mut tree, &mut store, options)

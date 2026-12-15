@@ -50,6 +50,7 @@ impl GamepadAxis {
 /// Radial stick response and hysteresis thresholds, expressed in `[0, 1]`.
 /// Engage and release are measured after rescaling the deadzone-to-livezone range.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct AxisSettings {
     /// Radial input magnitude at or below which the stick responds as zero.
     pub deadzone: f32,
@@ -63,16 +64,26 @@ pub struct AxisSettings {
 
 impl Default for AxisSettings {
     fn default() -> Self {
-        Self {
-            deadzone: 0.15,
-            livezone: 0.95,
-            engage_threshold: 0.5,
-            release_threshold: 0.25,
-        }
+        Self::new(0.15, 0.95, 0.5, 0.25)
     }
 }
 
 impl AxisSettings {
+    /// Sets the stick's response range and directional navigation hysteresis.
+    pub const fn new(
+        deadzone: f32,
+        livezone: f32,
+        engage_threshold: f32,
+        release_threshold: f32,
+    ) -> Self {
+        Self {
+            deadzone,
+            livezone,
+            engage_threshold,
+            release_threshold,
+        }
+    }
+
     fn is_valid(self) -> bool {
         0.0 <= self.deadzone
             && self.deadzone < self.livezone

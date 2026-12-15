@@ -1440,10 +1440,7 @@ impl Driver<()> {
                     events,
                     id,
                     None,
-                    InputResponse {
-                        pointer_lock: request,
-                        ..Default::default()
-                    },
+                    InputResponse::default().with(|response| response.pointer_lock = request),
                     Some(press),
                 );
             }

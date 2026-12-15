@@ -48,9 +48,10 @@ previous observer.
 ## Software rendering
 
 Enable `fret-host` with `default-features = false` and `features = ["backend-cpu", "system-fonts"]`
-for a software-only build. `HostConfig` selects `HostBackend::Cpu` in this configuration.
-With both `backend-cpu` and `backend-wgpu` enabled, `HostBackend::Auto` prefers hardware WGPU
-and falls back to software at startup. The default feature set selects WGPU.
+for a software-only build. `HostConfig` defaults to `HostBackend::Auto`. With one backend enabled,
+`Auto` selects that backend. With both enabled, it prefers hardware WGPU and falls back to software
+at startup. With neither enabled, starting a native session returns `HostError::BackendUnavailable`.
+The default feature set enables `backend-wgpu`.
 `HostSession::with_gpu` uses the application's GPU and device recovery hooks.
 
 Use `HostApp::before_cpu_frame` to update software resources through

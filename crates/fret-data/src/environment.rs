@@ -52,6 +52,7 @@ impl Breakpoints {
 
 /// Window or engine values published to the tokens for one presenting root.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct SurfaceEnvironment {
     /// Logical viewport geometry and safe area.
     pub viewport: ViewportMetrics,
@@ -135,6 +136,13 @@ impl SurfaceEnvironment {
     /// Derives the environment from a presenting surface's mapping.
     pub fn for_mapping(mapping: SurfaceMapping) -> Self {
         Self::new(mapping.into(), mapping.dpi(), mapping.scale())
+    }
+
+    /// Configures host preferences for this presenting root.
+    #[must_use]
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
     }
 
     /// Configures the logical width thresholds for this presenting root.

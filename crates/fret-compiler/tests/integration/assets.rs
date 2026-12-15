@@ -528,13 +528,10 @@ fn atlas_dimensions_and_rgba_overflow_are_checked_for_both_sources() {
                 &fs,
                 "app",
                 None,
-                &CompileOptions {
-                    mount_profile: MountProfile {
-                        max_texture_dimension,
-                        ..MountProfile::default()
-                    },
-                    ..CompileOptions::default()
-                },
+                &CompileOptions::default().with_mount_profile(
+                    MountProfile::default()
+                        .with(|profile| profile.max_texture_dimension = max_texture_dimension),
+                ),
             );
             if valid {
                 clean(&output);
@@ -582,13 +579,11 @@ fn atlas_mod_cannot_bypass_texture_quota_or_archive_validation() {
             fs,
             "patch",
             None,
-            &CompileOptions {
-                mount_profile: MountProfile {
-                    max_mod_texture_atlas_bytes,
-                    ..MountProfile::default()
-                },
-                pack_mod,
-            },
+            &CompileOptions::default()
+                .with_mount_profile(MountProfile::default().with(|profile| {
+                    profile.max_mod_texture_atlas_bytes = max_mod_texture_atlas_bytes
+                }))
+                .with_pack_mod(pack_mod),
         )
     };
     for from_host in [false, true] {
@@ -688,13 +683,9 @@ fn atlas_rejects_accumulated_decoded_byte_overflow() {
             &fs,
             "app",
             None,
-            &CompileOptions {
-                mount_profile: MountProfile {
-                    max_texture_dimension: 32768,
-                    ..MountProfile::default()
-                },
-                ..CompileOptions::default()
-            },
+            &CompileOptions::default().with_mount_profile(
+                MountProfile::default().with(|profile| profile.max_texture_dimension = 32768),
+            ),
         );
         reject(
             &output,

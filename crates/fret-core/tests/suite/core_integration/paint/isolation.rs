@@ -194,17 +194,16 @@ fn non_finite_decoration_does_not_cull_a_visible_shadow() {
     tree.node_mut(child)
         .and_then(|mut node| {
             node.edit_style(|style| {
-                style.decoration = Some(QuadDecoration {
-                    shadows: smallvec::smallvec![BoxShadow {
+                style.decoration = Some(QuadDecoration::default().with(|decoration| {
+                    decoration.shadows = smallvec::smallvec![BoxShadow {
                         offset: [-16.0, f32::NAN],
                         spread: f32::INFINITY,
                         color: Color::BLACK,
                         ..Default::default()
-                    }],
-                    ring_width: f32::INFINITY,
-                    ring_color: Color::WHITE,
-                    ..Default::default()
-                });
+                    }];
+                    decoration.ring_width = f32::INFINITY;
+                    decoration.ring_color = Color::WHITE;
+                }));
             })
         })
         .unwrap();
@@ -255,12 +254,11 @@ fn signed_ring_outset_controls_quad_culling() {
         tree.node_mut(child)
             .unwrap()
             .edit_style(|style| {
-                style.decoration = Some(QuadDecoration {
-                    ring_width: 8.0,
-                    ring_offset: offset,
-                    ring_color: Color::BLACK,
-                    ..Default::default()
-                });
+                style.decoration = Some(QuadDecoration::default().with(|decoration| {
+                    decoration.ring_width = 8.0;
+                    decoration.ring_offset = offset;
+                    decoration.ring_color = Color::BLACK;
+                }));
             })
             .unwrap();
         extract_draw_list(&tree, clip, &mut text, &mut cache, 1.0, &mut list);
@@ -315,12 +313,11 @@ fn escaped_ring_crosses_a_nested_clip_for_group_opacity() {
         tree.node_mut(ring)
             .unwrap()
             .edit_style(|style| {
-                style.decoration = Some(QuadDecoration {
-                    ring_width: 8.0,
-                    ring_offset: offset,
-                    ring_color: Color::BLACK,
-                    ..Default::default()
-                });
+                style.decoration = Some(QuadDecoration::default().with(|decoration| {
+                    decoration.ring_width = 8.0;
+                    decoration.ring_offset = offset;
+                    decoration.ring_color = Color::BLACK;
+                }));
             })
             .unwrap();
         extract_draw_list(&tree, group, &mut text, &mut cache, 1.0, &mut list);
@@ -683,14 +680,13 @@ fn pruning_a_layer_child_clip_preserves_the_scroll_scope_and_following_siblings(
             NodeKind::Box,
             absolute(55.0, 20.0).with(|style| {
                 style.clip_children = true;
-                style.decoration = Some(QuadDecoration {
-                    shadows: smallvec::smallvec![BoxShadow {
+                style.decoration = Some(QuadDecoration::default().with(|decoration| {
+                    decoration.shadows = smallvec::smallvec![BoxShadow {
                         blur: 4.0,
                         color: Color::BLACK,
                         ..Default::default()
-                    }],
-                    ..Default::default()
-                });
+                    }];
+                }));
                 style.opacity = 0.5;
             }),
         )

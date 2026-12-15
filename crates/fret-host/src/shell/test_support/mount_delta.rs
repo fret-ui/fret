@@ -5,7 +5,10 @@ use fret_core::behaviors::KeepLifecycle;
 use fret_core::layout::{Length, ViewportMetrics};
 use fret_core::paint::{PaintOverlay, PaintOverlayContext};
 use fret_core::text::TextLayoutCache;
-use fret_core::{InputEvent, NodeId, PointerId, UiTree};
+#[cfg(feature = "hot-reload")]
+use fret_core::{InputEvent, PointerId};
+use fret_core::{NodeId, UiTree};
+#[cfg(feature = "hot-reload")]
 use fret_data::asset::{AssetBytes, AssetUri, MemoryAssetProvider};
 use fret_data::frame::SurfaceFrameInput;
 use fret_data::patch::{CustomPropSpec, MountDelta, MountOptions, MountedBlueprint, TagSpec};
@@ -16,6 +19,7 @@ use fret_data::{
 use fret_render::{DrawList, Rect};
 
 use super::{HostedSurface, driver::suspend_surface};
+#[cfg(feature = "hot-reload")]
 use crate::hot_reload::{LiveBlueprint, ReloadOutcome};
 use crate::{HostApp, SurfaceId, UiSurfaceRuntime};
 
@@ -192,6 +196,7 @@ impl HostApp for PanelApp {
     }
 }
 
+#[cfg(feature = "hot-reload")]
 #[test]
 fn app_flush_dispatches_before_input_and_after_hot_reload() {
     let blueprint = parse_blueprint_with_tags(SOURCE, &[KIT_PANEL]).unwrap();

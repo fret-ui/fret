@@ -269,10 +269,7 @@ mod tests {
             "App",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                parent: Some(root),
-                ..Default::default()
-            },
+            BundleMountOptions::default().with(|options| options.parent = Some(root)),
         )
         .unwrap();
         let subject = bundle.named_node("sample").unwrap();
@@ -324,10 +321,7 @@ export component App() {
                 "App",
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    extern_paths: &[opacity],
-                    ..Default::default()
-                },
+                BundleMountOptions::default().with_extern_paths(&[opacity]),
             )
             .unwrap();
         let root = mount.root();
@@ -472,10 +466,7 @@ export component App() {
                     "App",
                     &mut tree,
                     &mut store,
-                    BundleMountOptions {
-                        parent: Some(root),
-                        ..Default::default()
-                    },
+                    BundleMountOptions::default().with(|options| options.parent = Some(root)),
                 )
                 .unwrap()
         };
@@ -643,11 +634,9 @@ export component App() {
                 "App",
                 &mut ui.tree,
                 &mut ui.store,
-                BundleMountOptions {
-                    parent: Some(slot),
-                    tags: CONTROL_TAGS,
-                    ..Default::default()
-                },
+                BundleMountOptions::default()
+                    .with(|options| options.parent = Some(slot))
+                    .with_tags(CONTROL_TAGS),
             )
             .unwrap();
             ui.controls
@@ -730,10 +719,7 @@ export component App() {
                 "App",
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    parent: Some(root),
-                    ..Default::default()
-                },
+                BundleMountOptions::default().with(|options| options.parent = Some(root)),
             )
             .unwrap();
         let sample = mount.named_node("sample").unwrap();

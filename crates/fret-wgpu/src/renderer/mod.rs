@@ -92,6 +92,7 @@ type Matrix = [[f32; 4]; 4];
 
 /// Pipeline and batching contract for one target of a named custom material.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct MaterialDesc<'a> {
     /// Attachment formats and raster state for which this pipeline was built.
     pub target: PassTargetKey,
@@ -103,6 +104,40 @@ pub struct MaterialDesc<'a> {
     pub batchable: bool,
     /// Caller layouts for groups 1, 2, and 3, in that order.
     pub extra_layouts: [Option<&'a wgpu::BindGroupLayout>; 3],
+}
+
+impl<'a> MaterialDesc<'a> {
+    /// Describes a pipeline for this attachment format and raster state.
+    pub fn new(target: PassTargetKey, pipeline: wgpu::RenderPipeline) -> Self {
+        Self {
+            target,
+            pipeline,
+            shader_clipped: false,
+            batchable: false,
+            extra_layouts: [None; 3],
+        }
+    }
+
+    /// Declares whether the fragment shader applies `fret_clip_coverage`.
+    #[must_use]
+    pub fn with_shader_clipping(mut self, shader_clipped: bool) -> Self {
+        self.shader_clipped = shader_clipped;
+        self
+    }
+
+    /// Controls whether consecutive four-vertex draws can share a batch.
+    #[must_use]
+    pub fn with_batching(mut self, batchable: bool) -> Self {
+        self.batchable = batchable;
+        self
+    }
+
+    /// Supplies optional caller layouts for bind groups 1 through 3.
+    #[must_use]
+    pub fn with_extra_layouts(mut self, layouts: [Option<&'a wgpu::BindGroupLayout>; 3]) -> Self {
+        self.extra_layouts = layouts;
+        self
+    }
 }
 
 /// Errors emitted by [`WgpuUiRenderer`].

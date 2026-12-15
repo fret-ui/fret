@@ -851,10 +851,12 @@ impl MountedBlueprint {
         self.ensure_mounted(store)?;
         self.ensure_root(tree)?;
         if !store.set_mount_input_role(tree, self.token, role, seat) {
-            return Err(invalid(
+            return Err(crate::sandbox::issue(
+                ValidationKind::UnknownInputSeatRole,
                 Span::default(),
                 format!("unknown input seat role `{role}`"),
-            ));
+            )
+            .into());
         }
         Ok(())
     }

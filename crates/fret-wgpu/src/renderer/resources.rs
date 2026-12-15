@@ -302,6 +302,7 @@ fn sampled_texture_entries<'a>(
 /// Defaults to clamp-to-edge and nearest filtering. `ClampToBorder` requires the
 /// corresponding optional wgpu device feature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct TextureSamplerDesc {
     /// Addressing outside the view along the U axis.
     pub address_mode_u: wgpu::AddressMode,
@@ -338,6 +339,13 @@ impl TextureSamplerDesc {
         mipmap_filter: wgpu::MipmapFilterMode::Nearest,
         anisotropy_clamp: 1,
     };
+
+    /// Configures addressing and filtering from this sampler preset.
+    #[must_use]
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
 
     pub(super) fn normalized(mut self, anisotropic_filtering: bool) -> Self {
         self.anisotropy_clamp = if anisotropic_filtering

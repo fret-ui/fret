@@ -41,10 +41,7 @@ impl Fixture {
         Self::mount(
             &bundle,
             store,
-            BundleMountOptions {
-                extern_paths: &extern_paths,
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&extern_paths),
         )
     }
 

@@ -530,7 +530,6 @@ pub(super) fn localize<'a>(
 pub(super) enum SpanStyle<'a> {
     None,
     Register(Register),
-    Field(Register, u8),
     Stored(&'a UiValue),
 }
 
@@ -742,7 +741,6 @@ pub(super) fn rich_span<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
             if fields == 0 {
                 continue;
             }
-            let style = span_style_operand(x.read, reg, value, fields);
             let mut next = [SpanStyle::None; 2];
             let mut used = 0;
             for previous in span.style {
@@ -753,54 +751,28 @@ pub(super) fn rich_span<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
                     used += 1;
                 }
             }
-            *next.get_mut(used).ok_or(VmFault::Bounds)? = style;
+            *next.get_mut(used).ok_or(VmFault::Bounds)? = SpanStyle::Register(reg);
             span.style = next;
         }
     }
     Ok(Payload::Span(span))
 }
 
-fn span_style_operand<'a>(
-    read: Read<'_, 'a>,
-    reg: Register,
-    slot: ValSlot<'a>,
-    present: u16,
-) -> SpanStyle<'a> {
-    use fret_loader::schema::rich_span_fields as fields;
-    if read.collection_len(slot) == Ok(fields::CANONICAL_LEN) {
-        // Expose the legacy scalar styles directly even when encoded in a tuple.
-        for ordinal in [fields::COLOR, fields::FONT_WEIGHT] {
-            if present == 1 << ordinal {
-                return SpanStyle::Field(reg, ordinal as u8);
-            }
+fn span_style_fields<'a>(read: Read<'_, 'a>, slot: ValSlot<'a>) -> VmResult<u16> {
+    use fret_loader::schema::rich_span_fields::CANONICAL_LEN;
+    // Only canonical style records contribute paint fields. The base span remains usable
+    // when an ABI v1 bundle supplies an operand without a canonical style record.
+    if !matches!(slot.get()?, Payload::Collection(_)) || read.collection_len(slot)? != CANONICAL_LEN
+    {
+        return Ok(0);
+    }
+    let mut present = 0;
+    for field in 0..CANONICAL_LEN {
+        if !matches!(read.field(slot, field)?.get()?, Payload::Null) {
+            present |= 1 << field;
         }
     }
-    SpanStyle::Register(reg)
-}
-
-fn span_style_fields<'a>(read: Read<'_, 'a>, slot: ValSlot<'a>) -> VmResult<u16> {
-    use fret_loader::schema::rich_span_fields as fields;
-    let scalar = |value| match value {
-        Payload::Null => 0,
-        Payload::Color(_) => 1 << fields::COLOR,
-        Payload::Int(_) => 1 << fields::FONT_WEIGHT,
-        _ => 1 << fields::CANONICAL_LEN,
-    };
-    Ok(match slot.get()? {
-        Payload::Collection(_) if read.collection_len(slot)? == fields::CANONICAL_LEN => {
-            let mut present = 0;
-            for field in 0..fields::CANONICAL_LEN {
-                if !matches!(read.field(slot, field)?.get()?, Payload::Null) {
-                    present |= 1 << field;
-                }
-            }
-            present
-        }
-        Payload::Collection(_) if read.collection_len(slot)? == 2 => {
-            scalar(read.field(slot, 0)?.get()?) | scalar(read.field(slot, 1)?.get()?)
-        }
-        value => scalar(value),
-    })
+    Ok(present)
 }
 
 pub(super) fn rich_text<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
@@ -865,9 +837,6 @@ impl<'r, 'a> Read<'r, 'a> {
         match style {
             SpanStyle::None => Ok(None),
             SpanStyle::Register(reg) => Ok(Some(self.reg(reg)?)),
-            SpanStyle::Field(reg, ordinal) => {
-                Ok(Some(self.field(self.reg(reg)?, usize::from(ordinal))?))
-            }
             SpanStyle::Stored(value) => super::stored::decode_style(self.scope, value),
         }
     }

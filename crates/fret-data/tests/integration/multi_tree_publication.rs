@@ -411,11 +411,9 @@ export component Main() {
         "Main",
         &mut tree,
         &mut store,
-        BundleMountOptions {
-            extern_paths: &[rows],
-            actions: &["binary_clicked"],
-            ..Default::default()
-        },
+        BundleMountOptions::default()
+            .with_extern_paths(&[rows])
+            .with_actions(&["binary_clicked"]),
     )
     .unwrap();
     let ingress = store.enable_ingress();
@@ -497,11 +495,9 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[binary_shown],
-                actions: &["clicked"],
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[binary_shown])
+                .with_actions(&["clicked"]),
         )
         .unwrap();
     let mut reserved = NodeId::default();
@@ -633,11 +629,9 @@ export component Main() {
         "Main",
         &mut tree,
         &mut store,
-        BundleMountOptions {
-            extern_paths: &[shown],
-            actions: &["binary.clicked"],
-            ..Default::default()
-        },
+        BundleMountOptions::default()
+            .with_extern_paths(&[shown])
+            .with_actions(&["binary.clicked"]),
     )
     .unwrap();
     let panel = binary.named_node("panel").unwrap();
@@ -757,11 +751,9 @@ export component Main() {
         "Main",
         &mut tree,
         &mut store,
-        BundleMountOptions {
-            parent: Some(panel),
-            extern_paths: &[shown],
-            ..Default::default()
-        },
+        BundleMountOptions::default()
+            .with(|options| options.parent = Some(panel))
+            .with_extern_paths(&[shown]),
     )
     .unwrap();
     tree.layout(LayoutPass::new(ViewportMetrics::new([120.0, 120.0])));
@@ -863,11 +855,9 @@ export component Main() {
         "Main",
         &mut tree,
         &mut store,
-        BundleMountOptions {
-            parent: Some(inner),
-            extern_paths: &[shown],
-            ..Default::default()
-        },
+        BundleMountOptions::default()
+            .with(|options| options.parent = Some(inner))
+            .with_extern_paths(&[shown]),
     )
     .unwrap();
     tree.layout(LayoutPass::new(ViewportMetrics::new([120.0, 120.0])));
@@ -1164,10 +1154,7 @@ export component Main() {
                 "Main",
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    extern_paths: &[changed],
-                    ..Default::default()
-                },
+                BundleMountOptions::default().with_extern_paths(&[changed]),
             )
             .unwrap();
         let before = ["first", "second"].map(|name| binary.named_node(name).unwrap());
@@ -1235,10 +1222,7 @@ export component Main() {
                 "Main",
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    extern_paths: &[binary_open],
-                    ..Default::default()
-                },
+                BundleMountOptions::default().with_extern_paths(&[binary_open]),
             )
             .unwrap();
         let root = tree.spawn(NodeKind::Box, NodeStyle::default());
@@ -1307,10 +1291,7 @@ export component Main() {
                 "Main",
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    extern_paths: &paths[1..],
-                    ..Default::default()
-                },
+                BundleMountOptions::default().with_extern_paths(&paths[1..]),
             )
             .unwrap();
         let root = tree.spawn(NodeKind::Box, NodeStyle::default());
@@ -1406,10 +1387,7 @@ export component Main() {
         "Main",
         &mut tree,
         &mut store,
-        BundleMountOptions {
-            extern_paths: &[playing],
-            ..Default::default()
-        },
+        BundleMountOptions::default().with_extern_paths(&[playing]),
     )
     .unwrap();
     let card = binary.named_node("card").unwrap();
@@ -1514,10 +1492,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[shown],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[shown]),
         )
         .unwrap();
     tree.append_child(binary.root(), source.root()).unwrap();
@@ -1648,10 +1623,7 @@ export component Main() {
         "Main",
         &mut tree,
         &mut store,
-        BundleMountOptions {
-            extern_paths: &[busy, shown],
-            ..Default::default()
-        },
+        BundleMountOptions::default().with_extern_paths(&[busy, shown]),
     )
     .unwrap();
     let root = tree.spawn(NodeKind::Box, NodeStyle::default());
@@ -1794,10 +1766,7 @@ export component Main() {
         "Main",
         &mut tree,
         &mut store,
-        BundleMountOptions {
-            extern_paths: &[shown],
-            ..Default::default()
-        },
+        BundleMountOptions::default().with_extern_paths(&[shown]),
     )
     .unwrap();
     let root = tree.spawn(NodeKind::Box, NodeStyle::default());
@@ -1949,10 +1918,7 @@ export component Main() {
         "Main",
         &mut tree,
         &mut store,
-        BundleMountOptions {
-            extern_paths: &[shown],
-            ..Default::default()
-        },
+        BundleMountOptions::default().with_extern_paths(&[shown]),
     )
     .unwrap();
     let restricted = tree.spawn(NodeKind::Box, NodeStyle::default());
@@ -2018,10 +1984,7 @@ export component Main() {
         "Main",
         &mut tree,
         &mut store,
-        BundleMountOptions {
-            extern_paths: &[shown],
-            ..Default::default()
-        },
+        BundleMountOptions::default().with_extern_paths(&[shown]),
     )
     .unwrap();
     let host = binary.named_node("host").unwrap();
@@ -2117,10 +2080,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                actions: &["clicked"],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_actions(&["clicked"]),
         )
         .unwrap();
     let parent_owner = parent.named_node("second").unwrap();

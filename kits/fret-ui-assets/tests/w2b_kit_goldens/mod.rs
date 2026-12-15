@@ -705,10 +705,7 @@ export component Scene() {
             "Scene",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                textures: &textures,
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_textures(&textures),
         )
         .expect("mount Scene bundle");
     let root = mounted.root();

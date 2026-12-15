@@ -54,18 +54,17 @@ fn report(status: Status) -> Report {
 fn generated_fixture_compiles_and_pins_the_descriptor_schema() {
     let blueprint = parse_blueprint(SOURCE).unwrap();
     let manifest = engine_schema();
-    let mut options = Options {
-        engine_schema: Some(manifest.clone()),
-        path_types: [
+    let mut options = Options::default().with(|options| {
+        options.engine_schema = Some(manifest.clone());
+        options.path_types = [
             ("hud.alpha".into(), "super::NarrowRatio".into()),
             ("hud.scale".into(), "::core::primitive::f32".into()),
             ("hud.optional_alpha".into(), "super::NarrowRatio".into()),
             ("hud.optional_scale".into(), "::core::primitive::f32".into()),
             ("hud.width".into(), "super::LayoutSize".into()),
         ]
-        .into(),
-        ..Options::default()
-    };
+        .into();
+    });
     let bindings = generate(&blueprint, &options).unwrap();
     support::assert_fixture("typed.rs", &bindings);
     assert_eq!(
@@ -90,10 +89,8 @@ fn overrides_report_incompatible_rust_and_fret_types() {
     ] {
         let error = generate(
             &blueprint,
-            &Options {
-                path_types: [(path.to_owned(), rust.to_owned())].into(),
-                ..Options::default()
-            },
+            &Options::default()
+                .with(|options| options.path_types = [(path.to_owned(), rust.to_owned())].into()),
         )
         .unwrap_err();
         assert!(
@@ -126,10 +123,8 @@ fn path_type_overrides_distinguish_known_codecs_from_user_aliases() {
     ] {
         let result = generate(
             &blueprint,
-            &Options {
-                path_types: [("count".into(), ty.into())].into(),
-                ..Options::default()
-            },
+            &Options::default()
+                .with(|options| options.path_types = [("count".into(), ty.into())].into()),
         );
         assert!(
             matches!(result, Err(Error::IncompatiblePathType { .. })),
@@ -138,10 +133,9 @@ fn path_type_overrides_distinguish_known_codecs_from_user_aliases() {
     }
     let result = generate(
         &blueprint,
-        &Options {
-            path_types: [("count".into(), "crate::model::Count".into())].into(),
-            ..Options::default()
-        },
+        &Options::default().with(|options| {
+            options.path_types = [("count".into(), "crate::model::Count".into())].into()
+        }),
     );
     assert!(result.is_ok(), "{result:?}");
 }
@@ -151,10 +145,8 @@ fn known_ordinal_override_can_read_unit_enum_variants() {
     let blueprint = parse_blueprint(SOURCE).unwrap();
     let output = generate(
         &blueprint,
-        &Options {
-            path_types: [("hud.pending".into(), "u64".into())].into(),
-            ..Options::default()
-        },
+        &Options::default()
+            .with(|options| options.path_types = [("hud.pending".into(), "u64".into())].into()),
     )
     .unwrap();
     assert!(output.code.contains("pub hud_pending: ReadKey<u64>,"));
@@ -321,12 +313,10 @@ fn live_bundle_emits_portable_size_payloads_through_both_wire_paths() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                actions: generated::HOST_ACTION_NAMES,
-                extern_paths: &bindings.paths.extern_paths(),
-                host_schema_hash: Some(generated::HOST_SCHEMA_HASH),
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_actions(generated::HOST_ACTION_NAMES)
+                .with_extern_paths(&bindings.paths.extern_paths())
+                .with(|options| options.host_schema_hash = Some(generated::HOST_SCHEMA_HASH)),
         )
         .unwrap();
 
@@ -391,12 +381,10 @@ fn nested_schema_and_bindgen_emit_identical_json() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                actions: generated::HOST_ACTION_NAMES,
-                extern_paths: &bindings.paths.extern_paths(),
-                host_schema_hash: Some(generated::HOST_SCHEMA_HASH),
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_actions(generated::HOST_ACTION_NAMES)
+                .with_extern_paths(&bindings.paths.extern_paths())
+                .with(|options| options.host_schema_hash = Some(generated::HOST_SCHEMA_HASH)),
         )
         .unwrap();
     assert!(tree.trigger(
@@ -999,12 +987,10 @@ fn extern_size_accepts_max_content_through_accessors_and_the_view_model() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                actions: generated::HOST_ACTION_NAMES,
-                extern_paths: &bindings.paths.extern_paths(),
-                host_schema_hash: Some(generated::HOST_SCHEMA_HASH),
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_actions(generated::HOST_ACTION_NAMES)
+                .with_extern_paths(&bindings.paths.extern_paths())
+                .with(|options| options.host_schema_hash = Some(generated::HOST_SCHEMA_HASH)),
         )
         .unwrap();
     let sizing = |name| tree.style(mount.named_node(name).unwrap()).unwrap().w;

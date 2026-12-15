@@ -25,7 +25,6 @@ use fret_ui_assets::{AssetKind, BuiltinAssetProvider};
 use tempfile::TempDir;
 use tower_lsp_server::ls_types::Uri;
 
-const MAX_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_LOCK_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug)]
@@ -145,7 +144,7 @@ impl Files {
             let fs = ProjectFiles::new(
                 |path: &Path| {
                     eligible_package_path(boundary, path)
-                        .then(|| read(boundary, path, MAX_SOURCE_BYTES).ok())
+                        .then(|| read(boundary, path, fret_tooling::MAX_SOURCE_FILE_BYTES).ok())
                         .flatten()
                         .or_else(|| embedded.read(path))
                 },
@@ -542,7 +541,7 @@ impl Files {
 
     pub(crate) fn read_source(&self, uri: &AssetUri) -> io::Result<Vec<u8>> {
         let (base, path) = self.disk_location(uri).ok_or(io::ErrorKind::NotFound)?;
-        read(base, &path, MAX_SOURCE_BYTES)
+        read(base, &path, fret_tooling::MAX_SOURCE_FILE_BYTES)
     }
 
     fn disk_palette_candidates(&self, package: &str) -> Option<Vec<AssetUri>> {
@@ -745,7 +744,7 @@ pub(crate) fn is_rust_source(path: &Path) -> bool {
 }
 
 pub(crate) fn read_text(base: &Path, path: &Path) -> Option<String> {
-    String::from_utf8(read(base, path, MAX_SOURCE_BYTES).ok()?).ok()
+    String::from_utf8(read(base, path, fret_tooling::MAX_SOURCE_FILE_BYTES).ok()?).ok()
 }
 
 pub(crate) fn raw_file_path(uri: &Uri) -> Option<PathBuf> {

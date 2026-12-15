@@ -225,6 +225,13 @@ impl WgpuUiRenderer {
     /// The same name returns the same ID across targets and pipeline replacements.
     /// ID zero is reserved for pending materials and is never returned.
     pub fn register_material(&mut self, name: &str, desc: MaterialDesc<'_>) -> MaterialId {
+        let MaterialDesc {
+            target,
+            pipeline,
+            shader_clipped,
+            batchable,
+            extra_layouts,
+        } = desc;
         let id = if let Some(&id) = self.material_names.get(name) {
             id
         } else {
@@ -236,8 +243,8 @@ impl WgpuUiRenderer {
             self.material_names.insert(name.into(), id);
             id
         };
-        let key = (id, desc.target);
-        let extra_layouts = desc.extra_layouts.map(|layout| layout.cloned());
+        let key = (id, target);
+        let extra_layouts = extra_layouts.map(|layout| layout.cloned());
         let mut extra_groups = [None, None, None];
         if let Some(material) = self.materials.get(&key) {
             let old = material
@@ -255,9 +262,9 @@ impl WgpuUiRenderer {
             key,
             Arc::new(Material {
                 revision,
-                pipeline: desc.pipeline,
-                shader_clipped: desc.shader_clipped,
-                batchable: desc.batchable,
+                pipeline,
+                shader_clipped,
+                batchable,
                 extra_layouts,
                 extra_groups: Mutex::new(extra_groups),
             }),

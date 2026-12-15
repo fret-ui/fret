@@ -240,11 +240,28 @@ pub mod contract {
 
 /// Compilation and packaging policy supplied by the host.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CompileOptions {
     /// Loader limits the compiler uses to verify its emitted artifacts.
     pub mount_profile: fret_loader::MountProfile,
     /// Whether to assemble a flat `.fretpak` alongside a Mod's `.fretb`.
     pub pack_mod: bool,
+}
+
+impl CompileOptions {
+    /// Selects the admission profile used to verify emitted artifacts.
+    #[must_use]
+    pub fn with_mount_profile(mut self, mount_profile: fret_loader::MountProfile) -> Self {
+        self.mount_profile = mount_profile;
+        self
+    }
+
+    /// Controls whether compilation also assembles a flat Mod archive.
+    #[must_use]
+    pub fn with_pack_mod(mut self, pack_mod: bool) -> Self {
+        self.pack_mod = pack_mod;
+        self
+    }
 }
 
 impl Default for CompileOptions {
@@ -258,6 +275,7 @@ impl Default for CompileOptions {
 
 /// Result of linking, checking, and (for Apps and Mods) encoding a package.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct CompileOutput {
     /// Source, manifest, lint, and binary diagnostics in deterministic order.
     pub diagnostics: Vec<CompilerDiagnostic>,

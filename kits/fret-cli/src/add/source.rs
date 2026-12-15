@@ -9,7 +9,7 @@ use fret_ui_assets::BuiltinAssetProvider;
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 
-use super::path::{MAX_JSON_BYTES, portable_path, read_bounded, read_file};
+use super::path::{MAX_REGISTRY_METADATA_BYTES, portable_path, read_bounded, read_file};
 use crate::{CliResult, files::PinnedDirectory, transaction::workspace_path};
 
 pub(super) const MANIFEST: &str = "fret-registry.json";
@@ -152,12 +152,12 @@ impl<'a> Source<'a> {
                 workspace,
                 manifest,
                 ..
-            } => local_file(directory, *workspace, manifest, MAX_JSON_BYTES)?,
+            } => local_file(directory, *workspace, manifest, MAX_REGISTRY_METADATA_BYTES)?,
             Self::Https {
                 manifest,
                 transport,
-            } => transport.https(manifest, MAX_JSON_BYTES)?,
-            Self::Git { snapshot, .. } => snapshot.read(MANIFEST, MAX_JSON_BYTES)?,
+            } => transport.https(manifest, MAX_REGISTRY_METADATA_BYTES)?,
+            Self::Git { snapshot, .. } => snapshot.read(MANIFEST, MAX_REGISTRY_METADATA_BYTES)?,
             Self::Builtin(_) => {
                 return Err("the built-in catalog has no registry JSON source".into());
             }

@@ -120,10 +120,7 @@ fn dynamic_cursor_uses_filtered_hit_coordinates_with_scroll_and_transform() {
         let response = tree.dispatch(
             root,
             PointerPhase::Move([20.0, 0.0]).at(pointer, world.point(local)),
-            DispatchOptions {
-                hit_filter: Some(&hit_filter),
-                ..Default::default()
-            },
+            DispatchOptions::default().with_hit_filter(&hit_filter),
         );
         assert_eq!(response.target, target);
         assert_eq!(hit_local.get(), Some(local));

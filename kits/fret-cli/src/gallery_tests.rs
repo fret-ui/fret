@@ -54,11 +54,10 @@ fn assert_gallery_actions(input: &str, entry: &str, actions: &[&str]) {
     let project = files.compile_entry(&uri).unwrap().expect(input);
     let mut provider = files.provider().unwrap();
     let catalog = files.catalog();
-    let options = Options {
-        entry: Some(entry.into()),
-        custom_tags: catalog.tags().to_vec(),
-        ..Default::default()
-    };
+    let options = Options::default().with(|options| {
+        options.entry = Some(entry.into());
+        options.custom_tags = catalog.tags().to_vec();
+    });
     let bindings =
         generate_project_bindings(&*provider, &project, &uri, catalog, &options).unwrap();
     for action in actions {

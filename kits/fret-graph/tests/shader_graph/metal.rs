@@ -34,13 +34,9 @@ pub(super) fn render_wire_budget(graph: &GraphController, shader: &str) {
     );
     let material = renderer.register_material(
         "@test/graph-wire",
-        MaterialDesc {
-            target: TARGET,
-            pipeline,
-            shader_clipped: true,
-            batchable: false,
-            extra_layouts: [Some(&storage), None, None],
-        },
+        MaterialDesc::new(TARGET, pipeline)
+            .with_shader_clipping(true)
+            .with_extra_layouts([Some(&storage), None, None]),
     );
     let mut output = GraphRenderOutput::default();
     build_graph_scene(graph, &GraphPaint::default(), material, &mut output);
@@ -125,13 +121,9 @@ fn analytic_curves_match_the_cpu_oracle_on_metal() {
     );
     let material = renderer.register_material(
         "@test/analytic-curve",
-        MaterialDesc {
-            target: TARGET,
-            pipeline,
-            shader_clipped: true,
-            batchable: true,
-            extra_layouts: [None; 3],
-        },
+        MaterialDesc::new(TARGET, pipeline)
+            .with_shader_clipping(true)
+            .with_batching(true),
     );
     let curves = [
         SdfCurveInstance::new(

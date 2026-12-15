@@ -52,10 +52,7 @@ fn check_preview_and_mcp_share_the_runtime_control_catalog() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                tags: &[TAG],
-                ..BundleMountOptions::default()
-            },
+            BundleMountOptions::default().with_tags(&[TAG]),
         )
         .unwrap();
     assert_eq!(mount.tag(mount.named_node("knob").unwrap()), Some("knob"));

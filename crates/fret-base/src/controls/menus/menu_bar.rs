@@ -543,12 +543,11 @@ fn menu_key_response(
     modifiers: fret_core::Modifiers,
 ) -> fret_core::input::InputResponse {
     tree.accept_keyboard_input(context, modifiers);
-    fret_core::input::InputResponse {
-        consumed: true,
-        target: tree.focused_for_seat(context.seat),
-        seat: context.seat,
-        pointer_device: context.device,
-        verdict: fret_core::input::InputRoutingVerdict::ControlDefault,
-        ..Default::default()
-    }
+    fret_core::input::InputResponse::default().with(|response| {
+        response.consumed = true;
+        response.target = tree.focused_for_seat(context.seat);
+        response.seat = context.seat;
+        response.pointer_device = context.device;
+        response.verdict = fret_core::input::InputRoutingVerdict::ControlDefault;
+    })
 }

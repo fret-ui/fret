@@ -244,10 +244,7 @@ export component Screen() {
             &fs,
             "patch",
             None,
-            &CompileOptions {
-                pack_mod: true,
-                ..Default::default()
-            },
+            &CompileOptions::default().with_pack_mod(true),
         );
         let fretpak = mod_out
             .fretpak
@@ -369,10 +366,8 @@ pub fn decode_fretb(input: &[u8]) -> Option<Result<(), LoadError>> {
     }
     let reference = reference_fretb();
     let profile = MountProfile::default();
-    let strict_signed = MountProfile {
-        require_ed25519_signature: true,
-        ..MountProfile::default()
-    };
+    let strict_signed =
+        MountProfile::default().with(|profile| profile.require_ed25519_signature = true);
 
     let _ = verify_fretb_envelope(input, None, &profile, blake3_128_domain, |_, _| false);
     let _ = verify_fretpak_envelope(

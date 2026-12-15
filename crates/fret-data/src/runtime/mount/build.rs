@@ -903,7 +903,7 @@ impl Build<'_> {
                         .and_then(UiValue::as_str)
                         .is_some_and(|role| self.input_roles.iter().any(|(name, _)| name == role))
                     {
-                        return Err(super::mount_error("E205", "unknown input seat role"));
+                        return Err(BundleError::UnknownInputSeatRole);
                     }
                 }
             }
@@ -2070,7 +2070,7 @@ impl Build<'_> {
                     .iter()
                     .any(|(name, _)| name == role.as_ref())
                 {
-                    return Err(super::mount_error("E205", "unknown input seat role"));
+                    return Err(BundleError::UnknownInputSeatRole);
                 }
                 Some(SmolStr::new(role.as_ref()))
             }

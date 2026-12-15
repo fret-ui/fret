@@ -52,11 +52,9 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[flag],
-                tags: &[TOGGLE],
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[flag])
+                .with_tags(&[TOGGLE]),
         )
         .unwrap();
     let toggle = direct.named_node("toggle").unwrap();

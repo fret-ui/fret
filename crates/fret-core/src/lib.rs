@@ -95,7 +95,115 @@ pub use value::{PathId, UiValue};
 
 /// Per-node extension state keyed by the full, generational [`NodeId`].
 /// Use one map per [`UiTree`] and prune it with that tree's [`RemovalCursor`].
-pub type NodeStateMap<T> = slotmap::SecondaryMap<NodeId, T>;
+///
+/// ```compile_fail,E0308
+/// use fret_core::{NodeId, NodeStateMap};
+/// let _: slotmap::SecondaryMap<NodeId, u8> = NodeStateMap::new();
+/// ```
+#[derive(Debug, Clone)]
+pub struct NodeStateMap<T>(slotmap::SecondaryMap<NodeId, T>);
+
+impl<T> Default for NodeStateMap<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> NodeStateMap<T> {
+    /// Creates an empty map.
+    pub fn new() -> Self {
+        Self(slotmap::SecondaryMap::new())
+    }
+
+    /// Reserves storage for the given number of node slots.
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self(slotmap::SecondaryMap::with_capacity(capacity))
+    }
+
+    /// Returns whether the map holds any node state.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Returns the number of stored entries.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Removes all entries, keeping the existing allocation.
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// Checks for an entry with this exact node generation.
+    pub fn contains_key(&self, node: NodeId) -> bool {
+        self.0.contains_key(node)
+    }
+
+    /// Borrows the state for this node if it is present.
+    pub fn get(&self, node: NodeId) -> Option<&T> {
+        self.0.get(node)
+    }
+
+    /// Mutably borrows the state for this node if it is present.
+    pub fn get_mut(&mut self, node: NodeId) -> Option<&mut T> {
+        self.0.get_mut(node)
+    }
+
+    /// Stores state for a node and returns the previous value for the same key, if any.
+    pub fn insert(&mut self, node: NodeId, value: T) -> Option<T> {
+        self.0.insert(node, value)
+    }
+
+    /// Removes and returns the state for this node if it is present.
+    pub fn remove(&mut self, node: NodeId) -> Option<T> {
+        self.0.remove(node)
+    }
+
+    /// Keeps entries for which the predicate returns `true`.
+    pub fn retain(&mut self, keep: impl FnMut(NodeId, &mut T) -> bool) {
+        self.0.retain(keep);
+    }
+
+    /// Iterates over node IDs and shared references to their state.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (NodeId, &T)> + '_ {
+        self.0.iter()
+    }
+
+    /// Iterates over node IDs and mutable references to their state.
+    pub fn iter_mut(&mut self) -> impl ExactSizeIterator<Item = (NodeId, &mut T)> + '_ {
+        self.0.iter_mut()
+    }
+
+    /// Iterates over the node IDs that have stored state.
+    pub fn keys(&self) -> impl ExactSizeIterator<Item = NodeId> + '_ {
+        self.0.keys()
+    }
+
+    /// Iterates over shared references to the stored state.
+    pub fn values(&self) -> impl ExactSizeIterator<Item = &T> + '_ {
+        self.0.values()
+    }
+
+    /// Iterates over mutable references to the stored state.
+    pub fn values_mut(&mut self) -> impl ExactSizeIterator<Item = &mut T> + '_ {
+        self.0.values_mut()
+    }
+}
+
+impl<T> std::ops::Index<NodeId> for NodeStateMap<T> {
+    type Output = T;
+
+    fn index(&self, node: NodeId) -> &Self::Output {
+        &self.0[node]
+    }
+}
+
+impl<T> std::ops::IndexMut<NodeId> for NodeStateMap<T> {
+    fn index_mut(&mut self, node: NodeId) -> &mut Self::Output {
+        &mut self.0[node]
+    }
+}
 
 #[doc(hidden)]
 mod public_boundary_contracts {

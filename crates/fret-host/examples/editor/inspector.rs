@@ -241,10 +241,11 @@ impl WorkbenchInspector {
                     InputEvent::PointerDown { id, button: PointerButton::Primary, .. }
                         if press.owns(device, id)
                 )
-                .then_some(InputResponse {
-                    consumed: true,
-                    pointer_device: device,
-                    ..Default::default()
+                .then(|| {
+                    let mut response = InputResponse::default();
+                    response.consumed = true;
+                    response.pointer_device = device;
+                    response
                 }));
             }
         }

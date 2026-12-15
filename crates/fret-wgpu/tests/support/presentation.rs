@@ -337,8 +337,8 @@ fn cpu_matches_hardware_srgb_on_decorated_cards_and_text() {
         Rect::new(0.0, 0.0, SIDE as f32, SIDE as f32),
         Color::from_srgb8(33, 43, 55, 255),
     ));
-    let shadow = list.push_decoration(&QuadDecoration {
-        shadows: [
+    let shadow = list.push_decoration(&QuadDecoration::default().with(|decoration| {
+        decoration.shadows = [
             BoxShadow {
                 offset: [1.0, 3.0],
                 blur: 2.0,
@@ -354,9 +354,8 @@ fn cpu_matches_hardware_srgb_on_decorated_cards_and_text() {
             },
         ]
         .into_iter()
-        .collect(),
-        ..Default::default()
-    });
+        .collect();
+    }));
     list.push_quad(
         Rect::new(10.0, 12.0, 107.0, 88.0),
         Color::from_srgb8(218, 226, 233, 255),

@@ -360,6 +360,7 @@ dependencies = [
  "smallvec",
  "smol_str",
  "thiserror",
+ "zeroize",
 ]
 
 [[package]]

@@ -47,6 +47,9 @@ pub use semantic::{
 };
 pub use source::{ByteSpan, EditError, Position, Source, TextEdit, sha256};
 
+/// Maximum size of a single project source file read from disk by the CLI or LSP.
+pub const MAX_SOURCE_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Built-in runtime registrations for callers without a project manifest.
 pub fn standard_tags() -> Vec<fret_data::patch::CustomTagSpec> {
     catalog::ProjectCatalog::standard().tags().to_vec()

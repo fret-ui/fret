@@ -254,10 +254,7 @@ fn closing_a_filtered_corridor_clears_its_cached_anchor_hit() {
     tree.layout(LayoutPass::new(ViewportMetrics::new([200.0, 120.0])));
     let pointer = PointerId::Mouse;
     let filter = |node, _| node != root;
-    let options = DispatchOptions {
-        hit_filter: Some(&filter),
-        ..Default::default()
-    };
+    let options = DispatchOptions::default().with_hit_filter(&filter);
     let point = [29.0, 10.0];
     let moved = PointerPhase::Move([0.0; 2]);
     assert_eq!(
@@ -481,10 +478,7 @@ fn middle_menu_corridor_keeps_all_scroll_off_the_filtered_underlay() {
         let response = tree.dispatch(
             surface,
             phase.at(PointerId::Mouse, point),
-            DispatchOptions {
-                hit_filter: Some(filter),
-                ..Default::default()
-            },
+            DispatchOptions::default().with_hit_filter(filter),
         );
         assert_eq!(response.target, target);
         assert!(response.consumed);
@@ -533,10 +527,7 @@ fn rested_menu_corridor_delivers_filtered_blank_hit_once() {
     let metrics = ViewportMetrics::new([200.0, 120.0]);
     tree.layout(LayoutPass::new(metrics));
     let filter = |node, _| node == trigger;
-    let options = DispatchOptions {
-        hit_filter: Some(&filter),
-        ..Default::default()
-    };
+    let options = DispatchOptions::default().with_hit_filter(&filter);
     let moved = PointerPhase::Move([0.0; 2]);
     let pointer = PointerId::Mouse;
     let _ = tree.dispatch(root, moved.at(pointer, [29.0, 10.0]), options);
@@ -1349,20 +1340,11 @@ fn gamepad_settings_apply_per_seat_and_lock_out_opposite_snap_back() {
         )
     });
     let (custom, default) = (SeatId(3), SeatId(4));
-    let settings = fret_core::AxisSettings {
-        deadzone: 0.55,
-        livezone: 0.9,
-        engage_threshold: 0.75,
-        release_threshold: 0.2,
-    };
+    let settings = fret_core::AxisSettings::new(0.55, 0.9, 0.75, 0.2);
     assert!(tree.set_gamepad_axis_settings(custom, settings));
-    assert!(!tree.set_gamepad_axis_settings(
-        custom,
-        fret_core::AxisSettings {
-            deadzone: f32::NAN,
-            ..settings
-        }
-    ));
+    let mut invalid = settings;
+    invalid.deadzone = f32::NAN;
+    assert!(!tree.set_gamepad_axis_settings(custom, invalid));
     assert_eq!(tree.gamepad_axis_settings(custom), settings);
     assert_eq!(
         tree.gamepad_axis_settings(default),

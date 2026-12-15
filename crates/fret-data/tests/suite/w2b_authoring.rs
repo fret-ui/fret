@@ -230,10 +230,8 @@ export component Main() {
     let mut store = DataStore::new();
     let progress = store.path("progress");
     assert!(store.set(progress, 0.25_f64.into()));
-    let options = fret_data::runtime::BundleMountOptions {
-        extern_paths: &[progress],
-        ..Default::default()
-    };
+    let extern_paths = &[progress];
+    let options = fret_data::runtime::BundleMountOptions::default().with_extern_paths(extern_paths);
     let mut mounted = before
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();

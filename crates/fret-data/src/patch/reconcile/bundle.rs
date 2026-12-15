@@ -899,7 +899,11 @@ impl MountedBlueprint {
         {
             return source.attach_error_source(invalid(span, error.to_string()));
         }
-        self.bundle_source_error(source, error)
+        let mut diagnostic = self.bundle_source_error(source, error);
+        if matches!(error, BundleError::UnknownInputSeatRole) {
+            diagnostic.kind = ValidationKind::UnknownInputSeatRole;
+        }
+        diagnostic
     }
 
     pub(super) fn bundle_runtime_issue(

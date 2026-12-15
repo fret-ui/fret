@@ -49,11 +49,10 @@ pub(super) fn dispatch_transfer(
 ) -> InputResponse {
     let (phase, point) = match *event {
         InputEvent::PointerCancel { id } if id == press.pointer => {
-            return InputResponse {
-                consumed: !ui.tree.cancel_pointer_sequence(press).is_empty(),
-                verdict: fret_core::InputRoutingVerdict::CleanupOnly,
-                ..Default::default()
-            };
+            return InputResponse::default().with(|response| {
+                response.consumed = !ui.tree.cancel_pointer_sequence(press).is_empty();
+                response.verdict = fret_core::InputRoutingVerdict::CleanupOnly;
+            });
         }
         InputEvent::PointerMove { id, point, delta } if id == press.pointer => {
             (Mouse::Move(delta), point)
@@ -268,10 +267,7 @@ impl ActiveDrag {
             surfaces.get_mut(&self.surface).map(|(ui, _)| {
                 if let Some(press) = press {
                     let changed = !ui.tree.cancel_pointer_sequence(press).is_empty();
-                    return InputResponse {
-                        consumed: changed,
-                        ..Default::default()
-                    };
+                    return InputResponse::default().with(|response| response.consumed = changed);
                 }
                 #[cfg(test)]
                 return ui.controls.dispatch(

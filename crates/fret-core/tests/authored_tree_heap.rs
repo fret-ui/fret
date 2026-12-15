@@ -141,16 +141,15 @@ fn hot_style_setters_do_not_clone_authored_grid_tracks_or_decoration() {
         NodeKind::Box,
         NodeStyle::default().with(|style| {
             style.grid_template_columns = vec![GridTrack::fr(1.0); 64];
-            style.decoration = Some(QuadDecoration {
-                shadows: (0..3)
+            style.decoration = Some(QuadDecoration::default().with(|decoration| {
+                decoration.shadows = (0..3)
                     .map(|_| BoxShadow {
                         color: Color::WHITE,
                         inset: true,
                         ..Default::default()
                     })
-                    .collect(),
-                ..Default::default()
-            });
+                    .collect();
+            }));
         }),
     );
     assert!(tree.node_mut(root).is_ok_and(|mut node| {

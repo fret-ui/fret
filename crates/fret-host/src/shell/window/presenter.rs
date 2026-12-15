@@ -60,12 +60,12 @@ impl From<&HostConfig> for WindowOptions {
 #[cfg(feature = "backend-wgpu")]
 impl WindowOptions {
     pub(in crate::session) fn gpu(self) -> GpuOptions {
-        GpuOptions {
-            clear_color: self.clear_color,
-            present_mode: self.present_mode,
-            transparent: self.transparent,
-            color: self.display_color,
-        }
+        GpuOptions::new(
+            self.clear_color,
+            self.present_mode,
+            self.transparent,
+            self.display_color,
+        )
     }
 }
 

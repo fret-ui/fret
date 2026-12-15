@@ -134,10 +134,8 @@ fn background_boxes_split_antialiased_fill_and_border() {
             [0.25, 0.5, 0.0, 0.75],
         ),
     ] {
-        let decoration = QuadDecoration {
-            background_clip,
-            ..Default::default()
-        };
+        let decoration = QuadDecoration::default()
+            .with(|decoration| decoration.background_clip = background_clip);
         add_quad(&mut list, bounds, GREEN, widths, paint, decoration, 1.0);
         let quad = last_quad(&list);
         assert_pixel(quad.paint([5.5, 0.5], 1.0), border);
@@ -151,10 +149,8 @@ fn background_boxes_split_antialiased_fill_and_border() {
         GREEN,
         BorderWidths::all(7.0),
         paint,
-        QuadDecoration {
-            background_clip: BackgroundClip::PaddingBox,
-            ..Default::default()
-        },
+        QuadDecoration::default()
+            .with(|decoration| decoration.background_clip = BackgroundClip::PaddingBox),
         1.0,
     );
     assert_pixel(
@@ -179,10 +175,8 @@ fn snapped_hairline_border_and_padding_share_the_same_edges() {
             border_color: RED,
             ..Default::default()
         },
-        QuadDecoration {
-            background_clip: BackgroundClip::PaddingBox,
-            ..Default::default()
-        },
+        QuadDecoration::default()
+            .with(|decoration| decoration.background_clip = BackgroundClip::PaddingBox),
         1.0,
     );
     let quad = Quad::new(&list, &list.commands()[0], Some(snap), footprint, |_| true).unwrap();
@@ -211,10 +205,8 @@ fn squeezed_padding_ellipses_match_their_clips() {
             corners,
             ..Default::default()
         },
-        QuadDecoration {
-            background_clip: BackgroundClip::PaddingBox,
-            ..Default::default()
-        },
+        QuadDecoration::default()
+            .with(|decoration| decoration.background_clip = BackgroundClip::PaddingBox),
         1.0,
     );
     let quad = last_quad(&list);
@@ -242,11 +234,10 @@ fn dashed_borders_keep_the_fill_visible_through_gaps() {
             border_color: RED.modulate_alpha(0.5),
             ..Default::default()
         },
-        QuadDecoration {
-            background_clip: BackgroundClip::PaddingBox,
-            border_style: BorderStyle::Dashed,
-            ..Default::default()
-        },
+        QuadDecoration::default().with(|decoration| {
+            decoration.background_clip = BackgroundClip::PaddingBox;
+            decoration.border_style = BorderStyle::Dashed;
+        }),
         1.0,
     );
     let quad = last_quad(&list);
@@ -263,12 +254,11 @@ fn focus_ring_snaps_to_one_pixel_and_skips_ancestor_coverage() {
         GREEN,
         BorderWidths::default(),
         QuadPaint::default(),
-        QuadDecoration {
-            ring_width: 0.1,
-            ring_offset: 0.2,
-            ring_color: BLUE,
-            ..Default::default()
-        },
+        QuadDecoration::default().with(|decoration| {
+            decoration.ring_width = 0.1;
+            decoration.ring_offset = 0.2;
+            decoration.ring_color = BLUE;
+        }),
         0.5,
     );
     let pixel = 1.0 / 1.5;
@@ -295,10 +285,7 @@ fn gradient_pixel(gradient: Gradient, point: [f32; 2]) -> Pixel {
         BLUE,
         BorderWidths::default(),
         QuadPaint::default(),
-        QuadDecoration {
-            gradient: Some(gradient),
-            ..Default::default()
-        },
+        QuadDecoration::default().with(|decoration| decoration.gradient = Some(gradient)),
         1.0,
     );
     last_quad(&list).paint(point, 1.0)
@@ -429,10 +416,7 @@ fn shadow_stacks_preserve_order_and_apply_opacity_after_compositing() {
         GREEN,
         BorderWidths::default(),
         QuadPaint::default(),
-        QuadDecoration {
-            shadows: shadows.collect(),
-            ..Default::default()
-        },
+        QuadDecoration::default().with(|decoration| decoration.shadows = shadows.collect()),
         0.5,
     );
     let quad = last_quad(&list);
@@ -456,17 +440,16 @@ fn coincident_sharp_inset_hole_leaves_partial_padding_pixels_untinted() {
             corners: Corners::all(6.0),
             ..Default::default()
         },
-        QuadDecoration {
-            background_clip: BackgroundClip::PaddingBox,
-            shadows: [BoxShadow {
+        QuadDecoration::default().with(|decoration| {
+            decoration.background_clip = BackgroundClip::PaddingBox;
+            decoration.shadows = [BoxShadow {
                 inset: true,
                 color: BLUE,
                 ..Default::default()
             }]
             .into_iter()
-            .collect(),
-            ..Default::default()
-        },
+            .collect();
+        }),
         1.0,
     );
     assert_pixel(last_quad(&list).paint([3.0, 8.0], 1.0), [0.5; 4]);
@@ -483,17 +466,16 @@ fn hard_inset_spread_covers_whole_pixels_at_fractional_dpi() {
             GREEN,
             BorderWidths::default(),
             QuadPaint::default(),
-            QuadDecoration {
-                shadows: [BoxShadow {
+            QuadDecoration::default().with(|decoration| {
+                decoration.shadows = [BoxShadow {
                     spread,
                     color: BLUE,
                     inset: true,
                     ..Default::default()
                 }]
                 .into_iter()
-                .collect(),
-                ..Default::default()
-            },
+                .collect();
+            }),
             1.0,
         );
         let quad = Quad::new(
@@ -537,9 +519,9 @@ fn gaussian_shadows_fall_off_and_inset_blur_respects_the_padding_box() {
             corners: Corners::all(6.0),
             ..Default::default()
         },
-        QuadDecoration {
-            background_clip: BackgroundClip::PaddingBox,
-            shadows: [
+        QuadDecoration::default().with(|decoration| {
+            decoration.background_clip = BackgroundClip::PaddingBox;
+            decoration.shadows = [
                 shadow,
                 BoxShadow {
                     inset: true,
@@ -548,9 +530,8 @@ fn gaussian_shadows_fall_off_and_inset_blur_respects_the_padding_box() {
                 },
             ]
             .into_iter()
-            .collect(),
-            ..Default::default()
-        },
+            .collect();
+        }),
         1.0,
     );
     let quad = last_quad(&list);
@@ -573,15 +554,14 @@ fn gaussian_shadows_fall_off_and_inset_blur_respects_the_padding_box() {
         Color::TRANSPARENT,
         BorderWidths::default(),
         QuadPaint::default(),
-        QuadDecoration {
-            shadows: [BoxShadow {
+        QuadDecoration::default().with(|decoration| {
+            decoration.shadows = [BoxShadow {
                 spread: -16.0,
                 ..shadow
             }]
             .into_iter()
-            .collect(),
-            ..Default::default()
-        },
+            .collect();
+        }),
         1.0,
     );
     assert_eq!(last_quad(&list).paint([20.0, 16.0], 1.0), CLEAR);

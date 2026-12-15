@@ -403,14 +403,14 @@ mod tests {
 
     #[test]
     fn decoration_abi_packs_a_sorted_gradient_before_the_complete_shadow_stack() {
-        let decoration = QuadDecoration {
-            ring_width: 2.0,
-            ring_offset: 1.0,
-            ring_color: Color::WHITE.modulate_alpha(0.25),
-            background_clip: BackgroundClip::PaddingBox,
-            border_style: BorderStyle::Dashed,
-            border_colors: None,
-            gradient: Some(Gradient::Radial {
+        let decoration = QuadDecoration::default().with(|decoration| {
+            decoration.ring_width = 2.0;
+            decoration.ring_offset = 1.0;
+            decoration.ring_color = Color::WHITE.modulate_alpha(0.25);
+            decoration.background_clip = BackgroundClip::PaddingBox;
+            decoration.border_style = BorderStyle::Dashed;
+            decoration.border_colors = None;
+            decoration.gradient = Some(Gradient::Radial {
                 center: [0.25, 0.75],
                 radius: [0.5, 0.25],
                 stops: [
@@ -424,8 +424,8 @@ mod tests {
                 .into_iter()
                 .collect(),
                 color_space: GradientColorSpace::Srgb,
-            }),
-            shadows: (0..MAX_BOX_SHADOWS)
+            });
+            decoration.shadows = (0..MAX_BOX_SHADOWS)
                 .map(|index| BoxShadow {
                     offset: [0.0, index as f32 + 1.0],
                     blur: -0.0,
@@ -433,8 +433,8 @@ mod tests {
                     inset: index % 2 == 1,
                     ..Default::default()
                 })
-                .collect(),
-        };
+                .collect();
+        });
         let words = words_for(&decoration);
         let meta = 0b1010_1010 << 16 | 1 << 12 | 5 << 8 | 2 << 6 | 8 << 2 | 3;
         assert_eq!(words.len(), 2 + 8 + MAX_BOX_SHADOWS * 2);
@@ -462,8 +462,8 @@ mod tests {
             top: Color::from_linear(0.0, 0.0, 1.0, 1.0),
             bottom: Color::TRANSPARENT,
         };
-        let decoration = QuadDecoration {
-            gradient: Some(Gradient::Linear {
+        let decoration = QuadDecoration::default().with(|decoration| {
+            decoration.gradient = Some(Gradient::Linear {
                 angle: 0.0,
                 stops: [GradientStop {
                     offset: 0.0,
@@ -472,8 +472,8 @@ mod tests {
                 .into_iter()
                 .collect(),
                 color_space: GradientColorSpace::Linear,
-            }),
-            shadows: [
+            });
+            decoration.shadows = [
                 BoxShadow::default(),
                 BoxShadow {
                     inset: true,
@@ -481,14 +481,11 @@ mod tests {
                 },
             ]
             .into_iter()
-            .collect(),
-            ..QuadDecoration::default()
-        };
-        let old = words_for(&decoration);
-        let words = words_for(&QuadDecoration {
-            border_colors: Some(colors),
-            ..decoration
+            .collect();
         });
+        let old = words_for(&decoration);
+        let words =
+            words_for(&decoration.with(|decoration| decoration.border_colors = Some(colors)));
         let mut expected = old;
         assert_eq!(expected[1][2] & PER_SIDE_BORDER_COLOR_FLAG, 0);
         expected[1][2] |= PER_SIDE_BORDER_COLOR_FLAG;
@@ -507,10 +504,8 @@ mod tests {
 
     #[test]
     fn gradient_payload_uses_zero_words_when_absent_and_three_for_a_single_stop() {
-        let mut decoration = QuadDecoration {
-            background_clip: BackgroundClip::PaddingBox,
-            ..Default::default()
-        };
+        let mut decoration = QuadDecoration::default()
+            .with(|decoration| decoration.background_clip = BackgroundClip::PaddingBox);
         assert_eq!(
             words_for(&decoration),
             [[0; 4], [0, 0, PADDING_BOX_CLIP_FLAG, 0]]
@@ -540,11 +535,11 @@ mod tests {
 
     #[test]
     fn quad_padding_is_the_union_of_all_visible_outer_effects() {
-        let mut decoration = QuadDecoration {
-            ring_offset: 5.0,
-            ring_width: 5.0,
-            ring_color: Color::WHITE,
-            shadows: [
+        let mut decoration = QuadDecoration::default().with(|decoration| {
+            decoration.ring_offset = 5.0;
+            decoration.ring_width = 5.0;
+            decoration.ring_color = Color::WHITE;
+            decoration.shadows = [
                 BoxShadow {
                     offset: [1.0, -4.0],
                     blur: 2.0,
@@ -571,9 +566,8 @@ mod tests {
                 },
             ]
             .into_iter()
-            .collect(),
-            ..Default::default()
-        };
+            .collect();
+        });
         fn pack(decoration: &QuadDecoration) -> PackedQuadStyle<'_> {
             pack_quad_style(
                 Color::TRANSPARENT,
@@ -601,12 +595,11 @@ mod tests {
     #[test]
     fn ring_snaps_both_edges_and_keeps_positive_width_at_fractional_dpi() {
         let pack = |ring_width, ring_offset, scale: Option<f32>| {
-            let decoration = QuadDecoration {
-                ring_width,
-                ring_offset,
-                ring_color: Color::WHITE,
-                ..Default::default()
-            };
+            let decoration = QuadDecoration::default().with(|decoration| {
+                decoration.ring_width = ring_width;
+                decoration.ring_offset = ring_offset;
+                decoration.ring_color = Color::WHITE;
+            });
             let style = pack_quad_style(
                 Color::TRANSPARENT,
                 BorderWidths::default(),

@@ -580,9 +580,9 @@ fn register_halftone(device: &wgpu::Device, renderer: &mut WgpuUiRenderer) -> Ma
     });
     renderer.register_material(
         "@test/phantom-halftone",
-        MaterialDesc {
-            target: TARGET,
-            pipeline: pipeline(
+        MaterialDesc::new(
+            TARGET,
+            pipeline(
                 device,
                 &layout,
                 &shader,
@@ -590,10 +590,9 @@ fn register_halftone(device: &wgpu::Device, renderer: &mut WgpuUiRenderer) -> Ma
                 wgpu::PrimitiveTopology::TriangleStrip,
                 wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
             ),
-            batchable: true,
-            shader_clipped: true,
-            extra_layouts: [None; 3],
-        },
+        )
+        .with_shader_clipping(true)
+        .with_batching(true),
     )
 }
 

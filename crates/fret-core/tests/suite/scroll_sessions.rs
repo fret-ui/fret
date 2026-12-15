@@ -452,11 +452,10 @@ fn duplicate_and_controller_consumed_precision_wheel_samples_keep_the_source_sea
         Default::default(),
         Default::default(),
         |_, _| {
-            Some(InputResponse {
-                consumed: true,
-                target: Some(root),
-                ..Default::default()
-            })
+            Some(InputResponse::default().with(|response| {
+                response.consumed = true;
+                response.target = Some(root);
+            }))
         },
     );
     assert_eq!(handled.verdict, InputRoutingVerdict::ConsumedByUi);

@@ -162,11 +162,12 @@ pub(super) fn fuzz_grid(stream: &[u8]) {
                 } else {
                     ScrollAnchor::End
                 };
-                grid.set_options(GridOptions {
-                    overscan: usize::from(b % 3),
-                    sticky_headers: a & 2 != 0,
-                    anchors: [ScrollAnchor::Start, anchor],
-                });
+                grid.set_options(
+                    GridOptions::default()
+                        .with_overscan(usize::from(b % 3))
+                        .with_sticky_headers(a & 2 != 0)
+                        .with_anchors([ScrollAnchor::Start, anchor]),
+                );
                 grid.sync_nodes(&mut ui.tree, root, &[], |_, _| {}).unwrap();
             }
             4 => {

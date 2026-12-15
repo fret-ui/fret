@@ -488,12 +488,10 @@ fn representative_families_attach_discover_parts_and_write_back_in_both_mounts()
                     "Main",
                     &mut tree,
                     &mut store,
-                    BundleMountOptions {
-                        tags: CONTROL_TAGS,
-                        actions: &["pressed"],
-                        capture_properties: true,
-                        ..Default::default()
-                    },
+                    BundleMountOptions::default()
+                        .with_tags(CONTROL_TAGS)
+                        .with_actions(&["pressed"])
+                        .with(|options| options.capture_properties = true),
                 )
                 .unwrap();
             base.attach_bundle(&mut tree, &mut store, &mount).unwrap();

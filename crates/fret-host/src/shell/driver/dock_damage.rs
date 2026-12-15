@@ -336,12 +336,12 @@ fn partial_dock_frames_match_full_replay_after_pane_and_chrome_changes() {
             );
             local.add(highlight);
             if matches!(frame, 4 | 6) {
-                let decoration = source.push_decoration(&QuadDecoration {
-                    ring_width: 4.0,
-                    ring_offset: 2.0,
-                    ring_color: Color::WHITE,
-                    ..Default::default()
-                });
+                let decoration =
+                    source.push_decoration(&QuadDecoration::default().with(|decoration| {
+                        decoration.ring_width = 4.0;
+                        decoration.ring_offset = 2.0;
+                        decoration.ring_color = Color::WHITE;
+                    }));
                 source.push_quad(
                     base,
                     Color::TRANSPARENT,

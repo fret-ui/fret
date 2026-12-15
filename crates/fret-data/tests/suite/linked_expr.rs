@@ -99,10 +99,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[items, index],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[items, index]),
         )
         .unwrap();
     let port = mount

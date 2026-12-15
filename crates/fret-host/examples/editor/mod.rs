@@ -1279,10 +1279,9 @@ impl HostApp for Editor {
             }
             _ => {}
         }
-        fret_host::FrameRequests {
-            siblings,
-            ..Default::default()
-        }
+        let mut requests = fret_host::FrameRequests::default();
+        requests.siblings = siblings;
+        requests
     }
 
     fn intercept_input(
@@ -1332,16 +1331,13 @@ impl HostApp for Editor {
             .canvas
             .input(&mut ui.tree, ui.root, device, event)
         {
-            self.workspace.diagnostics.record_input(
-                ui,
-                event,
-                &InputResponse {
-                    consumed: true,
-                    target: Some(target),
-                    pointer_device: device,
-                    ..Default::default()
-                },
-            );
+            let mut response = InputResponse::default();
+            response.consumed = true;
+            response.target = Some(target);
+            response.pointer_device = device;
+            self.workspace
+                .diagnostics
+                .record_input(ui, event, &response);
             return true;
         }
         self.workspace.hierarchy.before_input(ui, event);

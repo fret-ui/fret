@@ -71,10 +71,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                input_roles: &[("pilot".into(), seat)],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_input_roles(&[("pilot".into(), seat)]),
         )
         .unwrap();
     let _ = tree.dispatch(

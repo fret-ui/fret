@@ -74,6 +74,10 @@ fn authored_seat_roles_inherit_through_components_and_rebind_live() {
     mounted
         .set_input_role(&tree, &mut store, "player", SeatId(4))
         .unwrap();
+    let error = mounted
+        .set_input_role(&tree, &mut store, "unknown", SeatId(5))
+        .unwrap_err();
+    assert!(error.is_unknown_input_seat_role(), "{error}");
     let child = mounted.named_node("child").unwrap();
     assert_eq!(mounted.input_seat(&tree, &store, child), Some(SeatId(4)));
 }
@@ -86,6 +90,7 @@ fn inactive_branches_validate_seat_roles_before_mount() {
     let error = program
         .mount(&mut UiTree::new(), &mut DataStore::new(), "Main", options)
         .unwrap_err();
+    assert!(error.is_unknown_input_seat_role(), "{error}");
     assert!(
         error.to_string().contains("unknown input seat role"),
         "{error}"
@@ -105,7 +110,8 @@ fn reloading_seat_metadata_validates_roles_before_publication() {
         parse_blueprint(&SEATS.replace("@input_seat(.player)", &format!("@input_seat(.{name})")))
             .unwrap()
     };
-    assert!(patch_blueprint(&mut tree, &mut store, &mut mounted, role("unknown")).is_err());
+    let error = patch_blueprint(&mut tree, &mut store, &mut mounted, role("unknown")).unwrap_err();
+    assert!(error.is_unknown_input_seat_role(), "{error}");
     assert_eq!(mounted.input_seat(&tree, &store, child), Some(SeatId(2)));
     patch_blueprint(&mut tree, &mut store, &mut mounted, role("hud")).unwrap();
     assert_eq!(mounted.named_node("child"), Some(child));
@@ -160,10 +166,7 @@ fn source_and_abi_v1_focus_policies_install_real_focus_scopes() {
                 "Main",
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    extern_paths: &[extra],
-                    ..Default::default()
-                },
+                BundleMountOptions::default().with_extern_paths(&[extra]),
             )
             .unwrap();
         let root = mounted.root();

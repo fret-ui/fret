@@ -17,7 +17,8 @@ use crate::{
 };
 
 const MAX_SOURCE_FILES: usize = 256;
-const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
+// Cumulative budget across the sandbox source graph, including imported files.
+const MAX_SANDBOX_SOURCE_GRAPH_BYTES: usize = 64 * 1024 * 1024;
 type Projection = BTreeMap<String, BTreeMap<(u32, u32), usize>>;
 
 /// Counts unique raw source reads across the entire check, including unlinked inputs.
@@ -37,12 +38,12 @@ impl SourceBudget {
         let previous = self.files.get(uri).copied();
         let count = self.files.len() + usize::from(previous.is_none());
         let total = (self.bytes - previous.unwrap_or_default()).saturating_add(bytes);
-        if count > MAX_SOURCE_FILES || total > MAX_SOURCE_BYTES {
+        if count > MAX_SOURCE_FILES || total > MAX_SANDBOX_SOURCE_GRAPH_BYTES {
             self.error = Some(sandbox_error(
                 uri,
                 "E074_SANDBOX_SOURCE",
                 format!(
-                    "sandbox source graph exceeds {MAX_SOURCE_FILES} files or {MAX_SOURCE_BYTES} bytes"
+                    "sandbox source graph exceeds {MAX_SOURCE_FILES} files or {MAX_SANDBOX_SOURCE_GRAPH_BYTES} bytes"
                 ),
             ));
             return false;
@@ -168,10 +169,10 @@ fn preflight_inner(
     };
     for (index, source) in sources.into_iter().enumerate() {
         source_bytes = source_bytes.saturating_add(source.text().len());
-        if index >= MAX_SOURCE_FILES || source_bytes > MAX_SOURCE_BYTES {
+        if index >= MAX_SOURCE_FILES || source_bytes > MAX_SANDBOX_SOURCE_GRAPH_BYTES {
             diagnostics.push(Diagnostic::at_source(
                 &source, ByteSpan::default(), "E074_SANDBOX_SOURCE",
-                format!("sandbox source graph exceeds {MAX_SOURCE_FILES} files or {MAX_SOURCE_BYTES} bytes"),
+                format!("sandbox source graph exceeds {MAX_SOURCE_FILES} files or {MAX_SANDBOX_SOURCE_GRAPH_BYTES} bytes"),
             ));
             break;
         }

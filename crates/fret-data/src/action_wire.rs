@@ -18,7 +18,8 @@ use crate::{
 };
 
 pub(crate) const MAX_WIRE_DEPTH: usize = 126;
-const MAX_JS_SAFE_INT: i64 = (1 << 53) - 1;
+// JSON interoperability uses JavaScript's safe range, with distinct adjacent integers.
+const MAX_JS_SAFE_INT: i64 = crate::MAX_EXACT_INTEGER as i64 - 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WireCodec {

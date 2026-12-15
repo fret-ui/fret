@@ -2602,11 +2602,9 @@ export component Main() {
                 "Main",
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    extern_paths: &[visible],
-                    tags: CONTROL_TAGS,
-                    ..Default::default()
-                },
+                BundleMountOptions::default()
+                    .with_extern_paths(&[visible])
+                    .with_tags(CONTROL_TAGS),
             )
             .unwrap();
         let mut runtime = BaseRuntime::default();
@@ -2654,11 +2652,9 @@ export component Main() wraps headless::Tabs {
                 "Main",
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    extern_paths: &[vertical],
-                    tags: CONTROL_TAGS,
-                    ..Default::default()
-                },
+                BundleMountOptions::default()
+                    .with_extern_paths(&[vertical])
+                    .with_tags(CONTROL_TAGS),
             )
             .unwrap();
         let mut runtime = BaseRuntime::default();
@@ -2742,10 +2738,7 @@ export component Main() {
                 "Main",
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    tags: CONTROL_TAGS,
-                    ..Default::default()
-                },
+                BundleMountOptions::default().with_tags(CONTROL_TAGS),
             )
             .unwrap();
         let mut base = BaseRuntime::default();
@@ -2815,11 +2808,10 @@ export component Main() wraps headless::Accordion {
         let mut tree = UiTree::new();
         let mut store = DataStore::new();
         let panel_key = store.path("panel_key");
-        let options = BundleMountOptions {
-            extern_paths: &[panel_key],
-            tags: CONTROL_TAGS,
-            ..Default::default()
-        };
+        let extern_paths = &[panel_key];
+        let options = BundleMountOptions::default()
+            .with_extern_paths(extern_paths)
+            .with_tags(CONTROL_TAGS);
         assert!(store.set(panel_key, "different".into()));
         assert!(matches!(
             bundle.mount("Main", &mut tree, &mut store, options),

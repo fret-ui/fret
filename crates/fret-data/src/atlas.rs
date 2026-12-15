@@ -8,6 +8,7 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use fret_core::{AtlasRegion, OccupantId, TreeError, UiTree};
+use fret_loader::MAX_ATLAS_JSON_BYTES;
 use fret_render::{Affine2d, NineSliceInsets, Rect, UvRect};
 use serde::de::{self, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -20,7 +21,6 @@ pub use live_ops::{
     ManifestPatchPlan,
 };
 
-const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PAGES: usize = u16::MAX as usize + 1;
 const MAX_SPRITES: usize = 65_536;
 
@@ -320,7 +320,7 @@ impl ResourceMap {
     /// `nineSlice` (`left`, `top`, `right`, `bottom`) or `threeSlice` (`axis`: `horizontal`
     /// or `vertical`, and `start`, `end`), in unrotated visible pixels.
     pub fn from_tex_packer(descriptor: &AssetUri, json: &[u8]) -> Result<Self, AtlasError> {
-        if json.len() > MAX_JSON_BYTES {
+        if json.len() > MAX_ATLAS_JSON_BYTES {
             return Err(AtlasError::Invalid("JSON byte limit exceeded".into()));
         }
         let Document {

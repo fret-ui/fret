@@ -2277,8 +2277,8 @@ mod tests {
     #[test]
     fn invalid_shadow_and_ring_components_leave_finite_paint_bounds() {
         let style = crate::NodeStyle::default().with(|style| {
-            style.decoration = Some(QuadDecoration {
-                shadows: smallvec::smallvec![
+            style.decoration = Some(QuadDecoration::default().with(|decoration| {
+                decoration.shadows = smallvec::smallvec![
                     fret_render::BoxShadow {
                         offset: [f32::INFINITY, 4.0],
                         spread: f32::NAN,
@@ -2299,12 +2299,11 @@ mod tests {
                         inset: true,
                         ..Default::default()
                     },
-                ],
-                ring_width: 2.0,
-                ring_offset: f32::INFINITY,
-                ring_color: Color::WHITE,
-                ..Default::default()
-            });
+                ];
+                decoration.ring_width = 2.0;
+                decoration.ring_offset = f32::INFINITY;
+                decoration.ring_color = Color::WHITE;
+            }));
         });
         let mut tree = UiTree::new();
         let id = tree.spawn(NodeKind::Box, style);

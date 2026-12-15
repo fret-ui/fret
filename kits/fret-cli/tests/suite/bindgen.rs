@@ -35,17 +35,16 @@ fn cli_output_matches_v1_bindgen_with_the_requested_overrides() {
     let blueprint = fret_data::parse_blueprint(&fs::read_to_string(source).unwrap()).unwrap();
     let expected = fret_bindgen::generate(
         &blueprint,
-        &fret_bindgen::Options {
-            module: Some("bindings".into()),
-            path_types: [
+        &fret_bindgen::Options::default().with(|options| {
+            options.module = Some("bindings".into());
+            options.path_types = [
                 ("player.level".into(), "crate::Level".into()),
                 ("player.score".into(), "::core::primitive::i32".into()),
                 ("hud.zoom".into(), "::core::primitive::f32".into()),
             ]
-            .into(),
-            action_names: [("hud.cast".into(), "cast_spell".into())].into(),
-            ..Default::default()
-        },
+            .into();
+            options.action_names = [("hud.cast".into(), "cast_spell".into())].into();
+        }),
     )
     .unwrap();
     assert_eq!(std::str::from_utf8(&output.stdout).unwrap(), expected.code);

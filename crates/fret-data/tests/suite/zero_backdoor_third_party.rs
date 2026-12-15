@@ -86,11 +86,9 @@ fn third_party_registration_projects_its_defaults_parts_and_write_channel() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &paths,
-                tags: &[TAG],
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&paths)
+                .with_tags(&[TAG]),
         )
         .unwrap();
     assert_eq!(mount.controller_wraps(), &[wrap]);

@@ -51,6 +51,7 @@ pub enum TargetLanguage {
 
 /// Configures which handles are emitted and their Rust names and types.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct Options {
     /// Rust bindings by default. The native targets emit fixed-layout read-only externs.
     pub target: TargetLanguage,
@@ -72,6 +73,15 @@ pub struct Options {
     pub custom_tags: Vec<CustomTagSpec>,
     /// If supplied, require these engine schema pins and embed their digest in the bindings.
     pub engine_schema: Option<EngineSchemaManifest>,
+}
+
+impl Options {
+    /// Configures binding names, types, and the output target.
+    #[must_use]
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]

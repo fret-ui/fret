@@ -21,10 +21,7 @@ const TELEMETRY: &str = include_str!("../fixtures/push_constants.fret");
 fn telemetry(target: TargetLanguage) -> Generated {
     generate(
         &parse_blueprint(TELEMETRY).unwrap(),
-        &Options {
-            target,
-            ..Options::default()
-        },
+        &Options::default().with(|options| options.target = target),
     )
     .unwrap()
 }

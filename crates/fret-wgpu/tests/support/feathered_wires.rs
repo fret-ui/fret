@@ -275,9 +275,9 @@ fn register(
     });
     renderer.register_material(
         "@test/feathered-wires",
-        MaterialDesc {
-            target: TARGET,
-            pipeline: pipeline(
+        MaterialDesc::new(
+            TARGET,
+            pipeline(
                 device,
                 &layout,
                 &module,
@@ -285,10 +285,9 @@ fn register(
                 wgpu::PrimitiveTopology::TriangleList,
                 wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
             ),
-            shader_clipped: true,
-            batchable: false,
-            extra_layouts: [Some(storage), None, None],
-        },
+        )
+        .with_shader_clipping(true)
+        .with_extra_layouts([Some(storage), None, None]),
     )
 }
 

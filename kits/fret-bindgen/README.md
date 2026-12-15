@@ -26,12 +26,15 @@ Pass a verified `fret_data::runtime::FretBundle` to `Bindings::bind(&bundle, &mu
 ```rust,ignore
 let bindings = Bindings::bind(&bundle, &mut store)?;
 let paths = bindings.paths.extern_paths();
-let mut mount = bundle.mount(Entries::HUD, &mut tree, &mut store, BundleMountOptions {
-    extern_paths: &paths,
-    actions: HOST_ACTION_NAMES,
-    host_schema_hash: Some(HOST_SCHEMA_HASH),
-    ..Default::default()
-})?;
+let mut mount = bundle.mount(
+    Entries::HUD,
+    &mut tree,
+    &mut store,
+    BundleMountOptions::default()
+        .with_extern_paths(&paths)
+        .with_actions(HOST_ACTION_NAMES)
+        .with(|options| options.host_schema_hash = Some(HOST_SCHEMA_HASH)),
+)?;
 ```
 
 - `ENTRY_PORTS` gives the verified IDs, kind, flags, and type hashes for parameters, events and outputs. An output ID can be passed to `MountedBundle::output`.

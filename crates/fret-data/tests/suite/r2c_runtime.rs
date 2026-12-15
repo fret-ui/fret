@@ -33,10 +33,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[divisor, opened],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[divisor, opened]),
         )
         .unwrap();
     assert!(mount.named_node("dialog").is_none());
@@ -105,10 +102,8 @@ export component Main() { col &panel { text &label(caption) } }
     let mut store = DataStore::new();
     let caption = store.path("caption");
     assert!(store.set(caption, "visible".into()));
-    let options = BundleMountOptions {
-        extern_paths: &[caption],
-        ..Default::default()
-    };
+    let extern_paths = &[caption];
+    let options = BundleMountOptions::default().with_extern_paths(extern_paths);
     let mut mount = initial
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();

@@ -176,11 +176,10 @@ pub(crate) fn archive(
     profile: &MountProfile,
 ) -> Result<Vec<u8>, LoadError> {
     // Signed bundles retain their trailer. The host verifies its signature on mount.
-    let envelope_profile = MountProfile {
-        require_ed25519_signature: false,
-        verify_optional_signature: false,
-        ..*profile
-    };
+    let envelope_profile = profile.with(|profile| {
+        profile.require_ed25519_signature = false;
+        profile.verify_optional_signature = false;
+    });
     let header = verify_bundle(fretb, None, None, &envelope_profile)?;
     if header.role != BundleRole::Mod {
         return Err(InvalidHeaderOrDigest);
@@ -590,10 +589,7 @@ skin Flash { @animation(frames: fade, duration: 50ms, track: "skin") }
         let canonical = archive(&fretb, assets.clone(), &profile)?;
         assert_eq!(SafeBytes(&canonical).u32_le(12), Some(4));
 
-        let mut tight = MountProfile {
-            max_mod_pak_bytes: canonical.len() as u64,
-            ..profile
-        };
+        let mut tight = profile.with(|profile| profile.max_mod_pak_bytes = canonical.len() as u64);
         assert_eq!(
             archive(&fretb, assets.clone().into_iter().rev(), &tight)?,
             canonical

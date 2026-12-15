@@ -126,14 +126,12 @@ impl SceneBuilder {
     fn from_compiled(module: Arc<CompiledModule>, viewport: [u32; 2]) -> Self {
         Self {
             module,
-            environment: SurfaceEnvironment {
-                reduced_motion: Some(true),
-                ..SurfaceEnvironment::new(
-                    ViewportMetrics::new(viewport.map(|p| p as f32)),
-                    96.0,
-                    1.0,
-                )
-            },
+            environment: SurfaceEnvironment::new(
+                ViewportMetrics::new(viewport.map(|p| p as f32)),
+                96.0,
+                1.0,
+            )
+            .with(|environment| environment.reduced_motion = Some(true)),
             direction: Direction::Ltr,
             store: DataStore::new(),
             screen_overlay: true,

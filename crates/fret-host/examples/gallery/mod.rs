@@ -1930,13 +1930,9 @@ fn dispatch_gallery_event(
     event: InputEvent,
 ) -> (InputResponse, Vec<HostCommand>) {
     if gallery.app.intercept_input(id, ui, &event) {
-        return (
-            InputResponse {
-                consumed: true,
-                ..Default::default()
-            },
-            Vec::new(),
-        );
+        let mut response = InputResponse::default();
+        response.consumed = true;
+        return (response, Vec::new());
     }
     let mut response = ui.controls.dispatch(
         &mut ui.tree,

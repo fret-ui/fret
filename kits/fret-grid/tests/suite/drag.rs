@@ -91,12 +91,9 @@ fn route(tree: &mut UiTree, root: NodeId, destination: &Grid, source: &Grid, eve
     let _ = tree.dispatch(
         root,
         event,
-        fret_core::DispatchOptions {
-            drop_allowed: Some(&|_, _, target, payload, zone| {
-                destination.allows_drop_from(source, target, payload, zone)
-            }),
-            ..Default::default()
-        },
+        fret_core::DispatchOptions::default().with_drop_allowed(&|_, _, target, payload, zone| {
+            destination.allows_drop_from(source, target, payload, zone)
+        }),
     );
 }
 
@@ -114,12 +111,9 @@ fn route_transferred(
         key,
         phase,
         point,
-        fret_core::DispatchOptions {
-            drop_allowed: Some(&|_, _, target, payload, zone| {
-                destination.allows_drop_from(source, target, payload, zone)
-            }),
-            ..Default::default()
-        },
+        fret_core::DispatchOptions::default().with_drop_allowed(&|_, _, target, payload, zone| {
+            destination.allows_drop_from(source, target, payload, zone)
+        }),
     );
 }
 
@@ -193,10 +187,7 @@ fn responsive_reorder_applies_after_release_and_survives_cancel_and_veto() {
             let _ = tree.dispatch(
                 root,
                 PointerPhase::Up(PRIMARY).at(POINTER, at),
-                fret_core::DispatchOptions {
-                    drop_allowed: Some(&|_, _, _, _, _| false),
-                    ..Default::default()
-                },
+                fret_core::DispatchOptions::default().with_drop_allowed(&|_, _, _, _, _| false),
             );
         }
         assert!(matches!(
@@ -723,10 +714,7 @@ export component Transfer() {
 fn local_scroll_keeps_both_attached_and_detached_drag_sources_alive() {
     for detached in [false, true] {
         let mut grid = responsive(&["drag", "2", "3", "4", "5", "6", "7", "8", "9", "drop"]);
-        grid.set_options(GridOptions {
-            overscan: 0,
-            ..Default::default()
-        });
+        grid.set_options(GridOptions::default().with_overscan(0));
         let (mut tree, root) = surface(&mut grid);
         let source = node(&grid, "drag");
         start_drag(&mut tree, root, [5.0, 5.0]);
@@ -813,10 +801,7 @@ fn recycled_slot_revokes_a_detached_drag_even_when_its_key_returns() {
 #[test]
 fn accepted_drop_resolves_its_source_after_the_slot_has_recycled() {
     let mut grid = responsive(&["drag", "2", "3", "4", "5", "6", "7", "8", "9", "drop"]);
-    grid.set_options(GridOptions {
-        overscan: 0,
-        ..Default::default()
-    });
+    grid.set_options(GridOptions::default().with_overscan(0));
     let (mut tree, root) = surface(&mut grid);
     start_drag(&mut tree, root, [5.0, 5.0]);
     grid.scroll_to([0.0, 100.0]);

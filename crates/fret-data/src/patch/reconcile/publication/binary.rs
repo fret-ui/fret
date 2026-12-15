@@ -364,6 +364,11 @@ fn prepare_bundle_candidate(
 pub(super) fn bundle_issue(error: BundleError) -> ValidationIssue {
     match error {
         BundleError::Sandbox(issue) => issue,
+        BundleError::UnknownInputSeatRole => crate::sandbox::issue(
+            ValidationKind::UnknownInputSeatRole,
+            Span::default(),
+            error.to_string(),
+        ),
         _ => invalid(Span::default(), error.to_string()).into(),
     }
 }

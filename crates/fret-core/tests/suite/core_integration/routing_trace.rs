@@ -328,10 +328,7 @@ fn warmed_dispatch_without_trace_performs_no_extra_picks_or_allocations() {
         true
     };
     let event = PointerPhase::Move([0.0; 2]).at(PointerId::Mouse, [20.0; 2]);
-    let options = DispatchOptions {
-        hit_filter: Some(&filter),
-        ..Default::default()
-    };
+    let options = DispatchOptions::default().with_hit_filter(&filter);
     for _ in 0..2 {
         assert_eq!(
             tree.dispatch(root, event.clone(), options).target,
@@ -383,10 +380,7 @@ fn locked_trackpad_only_picks_for_diagnostics_when_trace_is_enabled() {
         visits.set(visits.get() + 1);
         true
     };
-    let options = DispatchOptions {
-        hit_filter: Some(&filter),
-        ..Default::default()
-    };
+    let options = DispatchOptions::default().with_hit_filter(&filter);
     let event = |phase| {
         PointerPhase::TrackpadScroll([0.0, 1.0], Modifiers::default(), phase)
             .at(PointerId::Mouse, [20.0; 2])

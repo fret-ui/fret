@@ -31,3 +31,6 @@ pub use ink_and_text::*;
 pub use rom_abi::*;
 pub use schema::*;
 pub use type_table::*;
+
+/// Maximum size of an atlas JSON descriptor at compile time and runtime.
+pub const MAX_ATLAS_JSON_BYTES: usize = 16 * 1024 * 1024;

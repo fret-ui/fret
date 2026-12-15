@@ -87,10 +87,11 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[selected.id(), fill_key.id(), highlight_key.id()],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[
+                selected.id(),
+                fill_key.id(),
+                highlight_key.id(),
+            ]),
         )
         .expect("mounted selector benchmark");
     let root = mount.root();
@@ -290,10 +291,7 @@ fn diamonds() -> Report {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[input.id()],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[input.id()]),
         )
         .expect("mounted diamond benchmark");
     // The seed changes but its parity stays even, so the first two results stay equal.

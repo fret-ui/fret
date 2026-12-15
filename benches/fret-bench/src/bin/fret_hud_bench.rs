@@ -361,12 +361,11 @@ fn reject() -> Report {
         let deadline = pacer.start_frame(index);
         let measurement = measure(|| {
             rejection = Some(match FretBundle::from_fretb(&bytes, &profile) {
-                Ok(candidate) => candidate.mount("Main", &mut tree, &mut store, BundleMountOptions {
-                    namespace: Some(&namespace),
-                    profile,
-                    sandbox: Some(&policy),
-                    ..Default::default()
-                }).expect_err("over-budget mount").to_string(),
+                Ok(candidate) => candidate.mount("Main", &mut tree, &mut store, BundleMountOptions::default().with(|options| {
+                    options.namespace = Some(&namespace);
+                    options.profile = profile;
+                    options.sandbox = Some(&policy);
+                })).expect_err("over-budget mount").to_string(),
                 Err(error) => error.to_string(),
             });
             output.extract(&mut tree, mount.root(), PAGE_SIZE);

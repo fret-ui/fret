@@ -334,10 +334,7 @@ export component Main() { Form &form(field <=> name) }
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[path],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[path]),
         )
         .unwrap();
     let field = mount.named_node("form").unwrap();
@@ -417,10 +414,7 @@ export component Main() {
     for (path, value) in paths.into_iter().zip(["Scene", "Alias", "Hint", "Other"]) {
         assert!(store.set(path, value.into()));
     }
-    let options = BundleMountOptions {
-        extern_paths: &paths,
-        ..Default::default()
-    };
+    let options = BundleMountOptions::default().with_extern_paths(&paths);
     for (entry, fields, selected) in [
         (
             "Main",
@@ -476,10 +470,7 @@ export component Main() { Field &defaulted(); Field &provided(target: name) }
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[default_name, name],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[default_name, name]),
         )
         .unwrap();
     let defaulted = mount.named_node("defaulted").unwrap();

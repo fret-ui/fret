@@ -210,10 +210,7 @@ export component Main() { text(f"[{t("title", args: {label: label})}]") }
             "Main",
             &mut tree,
             &mut store,
-            fret_data::runtime::BundleMountOptions {
-                extern_paths: &[label],
-                ..Default::default()
-            },
+            fret_data::runtime::BundleMountOptions::default().with_extern_paths(&[label]),
         )
         .unwrap();
     let id = tree.children(mounted.root())[0];
@@ -350,10 +347,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            fret_data::runtime::BundleMountOptions {
-                extern_paths: &[contrast.id()],
-                ..Default::default()
-            },
+            fret_data::runtime::BundleMountOptions::default().with_extern_paths(&[contrast.id()]),
         )
         .unwrap();
     let [active, scoped, inline, title] =

@@ -310,10 +310,7 @@ export component Main() { button &save { on click => emit save(7) } }
                 "Main",
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    actions,
-                    ..Default::default()
-                },
+                BundleMountOptions::default().with_actions(actions),
             )
             .unwrap();
         let save = mount.named_node("save").unwrap();
@@ -1422,6 +1419,7 @@ export component Main() {
     let error = compiled(source)
         .mount(&mut tree, &mut store, "Main", MountOptions::default())
         .unwrap_err();
+    assert!(error.is_unknown_input_seat_role(), "{error}");
     assert!(
         error.to_string().contains("unknown input seat role"),
         "{error}"
@@ -1437,6 +1435,7 @@ export component Main() {
         parse_blueprint(source).unwrap(),
     )
     .unwrap_err();
+    assert!(error.is_unknown_input_seat_role(), "{error}");
     assert!(
         error.to_string().contains("unknown input seat role"),
         "{error}"

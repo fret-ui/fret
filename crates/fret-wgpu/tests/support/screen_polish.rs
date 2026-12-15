@@ -56,8 +56,8 @@ fn fractional_dpi_keeps_shared_panel_edges_and_hairlines_on_the_same_pixels() {
             Rect::new(80.0 / scale_factor, 22.6 / scale_factor, 8.0, 0.7),
             Color::WHITE,
         ));
-        let gradient = commands.push_decoration(&QuadDecoration {
-            gradient: Some(Gradient::Linear {
+        let gradient = commands.push_decoration(&QuadDecoration::default().with(|decoration| {
+            decoration.gradient = Some(Gradient::Linear {
                 angle: 0.0,
                 stops: [
                     GradientStop {
@@ -72,9 +72,8 @@ fn fractional_dpi_keeps_shared_panel_edges_and_hairlines_on_the_same_pixels() {
                 .into_iter()
                 .collect(),
                 color_space: GradientColorSpace::Linear,
-            }),
-            ..Default::default()
-        });
+            });
+        }));
         commands.push_quad(
             Rect::new(negative_x, 78.0 / scale_factor, 16.0, 12.0),
             Color::BLACK,
@@ -136,17 +135,16 @@ fn root_offscreen_borders_and_hard_inset_rings_match_cpu_at_fractional_dpi() {
         };
         let mut list = DrawList::new();
         for (row, spread) in [1.0, 2.0].into_iter().enumerate() {
-            let decoration = list.push_decoration(&QuadDecoration {
-                shadows: [BoxShadow {
+            let decoration = list.push_decoration(&QuadDecoration::default().with(|decoration| {
+                decoration.shadows = [BoxShadow {
                     spread,
                     inset: true,
                     color: BLUE,
                     ..Default::default()
                 }]
                 .into_iter()
-                .collect(),
-                ..Default::default()
-            });
+                .collect();
+            }));
             list.push_quad(
                 Rect::new(
                     8.25 / scale,

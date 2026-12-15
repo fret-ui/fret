@@ -150,10 +150,7 @@ export component Main() { text &scaled(f"{n * 2 + bias}") }
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[n],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[n]),
         )
         .unwrap();
     assert_eq!(

@@ -190,10 +190,7 @@ export component App() {
             "App",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[target],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[target]),
         )
         .unwrap();
     let scroller = mount.named_node("scroller").unwrap();
@@ -261,10 +258,7 @@ export component App() {
             "App",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[clear],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[clear]),
         )
         .unwrap();
     let row = mount.named_node("row").unwrap();
@@ -373,10 +367,7 @@ export component App() {
             "App",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[name],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[name]),
         )
         .unwrap();
     let child = mount.named_node("child").unwrap();
@@ -450,10 +441,7 @@ export component App() { frame &target(skin: [flag ? SkinA(a: true) : SkinB(b: t
             "App",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[flag],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[flag]),
         )
         .unwrap();
     let target = mount.named_node("target").unwrap();
@@ -480,10 +468,7 @@ export component App() { col { frame &child(key: label) } }
             "App",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[label],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[label]),
         )
         .unwrap();
     let child = mount.named_node("child").unwrap();
@@ -519,10 +504,7 @@ export component App() {
             "App",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[progress],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[progress]),
         )
         .unwrap();
     let node = mount.named_node("meter").unwrap();
@@ -566,10 +548,7 @@ export component App() {
             "App",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                textures: &textures,
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_textures(&textures),
         )
         .unwrap();
     let scene = mount.named_node("scene").unwrap();
@@ -617,10 +596,7 @@ export component App() {
             "App",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[parent, faded],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[parent, faded]),
         )
         .unwrap();
     let viewport = ViewportMetrics::new([360.0, 120.0]);
@@ -674,10 +650,7 @@ export component App() {
             "App",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[ready],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[ready]),
         )
         .unwrap();
     assert!(store.set(ready, UiValue::Bool(true)));
@@ -765,11 +738,9 @@ export component App() {
             "App",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[insets],
-                textures: &textures,
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[insets])
+                .with_textures(&textures),
         )
         .unwrap();
     let sprite = mount.named_node("frame_sprite").unwrap();
@@ -971,11 +942,9 @@ export component App() {
             "App",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[path],
-                textures: &textures,
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[path])
+                .with_textures(&textures),
         )
         .unwrap();
     assert_eq!(

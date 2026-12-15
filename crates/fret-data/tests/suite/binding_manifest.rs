@@ -85,10 +85,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &paths,
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&paths),
         )
         .unwrap();
     let nodes = ["fixed", "bound", "other"].map(|name| mount.named_node(name).unwrap());
@@ -132,10 +129,7 @@ export component Main() { Wrapper &fields(value <=> caller) }
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[caller, nested],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[caller, nested]),
         )
         .unwrap();
     let [first, container]: [_; 2] = tree
@@ -204,10 +198,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &paths,
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&paths),
         )
         .unwrap();
     for (handle, caption, expected) in [
@@ -276,10 +267,7 @@ export component Main() {
     assert!(store.set(name, "Original".into()));
     assert!(store.set(visible, false.into()));
     let paths = [name, visible];
-    let options = BundleMountOptions {
-        extern_paths: &paths,
-        ..Default::default()
-    };
+    let options = BundleMountOptions::default().with_extern_paths(&paths);
     let mut mount = bundle
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();
@@ -387,10 +375,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[position, scalar_x],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[position, scalar_x]),
         )
         .unwrap();
     let [x, y, z]: [_; 3] = tree
@@ -445,10 +430,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[title],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[title]),
         )
         .unwrap();
     assert_eq!(mount.extern_path(slot), Some(title));

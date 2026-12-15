@@ -289,9 +289,9 @@ fn vertex_pulled_particles_use_three_material_groups_and_keep_paint_order() {
     let register = |renderer: &mut WgpuUiRenderer, target| {
         renderer.register_material(
             "@test/particles",
-            MaterialDesc {
+            MaterialDesc::new(
                 target,
-                pipeline: pipeline(
+                pipeline(
                     &device,
                     &layout,
                     &module,
@@ -306,10 +306,10 @@ fn vertex_pulled_particles_use_three_material_groups_and_keep_paint_order() {
                         alpha: wgpu::BlendComponent::OVER,
                     },
                 ),
-                shader_clipped: true,
-                batchable: true,
-                extra_layouts: [Some(&extra), Some(&extra), Some(&gain_layout)],
-            },
+            )
+            .with_shader_clipping(true)
+            .with_batching(true)
+            .with_extra_layouts([Some(&extra), Some(&extra), Some(&gain_layout)]),
         )
     };
     let mut panel = renderer.create_pass_state();

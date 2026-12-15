@@ -5,6 +5,7 @@ use fluent_bundle::{
     builtins::NUMBER,
     types::{FluentNumber, FluentNumberOptions, FluentNumberType, FluentType},
 };
+use fret_data::MAX_EXACT_INTEGER;
 use intl_memoizer::{IntlLangMemoizer, concurrent};
 use intl_pluralrules::{PluralCategory, PluralRules, operands::PluralOperands};
 
@@ -127,10 +128,9 @@ pub(crate) enum Number {
 
 impl Number {
     fn is_wide_integer(self) -> bool {
-        const EXACT_INTEGER_LIMIT: u64 = 1_u64 << f64::MANTISSA_DIGITS;
         match self {
-            Self::Integer(value) => value.unsigned_abs() > EXACT_INTEGER_LIMIT,
-            Self::Unsigned(value) => value > EXACT_INTEGER_LIMIT,
+            Self::Integer(value) => value.unsigned_abs() > MAX_EXACT_INTEGER,
+            Self::Unsigned(value) => value > MAX_EXACT_INTEGER,
             Self::Float(_) => false,
         }
     }

@@ -38,10 +38,9 @@ pub(super) fn setup(device: &wgpu::Device, adapter: &wgpu::Adapter) -> WgpuUiRen
                 texture,
                 ColorTransfer::Linear,
                 AlphaMode::Straight,
-                TextureSamplerDesc {
-                    address_mode_u: wgpu::AddressMode::Repeat,
-                    ..TextureSamplerDesc::default()
-                },
+                TextureSamplerDesc::default().with(|sampler| {
+                    sampler.address_mode_u = wgpu::AddressMode::Repeat;
+                }),
             ),
         )
         .unwrap();

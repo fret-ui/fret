@@ -496,11 +496,10 @@ fn verify_contract(
     let blueprint = compilation
         .blueprint()?
         .ok_or("expected a verified App bundle")?;
-    let options = fret_bindgen::Options {
-        entry: Some(task.entry.clone()),
-        custom_tags: ProjectCatalog::default().tags().to_vec(),
-        ..Default::default()
-    };
+    let options = fret_bindgen::Options::default().with(|options| {
+        options.entry = Some(task.entry.clone());
+        options.custom_tags = ProjectCatalog::default().tags().to_vec();
+    });
     let bindings = fret_bindgen::generate(&blueprint, &options)?;
     let entry_value = format!(": &::core::primitive::str = {:?};", task.entry);
     let generated_entry = bindings

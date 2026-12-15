@@ -571,6 +571,41 @@ fn mod_sdr_limits_straight_color_channels_with_partial_alpha() {
 }
 
 #[test]
+fn rich_span_preserves_text_without_canonical_style_fields() {
+    let bundle = FretBundle::compile_single_module(PRIVATE).expect("verified app");
+    let inputs = Inputs::default();
+    let scope = scope(&bundle, &inputs);
+    let base = ValSlot::new(
+        scope.ty(TY_STRING_ID).unwrap(),
+        Payload::Text(Text::Borrowed("plain")),
+    );
+    let style = ValSlot::new(scope.ty(TY_INT_ID).unwrap(), Payload::Int(650));
+    let slots = [base, style];
+    let read = Read {
+        scope,
+        slots: &slots,
+        pieces: &[],
+    };
+    let out = scope.ty(TY_RICH_SPAN_ID).unwrap();
+    let payload = rich_span(Operands {
+        op: Op {
+            code: OP_RICH_SPAN,
+            flags: 0b011,
+            operands: [0, 1, 0],
+        },
+        registers: [Some((0, base)), Some((1, style)), None],
+        out,
+        read,
+    })
+    .expect("base span survives an operand without canonical style fields");
+    let span = ValueRef::new(read, ValSlot::new(out, payload))
+        .as_span()
+        .expect("rich span");
+    assert!(matches!(span.text, Text::Borrowed("plain")));
+    assert!(span.style.iter().all(Option::is_none));
+}
+
+#[test]
 fn formatted_and_localized_text_reuse_frame_scratch() {
     let mut fs = MemoryPackageFs::new();
     fs.insert_text("fret.toml", "[package]\nname = 'app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n[i18n]\ncanonical = 'locales/en-US.ftl'\n");
@@ -640,10 +675,16 @@ export component App(value: Number, gain: Ratio, counter: u64) {
             let span = value.span(index).expect("localized span");
             assert_eq!(span.text.resolve(tree, bundle.text_bytes()), Some(expected));
         }
-        assert!(
-            value.span(2).expect("styled span").style[0]
-                .and_then(ValueRef::as_color)
-                .is_some()
+        let style = value.span(2).expect("styled span").style[0].expect("span style");
+        assert_eq!(
+            style.len(),
+            Some(fret_loader::schema::rich_span_fields::CANONICAL_LEN)
+        );
+        assert_eq!(
+            style
+                .field(fret_loader::schema::rich_span_fields::COLOR)
+                .and_then(ValueRef::as_color),
+            Some(fret_render::Color::WHITE)
         );
     };
     frame(&mut tree);

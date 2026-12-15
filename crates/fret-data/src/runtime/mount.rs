@@ -80,6 +80,7 @@ use rom::{Binding, INVALID, QUOTA, Templates};
 
 /// Host inputs to an App mount. All paths must belong to the supplied `DataStore`.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct BundleMountOptions<'a> {
     /// Attach the mounted root to this existing node, if supplied.
     pub parent: Option<NodeId>,
@@ -130,6 +131,99 @@ pub struct BundleMountOptions<'a> {
     pub namespace: Option<&'a MountId>,
     /// Retains published public property values for host inspection and change tracking.
     pub capture_properties: bool,
+}
+
+impl<'a> BundleMountOptions<'a> {
+    /// Configures optional host inputs for the mount.
+    #[must_use]
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
+
+    /// Supplies the candidate paths used to resolve declared externs.
+    #[must_use]
+    pub fn with_extern_paths(mut self, paths: &'a [PathId]) -> Self {
+        self.extern_paths = paths;
+        self
+    }
+
+    /// Admits these host action names for the mount.
+    #[must_use]
+    pub fn with_actions(mut self, actions: &'a [&'a str]) -> Self {
+        self.actions = actions;
+        self
+    }
+
+    /// Supplies host controller and extension tag definitions.
+    #[must_use]
+    pub fn with_tags(mut self, tags: &'a [crate::patch::TagSpec]) -> Self {
+        self.tags = tags;
+        self
+    }
+
+    /// Sets the initial values of named entry parameters.
+    #[must_use]
+    pub fn with_parameters(mut self, parameters: &'a [(&'a str, UiValue)]) -> Self {
+        self.parameters = parameters;
+        self
+    }
+
+    /// Supplies the field names for host record types in declaration order.
+    #[must_use]
+    pub fn with_record_fields(mut self, record_fields: &'a [(u16, &'a [&'a str])]) -> Self {
+        self.record_fields = record_fields;
+        self
+    }
+
+    /// Supplies the names of exported token schemas.
+    #[must_use]
+    pub fn with_schema_names(mut self, schema_names: &'a [&'a str]) -> Self {
+        self.schema_names = schema_names;
+        self
+    }
+
+    /// Supplies the host's named input seats.
+    #[must_use]
+    pub fn with_input_roles(mut self, input_roles: &'a [(SmolStr, fret_core::SeatId)]) -> Self {
+        self.input_roles = input_roles;
+        self
+    }
+
+    /// Supplies host-resolved textures keyed by asset digest.
+    #[must_use]
+    pub fn with_textures(mut self, textures: &'a [([u8; 16], fret_render::TextureId)]) -> Self {
+        self.textures = textures;
+        self
+    }
+
+    /// Supplies host fallback cursors keyed by asset digest.
+    #[must_use]
+    pub fn with_cursors(mut self, cursors: &'a [([u8; 16], fret_core::CursorIcon)]) -> Self {
+        self.cursors = cursors;
+        self
+    }
+
+    /// Supplies the host material bindings for reflected App layouts.
+    #[must_use]
+    pub fn with_materials(mut self, materials: &'a [BundleMaterialBinding]) -> Self {
+        self.materials = materials;
+        self
+    }
+
+    /// Supplies the initial values of the presenting surface's `$view` and `$env` tokens.
+    #[must_use]
+    pub fn with_environment(mut self, environment: SurfaceEnvironment) -> Self {
+        self.environment = Some(environment);
+        self
+    }
+
+    /// Supplies the host adapter snapshots for authored virtual loops.
+    #[must_use]
+    pub fn with_virtual_adapters(mut self, adapters: &'a VirtualAdapters) -> Self {
+        self.virtual_adapters = Some(adapters);
+        self
+    }
 }
 
 struct InitialSurface(Option<NodeId>);

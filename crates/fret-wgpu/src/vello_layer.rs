@@ -43,6 +43,7 @@ impl VelloLayerFormat {
 
 /// Allocation and sampling options for a Vello layer.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct VelloLayerOptions {
     /// Color format and encoding used when exposing the layer for sampling.
     pub format: VelloLayerFormat,
@@ -54,6 +55,27 @@ pub struct VelloLayerOptions {
 }
 
 impl VelloLayerOptions {
+    /// Selects a color format for the layer.
+    #[must_use]
+    pub fn with_format(mut self, format: VelloLayerFormat) -> Self {
+        self.format = format;
+        self
+    }
+
+    /// Controls whether the layer has an internal depth attachment.
+    #[must_use]
+    pub fn with_depth(mut self, depth: bool) -> Self {
+        self.depth = depth;
+        self
+    }
+
+    /// Controls whether the layer generates and samples a full mip chain.
+    #[must_use]
+    pub fn with_mipmaps(mut self, mipmaps: bool) -> Self {
+        self.mipmaps = mipmaps;
+        self
+    }
+
     fn linear_output(self) -> bool {
         self.mipmaps || self.format != VelloLayerFormat::Rgba8Unorm
     }

@@ -180,13 +180,11 @@ let mut mount = bundle.mount(
     Entries::SKILLBAR,
     &mut tree,
     &mut store,
-    BundleMountOptions {
-        tags: CONTROL_TAGS,
-        extern_paths: &bindings.paths.extern_paths(),
-        actions: HOST_ACTION_NAMES,
-        host_schema_hash: Some(HOST_SCHEMA_HASH),
-        ..Default::default()
-    },
+    BundleMountOptions::default()
+        .with_tags(CONTROL_TAGS)
+        .with_extern_paths(&bindings.paths.extern_paths())
+        .with_actions(HOST_ACTION_NAMES)
+        .with(|options| options.host_schema_hash = Some(HOST_SCHEMA_HASH)),
 )?;
 base.attach_bundle(&mut tree, &mut store, &mount)?;
 ```

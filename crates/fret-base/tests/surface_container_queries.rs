@@ -33,10 +33,7 @@ impl Scene {
                 "Main",
                 &mut self.tree,
                 &mut self.store,
-                BundleMountOptions {
-                    actions,
-                    ..Default::default()
-                },
+                BundleMountOptions::default().with_actions(actions),
             )
             .unwrap()
     }
@@ -323,10 +320,8 @@ export component Main() {
         }));
         runtime.set_frame_environment(FrameEnvironment {
             root,
-            surface: SurfaceEnvironment {
-                reduced_motion: Some(true),
-                ..SurfaceEnvironment::new(frame.viewport, 1.0, 1.0)
-            },
+            surface: SurfaceEnvironment::new(frame.viewport, 1.0, 1.0)
+                .with(|environment| environment.reduced_motion = Some(true)),
             system_locale: None,
         });
         runtime.publish([mount], |_, _, _, _| {})

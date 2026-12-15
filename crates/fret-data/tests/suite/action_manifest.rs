@@ -426,11 +426,9 @@ export component Main() { if false { Form() } }
                 "Main",
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    extern_paths: &[caption],
-                    actions,
-                    ..Default::default()
-                },
+                BundleMountOptions::default()
+                    .with_extern_paths(&[caption])
+                    .with_actions(actions),
             )
             .unwrap();
         let action = mount.action(descriptor.action_id);

@@ -271,10 +271,7 @@ fn build_archive(
     if let Some(image) = image {
         fs.insert_bytes("mod/assets/tile.png", image.to_vec());
     }
-    let options = CompileOptions {
-        mount_profile: profile,
-        ..CompileOptions::default()
-    };
+    let options = CompileOptions::default().with_mount_profile(profile);
     let output = fret_compiler::compile_package(&fs, "mod", None, &options);
     output
         .fretpak
@@ -326,10 +323,7 @@ fn verifies_asset_payloads_in_a_compiler_mod_archive() -> Result<(), BundleError
         loaded.asset(descriptor.kind, &descriptor.digest),
         Some(image.as_slice())
     );
-    let tighter = MountProfile {
-        max_texture_dimension: 1,
-        ..profile
-    };
+    let tighter = profile.with(|profile| profile.max_texture_dimension = 1);
     assert!(matches!(
         ModArchive::from_fretpak(&archive, &tighter),
         Err(BundleError::Load(LoadError::ModPolicyOrBoundsViolation))
@@ -338,22 +332,15 @@ fn verifies_asset_payloads_in_a_compiler_mod_archive() -> Result<(), BundleError
         loaded.enforce_profile(&tighter),
         Err(BundleError::Load(LoadError::ModPolicyOrBoundsViolation))
     ));
-    let exact = MountProfile {
-        max_mod_pak_bytes: archive.len() as u64,
-        max_mod_bundle_bytes: loaded.bundle().header().total_byte_len,
-        max_texture_dimension: 2,
-        ..profile
-    };
+    let exact = profile.with(|profile| {
+        profile.max_mod_pak_bytes = archive.len() as u64;
+        profile.max_mod_bundle_bytes = loaded.bundle().header().total_byte_len;
+        profile.max_texture_dimension = 2;
+    });
     loaded.enforce_profile(&exact)?;
     for tighter in [
-        MountProfile {
-            max_mod_pak_bytes: exact.max_mod_pak_bytes - 1,
-            ..exact
-        },
-        MountProfile {
-            max_mod_bundle_bytes: exact.max_mod_bundle_bytes - 1,
-            ..exact
-        },
+        exact.with(|profile| profile.max_mod_pak_bytes = exact.max_mod_pak_bytes - 1),
+        exact.with(|profile| profile.max_mod_bundle_bytes = exact.max_mod_bundle_bytes - 1),
     ] {
         assert!(matches!(
             loaded.enforce_profile(&tighter),
@@ -375,14 +362,8 @@ fn verifies_asset_payloads_in_a_compiler_mod_archive() -> Result<(), BundleError
 #[test]
 fn rechecks_the_signature_state_under_a_tighter_profile() -> Result<(), BundleError> {
     let optional = MountProfile::default();
-    let required = MountProfile {
-        require_ed25519_signature: true,
-        ..optional
-    };
-    let skip_verification = MountProfile {
-        verify_optional_signature: false,
-        ..optional
-    };
+    let required = optional.with(|profile| profile.require_ed25519_signature = true);
+    let skip_verification = optional.with(|profile| profile.verify_optional_signature = false);
     let mut bytes = build_archive(STATIC_OVERRIDE, None, optional)?;
     let unsigned = ModArchive::from_fretpak(&bytes, &skip_verification)?;
     unsigned.enforce_profile(&optional)?;
@@ -408,10 +389,9 @@ fn rechecks_the_signature_state_under_a_tighter_profile() -> Result<(), BundleEr
         })?;
     verified.enforce_profile(&required)?;
     assert!(matches!(
-        verified.enforce_profile(&MountProfile {
-            max_mod_bundle_bytes: verified.bundle().header().total_byte_len,
-            ..required
-        }),
+        verified.enforce_profile(&required.with(|profile| {
+            profile.max_mod_bundle_bytes = verified.bundle().header().total_byte_len;
+        })),
         Err(BundleError::Load(LoadError::InvalidHeaderOrDigest))
     ));
     Ok(())
@@ -421,10 +401,7 @@ fn rechecks_the_signature_state_under_a_tighter_profile() -> Result<(), BundleEr
 fn rechecks_hdr_colors_and_environment_reads_even_without_the_header_hint()
 -> Result<(), BundleError> {
     let sdr = MountProfile::default();
-    let hdr = MountProfile {
-        allow_mod_hdr_headroom: true,
-        ..sdr
-    };
+    let hdr = sdr.with(|profile| profile.allow_mod_hdr_headroom = true);
     for red in ["2.0", "$env.hdr_headroom"] {
         let source = format!(
             "@fret(1)\n@mod override App {{ part card {{ bg: linear_rgba({red}, 0.1, 0.1, 1.0) }} }}\n"

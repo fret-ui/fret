@@ -90,6 +90,8 @@ pub enum BundleError {
         /// Description of the failed check.
         message: &'static str,
     },
+    /// An authored scope references an input seat role absent from the host context.
+    UnknownInputSeatRole,
     /// The host passed invalid arguments to a named App entry.
     EntryParameter {
         /// Name the host used to select the entry.
@@ -139,7 +141,9 @@ impl BundleError {
                 .map_or("E507", |diag| diag.code.as_str()),
             Self::Mount { code, .. } | Self::Runtime { code, .. } => code,
             Self::EntryParameter { .. } => "E408",
-            Self::ControlProperty { .. } | Self::ControlPart(_) => "E205",
+            Self::ControlProperty { .. } | Self::ControlPart(_) | Self::UnknownInputSeatRole => {
+                "E205"
+            }
             Self::VirtualAdapter(_) => "E307",
             Self::ExternConflict(_) | Self::Sandbox(_) => "E410",
         }
@@ -171,6 +175,7 @@ impl fmt::Display for BundleError {
             Self::Mount { code, message } | Self::Runtime { code, message } => {
                 write!(f, "{code}: {message}")
             }
+            Self::UnknownInputSeatRole => write!(f, "E205: unknown input seat role"),
             Self::EntryParameter {
                 entry,
                 parameter,

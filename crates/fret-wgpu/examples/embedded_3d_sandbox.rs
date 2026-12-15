@@ -354,18 +354,16 @@ fn mount_hud(
         "SandboxHud",
         &mut tree,
         &mut store,
-        BundleMountOptions {
-            extern_paths: &extern_paths,
-            actions: &[
+        BundleMountOptions::default()
+            .with_extern_paths(&extern_paths)
+            .with_actions(&[
                 "sandbox.cover",
                 "sandbox.locale",
                 "sandbox.pulse",
                 "sandbox.theme",
-            ],
-            textures: &textures,
-            materials: &materials,
-            ..Default::default()
-        },
+            ])
+            .with_textures(&textures)
+            .with_materials(&materials),
     )?;
     tree.node_mut(mounted.root()).and_then(|mut node| {
         node.edit_style(|style| style.pointer_filter = PointerFilter::IgnoreSelf)
@@ -737,13 +735,10 @@ fn register_effect(
     });
     renderer.register_material(
         name,
-        MaterialDesc {
-            target,
-            pipeline,
-            shader_clipped: true,
-            batchable: storage.is_none(),
-            extra_layouts: [storage, None, None],
-        },
+        MaterialDesc::new(target, pipeline)
+            .with_shader_clipping(true)
+            .with_batching(storage.is_none())
+            .with_extra_layouts([storage, None, None]),
     )
 }
 

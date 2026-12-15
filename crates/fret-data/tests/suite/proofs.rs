@@ -107,12 +107,10 @@ impl Scene {
                 entry,
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    extern_paths: &paths,
-                    actions,
-                    input_roles,
-                    ..Default::default()
-                },
+                BundleMountOptions::default()
+                    .with_extern_paths(&paths)
+                    .with_actions(actions)
+                    .with_input_roles(input_roles),
             )
             .unwrap_or_else(|error| panic!("mount {entry}: {error:?}"));
         Self {
@@ -319,13 +317,10 @@ fn hold_button_projects_duration_and_cancel_distance() {
             "HoldButton",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                parameters: &[
-                    ("label", "Charge".into()),
-                    ("duration", UiValue::F64(700.0)),
-                ],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_parameters(&[
+                ("label", "Charge".into()),
+                ("duration", UiValue::F64(700.0)),
+            ]),
         )
         .unwrap();
     let trigger = mount.named_node("hold_button").unwrap();
@@ -770,11 +765,9 @@ export component Proof() {{
             "Proof",
             &mut scene.tree,
             &mut scene.store,
-            BundleMountOptions {
-                extern_paths: &[path],
-                actions: &["fret.inspector.fold"],
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[path])
+                .with_actions(&["fret.inspector.fold"]),
         )
         .unwrap();
     assert_eq!(scene.part(root, "filter"), filter);

@@ -141,14 +141,12 @@ fn binary_mount_shares_host_input_publication_inspection_and_wake_scheduling() {
             "App",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                package: Some("bundle_session"),
-                extern_paths: &[fade],
-                actions: &["bundle.changed"],
-                tags: CONTROL_TAGS,
-                capture_properties: true,
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with(|options| options.package = Some("bundle_session"))
+                .with_extern_paths(&[fade])
+                .with_actions(&["bundle.changed"])
+                .with_tags(CONTROL_TAGS)
+                .with(|options| options.capture_properties = true),
         )
         .unwrap();
     let mut controls = BaseRuntime::default();

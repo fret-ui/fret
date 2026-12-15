@@ -86,11 +86,9 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[outlined, item],
-                actions: &["submit", "rename"],
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[outlined, item])
+                .with_actions(&["submit", "rename"]),
         )
         .unwrap();
     let root = mount.root();
@@ -199,11 +197,9 @@ export component Main() {
     assert!(store.set(use_line, false.into()));
     assert!(store.set(alpha, 0.5.into()));
     let paths = [use_line, alpha];
-    let options = BundleMountOptions {
-        extern_paths: &paths,
-        textures: &textures,
-        ..Default::default()
-    };
+    let options = BundleMountOptions::default()
+        .with_extern_paths(&paths)
+        .with_textures(&textures);
     let mut mount = bundle
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();
@@ -258,11 +254,9 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[glyph],
-                textures: &textures,
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[glyph])
+                .with_textures(&textures),
         )
         .unwrap();
     let literal = mount.named_node("literal").unwrap();
@@ -335,10 +329,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[caller],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[caller]),
         )
         .unwrap();
     let with_footer = mount.named_node("with_footer").unwrap();
@@ -461,10 +452,7 @@ export component Main() wraps headless::AlertDialog {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[open, message],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[open, message]),
         )
         .unwrap();
     let root = mount.root();
@@ -559,10 +547,7 @@ export component Main() {{
                 "Main",
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    extern_paths: &[visible, message],
-                    ..Default::default()
-                },
+                BundleMountOptions::default().with_extern_paths(&[visible, message]),
             )
             .unwrap();
         let branch = mount.named_node("branch").unwrap();
@@ -640,11 +625,9 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[rows],
-                record_fields: fields,
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[rows])
+                .with_record_fields(fields),
         )
         .unwrap();
     let [first, second]: [_; 2] = tree.children(mount.root()).try_into().unwrap();

@@ -96,10 +96,7 @@ fn catalog_part_contract_matches_admission_with_the_hosts_tag() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                tags: &[TAG],
-                ..BundleMountOptions::default()
-            },
+            BundleMountOptions::default().with_tags(&[TAG]),
         );
         let mut fs = fret_compiler::MemoryPackageFs::new();
         fs.insert_text(
@@ -130,10 +127,7 @@ fn catalog_part_contract_matches_admission_with_the_hosts_tag() {
                     "Main",
                     &mut tree,
                     &mut store,
-                    BundleMountOptions {
-                        tags: &[TAG],
-                        ..BundleMountOptions::default()
-                    },
+                    BundleMountOptions::default().with_tags(&[TAG]),
                 )
                 .unwrap();
             assert_eq!(
@@ -178,10 +172,7 @@ fn catalog_part_contract_matches_admission_with_the_hosts_tag() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                tags: catalog.tags(),
-                ..BundleMountOptions::default()
-            },
+            BundleMountOptions::default().with_tags(catalog.tags()),
         )
         .unwrap();
     let err = mounted

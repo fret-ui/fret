@@ -178,10 +178,7 @@ fn every_entry_port_kind_changes_the_host_fingerprint_and_its_signature() {
         TargetLanguage::Cpp20,
         TargetLanguage::CSharp,
     ] {
-        let options = Options {
-            target,
-            ..Options::default()
-        };
+        let options = Options::default().with(|options| options.target = target);
         let first = generate(original.documents(), &options).unwrap();
         let next = generate(visual.documents(), &options).unwrap();
         assert_eq!(first.code, next.code);
@@ -255,10 +252,7 @@ export component Hidden() { frame(w: 10dp, h: 10dp) }
     assert!(!all.code.contains("HIDDEN"));
     let selected = generate(
         &bp,
-        &Options {
-            entry: Some("HoverCard".into()),
-            ..Options::default()
-        },
+        &Options::default().with(|options| options.entry = Some("HoverCard".into())),
     )
     .unwrap();
     assert!(
@@ -275,10 +269,7 @@ fn virtual_adapter_extern_emits_adapter_signature_without_field_collision() {
         include_str!("../../../../docs/ai-authoring-eval/tasks/virtual-asset-list/reference.fret");
     let generated = generate(
         &blueprint(source),
-        &Options {
-            entry: Some("AssetList".into()),
-            ..Options::default()
-        },
+        &Options::default().with(|options| options.entry = Some("AssetList".into())),
     )
     .unwrap();
     assert!(
@@ -292,10 +283,7 @@ fn virtual_adapter_extern_emits_adapter_signature_without_field_collision() {
     let compiled = blueprint(source).compile(&[]).unwrap();
     let signatures = abi_signatures(
         &compiled,
-        &Options {
-            entry: Some("AssetList".into()),
-            ..Options::default()
-        },
+        &Options::default().with(|options| options.entry = Some("AssetList".into())),
     )
     .unwrap();
     assert!(

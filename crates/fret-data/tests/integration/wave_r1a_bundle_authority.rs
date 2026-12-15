@@ -46,10 +46,7 @@ fn bundle_vector_extern_projects_and_merges_each_width() {
                 "Main",
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    extern_paths: &[path],
-                    ..Default::default()
-                },
+                BundleMountOptions::default().with_extern_paths(&[path]),
             )
             .unwrap();
         let axis = mount.named_node("axis").unwrap();
@@ -346,12 +343,13 @@ export component Main() { text &label(title) }
     let mut store = DataStore::new();
     let path = store.path("title");
     assert!(store.set(path, UiValue::from("accepted")));
-    let options = BundleMountOptions {
-        extern_paths: &[path],
-        sandbox: Some(&broad),
-        namespace: Some(&namespace),
-        ..Default::default()
-    };
+    let extern_paths = &[path];
+    let options = BundleMountOptions::default()
+        .with_extern_paths(extern_paths)
+        .with(|options| {
+            options.sandbox = Some(&broad);
+            options.namespace = Some(&namespace);
+        });
     let mut mount = editable
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();
@@ -363,10 +361,7 @@ export component Main() { text &label(title) }
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                sandbox: Some(&restricted),
-                ..options
-            },
+            options.with(|options| options.sandbox = Some(&restricted)),
         )
         .unwrap();
     let node = mount.named_node("label").unwrap();
@@ -380,7 +375,7 @@ export component Main() { text &label(title) }
                 "Main",
                 &mut tree,
                 &mut store,
-                BundleMountOptions { sandbox, ..options },
+                options.with(|options| options.sandbox = sandbox),
             )
             .unwrap_err();
         assert!(
@@ -416,12 +411,11 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                parent: Some(parent),
-                sandbox: Some(&policy),
-                namespace: Some(&namespace),
-                ..Default::default()
-            },
+            BundleMountOptions::default().with(|options| {
+                options.parent = Some(parent);
+                options.sandbox = Some(&policy);
+                options.namespace = Some(&namespace);
+            }),
         )
         .unwrap_err();
     assert!(

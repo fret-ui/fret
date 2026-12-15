@@ -211,10 +211,7 @@ fn virtual_rect_can_start_a_corridor_with_a_surface_hit_filter() {
         let _ = tree.dispatch_surface_pointer(
             root,
             PointerPhase::Move([0.0; 2]).at(CONTACT.1, point),
-            DispatchOptions {
-                hit_filter: Some(&filter),
-                ..Default::default()
-            },
+            DispatchOptions::default().with_hit_filter(&filter),
         );
         assert_eq!(tree.floating_hover_held(opening, CONTACT), held);
     }

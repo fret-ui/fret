@@ -24,10 +24,7 @@ fn responsive() -> Grid {
         header_height: 8.0,
     })
     .unwrap();
-    grid.set_options(GridOptions {
-        overscan: 0,
-        ..Default::default()
-    });
+    grid.set_options(GridOptions::default().with_overscan(0));
     grid
 }
 
@@ -139,10 +136,7 @@ fn sparse_matrix_virtualizes_both_axes_and_keeps_only_the_pinned_cell() {
         column_widths: vec![8.0; 200],
     })
     .unwrap();
-    grid.set_options(GridOptions {
-        overscan: 0,
-        ..Default::default()
-    });
+    grid.set_options(GridOptions::default().with_overscan(0));
     grid.resize_row(50_000, 15.0).unwrap();
     grid.resize_column(100, 9.0).unwrap();
     grid.set_viewport([15.0, 20.0]).unwrap();
@@ -219,11 +213,11 @@ fn fractional_bands_and_tail_anchor_survive_repeated_large_resizes() {
     })
     .unwrap();
     grid.set_viewport([3.75, 5.25]).unwrap();
-    grid.set_options(GridOptions {
-        overscan: 0,
-        anchors: [ScrollAnchor::Start, ScrollAnchor::End],
-        ..Default::default()
-    });
+    grid.set_options(
+        GridOptions::default()
+            .with_overscan(0)
+            .with_anchors([ScrollAnchor::Start, ScrollAnchor::End]),
+    );
     for _ in 0..32 {
         grid.resize_row(1, 2.5).unwrap();
         assert_eq!(grid.content_size(), [3.75, 16.25]);
@@ -294,10 +288,7 @@ fn sticky_header_pushes_off_above_slots_but_below_skin_overlays() {
     assert_eq!((sem.position_in_set, sem.size_of_set), (Some(5), None));
     assert_eq!(tree.semantic_node(root).unwrap().size_of_set, Some(6));
 
-    grid.set_options(GridOptions {
-        sticky_headers: false,
-        ..grid.options()
-    });
+    grid.set_options(grid.options().with_sticky_headers(false));
     assert_eq!(grid.plan(&[]).sticky, None);
 }
 
@@ -308,10 +299,7 @@ fn marquee_uses_half_open_intersection_and_keeps_keys_offscreen() {
         column_widths: vec![10.0, 20.0, 30.0],
     })
     .unwrap();
-    grid.set_options(GridOptions {
-        overscan: 0,
-        ..Default::default()
-    });
+    grid.set_options(GridOptions::default().with_overscan(0));
     grid.set_viewport([10.0, 20.0]).unwrap();
     for (row, column, key) in [(0, 0, 1), (0, 1, 2), (1, 1, 3), (2, 2, 4)] {
         grid.insert_cell(Cell::new(row, column), item(key)).unwrap();

@@ -28,11 +28,9 @@ fn mount_bundle(
             entry,
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                actions,
-                tags: CONTROL_TAGS,
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_actions(actions)
+                .with_tags(CONTROL_TAGS),
         )
         .expect("mount verified bundle");
     runtime

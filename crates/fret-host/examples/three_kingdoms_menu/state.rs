@@ -875,13 +875,11 @@ impl Showcase {
             "ThreeKingdomsMenu",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &extern_paths,
-                actions: ACTIONS,
-                tags: fret_base::CONTROL_TAGS,
-                textures: &assets.textures,
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&extern_paths)
+                .with_actions(ACTIONS)
+                .with_tags(fret_base::CONTROL_TAGS)
+                .with_textures(&assets.textures),
         )?;
         base.attach_bundle(&mut tree, &mut store, &mount)?;
 

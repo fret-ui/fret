@@ -378,10 +378,8 @@ export component Main() {
         let mut store = DataStore::new();
         let extra = store.path("extra");
         assert!(store.set(extra, false.into()));
-        let options = BundleMountOptions {
-            extern_paths: &[extra],
-            ..Default::default()
-        };
+        let extern_paths = &[extra];
+        let options = BundleMountOptions::default().with_extern_paths(extern_paths);
         let foreign = with_foreign_mount.then(|| {
             bundle
                 .mount("Main", &mut tree, &mut store, options)
@@ -638,10 +636,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[roomy],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[roomy]),
         )
         .unwrap();
     let adaptive = mount.named_node("adaptive").unwrap();

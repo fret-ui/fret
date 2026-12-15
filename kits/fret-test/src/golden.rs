@@ -700,13 +700,9 @@ impl GoldenRenderer {
             });
         self.renderer.register_material(
             name,
-            MaterialDesc {
-                target: TARGET,
-                pipeline,
-                shader_clipped: true,
-                batchable: false,
-                extra_layouts,
-            },
+            MaterialDesc::new(TARGET, pipeline)
+                .with_shader_clipping(true)
+                .with_extra_layouts(extra_layouts),
         )
     }
 
@@ -831,13 +827,9 @@ impl GoldenRenderer {
             });
         self.renderer.register_material(
             name,
-            MaterialDesc {
-                target: TARGET,
-                pipeline,
-                shader_clipped: true,
-                batchable: true,
-                extra_layouts: [None; 3],
-            },
+            MaterialDesc::new(TARGET, pipeline)
+                .with_shader_clipping(true)
+                .with_batching(true),
         )
     }
 

@@ -59,11 +59,9 @@ impl Mount {
                         "Main",
                         tree,
                         store,
-                        BundleMountOptions {
-                            extern_paths,
-                            virtual_adapters: Some(adapters),
-                            ..Default::default()
-                        },
+                        BundleMountOptions::default()
+                            .with_extern_paths(extern_paths)
+                            .with_virtual_adapters(adapters),
                     )
                     .unwrap(),
             )),
@@ -119,10 +117,7 @@ impl Mount {
                     "Main",
                     tree,
                     store,
-                    BundleMountOptions {
-                        extern_paths: paths,
-                        ..Default::default()
-                    },
+                    BundleMountOptions::default().with_extern_paths(paths),
                 )
                 .unwrap(),
         }

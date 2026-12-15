@@ -111,7 +111,7 @@ zbus = "5.19"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 clipboard-win = "5.4"
-windows-registry = "0.5"
+windows-registry = "0.6"
 winsafe = { version = "0.0.29", default-features = false, features = ["user"] }
 
 [dev-dependencies]

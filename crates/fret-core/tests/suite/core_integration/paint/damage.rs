@@ -80,12 +80,11 @@ fn signed_ring_damage_covers_escaped_ink_without_unsigned_padding() {
         tree.node_mut(ring)
             .unwrap()
             .edit_style(|style| {
-                style.decoration = Some(QuadDecoration {
-                    ring_width: 8.0,
-                    ring_offset: offset,
-                    ring_color: Color::BLACK,
-                    ..Default::default()
-                });
+                style.decoration = Some(QuadDecoration::default().with(|decoration| {
+                    decoration.ring_width = 8.0;
+                    decoration.ring_offset = offset;
+                    decoration.ring_color = Color::BLACK;
+                }));
             })
             .unwrap();
         let added = frame.extract(&tree, root);
@@ -589,15 +588,14 @@ fn warmed_incremental_paint_reuses_damage_storage() {
     tree.node_mut(badge)
         .unwrap()
         .edit_style(|style| {
-            style.decoration = Some(QuadDecoration {
-                shadows: smallvec::smallvec![BoxShadow {
+            style.decoration = Some(QuadDecoration::default().with(|decoration| {
+                decoration.shadows = smallvec::smallvec![BoxShadow {
                     blur: 3.0,
                     offset: [8.0, 3.0],
                     color: Color::BLACK,
                     ..Default::default()
-                }],
-                ..Default::default()
-            });
+                }];
+            }));
         })
         .unwrap();
     let text = tree

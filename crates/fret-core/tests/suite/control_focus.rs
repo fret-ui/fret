@@ -383,10 +383,7 @@ fn routing_trace_reports_pointer_filters_clips_modal_focus_and_ime_ownership() {
     let _ = tree.dispatch(
         root,
         probe.clone(),
-        DispatchOptions {
-            hit_filter: Some(&|id, _| id != front),
-            ..Default::default()
-        },
+        DispatchOptions::default().with_hit_filter(&|id, _| id != front),
     );
     let trace = tree.take_routing_trace().unwrap();
     let entry = &trace.entries()[0];

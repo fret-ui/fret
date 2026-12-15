@@ -660,15 +660,14 @@ fn rendering_hooks_match_cpu_and_gpu_at_atlas_edges_and_border_miters() {
 
     let mut list = DrawList::new();
     let [left, right, top, bottom] = colors.map(|[r, g, b, a]| Color::from_srgb8(r, g, b, a));
-    let decoration = list.push_decoration(&QuadDecoration {
-        border_colors: Some(BorderColors {
+    let decoration = list.push_decoration(&QuadDecoration::default().with(|decoration| {
+        decoration.border_colors = Some(BorderColors {
             left,
             right,
             top,
             bottom,
-        }),
-        ..QuadDecoration::default()
-    });
+        });
+    }));
     list.push_quad(
         Rect::new(12.0, 10.0, 104.0, 48.0),
         Color::from_srgb8(20, 24, 32, 255),
@@ -795,10 +794,8 @@ fn straight_alpha_srgb_sprite_upload_filters_linear_premultiplied_texels() {
     let base = [200, 0, 0, 128, 0, 255, 0, 0];
     let mip = [0, 0, 255, 128];
     let texture = TextureId(1);
-    let sampler = TextureSamplerDesc {
-        mipmap_filter: wgpu::MipmapFilterMode::Linear,
-        ..TextureSamplerDesc::LINEAR
-    };
+    let sampler = TextureSamplerDesc::LINEAR
+        .with(|sampler| sampler.mipmap_filter = wgpu::MipmapFilterMode::Linear);
     renderer
         .register_external_texture(
             texture,
@@ -1345,12 +1342,11 @@ fn sprites_and_external_views_repeat_and_blend_mips_without_reuploading_geometry
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let mut state = renderer.create_pass_state();
     let id = TextureId(2);
-    let sampler = TextureSamplerDesc {
-        address_mode_u: wgpu::AddressMode::Repeat,
-        address_mode_v: wgpu::AddressMode::Repeat,
-        mipmap_filter: wgpu::MipmapFilterMode::Linear,
-        ..Default::default()
-    };
+    let sampler = TextureSamplerDesc::default().with(|sampler| {
+        sampler.address_mode_u = wgpu::AddressMode::Repeat;
+        sampler.address_mode_v = wgpu::AddressMode::Repeat;
+        sampler.mipmap_filter = wgpu::MipmapFilterMode::Linear;
+    });
     let original = tiled_texture(&device, &queue, BLUE);
     let descriptor = |texture| texture_desc(texture).with(|desc| desc.sampler = sampler);
     renderer
@@ -1534,12 +1530,11 @@ fn nine_slice_tile_border_seam_keeps_mip0_without_dpdx_spike() {
     }
 
     let id = TextureId(3);
-    let sampler = TextureSamplerDesc {
-        min_filter: wgpu::FilterMode::Linear,
-        mag_filter: wgpu::FilterMode::Linear,
-        mipmap_filter: wgpu::MipmapFilterMode::Linear,
-        ..Default::default()
-    };
+    let sampler = TextureSamplerDesc::default().with(|sampler| {
+        sampler.min_filter = wgpu::FilterMode::Linear;
+        sampler.mag_filter = wgpu::FilterMode::Linear;
+        sampler.mipmap_filter = wgpu::MipmapFilterMode::Linear;
+    });
     renderer
         .register_external_texture(id, texture_desc(&texture).with(|d| d.sampler = sampler))
         .unwrap();

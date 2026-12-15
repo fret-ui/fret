@@ -125,14 +125,10 @@ impl HeadlessEditor {
     ) -> Result<(InputResponse, Vec<HostCommand>)> {
         ui.prepare_input_layout(id, &event, input, &mut self.text, self.app.as_mut())?;
         if self.app.intercept_input_for_device(id, ui, device, &event) {
-            return Ok((
-                InputResponse {
-                    consumed: true,
-                    pointer_device: device,
-                    ..Default::default()
-                },
-                Vec::new(),
-            ));
+            let mut response = InputResponse::default();
+            response.consumed = true;
+            response.pointer_device = device;
+            return Ok((response, Vec::new()));
         }
         let mut response = ui.controls.dispatch_for_pointer(
             &mut ui.tree,

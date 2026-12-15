@@ -153,10 +153,7 @@ export component Main() {
     let values = [u64::MAX, u64::MAX - 1, i64::MAX as u64 + 1].map(UiValue::U64);
     assert!(store.set(rows, values.to_vec().into()));
     let paths = [rows];
-    let options = BundleMountOptions {
-        extern_paths: &paths,
-        ..Default::default()
-    };
+    let options = BundleMountOptions::default().with_extern_paths(&paths);
     let mut mount = bundle
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();

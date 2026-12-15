@@ -62,12 +62,11 @@ fn pixel(pixels: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
 #[test]
 fn focus_ring_escapes_the_clip_only_if_its_quad_is_visible() {
     let mut list = DrawList::new();
-    let decoration = list.push_decoration(&QuadDecoration {
-        ring_width: 2.25,
-        ring_offset: 1.0,
-        ring_color: BLUE,
-        ..Default::default()
-    });
+    let decoration = list.push_decoration(&QuadDecoration::default().with(|decoration| {
+        decoration.ring_width = 2.25;
+        decoration.ring_offset = 1.0;
+        decoration.ring_color = BLUE;
+    }));
     let focus = |list: &mut DrawList, rect| {
         list.push_quad(
             rect,
@@ -285,15 +284,14 @@ fn texture_fit_and_radial_fill_restrict_the_sampled_area() {
 #[test]
 fn per_side_border_uses_width_weighted_miters() {
     let mut list = DrawList::new();
-    let decoration = list.push_decoration(&QuadDecoration {
-        border_colors: Some(BorderColors {
+    let decoration = list.push_decoration(&QuadDecoration::default().with(|decoration| {
+        decoration.border_colors = Some(BorderColors {
             left: RED,
             right: GREEN,
             top: BLUE,
             bottom: Color::WHITE,
-        }),
-        ..QuadDecoration::default()
-    });
+        });
+    }));
     list.push_quad(
         Rect::new(0.0, 0.0, 24.0, 20.0),
         Color::TRANSPARENT,
@@ -481,10 +479,9 @@ fn indexed_gradients_match_legacy_geometry_and_eight_stop_interpolation() {
     let mut actual = blank(size);
     for (kind, gradient) in gradients.into_iter().enumerate() {
         let mut legacy = DrawList::new();
-        let decoration = legacy.push_decoration(&QuadDecoration {
-            gradient: Some(gradient),
-            ..Default::default()
-        });
+        let decoration = legacy.push_decoration(
+            &QuadDecoration::default().with(|decoration| decoration.gradient = Some(gradient)),
+        );
         legacy.push_quad(
             bounds,
             Color::TRANSPARENT,

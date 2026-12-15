@@ -214,11 +214,9 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[alternate],
-                textures: &textures,
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[alternate])
+                .with_textures(&textures),
         )
         .unwrap();
     let [photo, other, fallback, sprite] =
@@ -289,10 +287,8 @@ export component Main() {
     let alternate = store.path("alternate");
     assert!(store.set(alternate, false.into()));
     let _ = store.set_texture_resolution(&uris[0], TextureResolution::Loading);
-    let options = BundleMountOptions {
-        extern_paths: &[alternate],
-        ..Default::default()
-    };
+    let extern_paths = &[alternate];
+    let options = BundleMountOptions::default().with_extern_paths(extern_paths);
     let mut mount = bundle
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();
@@ -381,10 +377,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                textures: &textures,
-                ..options
-            },
+            options.with_textures(&textures),
         )
         .unwrap();
     assert_eq!(mount.named_node("badge"), Some(badge));

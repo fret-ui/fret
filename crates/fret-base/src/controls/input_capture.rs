@@ -397,13 +397,12 @@ impl InputCapture {
             if *edge == ButtonEdge::Release {
                 runtime.captured_presses.swap_remove(index);
             }
-            return Some(InputResponse {
-                consumed: true,
-                seat,
-                pointer_device,
-                verdict: InputRoutingVerdict::ControlDefault,
-                ..Default::default()
-            });
+            return Some(InputResponse::default().with(|response| {
+                response.consumed = true;
+                response.seat = seat;
+                response.pointer_device = pointer_device;
+                response.verdict = InputRoutingVerdict::ControlDefault;
+            }));
         }
         let key = (surface, seat);
         let id = *runtime.armed_captures.get(&key)?;
@@ -557,14 +556,13 @@ impl InputCapture {
             });
         }
         runtime.settle_logical_focus(tree);
-        Some(InputResponse {
-            consumed: true,
-            target: Some(target),
-            seat,
-            pointer_device,
-            verdict: InputRoutingVerdict::ControlDefault,
-            ..Default::default()
-        })
+        Some(InputResponse::default().with(|response| {
+            response.consumed = true;
+            response.target = Some(target);
+            response.seat = seat;
+            response.pointer_device = pointer_device;
+            response.verdict = InputRoutingVerdict::ControlDefault;
+        }))
     }
 
     fn armed_state(runtime: &BaseRuntime, id: ControlId) -> Option<(NodeId, ArmedCapture)> {

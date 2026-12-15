@@ -149,10 +149,7 @@ fn page_switch(id: &'static str) -> Report {
                     "Main",
                     &mut tree,
                     &mut store,
-                    BundleMountOptions {
-                        extern_paths: &extern_paths,
-                        ..Default::default()
-                    },
+                    BundleMountOptions::default().with_extern_paths(&extern_paths),
                 )
                 .unwrap();
             let page = mount.root();

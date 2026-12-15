@@ -45,12 +45,10 @@ export component Main() {
         source,
         &mut tree,
         &mut store,
-        BundleMountOptions {
-            extern_paths: &[required, duplicate],
-            tags: &tags,
-            capture_properties: true,
-            ..Default::default()
-        },
+        BundleMountOptions::default()
+            .with_extern_paths(&[required, duplicate])
+            .with_tags(&tags)
+            .with(|options| options.capture_properties = true),
     );
     let control = mounted.named_node("control").unwrap();
     let part = mounted.named_node("trigger").unwrap();
@@ -122,11 +120,9 @@ export component Main() {
         source,
         &mut tree,
         &mut store,
-        BundleMountOptions {
-            extern_paths: &[shown],
-            input_roles: &[("player".into(), SeatId(2)), ("menu".into(), SeatId(3))],
-            ..Default::default()
-        },
+        BundleMountOptions::default()
+            .with_extern_paths(&[shown])
+            .with_input_roles(&[("player".into(), SeatId(2)), ("menu".into(), SeatId(3))]),
     );
     assert_eq!(mounted.named_node("child"), None);
     assert!(store.set(shown, true.into()));
@@ -162,10 +158,7 @@ export component Main() {{ col &parent {{ Child &child; text("Sibling") }} }}
             &source,
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[shown],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[shown]),
         );
         let parent = mounted.named_node("parent").unwrap();
         let sibling = tree.children(parent)[1];
@@ -194,10 +187,7 @@ export component Main() { col &parent { Child &child; text("Sibling") } }
         source,
         &mut tree,
         &mut store,
-        BundleMountOptions {
-            extern_paths: &[rows],
-            ..Default::default()
-        },
+        BundleMountOptions::default().with_extern_paths(&[rows]),
     );
     let parent = mounted.named_node("parent").unwrap();
     let sibling = tree.children(parent)[0];
@@ -231,10 +221,7 @@ export component Main() { col &parent { Child &child } }
         source,
         &mut tree,
         &mut store,
-        BundleMountOptions {
-            extern_paths: &[shown],
-            ..Default::default()
-        },
+        BundleMountOptions::default().with_extern_paths(&[shown]),
     );
     let parent = mounted.named_node("parent").unwrap();
     let first = mounted.named_node("child").unwrap();
@@ -276,10 +263,7 @@ export component Main() { Forwarded &list { override part surface { opacity: 0.2
         source,
         &mut tree,
         &mut store,
-        BundleMountOptions {
-            extern_paths: &[rows],
-            ..Default::default()
-        },
+        BundleMountOptions::default().with_extern_paths(&[rows]),
     );
     let list = mounted.named_node("list").unwrap();
     let [first, second]: [_; 2] = tree.children(list).try_into().unwrap();
@@ -322,10 +306,7 @@ export component Main() {
         source,
         &mut tree,
         &mut store,
-        BundleMountOptions {
-            extern_paths: &[shown, direction],
-            ..Default::default()
-        },
+        BundleMountOptions::default().with_extern_paths(&[shown, direction]),
     );
     let parent = mounted.named_node("parent").unwrap();
     assert_eq!(tree.root_direction(), Direction::Ltr);
@@ -376,11 +357,9 @@ export component Main() {
         source,
         &mut tree,
         &mut store,
-        BundleMountOptions {
-            extern_paths: &[busy, shown],
-            capture_properties: true,
-            ..Default::default()
-        },
+        BundleMountOptions::default()
+            .with_extern_paths(&[busy, shown])
+            .with(|options| options.capture_properties = true),
     );
     let lifetime = Arc::new(());
     tree.set_mount_interaction_limits(mounted.root(), Arc::downgrade(&lifetime), 1, 0)
@@ -479,10 +458,7 @@ export component Main() {
             source,
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[open, shown],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[open, shown]),
         );
         let [popup, stable, child] =
             ["popup", "stable", "child"].map(|name| mounted.named_node(name).unwrap());
@@ -550,10 +526,7 @@ export component Main() {
         source,
         &mut tree,
         &mut store,
-        BundleMountOptions {
-            extern_paths: &[shown],
-            ..Default::default()
-        },
+        BundleMountOptions::default().with_extern_paths(&[shown]),
     );
     let target = mounted.named_node("target").unwrap();
     let refs = |tree: &UiTree| {
@@ -598,11 +571,9 @@ export component Main() {
         source,
         &mut tree,
         &mut store,
-        BundleMountOptions {
-            extern_paths: &[shown],
-            tags: &tags,
-            ..Default::default()
-        },
+        BundleMountOptions::default()
+            .with_extern_paths(&[shown])
+            .with_tags(&tags),
     );
     let decorator = mounted.named_node("hint").unwrap();
     assert!(mounted.decorator_attachments().is_empty());

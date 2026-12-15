@@ -1291,10 +1291,7 @@ fn vello_conversion_eviction_preserves_recorded_content_and_output_identity() {
                 1,
                 &Scene::new(2049, 1025),
                 &bindings,
-                VelloLayerOptions {
-                    format: VelloLayerFormat::Rgba16Float,
-                    ..Default::default()
-                },
+                VelloLayerOptions::default().with_format(VelloLayerFormat::Rgba16Float),
             )
             .unwrap()
     );
@@ -1353,11 +1350,10 @@ fn vello_layer_srgb_and_hdr_outputs_keep_premultiplied_color_with_depth() {
             wgpu::TextureFormat::Rgba16Float,
         ),
     ] {
-        let options = VelloLayerOptions {
-            format,
-            depth: true,
-            mipmaps: false,
-        };
+        let options = VelloLayerOptions::default()
+            .with_format(format)
+            .with_depth(true)
+            .with_mipmaps(false);
         assert!(
             prepass
                 .render(&mut encoder, id, 1, &scene, &bindings, options)
@@ -1421,11 +1417,9 @@ fn vello_layer_mips_average_linear_color_and_extend_the_padding() {
         stripes.fill_rect(&VelloRect::new(f64::from(x), 0.0, f64::from(x + 1), 19.0));
     }
     let solid = solid_scene(33, 19, [0, 255, 0, 255]);
-    let options = VelloLayerOptions {
-        format: VelloLayerFormat::Rgba8UnormSrgb,
-        mipmaps: true,
-        ..Default::default()
-    };
+    let options = VelloLayerOptions::default()
+        .with_format(VelloLayerFormat::Rgba8UnormSrgb)
+        .with_mipmaps(true);
     for (id, x, scene) in [(ID, 0.0, &stripes), (VelloLayerId(2), 16.0, &solid)] {
         assert!(
             prepass

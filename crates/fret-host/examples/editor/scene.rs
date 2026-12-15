@@ -119,10 +119,8 @@ fn editor_camera_zooms_for_wheel_and_precise_trackpad_input_over_its_viewport() 
     let mut camera = Camera::default();
     let mut scroll = |phase: PointerPhase, hit: bool| {
         let event = phase.at(PointerId::Mouse, [8.0, 5.0]);
-        let mut response = InputResponse {
-            viewport_hit: hit.then_some((viewport, [8.0, 5.0])),
-            ..Default::default()
-        };
+        let mut response = InputResponse::default();
+        response.viewport_hit = hit.then_some((viewport, [8.0, 5.0]));
         let changed = camera.input(&mut tree, viewport, Some(&event), &mut response);
         (camera.distance, changed, response.consumed)
     };
@@ -392,13 +390,9 @@ pub(super) fn register_color_material(
         });
         id = renderer.register_material(
             SV_MATERIAL,
-            MaterialDesc {
-                target: PassTargetKey::new(format),
-                pipeline,
-                shader_clipped: true,
-                batchable: true,
-                extra_layouts: [None; 3],
-            },
+            MaterialDesc::new(PassTargetKey::new(format), pipeline)
+                .with_shader_clipping(true)
+                .with_batching(true),
         );
     }
     id

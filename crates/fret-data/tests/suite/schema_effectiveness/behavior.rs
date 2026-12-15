@@ -41,10 +41,7 @@ export component Main() {
     let mut scene = Fixture::mount(
         &bundle,
         store,
-        BundleMountOptions {
-            extern_paths: &[active],
-            ..Default::default()
-        },
+        BundleMountOptions::default().with_extern_paths(&[active]),
     );
     let face = scene.node("face");
     assert!(scene.mount.named_node("caption").is_none());
@@ -92,10 +89,7 @@ export component Main() {
     let mut scene = Fixture::mount(
         &bundle,
         store,
-        BundleMountOptions {
-            extern_paths: &[pin],
-            ..Default::default()
-        },
+        BundleMountOptions::default().with_extern_paths(&[pin]),
     );
     let private = scene.node("private");
     let caption = scene.node("caption");
@@ -224,10 +218,7 @@ export component Main() { text &editor(value <=> draft using .enter, w: 100px, h
     let mut scene = Fixture::mount(
         &bundle,
         store,
-        BundleMountOptions {
-            extern_paths: &[path],
-            ..Default::default()
-        },
+        BundleMountOptions::default().with_extern_paths(&[path]),
     );
     let editor = scene.node("editor");
     let root = scene.root();
@@ -283,10 +274,7 @@ export component Main() {
     let mut scene = Fixture::mount(
         &bundle,
         DataStore::new(),
-        BundleMountOptions {
-            actions: &["editor.save"],
-            ..Default::default()
-        },
+        BundleMountOptions::default().with_actions(&["editor.save"]),
     );
     let save = scene.node("save");
     let root = scene.root();

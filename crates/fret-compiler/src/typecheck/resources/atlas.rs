@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use fret_loader::MAX_ATLAS_JSON_BYTES;
 use serde::Deserialize;
 
 use crate::{
@@ -11,7 +12,6 @@ use crate::{
 };
 
 const SEPARATOR: &str = ".atlas.json/";
-const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ENTRIES: usize = 65_536;
 
 pub(super) fn sub_uri(path: &str) -> Option<(&str, &str)> {
@@ -34,7 +34,7 @@ enum AtlasData {
 
 impl Atlas {
     pub(super) fn new(bytes: Vec<u8>) -> Option<Self> {
-        if bytes.len() > MAX_JSON_BYTES {
+        if bytes.len() > MAX_ATLAS_JSON_BYTES {
             return None;
         }
         Some(Self {

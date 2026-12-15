@@ -400,11 +400,10 @@ import {{ light }} from "@fret_ui/app/themes"
     assert_eq!(channels, expected_channels);
     let bindings = fret_bindgen::generate(
         &source,
-        &fret_bindgen::Options {
-            entry: Some("Main".into()),
-            custom_tags: tags(),
-            ..Default::default()
-        },
+        &fret_bindgen::Options::default().with(|options| {
+            options.entry = Some("Main".into());
+            options.custom_tags = tags();
+        }),
     )
     .unwrap();
     let generated: BTreeMap<_, _> = bindings

@@ -315,7 +315,7 @@ impl TypeGraph {
                 values.iter().any(|expected| expected == value.as_ref())
             }
             (Type::Scalar(_, ValueKind::F64), UiValue::I64(value)) => {
-                value.unsigned_abs() <= 1 << 53
+                value.unsigned_abs() <= crate::MAX_EXACT_INTEGER
             }
             (Type::Value | Type::Scalar(_, ValueKind::List | ValueKind::Object), _) => {
                 crate::action_wire::valid_dynamic_payload(value, depth)

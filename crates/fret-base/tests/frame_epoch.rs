@@ -122,10 +122,7 @@ export component Main() {
                 "Main",
                 &mut tree,
                 &mut store,
-                fret_data::runtime::BundleMountOptions {
-                    extern_paths: &[alpha],
-                    ..Default::default()
-                },
+                fret_data::runtime::BundleMountOptions::default().with_extern_paths(&[alpha]),
             )
             .unwrap()
     });

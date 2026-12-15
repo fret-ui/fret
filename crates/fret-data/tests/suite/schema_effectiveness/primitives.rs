@@ -123,10 +123,7 @@ export component Main() { image &cover($Media.cover, w: 40px, h: 40px) }
     let mut scene = Fixture::mount(
         &bundle,
         DataStore::new(),
-        BundleMountOptions {
-            textures: &[(image.digest, texture)],
-            ..Default::default()
-        },
+        BundleMountOptions::default().with_textures(&[(image.digest, texture)]),
     );
     let cover = scene.node("cover");
     scene.layout();

@@ -155,11 +155,9 @@ export component Vault() {
             "Vault",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[pw_path, note_path],
-                capture_properties: true,
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[pw_path, note_path])
+                .with(|options| options.capture_properties = true),
         )
         .unwrap();
 
@@ -252,12 +250,10 @@ export component Login() {
             "Login",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[token_path],
-                actions: &["submit_secret", "submit_creds"],
-                capture_properties: true,
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[token_path])
+                .with_actions(&["submit_secret", "submit_creds"])
+                .with(|options| options.capture_properties = true),
         )
         .unwrap();
 
@@ -365,11 +361,9 @@ export component PinPad() {
             "PinPad",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[pin_path],
-                actions: &["submit_pin"],
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[pin_path])
+                .with_actions(&["submit_pin"]),
         )
         .unwrap();
 
@@ -505,10 +499,7 @@ const glyph_icon: AssetRef<Icon> = "assets/glyph.svg"
         &fs,
         "mod_pack",
         None,
-        &CompileOptions {
-            pack_mod: true,
-            ..CompileOptions::default()
-        },
+        &CompileOptions::default().with_pack_mod(true),
     );
     let pak_bytes = mod_output
         .fretpak
@@ -530,11 +521,11 @@ const glyph_icon: AssetRef<Icon> = "assets/glyph.svg"
     let mut store = DataStore::new();
     let use_custom = store.path("ui.use_custom");
     assert!(store.set(use_custom, UiValue::Bool(true)));
-    let options = BundleMountOptions {
-        extern_paths: &[use_custom],
-        cursors: &[(cur_digest, CursorIcon::Crosshair)],
-        ..Default::default()
-    };
+    let extern_paths = &[use_custom];
+    let mount_cursors = &[(cur_digest, CursorIcon::Crosshair)];
+    let options = BundleMountOptions::default()
+        .with_extern_paths(extern_paths)
+        .with_cursors(mount_cursors);
     let mut mounted = app_bundle
         .mount("Canvas", &mut tree, &mut store, options)
         .unwrap();

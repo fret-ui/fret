@@ -1,12 +1,12 @@
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
-#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
-use fret_core::SurfaceMapping;
 use fret_core::{
-    ChangeSource, ImePurpose, ImeQuery, InputEvent, KeyCode, NodeId, OccupantId, SeatId, TreeId,
-    Utf16Range, behaviors::Interaction, semantics::SemanticsFlags, text::DocRevision,
+    ChangeSource, ImePurpose, InputEvent, KeyCode, NodeId, OccupantId, SeatId, TreeId, Utf16Range,
+    behaviors::Interaction, semantics::SemanticsFlags, text::DocRevision,
 };
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+use fret_core::{ImeQuery, SurfaceMapping};
 use winit::event::Ime;
 
 use super::super::{
@@ -17,11 +17,13 @@ use super::super::{
 use super::{CaretClock, SurfaceCoordinates};
 use super::{NativeWindow, PLATFORM_RETRY_DELAY, window_seam::PlatformWindowSeam};
 use crate::SurfaceId;
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 use crate::{HostSessionDriver, PlatformEffect};
 
 /// Candidate rectangles sent to the platform use window logical pixels.
 #[derive(Debug, PartialEq)]
 pub(in crate::session) enum ImeUpdate {
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     Enable([f64; 4]),
     Disable,
     CursorArea([f64; 4]),
@@ -33,12 +35,14 @@ pub(in crate::session) enum ImeUpdate {
     },
 }
 
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 #[derive(Clone, Copy)]
 struct ImeArea {
     physical: [f32; 4],
     dpi: f32,
 }
 
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 impl ImeArea {
     fn window_logical(self) -> [f64; 4] {
         self.physical
@@ -188,6 +192,7 @@ enum ImeEventState {
     Active,
     Disabled {
         allow_commit: bool,
+        #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
         needs_reenable: bool,
     },
 }
@@ -245,9 +250,21 @@ impl ImeEscape {
 enum ImePlatformState {
     #[default]
     Disabled,
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     Enabled,
     PendingDisable,
     Draining,
+}
+
+impl ImePlatformState {
+    fn is_enabled(&self) -> bool {
+        #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+        {
+            matches!(self, Self::Enabled)
+        }
+        #[cfg(not(any(test, feature = "backend-cpu", feature = "backend-wgpu")))]
+        false
+    }
 }
 
 #[derive(Default)]
@@ -258,6 +275,7 @@ pub(super) struct ImeCache {
     target: Option<ImeTarget>,
     occupant: Option<OccupantId>,
     ime_session_epoch: u64,
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     last_sent_ime_area: Option<ImeArea>,
     surrounding: Option<SurroundingSnapshot>,
     escape: ImeEscape,
@@ -301,6 +319,7 @@ impl ImeCache {
         self.sync(query, mapping.dpi(), send);
     }
 
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     fn replacement_blocked(&self) -> bool {
         matches!(
             self.platform,
@@ -316,6 +335,7 @@ impl ImeCache {
         false
     }
 
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     fn sync(&mut self, query: Option<ImeQuery>, dpi: f32, mut send: impl FnMut(ImeUpdate) -> bool) {
         let Some(query) = query.filter(|query| query.purpose != ImePurpose::Password) else {
             self.retire(send);
@@ -420,11 +440,16 @@ impl ImeCache {
     }
 
     fn invalidate_cursor_area(&mut self) -> bool {
-        self.last_sent_ime_area.take().is_some()
+        #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+        {
+            self.last_sent_ime_area.take().is_some()
+        }
+        #[cfg(not(any(test, feature = "backend-cpu", feature = "backend-wgpu")))]
+        false
     }
 
     fn accepts_event(&mut self, event: &Ime) -> bool {
-        if !matches!(self.platform, ImePlatformState::Enabled) {
+        if !self.platform.is_enabled() {
             return false;
         }
         let next = match (self.events, event) {
@@ -441,6 +466,7 @@ impl ImeCache {
             }
             (ImeEventState::Active, Ime::Disabled) => ImeEventState::Disabled {
                 allow_commit: true,
+                #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
                 needs_reenable: true,
             },
             _ => return false,
@@ -468,7 +494,7 @@ impl ImeCache {
         let target = self.target?;
         let occupant = self.occupant?;
         let doc_revision = ui.tree.text_edit(target.node)?.doc_revision();
-        (matches!(self.platform, ImePlatformState::Enabled)
+        (self.platform.is_enabled()
             && occupant.node == target.node
             && occupant.tree == target.tree
             && occupant.is_live_in(&ui.tree)
@@ -492,7 +518,7 @@ impl ImeCache {
     }
 
     fn retire(&mut self, send: impl FnOnce(ImeUpdate) -> bool) {
-        if matches!(self.platform, ImePlatformState::Enabled) {
+        if self.platform.is_enabled() {
             self.platform = ImePlatformState::PendingDisable;
         }
         if self.target.take().is_some() {

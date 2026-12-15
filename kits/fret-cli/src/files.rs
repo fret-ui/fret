@@ -995,8 +995,6 @@ impl Files {
     }
 }
 
-const MAX_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
-
 pub(super) fn read_source(base: &Path, logical: &Path) -> io::Result<Vec<u8>> {
     let path = dunce::canonicalize(logical)?;
     if !path.starts_with(base) {
@@ -1016,7 +1014,7 @@ pub(super) fn read_source(base: &Path, logical: &Path) -> io::Result<Vec<u8>> {
     let file = &opened.file;
     let before = file.metadata()?;
     verify_opened_path(logical, &path, file, &expected, &before)?;
-    if before.len() > MAX_SOURCE_BYTES {
+    if before.len() > fret_tooling::MAX_SOURCE_FILE_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "source exceeds 64 MiB",

@@ -998,14 +998,13 @@ impl BaseRuntime {
                 .and_then(|node| self.number_input(node))
                 .is_some_and(|(editor_id, _)| editor_id == id)
         {
-            return Some(InputResponse {
-                consumed: true,
-                target: snapshot.focus,
-                seat: context.seat,
-                pointer_device: context.device,
-                verdict: InputRoutingVerdict::Ime,
-                ..Default::default()
-            });
+            return Some(InputResponse::default().with(|response| {
+                response.consumed = true;
+                response.target = snapshot.focus;
+                response.seat = context.seat;
+                response.pointer_device = context.device;
+                response.verdict = InputRoutingVerdict::Ime;
+            }));
         }
         None
     }

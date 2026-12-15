@@ -345,6 +345,171 @@ def production_cfg(tokens: list[str]) -> bool | None:
     return None
 
 
+HARDENED_SEAM_STRUCTS = {
+    "crates/fret-core/src/input/mod.rs": ("DispatchOptions", "InputResponse"),
+    "crates/fret-core/src/input/gamepad.rs": ("AxisSettings",),
+    "crates/fret-render/src/visual.rs": ("QuadDecoration",),
+    "crates/fret-loader/src/admission.rs": ("MountProfile",),
+    "crates/fret-compiler/src/lib.rs": ("CompileOptions", "CompileOutput"),
+    "crates/fret-data/src/runtime/mount.rs": ("BundleMountOptions",),
+    "crates/fret-data/src/environment.rs": ("SurfaceEnvironment",),
+    "crates/fret-data/src/blueprint/diagnostics.rs": ("BlueprintError",),
+    "crates/fret-driver/src/surface/swapchain.rs": ("GpuOptions", "SwapchainPolicy"),
+    "crates/fret-driver/src/surface/gpu.rs": ("SharedGpuConfig",),
+    "crates/fret-wgpu/src/vello_layer.rs": ("VelloLayerOptions",),
+    "crates/fret-wgpu/src/renderer/resources.rs": ("TextureSamplerDesc",),
+    "crates/fret-wgpu/src/renderer/mod.rs": ("MaterialDesc",),
+    "crates/fret-host/src/shell/mod.rs": ("FrameRequests", "HostConfig"),
+    "crates/fret-host/src/hot_reload/fs.rs": ("AssetChanges",),
+    "kits/fret-bindgen/src/lib.rs": ("Options",),
+    "kits/fret-grid/src/lib.rs": ("GridOptions",),
+}
+
+
+def check_hardened_seams(sources: dict[Path, str], errors: list[str]) -> None:
+    for path, names in HARDENED_SEAM_STRUCTS.items():
+        source = sources.get(ROOT / path, "")
+        lexed = list(rust_tokens(source))
+        tokens = [token for token, _ in lexed]
+        group_starts = {end: start for start, end in rust_groups(tokens).items()}
+        found = set()
+        for index in range(len(tokens) - 2):
+            if tokens[index:index + 2] != ["pub", "struct"] or tokens[index + 2] not in names:
+                continue
+            name = tokens[index + 2]
+            found.add(name)
+            attribute_end = index - 1
+            marked = False
+            while attribute_end >= 0 and tokens[attribute_end] == "]":
+                start = group_starts.get(attribute_end, 0)
+                if start == 0 or tokens[start - 1] != "#":
+                    break
+                if tokens[start + 1:attribute_end] == ["non_exhaustive"]:
+                    marked = True
+                    break
+                attribute_end = start - 2
+            if not marked:
+                line = source.count("\n", 0, lexed[index][1]) + 1
+                errors.append(f"{path}:{line}: {name} must carry #[non_exhaustive]")
+        for name in names:
+            if name not in found:
+                errors.append(f"{path}: missing hardened public struct {name}")
+
+
+PRIVATE_API_DEPENDENCIES = {"notify", "slotmap"}
+
+
+def rust_decl_end(tokens: list[str], groups: dict[int, int], start: int, stops: set[str]) -> int:
+    """Find an item delimiter outside Rust token groups and generic arguments."""
+    angles = 0
+    index = start
+    while index < len(tokens):
+        token = tokens[index]
+        if angles == 0 and token in stops:
+            break
+        if token == "<":
+            angles += 1
+        elif token == ">" and angles and tokens[index - 1] != "-":
+            angles -= 1
+        index = groups.get(index, index) + 1
+    return index
+
+
+def private_api_imports(tokens: list[str], groups: dict[int, int]) -> dict[str, tuple[str, bool]]:
+    """Find direct imports of private dependency paths, including grouped aliases."""
+    aliases = {}
+
+    def visit(start: int, end: int, dependency: str | None = None, leaf: str = "") -> None:
+        parts = tokens[start:end]
+        if not parts:
+            return
+        if parts[0] == "::":
+            start += 1
+            parts = parts[1:]
+        if parts[0] == "{":
+            index = start + 1
+            while index < end - 1:
+                stop = rust_decl_end(tokens, groups, index, {",", "}"})
+                visit(index, stop, dependency, leaf)
+                index = stop + 1
+        elif parts[1:2] == ["::"]:
+            name = parts[0]
+            origin = dependency or (name if name in PRIVATE_API_DEPENDENCIES else None)
+            if origin is not None:
+                visit(start + 2, end, origin, name)
+        elif dependency is not None or parts[0] in PRIVATE_API_DEPENDENCIES:
+            name = parts[0] if parts[0] != "self" else leaf
+            alias = parts[-1] if parts[1:2] == ["as"] else name
+            if alias not in {"_", "*"}:
+                aliases[alias] = (dependency or name, name == (dependency or name))
+
+    for index, token in enumerate(tokens):
+        if token == "use":
+            start = index + 1
+            stop = rust_decl_end(tokens, groups, start, {";", "}"})
+            visit(start, stop)
+    return aliases
+
+
+def public_dependency_uses(source: str) -> Iterator[tuple[int, str]]:
+    """Scan public declarations and re-exports without inspecting function bodies or private fields."""
+    lexed = list(rust_tokens(source))
+    tokens = [token for token, _ in lexed]
+    groups = rust_groups(tokens)
+    aliases = private_api_imports(tokens, groups)
+
+    def referenced(start: int, end: int, reexport: bool) -> set[str]:
+        found = set()
+        for index in range(start, end):
+            name = tokens[index]
+            dependency, module = aliases.get(name, (name, True))
+            if dependency in PRIVATE_API_DEPENDENCIES and (
+                reexport or not module or tokens[index + 1:index + 2] == ["::"]
+            ):
+                found.add(dependency)
+        return found
+
+    def declaration(start: int) -> tuple[int, set[str]]:
+        kind = tokens[start]
+        reexport = kind == "use" or tokens[start:start + 2] == ["extern", "crate"]
+        stops = {";", "}"} if reexport else {"{", "}", ";", ",", ")"}
+        if kind in {"struct", "union"}:
+            stops.add("(")  # Tuple fields have their own visibility.
+        if kind in {"const", "static"} and tokens[start + 1:start + 2] != ["fn"]:
+            stops.add("=")
+        end = rust_decl_end(tokens, groups, start, stops)
+        found = referenced(start, end, reexport)
+        if end in groups and kind == "enum":
+            found.update(referenced(end + 1, groups[end], False))
+        if end in groups and kind == "trait":
+            index = end + 1
+            while index < groups[end]:
+                if tokens[index] in {"fn", "type", "const"}:
+                    index, dependencies = declaration(index)
+                    found.update(dependencies)
+                index = groups.get(index, index) + 1
+        return end, found
+
+    for index, token in enumerate(tokens[:-1]):
+        if token != "pub" or (
+            tokens[index + 1] == "(" and tokens[index + 2:index + 3] in (["crate"], ["in"], ["self"], ["super"])
+        ):
+            continue
+        _, dependencies = declaration(index + 1)
+        for dependency in sorted(dependencies):
+            yield source.count("\n", 0, lexed[index][1]) + 1, dependency
+
+
+def check_public_dependency_types(sources: dict[Path, str], errors: list[str]) -> None:
+    for path, source in sorted(sources.items()):
+        if path.suffix != ".rs" or not path.is_relative_to(ROOT / "crates"):
+            continue
+        if not any(name in source for name in PRIVATE_API_DEPENDENCIES):
+            continue
+        for line, dependency in public_dependency_uses(source):
+            errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: keep {dependency} out of public API declarations")
+
+
 def scan_runtime_file(
     path: Path, source: str, files: set[Path],
     extra_rule: Callable[[list[str], int], str | None] | None = None,
@@ -1579,6 +1744,8 @@ def main() -> int:
     check_taffy_workspace(errors)
     check_official_library_facades(errors)
     legacy_sources = collect_legacy_sources()
+    check_hardened_seams(legacy_sources, errors)
+    check_public_dependency_types(legacy_sources, errors)
     check_no_legacy_artifacts(legacy_sources, errors)
     check_no_legacy_dsl(legacy_sources, errors)
     check_compiled_abi_sources(legacy_sources, errors)

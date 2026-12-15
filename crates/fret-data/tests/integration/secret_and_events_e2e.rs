@@ -48,10 +48,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                actions: &["reported"],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_actions(&["reported"]),
         )
         .expect("mount bare emit bundle");
     let btn = tree.find_by_key(mounted.root(), "btn").unwrap();
@@ -129,10 +126,7 @@ fn action_direction_uses_the_presentation_override_and_explicit_node_direction()
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                actions: &["direction"],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_actions(&["direction"]),
         )
         .unwrap();
     let viewport = ViewportMetrics::new([120.0, 80.0]);
@@ -199,10 +193,7 @@ fn localizer_revision_reaches_actions_in_the_same_publication_as_layout() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                actions: &["direction"],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_actions(&["direction"]),
         )
         .unwrap();
     let pass = || LayoutPass::new(ViewportMetrics::new([120.0, 80.0]));
@@ -281,11 +272,9 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                actions: &["snapshot"],
-                environment: Some(env),
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_actions(&["snapshot"])
+                .with_environment(env),
         )
         .expect("mount event VM bundle");
     let go = tree.find_by_key(mounted.root(), "go").unwrap();
@@ -436,11 +425,9 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[ext_token],
-                actions: &["submit_login"],
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[ext_token])
+                .with_actions(&["submit_login"]),
         )
         .expect("mount secret lifecycle bundle");
     tree.layout(LayoutPass::new(ViewportMetrics::new([320.0, 240.0])));

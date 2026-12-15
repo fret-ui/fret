@@ -744,13 +744,9 @@ impl CurveRenderer {
         });
         let curve = renderer.register_material(
             "pie.graph.curve",
-            fret_wgpu::MaterialDesc {
-                target,
-                pipeline,
-                shader_clipped: true,
-                batchable: true,
-                extra_layouts: [None; 3],
-            },
+            fret_wgpu::MaterialDesc::new(target, pipeline)
+                .with_shader_clipping(true)
+                .with_batching(true),
         );
         if let Some(error) = pollster::block_on(validation.pop()) {
             panic!("PIE analytic curve pipeline: {error}");

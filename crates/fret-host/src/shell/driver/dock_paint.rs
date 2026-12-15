@@ -681,12 +681,11 @@ fn dock_focus_rings_stay_out_of_the_neighbor_and_tab_header() {
     let mut focus = DrawList::new();
     let control = Rect::new(4.0, 1.0, 19.0, 16.0);
     focus.push(DrawCmd::PushClip(ClipShape::rect(control)));
-    let decoration = focus.push_decoration(&QuadDecoration {
-        ring_color: Color::WHITE,
-        ring_width: 3.0,
-        ring_offset: 1.0,
-        ..Default::default()
-    });
+    let mut ring = QuadDecoration::default();
+    ring.ring_color = Color::WHITE;
+    ring.ring_width = 3.0;
+    ring.ring_offset = 1.0;
+    let decoration = focus.push_decoration(&ring);
     focus.push_quad(
         control,
         Color::BLACK,

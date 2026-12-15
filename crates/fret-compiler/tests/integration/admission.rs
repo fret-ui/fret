@@ -29,10 +29,9 @@ fn check(height: u32, lints: &str, profile: MountProfile) -> CompileOutput {
         &fs,
         "patch",
         None,
-        &CompileOptions {
-            mount_profile: profile,
-            pack_mod: true,
-        },
+        &CompileOptions::default()
+            .with_mount_profile(profile)
+            .with_pack_mod(true),
     )
 }
 
@@ -74,17 +73,13 @@ fn mod_admission_declares_the_decoded_asset_bound_and_obeys_tighter_limits() {
 
     for (profile, diagnostic) in [
         (
-            MountProfile {
-                max_texture_dimension: 1024,
-                ..default
-            },
+            default.with(|profile| profile.max_texture_dimension = 1024),
             "E606",
         ),
         (
-            MountProfile {
-                max_mod_texture_atlas_bytes: derived.texture_atlas_bytes - 1,
-                ..default
-            },
+            default.with(|profile| {
+                profile.max_mod_texture_atlas_bytes = derived.texture_atlas_bytes - 1
+            }),
             "W603",
         ),
     ] {
@@ -120,10 +115,8 @@ fn mod_quota_lint_uses_default_quota_at_all_manifest_levels() {
         let output = check(
             1700,
             &lints,
-            MountProfile {
-                max_mod_texture_atlas_bytes: 32 * 1024 * 1024,
-                ..MountProfile::default()
-            },
+            MountProfile::default()
+                .with(|profile| profile.max_mod_texture_atlas_bytes = 32 * 1024 * 1024),
         );
         assert_eq!(
             output

@@ -40,11 +40,9 @@ fn bundle_reload_keeps_generated_handles_and_compatible_state_live() {
     assert_eq!(model.sync_to_store(&mut store), Ok(2));
 
     let externs = bindings.paths.extern_paths();
-    let options = BundleMountOptions {
-        extern_paths: &externs,
-        host_schema_hash: Some(generated::HOST_SCHEMA_HASH),
-        ..Default::default()
-    };
+    let options = BundleMountOptions::default()
+        .with_extern_paths(&externs)
+        .with(|options| options.host_schema_hash = Some(generated::HOST_SCHEMA_HASH));
     let mut mount = original
         .mount(generated::Entries::MAIN, &mut tree, &mut store, options)
         .unwrap();

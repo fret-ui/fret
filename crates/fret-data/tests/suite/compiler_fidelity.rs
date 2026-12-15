@@ -350,10 +350,8 @@ export component Main() {
     let mut store = DataStore::new();
     let title = store.path("host.title");
     assert!(store.set(title, UiValue::from("Volume")));
-    let options = BundleMountOptions {
-        extern_paths: &[title],
-        ..Default::default()
-    };
+    let extern_paths = &[title];
+    let options = BundleMountOptions::default().with_extern_paths(extern_paths);
     let mut mount = original
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();

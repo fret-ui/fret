@@ -827,11 +827,9 @@ fn retiring_a_seat_discards_queued_and_future_focus_requests_for_its_old_route()
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                presentation_seat: seat,
-                extern_paths: &[sequence],
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with(|options| options.presentation_seat = seat)
+                .with_extern_paths(&[sequence]),
         )
         .unwrap();
     let root = mount.root();

@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use self::{
     path::{
-        MAX_ASSET_BYTES, MAX_JSON_BYTES, join, package_path, portable_path, read_file,
+        MAX_ASSET_BYTES, MAX_REGISTRY_METADATA_BYTES, join, package_path, portable_path, read_file,
         relative_output,
     },
     projections::{capture, generation_directory, package_tree, projection_source, read_import},
@@ -426,8 +426,8 @@ fn install_in(
     {
         lock_after.clone_from(before);
     }
-    if lock_after.len() > MAX_JSON_BYTES {
-        return Err(format!("registry lock exceeds {MAX_JSON_BYTES} bytes").into());
+    if lock_after.len() > MAX_REGISTRY_METADATA_BYTES {
+        return Err(format!("registry lock exceeds {MAX_REGISTRY_METADATA_BYTES} bytes").into());
     }
     report.lock_changed = lock_before.as_ref() != Some(&lock_after);
     if report.lock_changed || !writes.is_empty() {
@@ -519,7 +519,7 @@ struct LockIndex {
 
 pub(super) fn read_lock(root: &PinnedDirectory) -> CliResult<Option<Vec<u8>>> {
     root.verify()?;
-    let before = read_file(root.path(), FRET_LOCK_FILE, MAX_JSON_BYTES)?;
+    let before = read_file(root.path(), FRET_LOCK_FILE, MAX_REGISTRY_METADATA_BYTES)?;
     root.verify()?;
     Ok(before)
 }

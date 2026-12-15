@@ -48,10 +48,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[path],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[path]),
         )
         .unwrap();
     for (handle, text) in [
@@ -202,11 +199,9 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[pulse],
-                actions: &["completed"],
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[pulse])
+                .with_actions(&["completed"]),
         )
         .unwrap();
     let actor = mounted.named_node("actor").unwrap();

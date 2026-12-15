@@ -637,10 +637,7 @@ fn rounded_hit_and_transformed_custom_shape_share_pointer_routing() {
             .dispatch(
                 root,
                 PointerPhase::Down(primary).at(mouse, miss),
-                fret_core::DispatchOptions {
-                    hit_filter: Some(&ring),
-                    ..Default::default()
-                }
+                fret_core::DispatchOptions::default().with_hit_filter(&ring)
             )
             .consumed
     );
@@ -649,10 +646,7 @@ fn rounded_hit_and_transformed_custom_shape_share_pointer_routing() {
             tree.dispatch(
                 root,
                 phase.at(mouse, hit),
-                fret_core::DispatchOptions {
-                    hit_filter: Some(&ring),
-                    ..Default::default()
-                }
+                fret_core::DispatchOptions::default().with_hit_filter(&ring)
             )
             .target,
             Some(circle)

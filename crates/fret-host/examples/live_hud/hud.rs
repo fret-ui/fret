@@ -338,10 +338,7 @@ impl Hud {
             } => {
                 self.toggle_inspector()?;
                 return Ok((
-                    InputResponse {
-                        consumed: true,
-                        ..Default::default()
-                    },
+                    InputResponse::default().with(|response| response.consumed = true),
                     None,
                 ));
             }
@@ -351,10 +348,7 @@ impl Hud {
         self.controls.sample_timer_time(&self.tree, monotonic_ns);
         let _ = self.tree.resolve_keymap_deadlines();
         let pending = self.drain_actions(now)?;
-        let consumed = InputResponse {
-            consumed: true,
-            ..Default::default()
-        };
+        let consumed = InputResponse::default().with(|response| response.consumed = true);
         if let InputEvent::KeyDown { stroke, repeat } = &event
             && !stroke.modifiers.ctrl
             && !stroke.modifiers.meta

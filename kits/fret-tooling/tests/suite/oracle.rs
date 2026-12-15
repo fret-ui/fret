@@ -863,11 +863,10 @@ fn focus_within_ring_crosses_ancestor_clip_but_stops_at_surface() {
     tree.node_mut(group)
         .unwrap()
         .edit_style(|style| {
-            style.decoration = Some(QuadDecoration {
-                ring_width: 3.0,
-                ring_color: Color::WHITE,
-                ..Default::default()
-            });
+            style.decoration = Some(QuadDecoration::default().with(|decoration| {
+                decoration.ring_width = 3.0;
+                decoration.ring_color = Color::WHITE;
+            }));
         })
         .unwrap();
     let mut paint = PaintCache::new();
@@ -962,12 +961,11 @@ fn text_scale_overlay_focus_distinguishes_missing_complete_and_partial_rings() {
         if let Some(clip) = clip {
             focused.push(DrawCmd::PushClip(ClipShape::rect(clip)));
         }
-        let decoration = focused.push_decoration(&QuadDecoration {
-            ring_width: 2.0,
-            ring_offset: 1.0,
-            ring_color: Color::WHITE,
-            ..Default::default()
-        });
+        let decoration = focused.push_decoration(&QuadDecoration::default().with(|decoration| {
+            decoration.ring_width = 2.0;
+            decoration.ring_offset = 1.0;
+            decoration.ring_color = Color::WHITE;
+        }));
         focused.push_quad(
             editor_bounds,
             Color::from_srgb8(24, 24, 28, 255),
@@ -1125,12 +1123,11 @@ fn set_focus_ring_offset(tree: &mut UiTree, node: NodeId, ring_offset: f32) {
     tree.node_mut(node)
         .unwrap()
         .edit_style(|style| {
-            style.decoration = Some(QuadDecoration {
-                ring_width: 2.0,
-                ring_color: Color::WHITE,
-                ring_offset,
-                ..Default::default()
-            });
+            style.decoration = Some(QuadDecoration::default().with(|decoration| {
+                decoration.ring_width = 2.0;
+                decoration.ring_color = Color::WHITE;
+                decoration.ring_offset = ring_offset;
+            }));
         })
         .unwrap();
 }

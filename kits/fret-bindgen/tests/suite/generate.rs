@@ -24,10 +24,7 @@ use generated::bindings::{
 const SOURCE: &str = include_str!("../fixtures/hud.fret");
 
 fn fixture_options() -> Options {
-    let mut options = Options {
-        module: Some("bindings".into()),
-        ..Options::default()
-    };
+    let mut options = Options::default().with(|options| options.module = Some("bindings".into()));
     for (key, ty) in [
         ("player.level", "crate::Level"),
         ("player.score", "::core::primitive::i32"),
@@ -75,12 +72,10 @@ fn generated_handles_bind_the_compiled_runtime_paths_and_action_ids() {
             Entries::HUD,
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &bindings.paths.extern_paths(),
-                actions: HOST_ACTION_NAMES,
-                host_schema_hash: Some(HOST_SCHEMA_HASH),
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&bindings.paths.extern_paths())
+                .with_actions(HOST_ACTION_NAMES)
+                .with(|options| options.host_schema_hash = Some(HOST_SCHEMA_HASH)),
         )
         .unwrap();
     assert_eq!(
@@ -134,12 +129,10 @@ fn top_level_length_checks_store_reads_and_host_writes() {
                         Entries::HUD,
                         &mut tree,
                         &mut store,
-                        BundleMountOptions {
-                            extern_paths: &bindings.paths.extern_paths(),
-                            actions: HOST_ACTION_NAMES,
-                            host_schema_hash: Some(HOST_SCHEMA_HASH),
-                            ..Default::default()
-                        },
+                        BundleMountOptions::default()
+                            .with_extern_paths(&bindings.paths.extern_paths())
+                            .with_actions(HOST_ACTION_NAMES)
+                            .with(|options| options.host_schema_hash = Some(HOST_SCHEMA_HASH)),
                     )
                     .unwrap(),
             );

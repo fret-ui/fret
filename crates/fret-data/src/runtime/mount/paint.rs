@@ -370,82 +370,71 @@ fn span_style(
         range,
         ..TextSpan::default()
     };
-    for value in span.style.into_iter().flatten() {
-        use rich_span_fields as fields;
-        if value.len() == Some(fields::CANONICAL_LEN) {
-            if let Some(color) = value.field(fields::COLOR).and_then(vm::ValueRef::as_color) {
-                style.color = Some(color);
-            }
-            if let Some(family) = value
-                .field(fields::FONT_FAMILY)
-                .and_then(vm::ValueRef::as_text)
-                .and_then(|text| text.resolve(tree, bundle.text_bytes()))
-            {
-                style.font_family = Some(family.into());
-            }
-            if let Some(lang) = value
-                .field(fields::LANG)
-                .and_then(vm::ValueRef::as_text)
-                .and_then(|text| text.resolve(tree, bundle.text_bytes()))
-            {
-                style.lang = Some(lang.into());
-            }
-            if let Some(numeric) = value
-                .field(fields::FONT_NUMERIC)
-                .and_then(vm::ValueRef::as_u64)
-                .and_then(FontNumericKeyword::from_hash)
-            {
-                let tabular = u16::from(numeric == FontNumericKeyword::Tabular);
-                style.font_features = Some(
-                    [(*b"tnum", tabular), (*b"pnum", 1 - tabular)]
-                        .into_iter()
-                        .collect(),
-                );
-            }
-            if let Some(size) = value
-                .field(fields::FONT_SIZE)
-                .and_then(vm::ValueRef::as_length)
-                .and_then(|length| units.for_font().pixels(length))
-            {
-                style.size = Some(size.max(1.0));
-            }
-            if let Some(slant) = value
-                .field(fields::FONT_STYLE)
-                .and_then(vm::ValueRef::as_u64)
-                .and_then(FontStyleKeyword::from_hash)
-            {
-                style.font_style = Some(match slant {
-                    FontStyleKeyword::Normal => FontStyle::Normal,
-                    FontStyleKeyword::Italic => FontStyle::Italic,
-                });
-            }
-            if let Some(weight) = value.field(fields::FONT_WEIGHT).and_then(span_weight) {
-                style.weight = Some(weight);
-            }
-            if let Some(spacing) = value
-                .field(fields::LETTER_SPACING)
-                .and_then(vm::ValueRef::as_length)
-                .and_then(|length| units.for_font().pixels(length))
-            {
-                style.letter_spacing = Some(spacing);
-            }
-        } else if let Some(count) = value.len() {
-            for field in (0..count).filter_map(|index| value.field(index)) {
-                legacy_span_style(&mut style, field);
-            }
-        } else {
-            legacy_span_style(&mut style, value);
+    use rich_span_fields as fields;
+    for value in span
+        .style
+        .into_iter()
+        .flatten()
+        .filter(|value| value.len() == Some(fields::CANONICAL_LEN))
+    {
+        if let Some(color) = value.field(fields::COLOR).and_then(vm::ValueRef::as_color) {
+            style.color = Some(color);
+        }
+        if let Some(family) = value
+            .field(fields::FONT_FAMILY)
+            .and_then(vm::ValueRef::as_text)
+            .and_then(|text| text.resolve(tree, bundle.text_bytes()))
+        {
+            style.font_family = Some(family.into());
+        }
+        if let Some(lang) = value
+            .field(fields::LANG)
+            .and_then(vm::ValueRef::as_text)
+            .and_then(|text| text.resolve(tree, bundle.text_bytes()))
+        {
+            style.lang = Some(lang.into());
+        }
+        if let Some(numeric) = value
+            .field(fields::FONT_NUMERIC)
+            .and_then(vm::ValueRef::as_u64)
+            .and_then(FontNumericKeyword::from_hash)
+        {
+            let tabular = u16::from(numeric == FontNumericKeyword::Tabular);
+            style.font_features = Some(
+                [(*b"tnum", tabular), (*b"pnum", 1 - tabular)]
+                    .into_iter()
+                    .collect(),
+            );
+        }
+        if let Some(size) = value
+            .field(fields::FONT_SIZE)
+            .and_then(vm::ValueRef::as_length)
+            .and_then(|length| units.for_font().pixels(length))
+        {
+            style.size = Some(size.max(1.0));
+        }
+        if let Some(slant) = value
+            .field(fields::FONT_STYLE)
+            .and_then(vm::ValueRef::as_u64)
+            .and_then(FontStyleKeyword::from_hash)
+        {
+            style.font_style = Some(match slant {
+                FontStyleKeyword::Normal => FontStyle::Normal,
+                FontStyleKeyword::Italic => FontStyle::Italic,
+            });
+        }
+        if let Some(weight) = value.field(fields::FONT_WEIGHT).and_then(span_weight) {
+            style.weight = Some(weight);
+        }
+        if let Some(spacing) = value
+            .field(fields::LETTER_SPACING)
+            .and_then(vm::ValueRef::as_length)
+            .and_then(|length| units.for_font().pixels(length))
+        {
+            style.letter_spacing = Some(spacing);
         }
     }
     style
-}
-
-fn legacy_span_style(style: &mut TextSpan, value: vm::ValueRef<'_>) {
-    if let Some(color) = value.as_color() {
-        style.color = Some(color);
-    } else if let Some(weight) = span_weight(value) {
-        style.weight = Some(weight);
-    }
 }
 
 fn span_weight(value: vm::ValueRef<'_>) -> Option<FontWeight> {

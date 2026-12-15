@@ -9,12 +9,11 @@ async fn renamed_bindgen_fields_and_actions_navigate_in_both_directions() {
         .replace("\r\n", "\n");
     let generated = generate(
         &parse_blueprint(&source).unwrap(),
-        &Options {
-            module: Some("hud".into()),
-            path_names: [("hud.energy".into(), "power_level".into())].into(),
-            action_names: [("hud.confirm".into(), "accept".into())].into(),
-            ..Options::default()
-        },
+        &Options::default().with(|options| {
+            options.module = Some("hud".into());
+            options.path_names = [("hud.energy".into(), "power_level".into())].into();
+            options.action_names = [("hud.confirm".into(), "accept".into())].into();
+        }),
     )
     .unwrap();
     let fret_path = root.join("hud.fret");

@@ -1,8 +1,9 @@
 use crate::records;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::fmt::Debug;
+use std::fmt::{self, Debug};
 use std::fs::{self, File};
 use std::io::{self, Read};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -29,6 +30,29 @@ const MAX_WATCH_PATHS: usize = 256;
 const WATCH_OVERFLOW: u8 = 1;
 const WATCH_ERROR_DROPPED: u8 = 2;
 
+/// An error reported by the native filesystem watcher.
+#[derive(Debug)]
+pub struct WatchError(notify::Error);
+
+impl fmt::Display for WatchError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, formatter)
+    }
+}
+
+impl std::error::Error for WatchError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.source()
+    }
+}
+
+#[doc(hidden)]
+impl From<notify::Error> for WatchError {
+    fn from(error: notify::Error) -> Self {
+        Self(error)
+    }
+}
+
 records! {
     /// Failure to open or watch an asset directory.
     #[derive(Debug, Error)]
@@ -41,16 +65,17 @@ records! {
         #[error("asset retry timer: {0}")]
         RetryTimer(io::Error),
         #[error(transparent)]
-        Watch(#[from] notify::Error),
+        Watch(#[from] WatchError),
     }
 
     /// Changes to fetched assets and any filesystem watcher errors seen during this poll.
     #[derive(Debug, Default)]
+    #[non_exhaustive]
     pub struct AssetChanges {
         pub changed: Vec<AssetUri>,
         /// Queries whose direct child names or availability changed.
         pub directories: Vec<AssetDirectory>,
-        pub errors: Vec<notify::Error>,
+        pub errors: Vec<WatchError>,
     }
 }
 
@@ -69,7 +94,17 @@ impl Wake {
 
     fn request(&self) {
         if !self.queued.swap(true, Ordering::AcqRel) {
-            self.call.lock().unwrap_or_else(|error| error.into_inner())();
+            let result = {
+                let call = self.call.lock().unwrap_or_else(|error| error.into_inner());
+                catch_unwind(AssertUnwindSafe(&*call))
+            };
+            if let Err(payload) = result {
+                self.begin_poll();
+                // A custom panic payload may also panic in its destructor.
+                if let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
+                    std::mem::forget(payload);
+                }
+            }
         }
     }
 
@@ -660,7 +695,7 @@ pub struct FsAssetProvider {
     // Seed new cache entries above every published revision, including evicted entries.
     revision_watermark: u64,
     changed: BTreeSet<AssetUri>,
-    watch_errors: Vec<notify::Error>,
+    watch_errors: Vec<WatchError>,
 }
 
 trait AssetWatcher: Watcher + Send + Debug {}
@@ -730,7 +765,8 @@ impl FsAssetProvider {
         let wake = Arc::clone(&self.wake);
         self.atomic_save = Some(
             atomic_save::AtomicSaveWatch::new(&self.root, move || wake.request())
-                .map_err(notify::Error::io)?,
+                .map_err(notify::Error::io)
+                .map_err(WatchError::from)?,
         );
         Ok(())
     }
@@ -752,7 +788,7 @@ impl FsAssetProvider {
                 Config::default(),
             ) {
                 Err(FsAssetError::Watch(error))
-                    if matches!(error.kind, notify::ErrorKind::WatchStartFailed) =>
+                    if matches!(error.0.kind, notify::ErrorKind::WatchStartFailed) =>
                 {
                     let config = Config::default()
                         .with_poll_interval(Duration::from_millis(500))
@@ -808,8 +844,11 @@ impl FsAssetProvider {
                 queue_watch_event(&send, &overflow, &watcher_wake, result);
             },
             config,
-        )?;
-        watcher.watch(&root, RecursiveMode::Recursive)?;
+        )
+        .map_err(WatchError::from)?;
+        watcher
+            .watch(&root, RecursiveMode::Recursive)
+            .map_err(WatchError::from)?;
         let timer = RetryTimer::new(Arc::clone(&wake)).map_err(FsAssetError::RetryTimer)?;
         Ok(Self {
             watcher: Box::new(watcher),
@@ -848,7 +887,9 @@ impl FsAssetProvider {
             return Ok(());
         }
         if !root.starts_with(&self.root) && !self.packages.values().any(|path| *path == root) {
-            self.watcher.watch(&root, RecursiveMode::Recursive)?;
+            self.watcher
+                .watch(&root, RecursiveMode::Recursive)
+                .map_err(WatchError::from)?;
         }
         if package_roots != self.package_roots {
             self.invalidate_changed_boundaries(&package_roots);
@@ -859,7 +900,7 @@ impl FsAssetProvider {
             && !self.packages.values().any(|path| *path == old)
             && let Err(error) = self.watcher.unwatch(&old)
         {
-            self.watch_errors.push(error);
+            self.watch_errors.push(error.into());
         }
         let now = Instant::now();
         for (uri, asset) in &mut self.assets {
@@ -1001,9 +1042,12 @@ impl FsAssetProvider {
         let overflow = self.watch_overflow.swap(0, Ordering::AcqRel);
         let mut rescan = overflow != 0;
         if overflow & WATCH_ERROR_DROPPED != 0 {
-            errors.push(notify::Error::generic(
-                "Asset watcher errors were dropped because the event queue was full",
-            ));
+            errors.push(
+                notify::Error::generic(
+                    "Asset watcher errors were dropped because the event queue was full",
+                )
+                .into(),
+            );
         }
         #[cfg(target_os = "macos")]
         if let Some(watch) = &self.atomic_save
@@ -1030,7 +1074,7 @@ impl FsAssetProvider {
                 }
                 Err(error) => {
                     rescan = true;
-                    errors.push(error);
+                    errors.push(error.into());
                 }
             }
         }

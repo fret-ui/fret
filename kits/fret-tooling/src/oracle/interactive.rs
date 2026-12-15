@@ -2325,12 +2325,11 @@ mod tests {
 
         // 2. High-contrast focus ring -> Enforced Pass.
         let mut focused = DrawList::new();
-        let ring = focused.push_decoration(&QuadDecoration {
-            ring_width: 2.0,
-            ring_offset: 1.0,
-            ring_color: Color::WHITE,
-            ..Default::default()
-        });
+        let ring = focused.push_decoration(&QuadDecoration::default().with(|decoration| {
+            decoration.ring_width = 2.0;
+            decoration.ring_offset = 1.0;
+            decoration.ring_color = Color::WHITE;
+        }));
         focused.push_quad(
             Rect::new(0.0, 0.0, 80.0, 32.0),
             Color::from_srgb8(24, 24, 28, 255),
@@ -2605,12 +2604,11 @@ mod tests {
         clipped_ring.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
             200.0, 80.0, 30.0, 30.0,
         ))));
-        let ring = clipped_ring.push_decoration(&QuadDecoration {
-            ring_width: 2.0,
-            ring_offset: 2.0,
-            ring_color: Color::WHITE,
-            ..Default::default()
-        });
+        let ring = clipped_ring.push_decoration(&QuadDecoration::default().with(|decoration| {
+            decoration.ring_width = 2.0;
+            decoration.ring_offset = 2.0;
+            decoration.ring_color = Color::WHITE;
+        }));
         clipped_ring.push_quad(
             Rect::new(0.0, 0.0, 80.0, 32.0),
             Color::from_srgb8(24, 24, 28, 255),
@@ -2663,12 +2661,11 @@ mod tests {
 
         // 3. Opaque later quad covering focus ring -> Enforced Fail.
         let mut occluded = DrawList::new();
-        let ring = occluded.push_decoration(&QuadDecoration {
-            ring_width: 2.0,
-            ring_offset: 1.0,
-            ring_color: Color::WHITE,
-            ..Default::default()
-        });
+        let ring = occluded.push_decoration(&QuadDecoration::default().with(|decoration| {
+            decoration.ring_width = 2.0;
+            decoration.ring_offset = 1.0;
+            decoration.ring_color = Color::WHITE;
+        }));
         occluded.push_quad(
             Rect::new(0.0, 0.0, 80.0, 32.0),
             Color::from_srgb8(24, 24, 28, 255),
@@ -2701,12 +2698,11 @@ mod tests {
 
         // 4. Translucent later quad over focus ring -> NeedsReview.
         let mut translucent = DrawList::new();
-        let ring = translucent.push_decoration(&QuadDecoration {
-            ring_width: 2.0,
-            ring_offset: 1.0,
-            ring_color: Color::WHITE,
-            ..Default::default()
-        });
+        let ring = translucent.push_decoration(&QuadDecoration::default().with(|decoration| {
+            decoration.ring_width = 2.0;
+            decoration.ring_offset = 1.0;
+            decoration.ring_color = Color::WHITE;
+        }));
         translucent.push_quad(
             Rect::new(0.0, 0.0, 80.0, 32.0),
             Color::from_srgb8(24, 24, 28, 255),
@@ -2742,12 +2738,11 @@ mod tests {
         poly_list.push_clip_polygon(
             ClipPolygon::new(&[[0.0, 0.0], [100.0, 0.0], [100.0, 50.0], [0.0, 50.0]]).unwrap(),
         );
-        let ring = poly_list.push_decoration(&QuadDecoration {
-            ring_width: 2.0,
-            ring_offset: 1.0,
-            ring_color: Color::WHITE,
-            ..Default::default()
-        });
+        let ring = poly_list.push_decoration(&QuadDecoration::default().with(|decoration| {
+            decoration.ring_width = 2.0;
+            decoration.ring_offset = 1.0;
+            decoration.ring_color = Color::WHITE;
+        }));
         poly_list.push_quad(
             Rect::new(0.0, 0.0, 80.0, 32.0),
             Color::from_srgb8(24, 24, 28, 255),

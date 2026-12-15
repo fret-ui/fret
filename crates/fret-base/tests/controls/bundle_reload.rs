@@ -52,15 +52,15 @@ impl Scene {
                 "Main",
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    tags: CONTROL_TAGS,
-                    extern_paths: &paths,
-                    capture_properties: true,
-                    host_schema_hash: bundle.host_schema_hash(),
-                    sandbox: policy,
-                    namespace,
-                    ..Default::default()
-                },
+                BundleMountOptions::default()
+                    .with_tags(CONTROL_TAGS)
+                    .with_extern_paths(&paths)
+                    .with(|options| {
+                        options.capture_properties = true;
+                        options.host_schema_hash = bundle.host_schema_hash();
+                        options.sandbox = policy;
+                        options.namespace = namespace;
+                    }),
             )
             .unwrap();
         base.attach_bundle(&mut tree, &mut store, &mount).unwrap();
@@ -124,13 +124,13 @@ impl Scene {
             &mut self.mount,
             &load(bytes),
             "Main",
-            BundleMountOptions {
-                tags,
-                extern_paths: &self.paths,
-                capture_properties: true,
-                sandbox: policy,
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_tags(tags)
+                .with_extern_paths(&self.paths)
+                .with(|options| {
+                    options.capture_properties = true;
+                    options.sandbox = policy;
+                }),
         )
     }
 
@@ -186,13 +186,11 @@ fn rejected_entry_arguments_preserve_controls_focus_and_draft() {
             &mut scene.mount,
             &load(PAINT),
             "Main",
-            BundleMountOptions {
-                tags: CONTROL_TAGS,
-                extern_paths: &scene.paths,
-                capture_properties: true,
-                parameters: &[("titel", "Inspector".into())],
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_tags(CONTROL_TAGS)
+                .with_extern_paths(&scene.paths)
+                .with(|options| options.capture_properties = true)
+                .with_parameters(&[("titel", "Inspector".into())]),
         )
         .unwrap_err();
     assert!(matches!(error, BundleError::EntryParameter {
@@ -407,12 +405,11 @@ fn reload_preserves_the_closing_layer_snapshot_and_restores_focus() {
     let (mut tree, mut store, mut base) = (UiTree::new(), DataStore::new(), BaseRuntime::default());
     let open = store.path("open");
     assert!(store.set(open, true.into()));
-    let options = BundleMountOptions {
-        tags: CONTROL_TAGS,
-        extern_paths: &[open],
-        capture_properties: true,
-        ..Default::default()
-    };
+    let extern_paths = &[open];
+    let options = BundleMountOptions::default()
+        .with_tags(CONTROL_TAGS)
+        .with_extern_paths(extern_paths)
+        .with(|options| options.capture_properties = true);
     let mut mount = load(LAYER)
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();
@@ -466,11 +463,10 @@ fn reload_can_attach_an_unattached_bundle_with_settled_outputs() {
     let draft = store.path("draft");
     assert!(store.set(rows, vec![UiValue::I64(1)].into()));
     assert!(store.set(draft, "Original".into()));
-    let options = BundleMountOptions {
-        tags: CONTROL_TAGS,
-        extern_paths: &[rows, draft],
-        ..Default::default()
-    };
+    let extern_paths = &[rows, draft];
+    let options = BundleMountOptions::default()
+        .with_tags(CONTROL_TAGS)
+        .with_extern_paths(extern_paths);
     let mut mount = load(ORIGINAL)
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();

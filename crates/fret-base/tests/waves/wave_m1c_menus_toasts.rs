@@ -537,10 +537,7 @@ fn settled_menubar_corridor_switches_using_the_original_hit_filter() {
                 &mut ui.store,
                 root,
                 mouse_move(point),
-                DispatchOptions {
-                    hit_filter: Some(&filter),
-                    ..Default::default()
-                },
+                DispatchOptions::default().with_hit_filter(&filter),
             );
         }
         assert_eq!(

@@ -195,11 +195,10 @@ export component Main() {
     let viewport = ViewportMetrics::new([240.0, 160.0]);
     let mut environment = SurfaceEnvironment::new(viewport, 96.0, 1.0);
     environment.reduced_motion = Some(true);
-    let options = BundleMountOptions {
-        extern_paths: &[gamepad],
-        environment: Some(environment),
-        ..Default::default()
-    };
+    let extern_paths = &[gamepad];
+    let options = BundleMountOptions::default()
+        .with_extern_paths(extern_paths)
+        .with_environment(environment);
     let mut mounted = bundle
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();
@@ -1007,10 +1006,7 @@ export component Main() {
                 "Main",
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    actions: granted,
-                    ..Default::default()
-                },
+                BundleMountOptions::default().with_actions(granted),
             )
             .unwrap();
         let panel = mounted.named_node("panel").unwrap();

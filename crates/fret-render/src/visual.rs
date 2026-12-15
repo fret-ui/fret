@@ -265,6 +265,7 @@ impl<Stops> GradientData<Stops> {
 
 /// Additional paint on a single quad. Colors include their own alpha before subtree opacity.
 #[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
 pub struct QuadDecoration {
     /// Width of the outer ring in logical pixels. A visible quad's ring is clipped to the surface.
     pub ring_width: f32,
@@ -306,20 +307,36 @@ pub struct QuadDecorationView<'a> {
 }
 
 impl QuadDecoration {
+    /// Configures the decoration before it is stored in a style or draw list.
+    #[must_use]
+    pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
+
     /// Borrows the decoration for frame extraction or backend consumption.
     pub fn as_view(&self) -> QuadDecorationView<'_> {
+        let Self {
+            ring_width,
+            ring_offset,
+            ring_color,
+            shadows,
+            gradient,
+            border_style,
+            border_colors,
+            background_clip,
+        } = self;
         QuadDecorationView {
-            ring_width: self.ring_width,
-            ring_offset: self.ring_offset,
-            ring_color: self.ring_color,
-            shadows: &self.shadows,
-            gradient: self
-                .gradient
+            ring_width: *ring_width,
+            ring_offset: *ring_offset,
+            ring_color: *ring_color,
+            shadows,
+            gradient: gradient
                 .as_ref()
                 .map(|gradient| gradient.map_stops(SmallVec::as_slice)),
-            border_style: self.border_style,
-            border_colors: self.border_colors,
-            background_clip: self.background_clip,
+            border_style: *border_style,
+            border_colors: *border_colors,
+            background_clip: *background_clip,
         }
     }
 }

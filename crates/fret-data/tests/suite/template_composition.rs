@@ -124,10 +124,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[selection],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[selection]),
         )
         .unwrap();
     let picker = mount.named_node("picker").unwrap();
@@ -267,10 +264,7 @@ export component Main() { Wrapper &button() { on activate => emit outer() } }
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                actions: &["leaf", "middle", "outer"],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_actions(&["leaf", "middle", "outer"]),
         )
         .unwrap();
     let button = mount.named_node("button").unwrap();
@@ -327,11 +321,9 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[score, incoming],
-                actions: &["snapshot", "checked", "last"],
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[score, incoming])
+                .with_actions(&["snapshot", "checked", "last"]),
         )
         .unwrap();
     let button = mount.named_node("button").unwrap();
@@ -428,10 +420,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[score, unrelated],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[score, unrelated]),
         )
         .unwrap();
     let [_, editor]: [_; 2] = tree
@@ -500,10 +489,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[position],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[position]),
         )
         .unwrap();
     let [label, button, slider]: [_; 3] = tree
@@ -576,11 +562,9 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[extent],
-                actions: &["child", "projected_call", "slot_inline", "slot_block"],
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with_extern_paths(&[extent])
+                .with_actions(&["child", "projected_call", "slot_inline", "slot_block"]),
         )
         .unwrap();
     let parent = mount.named_node("trigger").unwrap();
@@ -651,10 +635,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[backing, caller],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[backing, caller]),
         )
         .unwrap();
     let child = |name| {

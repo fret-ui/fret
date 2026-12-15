@@ -281,10 +281,10 @@ fn scaled_dashed_borders_use_the_same_local_pixel_period_as_cpu() {
     let output = color_target(&gpu, size, SDR);
     for (scale_y, expected_peaks) in [(2.0, 31), (1.0, 16)] {
         let mut list = DrawList::new();
-        let decoration = list.push_decoration(&QuadDecoration {
-            border_style: BorderStyle::Dashed,
-            ..Default::default()
-        });
+        let decoration = list.push_decoration(
+            &QuadDecoration::default()
+                .with(|decoration| decoration.border_style = BorderStyle::Dashed),
+        );
         list.push_transform(
             glam::Mat4::from_scale(glam::vec3(2.0, scale_y, 1.0)).to_cols_array_2d(),
         );

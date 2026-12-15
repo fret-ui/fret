@@ -43,11 +43,9 @@ fn for_each_mount(source: &str, actions: &[&str], check: impl Fn(&mut Scene)) {
                     "Page",
                     &mut tree,
                     &mut store,
-                    BundleMountOptions {
-                        actions,
-                        tags: CONTROL_TAGS,
-                        ..Default::default()
-                    },
+                    BundleMountOptions::default()
+                        .with_actions(actions)
+                        .with_tags(CONTROL_TAGS),
                 )
                 .unwrap();
             base.attach_bundle(&mut tree, &mut store, &mount).unwrap();

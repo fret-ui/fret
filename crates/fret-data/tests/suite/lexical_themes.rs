@@ -37,10 +37,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[cool],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[cool]),
         )
         .unwrap();
     let swatch = mount.named_node("swatch").unwrap();
@@ -124,10 +121,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &paths,
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&paths),
         )
         .unwrap();
     let [left, right, base] = ["left", "right", "base"].map(|name| mount.named_node(name).unwrap());
@@ -192,10 +186,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[highlight],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[highlight]),
         )
         .unwrap();
     let [surface, popup, opener, panel] =
@@ -269,10 +260,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[contrast],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[contrast]),
         )
         .unwrap();
     let [themed, projected, ordinary] =
@@ -321,10 +309,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[small_screen],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[small_screen]),
         )
         .unwrap();
     let [surface, content] = ["surface", "content"].map(|name| mount.named_node(name).unwrap());
@@ -364,9 +349,9 @@ export component Dense() { col @theme(apply: compact) { Controls() } }
     )
     .unwrap();
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
-    let environment = |scale, high_contrast| SurfaceEnvironment {
-        high_contrast,
-        ..SurfaceEnvironment::new(ViewportMetrics::new([800.0, 600.0]), 1.0, scale)
+    let environment = |scale, high_contrast| {
+        SurfaceEnvironment::new(ViewportMetrics::new([800.0, 600.0]), 1.0, scale)
+            .with(|environment| environment.high_contrast = high_contrast)
     };
     let [mut left, mut right] =
         [("Roomy", 1.0, false), ("Dense", 2.0, true)].map(|(entry, scale, high_contrast)| {
@@ -375,10 +360,8 @@ export component Dense() { col @theme(apply: compact) { Controls() } }
                     entry,
                     &mut tree,
                     &mut store,
-                    BundleMountOptions {
-                        environment: Some(environment(scale, high_contrast)),
-                        ..Default::default()
-                    },
+                    BundleMountOptions::default()
+                        .with_environment(environment(scale, high_contrast)),
                 )
                 .unwrap()
         });
@@ -441,10 +424,8 @@ export component Main() {
         assert!(store.set(rows, UiValue::List(values.into())));
     };
     populate(&mut store, vec![row(1, false), row(2, true)]);
-    let options = BundleMountOptions {
-        extern_paths: &[rows],
-        ..Default::default()
-    };
+    let extern_paths = &[rows];
+    let options = BundleMountOptions::default().with_extern_paths(extern_paths);
     let mut mount = bundle
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();

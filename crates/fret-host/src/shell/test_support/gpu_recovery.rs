@@ -43,15 +43,16 @@ fn shared_device_with_limits(
     })
     .ok()?;
     let required_features = device.features();
-    Some(SharedGpuConfig {
-        instance,
-        adapter,
-        device,
-        queue,
-        required_features,
-        required_limits,
-        errors: Arc::new(DeviceErrorState::default()),
-    })
+    Some(
+        SharedGpuConfig::new(
+            instance,
+            adapter,
+            device,
+            queue,
+            Arc::new(DeviceErrorState::default()),
+        )
+        .with_requirements(required_features, required_limits),
+    )
 }
 
 fn primary_surface() -> HostedSurface {

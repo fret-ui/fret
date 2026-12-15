@@ -872,15 +872,9 @@ fn idle_status_is_coalesced_per_window_without_a_gpu_submission() {
             return;
         }
     };
-    let config = SharedGpuConfig {
-        instance,
-        adapter,
-        required_features: device.features(),
-        required_limits: device.limits(),
-        device,
-        queue,
-        errors: Default::default(),
-    };
+    let (features, limits) = (device.features(), device.limits());
+    let config = SharedGpuConfig::new(instance, adapter, device, queue, Default::default())
+        .with_requirements(features, limits);
     let mut host = HostSession::with_gpu(HostConfig::default(), ui, config).unwrap();
     let ui = &mut host.surfaces.get_mut(&SURFACE).unwrap().0;
     ui.layout(coordinates.surface(), &mut host.text).unwrap();

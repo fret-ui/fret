@@ -509,8 +509,9 @@ publish only a successful validation and patch transaction. [Sandbox ADR](adr/00
 
 ## Custom GPU passes
 
-Register `MaterialDesc { target, pipeline, shader_clipped, batchable, extra_layouts }` with the
-renderer. Use `renderer.material_layout()` at group 0 for globals, instances, and clips. Prefix
+Build the descriptor with `MaterialDesc::new(target, pipeline)`. Set shader clipping, batching, and
+extra layouts with `with_shader_clipping`, `with_batching`, and `with_extra_layouts` before
+registering it. Use `renderer.material_layout()` at group 0 for globals, instances, and clips. Prefix
 your WGSL with `fret_render::QUAD_SHADER_PRELUDE` or the same constant re-exported by
 `fret_wgpu::renderer`. It defines `FretVertex`, `fret_quad_vertex`, and the `fret_material_*`
 payload helpers. Supply up to 64 bytes per custom draw with `DrawList::push_material`.

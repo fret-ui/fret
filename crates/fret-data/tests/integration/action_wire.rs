@@ -246,10 +246,8 @@ export component Main() {
                 "Main",
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    actions: &["bounds", "resize", "batch", "pair", "finished"],
-                    ..Default::default()
-                },
+                BundleMountOptions::default()
+                    .with_actions(&["bounds", "resize", "batch", "pair", "finished"]),
             )
             .unwrap();
         let send = mount.named_node("send").unwrap();
@@ -362,10 +360,7 @@ fn shortcut_and_emit_share_size_projection() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                actions: &["resize", "adjust"],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_actions(&["resize", "adjust"]),
         )
         .unwrap();
     for name in ["resize", "adjust"] {

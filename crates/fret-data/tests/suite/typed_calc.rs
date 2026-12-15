@@ -29,10 +29,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[inset],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[inset]),
         )
         .unwrap();
     let leaf = mount.named_node("leaf").unwrap();
@@ -70,10 +67,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[adjustment],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[adjustment]),
         )
         .unwrap();
     let leaf = mount.named_node("leaf").unwrap();

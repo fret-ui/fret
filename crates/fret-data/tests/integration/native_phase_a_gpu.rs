@@ -41,10 +41,7 @@ fn compiled_mod(overrides: &str) -> Vec<u8> {
         &packages(overrides),
         "overlay",
         None,
-        &CompileOptions {
-            pack_mod: true,
-            ..Default::default()
-        },
+        &CompileOptions::default().with_pack_mod(true),
     );
     compiled
         .fretpak
@@ -58,11 +55,10 @@ fn mount_app(tree: &mut UiTree, store: &mut DataStore, profile: MountProfile) ->
             "Main",
             tree,
             store,
-            BundleMountOptions {
-                package: Some("host"),
-                profile,
-                ..Default::default()
-            },
+            BundleMountOptions::default().with(|options| {
+                options.package = Some("host");
+                options.profile = profile;
+            }),
         )
         .unwrap()
 }
@@ -76,24 +72,17 @@ fn visuals(tree: &UiTree, node: NodeId) -> (f32, f32) {
 fn mod_blur_and_layer_admission_accept_exact_limits() {
     let bytes =
         compiled_mod("part first { backdrop_blur: 7dp }; part second { backdrop_blur: 5dp }");
-    let profile = MountProfile {
-        max_mod_offscreen_layers: 2,
-        max_mod_blur_radius_dp: 7.0,
-        ..Default::default()
-    };
+    let profile = MountProfile::default().with(|profile| {
+        profile.max_mod_offscreen_layers = 2;
+        profile.max_mod_blur_radius_dp = 7.0;
+    });
     for (tight, diagnostic) in [
         (
-            MountProfile {
-                max_mod_offscreen_layers: 1,
-                ..profile
-            },
+            profile.with(|profile| profile.max_mod_offscreen_layers = 1),
             "W603",
         ),
         (
-            MountProfile {
-                max_mod_blur_radius_dp: 6.0,
-                ..profile
-            },
+            profile.with(|profile| profile.max_mod_blur_radius_dp = 6.0),
             "E613",
         ),
     ] {
@@ -122,10 +111,7 @@ fn mod_blur_and_layer_admission_accept_exact_limits() {
 
 #[test]
 fn a_failed_mod_reservation_preserves_prior_layers_and_can_be_retried() {
-    let profile = MountProfile {
-        max_mod_offscreen_layers: 1,
-        ..Default::default()
-    };
+    let profile = MountProfile::default().with(|profile| profile.max_mod_offscreen_layers = 1);
     let archive = |source| ModArchive::from_fretpak(&compiled_mod(source), &profile).unwrap();
     let prior = archive("part first { backdrop_blur: 7dp; opacity: 0.7 }");
     let incoming = archive("part second { backdrop_blur: 5dp; opacity: 0.6 }");

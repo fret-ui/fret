@@ -446,6 +446,76 @@ class SatelliteBoundaryTests(unittest.TestCase):
             )
 
 
+class PublicApiBoundaryTests(unittest.TestCase):
+    def test_dependency_types_in_public_declarations_and_reexports(self):
+        path = check_boundaries.ROOT / "crates/example/src/lib.rs"
+        source = """\
+use {slotmap::{SecondaryMap as Backing, Key}, notify as watcher};
+pub type Rev = ::slotmap::KeyData;
+pub use {std::fmt, notify::{Error as Failure, Event}};
+pub use Backing as Renamed;
+pub struct Config { pub sampler: Box<dyn Fn() -> Result<(), watcher::Error>> }
+pub struct Tuple(pub Backing, notify::Error);
+pub enum Diagnostic { Failure { error: notify::Error }, Key(slotmap::KeyData) }
+pub trait Notifications { fn next(&self) -> watcher::Event; }
+pub fn receive<T>(input: T) where T: Key {}
+pub fn options(key: Option<slotmap /* internal */ ::KeyData>) {}
+"""
+        errors = []
+        check_boundaries.check_public_dependency_types({path: source}, errors)
+        self.assertEqual(errors, [
+            f"crates/example/src/lib.rs:{line}: keep {dep} out of public API declarations"
+            for line, dep in [
+                (2, "slotmap"), (3, "notify"), (4, "slotmap"), (5, "notify"),
+                (6, "slotmap"), (7, "notify"), (7, "slotmap"), (8, "notify"),
+                (9, "slotmap"), (10, "slotmap"),
+            ]
+        ])
+
+    def test_private_storage_and_implementation_details_are_allowed(self):
+        path = check_boundaries.ROOT / "crates/example/src/lib.rs"
+        source = """\
+use slotmap::SecondaryMap;
+// pub use notify::Error;
+pub struct Map(SecondaryMap<Id, u8>);
+pub struct WatchError(notify::Error);
+pub struct Cache { private: slotmap::SlotMap<Id, u8>, pub size: usize }
+pub(crate) fn watch() -> notify::Result<()> { todo!() }
+pub fn public() -> usize { let _ = notify::Error::generic("pub use slotmap::*;"); 1 }
+pub trait Provider { fn name() -> String { format!("{:?}", notify::Error::generic("x")) } }
+impl From<notify::Error> for WatchError { fn from(error: notify::Error) -> Self { Self(error) } }
+"""
+        errors = []
+        check_boundaries.check_public_dependency_types({path: source}, errors)
+        self.assertEqual(errors, [])
+
+    def test_each_seam_requires_its_own_unconditional_attribute(self):
+        path = "crates/example/src/lib.rs"
+        source = """\
+records! {
+    #[non_exhaustive]
+    #[derive(Clone)]
+    pub struct Good { pub value: u32 }
+}
+// #[non_exhaustive]
+#[cfg_attr(feature = "x", non_exhaustive)]
+pub struct Conditional;
+#[non_exhaustive]
+pub enum DifferentKind { A }
+pub struct Plain<'a>(&'a str);
+"""
+        errors = []
+        with patch.object(check_boundaries, "HARDENED_SEAM_STRUCTS", {
+            path: ("Good", "Conditional", "Plain", "DifferentKind"),
+        }):
+            check_boundaries.check_hardened_seams({check_boundaries.ROOT / path: source}, errors)
+        self.assertEqual(errors, [
+            f"{path}:8: Conditional must carry #[non_exhaustive]",
+            f"{path}:11: Plain must carry #[non_exhaustive]",
+            f"{path}: missing hardened public struct DifferentKind",
+        ])
+
+
 class BoundaryReportTests(unittest.TestCase):
     workspaces = {
         "Cargo.toml": check_boundaries.ALLOWED_INTERNAL_DEPS,
@@ -546,13 +616,17 @@ class BoundaryReportTests(unittest.TestCase):
             }
 
         stdout, stderr = StringIO(), StringIO()
+        seam_sources = {
+            check_boundaries.ROOT / path: "\n".join(f"#[non_exhaustive]\npub struct {name};" for name in names)
+            for path, names in check_boundaries.HARDENED_SEAM_STRUCTS.items()
+        }
         with (
             patch.dict(os.environ, {"CARGO_NET_OFFLINE": offline}),
             patch.object(check_boundaries.subprocess, "check_output", side_effect=check_output),
             patch.object(check_boundaries.subprocess, "run", side_effect=run),
             patch.object(check_boundaries, "read_manifest", side_effect=read_manifest),
             patch.object(check_boundaries, "walk_source_roots", return_value=()),
-            patch.object(check_boundaries, "collect_legacy_sources", return_value={}),
+            patch.object(check_boundaries, "collect_legacy_sources", return_value=seam_sources),
             redirect_stdout(stdout), redirect_stderr(stderr),
         ):
             status = check_boundaries.main()

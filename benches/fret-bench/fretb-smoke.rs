@@ -35,10 +35,7 @@ fn main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &extern_paths,
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&extern_paths),
         )
         .unwrap();
     let mut list = DrawList::new();

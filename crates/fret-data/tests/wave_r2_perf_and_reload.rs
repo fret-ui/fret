@@ -80,10 +80,7 @@ export component Main() { col {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[hot],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[hot]),
         )
         .unwrap();
     let signal = mount.named_node("signal").unwrap();
@@ -230,10 +227,7 @@ export component Main() { col &panel {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[open, alternate, rows],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[open, alternate, rows]),
         )
         .unwrap();
     let [panel, before, after] =
@@ -315,10 +309,7 @@ export component Main() { Rows &table(needle: selected) }
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[selected, rows],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[selected, rows]),
         )
         .unwrap();
     let table = mount.named_node("table").unwrap();
@@ -382,10 +373,7 @@ export component Main() { col &panel {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[rows, caption],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[rows, caption]),
         )
         .unwrap();
     let panel = mount.named_node("panel").unwrap();
@@ -450,10 +438,7 @@ export component Main() { col {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[open],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[open]),
         )
         .unwrap();
     let retained = mount.named_node("retained_reader").unwrap();
@@ -501,10 +486,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[detail, popup_open],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[detail, popup_open]),
         )
         .unwrap();
     let popup = mount.named_node("popup").unwrap();
@@ -548,10 +530,7 @@ export component Main() { col {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[count],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[count]),
         )
         .unwrap();
     let counter = mount.named_node("counter").unwrap();
@@ -637,10 +616,7 @@ fn viewport_flush_skips_wide_fixed_pixel_bindings() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[wide],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[wide]),
         )
         .unwrap();
     let environment =
@@ -738,11 +714,12 @@ export component Main() {
         );
         tree.set_pseudo_state(indicator, pseudo, false);
     }
-    let environment = SurfaceEnvironment {
-        high_contrast: true,
-        font_scale: 1.5,
-        ..SurfaceEnvironment::new(ViewportMetrics::new([900.0, 600.0]), 1.5, 2.0)
-    };
+    let environment = SurfaceEnvironment::new(ViewportMetrics::new([900.0, 600.0]), 1.5, 2.0).with(
+        |environment| {
+            environment.high_contrast = true;
+            environment.font_scale = 1.5;
+        },
+    );
     store.set_surface_environment(&tree, root, environment);
     store.set_system_locale(Some("ar"), fret_core::Direction::Rtl);
     mount.flush(&mut tree, &mut store).unwrap();
@@ -782,10 +759,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[bright],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[bright]),
         )
         .unwrap();
     assert!(mount.named_node("label").is_none());
@@ -825,10 +799,8 @@ export component Right() {
     let height = store.path("height");
     assert!(store.set(height, 20_i64.into()));
     store.set_system_locale(Some("en"), Direction::Ltr);
-    let options = BundleMountOptions {
-        extern_paths: &[height],
-        ..Default::default()
-    };
+    let extern_paths = &[height];
+    let options = BundleMountOptions::default().with_extern_paths(extern_paths);
     let mut left = bundle
         .mount("Left", &mut tree, &mut store, options)
         .unwrap();
@@ -977,11 +949,10 @@ export component Main() {
                 "Main",
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    namespace: Some(&namespace),
-                    sandbox: Some(&policy),
-                    ..options
-                }
+                options.with(|options| {
+                    options.namespace = Some(&namespace);
+                    options.sandbox = Some(&policy);
+                })
             )
             .is_err()
     );
@@ -1151,10 +1122,8 @@ export component Main() {
     let second = store.path("second");
     assert!(store.set(first, 0.1.into()));
     assert!(store.set(second, 0.2.into()));
-    let options = BundleMountOptions {
-        extern_paths: &[first, second],
-        ..Default::default()
-    };
+    let extern_paths = &[first, second];
+    let options = BundleMountOptions::default().with_extern_paths(extern_paths);
     let mut mount = old.mount("Main", &mut tree, &mut store, options).unwrap();
     let sample = mount.named_node("sample").unwrap();
     let signal = mount.named_node("signal").unwrap();
@@ -1235,10 +1204,7 @@ export component Main() {
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
     let original = adapters(10);
     let updated = adapters(20);
-    let options = BundleMountOptions {
-        virtual_adapters: Some(&original),
-        ..Default::default()
-    };
+    let options = BundleMountOptions::default().with_virtual_adapters(&original);
     let mut mount = bundle
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();
@@ -1256,10 +1222,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                virtual_adapters: Some(&updated),
-                ..options
-            },
+            options.with_virtual_adapters(&updated),
         )
         .unwrap();
     assert!(occupant.is_live_in(&tree));
@@ -1283,10 +1246,7 @@ export component Main() { frame &surface @material("effect") }
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                materials: &[material],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_materials(&[material]),
         )
         .unwrap();
     let surface = mount.named_node("surface").unwrap();
@@ -1325,10 +1285,8 @@ export component Main() { frame &sample(bg: $Palette.ink, opacity: level) @theme
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
     let level = store.path("level");
     assert!(store.set(level, 0.5.into()));
-    let options = BundleMountOptions {
-        extern_paths: &[level],
-        ..Default::default()
-    };
+    let extern_paths = &[level];
+    let options = BundleMountOptions::default().with_extern_paths(extern_paths);
     let mut mount = good.mount("Main", &mut tree, &mut store, options).unwrap();
     let sample = mount.named_node("sample").unwrap();
     let occupant = tree.occupant_id(sample).unwrap();
@@ -1404,10 +1362,9 @@ fn malformed_headers_and_hashes_allocate_nothing() {
                 "Main",
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    host_schema_hash: Some([0; 16]),
-                    ..Default::default()
-                }
+                BundleMountOptions::default().with(|options| {
+                    options.host_schema_hash = Some([0; 16]);
+                })
             ),
             Err(BundleError::Load(LoadError::BindingOrVersionMismatch))
         ));
@@ -1442,10 +1399,7 @@ export component Main() {
         &fs,
         "patch",
         None,
-        &CompileOptions {
-            pack_mod: true,
-            ..Default::default()
-        },
+        &CompileOptions::default().with_pack_mod(true),
     );
     let archive = ModArchive::from_fretpak(
         &output
@@ -1463,11 +1417,9 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                package: Some("app"),
-                extern_paths: &[alpha],
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with(|options| options.package = Some("app"))
+                .with_extern_paths(&[alpha]),
         )
         .unwrap();
     let card = mount.named_node("card").unwrap();
@@ -1513,10 +1465,7 @@ export component Main() {
         &fs,
         "patch",
         None,
-        &CompileOptions {
-            pack_mod: true,
-            ..Default::default()
-        },
+        &CompileOptions::default().with_pack_mod(true),
     );
     let archive = ModArchive::from_fretpak(
         &output
@@ -1533,10 +1482,7 @@ export component Main() {
     );
     let after = FretBundle::compile_package(&fs, "host", None, &CompileOptions::default()).unwrap();
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
-    let options = BundleMountOptions {
-        package: Some("app"),
-        ..Default::default()
-    };
+    let options = BundleMountOptions::default().with(|options| options.package = Some("app"));
     let mut mount = before
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();
@@ -1622,10 +1568,8 @@ export component Main() {
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
     let show_toast = store.path("show_toast");
     assert!(store.set(show_toast, true.into()));
-    let options = BundleMountOptions {
-        extern_paths: &[show_toast],
-        ..Default::default()
-    };
+    let extern_paths = &[show_toast];
+    let options = BundleMountOptions::default().with_extern_paths(extern_paths);
     let mut mount = before
         .mount("Main", &mut tree, &mut store, options)
         .unwrap();
@@ -1930,10 +1874,8 @@ fn fresh_bundle_sequential_5000_node_reload_and_extern_shared_rom_stay_fast() {
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
     let path = store.path("label");
     assert!(store.set(path, "hello".into()));
-    let ext_opts = BundleMountOptions {
-        extern_paths: &[path],
-        ..BundleMountOptions::default()
-    };
+    let extern_paths = &[path];
+    let ext_opts = BundleMountOptions::default().with_extern_paths(extern_paths);
     let mut ext_mount = ext_a
         .mount("Main", &mut tree, &mut store, ext_opts)
         .unwrap();

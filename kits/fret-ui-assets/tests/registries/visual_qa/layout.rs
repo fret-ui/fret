@@ -174,10 +174,7 @@ export theme square for AppTokens { radius { md = 0dp } }
     );
     let tags = host_tag_names(crate::package_fixtures::standard_tags());
     let tags = tags.iter().map(String::as_str).collect::<Vec<_>>();
-    let options = CompileOptions {
-        pack_mod: true,
-        ..Default::default()
-    };
+    let options = CompileOptions::default().with_pack_mod(true);
     let app = compile_package_with_host_tags(&fs, "host", None, &options, &tags);
     let bundle = FretBundle::from_fretb(
         &app.fretb
@@ -414,11 +411,9 @@ export theme special for Palette { base = 12dp }
             "Main",
             &mut itree,
             &mut istore,
-            BundleMountOptions {
-                package: Some("indirect_host"),
-                schema_names: &["Ui"],
-                ..Default::default()
-            },
+            BundleMountOptions::default()
+                .with(|options| options.package = Some("indirect_host"))
+                .with_schema_names(&["Ui"]),
         )
         .unwrap();
     assert!(
@@ -454,16 +449,14 @@ export theme special for Palette { base = 12dp }
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                package: Some("host"),
-                schema_names: &["AppTokens"],
-                environment: Some(SurfaceEnvironment::new(
+            BundleMountOptions::default()
+                .with(|options| options.package = Some("host"))
+                .with_schema_names(&["AppTokens"])
+                .with_environment(SurfaceEnvironment::new(
                     ViewportMetrics::new([512.0, 384.0]),
                     96.0,
                     1.0,
                 )),
-                ..Default::default()
-            },
         )
         .unwrap();
     let root = mount.root();

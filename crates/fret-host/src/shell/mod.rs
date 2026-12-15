@@ -1274,9 +1274,17 @@ pub enum RedrawPolicy {
 
 /// Schedules this surface and any other surfaces affected by the same application update.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct FrameRequests {
     pub redraw: RedrawPolicy,
     pub siblings: Vec<SurfaceId>,
+}
+
+impl FrameRequests {
+    /// Schedules the current surface and redraws the supplied sibling surfaces.
+    pub fn new(redraw: RedrawPolicy, siblings: Vec<SurfaceId>) -> Self {
+        Self { redraw, siblings }
+    }
 }
 
 /// Distinguishes closing one native window from leaving the entire session.

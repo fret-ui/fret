@@ -51,17 +51,11 @@ pub fn dispatch_cleanup(
         .unwrap_or_default();
     let context = tree.input_context(root, event, device, None);
     if seat.seat != context.seat || !tree.is_seat_stamp_live(seat) {
-        return InputResponse {
-            suppressed: true,
-            ..Default::default()
-        };
+        return InputResponse::default().with(|response| response.suppressed = true);
     }
     if let InputEvent::KeyUp { stroke } = event {
         controls.cancel_intercepted_key_release_for_device(tree, root, seat, device, stroke);
-        return InputResponse {
-            consumed: true,
-            ..Default::default()
-        };
+        return InputResponse::default().with(|response| response.consumed = true);
     }
     if matches!(event, InputEvent::WindowFocus(false)) {
         controls.retire_surface_input_captures(tree, root, false);
@@ -268,13 +262,11 @@ export component Main() {
                 "Main",
                 &mut tree,
                 &mut store,
-                BundleMountOptions {
-                    extern_paths: &[binding],
-                    actions: &["cancelled"],
-                    tags: CONTROL_TAGS,
-                    capture_properties: true,
-                    ..Default::default()
-                },
+                BundleMountOptions::default()
+                    .with_extern_paths(&[binding])
+                    .with_actions(&["cancelled"])
+                    .with_tags(CONTROL_TAGS)
+                    .with(|options| options.capture_properties = true),
             )
             .expect("mount verified bundle");
         controls

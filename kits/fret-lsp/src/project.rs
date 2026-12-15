@@ -15,7 +15,7 @@ use fret_data::{
     schema::{DescriptorCatalog, EngineRegistryPins, EngineSchemaManifest, TypeId},
 };
 use fret_tooling::{
-    ByteSpan, Diagnostic, Source,
+    ByteSpan, Diagnostic, MAX_SOURCE_FILE_BYTES, Source,
     catalog::{ProjectCatalog, ProjectCatalogError},
     check_blueprint, check_error,
     diagnostics::{deprecation_diagnostics, distinct_compiler_diagnostics, projection_diagnostics},
@@ -553,7 +553,7 @@ impl Project {
                     if let Some((_, open)) = overlays.get(path) {
                         return (!open.desynced).then(|| open.source.text().as_bytes().to_vec());
                     }
-                    if let Ok(bytes) = read(boundary, path, 64 * 1024 * 1024) {
+                    if let Ok(bytes) = read(boundary, path, MAX_SOURCE_FILE_BYTES) {
                         return Some(bytes);
                     }
                 }

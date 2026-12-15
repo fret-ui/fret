@@ -7,10 +7,7 @@ const SOURCE: &str = include_str!("../fixtures/symbol_index.fret");
 
 #[test]
 fn index_links_v1_authored_names_to_wrapped_output_and_overrides() {
-    let mut options = Options {
-        module: Some("hud".into()),
-        ..Options::default()
-    };
+    let mut options = Options::default().with(|options| options.module = Some("hud".into()));
     options
         .path_names
         .insert("hud.energy".into(), "power_level".into());

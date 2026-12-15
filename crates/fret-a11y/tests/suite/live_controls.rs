@@ -289,10 +289,7 @@ export component Main() {
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions {
-                extern_paths: &[reading],
-                ..Default::default()
-            },
+            BundleMountOptions::default().with_extern_paths(&[reading]),
         )
         .unwrap();
     let mut base = BaseRuntime::default();
