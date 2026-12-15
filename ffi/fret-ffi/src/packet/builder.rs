@@ -947,7 +947,7 @@ mod parity {
             let record = packet.instances[instance * 8 + 7][2];
             packet.auxiliary[record as usize + 4]
         };
-        assert_eq!(header(1), [8, 1, 2 | 2 << 16, 0]);
+        assert_eq!(header(1), [0, 1, 2 | 2 << 16, 0]);
         assert_eq!(header(2), [0, 1, 2 | 2 << 16, 0]);
     }
 }

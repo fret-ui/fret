@@ -35,7 +35,7 @@ fn background_images_filter_the_base_mip_with_clamp_addressing() {
 }
 
 #[test]
-fn indexed_oklab_clamps_before_blending_translucent_color() {
+fn oklab_gradients_clamp_before_blending_translucent_color() {
     let cpu = assert_matches_cpu(
         "oklab-over-color",
         &fixture::oklab_over_color(),
@@ -46,8 +46,17 @@ fn indexed_oklab_clamps_before_blending_translucent_color() {
     let decoration = cpu[48 * 27 + 24];
     assert_eq!(indexed[3], 255);
     assert_eq!(decoration[3], 255);
+    // Out-of-gamut Oklab midpoints clamp to >= 0 before alpha blending on both paths,
+    // leaving the translucent red backdrop contribution intact (0.5 * 0.25 -> sRGB ~85, +/-1 LSB IGN).
     assert!(
-        indexed[0].saturating_sub(decoration[0]) > 2,
+        indexed
+            .into_iter()
+            .zip(decoration)
+            .all(|(a, b)| a.abs_diff(b) <= 1),
+        "{indexed:?} vs {decoration:?}"
+    );
+    assert!(
+        indexed[0] >= 84 && decoration[0] >= 84,
         "{indexed:?} vs {decoration:?}"
     );
 }

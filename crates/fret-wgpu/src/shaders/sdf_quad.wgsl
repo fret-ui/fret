@@ -302,7 +302,7 @@ fn gradient_fill(base: u32, kind: u32, count: u32, space: u32,
     if space == 1u {
         return vec4<f32>(fret_srgb_to_linear(straight) * color.a, color.a);
     }
-    return vec4<f32>(oklab_to_linear(straight) * color.a, color.a);
+    return vec4<f32>(max(oklab_to_linear(straight), vec3<f32>(0.0)) * color.a, color.a);
 }
 
 fn premultiplied_oklab(color: vec4<f32>) -> vec4<f32> {

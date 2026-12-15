@@ -100,7 +100,6 @@ impl PacketBuilder {
                 if !(2..=MAX_GRADIENT_STOPS).contains(&count) || mode > 1 || reserved != 0 {
                     return Err(FRET_ERR_UNSUPPORTED);
                 }
-                flags |= u32::from(mode == 1) << 3; // Clamp indexed OKLab after conversion.
                 for (i, stop) in indexed[..count].iter_mut().enumerate() {
                     let [r, g, b, a] = row.stop_colors[i];
                     let divisor = if a > 0.0 { a } else { 1.0 };

@@ -810,7 +810,6 @@ struct PreparedGradient {
     space: GradientColorSpace,
     stops: [GradientStop; MAX_GRADIENT_STOPS],
     count: usize,
-    clamp_oklab_rgb: bool,
 }
 
 impl PreparedGradient {
@@ -848,7 +847,6 @@ impl PreparedGradient {
             space,
             stops,
             count,
-            clamp_oklab_rgb: false,
         })
     }
 
@@ -891,7 +889,6 @@ impl PreparedGradient {
             space,
             stops,
             count,
-            clamp_oklab_rgb: true,
         })
     }
 
@@ -938,10 +935,7 @@ impl PreparedGradient {
         let rgb = [r, g, b].map(|channel| channel / alpha);
         let [r, g, b] = match self.space {
             GradientColorSpace::Srgb => rgb.map(srgb_to_linear),
-            GradientColorSpace::Oklab if self.clamp_oklab_rgb => {
-                oklab_to_linear(rgb).map(|channel| channel.max(0.0))
-            }
-            GradientColorSpace::Oklab => oklab_to_linear(rgb),
+            GradientColorSpace::Oklab => oklab_to_linear(rgb).map(|channel| channel.max(0.0)),
             GradientColorSpace::Linear => rgb,
         };
         [r * alpha, g * alpha, b * alpha, alpha]

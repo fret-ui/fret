@@ -193,7 +193,7 @@ fn oklab_to_linear(lab: vec3<f32>) -> vec3<f32> {
     );
 }
 
-fn gradient_fill(base: u32, kind: u32, count: u32, space: u32, indexed: bool, p: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
+fn gradient_fill(base: u32, kind: u32, count: u32, space: u32, p: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
     let args = floats(base + 3u);
     let delta = p / size + 0.5 - args.xy;
     var amount: f32;
@@ -224,10 +224,7 @@ fn gradient_fill(base: u32, kind: u32, count: u32, space: u32, indexed: bool, p:
     if color.a <= 0.0 || space == 0u { return color; }
     var rgb = color.rgb / color.a;
     if space == 1u { rgb = srgb_to_linear(rgb); }
-    else {
-        rgb = oklab_to_linear(rgb);
-        if indexed { rgb = max(rgb, vec3<f32>(0.0)); }
-    }
+    else { rgb = max(oklab_to_linear(rgb), vec3<f32>(0.0)); }
     return vec4<f32>(rgb * color.a, color.a);
 }
 
@@ -320,7 +317,7 @@ fn quad_color(input: Vertex, local_footprint: mat2x2<f32>, clip: f32, ring_clip:
     let header = words[base + 4u];
     let stop_count = header.z & 0xffffu;
     var fill = plain;
-    if stop_count > 0u { fill = gradient_fill(base, header.y, stop_count, header.z >> 16u, (header.x & 8u) != 0u, p, bounds.zw); }
+    if stop_count > 0u { fill = gradient_fill(base, header.y, stop_count, header.z >> 16u, p, bounds.zw); }
     let inner_size = half_size - 0.5 * (widths.xz + widths.yw);
     let inner_p = p + 0.5 * (widths.yw - widths.xz);
     let inner_radii = padding_radii(2.0 * max(inner_size, vec2<f32>(0.0)), radii, widths);
