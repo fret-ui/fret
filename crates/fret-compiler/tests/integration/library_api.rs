@@ -223,6 +223,192 @@ export fn explicit_name() -> String = fallback("Name", "Other")
     assert!(parameters[1].parameter.has_default);
 }
 
+const PARAMETER_DEFAULTS: &str = r#"
+export fn fallback(first: String, second: String = first) -> String = second
+export component Fallback(first: String, second: String = first) { text(second) }
+"#;
+
+#[test]
+fn function_and_component_defaults_shadow_module_bindings_of_a_different_type() {
+    let source = format!("@fret(1)\nconst first: Int = 1\n{PARAMETER_DEFAULTS}");
+    let snapshot = reflect_root(&source);
+    let LibrarySymbol::Function { parameters, .. } = &snapshot.exports["."]["fallback"] else {
+        panic!("{snapshot:#?}")
+    };
+    let function_default = &parameters[1].parameter.default_fingerprint;
+    let LibrarySymbol::Component { parameters, .. } = &snapshot.exports["."]["Fallback"] else {
+        panic!("{snapshot:#?}")
+    };
+    assert!(function_default.is_some());
+    assert_eq!(function_default, &parameters["second"].default_fingerprint);
+}
+
+#[test]
+fn a_parameter_reference_in_a_default_field_projection_uses_its_local_binding() {
+    let source = r#"@fret(1)
+struct Label { text: String }
+const first: Label = { text: "a" }
+export fn fallback(first: Label, second: String = first.text) -> String = second
+"#;
+    let old = reflect_root(source);
+    let LibrarySymbol::Function { parameters, .. } = &old.exports["."]["fallback"] else {
+        panic!("{old:#?}")
+    };
+    assert!(
+        parameters[1]
+            .parameter
+            .default_fingerprint
+            .as_deref()
+            .unwrap()
+            .ends_with("-expression-only")
+    );
+    assert!(compare(&old, &reflect_root(&source.replace("\"a\"", "\"b\""))).is_empty());
+}
+
+#[test]
+fn changing_a_shadowed_constant_does_not_change_parameter_defaults() {
+    let source = format!("@fret(1)\nconst first: String = \"a\"\n{PARAMETER_DEFAULTS}");
+    let old = reflect_root(&source);
+    let changed_constant = reflect_root(&source.replace("\"a\"", "\"b\""));
+    assert_eq!(old, changed_constant);
+    assert!(compare(&old, &changed_constant).is_empty());
+
+    let changed_defaults =
+        reflect_root(&source.replace("second: String = first", "second: String = \"a\""));
+    let report = compare(&old, &changed_defaults);
+    assert_eq!(report.len(), 2, "{report:#?}");
+    assert!(
+        report
+            .iter()
+            .all(|diagnostic| diagnostic.code == "library_default_changed"
+                && diagnostic.severity == Severity::Warning)
+    );
+}
+
+#[test]
+fn reordered_enum_variants_keep_the_same_public_default() {
+    let source = r#"@fret(1)
+enum Tone { Quiet, Loud }
+export component Panel(tone: Tone = .Quiet) { frame }
+"#;
+    let old = reflect_root(source);
+    let reordered = reflect_root(
+        &source
+            .replace(
+                "enum Tone { Quiet, Loud }",
+                "// Relocate and rename the private declaration.\nenum Mood { Loud, Quiet }",
+            )
+            .replace("tone: Tone = .Quiet", "tone: Mood = Mood::Quiet"),
+    );
+    assert_ne!(old.provenance, reordered.provenance);
+    let report = compare(&old, &reordered);
+    assert!(report.is_empty(), "{report:#?}");
+    let changed = reflect_root(
+        &source
+            .replace("Quiet, Loud", "Loud, Quiet")
+            .replace("= .Quiet", "= .Loud"),
+    );
+    let report = compare(&old, &changed);
+    assert_eq!(report.len(), 1, "{report:#?}");
+    assert_eq!(report[0].code, "library_default_changed");
+    assert_eq!(report[0].severity, Severity::Warning);
+}
+
+#[test]
+fn enum_default_digests_follow_indirect_constants_and_nested_payloads() {
+    let source = r#"@fret(1)
+enum Tone { Quiet, Loud }
+enum Choice { Picked(tone: Tone?, backup: Tone), Empty }
+const initial: Tone = Tone::Quiet
+const picked: Choice = .Picked(tone: initial, backup: .Quiet)
+const fallback: Choice = picked
+export component Panel(choice: Choice = fallback) { frame }
+"#;
+    let old = reflect_root(source);
+    let reordered = source.replace("Quiet, Loud", "Loud, Quiet").replace(
+        "Picked(tone: Tone?, backup: Tone), Empty",
+        "Empty, Picked(tone: Tone?, backup: Tone)",
+    );
+    let report = compare(&old, &reflect_root(&reordered));
+    assert!(report.is_empty(), "{report:#?}");
+    let changed = reflect_root(&reordered.replace("Tone::Quiet", "Tone::Loud"));
+    let report = compare(&old, &changed);
+    assert_eq!(report.len(), 1, "{report:#?}");
+    assert_eq!(report[0].code, "library_default_changed");
+    assert_eq!(report[0].severity, Severity::Warning);
+    assert!(report[0].message.contains("parameter `choice`"));
+}
+
+#[test]
+fn public_type_expansion_over_budget_marks_the_snapshot_incomplete() {
+    use std::fmt::Write as _;
+
+    let mut source = "@fret(1)\ntype Tuple0 = (String, Int)\n".to_owned();
+    for depth in 1..=10 {
+        let inner = depth - 1;
+        writeln!(source, "type Tuple{depth} = (Tuple{inner}, Tuple{inner})").unwrap();
+    }
+    let small = reflect_root(&format!("{source}export type Public = Tuple3\n"));
+    let large = reflect_root(&format!("{source}export type Public = Tuple10\n"));
+    assert!(!small.truncated_types);
+    assert!(large.truncated_types);
+    for (old, new) in [(&small, &large), (&large, &small), (&large, &large)] {
+        breaking(
+            old,
+            new,
+            "library_breaking_signature",
+            "library_snapshot_incomplete: public type expansion",
+        );
+    }
+    let legacy = LibraryApiSnapshot::from_json(
+        r#"{
+        "schema_version": 2, "package": "widgets", "provenance": {}, "nominal_types": {},
+        "namespaces": {}, "exports": {".": {"Public": {
+            "kind": "type_alias", "type_parameters": 0, "ty": "(String, ...)"
+        }}}
+    }"#,
+    )
+    .unwrap();
+    assert!(!legacy.truncated_types);
+    breaking(
+        &legacy,
+        &legacy,
+        "library_breaking_signature",
+        "library_snapshot_incomplete: public type expansion",
+    );
+}
+
+#[test]
+fn dangling_namespace_in_a_schema_v2_snapshot_is_incomplete_on_either_side() {
+    let source = r#"{
+        "schema_version": 2, "package": "widgets", "provenance": {}, "nominal_types": {},
+        "exports": {".": {"controls": {"kind": "namespace", "module": "widgets/src/controls.fret"}}},
+        "namespaces": {}
+    }"#;
+    let incomplete = LibraryApiSnapshot::from_json(source).unwrap();
+    let complete = LibraryApiSnapshot::from_json(&source.replace(
+        r#""namespaces": {}"#,
+        r#""namespaces": {"widgets/src/controls.fret": {}}"#,
+    ))
+    .unwrap();
+    assert!(compare(&complete, &complete).is_empty());
+    for (old, new, side) in [
+        (&incomplete, &complete, "baseline"),
+        (&complete, &incomplete, "candidate"),
+    ] {
+        let report = compare(old, new);
+        let [diagnostic] = report.as_slice() else {
+            panic!("{report:#?}");
+        };
+        assert_eq!(diagnostic.code, "library_breaking_signature");
+        assert_eq!(diagnostic.severity, Severity::Error);
+        assert!(diagnostic.message.contains("library_snapshot_incomplete"));
+        assert!(diagnostic.message.contains(&format!(
+            "{side} is missing namespace `widgets/src/controls.fret`"
+        )));
+    }
+}
+
 #[test]
 fn library_api_tracks_transitively_reachable_private_types_per_module() {
     let facade =

@@ -5,6 +5,38 @@ use crate::{CompileOptions, MemoryPackageFs, compile_package_with_host_tags};
 use super::{INVALID, LoadError, hash_token_tag};
 
 #[test]
+fn global_sources_distinguish_packages_with_the_same_module_path() {
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "app/fret.toml",
+        "[package]\nname = 'app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'main.fret'\n[dependencies]\nalpha = { path = '../deps/one' }\nbeta = { path = '../deps/two' }\n",
+    );
+    fs.insert_text(
+        "app/main.fret",
+        r#"@fret(1)
+import "alpha" as a
+import "beta" as b
+export component Main() { row { a::Panel(); b::Panel() } }
+"#,
+    );
+    for (directory, package) in [("one", "alpha"), ("two", "beta")] {
+        fs.insert_text(
+            format!("deps/{directory}/fret.toml"),
+            format!("[package]\nname = '{package}'\nversion = '1.0.0'\nrole = 'library'\n[exports]\n'.' = 'src/main.fret'\n"),
+        );
+        fs.insert_text(
+            format!("deps/{directory}/src/main.fret"),
+            format!("@fret(1)\nstate title: String = {package:?}\nexport component Panel() {{ text(title) }}\n"),
+        );
+    }
+    let output = crate::compile_package(&fs, "app", None, &CompileOptions::default());
+    assert!(output.fretb.is_some(), "{:#?}", output.diagnostics);
+    let mut sources: Vec<_> = output.global_sources.values().map(String::as_str).collect();
+    sources.sort_unstable();
+    assert_eq!(sources, ["alpha/src/main.fret", "beta/src/main.fret"]);
+}
+
+#[test]
 fn syntax_hash_tokens_preserve_v1_discriminants() {
     use fret_syntax::SyntaxKind::{self, *};
 

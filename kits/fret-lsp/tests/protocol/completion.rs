@@ -39,6 +39,131 @@ async fn actual_property_completion_uses_canonical_authoring_properties() {
 }
 
 #[tokio::test]
+async fn root_props_completions_follow_native_and_component_roots() {
+    let (_directory, root) = temp_workspace();
+    let file = uri(&root.join("root_props.fret"));
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&file, 1, "").await;
+    let declarations = r#"@fret(1)
+component Field(...root: Props<Layout, Paint, Typography>) { text_input(value: "", ...root) }
+component TextArea(...root: Props<Layout, Paint, Typography>) { Field(...root) }
+"#;
+    let narrowed = r#"
+component PaintField(...root: Props<Paint, Typography>) { text_input(value: "", ...root) }
+component Narrowed(...root: Props<Layout, Paint, Typography>) { PaintField(...root) }
+"#;
+    for (index, (name, layout)) in [("Field", true), ("TextArea", true), ("Narrowed", false)]
+        .into_iter()
+        .enumerate()
+    {
+        let extra = if layout { "" } else { narrowed };
+        let marked = format!("{declarations}{extra}export component Main() {{ {name}(|) }}\n");
+        let cursor = marked.find('|').unwrap();
+        let source = marked.replacen('|', "", 1);
+        lsp.replace_text(&file, index as i32 + 2, &source).await;
+        let result = lsp
+            .request_at("textDocument/completion", &file, &source, cursor)
+            .await;
+        let items = result
+            .as_array()
+            .unwrap_or_else(|| panic!("{marked}: {result}"));
+        assert_eq!(
+            items.iter().any(|item| item["label"] == "w"),
+            layout,
+            "{marked}: {result}"
+        );
+        let caret = items
+            .iter()
+            .find(|item| item["label"] == "caret_color")
+            .unwrap_or_else(|| panic!("{marked}: {result}"));
+        assert_eq!(caret["textEdit"]["newText"], "caret_color: ");
+        assert!(
+            items.iter().all(|item| item["label"] != "value"),
+            "{marked}: {result}"
+        );
+        if layout {
+            let edited = marked.replace('|', "caret_color: #fff");
+            fret_data::parse_blueprint(&edited)
+                .unwrap()
+                .compile(&[])
+                .unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn root_props_completions_follow_cross_file_aliases_in_their_own_scope() {
+    let (_directory, root) = temp_workspace();
+    fs::write(
+        root.join("field.fret"),
+        r#"@fret(1)
+export component Field(...root: Props<Paint, Typography>) { text_input(value: "", ...root) }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("editor.fret"),
+        r#"@fret(1)
+import "./field.fret" as inner
+export component Editor(...root: Props<Paint, Typography>) { inner::Field(...root) }
+"#,
+    )
+    .unwrap();
+    let marked = r#"@fret(1)
+import { Editor as TextArea } from "./editor.fret"
+component Field(...root: Props<Paint>) { frame(...root) }
+export component Main() { TextArea(caret_c|) }
+"#;
+    let cursor = marked.find('|').unwrap();
+    let source = marked.replacen('|', "", 1);
+    let file = uri(&root.join("main.fret"));
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&file, 1, &source).await;
+    let result = lsp
+        .request_at("textDocument/completion", &file, &source, cursor)
+        .await;
+    let [item] = result.as_array().unwrap().as_slice() else {
+        panic!("{result}");
+    };
+    assert_eq!(item["label"], "caret_color");
+    assert_eq!(
+        item["textEdit"],
+        json!({
+            "newText": "caret_color: ",
+            "range": {
+                "start": position(&source, cursor - "caret_c".len()),
+                "end": position(&source, cursor),
+            },
+        })
+    );
+}
+
+#[tokio::test]
+async fn root_props_completion_terminates_on_a_forwarding_cycle() {
+    let (_directory, root) = temp_workspace();
+    let marked = r#"@fret(1)
+component First(label: String = "", ...root: Props<Layout>) { Second(...root) }
+component Second(...root: Props<Layout>) { First(...root) }
+export component Main() { First(|) }
+"#;
+    let cursor = marked.find('|').unwrap();
+    let source = marked.replacen('|', "", 1);
+    let file = uri(&root.join("cycle.fret"));
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&file, 1, &source).await;
+    let result = lsp
+        .request_at("textDocument/completion", &file, &source, cursor)
+        .await;
+    let labels: Vec<_> = result
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["label"], "{result}");
+}
+
+#[tokio::test]
 async fn authoring_schema_completions_compile_in_context() {
     let (_directory, root) = temp_workspace();
     let file = uri(&root.join("schema.fret"));

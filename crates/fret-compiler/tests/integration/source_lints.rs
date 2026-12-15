@@ -1388,6 +1388,53 @@ export component App(old_prop: String) {{
 }
 
 #[test]
+fn change_lint_honors_history_fields_inside_record_payloads() {
+    for (event, operation, count) in [
+        (
+            "changed(Change)",
+            "emit self::changed({ previous: value, current: next })",
+            0,
+        ),
+        (
+            "changed(Change)",
+            "emit self::changed({ previous: next, current: value })",
+            1,
+        ),
+        (
+            "changed(payload: Envelope)",
+            "emit self::changed(payload: { item: { previous: value, current: next } })",
+            0,
+        ),
+        (
+            "changed(payload: Envelope)",
+            "emit self::changed(payload: { item: { previous: value, current: value } })",
+            1,
+        ),
+        (
+            "changed(Envelope)",
+            "set draft = { previous: value, current: next }",
+            1,
+        ),
+    ] {
+        assert_lint_count(
+            &format!(
+                r#"
+struct Change {{ previous: String; current: String }}
+struct Envelope {{ item: Change }}
+export component App(value: String) {{
+    event {event}
+    state draft: Change = {{ previous: "", current: "" }}
+    text_input(value: value) {{ on change(next) => {operation} }}
+}}
+"#
+            ),
+            "stale_change_prop_emit",
+            count,
+        );
+    }
+}
+
+#[test]
 fn change_lint_tracks_the_edited_field_through_forwarded_value_branches() {
     for (actual, output, count) in [
         ("form.name", "value", 0),
@@ -2268,6 +2315,62 @@ fn final_paint_winner_must_cover_the_intersection_on_the_same_property() {
                     "{source}: {:?}",
                     output.diagnostics
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn hover_and_pressed_feedback_report_independent_lint_levels_at_the_same_span() {
+    let hover = "hover_overrides_selection_state";
+    let pressed = "pressed_shadowed_by_selection";
+    let feedback = "when .hover { bg: #fff } when .pressed { bg: #888 }";
+    let selection = "when .selected { bg: #000 }";
+    for source in [
+        format!("export component App() {{ frame {{ {feedback} {selection} }} }}"),
+        format!(
+            "skin Feedback {{ {feedback} }}\nskin Selection {{ {selection} }}\nexport component App() {{ frame(skin: [Feedback, Selection]) }}"
+        ),
+    ] {
+        let levels = [
+            ("allow", None),
+            ("warn", Some(Severity::Warning)),
+            ("deny", Some(Severity::Error)),
+        ];
+        for (hover_level, hover_severity) in levels {
+            for (pressed_level, pressed_severity) in levels {
+                let output = check(
+                    &source,
+                    &format!("{hover} = '{hover_level}'\n{pressed} = '{pressed_level}'"),
+                );
+                assert_eq!(
+                    output.fretb.is_some(),
+                    hover_severity != Some(Severity::Error)
+                        && pressed_severity != Some(Severity::Error),
+                    "{source}\n{:#?}",
+                    output.diagnostics
+                );
+                let mut spans = Vec::new();
+                for (rule, severity) in [(hover, hover_severity), (pressed, pressed_severity)] {
+                    let matches: Vec<_> = output
+                        .diagnostics
+                        .iter()
+                        .filter(|diagnostic| diagnostic.code == rule)
+                        .collect();
+                    assert_eq!(
+                        matches.len(),
+                        usize::from(severity.is_some()),
+                        "{source}\n{:#?}",
+                        output.diagnostics
+                    );
+                    if let Some(diagnostic) = matches.first() {
+                        assert_eq!(Some(diagnostic.severity), severity);
+                        spans.push(diagnostic.span.expect("paint winner span"));
+                    }
+                }
+                if let [first, second] = spans.as_slice() {
+                    assert_eq!(first, second);
+                }
             }
         }
     }

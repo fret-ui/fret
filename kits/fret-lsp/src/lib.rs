@@ -372,6 +372,7 @@ impl LanguageServer for Backend {
             } else {
                 let assist = Assist {
                     index: &project.index,
+                    files: &project.files,
                     uri: &uri,
                     document: index,
                     catalog: project.catalog(),
@@ -439,6 +440,7 @@ impl LanguageServer for Backend {
             let scope = project.index.scope(&uri, project.catalog(), &project.files);
             let assist = Assist {
                 index: &project.index,
+                files: &project.files,
                 uri: &uri,
                 document: index,
                 catalog: project.catalog(),

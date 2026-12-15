@@ -21,7 +21,7 @@ impl Checker<'_> {
                 .write_value()
                 .and_then(|e| self.expr(site, env, e, Some(ty)))
             {
-                if env.edit_handler.is_previous(&value) {
+                if env.edit_handler.is_previous(&value, None) {
                     self.stale_change_prop(site, emit.syntax());
                 }
                 self.emit_value(site, emit.syntax(), "write_intent", value, None);
@@ -87,7 +87,9 @@ impl Checker<'_> {
             let value = self.expr(site, env, expression, Some(ty))?;
             // A field explicitly named `previous` can deliberately carry history.
             if fields[index].0.as_deref() != Some("previous")
-                && env.edit_handler.is_previous(&value)
+                && env
+                    .edit_handler
+                    .is_previous(&value, Some(&self.checked.types))
             {
                 previous_inputs.push(arg.syntax().clone());
             }

@@ -14,7 +14,16 @@ type Fills = BTreeMap<String, Attachments>;
 #[derive(Default)]
 pub(crate) struct EntryContracts {
     pub(crate) names: BTreeSet<String>,
+    pub(crate) parameters: BTreeMap<(String, String), bool>,
     pub(crate) host_slots: BTreeMap<(String, String), HostSlotPresence>,
+}
+
+pub(in crate::typecheck) fn entry_parameter_required(param: &ast::Param) -> bool {
+    match param.mode() {
+        ast::ParamMode::Input => param.default_value().is_none(),
+        ast::ParamMode::RequiredInout => true,
+        ast::ParamMode::Inout | ast::ParamMode::RootProps => false,
+    }
 }
 
 pub(crate) fn entry_contracts(checked: &Checked) -> EntryContracts {
@@ -29,8 +38,24 @@ pub(crate) fn entry_contracts(checked: &Checked) -> EntryContracts {
             .iter()
             .filter(|name| checked.structure.public_entries.contains(*name));
         let mut attachments = None;
+        let mut parameters = None;
         for entry in names {
             result.names.insert(entry.clone());
+            let parameters = parameters.get_or_insert_with(|| {
+                ast::child::<ast::CompParams>(&owner.node)
+                    .iter()
+                    .flat_map(ast::CompParams::parameters)
+                    .filter(|param| param.mode() != ast::ParamMode::RootProps)
+                    .filter_map(|param| {
+                        Some((super::name(param.name()?), entry_parameter_required(&param)))
+                    })
+                    .collect::<Vec<_>>()
+            });
+            result.parameters.extend(
+                parameters
+                    .iter()
+                    .map(|(name, required)| ((entry.clone(), name.clone()), *required)),
+            );
             if !checked.host_slot_nodes.is_empty() {
                 let Ok(id) = u16::try_from(id) else { break };
                 let attachments =

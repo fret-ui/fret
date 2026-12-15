@@ -488,7 +488,7 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         name: "app_breaking_entry_param_required",
         group: LintGroup::ModCompat,
         default_level: LintLevel::Deny,
-        summary: "requiring a formerly optional App entry input breaks hosts omitting it",
+        summary: "adding a required input to an existing App entry breaks hosts omitting it",
     },
     LintRuleSpec {
         name: "app_breaking_entry_removed",
@@ -500,7 +500,7 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         name: "app_entry_snapshot_incomplete",
         group: LintGroup::ModCompat,
         default_level: LintLevel::Warn,
-        summary: "a legacy snapshot cannot check public mount entry removal",
+        summary: "a snapshot is missing public mount entry names or parameter metadata",
     },
     LintRuleSpec {
         name: "app_breaking_host_slot_removed",

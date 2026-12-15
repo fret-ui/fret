@@ -271,15 +271,7 @@ pub(crate) fn encode(
         presentation_hash,
         export_parts: checked.structure.export_parts,
         exported_tokens: checked.tokens.exported,
-        entry_parameters: checked
-            .bus
-            .entry_ports
-            .iter()
-            .filter(|((entry, _), port)| {
-                entries.names.contains(entry) && port.port_kind == EntryPortKind::CompParam
-            })
-            .map(|(key, port)| (key.clone(), port.flags & ENTRY_PORT_FLAG_REQUIRED != 0))
-            .collect(),
+        entry_parameters: Some(entries.parameters),
         public_entries: Some(entries.names),
         host_slots: entries.host_slots,
         materials: Some(

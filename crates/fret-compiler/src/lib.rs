@@ -304,7 +304,7 @@ pub struct CompileOutput {
     pub host_types: HostTypes,
     /// Source-only locations for rendered template records, outside the binary image.
     pub node_sources: Vec<NodeSource>,
-    /// Source-only provenance of emitted top-level state and computed owners.
+    /// Package name and relative module path of each emitted top-level state or computed owner.
     pub global_sources: std::collections::BTreeMap<u16, String>,
     /// Checked declaration spans, in emission order, for static source admission.
     /// A declaration instantiated more than once contributes once per emitted specialization.

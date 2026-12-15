@@ -22,6 +22,7 @@ use crate::{
 
 /// Host-to-Mod and host FFI contracts recorded by an App build.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AbiSnapshot {
     /// Canonical hash of the five `HostBusBindings` tables.
     pub host_schema_hash: [u8; 16],
@@ -36,9 +37,14 @@ pub struct AbiSnapshot {
     /// Public mountable names. Earlier snapshots did not record the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_entries: Option<BTreeSet<String>>,
-    /// Requiredness of public entry inputs, indexed by mount and parameter name.
-    #[serde(default, with = "pair_entries")]
-    pub entry_parameters: BTreeMap<(String, String), bool>,
+    /// Requiredness of public entry inputs, indexed by mount and parameter name when recorded.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "pair_entries::serialize_optional",
+        deserialize_with = "pair_entries::deserialize_optional"
+    )]
+    pub entry_parameters: Option<BTreeMap<(String, String), bool>>,
     /// Reachable host attachments keyed by `(entry name, attachment key)`.
     #[serde(default, with = "pair_entries")]
     pub host_slots: BTreeMap<(String, String), HostSlotPresence>,
@@ -58,7 +64,8 @@ pub enum HostSlotPresence {
 }
 
 /// Type contract for a slot that Mods can import.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ExportedTokenAbi {
     /// Frozen slot type tag.
     pub slot_type_tag: u8,
@@ -70,6 +77,7 @@ mod pair_entries {
     use super::*;
 
     type Entries<T> = BTreeMap<(String, String), T>;
+    type Pairs<T> = Vec<((String, String), T)>;
 
     pub(super) fn serialize<S: serde::Serializer, T: Serialize>(
         entries: &Entries<T>,
@@ -81,8 +89,30 @@ mod pair_entries {
     pub(super) fn deserialize<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
         deserializer: D,
     ) -> Result<Entries<T>, D::Error> {
+        unique_entries(Pairs::deserialize(deserializer)?)
+    }
+
+    pub(super) fn serialize_optional<S: serde::Serializer, T: Serialize>(
+        entries: &Option<Entries<T>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match entries {
+            Some(entries) => serialize(entries, serializer),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub(super) fn deserialize_optional<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Entries<T>>, D::Error> {
+        Option::<Pairs<T>>::deserialize(deserializer)?
+            .map(unique_entries)
+            .transpose()
+    }
+
+    fn unique_entries<T, E: serde::de::Error>(pairs: Pairs<T>) -> Result<Entries<T>, E> {
         let mut result = Entries::new();
-        for (key, value) in Vec::<((String, String), T)>::deserialize(deserializer)? {
+        for (key, value) in pairs {
             match result.entry(key) {
                 std::collections::btree_map::Entry::Vacant(entry) => {
                     entry.insert(value);
@@ -145,36 +175,54 @@ pub fn diff_app_abi(
     manifest_path: &str,
 ) -> Vec<CompilerDiagnostic> {
     let mut diagnostics = Vec::new();
-    match (&old.public_entries, &new.public_entries) {
-        (Some(previous), Some(current)) => {
-            for entry in previous.difference(current) {
-                diagnostics.extend(CompilerDiagnostic::from_lint(
-                    lints,
-                    "app_breaking_entry_removed",
-                    manifest_path,
-                    None,
-                    format!("public mount entry `{entry}` was removed or renamed"),
-                ));
-            }
-        }
-        _ => diagnostics.extend(CompilerDiagnostic::from_lint(
+    let entry_lists = old.public_entries.as_ref().zip(new.public_entries.as_ref());
+    let parameters = old
+        .entry_parameters
+        .as_ref()
+        .zip(new.entry_parameters.as_ref());
+    if entry_lists.is_none() || parameters.is_none() {
+        let missing = match (entry_lists.is_none(), parameters.is_none()) {
+            (true, true) => "entry lists and parameter metadata",
+            (true, false) => "entry lists",
+            _ => "entry parameter metadata",
+        };
+        diagnostics.extend(CompilerDiagnostic::from_lint(
             lints,
             "app_entry_snapshot_incomplete",
             manifest_path,
             None,
-            "Public entry comparison is incomplete. Regenerate the missing entry list from the original revision.",
-        )),
+            format!("Public entry comparison is incomplete. Regenerate the missing {missing} from the original revision."),
+        ));
     }
-    for (key, &required) in &new.entry_parameters {
-        if required && old.entry_parameters.get(key) == Some(&false) {
-            let (entry, name) = key;
+    if let Some((previous, current)) = entry_lists {
+        for entry in previous.difference(current) {
             diagnostics.extend(CompilerDiagnostic::from_lint(
                 lints,
-                "app_breaking_entry_param_required",
+                "app_breaking_entry_removed",
                 manifest_path,
                 None,
-                format!("public mount entry `{entry}` now requires parameter `{name}`"),
+                format!("public mount entry `{entry}` was removed or renamed"),
             ));
+        }
+    }
+    if let Some((previous, current)) = parameters {
+        let fallback;
+        let old_entries = if let Some(entries) = &old.public_entries {
+            entries
+        } else {
+            fallback = previous.keys().map(|(entry, _)| entry.clone()).collect();
+            &fallback
+        };
+        for (key @ (entry, name), &required) in current {
+            if required && old_entries.contains(entry) && previous.get(key) != Some(&true) {
+                diagnostics.extend(CompilerDiagnostic::from_lint(
+                    lints,
+                    "app_breaking_entry_param_required",
+                    manifest_path,
+                    None,
+                    format!("public mount entry `{entry}` now requires parameter `{name}`"),
+                ));
+            }
         }
     }
     for (key, &old_caps) in &old.export_parts {

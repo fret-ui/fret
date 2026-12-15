@@ -369,10 +369,10 @@ impl Types {
         &self,
         ty: Ty,
         declarations: &mut BTreeSet<(usize, u32)>,
-    ) -> String {
+    ) -> Option<String> {
         let mut label = String::new();
-        self.write_api_type(ty, declarations, &mut label, 0);
-        label
+        self.write_api_type(ty, declarations, &mut label, 0)?;
+        Some(label)
     }
 
     fn write_api_type(
@@ -381,12 +381,11 @@ impl Types {
         declarations: &mut BTreeSet<(usize, u32)>,
         label: &mut String,
         depth: usize,
-    ) {
+    ) -> Option<()> {
         use std::fmt::Write as _;
 
         if depth >= 128 || label.len() >= 4096 {
-            label.push_str("...");
-            return;
+            return None;
         }
         if let Some(position) = self.schema_parameters.get(&base(ty)) {
             let _ = write!(label, "#{position}");
@@ -398,7 +397,7 @@ impl Types {
             } else if nominal.adapter {
                 label.push_str("VirtualAdapter<");
                 if let Some(item) = self.list_elem(ty) {
-                    self.write_api_type(item, declarations, label, depth + 1);
+                    self.write_api_type(item, declarations, label, depth + 1)?;
                 }
                 label.push('>');
                 ("", "", true)
@@ -427,7 +426,7 @@ impl Types {
                         label.push_str(name);
                         label.push_str(": ");
                     }
-                    self.write_api_type(ty, declarations, label, depth + 1);
+                    self.write_api_type(ty, declarations, label, depth + 1)?;
                 }
                 label.push_str(suffix);
             }
@@ -437,6 +436,7 @@ impl Types {
         if optional(ty) {
             label.push('?');
         }
+        (label.len() <= 4096).then_some(())
     }
 
     pub(super) fn wire_type_label(&self, ty: Ty) -> String {

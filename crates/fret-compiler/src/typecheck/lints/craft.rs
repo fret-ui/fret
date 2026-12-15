@@ -859,7 +859,12 @@ impl Lints<'_, '_> {
         }
     }
 
-    fn hover_rules(&mut self, rules: &[Rule], skin: &[Rule], reported: &mut BTreeSet<u32>) {
+    fn hover_rules(
+        &mut self,
+        rules: &[Rule],
+        skin: &[Rule],
+        reported: &mut BTreeSet<(&'static str, (u32, u32))>,
+    ) {
         let ordered: Vec<_> = skin.iter().chain(rules).collect();
         for (i, rule) in ordered.iter().enumerate() {
             let hover = rule.guard.requires(HOVER);
@@ -884,6 +889,11 @@ impl Lints<'_, '_> {
                 } else {
                     continue;
                 };
+                let range = rule.site.range();
+                let key = (code, (range.start, range.end));
+                if reported.contains(&key) {
+                    continue;
+                }
                 let Some(overlap) = earlier.guard.and(&rule.guard) else {
                     continue;
                 };
@@ -923,8 +933,15 @@ impl Lints<'_, '_> {
                                 .collect();
                             !overlap.is_covered_by(&covering)
                         });
-                        if missing && reported.insert(rule.site.range().start) {
-                            self.emit(code,&rule.site, format!("`{}` masks earlier feedback. Add an intersection rule after both states or exclude the overlapping state",rule.key));
+                        if missing
+                            && let Some(diagnostic) = self.diagnostic(
+                                code,
+                                &rule.site,
+                                format!("`{}` masks earlier feedback. Add an intersection rule after both states or exclude the overlapping state", rule.key),
+                            )
+                            && reported.insert(key)
+                        {
+                            self.diagnostics.push(diagnostic);
                         }
                     }
                 }

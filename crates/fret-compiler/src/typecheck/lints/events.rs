@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::typecheck::{
-    Checker, Env, Expr, ExprKind, OP_LOAD_PARAM, PortArguments, Site, types::base,
+    Checker, Env, Expr, ExprKind, NominalTypeKind, OP_LOAD_PARAM, PortArguments, Site,
+    types::{Types, base},
 };
 use fret_syntax::SyntaxNode;
 
@@ -66,7 +67,12 @@ pub(in crate::typecheck) struct EditHandler {
 }
 
 impl EditHandler {
-    pub(in crate::typecheck) fn is_previous(&self, value: &Expr) -> bool {
+    // Event payloads can explicitly carry history in named `previous` fields.
+    pub(in crate::typecheck) fn is_previous(
+        &self,
+        value: &Expr,
+        history_fields: Option<&Types>,
+    ) -> bool {
         if self.previous_inputs.is_empty() {
             return false;
         }
@@ -75,13 +81,23 @@ impl EditHandler {
             | ExprKind::Enum {
                 payload: Some(value),
                 ..
-            } => self.is_previous(value),
-            ExprKind::Composite { slots } => slots.iter().any(|(_, value)| self.is_previous(value)),
+            } => self.is_previous(value, history_fields),
+            ExprKind::Composite { slots } => {
+                let record = history_fields
+                    .and_then(|types| types.get(value.ty))
+                    .filter(|nominal| nominal.kind == NominalTypeKind::Struct);
+                slots.iter().any(|(index, value)| {
+                    let history = record
+                        .and_then(|record| record.members.get(usize::from(*index)))
+                        .is_some_and(|(name, _)| name == "previous");
+                    !history && self.is_previous(value, history_fields)
+                })
+            }
             ExprKind::Branch { yes, no, .. }
             | ExprKind::Coalesce {
                 left: yes,
                 right: no,
-            } => self.is_previous(yes) || self.is_previous(no),
+            } => self.is_previous(yes, history_fields) || self.is_previous(no, history_fields),
             _ => InputPath::of(value).is_some_and(|path| self.previous_inputs.contains(&path)),
         }
     }

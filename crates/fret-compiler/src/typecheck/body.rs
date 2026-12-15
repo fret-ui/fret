@@ -721,8 +721,7 @@ impl Checker<'_> {
                     },
                 );
                 for root_name in &root_names {
-                    let required = p.mode() == ast::ParamMode::RequiredInout
-                        || (!inout && p.default_value().is_none());
+                    let required = structure::entry_parameter_required(&p);
                     let flags = (u8::from(required) * ENTRY_PORT_FLAG_REQUIRED)
                         | (u8::from(inout) * ENTRY_PORT_FLAG_INOUT);
                     self.port(root_name, &pname, Some(ty), EntryPortKind::CompParam, flags);
@@ -1165,7 +1164,7 @@ impl Checker<'_> {
                             .value()
                             .and_then(|e| self.expr(site, env, e, Some(place.ty)))
                     {
-                        if env.edit_handler.is_previous(&value) {
+                        if env.edit_handler.is_previous(&value, None) {
                             self.stale_change_prop(site, set.syntax());
                         }
                         self.emit_value(site, target.syntax(), "place", place, None);

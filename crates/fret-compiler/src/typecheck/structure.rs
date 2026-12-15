@@ -13,6 +13,7 @@ mod channels;
 mod handles;
 mod host_slots;
 pub(crate) use host_slots::entry_contracts;
+pub(super) use host_slots::entry_parameter_required;
 #[path = "lints/mod.rs"]
 pub(super) mod lints;
 use handles::{check_handles, lacks_portal_host};

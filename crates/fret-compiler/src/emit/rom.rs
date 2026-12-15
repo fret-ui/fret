@@ -46,14 +46,10 @@ pub(super) fn global_sources(
             matches!(owner.node.kind(), K::State | K::Computed) && has_owner_bindings(checked, *id)
         })
         .map(|(id, owner)| {
+            let (package, path) = program.module_identity(owner.module).ok_or(INVALID)?;
             Ok((
                 u16::try_from(id).map_err(|_| CAPACITY)?,
-                program
-                    .modules
-                    .get(owner.module)
-                    .ok_or(INVALID)?
-                    .path
-                    .clone(),
+                format!("{package}/{path}"),
             ))
         })
         .collect()

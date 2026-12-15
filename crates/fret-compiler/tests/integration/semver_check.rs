@@ -7,6 +7,10 @@ use fret_loader::{
     BundleRole, ENTRY_PORT_FLAG_INOUT, ENTRY_PORT_FLAG_REQUIRED, EntryPortKind,
     SLOT_TYPE_TAG_DISCRETE_ENUM, SectionKind, verify_host_bus_bindings,
 };
+use serde::Deserialize;
+
+#[path = "../../src/json.rs"]
+mod json;
 
 const ROOT: &str = "dashboard";
 const MANIFEST_PATH: &str = "dashboard/fret.toml";
@@ -495,4 +499,158 @@ fn a_frozen_host_can_omit_only_defaulted_parameters() {
             .iter()
             .all(|d| d.severity != Severity::Error)
     );
+}
+
+#[test]
+fn an_existing_zero_parameter_entry_cannot_add_a_required_input() {
+    let before = compile_app("@fret(1)\nexport component Main() { frame }\n");
+    assert_eq!(before.snapshot.entry_parameters, Some(Default::default()));
+    let after = compile_app("@fret(1)\nexport component Main(title: String) { text(title) }\n");
+    let diagnostics = diff(&before, &after);
+    let errors: Vec<_> = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == Severity::Error)
+        .collect();
+    let [error] = errors.as_slice() else {
+        panic!("{diagnostics:#?}");
+    };
+    assert_eq!(error.code, "app_breaking_entry_param_required");
+    assert!(
+        error
+            .message
+            .contains("`Main` now requires parameter `title`")
+    );
+}
+
+#[test]
+fn subpath_entries_and_reexport_aliases_record_parameter_requiredness() {
+    let compile_panels = |default: &str| {
+        let mut fs = MemoryPackageFs::new();
+        fs.insert_text(
+            MANIFEST_PATH,
+            format!("{MANIFEST}\n'./panels' = 'src/panels.fret'\n"),
+        );
+        fs.insert_text(
+            "dashboard/src/dashboard.fret",
+            "@fret(1)\nexport component Main() { frame }\n",
+        );
+        fs.insert_text(
+            "dashboard/src/panels.fret",
+            format!("@fret(1)\nexport {{ Panel as Sidebar }} from \"./panel.fret\"\nexport component Preview(title: String{default}) {{ text(title) }}\n"),
+        );
+        fs.insert_text(
+            "dashboard/src/panel.fret",
+            format!("@fret(1)\nexport component Panel(title: String{default}) {{ text(title) }}\n"),
+        );
+        compile(&fs, ROOT, None).abi_snapshot.unwrap()
+    };
+    let old = compile_panels(" = \"Inspector\"");
+    let new = compile_panels("");
+    assert_eq!(old.host_schema_hash, new.host_schema_hash);
+    assert_eq!(
+        old.public_entries,
+        Some(["Main", "Preview", "Sidebar"].map(str::to_owned).into())
+    );
+    for (snapshot, required) in [(&old, false), (&new, true)] {
+        assert_eq!(
+            snapshot.entry_parameters,
+            Some(
+                ["Preview", "Sidebar"]
+                    .map(|name| ((name.to_owned(), "title".to_owned()), required))
+                    .into()
+            )
+        );
+    }
+    let diagnostics = diff_app_abi(&old, &new, &ResolvedLintConfig::default(), MANIFEST_PATH);
+    assert_eq!(diagnostics.len(), 2, "{diagnostics:#?}");
+    for (diagnostic, name) in diagnostics.iter().zip(["Preview", "Sidebar"]) {
+        assert_eq!(diagnostic.code, "app_breaking_entry_param_required");
+        assert_eq!(diagnostic.severity, Severity::Error);
+        assert!(
+            diagnostic
+                .message
+                .contains(&format!("`{name}` now requires parameter `title`"))
+        );
+    }
+}
+
+#[test]
+fn a_new_entry_can_require_parameters() {
+    let source = "@fret(1)\nexport component Main() { frame }\n";
+    let before = compile_app(source);
+    let after = compile_app(&format!(
+        "{source}export component Panel(title: String) {{ text(title) }}\n"
+    ));
+    assert_eq!(
+        after
+            .snapshot
+            .entry_parameters
+            .as_ref()
+            .unwrap()
+            .get(&("Panel".into(), "title".into())),
+        Some(&true)
+    );
+    for diagnostic in diff(&before, &after) {
+        assert_eq!(diagnostic.code, "host_schema_hash_changed");
+        assert_eq!(diagnostic.severity, Severity::Warning);
+    }
+}
+
+#[test]
+fn legacy_entry_parameters_are_distinct_from_an_empty_json_list() {
+    let hash = format!("{:?}", [0u8; 16]);
+    let snapshot = format!(
+        r#"{{
+        "host_schema_hash": {hash}, "presentation_hash": {hash},
+        "export_parts": [], "exported_tokens": {{}}, "public_entries": ["Main"]
+    }}"#
+    );
+    let read = |fields: &str| {
+        let source = format!("{}{fields}}}", snapshot.strip_suffix('}').unwrap());
+        AbiSnapshot::deserialize(json::parse(&source).unwrap())
+    };
+    let legacy = read("").unwrap();
+    let empty = read(r#", "entry_parameters": []"#).unwrap();
+    let required = read(r#", "entry_parameters": [[["Main", "title"], true]]"#).unwrap();
+    assert_eq!(legacy.entry_parameters, None);
+    assert_eq!(empty.entry_parameters, Some(Default::default()));
+    assert!(
+        read(r#", "entry_parameters": [[["Main", "title"], true], [["Main", "title"], false]]"#)
+            .is_err()
+    );
+    let compare = |old, new| diff_app_abi(old, new, &ResolvedLintConfig::default(), MANIFEST_PATH);
+    for diagnostics in [compare(&legacy, &required), compare(&required, &legacy)] {
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("{diagnostics:#?}");
+        };
+        assert_eq!(diagnostic.code, "app_entry_snapshot_incomplete");
+        assert_eq!(diagnostic.severity, Severity::Warning);
+        assert!(diagnostic.message.contains("parameter metadata"));
+    }
+    let diagnostics = compare(&empty, &required);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    assert_eq!(diagnostics[0].code, "app_breaking_entry_param_required");
+}
+
+#[test]
+fn parameter_metadata_identifies_existing_entries_when_the_entry_list_is_missing() {
+    let mut old =
+        compile_app("@fret(1)\nexport component Main(title: String = \"\") { text(title) }\n")
+            .snapshot;
+    old.public_entries = None;
+    let new = compile_app("@fret(1)\nexport component Main(title: String, details: String) { text(title) }\nexport component Panel(title: String) { text(title) }\n").snapshot;
+    let diagnostics = diff_app_abi(&old, &new, &ResolvedLintConfig::default(), MANIFEST_PATH);
+    let errors: Vec<_> = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == Severity::Error)
+        .collect();
+    assert_eq!(errors.len(), 2, "{diagnostics:#?}");
+    for (error, name) in errors.iter().zip(["details", "title"]) {
+        assert_eq!(error.code, "app_breaking_entry_param_required");
+        assert!(
+            error
+                .message
+                .contains(&format!("`Main` now requires parameter `{name}`"))
+        );
+    }
 }

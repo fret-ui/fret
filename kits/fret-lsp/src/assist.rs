@@ -1,9 +1,10 @@
-use std::{borrow::Cow, fmt::Write as _};
+use std::{borrow::Cow, collections::BTreeSet, fmt::Write as _};
 
 use fret_data::{
     asset::AssetUri,
     schema::{
-        DescriptorCatalog, Members, PayloadDescriptor, TagDescriptor, Type, TypeGraph, TypeId,
+        DescriptorCatalog, Members, PayloadDescriptor, StyleGroup, TagDescriptor, Type, TypeGraph,
+        TypeId,
     },
 };
 use fret_syntax::{
@@ -16,12 +17,16 @@ use fret_tooling::{
         AuthoringSchema, QueryRoot, TagScope, canonical_descriptor_property, descriptor_properties,
         source_property_key,
     },
-    semantic::{CompletionKind, DocumentIndex, SymbolKind, SymbolSite, deprecation, documentation},
+    semantic::{
+        CompletionKind, DocumentIndex, ReferenceKind, SymbolKind, SymbolSite, deprecation,
+        documentation,
+    },
 };
 use tower_lsp_server::ls_types::CompletionItemKind as Item;
 
 use crate::{
     actions::{Emission, Payload, Signature, field_key, reference},
+    files::Files,
     index::Index,
     project::LinkedDocument,
     syntax::{
@@ -91,6 +96,7 @@ struct Declaration<'a> {
 
 pub(crate) struct Assist<'a> {
     pub(crate) index: &'a Index,
+    pub(crate) files: &'a Files,
     pub(crate) uri: &'a AssetUri,
     pub(crate) document: &'a DocumentIndex,
     pub(crate) catalog: &'a DescriptorCatalog,
@@ -175,6 +181,75 @@ impl Assist<'_> {
 
     fn tag(&self, owner: &str) -> Option<&TagDescriptor> {
         self.scope.resolve(self.catalog, owner).ok().flatten()
+    }
+
+    fn forwarded_root<'a>(
+        &'a self,
+        mut declaration: Declaration<'a>,
+    ) -> Option<(&'a TagDescriptor, Vec<StyleGroup>)> {
+        let mut visited = BTreeSet::new();
+        let mut grants = StyleGroup::ALL.to_vec();
+        loop {
+            let document = declaration.document;
+            if !visited.insert((document.uri(), declaration.node.range().start)) {
+                return None;
+            }
+            let component = ast::Component::cast(declaration.node)?;
+            let caps = component
+                .parameters()?
+                .parameters()
+                .find_map(|param| param.root_capabilities())?;
+            grants.retain(|group| {
+                caps.capabilities()
+                    .any(|cap| path(&cap) == group.source_name())
+            });
+            if grants.is_empty() {
+                return None;
+            }
+            // Follow the unique flow root with the spread, using each declaration's scope.
+            let body = component.body()?;
+            let mut roots = body.items().filter(|item| {
+                matches!(
+                    item.syntax().kind(),
+                    K::Node | K::IfNode | K::MatchNode | K::ForNode | K::Slot
+                )
+            });
+            let root = ast::Node::cast(roots.next()?.syntax().clone())?;
+            let mut spreads = body
+                .syntax()
+                .descendants()
+                .filter_map(ast::RootSpread::cast);
+            let spread = spreads.next()?.syntax().range();
+            if roots.next().is_some()
+                || spreads.next().is_some()
+                || !root
+                    .actuals()?
+                    .spreads()
+                    .any(|item| item.syntax().range() == spread)
+            {
+                return None;
+            }
+            let name = root.name()?;
+            let span = bytes(name.segments().last()?.range());
+            let target = document
+                .references()
+                .iter()
+                .find(|reference| {
+                    reference.kind == ReferenceKind::Node && reference.span.bytes == span
+                })
+                .and_then(|reference| self.index.resolve_reference(document, reference));
+            if let Some((site, _)) = target {
+                declaration = Declaration {
+                    document: site.index,
+                    node: site.syntax()?,
+                };
+            } else {
+                let uri = AssetUri::new(document.uri()).ok()?;
+                let scope = self.index.scope(&uri, self.catalog, self.files);
+                let tag = scope.resolve(self.catalog, &path(&name)).ok().flatten()?;
+                return Some((tag, grants));
+            }
+        }
     }
 
     fn controllers(&self) -> Vec<Candidate> {
@@ -549,19 +624,8 @@ impl Assist<'_> {
                 .collect::<Vec<_>>();
             let choices = if let Some(declaration) = self.find(byte, &[K::Component], &owner) {
                 let mut choices = component_members(declaration.node.clone(), K::Param);
-                if let Some(component) = ast::Component::cast(declaration.node)
-                    && let Some(caps) = component.parameters().and_then(|params| {
-                        params
-                            .parameters()
-                            .find_map(|param| param.root_capabilities())
-                    })
-                    && let Some(root) = component
-                        .items()
-                        .find_map(|item| ast::Node::cast(item.syntax().clone()))
-                    && let Some(tag) = root.name().and_then(|name| self.tag(&path(&name)))
-                {
-                    let grants: Vec<_> = caps.capabilities().map(|cap| path(&cap)).collect();
-                    let mut names: std::collections::BTreeSet<_> =
+                if let Some((tag, grants)) = self.forwarded_root(declaration) {
+                    let mut names: BTreeSet<_> =
                         choices.iter().map(|choice| choice.label.clone()).collect();
                     for property in descriptor_properties(tag) {
                         let key = source_property_key(&property.key);
@@ -575,7 +639,7 @@ impl Assist<'_> {
                 choices
             } else {
                 let tag = self.tag(&owner)?;
-                let mut names = std::collections::BTreeSet::new();
+                let mut names = BTreeSet::new();
                 descriptor_properties(tag)
                     .filter_map(|property| {
                         let key = source_property_key(&property.key);
@@ -1239,8 +1303,8 @@ impl Assist<'_> {
 }
 
 // Descriptor keys use runtime spellings while completions use the v1 surface.
-fn forwarded_property(tag: &TagDescriptor, key: &str, grants: &[String]) -> bool {
-    use fret_data::schema::{BindingMode, StyleGroup, forward_property};
+fn forwarded_property(tag: &TagDescriptor, key: &str, grants: &[StyleGroup]) -> bool {
+    use fret_data::schema::{BindingMode, forward_property};
     let runtime = match key {
         "w" => "width".to_owned(),
         "h" => "height".to_owned(),
@@ -1250,11 +1314,10 @@ fn forwarded_property(tag: &TagDescriptor, key: &str, grants: &[String]) -> bool
         _ => key.replace('_', "-"),
     };
     let runtime = fret_data::schema::canonical_property(&tag.key, &runtime);
-    grants.iter().any(|grant| {
-        StyleGroup::named(grant).is_some_and(|group| {
-            tag.allows_forward(runtime, group, BindingMode::Fixed)
-                || (tag.package == "fret-data" && forward_property(&tag.key, runtime, grant, &[]))
-        })
+    grants.iter().any(|&group| {
+        tag.allows_forward(runtime, group, BindingMode::Fixed)
+            || (tag.package == "fret-data"
+                && forward_property(&tag.key, runtime, group.source_name(), &[]))
     })
 }
 

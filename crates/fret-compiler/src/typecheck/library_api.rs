@@ -14,10 +14,27 @@ pub(super) fn node_id((module, offset): Origin) -> String {
 type Exports = BTreeMap<String, LibrarySymbol>;
 
 #[derive(Default)]
+struct ApiTypes {
+    declarations: BTreeSet<Origin>,
+    truncated: bool,
+}
+
+impl ApiTypes {
+    fn label(&mut self, types: &Types, ty: Ty) -> String {
+        types
+            .api_type_label(ty, &mut self.declarations)
+            .unwrap_or_else(|| {
+                self.truncated = true;
+                "...".to_owned()
+            })
+    }
+}
+
+#[derive(Default)]
 pub(super) struct LibraryContracts {
     slots: BTreeMap<Origin, BTreeMap<String, SlotContract>>,
-    types: BTreeSet<Origin>,
-    slot_types: BTreeMap<Origin, BTreeSet<Origin>>,
+    types: ApiTypes,
+    slot_types: BTreeMap<Origin, ApiTypes>,
 }
 
 impl LibraryContracts {
@@ -38,7 +55,7 @@ impl LibraryContracts {
             .zip(&mut slot.fields)
         {
             if let Some(ty) = ty {
-                field.ty = checker.api_label(*ty, types);
+                field.ty = types.label(&checker.checked.types, *ty);
             }
         }
         self.slots
@@ -92,7 +109,7 @@ impl Checker<'_> {
         let mut provenance = BTreeMap::new();
         let mut nominal_types = BTreeMap::new();
         let mut reflected = BTreeSet::new();
-        while let Some(origin @ (module, start)) = library.types.pop_first() {
+        while let Some(origin @ (module, start)) = library.types.declarations.pop_first() {
             if !reflected.insert(origin) {
                 continue;
             }
@@ -117,6 +134,7 @@ impl Checker<'_> {
             schema_version: crate::library_api::VERSION,
             provenance,
             nominal_types,
+            truncated_types: library.types.truncated,
         })
     }
 
@@ -135,7 +153,7 @@ impl Checker<'_> {
                     BindingValue::Symbol(symbol) => {
                         let identity = (symbol.module, symbol.node.range().start);
                         if matches!(symbol.node.kind(), K::Struct | K::Enum | K::Tokens) {
-                            library.types.insert(identity);
+                            library.types.declarations.insert(identity);
                             return Some((
                                 alias.to_owned(),
                                 LibrarySymbol::Nominal {
@@ -206,7 +224,8 @@ impl Checker<'_> {
             K::Component => {
                 let component = ast::Component::cast(node.clone())?;
                 if let Some(slot_types) = library.slot_types.get(&origin) {
-                    types.extend(slot_types);
+                    types.declarations.extend(&slot_types.declarations);
+                    types.truncated |= slot_types.truncated;
                 }
                 let mut parameters = BTreeMap::new();
                 for param in component
@@ -220,15 +239,17 @@ impl Checker<'_> {
                         ast::ParamMode::RequiredInout => ParameterDirection::RequiredInout,
                         ast::ParamMode::RootProps => continue,
                     };
-                    let mut input = self.api_input(
+                    let name = decl_name(param.syntax());
+                    let mut input = self.api_parameter(
                         site,
-                        &env,
+                        &mut env,
+                        &name,
                         &param.type_expr()?,
                         param.default_value(),
                         types,
                     )?;
                     input.direction = direction;
-                    parameters.insert(decl_name(param.syntax()), input);
+                    parameters.insert(name, input);
                 }
                 let mut outputs = BTreeMap::new();
                 let mut events = BTreeMap::new();
@@ -244,7 +265,7 @@ impl Checker<'_> {
                             .into_iter()
                             .map(|(name, ty)| EventField {
                                 name,
-                                ty: self.api_label(ty, types),
+                                ty: types.label(&self.checked.types, ty),
                             })
                             .collect();
                         events.insert(decl_name(event.syntax()), fields);
@@ -270,18 +291,19 @@ impl Checker<'_> {
             }
             K::FnDecl => {
                 let function = ast::FnDecl::cast(node.clone())?;
+                let site = site.in_scope(Scope::Function);
                 let mut parameters = Vec::new();
                 for param in function.parameters()?.parameters() {
-                    parameters.push(NamedLibraryParameter {
-                        name: param.binder()?.identifier()?.text().to_owned(),
-                        parameter: self.api_input(
-                            site,
-                            &env,
-                            &param.type_expr()?,
-                            param.default_value(),
-                            types,
-                        )?,
-                    });
+                    let name = param.binder()?.identifier()?.text().to_owned();
+                    let parameter = self.api_parameter(
+                        site,
+                        &mut env,
+                        &name,
+                        &param.type_expr()?,
+                        param.default_value(),
+                        types,
+                    )?;
+                    parameters.push(NamedLibraryParameter { name, parameter });
                 }
                 LibrarySymbol::Function {
                     type_parameters,
@@ -296,20 +318,22 @@ impl Checker<'_> {
                     self.api_type(site, &env, &ty, types)?.0
                 } else {
                     let value = self.global(site, module, node)?;
-                    self.api_label(value.ty, types)
+                    types.label(&self.checked.types, value.ty)
                 };
                 LibrarySymbol::Constant { ty }
             }
             K::ContextDecl => {
                 let context = ast::ContextDecl::cast(node.clone())?;
                 LibrarySymbol::Context {
-                    value: self.api_input(
-                        site,
-                        &env,
-                        &context.type_expr()?,
-                        context.default_value(),
-                        types,
-                    )?,
+                    value: self
+                        .api_input(
+                            site.in_scope(Scope::Const),
+                            &env,
+                            &context.type_expr()?,
+                            context.default_value(),
+                            types,
+                        )?
+                        .0,
                 }
             }
             K::Struct => {
@@ -319,12 +343,13 @@ impl Checker<'_> {
                     fields.insert(
                         key(&field.key()?),
                         self.api_input(
-                            site,
+                            site.in_scope(Scope::Const),
                             &env,
                             &field.type_expr()?,
                             field.default_value(),
                             types,
-                        )?,
+                        )?
+                        .0,
                     );
                 }
                 LibrarySymbol::Struct {
@@ -348,7 +373,7 @@ impl Checker<'_> {
                             let payload = u16::try_from(index)
                                 .ok()
                                 .filter(|index| !nominal.units.contains(index))
-                                .map(|_| self.api_label(*ty, types));
+                                .map(|_| types.label(&self.checked.types, *ty));
                             (name.clone(), payload)
                         })
                         .collect();
@@ -380,7 +405,9 @@ impl Checker<'_> {
                     fields: schema
                         .fields
                         .iter()
-                        .map(|(name, field)| (name.clone(), self.api_label(field.ty, types)))
+                        .map(|(name, field)| {
+                            (name.clone(), types.label(&self.checked.types, field.ty))
+                        })
                         .collect(),
                 }
             }
@@ -388,7 +415,7 @@ impl Checker<'_> {
                 let theme = ast::Theme::cast(node.clone())?;
                 let schema_name = name(&theme.schema()?);
                 let schema = self.resolve_schema(site, &schema_name, node)?;
-                types.insert(schema);
+                types.declarations.insert(schema);
                 LibrarySymbol::Theme {
                     schema: node_id(schema),
                 }
@@ -397,16 +424,16 @@ impl Checker<'_> {
                 let skin = ast::Skin::cast(node.clone())?;
                 let mut parameters = Vec::new();
                 for param in skin.parameters() {
-                    parameters.push(NamedLibraryParameter {
-                        name: decl_name(param.syntax()),
-                        parameter: self.api_input(
-                            site,
-                            &env,
-                            &param.type_expr()?,
-                            param.default_value(),
-                            types,
-                        )?,
-                    });
+                    let name = decl_name(param.syntax());
+                    let parameter = self.api_parameter(
+                        site.in_scope(Scope::Skin),
+                        &mut env,
+                        &name,
+                        &param.type_expr()?,
+                        param.default_value(),
+                        types,
+                    )?;
+                    parameters.push(NamedLibraryParameter { name, parameter });
                 }
                 LibrarySymbol::Skin { parameters }
             }
@@ -417,16 +444,12 @@ impl Checker<'_> {
         Some(api)
     }
 
-    fn api_label(&self, ty: Ty, types: &mut BTreeSet<Origin>) -> String {
-        self.checked.types.api_type_label(ty, types)
-    }
-
     fn api_type(
         &mut self,
         site: Site,
         env: &Env,
         source: &ast::TypeExpr,
-        types: &mut BTreeSet<Origin>,
+        types: &mut ApiTypes,
     ) -> Option<(String, Ty)> {
         let result = self
             .checked
@@ -443,9 +466,27 @@ impl Checker<'_> {
             }
             .to_owned()
         } else {
-            self.api_label(ty, types)
+            types.label(&self.checked.types, ty)
         };
         Some((label, ty))
+    }
+
+    fn api_parameter(
+        &mut self,
+        site: Site,
+        env: &mut Env,
+        name: &str,
+        ty: &ast::TypeExpr,
+        default: Option<ast::Expr>,
+        types: &mut ApiTypes,
+    ) -> Option<LibraryParameter> {
+        let (parameter, ty) = self.api_input(site, env, ty, default, types)?;
+        let slot = match env.locals.get(name).map(|local| &local.value.kind) {
+            Some(ExprKind::Load { a, .. }) => *a,
+            _ => u16::try_from(env.locals.len()).ok()?,
+        };
+        env.bind(name.to_owned(), load(ty, OP_LOAD_PARAM, slot, 0));
+        Some(parameter)
     }
 
     fn api_input(
@@ -454,35 +495,51 @@ impl Checker<'_> {
         env: &Env,
         ty: &ast::TypeExpr,
         default: Option<ast::Expr>,
-        types: &mut BTreeSet<Origin>,
-    ) -> Option<LibraryParameter> {
+        types: &mut ApiTypes,
+    ) -> Option<(LibraryParameter, Ty)> {
         let (ty, resolved) = self.api_type(site, env, ty, types)?;
-        Some(LibraryParameter {
+        let parameter = LibraryParameter {
             ty,
             direction: ParameterDirection::In,
             has_default: default.is_some(),
             default_fingerprint: if self.checked.types.taint(resolved) == Taint::Public {
                 default.and_then(structure::ungroup).map(|value| {
-                    let digest = crate::linker::constant_expression(
-                        self.program,
-                        site.module,
-                        value.clone(),
-                    )
-                    .then(|| self.expr(site, env, value.clone(), Some(resolved)))
-                    .flatten()
-                    .map(tokens::fold)
-                    .and_then(value_digest);
+                    let digest = self.default_digest(site, env, value.clone(), resolved, types);
                     fingerprint(value.syntax(), digest)
                 })
             } else {
                 None
             },
-        })
+        };
+        Some((parameter, resolved))
+    }
+
+    fn default_digest(
+        &mut self,
+        site: Site,
+        env: &Env,
+        source: ast::Expr,
+        ty: Ty,
+        types: &mut ApiTypes,
+    ) -> Option<String> {
+        // This evaluation is a best-effort projection. Declaration checking owns diagnostics.
+        let diagnostics = std::mem::take(&mut self.diagnostics);
+        let value = self.expr(site, env, source, Some(ty));
+        let probe = std::mem::replace(&mut self.diagnostics, diagnostics);
+        if probe
+            .iter()
+            .any(|diagnostic| diagnostic.severity == Severity::Error)
+        {
+            return None;
+        }
+        let value = tokens::fold(value?);
+        value_digest(&value, &self.checked.types, types).or_else(|| parameter_digest(&value, env))
     }
 }
 
-fn value_digest(value: Expr) -> Option<String> {
+fn value_digest(value: &Expr, types: &Types, api: &mut ApiTypes) -> Option<String> {
     let mut hash = Blake3Hasher::new();
+    let mut enums = Vec::new();
     for item in value.preorder() {
         match &item.kind {
             ExprKind::Constant(Constant::Bits(bits)) => {
@@ -504,15 +561,47 @@ fn value_digest(value: Expr) -> Option<String> {
                 hash.update(b"composite");
                 hash.update(&(slots.len() as u64).to_le_bytes());
             }
+            ExprKind::Wrap(_) => hash.update(b"wrap"),
             ExprKind::Enum { variant, payload } => {
+                let nominal = types.get(item.ty)?;
+                let (name, _) = nominal.members.get(usize::from(*variant))?;
+                enums.push(nominal.origin?);
                 hash.update(b"enum");
-                hash.update(&variant.to_le_bytes());
+                hash.update(&(name.len() as u64).to_le_bytes());
+                hash.update(name.as_bytes());
                 hash.update(&[u8::from(payload.is_some())]);
             }
             _ => return None,
         }
     }
-    Some(hex(hash))
+    let mut digest = hex(hash);
+    for origin in enums {
+        api.declarations.insert(origin);
+        digest.push_str(&node_id(origin));
+    }
+    Some(digest)
+}
+
+fn parameter_digest(value: &Expr, env: &Env) -> Option<String> {
+    let mut hash = None::<Blake3Hasher>;
+    for item in value.preorder() {
+        let ExprKind::Load {
+            opcode: OP_LOAD_PARAM,
+            a,
+            ..
+        } = item.kind
+        else {
+            continue;
+        };
+        let (name, _) = env.locals.iter().find(|(_, local)| {
+            matches!(local.value.kind, ExprKind::Load { opcode: OP_LOAD_PARAM, a: slot, .. } if slot == a)
+        })?;
+        let hash = hash.get_or_insert_with(Blake3Hasher::new);
+        hash.update(b"parameter");
+        hash.update(&(name.len() as u64).to_le_bytes());
+        hash.update(name.as_bytes());
+    }
+    hash.map(|hash| format!("{}-expression-only", hex(hash)))
 }
 
 fn hex(hash: Blake3Hasher) -> String {

@@ -8,9 +8,12 @@ use crate::{CompilerDiagnostic, ResolvedLintConfig, SlotCardinality, SlotContrac
 
 pub(crate) const VERSION: u32 = 2;
 const INCOMPLETE: &str = "library_snapshot_incomplete: missing or unsupported declaration graph. Regenerate the baseline from its original revision.";
+const TRUNCATED: &str =
+    "library_snapshot_incomplete: public type expansion exceeded the snapshot budget";
 
 /// A checked library's public source API, indexed by manifest export path and visible name.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct LibraryApiSnapshot {
     /// Declaration graph and default fingerprint format version.
     pub schema_version: u32,
@@ -21,9 +24,13 @@ pub struct LibraryApiSnapshot {
     /// Public facade paths and their symbols, including re-exported aliases.
     pub exports: BTreeMap<String, BTreeMap<String, LibrarySymbol>>,
     /// Public bindings of modules reached through exported namespaces.
+    #[serde(default)]
     pub namespaces: BTreeMap<String, BTreeMap<String, LibrarySymbol>>,
     /// Nominal declarations reachable from public signatures, including private definitions.
     pub nominal_types: BTreeMap<String, LibrarySymbol>,
+    /// Whether at least one public type label exceeded the expansion budget.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated_types: bool,
 }
 
 impl LibraryApiSnapshot {
@@ -43,6 +50,19 @@ impl LibraryApiSnapshot {
             return Err(INCOMPLETE.into());
         }
         Ok(snapshot)
+    }
+
+    fn missing_namespace(&self) -> Option<&str> {
+        self.exports
+            .values()
+            .chain(self.namespaces.values())
+            .flat_map(BTreeMap::values)
+            .find_map(|symbol| match symbol {
+                LibrarySymbol::Namespace { module } if !self.namespaces.contains_key(module) => {
+                    Some(module.as_str())
+                }
+                _ => None,
+            })
     }
 }
 
@@ -144,7 +164,8 @@ pub enum LibrarySymbol {
 }
 
 /// A library input that can be supplied by position.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct NamedLibraryParameter {
     /// Name at the declaration site.
     pub name: String,
@@ -154,7 +175,8 @@ pub struct NamedLibraryParameter {
 }
 
 /// A typed input to a component or skin, or a struct field initializer.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct LibraryParameter {
     /// Resolved type label.
     #[serde(rename = "type")]
@@ -163,16 +185,17 @@ pub struct LibraryParameter {
     pub direction: ParameterDirection,
     /// Whether the declaration supplies a default.
     pub has_default: bool,
-    /// Fingerprint of the default expression with trivia removed, where its type is public.
+    /// Fingerprint of a public default's normalized expression and any resolved value.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_fingerprint: Option<String>,
 }
 
 /// Read/write channel supported at a component invocation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ParameterDirection {
     /// A read binding or a value.
+    #[default]
     In,
     /// An optional write channel.
     Inout,
@@ -191,7 +214,8 @@ impl LibraryParameter {
 }
 
 /// A typed event payload element in declaration order. `None` denotes a positional payload.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct EventField {
     /// Field label for named payloads.
     pub name: Option<String>,
@@ -216,10 +240,27 @@ pub fn diff_library_api(
         forward: BTreeMap::new(),
         reverse: BTreeMap::new(),
         pending: Vec::new(),
+        defaults: Vec::new(),
         compared_namespaces: BTreeSet::new(),
+        reported_truncation: false,
     };
     if old.schema_version != VERSION || new.schema_version != VERSION {
         diff.emit("library_breaking_signature", INCOMPLETE.into());
+        return diff.diagnostics;
+    }
+    if old.truncated_types || new.truncated_types {
+        diff.emit("library_breaking_signature", TRUNCATED.into());
+        return diff.diagnostics;
+    }
+    if let Some((side, module)) = old
+        .missing_namespace()
+        .map(|module| ("baseline", module))
+        .or_else(|| new.missing_namespace().map(|module| ("candidate", module)))
+    {
+        diff.emit(
+            "library_breaking_signature",
+            format!("{INCOMPLETE} The {side} is missing namespace `{module}`."),
+        );
         return diff.diagnostics;
     }
     if old.package != new.package {
@@ -253,6 +294,14 @@ pub fn diff_library_api(
             current,
         );
     }
+    for (subject, previous, current) in std::mem::take(&mut diff.defaults) {
+        if !diff.same_enum_default(&previous, &current) {
+            diff.emit(
+                "library_default_changed",
+                format!("{subject} changed its default"),
+            );
+        }
+    }
     diff.diagnostics
 }
 
@@ -265,7 +314,9 @@ struct Diff<'a> {
     forward: BTreeMap<String, (String, String)>,
     reverse: BTreeMap<String, (String, String)>,
     pending: Vec<(String, String, String)>,
+    defaults: Vec<(String, String, String)>,
     compared_namespaces: BTreeSet<(String, String)>,
+    reported_truncation: bool,
 }
 
 impl Diff<'_> {
@@ -296,6 +347,14 @@ impl Diff<'_> {
     }
 
     fn same_type(&mut self, subject: &str, old: &str, new: &str) -> bool {
+        // Schema v2 snapshots made before the truncation flag used an ellipsis alone.
+        if old.contains("...") || new.contains("...") {
+            if !self.reported_truncation {
+                self.emit("library_breaking_signature", TRUNCATED.into());
+                self.reported_truncation = true;
+            }
+            return true;
+        }
         // '@' is reserved for nominal atoms in the canonical type grammar.
         fn parts(label: &str) -> (&str, &str) {
             label.split_at(
@@ -319,6 +378,40 @@ impl Diff<'_> {
                         return false;
                     }
                     self.correlate(subject, &format!("@{a}"), &format!("@{b}"));
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    fn same_enum_default(&self, old: &str, new: &str) -> bool {
+        let mut old = old.split('@');
+        let mut new = new.split('@');
+        let old_value = old.next().and_then(|head| head.rsplit(':').next());
+        let new_value = new.next().and_then(|head| head.rsplit(':').next());
+        if old_value != new_value {
+            return false;
+        }
+        // Enum names are hashed in the value digest. Each following atom identifies
+        // its declaring enum, using the correspondence established by public types.
+        loop {
+            match (old.next(), new.next()) {
+                (None, None) => return true,
+                (Some(a), Some(b)) => {
+                    let a = format!("@{a}");
+                    let b = format!("@{b}");
+                    let same =
+                        if let Some((target, _)) = self.forward.get(&a) {
+                            *target == b
+                        } else {
+                            !self.reverse.contains_key(&b)
+                                && self.old.provenance.get(&a).is_some_and(|origin| {
+                                    self.new.provenance.get(&b) == Some(origin)
+                                })
+                        };
+                    if !same {
+                        return false;
+                    }
                 }
                 _ => return false,
             }
@@ -648,16 +741,27 @@ impl Diff<'_> {
             "narrowed its accepted bindings"
         } else if old.has_default && !new.has_default {
             "lost its default"
-        } else if old.has_default
-            && new.has_default
-            && old.default_fingerprint != new.default_fingerprint
-        {
-            self.emit(
-                "library_default_changed",
-                format!("{subject} {parameter} changed its default"),
-            );
-            return;
         } else {
+            if old.has_default && new.has_default {
+                match (&old.default_fingerprint, &new.default_fingerprint) {
+                    (Some(previous), Some(current))
+                        if previous.contains('@') && current.contains('@') =>
+                    {
+                        self.defaults.push((
+                            format!("{subject} {parameter}"),
+                            previous.clone(),
+                            current.clone(),
+                        ));
+                    }
+                    (previous, current) if previous != current => {
+                        self.emit(
+                            "library_default_changed",
+                            format!("{subject} {parameter} changed its default"),
+                        );
+                    }
+                    _ => {}
+                }
+            }
             return;
         };
         self.emit(rule, format!("{subject} {parameter} {change}"));
