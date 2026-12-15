@@ -2439,3 +2439,5 @@ fn interactive_nodes_retain_their_own_pointer_and_keyboard_feedback() {
         }
     }
 }
+
+mod craft;

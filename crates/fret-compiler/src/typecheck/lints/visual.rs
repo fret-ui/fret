@@ -125,6 +125,7 @@ pub(super) struct VisualContext<'a> {
     wrapped_root: Option<VisualControl>,
     pooled_root: bool,
     ancestor_control: Option<VisualControl>,
+    hit_blocked: bool,
     disabled_ink: Option<DisabledInk<'a>>,
 }
 
@@ -139,14 +140,33 @@ impl<'a> VisualContext<'a> {
         }
     }
 
-    fn descendants(self, control: Option<VisualControl>) -> Self {
+    fn descendants(self, control: Option<VisualControl>, hit_none: bool) -> Self {
         Self {
             ancestor_control: control.or(self.ancestor_control),
+            hit_blocked: self.hit_blocked || hit_none,
             component_root: false,
             wrapped_root: None,
             pooled_root: false,
             ..self
         }
+    }
+}
+
+// Keep the opt-in ancestor check separate from existing projection diagnostics.
+#[derive(Clone, Copy, Default)]
+struct Missing {
+    local: u16,
+    blocked: u16,
+}
+
+impl Missing {
+    fn new(local: u16, context: VisualContext<'_>) -> Self {
+        let blocked = if context.hit_blocked {
+            mask(&["hover", "pressed"])
+        } else {
+            0
+        };
+        Self { local, blocked }
     }
 }
 
@@ -498,7 +518,13 @@ impl Lints<'_, '_> {
         (controller_states() | mask(&["hover", "pressed", "focus_visible"])) & !available
     }
 
-    fn handle_unavailable(&self, target: &ast::Node, context: VisualContext<'_>) -> u16 {
+    fn blocks_hits(&self, node: &ast::Node) -> bool {
+        self.enabled("dead_hit_none_pseudo")
+            && styled_property(self.source, node, &["hit"])
+                .is_some_and(|(_, hit)| dot(&hit).as_deref() == Some("none"))
+    }
+
+    fn handle_unavailable(&self, target: &ast::Node, context: VisualContext<'_>) -> Missing {
         let mut chain = Vec::new();
         let mut component = None;
         for ancestor in std::iter::successors(target.syntax().parent(), |node| node.parent()) {
@@ -509,7 +535,9 @@ impl Lints<'_, '_> {
                 break;
             }
         }
-        let Some(component) = component else { return 0 };
+        let Some(component) = component else {
+            return Missing::default();
+        };
         let mut context = VisualContext {
             component_root: true,
             wrapped_root: self.declared_visual_control(self.source, &component),
@@ -524,7 +552,7 @@ impl Lints<'_, '_> {
                 callee.as_ref().map(|(origin, callee)| (*origin, callee)),
                 context,
             );
-            context = context.descendants(control);
+            context = context.descendants(control, self.blocks_hits(node));
         }
         let tag = target.name().map(name).unwrap_or_default();
         let callee = component_call(self.source, target);
@@ -542,15 +570,15 @@ impl Lints<'_, '_> {
         }) {
             unavailable &= !mask(&["focus_visible"]);
         }
-        unavailable
+        Missing::new(unavailable, context)
     }
 
     fn redirected(
         &self,
         node: &ast::Node,
         context: VisualContext<'_>,
-        mut unavailable: u16,
-    ) -> (u16, u16) {
+        mut unavailable: Missing,
+    ) -> (Missing, u16) {
         let mut routed = 0;
         for payload in directives(node)
             .filter(|d| d.builtin() == Some(BuiltinDirective::VisualFrom))
@@ -566,8 +594,11 @@ impl Lints<'_, '_> {
             let target = context
                 .handles
                 .and_then(|handles| handles.target(&reference));
-            let missing = target.map_or(0, |target| self.handle_unavailable(target, context));
-            unavailable = (unavailable & !states) | (missing & states);
+            let missing = target.map_or_else(Missing::default, |target| {
+                self.handle_unavailable(target, context)
+            });
+            unavailable.local = (unavailable.local & !states) | (missing.local & states);
+            unavailable.blocked = (unavailable.blocked & !states) | (missing.blocked & states);
             routed |= states;
         }
         (unavailable, routed)
@@ -584,7 +615,8 @@ impl Lints<'_, '_> {
         let control = self.node_control(tag, callee, context);
         let rules = VisualRules::for_node(self.source, node);
         let local = self.unavailable(node, tag, callee.is_some(), control, context);
-        let (unavailable, routed) = self.redirected(node, context, local);
+        let (missing, routed) = self.redirected(node, context, Missing::new(local, context));
+        let unavailable = missing.local;
         if interactive && routed & mask(&["hover", "focus_visible", "pressed"]) != 0 {
             self.emit(
                 "visual_from_shadows_interactive_pseudo",
@@ -595,11 +627,11 @@ impl Lints<'_, '_> {
         if !has_directive(node, BuiltinDirective::AttachTo) {
             let mut reported = BTreeSet::new();
             for rule in rules.whens.iter().chain(&rules.part_whens) {
-                self.unprojected(node.syntax(), rule, &rule.when, unavailable, &mut reported);
+                self.unprojected(node.syntax(), rule, &rule.when, missing, &mut reported);
             }
         }
 
-        let mut next = context.descendants(control);
+        let mut next = context.descendants(control, self.blocks_hits(node));
         let color = styled_property(self.source, node, &["color"]);
         let disabled_colors = rules.disabled_colors(color.as_ref(), unavailable);
         if let Some(owner) = context.disabled_ink
@@ -649,10 +681,10 @@ impl Lints<'_, '_> {
         site: &SyntaxNode,
         rule: &VisualRule<'_>,
         when: &ast::WhenBlock,
-        unavailable: u16,
+        missing: Missing,
         reported: &mut BTreeSet<(usize, u32)>,
     ) {
-        if unavailable == 0 {
+        if missing.local | missing.blocked == 0 {
             return;
         }
         let Some(condition) = when.condition() else {
@@ -661,19 +693,25 @@ impl Lints<'_, '_> {
         if rule.bindings.guard(condition.clone(), &|_| None) == Some(false) {
             return;
         }
-        if rule.bindings.guard(condition.clone(), &|bit| {
-            (unavailable & bit != 0).then_some(false)
-        }) == Some(false)
-        {
+        let unreachable = |states| {
+            rule.bindings.guard(condition.clone(), &|bit| {
+                (states & bit != 0).then_some(false)
+            }) == Some(false)
+        };
+        if unreachable(missing.local) {
             if reported.insert(rule.source.at(when.syntax())) {
                 self.emit("unprojected_control_pseudo", site, format!("`when {}` needs a pseudo-state unavailable here. Style the projecting part or use @visual_from", condition.syntax().text().trim()));
+            }
+        } else if missing.blocked != 0 && unreachable(missing.local | missing.blocked) {
+            if reported.insert(rule.source.at(when.syntax())) {
+                self.emit("dead_hit_none_pseudo", site, format!("`when {}` cannot receive pointer feedback under hit: .none. Move it to a hit target or use @visual_from", condition.syntax().text().trim()));
             }
         } else {
             for when in when
                 .items()
                 .filter_map(|item| ast::WhenBlock::cast(item.syntax().clone()))
             {
-                self.unprojected(site, rule, &when, unavailable, reported);
+                self.unprojected(site, rule, &when, missing, reported);
             }
         }
     }

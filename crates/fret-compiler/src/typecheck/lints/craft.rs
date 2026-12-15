@@ -1,6 +1,9 @@
 //! Source checks for local component, layout, and paint conventions.
 
+mod accessibility;
 pub(super) mod guards;
+mod states;
+pub(super) use states::{check_composition, referenced_skins};
 
 use std::collections::BTreeSet;
 
@@ -15,7 +18,7 @@ use crate::{
 };
 
 use super::{
-    AstNode, Expr, K, Lints, Source, SyntaxNode, ast, dot, is_true, key, literal, name,
+    AstNode, Controller, Expr, K, Lints, Source, SyntaxNode, ast, dot, is_true, key, literal, name,
     sizing::inline_property, skins, ungroup,
 };
 use guards::{CHECKED, CONTRAST, DISABLED, Guard, HOVER, PRESSED, RTL, SELECTED};
@@ -86,29 +89,11 @@ fn skin_covers_property(items: &[skins::Item<'_>], property: &str) -> bool {
     if items.is_empty() || items.iter().any(|item| item.syntax.is_none()) {
         return false;
     }
-    let mut guards = Vec::new();
-    let mut scopes: Vec<*const skins::Bindings> = Vec::new();
-    for item in items {
-        let ptr = std::rc::Rc::as_ptr(&item.bindings);
-        let scope = match scopes.iter().position(|&p| p == ptr) {
-            Some(index) => index + 1,
-            None => {
-                scopes.push(ptr);
-                scopes.len()
-            }
-        };
-        guards::properties(
-            item.syntax.clone().into_iter(),
-            &Guard::default(),
-            &item.bindings,
-            scope,
-            &mut |prop, guard| {
-                if key(prop.key()).as_deref() == Some(property) {
-                    guards.push(guard.clone());
-                }
-            },
-        );
-    }
+    let guards: Vec<_> = skin_rules(items)
+        .into_iter()
+        .filter(|rule| rule.key == property)
+        .map(|rule| rule.guard)
+        .collect();
     Guard::default().is_covered_by(&guards)
 }
 
@@ -201,6 +186,27 @@ fn border_shorthand(key: &str) -> bool {
     )
 }
 
+fn edge_mask(edge: &str) -> u8 {
+    // One nibble per direction. A logical edge overlaps a physical edge
+    // only in the direction in which they address the same side.
+    const LEFT: u8 = 1;
+    const RIGHT: u8 = 2;
+    const TOP: u8 = 4;
+    const BOTTOM: u8 = 8;
+    let both = |edge| edge | (edge << 4);
+    match edge {
+        "x" => both(LEFT | RIGHT),
+        "y" => both(TOP | BOTTOM),
+        "start" => LEFT | (RIGHT << 4),
+        "end" => RIGHT | (LEFT << 4),
+        "left" => both(LEFT),
+        "right" => both(RIGHT),
+        "top" => both(TOP),
+        "bottom" => both(BOTTOM),
+        _ => u8::MAX,
+    }
+}
+
 #[derive(PartialEq, Eq)]
 enum Paint {
     Property(String),
@@ -216,23 +222,7 @@ impl Paint {
                 .and_then(|key| key.strip_prefix("border_")),
         };
         if let Some(edge) = color {
-            // One nibble per direction. A logical edge overlaps a physical edge
-            // only in the direction in which they address the same side.
-            const LEFT: u8 = 1;
-            const RIGHT: u8 = 2;
-            const TOP: u8 = 4;
-            const BOTTOM: u8 = 8;
-            let both = |edge| edge | (edge << 4);
-            let mask = match edge {
-                "start" => LEFT | (RIGHT << 4),
-                "end" => RIGHT | (LEFT << 4),
-                "left" => both(LEFT),
-                "right" => both(RIGHT),
-                "top" => both(TOP),
-                "bottom" => both(BOTTOM),
-                _ => u8::MAX,
-            };
-            return Self::BorderColor(mask);
+            return Self::BorderColor(edge_mask(edge));
         }
         Self::Property(key.to_owned())
     }
@@ -246,6 +236,7 @@ impl Paint {
 }
 
 struct Rule {
+    module: usize,
     site: SyntaxNode,
     key: String,
     value: Expr,
@@ -298,6 +289,7 @@ impl Rule {
 }
 
 fn rules(
+    module: usize,
     entries: impl Iterator<Item = SyntaxNode>,
     bindings: &skins::Bindings,
     scope: usize,
@@ -311,6 +303,7 @@ fn rules(
         &mut |property, guard| {
             if let (Some(key), Some(value)) = (key(property.key()), property.value()) {
                 rules.push(Rule {
+                    module,
                     site: property.syntax().clone(),
                     key,
                     value,
@@ -321,6 +314,25 @@ fn rules(
         },
     );
     rules
+}
+
+fn skin_rules(items: &[skins::Item<'_>]) -> Vec<Rule> {
+    // A spread can interrupt a lexical scope and then return to it.
+    let mut scopes = std::collections::BTreeMap::new();
+    let mut result = Vec::new();
+    for item in items {
+        let next = scopes.len() + 1;
+        let scope = *scopes
+            .entry(std::rc::Rc::as_ptr(&item.bindings))
+            .or_insert(next);
+        result.extend(rules(
+            item.source.module,
+            item.syntax.clone().into_iter(),
+            &item.bindings,
+            scope,
+        ));
+    }
+    result
 }
 
 fn layout_literals(node: &SyntaxNode, visit: &mut impl FnMut(ast::LiteralExpr)) {
@@ -362,6 +374,72 @@ fn fixed_extent(value: &Expr, accepts_number: bool) -> bool {
     })
 }
 
+fn popup_controller(controller: Option<Controller>) -> bool {
+    matches!(
+        controller,
+        Some(
+            Controller::Overlay
+                | Controller::Menu
+                | Controller::Select
+                | Controller::Combobox
+                | Controller::Autocomplete
+                | Controller::CommandPalette
+                | Controller::Listbox
+        )
+    )
+}
+
+fn popup_content(source: Source<'_>, node: &ast::Node) -> bool {
+    if matches!(
+        super::explicit_role(node).as_deref(),
+        Some("listbox" | "menu")
+    ) {
+        return true;
+    }
+    let content = |key: Option<String>| matches!(key.as_deref(), Some("popup" | "content"));
+    let part = node.parts().any(|part| content(key(part.name())));
+    let mut fill = false;
+    for ancestor in std::iter::successors(node.syntax().parent(), |item| item.parent()) {
+        if let Some(slot) = ast::FillSlot::cast(ancestor.clone()) {
+            fill = content(key(slot.name()));
+        } else if let Some(parent) = ast::Node::cast(ancestor.clone()) {
+            let tag = parent.name().map(name).unwrap_or_default();
+            let target = popup_controller(Controller::for_tag(&tag))
+                || super::component_call(source, &parent).is_some_and(|(_, component)| {
+                    popup_controller(super::native_controller(&component))
+                });
+            if fill {
+                return target
+                    || tag.ends_with("Popup")
+                    || tag.ends_with("Overlay")
+                    || matches!(tag.as_str(), "popup" | "overlay");
+            }
+            if !part || target {
+                return part && target;
+            }
+        } else if let Some(component) = ast::Component::cast(ancestor.clone()) {
+            return part && popup_controller(super::native_controller(&component));
+        }
+    }
+    false
+}
+
+fn fixed_minimum(source: Source<'_>, width: &Expr) -> bool {
+    let Some(Expr::Call(call)) = ungroup(width.clone()) else {
+        return false;
+    };
+    // CSS clamp gives the minimum priority even over a smaller viewport maximum.
+    call.name().map(name).as_deref() == Some("clamp")
+        && call
+            .arguments()
+            .next()
+            .and_then(|arg| arg.value())
+            .is_some_and(|min| {
+                fixed_extent(&min, false)
+                    && super::measure(source, &min).is_some_and(|(n, _)| n > 0.0)
+            })
+}
+
 impl Lints<'_, '_> {
     pub(super) fn semantic_props(&mut self, component: &ast::Component) {
         // Wrapped controllers can publish their declared ports without an authored emit.
@@ -393,9 +471,32 @@ impl Lints<'_, '_> {
                 }
             }
         }
+        self.semantic_choices(
+            component,
+            component.type_params(),
+            component
+                .parameters()
+                .iter()
+                .flat_map(ast::CompParams::parameters)
+                .filter_map(|param| {
+                    Some((
+                        name(param.name()?),
+                        param.type_expr()?,
+                        param.syntax().clone(),
+                    ))
+                }),
+        );
+    }
+
+    pub(super) fn semantic_choices(
+        &mut self,
+        declaration: &impl AstNode,
+        parameters: Option<ast::TypeParams>,
+        choices: impl Iterator<Item = (String, ast::TypeExpr, SyntaxNode)>,
+    ) {
         const RULE: &str = "string_semantic_prop";
-        if self.manifest.lints.effective_level(RULE) == Some(LintLevel::Allow)
-            || component
+        if !self.enabled(RULE)
+            || declaration
                 .visibility()
                 .is_none_or(|visibility| visibility.is_package())
         {
@@ -404,29 +505,21 @@ impl Lints<'_, '_> {
         let mut types = Types::default();
         let mut subst = Substitution::new();
         let Source { program, module } = self.source;
-        for (position, name) in component
-            .type_params()
+        for (position, name) in parameters
             .iter()
             .flat_map(ast::TypeParams::names)
             .enumerate()
         {
             if let Ok(ty) = types.schema_parameter(
                 module,
-                component.syntax().range().start,
+                declaration.syntax().range().start,
                 name.text(),
                 position,
             ) {
                 subst.insert(name.text().to_owned(), ty);
             }
         }
-        for parameter in component
-            .parameters()
-            .iter()
-            .flat_map(ast::CompParams::parameters)
-        {
-            let Some(prop) = parameter.name().map(name) else {
-                continue;
-            };
+        for (prop, ty, site) in choices {
             if matches!(
                 prop.as_str(),
                 "variant"
@@ -438,14 +531,17 @@ impl Lints<'_, '_> {
                     | "orientation"
                     | "activation"
                     | "kind"
-            ) && let Some(ty) = parameter.type_expr()
-                && types
-                    .resolve(program, module, &ty, &subst)
-                    .is_ok_and(|ty| base(ty) == TY_STRING_ID)
+                    | "side"
+                    | "presentation"
+                    | "pattern"
+                    | "appearance"
+            ) && types
+                .resolve(program, module, &ty, &subst)
+                .is_ok_and(|ty| base(ty) == TY_STRING_ID)
             {
                 self.emit(
                     RULE,
-                    parameter.syntax(),
+                    &site,
                     format!("type the public `{prop}` choice with an `export enum`"),
                 );
             }
@@ -490,9 +586,17 @@ impl Lints<'_, '_> {
         } else if let Some(node) = ast::Node::cast(node.clone()) {
             self.craft_node(&node);
         } else if matches!(node.kind(), K::SkinBody | K::SkinLeafBody | K::ModPartBody) {
-            let rules = rules(node.children(), &skins::Bindings::default(), 0);
+            let rules = rules(
+                self.source.module,
+                node.children(),
+                &skins::Bindings::default(),
+                0,
+            );
             self.dashed_borders(&rules);
             self.hover_rules(&rules, &[], &mut BTreeSet::new());
+            if self.check_composition && node.kind() != K::SkinBody {
+                self.composed_states(node, &[], &rules);
+            }
         }
     }
 
@@ -732,16 +836,19 @@ impl Lints<'_, '_> {
                         "dialog" | "alertdialog" | "popover" | "popup"
                     )
                 });
-        if popup
-            && let Some(width) = inline_property(node, &["w"])
-            && fixed_extent(&width, false)
-        {
-            self.emit(
-                "unbounded_popup_width",
-                width.syntax(),
-                "bound the popup with w: clamp(0dp, preferred, 100vw)",
-            );
+        if let Some(width) = inline_property(node, &["w"]) {
+            let fixed = fixed_extent(&width, false);
+            let fix = "bound the popup with w: clamp(0dp, preferred, 100vw)";
+            if popup && fixed {
+                self.emit("unbounded_popup_width", width.syntax(), fix);
+            } else if self.enabled("unbounded_popup_content_width")
+                && (fixed || fixed_minimum(self.source, &width))
+                && (popup || popup_content(self.source, node))
+            {
+                self.emit("unbounded_popup_content_width", width.syntax(), fix);
+            }
         }
+        self.live_region(node);
         if tag.as_deref() == Some("tree_view")
             && let Some(value) =
                 inline_property(node, &["row_height"]).filter(|value| fixed_extent(value, true))
@@ -776,6 +883,7 @@ impl Lints<'_, '_> {
         }
 
         let inline = rules(
+            self.source.module,
             node.items().map(|item| item.syntax().clone()),
             &skins::Bindings::default(),
             0,
@@ -788,22 +896,9 @@ impl Lints<'_, '_> {
         if icon {
             self.mirrored_icon_rotation(node);
         }
-        let check_icon = icon
-            && self
-                .manifest
-                .lints
-                .effective_level("manual_rtl_scale_flip_on_icon")
-                != Some(LintLevel::Allow);
-        let check_hover = self
-            .manifest
-            .lints
-            .effective_level("hover_overrides_selection_state")
-            != Some(LintLevel::Allow)
-            || self
-                .manifest
-                .lints
-                .effective_level("pressed_shadowed_by_selection")
-                != Some(LintLevel::Allow);
+        let check_icon = icon && self.enabled("manual_rtl_scale_flip_on_icon");
+        let check_hover = self.enabled("hover_overrides_selection_state")
+            || self.enabled("pressed_shadowed_by_selection");
         let mut flips = false;
         if check_icon {
             for rule in inline.iter().filter(|rule| rule.icon_flip()) {
@@ -815,7 +910,8 @@ impl Lints<'_, '_> {
                 flips = true;
             }
         }
-        if !check_icon
+        if !self.check_composition
+            && !check_icon
             && (!check_hover
                 || !inline
                     .iter()
@@ -824,19 +920,46 @@ impl Lints<'_, '_> {
         {
             return;
         }
-        let variants = super::sizing::inline_property(node, &["skin"]).map_or_else(
+        let skin = inline_property(node, &["skin"]);
+        let variants = skin.clone().map_or_else(
             || vec![Vec::new()],
             |skin| skins::variants(self.source, skin),
         );
         let mut reported = BTreeSet::new();
+        let local = if self.check_composition {
+            let mut local = Vec::new();
+            local.extend(
+                node.actuals()
+                    .iter()
+                    .flat_map(ast::Actuals::arguments)
+                    .filter_map(|arg| {
+                        let key = key(arg.key())?;
+                        if !key.starts_with("border") {
+                            return None;
+                        }
+                        Some(Rule {
+                            module: self.source.module,
+                            key,
+                            site: arg.syntax().clone(),
+                            value: super::actual_value(&arg)?,
+                            guard: Guard::default(),
+                            scope: 0,
+                        })
+                    }),
+            );
+            local.extend(inline);
+            local
+        } else {
+            inline
+        };
         for variant in variants {
-            let attached: Vec<_> = variant
-                .into_iter()
-                .enumerate()
-                .flat_map(|(index, item)| rules(item.syntax.into_iter(), &item.bindings, index + 1))
-                .collect();
+            let attached = skin_rules(&variant);
             if check_hover {
-                self.hover_rules(&inline, &attached, &mut reported);
+                self.hover_rules(&local, &attached, &mut reported);
+            }
+            if self.check_composition && variant.iter().all(|item| item.syntax.is_some()) {
+                let site = skin.as_ref().map_or(node.syntax(), AstNode::syntax);
+                self.composed_states(site, &attached, &local);
             }
             if check_icon && !flips && attached.iter().any(Rule::icon_flip) {
                 self.emit(
