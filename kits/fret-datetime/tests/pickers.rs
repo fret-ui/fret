@@ -616,8 +616,10 @@ fn segmented_date_entry_validates_leap_days_and_preserves_empty_segments() {
     field.set_active_segment(Day);
     field.handle_key(&KeyCode::Arrow(NavDirection::Up), modifiers, rtl);
     assert_eq!(field.segment_value(Day).value, Some(1));
-    field.handle_key(&KeyCode::Arrow(NavDirection::Left), modifiers, true);
+    field.handle_key(&KeyCode::Arrow(NavDirection::Right), modifiers, true);
     assert_eq!(field.active_segment(), Month);
+    field.handle_key(&KeyCode::Arrow(NavDirection::Left), modifiers, true);
+    assert_eq!(field.active_segment(), Day);
     field.sync_external(Some(Date::MIN)).unwrap();
     field.set_active_segment(Year);
     field.handle_key(&KeyCode::Arrow(NavDirection::Down), modifiers, rtl);
@@ -770,4 +772,214 @@ fn time_picker_rtl_arrows_follow_visual_ltr_digits_with_leading_meridiem() {
     assert_eq!(clock24.active_segment(), TimeSegment::Second);
     clock24.handle_key(&left, mods, true);
     assert_eq!(clock24.active_segment(), TimeSegment::Minute);
+}
+
+#[test]
+fn time_digits_advance_in_clock_order_and_backspace_restores_partial_input() {
+    let mut picker = TimePickerState::new(time(14, 47, 32), TimePickerOptions::default()).unwrap();
+    let key = |picker: &mut TimePickerState, key| {
+        let update = picker.handle_key(&key, Modifiers::default(), false);
+        assert!(update.handled);
+    };
+    key(&mut picker, KeyCode::Numpad1);
+    assert_eq!(picker.displayed(), time(1, 47, 32));
+    key(&mut picker, KeyCode::Backspace);
+    assert_eq!(picker.displayed(), time(14, 47, 32));
+    for digit in [0, 9, 3, 0] {
+        key(&mut picker, KeyCode::Character(digit.to_string().into()));
+    }
+    assert_eq!(picker.active_segment(), TimeSegment::Minute);
+    assert_eq!(picker.displayed(), time(9, 30, 32));
+    key(&mut picker, KeyCode::Delete);
+    assert_eq!(picker.displayed(), time(9, 0, 32));
+    key(&mut picker, KeyCode::Arrow(NavDirection::Left));
+    key(&mut picker, KeyCode::Backspace);
+    assert_eq!(picker.displayed(), time(0, 0, 32));
+    key(&mut picker, KeyCode::Numpad9);
+    assert_eq!(picker.active_segment(), TimeSegment::Minute);
+    key(&mut picker, KeyCode::Numpad3);
+    key(&mut picker, KeyCode::Delete);
+    key(&mut picker, KeyCode::Numpad8);
+    assert_eq!(picker.displayed(), time(9, 8, 32));
+    assert_eq!(phases(picker.cancel()), [EditPhase::Cancel]);
+    assert_eq!(picker.displayed(), time(14, 47, 32));
+}
+
+#[test]
+fn twelve_hour_clock_accepts_localized_meridiems_and_ascii_fallbacks() {
+    let mut picker = TimePickerState::new(
+        time(9, 0, 0),
+        TimePickerOptions {
+            format: TimeFormatSpec {
+                hour_cycle: HourCycle::Hour12,
+                show_seconds: true,
+            },
+            labels: fret_datetime::CalendarLocaleLabels {
+                am: "Vormittag".into(),
+                pm: "Nachmittag".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for (digit, segment) in [
+        (0, TimeSegment::Hour),
+        (9, TimeSegment::Minute),
+        (6, TimeSegment::Second),
+        (5, TimeSegment::Second),
+        (9, TimeSegment::Meridiem),
+    ] {
+        assert!(picker.input_digit(digit).handled);
+        assert_eq!(picker.active_segment(), segment);
+    }
+    for (prefix, hour) in [("n", 21), ("V", 9), ("P", 21), ("a", 9)] {
+        assert!(
+            picker
+                .handle_key(
+                    &KeyCode::Character(prefix.into()),
+                    Modifiers::default(),
+                    false
+                )
+                .handled
+        );
+        assert_eq!(picker.displayed(), time(hour, 6, 59));
+    }
+    assert!(
+        !picker
+            .handle_key(&KeyCode::Character("x".into()), Modifiers::default(), false)
+            .handled
+    );
+}
+
+#[test]
+fn year_backspace_and_bounds_wait_for_segment_completion_or_blur() {
+    use fret_datetime::{DateFieldOptions, DateFieldState, DateSegment};
+    let mut field = DateFieldState::new(
+        Some(date(29)),
+        date(1),
+        DateFieldOptions {
+            constraint: DateConstraint {
+                min_date: Some(Date::new(2020, 1, 1).unwrap()),
+                max_date: Some(Date::new(2030, 12, 31).unwrap()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for digit in [2, 0, 2] {
+        assert!(
+            !field
+                .input_digit(digit)
+                .edits()
+                .any(|edit| edit.phase == EditPhase::Live)
+        );
+        assert_eq!(field.validation(), None);
+    }
+    field.handle_key(&KeyCode::Backspace, Modifiers::default(), false);
+    assert_eq!(field.segment_value(DateSegment::Year).value, Some(20));
+    assert_eq!(field.segment_value(DateSegment::Day).value, Some(29));
+    field.input_digit(2);
+    field.input_digit(6);
+    assert_eq!(field.active_segment(), DateSegment::Month);
+    assert_eq!(field.displayed(), Some(Date::new(2026, 2, 28).unwrap()));
+    assert_eq!(field.validation(), None);
+    field.handle_key(&KeyCode::Delete, Modifiers::default(), false);
+    assert_eq!(field.segment_value(DateSegment::Month).value, None);
+    field.revert();
+    field.set_active_segment(DateSegment::Year);
+    field.input_digit(2);
+    assert_eq!(field.validation(), None);
+    assert!(phases(field.blur()).is_empty());
+    assert_eq!(field.validation(), Some(DateValidationError::OutOfRange));
+    for digit in [2, 0, 3] {
+        field.input_digit(digit);
+        assert_eq!(field.validation(), None);
+    }
+    field.input_digit(1);
+    assert_eq!(field.validation(), Some(DateValidationError::OutOfRange));
+}
+
+#[test]
+fn composite_clears_stale_errors_and_escape_discards_even_unchanged_prefixes() {
+    use fret_datetime::{DateFieldOptions, DateSegment, DateTimePickerError, DateTimePickerState};
+    let baseline = date(20).to_datetime(time(9, 30, 0));
+    let mut state = DateTimePickerState::new(
+        baseline,
+        DateFieldOptions::default(),
+        CalendarOptions::default(),
+        TimePickerOptions {
+            min_time: Some(time(9, 15, 0)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mods = Modifiers::default();
+    state.handle_time_key(&KeyCode::Numpad1, mods, false);
+    assert_eq!(
+        state.validation(),
+        Some(DateTimePickerError::TimeOutOfRange)
+    );
+    state.set_active_date_segment(DateSegment::Day);
+    state.handle_date_key(&KeyCode::Delete, mods, false);
+    assert_eq!(state.validation(), None);
+    assert!(phases(state.commit()).is_empty());
+    assert_eq!(
+        state.validation(),
+        Some(DateTimePickerError::Date(
+            DateValidationError::InvalidFormat(DateTimeParseError::InvalidDate)
+        ))
+    );
+    assert!(state.revert().handled);
+    state.set_active_date_segment(DateSegment::Month);
+    state.handle_date_key(&KeyCode::Numpad0, mods, false);
+    assert!(state.handle_date_key(&KeyCode::Escape, mods, false).handled);
+    state.handle_date_key(&KeyCode::Numpad1, mods, false);
+    assert_eq!(state.date_field().active_segment(), DateSegment::Month);
+    state.handle_time_key(&KeyCode::Numpad1, mods, false);
+    state.handle_time_key(&KeyCode::Escape, mods, false);
+    state.handle_time_key(&KeyCode::Numpad2, mods, false);
+    assert_eq!(state.time_picker().displayed(), time(2, 30, 0));
+}
+
+#[test]
+fn collapsing_the_calendar_keeps_the_typed_draft_and_escape_reverts_it() {
+    let mut picker = date_picker();
+    let typed = picker.input("02/2");
+    let tx = typed.edits().next().unwrap().tx;
+    picker.open_calendar();
+    assert!(phases(picker.close_popup()).is_empty());
+    assert!(!picker.is_open());
+    assert_eq!(picker.edit_session().active_tx(), Some(tx));
+    assert_eq!(picker.draft(), "02/2");
+    picker.open_calendar();
+    assert_eq!(
+        phases(picker.handle_calendar_key(&KeyCode::Escape, Modifiers::default(), false)),
+        [EditPhase::Cancel]
+    );
+    assert_eq!(picker.draft(), DateFormatSpec::MDY.format(date(20)));
+}
+
+#[test]
+fn calendar_escape_steps_down_before_the_picker_cancels() {
+    use fret_datetime::{CalendarView, mount::CalendarTarget};
+    let mut picker = date_picker();
+    picker.input("02/");
+    picker.open_calendar();
+    for view in [CalendarView::Month, CalendarView::Year] {
+        assert!(CalendarTarget::DrillUp.activate_picker(&mut picker).handled);
+        assert_eq!(picker.calendar().view(), view);
+    }
+    for view in [CalendarView::Month, CalendarView::Day] {
+        let update = picker.handle_calendar_key(&KeyCode::Escape, Modifiers::default(), false);
+        assert!(update.handled);
+        assert!(phases(update).is_empty());
+        assert_eq!(picker.calendar().view(), view);
+        assert!(picker.is_open());
+        assert_eq!(picker.draft(), "02/");
+    }
+    let cancel = picker.handle_calendar_key(&KeyCode::Escape, Modifiers::default(), false);
+    assert_eq!(phases(cancel), [EditPhase::Cancel]);
+    assert!(!picker.is_open());
 }

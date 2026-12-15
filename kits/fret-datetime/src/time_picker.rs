@@ -166,6 +166,14 @@ impl TimePickerState {
         }
     }
 
+    pub(crate) fn last_digit_segment(&self) -> TimeSegment {
+        if self.options.format.show_seconds {
+            TimeSegment::Second
+        } else {
+            TimeSegment::Minute
+        }
+    }
+
     pub fn set_active_segment(&mut self, segment: TimeSegment) -> bool {
         if !self.segments().contains(&segment) {
             return false;
@@ -224,14 +232,49 @@ impl TimePickerState {
             Home | End => self.jump_to_segment_edge(*key == End),
             Enter | NumpadEnter => self.commit(),
             Escape => self.cancel(),
-            Character(text) if text.eq_ignore_ascii_case("a") => {
-                self.set_segment_value(TimeSegment::Meridiem, 0)
+            KeyCode::Backspace if let Some((_, original)) = self.first_digit.take() => {
+                self.stage(original, false)
             }
-            Character(text) if text.eq_ignore_ascii_case("p") => {
-                self.set_segment_value(TimeSegment::Meridiem, 1)
+            KeyCode::Backspace | KeyCode::Delete => {
+                // Civil time is non-nullable. Clearing resets just this unit to its minimum.
+                self.set_segment_value(self.active, self.segment_limits(self.active).0)
+            }
+            Character(text) if let Some(value) = self.meridiem_key(text) => {
+                self.set_segment_value(TimeSegment::Meridiem, value)
             }
             _ => key_digit(key).map_or_else(PickerUpdate::ignored, |digit| self.input_digit(digit)),
         }
+    }
+
+    fn meridiem_key(&self, text: &str) -> Option<i8> {
+        if self.options.format.hour_cycle != HourCycle::Hour12 {
+            return None;
+        }
+        let mut chars = text.chars();
+        let key = chars.next()?;
+        if chars.next().is_some() {
+            return None;
+        }
+        let matches = |label: &str| {
+            label
+                .chars()
+                .next()
+                .is_some_and(|c| c.to_lowercase().eq(key.to_lowercase()))
+        };
+        match (
+            matches(&self.options.labels.am),
+            matches(&self.options.labels.pm),
+        ) {
+            (true, false) => Some(0),
+            (false, true) => Some(1),
+            _ if key.eq_ignore_ascii_case(&'a') => Some(0),
+            _ if key.eq_ignore_ascii_case(&'p') => Some(1),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn has_pending_digits(&self) -> bool {
+        self.first_digit.is_some()
     }
 
     /// Drops the incomplete digit pair. A host can also call this after an injected idle timeout.
@@ -250,17 +293,26 @@ impl TimePickerState {
             baseline = original;
             let pair = (first * 10 + digit) as i8;
             if range.contains(&pair) {
-                return self.apply_segment(baseline, self.active, pair, false);
+                return self.complete_digits(baseline, pair);
             }
         }
         if digit * 10 <= max as u8 {
             self.first_digit = Some((digit, baseline));
+        } else {
+            return self.complete_digits(baseline, digit as i8);
         }
         if range.contains(&(digit as i8)) {
             self.apply_segment(baseline, self.active, digit as i8, false)
         } else {
             PickerUpdate::handled()
         }
+    }
+
+    fn complete_digits(&mut self, baseline: Time, value: i8) -> PickerUpdate<Time> {
+        let update = self.apply_segment(baseline, self.active, value, false);
+        // Typing follows logical clock order, including the trailing meridiem.
+        self.move_segment(true, false);
+        update
     }
 
     /// Applies an absolute segment edit, including edits from assistive technology.
