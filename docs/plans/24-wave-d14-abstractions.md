@@ -1,7 +1,7 @@
 # Plan 24: Wave D14 — Fearless Missing-Abstraction Refactoring & Pre-1.0 Hygiene
 
-> **Status**: In Progress (branched from `main` after Wave D13 & `fret-table` modularization)  
-> **Scope**: 6 validated missing abstractions + 5 pre-1.0 platform, packaging, and cross-backend parity hygiene tracks, executed in 3 orthogonal parallel phases with **zero new ceremony crates**.  
+> **Status**: Completed (Merged to `main` after full CI, RTX 4090 real-GPU parity/goldens, and 3 adversarial Codex Astra closure passes)
+> **Scope**: 6 validated missing abstractions + 5 pre-1.0 platform, packaging, and cross-backend parity hygiene tracks, executed in 3 orthogonal parallel phases with **zero new ceremony crates**.
 > **Non-Goals**: Do not introduce horizontal utility crates (`fret-common`, `fret-primitives`), do not collapse `fret-table` and `fret-grid` into one mega-widget, do not merge unrelated swipe/hover modules across layers/menus/tree views, and do not freeze an umbrella `fret` facade crate until `AppHost`, `CaptureRequest`, `EditHistory`, and `PointerLease` stabilize.
 
 ---
