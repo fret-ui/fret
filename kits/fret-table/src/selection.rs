@@ -1,3 +1,5 @@
+use std::{collections::HashSet, ops::Range};
+
 use fret_core::{
     SeatId,
     behaviors::{CollectionTopology, ItemEligibility, SeatSelectionCursor, SelectionCore},
@@ -8,12 +10,54 @@ use crate::{
     rows::{data_index, data_keys, row_topology},
 };
 
+// A rectangle stays in projected coordinates until an axis is about to change.
+// Snapshot only the two axes at that point, never their Cartesian product.
+#[derive(Debug)]
+enum Axes {
+    Projected {
+        rows: Range<usize>,
+        columns: Range<usize>,
+    },
+    Keys {
+        rows: HashSet<RowKey>,
+        columns: HashSet<RowKey>,
+    },
+}
+
+#[derive(Debug)]
+pub(crate) struct CellRegion {
+    axes: Axes,
+    excluded: HashSet<CellKey>,
+}
+
+// Counting a virtual selection should not drive the Cartesian iterator either.
+struct SelectedCells<'a, I> {
+    table: &'a Table,
+    pairs: I,
+    yielded: usize,
+}
+
+impl<'a, I: Iterator<Item = (&'a str, &'a str)>> Iterator for SelectedCells<'a, I> {
+    type Item = (&'a str, &'a str);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let pair = self.pairs.next()?;
+        self.yielded += 1;
+        Some(pair)
+    }
+
+    fn count(self) -> usize {
+        self.table.selected_cell_count() - self.yielded
+    }
+}
+
 impl Table {
     pub fn set_selection_mode(&mut self, rows: SelectionMode, cells: SelectionMode) {
         if self.selected_rows.mode() != rows {
             self.selected_rows = SelectionCore::new(rows);
         }
         if self.selected_cells.mode() != cells {
+            self.cell_region = None;
             self.selected_cells = SelectionCore::new(cells);
         }
     }
@@ -87,14 +131,154 @@ impl Table {
 
     pub fn cell_selected(&self, row: &str, column: &str) -> bool {
         self.cell_key(row, column)
-            .is_some_and(|key| self.selected_cells.contains(&key))
+            .is_some_and(|key| self.is_cell_selected(&key))
     }
 
-    /// Yields selected `(row, column)` keys, including selections outside the current window.
-    pub fn selected_cells(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.selected_cells
+    fn in_region(&self, key: &CellKey) -> bool {
+        match self.cell_region.as_ref().map(|region| &region.axes) {
+            None => false,
+            Some(Axes::Projected { rows, columns }) => {
+                self.data_index(&key.row).is_some_and(|i| rows.contains(&i))
+                    && self
+                        .column_view()
+                        .rank(&key.column)
+                        .is_some_and(|i| columns.contains(&i))
+            }
+            Some(Axes::Keys { rows, columns }) => {
+                rows.contains(&key.row) && columns.contains(&key.column)
+            }
+        }
+    }
+
+    fn region_eligible(&self, key: &CellKey) -> bool {
+        !self.disabled_rows.contains(&key.row) && !self.disabled_cells.contains(key)
+    }
+
+    pub(crate) fn is_cell_selected(&self, key: &CellKey) -> bool {
+        self.selected_cells.contains(key)
+            || (self.in_region(key)
+                && self.region_eligible(key)
+                && self
+                    .cell_region
+                    .as_ref()
+                    .is_some_and(|r| !r.excluded.contains(key)))
+    }
+
+    fn selected_cell_count(&self) -> usize {
+        let Some(region) = &self.cell_region else {
+            return self.selected_cells.len();
+        };
+        let (rows, width) = match &region.axes {
+            Axes::Projected { rows, columns } => {
+                let count = if self.group_column().is_none() {
+                    rows.len()
+                } else {
+                    data_keys(&self.projected_rows[rows.clone()]).count()
+                };
+                let disabled = self
+                    .disabled_rows
+                    .iter()
+                    .filter(|key| self.data_index(key).is_some_and(|i| rows.contains(&i)))
+                    .count();
+                (count - disabled, columns.len())
+            }
+            Axes::Keys { rows, columns } => (
+                rows.len() - rows.intersection(&self.disabled_rows).count(),
+                columns.len(),
+            ),
+        };
+        let blocked = region
+            .excluded
+            .union(&self.disabled_cells)
+            .filter(|key| !self.disabled_rows.contains(&key.row) && self.in_region(key))
+            .count();
+        let additions = self
+            .selected_cells
             .iter()
-            .map(|key| (key.row.as_str(), key.column.as_str()))
+            .filter(|key| {
+                !self.in_region(key) || !self.region_eligible(key) || region.excluded.contains(key)
+            })
+            .count();
+        rows * width - blocked + additions
+    }
+
+    /// Lazily yields selected keys outside and inside the window, with bounded scratch space.
+    pub fn selected_cells(&self) -> impl Iterator<Item = (&str, &str)> {
+        let projected = self.cell_region.iter().flat_map(move |region| {
+            let (rows, columns, frozen) = match &region.axes {
+                Axes::Projected { rows, columns } => (rows.clone(), columns.clone(), None),
+                Axes::Keys { rows, columns } => (0..0, 0..0, Some((rows, columns))),
+            };
+            let view = self.column_view();
+            let current = data_keys(&self.projected_rows[rows])
+                .filter(|row| !self.disabled_rows.contains(*row))
+                .flat_map(move |row| view.keys(columns.clone()).map(move |column| (row, column)));
+            let retained = frozen.into_iter().flat_map(|(rows, columns)| {
+                rows.iter()
+                    .filter(|row| !self.disabled_rows.contains(*row))
+                    .flat_map(move |row| columns.iter().map(move |column| (row, column)))
+            });
+            current.chain(retained).filter(move |&(row, column)| {
+                if self.disabled_cells.is_empty()
+                    && region.excluded.is_empty()
+                    && self.selected_cells.is_empty()
+                {
+                    return true;
+                }
+                let key = CellKey {
+                    row: row.clone(),
+                    column: column.clone(),
+                };
+                !self.disabled_cells.contains(&key)
+                    && !region.excluded.contains(&key)
+                    && !self.selected_cells.contains(&key)
+            })
+        });
+        let pairs = self
+            .selected_cells
+            .iter()
+            .map(|key| (&key.row, &key.column))
+            .chain(projected)
+            .map(|(row, column)| (row.as_str(), column.as_str()));
+        SelectedCells {
+            table: self,
+            pairs,
+            yielded: 0,
+        }
+    }
+
+    pub(crate) fn freeze_cell_region(&mut self) {
+        if let Some(region) = &mut self.cell_region
+            && let Axes::Projected { rows, columns } = &region.axes
+        {
+            region.axes = Axes::Keys {
+                rows: data_keys(&self.projected_rows[rows.clone()])
+                    .cloned()
+                    .collect(),
+                columns: self
+                    .columns
+                    .view(self.engine.solved_columns())
+                    .keys(columns.clone())
+                    .cloned()
+                    .collect(),
+            };
+        }
+    }
+
+    fn select_region(&mut self, rows: Range<usize>, columns: Range<usize>) {
+        // Empty the explicit additions and marquee contributions, retaining seat cursors.
+        self.selected_cells.select_all(
+            &CellSelection {
+                keys: &[],
+                eligibility: |_: &CellKey| ItemEligibility::all(),
+            },
+            &mut self.cell_selection_delta,
+        );
+        self.cell_selection_delta.clear();
+        self.cell_region = Some(CellRegion {
+            axes: Axes::Projected { rows, columns },
+            excluded: HashSet::new(),
+        });
     }
 
     fn cell_key(&self, row: &str, column: &str) -> Option<CellKey> {
@@ -136,72 +320,70 @@ impl Table {
             && let Some(anchor) = self
                 .selected_cells
                 .cursor(seat)
-                .and_then(|cursor| cursor.anchor.as_ref())
+                .and_then(|c| c.anchor.clone())
             && let Some(first_row) = self.data_index(&anchor.row)
             && let Some(first_column) = columns.rank(&anchor.column)
         {
-            let rows = first_row.min(row_index)..=first_row.max(row_index);
-            let ranks = first_column.min(column_index)..first_column.max(column_index) + 1;
-            let range = data_keys(&self.projected_rows[rows]).flat_map(|row| {
-                columns.keys(ranks.clone()).map(move |column| CellKey {
-                    row: row.clone(),
-                    column: column.clone(),
-                })
-            });
-            self.cell_selection_keys.extend(range);
+            self.select_region(
+                first_row.min(row_index)..first_row.max(row_index) + 1,
+                first_column.min(column_index)..first_column.max(column_index) + 1,
+            );
+            self.selected_cells.set_cursor(
+                seat,
+                SeatSelectionCursor {
+                    anchor: Some(anchor),
+                    range_head: Some(key.clone()),
+                },
+            );
+            return true;
         }
-        let keys = if self.cell_selection_keys.is_empty() {
-            std::slice::from_ref(key)
+        if op == SelectionOp::Toggle && self.in_region(key) && self.region_eligible(key) {
+            let selected = self.is_cell_selected(key);
+            self.selected_cells
+                .remove(key, &mut self.cell_selection_delta);
+            if let Some(region) = &mut self.cell_region {
+                if selected {
+                    region.excluded.insert(key.clone());
+                } else {
+                    region.excluded.remove(key);
+                }
+            }
+            self.selected_cells.set_cursor(
+                seat,
+                SeatSelectionCursor {
+                    anchor: Some(key.clone()),
+                    range_head: Some(key.clone()),
+                },
+            );
         } else {
-            &self.cell_selection_keys
-        };
-        let topology = CellSelection {
-            keys,
-            eligibility: |key: &CellKey| {
-                let mut flags = ItemEligibility::EXISTS | ItemEligibility::VISIBLE;
-                flags.set(ItemEligibility::SELECTABLE, eligible(key));
-                flags
-            },
-        };
-        self.selected_cells
-            .select(seat, key, op, &topology, &mut self.cell_selection_delta);
-        self.cell_selection_keys.clear();
+            if op != SelectionOp::Toggle {
+                self.cell_region = None;
+            }
+            let topology = CellSelection {
+                keys: std::slice::from_ref(key),
+                eligibility: |_: &CellKey| ItemEligibility::all(),
+            };
+            self.selected_cells
+                .select(seat, key, op, &topology, &mut self.cell_selection_delta);
+        }
         self.cell_selection_delta.clear();
         true
     }
 
-    pub(crate) fn select_all_cells_for_seat(
-        &mut self,
-        seat: SeatId,
-        focused: &CellKey,
-        eligible: impl Fn(&CellKey) -> bool,
-    ) -> bool {
+    pub(crate) fn select_all_cells_for_seat(&mut self, seat: SeatId, focused: &CellKey) -> bool {
         if self.selected_cells.mode() != SelectionMode::Multiple {
             return false;
         }
-        let columns = self.columns.view(self.engine.solved_columns());
-        let cells = data_keys(&self.projected_rows).flat_map(|row| {
-            columns
-                .keys(0..columns.solved.cols.len())
-                .map(move |column| CellKey {
-                    row: row.clone(),
-                    column: column.clone(),
-                })
-        });
-        self.cell_selection_keys.extend(cells.filter(eligible));
-        let topology = CellSelection {
-            keys: &self.cell_selection_keys,
-            eligibility: |_: &CellKey| ItemEligibility::all(),
-        };
         seed_anchor(&mut self.selected_cells, seat, focused);
-        self.selected_cells
-            .select_all(&topology, &mut self.cell_selection_delta);
-        self.cell_selection_keys.clear();
-        self.cell_selection_delta.clear();
+        self.select_region(
+            0..self.projected_rows.len(),
+            0..self.column_view().solved.cols.len(),
+        );
         true
     }
 
     pub fn clear_selection(&mut self) {
+        self.cell_region = None;
         self.selected_rows.clear(&mut self.row_selection_delta);
         self.selected_cells.clear(&mut self.cell_selection_delta);
         self.row_selection_delta.clear();
@@ -225,6 +407,19 @@ impl Table {
     }
 
     pub(crate) fn retain_selected_cells(&mut self, previous: &[CellKey]) {
+        if let Some(CellRegion {
+            axes: Axes::Keys { rows, columns },
+            excluded,
+        }) = &mut self.cell_region
+        {
+            rows.retain(|key| self.raw.get(key).is_some());
+            columns.retain(|key| self.columns.get(key).is_some());
+            excluded.retain(|key| rows.contains(&key.row) && columns.contains(&key.column));
+        }
+        self.disabled_rows.retain(|key| self.raw.get(key).is_some());
+        self.disabled_cells.retain(|key| {
+            self.raw.get(&key.row).is_some() && self.columns.get(&key.column).is_some()
+        });
         let keys = self.selected_cell_candidates();
         let (raw, view) = (&self.raw, self.engine.prepared());
         let columns = self.columns.view(self.engine.solved_columns());
@@ -310,4 +505,58 @@ pub(crate) fn selection_op(extend: bool, toggle: bool) -> SelectionOp {
     } else {
         SelectionOp::Replace
     }
+}
+
+#[cfg(test)]
+#[test]
+fn selecting_a_region_does_not_allocate_cell_vectors_or_deltas() {
+    use crate::{ColumnDef, Row};
+    let mut table = Table::new(
+        (0..1000)
+            .map(|i| ColumnDef::new(i.to_string(), 40.0))
+            .collect(),
+    )
+    .unwrap();
+    table
+        .set_rows((0..100).map(|i| Row::new(i.to_string())).collect())
+        .unwrap();
+    table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
+    let first = table.cell_key("0", "0").unwrap();
+    assert!(table.select_all_cells_for_seat(SeatId::PRIMARY, &first));
+    assert!(table.select_cell("99", "999", true, false));
+    assert_eq!(table.selected_cells.len(), 0);
+    assert_eq!(table.cell_selection_keys.capacity(), 0);
+    assert_eq!(table.cell_selection_delta.added.capacity(), 0);
+    assert_eq!(table.cell_selection_delta.removed.capacity(), 0);
+    assert_eq!(table.cell_region.unwrap().excluded.capacity(), 0);
+}
+
+#[cfg(test)]
+#[test]
+fn projected_selection_keeps_its_keys_across_rebinding_and_sparse_edits() {
+    use crate::{ColumnDef, Row};
+    let mut table = Table::new(["a", "b"].map(|key| ColumnDef::new(key, 40.0)).into()).unwrap();
+    table.set_rows(["one", "two"].map(Row::new).into()).unwrap();
+    table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
+    let key = table.cell_key("one", "a").unwrap();
+    assert!(table.select_all_cells_for_seat(SeatId::PRIMARY, &key));
+    assert!(table.select_cell("two", "a", false, true));
+    assert!(table.set_column_visible("b", false));
+    table
+        .set_rows(["two", "three", "one"].map(Row::new).into())
+        .unwrap();
+    assert!(table.select_cell("three", "a", false, true));
+    let expected = HashSet::from([("one", "a"), ("one", "b"), ("two", "b"), ("three", "a")]);
+    assert_eq!(table.selected_cells().count(), expected.len());
+    assert_eq!(table.selected_cells().collect::<HashSet<_>>(), expected);
+    table
+        .set_rows(["one", "three"].map(Row::new).into())
+        .unwrap();
+    table
+        .set_rows(["one", "two", "three"].map(Row::new).into())
+        .unwrap();
+    assert!(!table.cell_selected("two", "b"));
+    let mut iter = table.selected_cells();
+    assert!(iter.next().is_some());
+    assert_eq!(iter.count(), 2);
 }

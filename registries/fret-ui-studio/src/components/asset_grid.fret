@@ -141,7 +141,7 @@ component AssetEmptyLabel(label: String) {
 
 component AssetGridTiles(assets: List<AssetItem>, tile_width: Length, tile_height: Length) {
     if len(assets) == 0 {
-        col(w: 1fr, hit: .none) as part empty {
+        col(w: 1fr, hit: .passthrough) as part empty {
             slot empty
         }
     }

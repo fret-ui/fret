@@ -1978,3 +1978,92 @@ fn transport_keys_step_across_tracks_and_zoom_at_the_playhead() {
     }
     assert_eq!(doc.attempts, 0);
 }
+
+#[test]
+fn curve_shortcuts_skip_event_tracks_and_preserve_other_seat_anchors() {
+    let mut timeline = TimelineController::new(snapshot().0);
+    let mut doc = Document::default();
+    let event_id = TimelineSelectId::Key(EVENTS, KeyId::Event(8));
+    assert!(timeline.select(SECONDARY, event_id, Modifiers::default()));
+    let pane = TimelinePane::CurveEditor;
+    assert!(timeline.set_playhead(1.0));
+    let step = KeyCode::Arrow(NavDirection::Right);
+    let alt = Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        press(
+            &mut timeline,
+            &mut doc,
+            step.clone(),
+            alt,
+            TimelinePane::DopeSheet
+        ),
+        Ok(TimelineKeyOutcome::Playhead(1.5))
+    );
+    assert!(timeline.set_playhead(1.0));
+    assert_eq!(
+        press(&mut timeline, &mut doc, step, alt, pane),
+        Ok(TimelineKeyOutcome::Playhead(2.0))
+    );
+    // A selection carried across a pane switch must not delete a hidden event either.
+    for (key, mods) in [
+        (KeyCode::Delete, Modifiers::default()),
+        (character("x"), Modifiers::PRIMARY),
+    ] {
+        assert_eq!(
+            press(&mut timeline, &mut doc, key, mods, pane),
+            Ok(TimelineKeyOutcome::Handled)
+        );
+        assert_eq!(doc.attempts, 0);
+    }
+    let primary = Modifiers {
+        meta: true,
+        caps_lock: true,
+        num_lock: true,
+        ..Default::default()
+    };
+    for key in ["a", "x"] {
+        for mods in [
+            Modifiers {
+                shift: true,
+                ..primary
+            },
+            Modifiers {
+                alt: true,
+                ..primary
+            },
+            Modifiers {
+                ctrl: true,
+                ..primary
+            },
+        ] {
+            assert_eq!(
+                press(&mut timeline, &mut doc, character(key), mods, pane),
+                Ok(TimelineKeyOutcome::Ignored)
+            );
+            assert!(timeline.selection().contains(&event_id));
+            assert_eq!(doc.attempts, 0);
+        }
+    }
+    assert_eq!(
+        press(&mut timeline, &mut doc, character("a"), primary, pane),
+        Ok(TimelineKeyOutcome::Handled)
+    );
+    assert_eq!(
+        timeline.selection().cursor(SECONDARY).unwrap().anchor,
+        Some(event_id)
+    );
+    assert_eq!(timeline.selection().len(), 3);
+    assert!(!timeline.selection().contains(&event_id));
+    assert!(matches!(
+        press(&mut timeline, &mut doc, character("x"), primary, pane),
+        Ok(TimelineKeyOutcome::Committed(_))
+    ));
+    assert_eq!(timeline.clipboard().keys().len(), 3);
+    assert_eq!(
+        doc.snapshot.track(EVENTS).unwrap().event_keys().unwrap(),
+        [event(8, 1.5), event(9, 3.0)]
+    );
+}

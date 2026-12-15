@@ -264,12 +264,16 @@ impl MountedTable {
                     )
                 };
                 if stroke.primary_letter_for(tree.shortcut_platform(), b'a') {
-                    return self.table.select_all_cells_for_seat(seat, &key, eligible);
+                    self.snapshot_slot_eligibility(tree);
+                    return self.table.select_all_cells_for_seat(seat, &key);
                 }
                 if stroke.modifiers.shortcut() && !primary {
                     return false;
                 }
                 if primary && stroke.key == KeyCode::Space {
+                    if matches!(event, InputEvent::KeyDown { repeat: true, .. }) {
+                        return true;
+                    }
                     return self.select_cell_for_seat(access, &key, SelectionOp::Toggle);
                 }
                 if matches!(stroke.key, KeyCode::Home | KeyCode::End) {
@@ -284,10 +288,13 @@ impl MountedTable {
                         &self.table.projected_rows[index..=index]
                     });
                     let target = {
+                        let direction = crate::viewport::layout_direction(
+                            tree.resolved_layout_direction(self.root),
+                        );
                         let mut candidates = rows
                             .flat_map(|row| {
                                 columns
-                                    .keys(0..columns.solved.cols.len())
+                                    .visual_keys(0..columns.solved.cols.len(), direction)
                                     .map(move |column| CellKey {
                                         row: row.clone(),
                                         column: column.clone(),

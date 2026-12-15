@@ -224,6 +224,10 @@ impl<'a> CurveEditor<'a> {
         self.bounds
     }
 
+    pub(crate) fn track_indices(self) -> Vec<usize> {
+        self.tracks.into_vec()
+    }
+
     pub fn tracks(&self) -> impl ExactSizeIterator<Item = &'a TimelineTrack> + '_ {
         self.tracks
             .iter()

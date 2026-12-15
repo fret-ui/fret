@@ -477,6 +477,7 @@ fn canvas_selection_zoom_and_pan_are_view_only() {
                 .handle_input(key(KeyCode::Escape, false, true), &Wires, &mut host)
                 .unwrap()
         );
+        release_key(&mut graph, &mut host, KeyCode::Escape);
     }
     for (label, zoom) in [("+", 1.25), ("-", 1.0), ("=", 1.25), ("0", 1.0)] {
         send(
@@ -1197,4 +1198,100 @@ fn tab_exhausts_valid_wire_targets_and_cancels_before_leaving() {
     }));
     assert!(graph.connection_preview().is_none());
     assert_eq!(host.phases.last().unwrap().phase, EditPhase::Cancel);
+}
+
+#[test]
+fn escape_repeat_after_cancelling_an_edit_preserves_selection_until_key_up() {
+    for gesture in [
+        KeyCode::Enter,
+        KeyCode::Arrow(NavDirection::Right),
+        KeyCode::Space,
+    ] {
+        let mut graph = wiring(false);
+        let mut host = Host::default();
+        send(&mut graph, &mut host, key(KeyCode::Tab, false, true));
+        if gesture == KeyCode::Space {
+            send(
+                &mut graph,
+                &mut host,
+                press([44.0, 56.0], SelectionTool::Marquee),
+            );
+            send(&mut graph, &mut host, movement([70.0, 56.0]));
+        } else {
+            send(&mut graph, &mut host, key(gesture, false, true));
+        }
+        send(&mut graph, &mut host, key(KeyCode::Escape, false, true));
+        assert_eq!(host.phases.last().unwrap().phase, EditPhase::Cancel);
+        assert!(
+            !graph
+                .handle_input_for_device(
+                    InputDeviceId(7),
+                    key(KeyCode::Escape, false, false),
+                    &Wires,
+                    &mut host
+                )
+                .unwrap()
+        );
+        assert!(
+            !graph
+                .handle_input(key(KeyCode::Escape, false, true), &Wires, &mut host)
+                .unwrap()
+        );
+        assert!(graph.selection().contains(GraphSelectId::Node(A)));
+        release_key(&mut graph, &mut host, KeyCode::Escape);
+        send(&mut graph, &mut host, key(KeyCode::Escape, false, true));
+        assert!(graph.selection().is_empty());
+    }
+}
+
+#[test]
+fn marquee_policy_resolves_direction_before_normalizing_corners() {
+    use fret_graph::MarqueeMatch::*;
+    for (policy, reverse, expected) in [
+        (Contains, false, false),
+        (Contains, true, false),
+        (Directional, false, false),
+        (Directional, true, true),
+        (Intersects, false, true),
+    ] {
+        let mut graph = wiring(false);
+        graph.set_marquee_match(policy);
+        let mut host = Host::default();
+        let mut ends = [[5.0, 90.0], [40.0, 20.0]];
+        if reverse {
+            ends.reverse();
+        }
+        for input in [
+            press(ends[0], SelectionTool::Marquee),
+            movement(ends[1]),
+            release(ends[1]),
+        ] {
+            send(&mut graph, &mut host, input);
+        }
+        assert_eq!(graph.selection().contains(GraphSelectId::Node(A)), expected);
+    }
+}
+
+#[test]
+fn containing_marquee_requires_both_wire_endpoints_even_when_clipped() {
+    for (center, expected) in [(200.0, true), (300.0, false)] {
+        let mut graph = wiring(true);
+        if center != 200.0 {
+            assert!(graph.set_view([center, 150.0], 1.0));
+        }
+        graph.set_marquee_match(fret_graph::MarqueeMatch::Contains);
+        let mut host = Host::default();
+        for input in [
+            press([0.0, 10.0], SelectionTool::Marquee),
+            movement([350.0, 100.0]),
+            release([350.0, 100.0]),
+        ] {
+            send(&mut graph, &mut host, input);
+        }
+        assert_eq!(
+            graph.selection().contains(GraphSelectId::Edge(EdgeId(1))),
+            expected
+        );
+        assert!(!graph.selection().contains(GraphSelectId::Edge(EdgeId(2))));
+    }
 }

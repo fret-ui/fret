@@ -103,7 +103,11 @@ fn a_tab_drag_cancels_its_preview_or_opens_exactly_one_native_window() {
                 &frame,
                 outside,
                 DragModifiers::default(),
-                Duration::from_millis(50),
+                fret_dockspace::DockPress::new(
+                    PointerButton::Primary,
+                    fret_core::SeatId::PRIMARY,
+                    Duration::from_millis(50),
+                ),
                 &DefaultMetrics,
                 Some(desktop.clone()),
             )

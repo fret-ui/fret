@@ -47,13 +47,13 @@ impl GraphController {
         validator: &dyn GraphValidator,
         sink: &mut S,
     ) -> Result<bool, S::Rejection> {
-        if matches!(key, KeyCode::Enter | KeyCode::NumpadEnter) {
+        if matches!(key, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape) {
             let held = (owner, key.clone());
             if !pressed {
-                self.held_wire_keys.remove(&held);
+                self.held_command_keys.remove(&held);
                 return Ok(false);
             }
-            if !self.held_wire_keys.insert(held) {
+            if !self.held_command_keys.insert(held) {
                 return Ok(false);
             }
         }
