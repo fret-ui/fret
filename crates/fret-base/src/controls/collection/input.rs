@@ -4,10 +4,7 @@ use fret_core::{
     text::TextContent,
 };
 
-use crate::{
-    controls::pointer_lease::{MenuPressLeaseExt, PointerLease},
-    virtual_axis::VirtualRange,
-};
+use crate::{controls::pointer_lease::PointerLease, virtual_axis::VirtualRange};
 
 use super::*;
 
@@ -261,7 +258,7 @@ impl BaseRuntime {
         ) else {
             return false;
         };
-        if !lease.claim_popup_press(input.tree) {
+        if !lease.claim_pointer(input.tree, true) {
             return false;
         }
         self.resume_collection_hover(id);
@@ -279,7 +276,7 @@ impl BaseRuntime {
             false,
             modifiers,
         );
-        if result.handled && lease.transfer_popup_press(input.tree, content, false) {
+        if result.handled && lease.transfer_capture(input.tree, content) {
             let collection = self.collection_mut(id).expect("select exists");
             collection.clear_select_press(input.tree);
             collection.select_press = Some(SelectPress {

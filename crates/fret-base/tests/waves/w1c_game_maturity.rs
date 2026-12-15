@@ -354,6 +354,67 @@ fn keybind_capture_arms_on_raw_numpad_enter_without_recording_it() {
 }
 
 #[test]
+fn hold_button_accumulates_subnanosecond_decay_across_frames() {
+    let source = r#"@fret(1)
+action fired()
+export component Main() {
+    hold_button(hold_ms: 400, decay_rate: 0.000000001) {
+        on press => emit fired()
+        row(key: "trigger", w: 100px, h: 40px) as export part trigger
+    }
+}
+"#;
+    let (mut tree, mut store, mounted, mut runtime) = mount_base(source);
+    let root = mounted.root();
+    let trigger = tree.find_by_key(root, "trigger").unwrap();
+    assert!(tree.set_focus_for_seat(root, SeatId::PRIMARY, trigger));
+    let stroke = KeyStroke {
+        key: KeyCode::Space,
+        modifiers: Modifiers::default(),
+        physical_key: None,
+    };
+    send(
+        &mut runtime,
+        &mut tree,
+        &mut store,
+        root,
+        InputEvent::KeyDown {
+            stroke: stroke.clone(),
+            repeat: false,
+        },
+    );
+    runtime.advance(&mut tree, &mut store, 1, Duration::from_nanos(2));
+    send(
+        &mut runtime,
+        &mut tree,
+        &mut store,
+        root,
+        InputEvent::KeyUp { stroke },
+    );
+
+    let progress = |tree: &UiTree| {
+        tree.state_attr(trigger, "data-progress")
+            .unwrap()
+            .parse::<f64>()
+            .unwrap()
+    };
+    let initial = progress(&tree);
+    assert!(initial > 0.0);
+    let mut previous = initial;
+    for frame in 2..=42 {
+        runtime.advance(&mut tree, &mut store, frame, Duration::from_millis(50));
+        let current = progress(&tree);
+        assert!(
+            current <= previous,
+            "frame {frame}: {previous} -> {current}"
+        );
+        previous = current;
+    }
+    assert_eq!(previous, 0.0);
+    assert_eq!(tree.state_attr(trigger, "data-state"), Some("idle"));
+}
+
+#[test]
 fn hold_button_supports_arbitrary_key_gamepad_trigger_and_smooth_decay() {
     let source = r#"@fret(1)
 action fired()
@@ -2094,7 +2155,7 @@ export component Main() {
 }
 
 #[test]
-fn radial_trigger_requires_a_new_press_after_focus_or_pointer_handoff() {
+fn radial_trigger_requires_a_new_press_after_focus_handoff_or_unmount() {
     let source = r#"@fret(1)
 action chose(String)
 export component Main() {
@@ -2112,9 +2173,9 @@ export component Main() {
     }
 }
     "#;
-    for change_focus in [false, true] {
+    for interruption in ["focus", "pointer", "blur", "unmount"] {
         let (mut tree, mut store, mut mount, mut runtime) = mount_base(source);
-        let root = mount.root();
+        let mut root = mount.root();
         let seat = SeatId::PRIMARY;
         let wheel = tree.find_by_key(root, "wheel").unwrap();
         let outside = tree.find_by_key(root, "outside").unwrap();
@@ -2131,21 +2192,55 @@ export component Main() {
         assert!(tree.set_focus_for_seat(root, seat, wheel));
         send(&mut runtime, &mut tree, &mut store, root, aim.clone());
         send(&mut runtime, &mut tree, &mut store, root, trigger(0.9));
-        if change_focus {
-            assert!(tree.set_focus_for_seat(root, seat, outside));
-            assert!(tree.set_focus_for_seat(root, seat, wheel));
-        } else {
-            send(
-                &mut runtime,
-                &mut tree,
-                &mut store,
-                root,
-                InputEvent::PointerMove {
-                    id: PointerId::Mouse,
-                    point: [10.0, 10.0],
-                    delta: [1.0, 0.0],
-                },
-            );
+        match interruption {
+            "focus" => {
+                assert!(tree.set_focus_for_seat(root, seat, outside));
+                assert!(tree.set_focus_for_seat(root, seat, wheel));
+            }
+            "pointer" => {
+                send(
+                    &mut runtime,
+                    &mut tree,
+                    &mut store,
+                    root,
+                    InputEvent::PointerMove {
+                        id: PointerId::Mouse,
+                        point: [10.0, 10.0],
+                        delta: [1.0, 0.0],
+                    },
+                );
+            }
+            "blur" => {
+                for focused in [false, true] {
+                    send(
+                        &mut runtime,
+                        &mut tree,
+                        &mut store,
+                        root,
+                        InputEvent::WindowFocus(focused),
+                    );
+                    assert_eq!(tree.window_has_focus(root), focused);
+                }
+                assert!(tree.set_focus_for_seat(root, seat, wheel));
+            }
+            "unmount" => {
+                runtime.unmount(&mut tree, &mut store, &mut mount);
+                assert!(tree.kind(root).is_none());
+                mount = runtime
+                    .mount(
+                        &mut tree,
+                        &mut store,
+                        parse_blueprint(source).unwrap(),
+                        "Main",
+                        MountOptions::default(),
+                    )
+                    .unwrap();
+                root = mount.root();
+                tree.layout(LayoutPass::new(ViewportMetrics::new([800.0, 600.0])));
+                let wheel = tree.find_by_key(root, "wheel").unwrap();
+                assert!(tree.set_focus_for_seat(root, seat, wheel));
+            }
+            _ => unreachable!(),
         }
         send(&mut runtime, &mut tree, &mut store, root, aim);
         assert!(
@@ -2159,7 +2254,8 @@ export component Main() {
                 .publish_frame(&mut tree, [&mut mount])
                 .unwrap()
                 .actions
-                .is_empty()
+                .is_empty(),
+            "held trigger confirmed after {interruption}"
         );
         send(&mut runtime, &mut tree, &mut store, root, trigger(0.9));
         send(&mut runtime, &mut tree, &mut store, root, trigger(0.0));
@@ -2169,7 +2265,7 @@ export component Main() {
             .actions;
         assert!(
             matches!(&actions[..], [action] if matches!(action.action, UiAction::Trigger { .. })),
-            "expected one confirmation after re-arming (focus handoff: {change_focus}), got {actions:?}"
+            "expected one confirmation after re-arming ({interruption}), got {actions:?}"
         );
     }
 }

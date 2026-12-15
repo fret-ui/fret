@@ -6,6 +6,7 @@ use fret_core::input::{InputDeviceId, ScrollPhase, ScrollSessionState};
 use fret_core::{
     FrameStage, InputEvent, InputOrigin, InputResponse, InputSample, PointerId, UiTree,
 };
+use fret_data::frame::SurfaceFrameInput;
 use winit::event::{Ime, Modifiers as NativeModifiers};
 use winit::event_loop::{ActiveEventLoop, DeviceEvents};
 
@@ -13,16 +14,16 @@ use super::{
     Driver, InputStamp,
     modal_fence::{InputFence, degrade_for_cleanup},
 };
-use crate::session::docking::DockContact;
-use crate::session::driver::drain_actions;
+use crate::session::docking::{DockContact, DockContainer};
+use crate::session::driver::{ActionEvent, drain_actions};
 use crate::session::input::{
     PhysicalPress, cancel_intercepted_key_chord, cancel_intercepted_key_release,
     dispatch_surface_input, intercept_skips_input, native_ime_consumes_terminating_key,
     native_ime_process_key, prepare_native_input,
 };
 use crate::session::key::input_modifiers;
-use crate::session::window::{PointerCaptureFallback, live_window};
-use crate::session::{HostApp, HostedSurface, NativeKey};
+use crate::session::window::{NativeWindow, PointerCaptureFallback, live_window};
+use crate::session::{HostApp, HostSession, HostedSurface, NativeKey};
 use crate::{HostWindowId, SurfaceId};
 
 pub(in crate::session::driver) fn dispatch_stamped_input(
@@ -77,6 +78,23 @@ pub(in crate::session::driver) fn failed_lock_acquisition(
     request == Some(true) && !applied
 }
 
+fn dispatch_frame_input(
+    window: &NativeWindow,
+    dock: Option<&DockContainer>,
+    surface: SurfaceId,
+    ui: &HostedSurface,
+) -> Option<SurfaceFrameInput> {
+    if let Some(dock) = dock {
+        dock.placement(surface)
+            .or(window
+                .pane_placement
+                .filter(|_| window.active == Some(surface)))
+            .map(|pane| window.pane_input(pane, ui, 0.0, window.input_mapping()))
+    } else {
+        Some(window.frame_input(ui, 0.0))
+    }
+}
+
 impl<A: HostApp> Driver<A> {
     pub(in crate::session::driver) fn advance_window_shortcut_clock(
         &mut self,
@@ -106,14 +124,16 @@ impl<A: HostApp> Driver<A> {
         self.actions_with_press(event_loop, id, event, response, None)
     }
 
-    pub(super) fn actions_with_press(
+    pub(super) fn actions_with_press<'event>(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
         id: HostWindowId,
-        event: Option<&InputEvent>,
+        event: impl Into<ActionEvent<'event>>,
         mut response: InputResponse,
         press: Option<PhysicalPress>,
     ) -> InputResponse {
+        let event = event.into();
+        let engine_motion = matches!(event, ActionEvent::EngineMotion(_));
         let host = &mut self.session;
         let Some(window) = live_window(&mut host.windows, id) else {
             return InputResponse::default();
@@ -186,6 +206,9 @@ impl<A: HostApp> Driver<A> {
         window.apply_input_effects(&ui.tree, ui.cursor_with_app(surface, &self.app), false);
         response.accepts_text &= response.target == ui.tree.focused();
         self.commands(event_loop, commands);
+        if engine_motion {
+            self.session.modal_input_lock();
+        }
         response
     }
 
@@ -340,11 +363,11 @@ impl<A: HostApp> Driver<A> {
             return InputResponse::default().with(|response| response.consumed = true);
         }
         let now = Instant::now();
-        let Some(surface) = self
+        let Some((surface, native_window)) = self
             .session
             .windows
             .get(&id)
-            .and_then(|window| target.or(window.active))
+            .and_then(|window| Some((target.or(window.active)?, window.window.id())))
         else {
             return InputResponse::default();
         };
@@ -353,6 +376,24 @@ impl<A: HostApp> Driver<A> {
             .surfaces
             .get(&surface)
             .and_then(|(ui, _)| InputFence::capture(ui, &event, stamp));
+        let target_is_current = |host: &HostSession, event: &InputEvent| {
+            host.windows.get(&id).is_some_and(|window| {
+                !window.retiring
+                    && window.window.id() == native_window
+                    && target.or(window.active) == Some(surface)
+                    && (window.active == Some(surface)
+                        || id == HostWindowId::PRIMARY
+                            && host
+                                .dock
+                                .as_ref()
+                                .is_some_and(|dock| dock.placement(surface).is_some()))
+                    && host.surfaces.get(&surface).is_some_and(|(ui, _)| {
+                        fence
+                            .as_ref()
+                            .is_some_and(|fence| fence.matches(window, ui, event, stamp))
+                    })
+            })
+        };
         if blocked && matches!(event, InputEvent::KeyUp { .. }) {
             return self.cleanup_input(
                 id,
@@ -372,9 +413,28 @@ impl<A: HostApp> Driver<A> {
             .get(&surface)
             .is_some_and(|(ui, _)| ui.store.has_pending_publication(&ui.tree))
         {
+            if !target_is_current(&self.session, &event) {
+                return self.cleanup_input(
+                    id,
+                    (target, surface),
+                    InputSample { event, origin },
+                    stamp,
+                    fence.as_ref(),
+                );
+            }
+            let host = &mut self.session;
+            let window = host.windows.get_mut(&id).expect("current input window");
+            let (ui, _) = host
+                .surfaces
+                .get_mut(&surface)
+                .expect("current input surface");
+            let dock = host.dock.as_deref().filter(|_| id == HostWindowId::PRIMARY);
+            if let Some(mut input) = dispatch_frame_input(window, dock, surface, ui) {
+                window.sync_input_environment(surface, ui, &mut self.app, &mut input);
+            }
             let prior =
                 self.actions_for_surface(event_loop, id, surface, None, InputResponse::default());
-            if prior.suppressed {
+            if prior.suppressed || !target_is_current(&self.session, &event) {
                 return self.cleanup_input(
                     id,
                     (target, surface),
@@ -438,17 +498,8 @@ impl<A: HostApp> Driver<A> {
         let caret_changed = !window.occluded
             && window.window.is_minimized() != Some(true)
             && window.caret_clock.tick(ui, now);
-        let mut input = if id == HostWindowId::PRIMARY
-            && let Some(dock) = &host.dock
-        {
-            dock.placement(surface)
-                .or(window
-                    .pane_placement
-                    .filter(|_| window.active == Some(surface)))
-                .map(|pane| window.pane_input(pane, ui, 0.0, window.input_mapping()))
-        } else {
-            Some(window.frame_input(ui, 0.0))
-        };
+        let dock = host.dock.as_deref().filter(|_| id == HostWindowId::PRIMARY);
+        let mut input = dispatch_frame_input(window, dock, surface, ui);
         if let Some(input) = &mut input {
             window.sync_input_environment(surface, ui, &mut self.app, input);
         }

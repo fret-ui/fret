@@ -523,7 +523,7 @@ mod native_mime {
 mod x11_selection {
     use std::{
         collections::VecDeque,
-        sync::{Arc, Mutex},
+        sync::{Arc, Condvar, Mutex},
         time::{Duration, Instant},
     };
 
@@ -532,42 +532,54 @@ mod x11_selection {
         pub(super) bytes: Vec<u8>,
     }
 
+    struct OfferGeneration {
+        sequence: u64,
+        offer: Arc<Offer>,
+    }
+
     #[derive(Default)]
     struct OfferState {
-        active: Option<Arc<Offer>>,
-        claiming: bool,
+        active: Option<OfferGeneration>,
+        pending: Option<OfferGeneration>,
         clear_pending: bool,
     }
 
     #[derive(Default)]
-    pub(super) struct PublishedOffer(Mutex<OfferState>);
+    pub(super) struct PublishedOffer {
+        state: Mutex<OfferState>,
+        settled: Condvar,
+    }
 
     impl PublishedOffer {
-        pub(super) fn claim<E>(
+        pub(super) fn claim<E, Check: FnOnce() -> Result<(), E>>(
             &self,
             next: Arc<Offer>,
-            claim: impl FnOnce() -> Result<(), E>,
+            start_claim: impl FnOnce() -> Result<(u64, Check), E>,
             mut owns_selection: impl FnMut() -> Result<bool, E>,
         ) -> Result<bool, E> {
-            // The server can send a request as soon as it grants ownership.
-            let previous = {
-                let mut offer = self
-                    .0
+            let check = {
+                let mut state = self
+                    .state
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                offer.claiming = true;
-                offer.active.replace(next)
+                // Register the SetSelectionOwner sequence before the worker can see its events.
+                let (sequence, check) = start_claim()?;
+                state.pending = Some(OfferGeneration {
+                    sequence,
+                    offer: next,
+                });
+                check
             };
-            let claimed = claim().and_then(|()| owns_selection());
+            let claimed = check().and_then(|()| owns_selection());
             let mut rechecked = None;
             loop {
-                let mut offer = self
-                    .0
+                let mut state = self
+                    .state
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if std::mem::take(&mut offer.clear_pending) {
+                if std::mem::take(&mut state.clear_pending) {
                     // A clear can arrive after the ownership reply.
-                    drop(offer);
+                    drop(state);
                     rechecked = Some(owns_selection());
                     continue;
                 }
@@ -575,43 +587,56 @@ mod x11_selection {
                     .as_ref()
                     .is_some_and(|result| !matches!(result, Ok(true)));
                 let result = claimed.and_then(|initial| rechecked.unwrap_or(Ok(initial)));
+                let pending = state.pending.take();
                 match &result {
-                    Ok(true) => {}
-                    Ok(false) => offer.active = None,
-                    Err(_) => offer.active = if lost { None } else { previous },
+                    Ok(true) => state.active = pending,
+                    Ok(false) => state.active = None,
+                    Err(_) if lost => state.active = None,
+                    Err(_) => {}
                 }
-                offer.claiming = false;
+                self.settled.notify_all();
                 return result;
             }
         }
 
         pub(super) fn clear(&self, lost_selection: impl FnOnce() -> bool) {
-            let cleared = self.0.lock().ok().and_then(|mut offer| {
-                if offer.claiming {
-                    offer.clear_pending = true;
+            let cleared = self.state.lock().ok().and_then(|mut state| {
+                if state.pending.is_some() {
+                    state.clear_pending = true;
                     None
                 } else {
-                    offer.active.clone()
+                    state.active.as_ref().map(|active| active.sequence)
                 }
             });
             if let Some(cleared) = cleared
                 && lost_selection()
-                && let Ok(mut offer) = self.0.lock()
+                && let Ok(mut state) = self.state.lock()
             {
-                if offer.claiming {
-                    offer.clear_pending = true;
-                } else if offer
+                if state.pending.is_some() {
+                    state.clear_pending = true;
+                } else if state
                     .active
                     .as_ref()
-                    .is_some_and(|current| Arc::ptr_eq(current, &cleared))
+                    .is_some_and(|current| current.sequence == cleared)
                 {
-                    offer.active = None;
+                    state.active = None;
                 }
             }
         }
 
-        pub(super) fn active(&self) -> Option<Arc<Offer>> {
-            self.0.lock().ok()?.active.clone()
+        pub(super) fn for_request(&self, sequence: u64) -> Option<Arc<Offer>> {
+            // A request for the in-flight generation can arrive before ownership is confirmed.
+            let state = self
+                .settled
+                .wait_while(self.state.lock().ok()?, |state| {
+                    state
+                        .pending
+                        .as_ref()
+                        .is_some_and(|pending| sequence >= pending.sequence)
+                })
+                .ok()?;
+            let active = state.active.as_ref()?;
+            (sequence >= active.sequence).then(|| Arc::clone(&active.offer))
         }
     }
 
@@ -627,9 +652,9 @@ mod x11_selection {
             let claimed = published
                 .claim(
                     Arc::clone(&next),
-                    || Ok::<(), ()>(()),
+                    || Ok((1, || Ok::<(), ()>(()))),
                     || {
-                        assert!(published.0.try_lock().unwrap().claiming);
+                        assert!(published.state.try_lock().unwrap().pending.is_some());
                         queries += 1;
                         match queries {
                             1 => {
@@ -645,13 +670,61 @@ mod x11_selection {
                 .unwrap();
             assert_eq!(queries, 2);
             assert_eq!(claimed, still_owns_selection);
-            let active = published.active();
+            let active = published.for_request(1);
             assert_eq!(active.is_some(), still_owns_selection);
             if let Some(active) = active {
                 assert!(Arc::ptr_eq(&active, &next));
             }
-            let offer = published.0.lock().unwrap();
-            assert!(!offer.claiming && !offer.clear_pending);
+            let state = published.state.lock().unwrap();
+            assert!(state.pending.is_none() && !state.clear_pending);
+        }
+    }
+
+    #[test]
+    fn clipboard_requests_keep_their_generation_across_claim_commit_and_rollback() {
+        for succeeds in [false, true] {
+            let published = PublishedOffer::default();
+            let original = Arc::new(Offer {
+                target: 1,
+                bytes: vec![11],
+            });
+            let replacement = Arc::new(Offer {
+                target: 1,
+                bytes: vec![22],
+            });
+            assert!(
+                published
+                    .claim(
+                        Arc::clone(&original),
+                        || Ok((10, || Ok::<(), ()>(()))),
+                        || Ok(true)
+                    )
+                    .unwrap()
+            );
+
+            let result = published.claim(
+                Arc::clone(&replacement),
+                || {
+                    Ok((20, || {
+                        let queued_request = published.for_request(19).unwrap();
+                        assert!(Arc::ptr_eq(&queued_request, &original));
+                        succeeds.then_some(()).ok_or(())
+                    }))
+                },
+                || Ok(true),
+            );
+            if succeeds {
+                assert_eq!(result, Ok(true));
+                assert!(published.for_request(19).is_none());
+                assert!(Arc::ptr_eq(
+                    &published.for_request(20).unwrap(),
+                    &replacement
+                ));
+            } else {
+                assert_eq!(result, Err(()));
+                assert!(Arc::ptr_eq(&published.for_request(19).unwrap(), &original));
+                assert!(Arc::ptr_eq(&published.for_request(20).unwrap(), &original));
+            }
         }
     }
 
@@ -1024,9 +1097,12 @@ mod linux {
             self.offer.claim(
                 next,
                 || {
-                    connection
-                        .set_selection_owner(owner.window, owner.clipboard, CURRENT_TIME)?
-                        .check()
+                    let request = connection.set_selection_owner(
+                        owner.window,
+                        owner.clipboard,
+                        CURRENT_TIME,
+                    )?;
+                    Ok((request.sequence_number(), || request.check()))
                 },
                 || {
                     Ok(connection
@@ -1077,7 +1153,7 @@ mod linux {
         let connection = &owner.connection;
         let max_chunk = connection.maximum_request_bytes().saturating_sub(32);
         let mut transfers = Transfers::new();
-        while let Ok(event) = connection.wait_for_event() {
+        while let Ok((event, sequence)) = connection.wait_for_event_with_sequence() {
             match event {
                 Event::SelectionRequest(event)
                     if event.owner == owner.window
@@ -1092,7 +1168,7 @@ mod linux {
                     } else {
                         event.property
                     };
-                    let offer = published.active();
+                    let offer = published.for_request(sequence);
                     let accepted = offer.is_some_and(|offer| {
                         let key = (event.requestor, property);
                         if transfers.iter().any(|(active, _)| *active == key) {

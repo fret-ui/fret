@@ -287,10 +287,9 @@ impl HostSession {
             self.modal_shortcut_lock = lock;
             self.cancel_blocked_window_chords(lock);
         }
-        if let Some(lock) = lock
-            && let Some((id, owner @ (LockOwner::EngineFpsLook | LockOwner::EngineCameraOrbit))) =
-                self.pointer_lock.locked_window()
-            && lock.blocks_target(self, id, None)
+        if let Some((id, owner @ (LockOwner::EngineFpsLook | LockOwner::EngineCameraOrbit))) =
+            self.pointer_lock.locked_window()
+            && self.engine_pointer_lock_blocked(id, lock)
             && let Some(window) = self.windows.get_mut(&id)
         {
             self.driver.mouse_motion.discard_locked(id, owner);
@@ -353,6 +352,32 @@ impl HostSession {
             || !self.popup_route_is_live(id)
             || lock.is_some_and(|lock| {
                 lock.blocks_window(id, |window| self.authorized_popup_owner(window))
+            })
+    }
+
+    fn modal_blocks_engine_pointer_lock(&mut self, id: HostWindowId) -> bool {
+        let lock = self.modal_input_lock();
+        self.engine_pointer_lock_blocked(id, lock)
+    }
+
+    fn engine_pointer_lock_blocked(&self, id: HostWindowId, lock: Option<ModalInputLock>) -> bool {
+        let has_modal = |surface| {
+            self.surfaces
+                .get(&surface)
+                .is_some_and(|(ui, _)| ui.tree.has_interactive_modal(ui.root))
+        };
+        self.modal_window_blocked(id, lock)
+            || self.windows.get(&id).is_none_or(|window| {
+                window.active.is_some_and(has_modal)
+                    || id == HostWindowId::PRIMARY
+                        && self.dock.as_ref().is_some_and(|dock| {
+                            dock.presented.as_ref().is_some_and(|frame| {
+                                frame.surface.panes().iter().any(|pane| {
+                                    dock.is_primary_item(pane.item)
+                                        && has_modal(dock.surface(pane.item))
+                                })
+                            })
+                        })
             })
     }
 
@@ -522,12 +547,24 @@ impl ActionServices<'_> {
     }
 }
 
-pub(super) fn drain_actions<'a>(
+#[derive(Debug)]
+pub(super) enum ActionEvent<'a> {
+    Input(Option<&'a InputEvent>),
+    EngineMotion(&'a InputEvent),
+}
+
+impl<'a> From<Option<&'a InputEvent>> for ActionEvent<'a> {
+    fn from(event: Option<&'a InputEvent>) -> Self {
+        Self::Input(event)
+    }
+}
+
+pub(super) fn drain_actions<'a, 'event>(
     app: &mut impl HostApp,
     services: impl Into<ActionServices<'a>>,
     (window, surface): (HostWindowId, SurfaceId),
     ui: &mut HostedSurface,
-    event: Option<&InputEvent>,
+    event: impl Into<ActionEvent<'event>>,
     response: &mut InputResponse,
     text: &mut fret_core::text::TextLayoutCache,
 ) -> Vec<HostCommand> {
@@ -536,6 +573,13 @@ pub(super) fn drain_actions<'a>(
         Err(error) => {
             report_publication_error(app, window, ui, response, &error);
             return Vec::new();
+        }
+    };
+    let event = match event.into() {
+        ActionEvent::Input(event) => event,
+        // Mount publication can open a modal before the app receives the raw motion.
+        ActionEvent::EngineMotion(event) => {
+            (effects.error.is_none() && !ui.tree.has_interactive_modal(ui.root)).then_some(event)
         }
     };
     let (commands, error) = deliver_host_effects(
@@ -887,7 +931,13 @@ impl<A: HostApp> Driver<A> {
                 let _ = host.remove_vello_layer(texture);
             }
             SetPointerLock { window: id, owner } => {
-                let blocked = owner != LockOwner::None && host.modal_blocks_target(id, None);
+                let blocked = match owner {
+                    LockOwner::EngineFpsLook | LockOwner::EngineCameraOrbit => {
+                        host.modal_blocks_engine_pointer_lock(id)
+                    }
+                    LockOwner::FretWidget => host.modal_blocks_target(id, None),
+                    LockOwner::None => false,
+                };
                 let window =
                     live_window(&mut host.windows, id).ok_or(HostError::WindowUnavailable(id))?;
                 if blocked

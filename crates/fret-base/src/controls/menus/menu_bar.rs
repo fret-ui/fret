@@ -1,6 +1,6 @@
 use fret_core::behaviors::FocusScope;
 
-use crate::controls::pointer_lease::{MenuPressLeaseExt, PointerLease};
+use crate::controls::pointer_lease::PointerLease;
 
 use super::*;
 
@@ -198,7 +198,7 @@ impl BaseRuntime {
                     && held.contains(&contact)
                     && let Some(presentation) = presentation
                 {
-                    if !press.lease.transfer_popup_press(tree, content, true) {
+                    if !press.lease.transfer_capture(tree, content) {
                         press.lease.release(tree);
                         return false;
                     }
@@ -277,7 +277,7 @@ impl BaseRuntime {
                     trigger,
                     PointerButton::Primary,
                 )?;
-                if !lease.claim_popup_press(input.tree) {
+                if !lease.claim_pointer(input.tree, true) {
                     return None;
                 }
                 self.menus.menu_bar_presses.insert(

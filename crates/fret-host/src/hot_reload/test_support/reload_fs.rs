@@ -281,6 +281,42 @@ fn only_the_unpolled_default_subscriber_can_lag_past_replay_history() {
 }
 
 #[test]
+fn unsubscribing_the_default_restores_bounded_change_replay() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut assets, events) = injected(root.path());
+    assert!(assets.poll_changes().errors.is_empty());
+    let mut cursor = assets.subscribe();
+    for i in 0..80 {
+        events
+            .send(Err(notify::Error::generic(&format!("event {i}"))))
+            .unwrap();
+        let changes = assets.poll_changes_since(&mut cursor);
+        assert_eq!(changes.errors.len(), 1);
+        assert_eq!(changes.errors[0].to_string(), format!("event {i}"));
+    }
+    assert_eq!(assets.changes.retained_counts(), [0, 0, 80]);
+    assets.unsubscribe_default();
+    assert_eq!(assets.changes.retained_counts(), [0, 0, 64]);
+
+    events
+        .send(Err(notify::Error::generic("event 80")))
+        .unwrap();
+    let changes = assets.poll_changes_since(&mut cursor);
+    assert_eq!(changes.errors.len(), 1);
+    assert_eq!(changes.errors[0].to_string(), "event 80");
+    assert_eq!(assets.changes.retained_counts(), [0, 0, 64]);
+    let replay = assets.poll_changes().errors;
+    assert_eq!(replay.len(), 65);
+    assert_eq!(replay[0].to_string(), "event 17");
+    assert_eq!(replay[63].to_string(), "event 80");
+    assert!(
+        replay[64]
+            .to_string()
+            .contains("lagged past retained change history")
+    );
+}
+
+#[test]
 fn two_asset_cursors_each_observe_changes_after_the_default_subscriber_polls() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();

@@ -1269,6 +1269,107 @@ fn declarative_skin_reloads_with_the_module_and_rejects_a_missing_template() {
 }
 
 #[test]
+fn compatible_tree_skin_reload_refreshes_recycled_row_eligibility() {
+    let source = |disabled| {
+        SCENE.replace(
+            "row_height: 20",
+            "row_height: 20, row_template: \"HerbariumSlip\", row_overscan: 0",
+        ) + &row_template_body().replace("opacity:", &format!("disabled: {disabled}, opacity:"))
+    };
+    for initially_disabled in [true, false] {
+        let mut scene = Scene::from_source(&source(initially_disabled));
+        scene.set_rows(
+            (0..16).map(|index| TreeRow::new(row_key(index), format!("Species {index}"))),
+        );
+        scene.layout();
+        scene.refresh();
+        scene.layout();
+        let key = row_key(1);
+        let row = scene.view().row_node(&key).unwrap();
+        assert_eq!(
+            scene
+                .tree
+                .semantic_flags(row)
+                .contains(SemanticsFlags::DISABLED),
+            initially_disabled
+        );
+
+        scene.scroll_row(8);
+        assert!(scene.view().row_node(&key).is_none());
+        let resident = row_key(8);
+        let token = scene.view().slot_token(&resident).unwrap();
+        scene.reload_source(&source(!initially_disabled)).unwrap();
+        assert_eq!(scene.view().slot_token(&resident), Some(token));
+        assert!(scene.view().row_node(&key).is_none());
+
+        let surface = scene.mount.root();
+        assert!(scene.runtime.focus_tree_item(
+            &mut scene.tree,
+            surface,
+            scene.id,
+            &key,
+            SeatId::PRIMARY
+        ));
+        scene.refresh();
+        scene.layout();
+        scene.refresh();
+        let row = scene.view().row_node(&key).unwrap();
+        assert_eq!(
+            scene
+                .tree
+                .semantic_flags(row)
+                .contains(SemanticsFlags::DISABLED),
+            !initially_disabled
+        );
+        let active = scene
+            .tree
+            .semantic_node(scene.root)
+            .unwrap()
+            .active_descendant;
+        assert_eq!(active == Some(row), initially_disabled);
+        assert!(
+            scene
+                .view()
+                .pending_focus_row_key(SeatId::PRIMARY)
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn deep_tree_rows_keep_finite_indentation_through_compatible_reload() {
+    let source = SCENE.replace(
+        "row_height: 20",
+        "row_height: 20, indentation: 200_000_000_000_000_000_000_000_000_000_000_000_000.0, row_template: \"HerbariumSlip\"",
+    ) + row_template_body();
+    let mut scene = Scene::from_source(&source);
+    scene.set_rows((0..3usize).map(|index| {
+        let mut row = TreeRow::new(row_key(index), format!("Level {index}"));
+        row.parent = index.checked_sub(1).map(row_key);
+        row.expanded = true;
+        row
+    }));
+    scene.layout();
+    scene.refresh();
+
+    let key = row_key(2);
+    let row = scene.view().row_mount(&key).unwrap().root();
+    assert_eq!(
+        scene.tree.style(row).unwrap().inset.start,
+        Length::Px(f32::MAX)
+    );
+    let token = scene.view().slot_token(&key).unwrap();
+    scene
+        .reload_source(&source.replace("opacity: $row_tokens.opacity", "opacity: 0.5"))
+        .unwrap();
+    assert_eq!(scene.view().slot_token(&key), Some(token));
+    assert_eq!(
+        scene.tree.style(row).unwrap().inset.start,
+        Length::Px(f32::MAX)
+    );
+}
+
+#[test]
 fn compatible_tree_skin_reload_admits_all_resident_slots_with_the_parent() {
     #[derive(Default)]
     struct Publications(Mutex<Vec<bool>>);

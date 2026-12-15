@@ -44,6 +44,7 @@ pub use fret_core::input::LockOwner;
 pub use gpu::VectorFrame;
 #[cfg(feature = "backend-wgpu")]
 pub use gpu::{DeviceErrorState, SharedGpuConfig, SharedGpuContext};
+pub use input::native_ime_window_event;
 pub use inspection::BundleStyleProperty;
 pub use key::{NativeKey, gamepad_button_key};
 pub use popup::{NativePopup, NativePopupPolicy, PopupOpening};

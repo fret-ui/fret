@@ -6,6 +6,7 @@ use fret_core::{
     CursorIcon, InputEvent, InputOrigin, InputResponse, InputSample, PointerButton, PointerId,
 };
 use fret_data::frame::SurfaceFrameInput;
+use fret_driver::native::ImeWindowEvent;
 use winit::cursor::CursorIcon as WinitCursor;
 use winit::dpi::PhysicalPosition;
 #[cfg(test)]
@@ -49,6 +50,17 @@ accessors! {
         Ime::Commit(text) => InputEvent::TextCommit(text.into()),
         _ => return None,
     });
+}
+
+/// Classifies winit callbacks that participate in native IME context handoff.
+pub fn native_ime_window_event(event: &Ime) -> Option<ImeWindowEvent> {
+    Some(match event {
+        Ime::Enabled => ImeWindowEvent::Enabled,
+        Ime::Disabled => ImeWindowEvent::Disabled,
+        Ime::Preedit(text, _) => ImeWindowEvent::preedit(text),
+        Ime::Commit(_) => ImeWindowEvent::Commit,
+        Ime::DeleteSurrounding { .. } => return None,
+    })
 }
 
 pub(super) fn native_ime_consumes_terminating_key(os: &str, change: &Ime) -> bool {

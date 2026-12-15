@@ -7,6 +7,7 @@ use fret_data::{
 };
 
 use super::{row_pool::RowHost, *};
+use crate::controls::props::scaled_pixels;
 
 fn pool_admission_error(error: VirtualRowPoolError) -> BlueprintError {
     error.into()
@@ -507,11 +508,12 @@ impl BaseRuntime {
                     prepared,
                     source_changed,
                 } => {
-                    // Reprojecting resident rows does not admit the rejected window.
-                    if source_changed {
-                        rows.failed_window = None;
-                    }
                     rows.pool.try_publish_module_reload(tree, store, prepared)?;
+                    if source_changed {
+                        // A new source can change both window admission and offscreen row rules.
+                        rows.failed_window = None;
+                        rows.invalidate_eligibility();
+                    }
                     // The cascade may have rewritten properties owned by the virtual layout.
                     if let Some(axis) = &current_axis {
                         for (key, &parts) in &rows.live {
@@ -525,7 +527,7 @@ impl BaseRuntime {
                                     row,
                                     parts,
                                     Rows::row_geometry(axis, visible.index, rows.scene_origin),
-                                    entry.depth as f32 * view.indentation,
+                                    scaled_pixels(view.indentation, entry.depth),
                                 );
                             }
                         }

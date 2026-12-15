@@ -3,8 +3,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use fret_core::input::PointerPhase;
-use fret_core::{InputEvent, Modifiers, PointerButton, PointerId, WakeDemand};
-use fret_host::session::{ClipboardService, NativeKey, SurfaceCoordinates};
+use fret_core::{ImeQuery, InputEvent, Modifiers, PointerButton, PointerId, UiTree, WakeDemand};
+use fret_driver::native::ImeWindowAdapter;
+use fret_host::session::{
+    ClipboardService, NativeKey, SurfaceCoordinates, native_ime_window_event,
+};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{
@@ -54,7 +57,7 @@ struct Windowed {
     config: wgpu::SurfaceConfiguration,
     coordinates: SurfaceCoordinates,
     inner_size: PhysicalSize<u32>,
-    ime: fret_driver::native::ImeWindowAdapter,
+    ime: ImeWindowAdapter,
     live: Live,
     clipboard: ClipboardService,
     overlay: OverlayWindowAdapter<Option<PhysicalPosition<f64>>>,
@@ -245,42 +248,15 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Ime(event) => {
-                use fret_driver::native::ImeWindowEvent;
-
                 if !state.window.has_focus() {
                     return;
                 }
-                let kind = match &event {
-                    Ime::Enabled => ImeWindowEvent::Enabled,
-                    Ime::Disabled => ImeWindowEvent::Disabled,
-                    Ime::Preedit(..) => ImeWindowEvent::Preedit,
-                    Ime::Commit(_) => ImeWindowEvent::Commit,
-                    Ime::DeleteSurrounding { .. } => return,
-                };
                 let query = state.live.hud.ime_query();
-                if !state.ime.admit(&state.live.hud.tree, query.as_ref(), kind) {
-                    return;
+                if let Some(input) =
+                    ime_input(&mut state.ime, &state.live.hud.tree, query.as_ref(), event)
+                {
+                    state.dispatch(input);
                 }
-                let input = match event {
-                    Ime::Preedit(text, range) => {
-                        let utf16 =
-                            |byte| text.get(..byte).map(|prefix| prefix.encode_utf16().count());
-                        let selection_utf16 = range.and_then(|(start, end)| {
-                            Some(fret_core::Utf16Range::new(utf16(start)?, utf16(end)?))
-                        });
-                        InputEvent::ImePreedit {
-                            text: text.into(),
-                            selection_utf16,
-                        }
-                    }
-                    Ime::Commit(text) => InputEvent::TextCommit(text.into()),
-                    Ime::Disabled => InputEvent::ImePreedit {
-                        text: Default::default(),
-                        selection_utf16: None,
-                    },
-                    Ime::Enabled | Ime::DeleteSurrounding { .. } => return,
-                };
-                state.dispatch(input);
             }
             _ => {}
         }
@@ -515,6 +491,35 @@ impl Windowed {
     }
 }
 
+fn ime_input(
+    adapter: &mut ImeWindowAdapter,
+    tree: &UiTree,
+    query: Option<&ImeQuery>,
+    event: Ime,
+) -> Option<InputEvent> {
+    if !adapter.admit(tree, query, native_ime_window_event(&event)?) {
+        return None;
+    }
+    Some(match event {
+        Ime::Preedit(text, range) => {
+            let utf16 = |byte| text.get(..byte).map(|prefix| prefix.encode_utf16().count());
+            let selection_utf16 = range.and_then(|(start, end)| {
+                Some(fret_core::Utf16Range::new(utf16(start)?, utf16(end)?))
+            });
+            InputEvent::ImePreedit {
+                text: text.into(),
+                selection_utf16,
+            }
+        }
+        Ime::Commit(text) => InputEvent::TextCommit(text.into()),
+        Ime::Disabled => InputEvent::ImePreedit {
+            text: Default::default(),
+            selection_utf16: None,
+        },
+        Ime::Enabled | Ime::DeleteSurrounding { .. } => return None,
+    })
+}
+
 fn surface_config(
     surface: &wgpu::Surface<'_>,
     adapter: &wgpu::Adapter,
@@ -545,6 +550,37 @@ fn renderable_size(size: PhysicalSize<u32>, limit: u32) -> [u32; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabled_native_context_admits_only_one_trailing_commit() {
+        let mut tree = UiTree::new();
+        let editor = tree.spawn(
+            fret_core::NodeKind::Text("".into()),
+            fret_core::NodeStyle::default()
+                .with(|style| style.focus_mode = fret_core::FocusMode::All),
+        );
+        tree.set_text_input(editor, Some(Default::default()));
+        tree.set_focus(Some(editor));
+        let query = ImeQuery {
+            node: editor,
+            purpose: fret_core::ImePurpose::Search,
+            cursor_area: fret_render::Rect::new(1.0, 2.0, 3.0, 4.0),
+            clipped: false,
+            marked_range_utf16: None,
+        };
+        let mut adapter = ImeWindowAdapter::default();
+        adapter.sync(Instant::now(), &tree, Some(&query), |_| true);
+        let mut route = |event| ime_input(&mut adapter, &tree, Some(&query), event);
+        assert!(route(Ime::Enabled).is_none());
+        assert!(
+            matches!(route(Ime::Disabled), Some(InputEvent::ImePreedit { text, .. }) if text.is_empty())
+        );
+        assert!(route(Ime::Preedit(String::new(), None)).is_none());
+        assert!(
+            matches!(route(Ime::Commit("first".into())), Some(InputEvent::TextCommit(text)) if text == "first")
+        );
+        assert!(route(Ime::Commit("duplicate".into())).is_none());
+    }
 
     #[test]
     fn dpi_updates_preserve_the_last_drawable_extent_until_platform_resize() {

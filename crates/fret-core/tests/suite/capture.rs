@@ -353,6 +353,56 @@ fn winning_gesture_samples_project_absolute_and_locked_relative_movement() {
 }
 
 #[test]
+fn pointer_leases_require_a_dispatched_down_and_expire_with_the_press() {
+    use fret_core::SeatId;
+    use fret_core::input::{InputDeviceId, PointerLease, PointerRoute, SlopDragLease};
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let target = child(&mut tree, root, Rect::new(0.0, 0.0, 80.0, 40.0));
+    let pointer = PointerId::Mouse;
+    let button = PointerButton::Middle;
+    let anchor = [10.0; 2];
+    let down = PointerPhase::Down(button).at(pointer, anchor);
+    let other_down = PointerPhase::Down(PointerButton::Primary).at(pointer, anchor);
+    let up = PointerPhase::Up(button).at(pointer, anchor);
+    let moved = PointerPhase::Move([30.0, 0.0]).at(pointer, [40.0, 10.0]);
+    let route = |event| PointerRoute::new(root, SeatId::PRIMARY, InputDeviceId::DEFAULT, event);
+
+    assert!(PointerLease::new_pointer_with_button(&tree, route(&down), target, button).is_none());
+    let _ = tree.dispatch(root, down.clone(), Default::default());
+    for invalid in [
+        route(&down).with_cleanup_only(true),
+        route(&other_down),
+        route(&up),
+        route(&moved),
+    ] {
+        assert!(PointerLease::new_pointer_with_button(&tree, invalid, target, button).is_none());
+    }
+    assert!(PointerLease::new(&tree, route(&down), target).is_none());
+    let mut lease =
+        PointerLease::new_pointer_with_button(&tree, route(&down), target, button).unwrap();
+    assert_eq!(lease.gesture(), None);
+    let mut drag = SlopDragLease::new(&tree, lease, anchor);
+    let _ = tree.dispatch(root, up.clone(), Default::default());
+    assert!(!lease.claim(&mut tree, None));
+    assert!(!lease.claim_pointer(&mut tree, true));
+    assert!(!drag.update(&mut tree, route(&moved)));
+    assert!(tree.pointer_capture(pointer).is_none());
+
+    let _ = tree.dispatch(root, down.clone(), Default::default());
+    assert!(!lease.claim_pointer(&mut tree, true));
+    let mut fresh =
+        PointerLease::new_pointer_with_button(&tree, route(&down), target, button).unwrap();
+    assert!(fresh.claim_pointer(&mut tree, true));
+    let mut captured_drag = SlopDragLease::new(&tree, fresh, anchor);
+    assert!(captured_drag.update(&mut tree, route(&moved)));
+    let _ = tree.dispatch(root, up, Default::default());
+    assert!(!fresh.claim_pointer(&mut tree, true));
+    assert!(tree.pointer_capture(pointer).is_none());
+}
+
+#[test]
 fn slop_drag_capture_promotes_on_owned_motion_and_releases_on_termination() {
     use fret_core::input::{GestureSlop, InputDeviceId, PointerLease, PointerRoute, SlopDragLease};
     use fret_core::{ActiveInputDevice, SeatId};

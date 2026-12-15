@@ -4,8 +4,8 @@ use crate::{NodeId, OccupantId, UiTree, behaviors::Interaction};
 
 use super::{
     ArenaCandidateId, CandidateState, CaptureRequest, GestureId, InputDeviceId, InputEvent,
-    KeyCode, PointerButton, PointerCapture, PointerId, PointerLockCursor, SeatId, SeatStamp,
-    SequencePhase, TransactionId,
+    KeyCode, PhysicalSequenceId, PointerButton, PointerCapture, PointerId, PointerLockCursor,
+    SeatId, SeatStamp, SequencePhase, TransactionId,
 };
 
 type PointerContact = (InputDeviceId, PointerId);
@@ -138,6 +138,7 @@ pub struct PointerLease {
     button: PointerButton,
     owner: OccupantId,
     capture_token: Option<TransactionId>,
+    press_sequence: PhysicalSequenceId,
     gesture: Option<GestureId>,
 }
 
@@ -152,17 +153,18 @@ impl PointerLease {
             button: sequence.key.button,
             owner: tree.occupant_id(target)?,
             capture_token: None,
+            press_sequence: sequence.key.sequence,
             gesture: Some(gesture),
         };
         (lease.is_pointer_live(tree) && lease.has_capture(tree)).then_some(lease)
     }
 
-    /// Creates an edit lease for a primary-button press.
+    /// Creates an edit lease for a dispatched primary-button down.
     pub fn new(tree: &UiTree, input: PointerRoute<'_>, owner: NodeId) -> Option<Self> {
         Self::new_with_button(tree, input, owner, PointerButton::Primary)
     }
 
-    /// Creates an edit lease for a press of the specified button.
+    /// Creates an edit lease for a dispatched down of the specified button.
     pub fn new_with_button(
         tree: &UiTree,
         input: PointerRoute<'_>,
@@ -173,7 +175,7 @@ impl PointerLease {
         lease.is_live(tree).then_some(lease)
     }
 
-    /// Creates a lease that requires pointer eligibility.
+    /// Creates a pointer-eligible lease for a dispatched down of the specified button.
     pub fn new_pointer_with_button(
         tree: &UiTree,
         input: PointerRoute<'_>,
@@ -190,7 +192,19 @@ impl PointerLease {
         owner: NodeId,
         button: PointerButton,
     ) -> Option<Self> {
-        let (device, pointer) = input.pointer_contact()?;
+        let InputEvent::PointerDown {
+            id: pointer,
+            button: pressed,
+            ..
+        } = *input.event
+        else {
+            return None;
+        };
+        if input.cleanup_only || pressed != button {
+            return None;
+        }
+        let device = input.device;
+        let press = tree.dispatched_press_key(input.surface, device, pointer, button)?;
         Some(Self {
             surface: input.surface,
             seat_stamp: tree.seat_stamp(input.seat),
@@ -198,6 +212,7 @@ impl PointerLease {
             button,
             owner: tree.occupant_id(owner)?,
             capture_token: None,
+            press_sequence: press.sequence,
             gesture: tree.pointer_gesture_for_device(input.surface, device, pointer, button),
         })
     }
@@ -441,12 +456,25 @@ impl PointerLease {
     }
 
     fn claim_capture(&mut self, tree: &mut UiTree, request: CaptureRequest) -> bool {
-        if !tree.capture_pointer(request.with_device(self.device())) {
+        if !self.can_claim_capture(tree)
+            || !tree.capture_pointer(request.with_device(self.device()))
+        {
             return false;
         }
         self.capture_token =
             tree.controller_capture_token_for_device(self.device(), self.pointer());
         self.capture_token.is_some()
+    }
+
+    fn can_claim_capture(self, tree: &UiTree) -> bool {
+        if self.capture_token.is_some() {
+            return self.has_capture(tree);
+        }
+        tree.controller_capture_token_for_device(self.device(), self.pointer())
+            .is_none()
+            && tree
+                .dispatched_press_key(self.surface, self.device(), self.pointer(), self.button)
+                .is_some_and(|key| key.sequence == self.press_sequence)
     }
 
     /// Transfers this lease's claimed capture to a new owner and adopts its rotated token.
@@ -604,11 +632,7 @@ impl SlopDragLease {
 
     fn armed_press_is_current(&self, tree: &UiTree) -> bool {
         let lease = self.lease;
-        if lease.capture_token.is_some() && !lease.has_capture(tree) {
-            return false;
-        }
-        tree.controller_capture_token_for_device(lease.device(), lease.pointer())
-            == lease.capture_token
+        lease.can_claim_capture(tree)
             && lease.gesture.is_none_or(|gesture| {
                 tree.pointer_gesture_for_device(
                     lease.surface(),

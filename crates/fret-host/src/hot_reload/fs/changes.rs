@@ -105,6 +105,16 @@ impl ChangeLog {
             ).into());
         }
 
+        self.prune();
+        changes
+    }
+
+    pub(super) fn unsubscribe_default(&mut self) {
+        self.default_epoch = None;
+        self.prune();
+    }
+
+    fn prune(&mut self) {
         let mut oldest = self.default_epoch.unwrap_or(self.current);
         self.subscribers.retain(|cursor| {
             let Some(epoch) = cursor.upgrade() else {
@@ -126,7 +136,6 @@ impl ChangeLog {
                 self.default_epoch.is_none() && self.retained_counts() != before;
             self.retained_after = oldest;
         }
-        changes
     }
 }
 

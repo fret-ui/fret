@@ -1088,12 +1088,19 @@ impl FsAssetProvider {
     }
 
     /// Polls the default subscriber. Each URI or directory is reported once per poll.
-    /// Until its first poll, explicit subscribers retain 64 already-observed epochs for
-    /// the default subscriber. If older records were evicted, the first poll reports a
+    /// While it is inactive, explicit subscribers retain 64 already-observed epochs for
+    /// replay. If older records were evicted, the next default poll reports a
     /// watcher error so the caller can refresh all tracked assets and directories.
     pub fn poll_changes(&mut self) -> AssetChanges {
         self.refresh_poll();
         self.changes.poll(None)
+    }
+
+    /// Retires the default subscriber and releases history it was retaining.
+    /// Explicit cursors keep their positions. A later default poll starts with the
+    /// retained replay history and reports if older changes were evicted.
+    pub fn unsubscribe_default(&mut self) {
+        self.changes.unsubscribe_default();
     }
 
     /// Polls an independent subscriber. Changes are coalesced per key since its last poll.

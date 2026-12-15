@@ -723,9 +723,7 @@ impl Workspace {
             HistoryDirection::Redo => self.document.history.redo_entry(),
         };
         if !self.preview_replays.is_empty()
-            || entry.is_some_and(|entry| {
-                !matches!(entry.commands.as_slice(), [DocumentEdit::Property(_)])
-            })
+            || entry.is_some_and(|entry| !matches!(entry.commands(), [DocumentEdit::Property(_)]))
         {
             self.preview_replays.push_back(direction);
             return Ok(true);

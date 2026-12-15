@@ -7,6 +7,7 @@ use fret_data::{GuardedRowAction, PathId, patch::RowTemplateCandidate};
 
 use crate::{
     CachedEligibility, ItemEligibility, PartOwner,
+    controls::props::scaled_pixels,
     virtual_axis::{VirtualFocusOutcome, VirtualPlan},
 };
 
@@ -516,9 +517,13 @@ impl Rows {
             .map_or(ItemEligibility::all(), |(eligibility, _)| eligibility)
     }
 
+    pub(super) fn invalidate_eligibility(&mut self) {
+        self.eligibility.clear();
+    }
+
     fn snapshot_recycled_eligibility(&mut self, tree: &UiTree, model: &Model, window: &[usize]) {
         if self.dirty {
-            self.eligibility.clear();
+            self.invalidate_eligibility();
             return;
         }
         if tree
@@ -726,7 +731,7 @@ impl Rows {
                 mount,
                 parts,
                 Self::row_geometry(axis, index, scene_origin),
-                entry.depth as f32 * indentation,
+                scaled_pixels(indentation, entry.depth),
             )?;
             self.by_node
                 .extend(parts.nodes().map(|(_, node)| (node, key.clone())));
@@ -857,7 +862,7 @@ impl Rows {
                     mount,
                     parts,
                     Self::row_geometry(axis, index, origin),
-                    entry.depth as f32 * indentation,
+                    scaled_pixels(indentation, entry.depth),
                 )?;
             }
             self.scene_origin = origin;

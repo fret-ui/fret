@@ -2393,6 +2393,7 @@ mod tests {
         .unwrap();
         assert_eq!(tree.active_modal_for(surface, inside).unwrap().root, local);
         assert!(tree.active_modal_for(surface, outside).is_none());
+        assert!(tree.has_interactive_modal(surface));
         assert_eq!(tree.focused(), Some(local_item));
         assert_eq!(tree.focused_for_seat(SeatId(1)), Some(outside));
         for intent in [Interaction::Focus, Interaction::Pointer] {
@@ -2407,6 +2408,7 @@ mod tests {
         assert!(tree.layers().contains(local));
         assert_eq!(tree.focused(), Some(inside));
         assert!(tree.active_modal_for(surface, inside).is_none());
+        assert!(!tree.has_interactive_modal(surface));
         assert!(tree.can_interact_in(surface, inside, Interaction::Pointer));
 
         tree.open_presentation(crate::behaviors::OpenPresentation::surface(
@@ -2419,11 +2421,13 @@ mod tests {
             tree.active_modal_for(surface, outside).unwrap().root,
             global
         );
+        assert!(tree.has_interactive_modal(surface));
         assert!(!tree.can_restore_command_target(surface, inside, &[local]));
         assert!(!tree.can_interact_in(surface, outside, Interaction::Pointer));
         tree.set_exit_transition(global, true);
         assert!(tree.start_exit(global));
         assert!(tree.layers().contains(global));
+        assert!(!tree.has_interactive_modal(surface));
         assert!(tree.can_interact_in(surface, inside, Interaction::Pointer));
         assert!(tree.can_interact_in(surface, outside, Interaction::Pointer));
         assert_eq!(tree.focused(), Some(inside));
