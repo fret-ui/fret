@@ -109,6 +109,8 @@ pub struct TimePickerState {
     options: TimePickerOptions,
     active: TimeSegment,
     first_digit: Option<(u8, Time)>,
+    // An ambiguous prefix is shared by both labels, so its length suffices.
+    meridiem_prefix: usize,
     edit: PickerSession<Time>,
 }
 
@@ -125,6 +127,7 @@ impl TimePickerState {
             options,
             active: TimeSegment::Hour,
             first_digit: None,
+            meridiem_prefix: 0,
             edit: PickerSession::new(value.clamp(min, max)),
         })
     }
@@ -163,14 +166,6 @@ impl TimePickerState {
             (HourCycle::Hour24, true) => &[Hour, Minute, Second],
             (HourCycle::Hour12, false) => &[Hour, Minute, Meridiem],
             (HourCycle::Hour12, true) => &[Hour, Minute, Second, Meridiem],
-        }
-    }
-
-    pub(crate) fn last_digit_segment(&self) -> TimeSegment {
-        if self.options.format.show_seconds {
-            TimeSegment::Second
-        } else {
-            TimeSegment::Minute
         }
     }
 
@@ -239,53 +234,63 @@ impl TimePickerState {
                 // Civil time is non-nullable. Clearing resets just this unit to its minimum.
                 self.set_segment_value(self.active, self.segment_limits(self.active).0)
             }
-            Character(text) if let Some(value) = self.meridiem_key(text) => {
-                self.set_segment_value(TimeSegment::Meridiem, value)
-            }
+            Character(text) if let Some(update) = self.input_meridiem(text) => update,
             _ => key_digit(key).map_or_else(PickerUpdate::ignored, |digit| self.input_digit(digit)),
         }
     }
 
-    fn meridiem_key(&self, text: &str) -> Option<i8> {
-        if self.options.format.hour_cycle != HourCycle::Hour12 {
+    fn input_meridiem(&mut self, text: &str) -> Option<PickerUpdate<Time>> {
+        if self.options.format.hour_cycle != HourCycle::Hour12 || text.is_empty() {
             return None;
         }
-        let mut chars = text.chars();
-        let key = chars.next()?;
-        if chars.next().is_some() {
-            return None;
+        let prefix = std::mem::take(&mut self.meridiem_prefix);
+        let length = text.chars().flat_map(char::to_lowercase).count();
+        // Retry from the beginning for a fresh label or a whole IME commit.
+        for offset in [prefix, 0] {
+            let matches = |label: &str| {
+                label
+                    .chars()
+                    .flat_map(char::to_lowercase)
+                    .skip(offset)
+                    .take(length)
+                    .eq(text.chars().flat_map(char::to_lowercase))
+            };
+            let value = match (
+                matches(&self.options.labels.am),
+                matches(&self.options.labels.pm),
+            ) {
+                (true, false) => 0,
+                (false, true) => 1,
+                (true, true) => {
+                    self.first_digit = None;
+                    self.meridiem_prefix = offset + length;
+                    return Some(PickerUpdate::handled());
+                }
+                (false, false) if offset != 0 => continue,
+                _ if text.eq_ignore_ascii_case("a") => 0,
+                _ if text.eq_ignore_ascii_case("p") => 1,
+                _ => return None,
+            };
+            return Some(self.set_segment_value(TimeSegment::Meridiem, value));
         }
-        let matches = |label: &str| {
-            label
-                .chars()
-                .next()
-                .is_some_and(|c| c.to_lowercase().eq(key.to_lowercase()))
-        };
-        match (
-            matches(&self.options.labels.am),
-            matches(&self.options.labels.pm),
-        ) {
-            (true, false) => Some(0),
-            (false, true) => Some(1),
-            _ if key.eq_ignore_ascii_case(&'a') => Some(0),
-            _ if key.eq_ignore_ascii_case(&'p') => Some(1),
-            _ => None,
-        }
+        None
     }
 
-    pub(crate) fn has_pending_digits(&self) -> bool {
-        self.first_digit.is_some()
+    pub(crate) fn has_pending_input(&self) -> bool {
+        self.first_digit.is_some() || self.meridiem_prefix != 0
     }
 
-    /// Drops the incomplete digit pair. A host can also call this after an injected idle timeout.
+    /// Drops an incomplete digit pair or meridiem prefix. A host can also call this after an injected idle timeout.
     pub fn reset_digits(&mut self) {
         self.first_digit = None;
+        self.meridiem_prefix = 0;
     }
 
     pub fn input_digit(&mut self, digit: u8) -> PickerUpdate<Time> {
         if digit > 9 || self.active == TimeSegment::Meridiem {
             return PickerUpdate::ignored();
         }
+        self.meridiem_prefix = 0;
         let (min, max) = self.segment_limits(self.active);
         let range = min..=max;
         let mut baseline = self.displayed();
@@ -448,7 +453,7 @@ impl TimePickerState {
     pub fn cancel(&mut self) -> PickerUpdate<Time> {
         let mut update = PickerUpdate::ignored();
         let editing = self.edit.cancel(&mut update);
-        update.handled = editing || self.first_digit.is_some();
+        update.handled = editing || self.has_pending_input();
         self.reset_digits();
         update
     }

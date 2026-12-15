@@ -983,3 +983,58 @@ fn calendar_escape_steps_down_before_the_picker_cancels() {
     assert_eq!(phases(cancel), [EditPhase::Cancel]);
     assert!(!picker.is_open());
 }
+
+#[test]
+fn shared_meridiem_prefix_accepts_incremental_and_whole_labels() {
+    let mut picker = TimePickerState::new(
+        time(9, 15, 0),
+        TimePickerOptions {
+            format: TimeFormatSpec {
+                hour_cycle: HourCycle::Hour12,
+                show_seconds: false,
+            },
+            labels: fret_datetime::CalendarLocaleLabels {
+                am: "午前".into(),
+                pm: "午後".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let type_text = |picker: &mut TimePickerState, text: &str| {
+        picker
+            .handle_key(
+                &KeyCode::Character(text.into()),
+                Modifiers::default(),
+                false,
+            )
+            .handled
+    };
+    picker.set_active_segment(TimeSegment::Meridiem);
+    for (text, hour) in [
+        ("午", 9),
+        ("後", 21),
+        ("午", 21),
+        ("前", 9),
+        ("午後", 21),
+        ("午前", 9),
+    ] {
+        assert!(type_text(&mut picker, text));
+        assert_eq!(picker.displayed(), time(hour, 15, 0));
+    }
+    for finish in [
+        TimePickerState::commit,
+        TimePickerState::blur,
+        TimePickerState::cancel,
+    ] {
+        assert!(type_text(&mut picker, "午"));
+        assert!(finish(&mut picker).handled);
+        assert!(!type_text(&mut picker, "後"));
+    }
+    assert!(type_text(&mut picker, "午"));
+    picker.set_active_segment(TimeSegment::Hour);
+    picker.set_active_segment(TimeSegment::Meridiem);
+    assert!(!type_text(&mut picker, "後"));
+    assert_eq!(picker.displayed(), time(9, 15, 0));
+}

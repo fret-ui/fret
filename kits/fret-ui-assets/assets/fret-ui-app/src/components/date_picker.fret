@@ -73,7 +73,9 @@ export component DatePicker(
                 selectable: true,
             ) as export part error: Skin<Paint, Typography>
         }
-        col(
+        grid(
+            cols: [1fr],
+            rows: [1fr],
             w: clamp(0dp, 352dp, 100vw),
             skin: [OverlaySurfaceSkin, PopupMotionSkin],
             open: view.open && !disabled,
@@ -83,16 +85,21 @@ export component DatePicker(
         )
             as export part dialog: Skin<Paint, Typography>
             @portal(to: &host)
-            @anchor_to(&anchor, placement: .bottom_start, collision: .flip_shift, gap: 4dp) {
+            @anchor_to(
+                &anchor,
+                placement: .bottom_start,
+                collision: .flip_shift,
+                gap: 4dp,
+                size: .fit_main,
+            ) {
             on dismiss => emit self::dismiss()
             scroll_view(
                 w: 100%,
-                h: clamp(0dp, .fit, 420dp),
+                h: clamp(0dp, 1fr, 420dp),
                 axis: .y,
                 overscroll: .contain,
                 focusable: false,
             ) {
-                when 100vh < 495dp { h: clamp(0dp, .fit, 85vh) }
                 row(h: .fit, gap: $AppTokens.space.xs, align_y: .center)
                     as export part presets: Skin<Paint> {
                     slot presets
