@@ -2561,9 +2561,9 @@ export component Main() {
             toggle &toggle(value: false) {
                 frame &trigger(w: 20px, h: 20px) as export part trigger
             }
-            button &temporary(value: "Temporary")
+            base_button &temporary
         }
-        button &surviving(value: "Surviving")
+        base_button &surviving
     }
 }
 "#,
@@ -2591,13 +2591,20 @@ export component Main() {
         let trigger = mount.named_node("trigger").unwrap();
         let control = runtime.control(toggle).unwrap();
         assert_eq!(runtime.part_owner(trigger).unwrap().control, control);
-        let temporary = runtime
-            .control(mount.named_node("temporary").unwrap())
-            .unwrap();
+        let temporary_node = mount.named_node("temporary").unwrap();
+        let temporary = runtime.control(temporary_node).unwrap();
         let surviving = runtime
             .control(mount.named_node("surviving").unwrap())
             .unwrap();
+        assert!(runtime.tabs.tabs_lifecycle.is_empty());
+        runtime.sync_choices(&mut tree, temporary);
+        runtime.sync_choices(&mut tree, surviving);
         assert!(runtime.tabs.tabs_lifecycle.contains(&temporary));
+        assert!(runtime.tabs.tabs_lifecycle.contains(&surviving));
+        let mut removed = SmallVec::new();
+        runtime.retire(&mut tree, &mut store, temporary, &mut removed);
+        assert!(runtime.state(temporary).is_none());
+        assert!(!runtime.tabs.tabs_lifecycle.contains(&temporary));
         assert!(runtime.tabs.tabs_lifecycle.contains(&surviving));
 
         assert!(store.set(visible, false.into()));
@@ -2607,9 +2614,8 @@ export component Main() {
         assert!(tree.kind(trigger).is_none());
         assert!(runtime.state(control).is_none());
         assert!(runtime.part_owner(trigger).is_none());
-        assert!(runtime.state(temporary).is_none());
-        assert!(!runtime.tabs.tabs_lifecycle.contains(&temporary));
-        assert!(runtime.tabs.tabs_lifecycle.contains(&surviving));
+        assert!(runtime.state(surviving).is_some());
+        assert!(runtime.tabs.tabs_lifecycle.is_empty());
     }
 
     #[test]
