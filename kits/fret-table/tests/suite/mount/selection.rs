@@ -826,3 +826,79 @@ fn table_typeahead_restarts_when_the_seat_is_reused() {
         ui.tree.retire_input_seat(seat);
     }
 }
+
+#[test]
+fn cell_edges_and_primary_selection_follow_the_projected_grid() {
+    let mut ui = Fixture::new();
+    let table = ui.tables.get_mut(ui.id).unwrap();
+    table
+        .table
+        .set_rows(["a", "b"].map(Row::new).into())
+        .unwrap();
+    table
+        .table
+        .set_columns(["x", "y"].map(|key| ColumnDef::new(key, 40.0)).into())
+        .unwrap();
+    table
+        .table
+        .set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
+    let window = table.table.window(window_request([120.0, 80.0]));
+    reconcile(&mut ui.tree, table, &window);
+    layout_and_settle(&mut ui.tree, table);
+    let node = table.cell_node(&cell("b", "y")).unwrap();
+    assert!(ui.tree.set_focus_in(ui.mounted.root(), node));
+    for (key, primary, row, column, count) in [
+        (KeyCode::Home, false, "b", "x", 0),
+        (KeyCode::End, false, "b", "y", 0),
+        (KeyCode::Home, true, "a", "x", 0),
+        (KeyCode::Character("a".into()), true, "a", "x", 4),
+        (KeyCode::Space, true, "a", "x", 3),
+        (KeyCode::End, true, "b", "y", 3),
+    ] {
+        let event = InputEvent::KeyDown {
+            stroke: KeyStroke::logical(
+                key,
+                if primary {
+                    Modifiers::PRIMARY
+                } else {
+                    Modifiers::default()
+                },
+            ),
+            repeat: false,
+        };
+        assert!(table.handle_row_key(&mut ui.tree, &window, &event));
+        reconcile(&mut ui.tree, table, &window);
+        layout_and_settle(&mut ui.tree, table);
+        assert_eq!(ui.tree.focused(), table.cell_node(&cell(row, column)));
+        assert_eq!(table.table.selected_cells().count(), count);
+    }
+    assert!(!table.table.cell_selected("a", "x"));
+}
+
+#[test]
+fn group_arrows_collapse_then_expand_the_focused_group() {
+    let mut ui = Fixture::new();
+    let table = ui.tables.get_mut(ui.id).unwrap();
+    table
+        .table
+        .set_columns(vec![ColumnDef::new("group", 60.0)])
+        .unwrap();
+    table.table.set_rows(vec![Row::new("a")]).unwrap();
+    table.table.set_group_by(Some("group".into()));
+    for (direction, count) in [(NavDirection::Left, 1), (NavDirection::Right, 2)] {
+        let window = table.table.window(window_request([120.0, 80.0]));
+        reconcile(&mut ui.tree, table, &window);
+        layout_and_settle(&mut ui.tree, table);
+        let group = table.row_node(&window.rows[0].row.key).unwrap();
+        assert!(ui.tree.set_focus_in(ui.mounted.root(), group));
+        let event = InputEvent::KeyDown {
+            stroke: KeyStroke::logical(KeyCode::Arrow(direction), Modifiers::default()),
+            repeat: false,
+        };
+        assert!(table.handle_row_key(&mut ui.tree, &window, &event));
+        assert_eq!(
+            table.table.window(window_request([120.0, 80.0])).rows.len(),
+            count
+        );
+    }
+}

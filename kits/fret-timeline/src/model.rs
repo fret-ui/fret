@@ -279,6 +279,31 @@ impl TimelineTrack {
         }
     }
 
+    pub(crate) fn adjacent_key_time(&self, time: f64, forward: bool) -> Option<f64> {
+        fn adjacent<T>(
+            keys: &[T],
+            at: impl Fn(&T) -> f64,
+            time: f64,
+            forward: bool,
+        ) -> Option<f64> {
+            let index = if forward {
+                keys.partition_point(|key| at(key) <= time)
+            } else {
+                keys.partition_point(|key| at(key) < time).checked_sub(1)?
+            };
+            keys.get(index).map(at)
+        }
+        match &self.content {
+            TrackContent::Curve(track) => {
+                adjacent(track.curve.keys(), |key| key.x(), time, forward)
+            }
+            TrackContent::Events(track) => {
+                adjacent(&track.keys, |key| key.time_secs, time, forward)
+            }
+            TrackContent::Group => None,
+        }
+    }
+
     pub(crate) fn key_ids(&self) -> impl Iterator<Item = KeyId> + '_ {
         self.curve()
             .into_iter()

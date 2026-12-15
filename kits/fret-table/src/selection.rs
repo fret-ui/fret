@@ -170,6 +170,37 @@ impl Table {
         true
     }
 
+    pub(crate) fn select_all_cells_for_seat(
+        &mut self,
+        seat: SeatId,
+        focused: &CellKey,
+        eligible: impl Fn(&CellKey) -> bool,
+    ) -> bool {
+        if self.selected_cells.mode() != SelectionMode::Multiple {
+            return false;
+        }
+        let columns = self.columns.view(self.engine.solved_columns());
+        let cells = data_keys(&self.projected_rows).flat_map(|row| {
+            columns
+                .keys(0..columns.solved.cols.len())
+                .map(move |column| CellKey {
+                    row: row.clone(),
+                    column: column.clone(),
+                })
+        });
+        self.cell_selection_keys.extend(cells.filter(eligible));
+        let topology = CellSelection {
+            keys: &self.cell_selection_keys,
+            eligibility: |_: &CellKey| ItemEligibility::all(),
+        };
+        seed_anchor(&mut self.selected_cells, seat, focused);
+        self.selected_cells
+            .select_all(&topology, &mut self.cell_selection_delta);
+        self.cell_selection_keys.clear();
+        self.cell_selection_delta.clear();
+        true
+    }
+
     pub fn clear_selection(&mut self) {
         self.selected_rows.clear(&mut self.row_selection_delta);
         self.selected_cells.clear(&mut self.cell_selection_delta);

@@ -349,6 +349,19 @@ fn closing_last_tab_on_native_surface_via_input_surfaces_close_surface_effect() 
         )
         .unwrap();
     assert_eq!(route, PointerRoute::Dock);
+    assert!(outcome.close_outcome.is_none());
+    assert!(outcome.window_effects.is_empty());
+    let outcome = input
+        .pointer_up(
+            &mut dock,
+            &mut chrome,
+            &frame,
+            close_center,
+            PointerButton::Primary,
+            &DefaultMetrics,
+        )
+        .unwrap();
+    assert!(!input.has_active_gesture(&dock));
     assert!(matches!(
         outcome.close_outcome,
         Some(CloseOutcome::Closed { .. })

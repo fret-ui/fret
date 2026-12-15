@@ -566,3 +566,54 @@ fn elastic_header_reserves_the_full_hit_area_at_one_and_two_times_in_both_direct
         }
     }
 }
+
+#[test]
+fn studio_inline_rows_emit_typed_selection_and_expose_header_sort_order() {
+    use fret_test::Finder;
+    let source = r#"@fret(1)
+import { DataTable } from "@fret_ui/studio"
+action choose(RowKey) = "choose"
+export component Main() {
+    DataTable(
+        columns: [{ id: 1u64, label: "Keys", numeric: true, sortable: true, sort_direction: .Descending }],
+        rows: [{ id: 9u64, cells: [{ id: 1u64, label: "14", numeric: true }] }],
+    ) {
+        on select(id) => emit choose(id)
+    }
+}
+"#;
+    let blueprint =
+        MemoryFixtureAssets::new(&[("fret.toml", APP_MANIFEST), ("src/main.fret", source)])
+            .with_packages(packages())
+            .load("src/main.fret")
+            .unwrap();
+    let mut ui = FretTester::mount(blueprint, "Main", (300.0, 180.0), &[DATA_TABLE_TAG]).unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    let header = Finder::Role(SemanticsRole::ColumnHeader).find(&ui.snapshot())[0];
+    assert_eq!(
+        ui.tree
+            .semantic_node(header)
+            .unwrap()
+            .properties
+            .unwrap()
+            .sort_direction,
+        Some(SortDirection::Descending)
+    );
+    let row = *Finder::Role(SemanticsRole::Row)
+        .find(&ui.snapshot())
+        .last()
+        .unwrap();
+    assert!(ui.tree.set_focus_in(ui.root(), row));
+    ui.click(&Finder::Id(row), true).unwrap();
+    let actions = ui.take_output().actions;
+    assert!(
+        matches!(
+            actions.as_slice(),
+            [fret_core::UiAction::Trigger {
+                payload: Some(UiValue::U64(9)),
+                ..
+            }]
+        ),
+        "{actions:?}"
+    );
+}

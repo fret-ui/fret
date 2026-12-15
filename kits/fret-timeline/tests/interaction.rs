@@ -1862,3 +1862,119 @@ fn curve_marquee_and_anchor_value_snap_preserve_spacing_and_dual_axis_zoom_ancho
         (editor.data_to_screen([before[0], before[1] + 1.0])[1] - (grab[1] - 96.0)).abs() < 1e-12
     );
 }
+
+#[test]
+fn secondary_seat_delete_and_cut_are_atomic_and_skip_locked_keys() {
+    for cut in [true, false] {
+        let mut timeline = TimelineController::new(snapshot_with_locks(false, true).0);
+        let mut doc = Document {
+            snapshot: snapshot_with_locks(false, true).0,
+            ..Default::default()
+        };
+        let select_all = character("a");
+        let input = |key, modifiers| TimelineKeyInput {
+            key,
+            modifiers,
+            seat: SECONDARY,
+            pane: TimelinePane::DopeSheet,
+            bounds: PANE,
+        };
+        assert_eq!(
+            timeline.handle_key(input(&select_all, Modifiers::PRIMARY), &mut doc),
+            Ok(TimelineKeyOutcome::Handled)
+        );
+        assert_eq!(timeline.selection().len(), 3);
+        assert!(timeline.select(
+            SECONDARY,
+            TimelineSelectId::Key(EVENTS, KeyId::Event(8)),
+            Modifiers::PRIMARY
+        ));
+        let key = if cut { character("x") } else { KeyCode::Delete };
+        let command = input(
+            &key,
+            if cut {
+                Modifiers::PRIMARY
+            } else {
+                Modifiers::default()
+            },
+        );
+        doc.reject = true;
+        assert_eq!(
+            timeline.handle_key(command, &mut doc),
+            Err(TimelineCommandError::Rejected("rejected"))
+        );
+        assert_eq!(timeline.selection().len(), 4);
+        assert!(timeline.clipboard().keys().is_empty());
+        doc.reject = false;
+        assert!(matches!(
+            timeline.handle_key(command, &mut doc),
+            Ok(TimelineKeyOutcome::Committed(_))
+        ));
+        assert_eq!(doc.undo.len(), 1);
+        assert_eq!(doc.undo[0].seat(), SECONDARY);
+        assert_eq!(doc.undo[0].changes().len(), 1);
+        assert_eq!(timeline.clipboard().keys().len(), if cut { 3 } else { 0 });
+        assert_eq!(timeline.selection().len(), 1);
+        assert!(
+            timeline
+                .selection()
+                .contains(&TimelineSelectId::Key(EVENTS, KeyId::Event(8)))
+        );
+        timeline
+            .apply_transaction(&doc.undo[0], TimelineDirection::Reverse)
+            .unwrap();
+        assert_eq!(
+            timeline
+                .snapshot()
+                .track(NUMERIC)
+                .unwrap()
+                .curve()
+                .unwrap()
+                .keys()
+                .len(),
+            3
+        );
+    }
+}
+
+#[test]
+fn transport_keys_step_across_tracks_and_zoom_at_the_playhead() {
+    let mut timeline = TimelineController::new(snapshot().0);
+    let mut doc = Document::default();
+    let mut send = |timeline: &mut TimelineController, key, modifiers| {
+        press(timeline, &mut doc, key, modifiers, TimelinePane::DopeSheet).unwrap()
+    };
+    assert_eq!(
+        send(&mut timeline, KeyCode::Space, Modifiers::default()),
+        TimelineKeyOutcome::TogglePlayback
+    );
+    let alt = Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    for (direction, time) in [
+        (NavDirection::Right, 1.0),
+        (NavDirection::Right, 1.5),
+        (NavDirection::Left, 1.0),
+    ] {
+        assert_eq!(
+            send(&mut timeline, KeyCode::Arrow(direction), alt),
+            TimelineKeyOutcome::Playhead(time)
+        );
+    }
+    let original = *timeline.time_axis();
+    for (key, factor) in [("+", 1.25), ("-", 1.0), ("=", 1.25)] {
+        assert_eq!(
+            send(&mut timeline, character(key), Modifiers::default()),
+            TimelineKeyOutcome::Handled
+        );
+        assert_eq!(
+            timeline.time_axis().pixels_per_second(),
+            original.pixels_per_second() * factor
+        );
+        assert!(
+            (timeline.time_axis().time_to_screen(1.0) - original.time_to_screen(1.0)).abs() < 1e-8
+        );
+    }
+    assert_eq!(doc.attempts, 0);
+}

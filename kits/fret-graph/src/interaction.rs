@@ -294,14 +294,14 @@ enum AreaShape {
 
 impl AreaShape {
     fn new(view: &ViewPanner, overlay: SelectionOverlay<'_>) -> Option<Self> {
-        let mode = SelectionMatch::Contains;
         match overlay {
             SelectionOverlay::Marquee(rect) => {
-                SelectionRect::new(screen_rect(view, rect), mode).map(Self::Rect)
+                SelectionRect::new(screen_rect(view, rect), SelectionMatch::Intersects)
+                    .map(Self::Rect)
             }
             SelectionOverlay::Lasso(points) => SelectionLasso::new(
                 points.iter().map(|&point| world_to_screen(view, point)),
-                mode,
+                SelectionMatch::Contains,
             )
             .map(Self::Lasso),
         }

@@ -28,6 +28,7 @@ pub(super) struct GridSelection {
     intended: bool,
     bound: bool,
     mounted: bool,
+    toggle_on_unmodified_click: bool,
 }
 
 #[derive(Debug)]
@@ -48,6 +49,7 @@ impl Default for GridSelection {
             intended: false,
             bound: false,
             mounted: false,
+            toggle_on_unmodified_click: false,
         }
     }
 }
@@ -671,7 +673,7 @@ impl Grid {
             let Some(key) = self.resident_item(tree, pressed.node).cloned() else {
                 return false;
             };
-            let op = self.activation_op(modifiers);
+            let op = self.click_op(modifiers);
             if !self.select_for_seat(Some(tree), seat, &key, op, None) {
                 return false;
             }
@@ -893,7 +895,25 @@ impl Grid {
     /// order; Ctrl or Command toggles. Use `handle_selection_input` for live input eligibility.
     pub fn select_item(&mut self, key: &RowKey, modifiers: Modifiers) -> bool {
         !self.selection.bound
-            && self.select_for_seat(None, SeatId::PRIMARY, key, selection_op(modifiers), None)
+            && self.select_for_seat(None, SeatId::PRIMARY, key, self.click_op(modifiers), None)
+    }
+
+    /// Opt into checklist behavior. Desktop clicks replace by default. Space and
+    /// assistive activation retain listbox toggle semantics independently.
+    pub fn set_toggle_on_unmodified_click(&mut self, enabled: bool) {
+        self.selection.toggle_on_unmodified_click = enabled;
+    }
+
+    fn click_op(&self, modifiers: Modifiers) -> SelectionOp {
+        if self.selection.toggle_on_unmodified_click
+            && !modifiers.shift
+            && !modifiers.shortcut()
+            && self.selected().mode() == SelectionMode::Multiple
+        {
+            SelectionOp::Toggle
+        } else {
+            selection_op(modifiers)
+        }
     }
 
     fn mounted_listbox(&self) -> bool {

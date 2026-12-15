@@ -468,6 +468,7 @@ impl MountedTable {
             .children(heading)
             .iter()
             .find_map(|&child| tree.style(child).map(|style| style.text_color))
+            .or_else(|| tree.style(heading).map(|style| style.text_color))
         else {
             return;
         };
@@ -839,4 +840,37 @@ fn released_to_owner(
 
 fn pointer_distance(start: [f32; 2], point: [f32; 2]) -> f32 {
     (point[0] - start[0]).hypot(point[1] - start[1])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn leaf_heading_paints_a_drop_indicator_with_its_own_ink() {
+        let mut tree = UiTree::new();
+        let header = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let clip = tree
+            .spawn_child(header, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let heading = tree
+            .spawn_child(clip, NodeKind::Text("Title".into()), NodeStyle::default())
+            .unwrap();
+        let mut table = MountedTable::new(header);
+        table.drop_slot = Some(ColumnDropSlot {
+            movement: TableColumnMove {
+                source: "from".into(),
+                target: "to".into(),
+                zone: DropZone::Before,
+            },
+            pin: ColumnPin::None,
+            x: 4.0,
+        });
+        table.paint_drop_slot(&mut tree, heading);
+        let marker = table.drop_indicator.unwrap();
+        assert_eq!(
+            tree.style(marker).unwrap().background,
+            tree.style(heading).unwrap().text_color
+        );
+        assert_eq!(tree.parent(marker), Some(header));
+    }
 }

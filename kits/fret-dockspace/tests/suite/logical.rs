@@ -1,11 +1,11 @@
 use std::{convert::Infallible, time::Duration};
 
 use fret_core::{
-    Direction, InputDeviceId, PointerButton, PointerId,
+    Direction, InputDeviceId, KeyCode, NavDirection, PointerButton, PointerId, SeatId,
     text::{TextLayoutCache, TextStyle},
 };
 use fret_dockspace::{
-    DockChromeState, DockInputController, DockPainter, DockPointerButton, PanePlacement,
+    DockChromeState, DockInputController, DockPainter, DockPointerButton, DockPress, PanePlacement,
     PointerClearance, PointerRoute, SolvedOpenPopup, SolvedSurface, SurfaceHit, TabLabelMeasurer,
     TabSpringLoad, TabTextNodes,
     dockspace::{
@@ -114,7 +114,8 @@ fn activated_clipped_tab_is_revealed_with_new_geometry_and_manual_scroll_persist
             &DefaultMetrics,
         )
         .unwrap();
-    assert_eq!(route, PointerRoute::Blocked);
+    assert_eq!(route, PointerRoute::Dock);
+    assert!(!input.has_active_gesture(&dock));
     assert!(scroll.repaint);
     let scrolled = solve(&dock, &mut chrome, &mut titles, &mut text, 320.0);
     let scrolled_strip = scrolled.strip(tabs_node).unwrap();
@@ -503,7 +504,7 @@ fn clicking_background_floating_title_focuses_its_selected_tab_without_dragging(
 #[test]
 fn only_the_splitter_press_is_admitted_to_the_host_continuation_set() {
     for scroll_first in [true, false] {
-        for cancel_second in [true, false] {
+        for forward in [true, false] {
             let split = DockNode::split(
                 Axis::Horizontal,
                 [
@@ -537,7 +538,13 @@ fn only_the_splitter_press_is_admitted_to_the_host_continuation_set() {
                 frame
                     .strips()
                     .values()
-                    .find_map(|s| s.scroll_forward)
+                    .find_map(|s| {
+                        if forward {
+                            s.scroll_forward
+                        } else {
+                            s.scroll_backward
+                        }
+                    })
                     .unwrap(),
             );
             let down = |input: &mut DockInputController,
@@ -581,27 +588,17 @@ fn only_the_splitter_press_is_admitted_to_the_host_continuation_set() {
             let (route, other) = second
                 .take()
                 .unwrap_or_else(|| down(&mut input, &mut dock, &mut chrome, scroll));
-            // The host records a continuation only for a primary down routed to Dock.
-            if route == PointerRoute::Dock {
-                move_to(&mut input, &mut dock, &mut chrome, scroll);
-                if cancel_second {
-                    input.cancel(&mut dock, &mut chrome);
-                } else {
-                    input
-                        .pointer_up(
-                            &mut dock,
-                            &mut chrome,
-                            &frame,
-                            scroll,
-                            PointerButton::Primary,
-                            &DefaultMetrics,
-                        )
-                        .unwrap();
-                }
-            }
+            // Scroll controls consume their click without claiming a drag continuation.
             assert!(dock.is_resizing(), "the competing press ended the resize");
-            assert_eq!(route, PointerRoute::Blocked);
-            assert_eq!(other.repaint, scroll_first);
+            assert_eq!(
+                route,
+                if scroll_first {
+                    PointerRoute::Dock
+                } else {
+                    PointerRoute::Blocked
+                }
+            );
+            assert_eq!(other.repaint, scroll_first && forward);
             assert!(!other.manipulating);
             assert!(
                 input
@@ -1187,4 +1184,239 @@ fn removed_floating_drag_failure_clears_active_button() {
         )
         .unwrap();
     assert!(!up.repaint);
+}
+
+#[test]
+fn primary_close_requires_release_on_the_same_close_button() {
+    let mut dock = make_dock([]);
+    let mut chrome = DockChromeState::new();
+    let mut input = DockInputController::new();
+    let frame = solve(
+        &dock,
+        &mut chrome,
+        &mut TabTextNodes::new(),
+        &mut TextLayoutCache::new(),
+        640.0,
+    );
+    let tabs = &frame.strips().values().next().unwrap().tabs;
+    let close = center(tabs[0].close_bounds.unwrap());
+    let other = center(tabs[1].close_bounds.unwrap());
+    for end in [other, tab_center(&frame, MAIN), close] {
+        let (route, press) = input
+            .pointer_down(
+                &mut dock,
+                &mut chrome,
+                &frame,
+                close,
+                PointerButton::Primary,
+                CLEAR,
+                &DefaultMetrics,
+            )
+            .unwrap();
+        assert_eq!(route, PointerRoute::Dock);
+        assert_eq!(press.close_outcome, None);
+        assert!(dock.item_location(MAIN).is_some());
+        input
+            .pointer_move(
+                &mut dock,
+                &mut chrome,
+                &frame,
+                end,
+                DragModifiers::default(),
+                Duration::ZERO,
+                &DefaultMetrics,
+            )
+            .unwrap();
+        let up = input
+            .pointer_up(
+                &mut dock,
+                &mut chrome,
+                &frame,
+                end,
+                PointerButton::Primary,
+                &DefaultMetrics,
+            )
+            .unwrap();
+        assert_eq!(up.close_outcome.is_some(), end == close);
+        assert_eq!(dock.item_location(MAIN).is_none(), end == close);
+        assert!(!input.has_active_gesture(&dock));
+    }
+}
+
+#[test]
+fn touch_slop_and_escape_cancel_an_active_tab_drag() {
+    let mut dock = make_dock([]);
+    let mut chrome = DockChromeState::new();
+    let mut input = DockInputController::new();
+    let frame = solve(
+        &dock,
+        &mut chrome,
+        &mut TabTextNodes::new(),
+        &mut TextLayoutCache::new(),
+        640.0,
+    );
+    let start = tab_center(&frame, MAIN);
+    let edge = DockPointerButton {
+        pointer: PointerId::Touch(7),
+        ..PointerButton::Primary.into()
+    };
+    input
+        .pointer_down(
+            &mut dock,
+            &mut chrome,
+            &frame,
+            start,
+            edge,
+            CLEAR,
+            &DefaultMetrics,
+        )
+        .unwrap();
+    for distance in [5.0, 12.0] {
+        let point = LogicalPoint::new(start.x(), start.y() + distance).unwrap();
+        input
+            .pointer_move(
+                &mut dock,
+                &mut chrome,
+                &frame,
+                point,
+                DragModifiers::default(),
+                Duration::ZERO,
+                &DefaultMetrics,
+            )
+            .unwrap();
+        assert_eq!(dock.is_dragging(), distance > 8.0);
+    }
+    assert!(
+        input
+            .handle_key(&mut dock, &mut chrome, &frame, &KeyCode::Escape)
+            .unwrap()
+            .unwrap()
+            .repaint
+    );
+    assert!(!input.has_active_gesture(&dock));
+}
+
+#[test]
+fn splitter_escape_restores_and_only_a_matching_double_click_balances() {
+    let split = DockNode::split(
+        Axis::Horizontal,
+        [(DockNode::pane(MAIN), 0.3), (DockNode::pane(FLOAT), 0.7)],
+    )
+    .unwrap();
+    let layout = DockLayout::new([DockSurface::new(
+        SURFACE,
+        DockRoot::new(RootId::const_new::<1>(), split),
+    )])
+    .unwrap();
+    let mut dock = Dockspace::from_layout(layout, DockPolicy::default()).unwrap();
+    let mut chrome = DockChromeState::new();
+    let mut input = DockInputController::new();
+    let frame = solve(
+        &dock,
+        &mut chrome,
+        &mut TabTextNodes::new(),
+        &mut TextLayoutCache::new(),
+        640.0,
+    );
+    let splitter = frame.layout().all_splitters().next().unwrap();
+    let point = center(splitter.hit_bounds);
+    let fraction = |dock: &Dockspace| {
+        dock.splitter_range(
+            SURFACE,
+            splitter.id,
+            frame.layout().bounds,
+            LayoutDirection::Ltr,
+            &DefaultMetrics,
+        )
+        .unwrap()
+        .current
+    };
+    let before = fraction(&dock);
+    assert!((before - 0.5).abs() > 0.1);
+    for (seat, time) in [(1, 0), (1, 50), (2, 100), (2, 1000), (2, 1100)] {
+        let edge = DockPress::new(
+            PointerButton::Primary,
+            SeatId(seat),
+            Duration::from_millis(time),
+        );
+        input
+            .pointer_down(
+                &mut dock,
+                &mut chrome,
+                &frame,
+                point,
+                edge,
+                CLEAR,
+                &DefaultMetrics,
+            )
+            .unwrap();
+        if time == 0 {
+            let moved = LogicalPoint::new(point.x() + 60.0, point.y()).unwrap();
+            input
+                .pointer_move(
+                    &mut dock,
+                    &mut chrome,
+                    &frame,
+                    moved,
+                    DragModifiers::default(),
+                    Duration::ZERO,
+                    &DefaultMetrics,
+                )
+                .unwrap();
+            assert_ne!(fraction(&dock), before);
+            assert!(
+                input
+                    .handle_key(&mut dock, &mut chrome, &frame, &KeyCode::Escape)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        input
+            .pointer_up(
+                &mut dock,
+                &mut chrome,
+                &frame,
+                point,
+                PointerButton::Primary,
+                &DefaultMetrics,
+            )
+            .unwrap();
+        assert!(!input.has_active_gesture(&dock));
+        let expected = if time == 1100 { 0.5 } else { before };
+        assert!((fraction(&dock) - expected).abs() < 0.001);
+    }
+}
+
+#[test]
+fn overflow_arrows_preview_enter_selects_and_escape_dismisses() {
+    let mut dock = make_dock([]);
+    let mut chrome = DockChromeState::new();
+    let mut input = DockInputController::new();
+    let mut titles = TabTextNodes::new();
+    let mut text = TextLayoutCache::new();
+    let frame = solve(&dock, &mut chrome, &mut titles, &mut text, 320.0);
+    let (&tabs, strip) = frame.strips().iter().next().unwrap();
+    for key in [KeyCode::Escape, KeyCode::Enter] {
+        chrome.open_popup(tabs, strip.header_bounds);
+        let popup = solve(&dock, &mut chrome, &mut titles, &mut text, 320.0);
+        for direction in [NavDirection::Up, NavDirection::Down, NavDirection::Down] {
+            assert!(
+                input
+                    .handle_key(&mut dock, &mut chrome, &popup, &KeyCode::Arrow(direction))
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        let second = ItemId::const_new::<2>();
+        assert_eq!(chrome.popup_cursor(), Some(TabKey::Item(second)));
+        let outcome = input
+            .handle_key(&mut dock, &mut chrome, &popup, &key)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            outcome.focus_item,
+            (key == KeyCode::Enter).then_some(second)
+        );
+        assert!(!chrome.has_open_popup());
+    }
 }

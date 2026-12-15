@@ -424,14 +424,105 @@ fn stale_routed_capture_cleanup_preserves_a_newer_keyboard_edit() {
 }
 
 #[test]
-fn keyboard_cycles_nudges_and_submits_one_removal_with_incident_edges() {
+fn tab_leaves_the_canvas_at_either_end_without_wrapping() {
+    for back in [false, true] {
+        let mut graph = wiring(false);
+        let mut host = Host::default();
+        let mut order = [A, B, C, D, SPLICE];
+        if back {
+            order.reverse();
+        }
+        for node in order {
+            send(&mut graph, &mut host, key(KeyCode::Tab, back, true));
+            assert!(graph.selection().contains(GraphSelectId::Node(node)));
+        }
+        assert!(
+            !graph
+                .handle_input(key(KeyCode::Tab, back, true), &Wires, &mut host)
+                .unwrap()
+        );
+        assert!(graph.selection().contains(GraphSelectId::Node(order[4])));
+    }
+}
+
+#[test]
+fn canvas_selection_zoom_and_pan_are_view_only() {
+    let mut graph = wiring(true);
+    let mut host = Host::default();
+    for ctrl in [true, false] {
+        send(
+            &mut graph,
+            &mut host,
+            GraphInput::Key {
+                key: KeyCode::Character("a".into()),
+                modifiers: Modifiers {
+                    ctrl,
+                    meta: !ctrl,
+                    ..Default::default()
+                },
+                pressed: true,
+            },
+        );
+        assert_eq!(graph.selection().len(), 5);
+        assert!(
+            graph
+                .selection()
+                .iter()
+                .all(|id| matches!(id, GraphSelectId::Node(_)))
+        );
+        send(&mut graph, &mut host, key(KeyCode::Escape, false, true));
+        assert!(graph.selection().is_empty());
+        assert!(
+            !graph
+                .handle_input(key(KeyCode::Escape, false, true), &Wires, &mut host)
+                .unwrap()
+        );
+    }
+    for (label, zoom) in [("+", 1.25), ("-", 1.0), ("=", 1.25), ("0", 1.0)] {
+        send(
+            &mut graph,
+            &mut host,
+            key(KeyCode::Character(label.into()), false, true),
+        );
+        assert_eq!(graph.view().zoom(), zoom);
+    }
+    send(
+        &mut graph,
+        &mut host,
+        key(KeyCode::Arrow(NavDirection::Right), false, true),
+    );
+    assert_eq!(graph.view().center(), [240.0, 150.0]);
+    assert!(host.phases.is_empty());
+}
+
+#[test]
+fn marquee_selects_a_partially_overlapping_card() {
+    let mut graph = wiring(false);
+    let mut host = Host::default();
+    let start = world_to_screen(graph.view(), [5.0, 10.0]);
+    let end = world_to_screen(graph.view(), [30.0, 50.0]);
+    for input in [
+        press(start, SelectionTool::Marquee),
+        movement(end),
+        release(end),
+    ] {
+        send(&mut graph, &mut host, input);
+    }
+    assert_eq!(graph.selection().len(), 1);
+    assert!(graph.selection().contains(GraphSelectId::Node(A)));
+}
+
+#[test]
+fn keyboard_nudges_and_submits_one_removal_with_incident_edges() {
     let mut graph = wiring(true);
     let mut host = Host::default();
     send(&mut graph, &mut host, key(KeyCode::Tab, false, true));
     assert!(graph.selection().contains(GraphSelectId::Node(A)));
-    send(&mut graph, &mut host, key(KeyCode::Tab, true, true));
-    assert!(graph.selection().contains(GraphSelectId::Node(SPLICE)));
-    send(&mut graph, &mut host, key(KeyCode::Tab, false, true));
+    assert!(
+        !graph
+            .handle_input(key(KeyCode::Tab, true, true), &Wires, &mut host)
+            .unwrap()
+    );
     let right = KeyCode::Arrow(NavDirection::Right);
     let down = KeyCode::Arrow(NavDirection::Down);
     for input in [
@@ -586,6 +677,19 @@ fn deleting_a_retained_selection_ignores_hidden_items_but_removes_incident_edges
             edges: vec![EdgeId(2)]
         }
     );
+    send(
+        &mut graph,
+        &mut host,
+        GraphInput::Key {
+            key: KeyCode::Character("a".into()),
+            modifiers: Modifiers::PRIMARY,
+            pressed: true,
+        },
+    );
+    assert_eq!(graph.selection().len(), 2);
+    for id in [D, SPLICE] {
+        assert!(graph.selection().contains(GraphSelectId::Node(id)));
+    }
 }
 
 #[test]
@@ -1073,4 +1177,24 @@ fn resizing_updates_anchored_wires_and_restores_them_after_a_live_veto() {
     );
     assert_eq!(*graph.geometry().wire(EdgeId(1)).unwrap(), original);
     assert_eq!(graph.snapshot().node(A).unwrap().size, [60.0, 40.0]);
+}
+
+#[test]
+fn tab_exhausts_valid_wire_targets_and_cancels_before_leaving() {
+    let mut graph = wiring(false);
+    let mut host = Host::default();
+    send(&mut graph, &mut host, key(KeyCode::Tab, false, true));
+    send(&mut graph, &mut host, key(KeyCode::Enter, false, true));
+    let targets = graph
+        .snapshot()
+        .nodes()
+        .map(|node| node.ports.len())
+        .sum::<usize>();
+    assert!((0..=targets).any(|_| {
+        !graph
+            .handle_input(key(KeyCode::Tab, false, true), &Wires, &mut host)
+            .unwrap()
+    }));
+    assert!(graph.connection_preview().is_none());
+    assert_eq!(host.phases.last().unwrap().phase, EditPhase::Cancel);
 }

@@ -33,6 +33,8 @@ pub enum TimelineKeyOutcome<Receipt> {
     Handled,
     Cancelled(TimelineCancel),
     Playhead(f64),
+    /// Request a play/pause change from the host transport.
+    TogglePlayback,
     Framed,
     Copied(usize),
     Committed(Receipt),
@@ -68,11 +70,46 @@ impl TimelineController {
             };
             return Ok(cancelled.map_or(Outcome::Ignored, Outcome::Cancelled));
         }
-        if self.session.is_active() || input.modifiers.alt {
+        if self.session.is_active() {
             return Ok(Outcome::Ignored);
         }
         let primary = input.modifiers.ctrl || input.modifiers.meta;
+        if input.modifiers.alt {
+            if primary || input.modifiers.shift {
+                return Ok(Outcome::Ignored);
+            }
+            let forward = match input.key {
+                KeyCode::Arrow(NavDirection::Left) => false,
+                KeyCode::Arrow(NavDirection::Right) => true,
+                _ => return Ok(Outcome::Ignored),
+            };
+            let next = self
+                .snapshot
+                .rows
+                .iter()
+                .filter_map(|&index| {
+                    self.snapshot.tracks[index].adjacent_key_time(self.playhead, forward)
+                })
+                .reduce(if forward { f64::min } else { f64::max });
+            return Ok(next.map_or(Outcome::Handled, |time| self.seek_outcome(time)));
+        }
         let receipt = match input.key {
+            KeyCode::Character(key) if primary && key.eq_ignore_ascii_case("a") => {
+                self.select_editable_keys(input.seat);
+                return Ok(Outcome::Handled);
+            }
+            KeyCode::Character(key) if primary && key.eq_ignore_ascii_case("x") => {
+                let keys = self.selected_keys();
+                if keys.is_empty() {
+                    return Ok(Outcome::Handled);
+                }
+                let payload = self.copy_payload(&keys)?;
+                let receipt = self.delete_selected_keys_for_seat(input.seat, sink)?;
+                if receipt.is_some() {
+                    self.clipboard = payload;
+                }
+                receipt
+            }
             KeyCode::Character(key) if primary && key.eq_ignore_ascii_case("d") => {
                 self.duplicate_selected_keys(input.seat, sink)?
             }
@@ -88,7 +125,16 @@ impl TimelineController {
                 self.paste_keys(input.seat, sink)?
             }
             _ if primary => return Ok(Outcome::Ignored),
-            KeyCode::Backspace | KeyCode::Delete => self.delete_selected_keys(sink)?,
+            KeyCode::Space => return Ok(Outcome::TogglePlayback),
+            KeyCode::Character(key) if matches!(key.as_str(), "+" | "=" | "-") => {
+                let x = self.time_axis.time_to_screen(self.playhead);
+                self.time_axis
+                    .zoom_at(x, if key == "-" { 0.8 } else { 1.25 });
+                return Ok(Outcome::Handled);
+            }
+            KeyCode::Backspace | KeyCode::Delete => {
+                self.delete_selected_keys_for_seat(input.seat, sink)?
+            }
             KeyCode::Insert => self.insert_at_playhead(input.seat, sink)?,
             KeyCode::Character(key) if key.eq_ignore_ascii_case("i") => {
                 self.insert_at_playhead(input.seat, sink)?
@@ -125,6 +171,32 @@ impl TimelineController {
             _ => return Ok(Outcome::Ignored),
         };
         Ok(receipt.map_or(Outcome::Handled, Outcome::Committed))
+    }
+
+    fn select_editable_keys(&mut self, seat: SeatId) {
+        self.clear_selection();
+        for &index in &self.snapshot.rows {
+            let track = &self.snapshot.tracks[index];
+            if track.locked {
+                continue;
+            }
+            for key in track.key_ids() {
+                let id = TimelineSelectId::Key(track.id, key);
+                if self.selection.is_empty() {
+                    self.selection.select(
+                        seat,
+                        &id,
+                        SelectionOp::Replace,
+                        &SelectionTarget(id),
+                        &mut self.selection_delta,
+                    );
+                } else {
+                    self.selection
+                        .add(&id, &SelectionTarget(id), &mut self.selection_delta);
+                }
+            }
+        }
+        self.invalidate_selected_rows();
     }
 
     pub fn clipboard(&self) -> &TimelineClipboard {
@@ -180,6 +252,14 @@ impl TimelineController {
         &mut self,
         sink: &mut S,
     ) -> Result<Option<S::Receipt>, TimelineCommandError<S::Rejection>> {
+        self.delete_selected_keys_for_seat(SeatId::PRIMARY, sink)
+    }
+
+    pub fn delete_selected_keys_for_seat<S: TransactionSink<TimelineTransaction>>(
+        &mut self,
+        seat: SeatId,
+        sink: &mut S,
+    ) -> Result<Option<S::Receipt>, TimelineCommandError<S::Rejection>> {
         self.ensure_idle()?;
         let mut keys: Vec<_> = self
             .selection
@@ -197,7 +277,7 @@ impl TimelineController {
         }
         keys.sort_unstable_by_key(|&(track, _)| track);
         let id = self.begin_structural(
-            SeatId::PRIMARY,
+            seat,
             TimelineEdit::DeleteKeys,
             keys.iter().map(|&(track, _)| track),
         );
