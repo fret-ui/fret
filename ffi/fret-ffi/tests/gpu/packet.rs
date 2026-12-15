@@ -7,17 +7,123 @@ mod fixture;
 
 #[test]
 fn indexed_paints_match_cpu_on_both_gpu_paths() {
+    assert_matches_cpu("indexed-paints", &fixture::scene(), TestTexture::BASE, 6);
+}
+
+#[test]
+fn background_images_filter_the_base_mip_with_clamp_addressing() {
+    let base = fixture::mip_base_texels();
+    let texture = TestTexture {
+        extent: fixture::MIP_BASE_SIZE,
+        base: base.as_flattened(),
+        mip_colors: &[
+            [0, 0, 255, 255],
+            [255, 255, 0, 255],
+            [255, 0, 255, 255],
+            [0, 255, 255, 255],
+        ],
+        address: AddressMode::Repeat,
+    };
+    let cpu = assert_matches_cpu(
+        "minified-bg-image",
+        &fixture::minified_background(),
+        texture,
+        1,
+    );
+    assert_eq!(cpu[48 * 10 + 8], [255, 0, 0, 255]);
+    assert_eq!(cpu[48 * 10 + 39], [0, 255, 0, 255]);
+}
+
+#[test]
+fn indexed_oklab_clamps_before_blending_translucent_color() {
+    let cpu = assert_matches_cpu(
+        "oklab-over-color",
+        &fixture::oklab_over_color(),
+        TestTexture::BASE,
+        3,
+    );
+    let indexed = cpu[48 * 9 + 24];
+    let decoration = cpu[48 * 27 + 24];
+    assert_eq!(indexed[3], 255);
+    assert_eq!(decoration[3], 255);
+    assert!(
+        indexed[0].saturating_sub(decoration[0]) > 2,
+        "{indexed:?} vs {decoration:?}"
+    );
+}
+
+struct TestTexture<'a> {
+    extent: [u32; 2],
+    base: &'a [u8],
+    mip_colors: &'a [[u8; 4]],
+    address: AddressMode,
+}
+
+impl TestTexture<'_> {
+    const BASE: Self = Self {
+        extent: [4, 2],
+        base: &fixture::TEXELS,
+        mip_colors: &[],
+        address: AddressMode::ClampToEdge,
+    };
+
+    fn upload(&self, device: &Device, queue: &Queue, format: TextureFormat) -> Texture {
+        let [width, height] = self.extent;
+        let texture = device.create_texture(&TextureDescriptor {
+            label: None,
+            size: Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: (self.mip_colors.len() + 1) as u32,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        gpu::write_texture(queue, &texture, self.base);
+        for (index, &color) in self.mip_colors.iter().enumerate() {
+            let mip_level = index as u32 + 1;
+            let size = texture
+                .size()
+                .mip_level_size(mip_level, TextureDimension::D2);
+            let pixels = vec![color; (size.width * size.height) as usize];
+            queue.write_texture(
+                TexelCopyTextureInfo {
+                    mip_level,
+                    ..texture.as_image_copy()
+                },
+                bytemuck::cast_slice(&pixels),
+                TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(size.width * 4),
+                    rows_per_image: None,
+                },
+                size,
+            );
+        }
+        texture
+    }
+}
+
+fn assert_matches_cpu(
+    name: &str,
+    list: &fret_render::DrawList,
+    texture: TestTexture<'_>,
+    instances: u32,
+) -> Vec<[u8; 4]> {
     use fret_wgpu::{
         AlphaMode, ColorTransfer, ExternalTextureDesc, PassTargetKey, TextureSamplerDesc,
         UiRenderPass, WgpuUiRenderer,
     };
-    let list = fixture::scene();
-    let cpu = fixture::cpu_pixels(&list);
+    let cpu = fixture::cpu_pixels(list, texture.extent, texture.base);
     let mut packet = fret_ffi::PacketBuilder::default();
     let frame = packet
-        .prepare(&list, &fret_render::font_resolver(|_| None), [48., 36.], 1.)
+        .prepare(list, &fret_render::font_resolver(|_| None), [48., 36.], 1.)
         .unwrap();
-    assert_eq!(frame.auxiliary.start, 6 * 8 * 16);
+    assert_eq!(frame.auxiliary.start, instances * 8 * 16);
     let (adapter, device, queue) = gpu::headless_gpu();
     let module = device.create_shader_module(ShaderModuleDescriptor {
         label: None,
@@ -59,14 +165,8 @@ fn indexed_paints_match_cpu_on_both_gpu_paths() {
         format,
         TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
     );
-    let src = gpu::texture(
-        &device,
-        4,
-        2,
-        format,
-        TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-    );
-    gpu::write_texture(&queue, &src, &fixture::TEXELS);
+    let src = texture.upload(&device, &queue, format);
+    let address = texture.address;
     let key = PassTargetKey::new(format);
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let mut state = renderer.create_pass_state();
@@ -77,7 +177,10 @@ fn indexed_paints_match_cpu_on_both_gpu_paths() {
                 src.clone(),
                 ColorTransfer::Linear,
                 AlphaMode::Straight,
-                TextureSamplerDesc::LINEAR,
+                TextureSamplerDesc::LINEAR.with(|sampler| {
+                    sampler.address_mode_u = address;
+                    sampler.address_mode_v = address;
+                }),
             ),
         )
         .unwrap();
@@ -85,7 +188,7 @@ fn indexed_paints_match_cpu_on_both_gpu_paths() {
         .prepare(
             &mut state,
             &queue,
-            &list,
+            list,
             key,
             fret_render::UiSurface::Offscreen {
                 width: 48.,
@@ -105,6 +208,8 @@ fn indexed_paints_match_cpu_on_both_gpu_paths() {
     let native: Vec<[u8; 4]> = gpu::read_pixels(&device, queue.submit([encoder.finish()]), &native);
     let view = src.create_view(&Default::default());
     let sampler = device.create_sampler(&SamplerDescriptor {
+        address_mode_u: address,
+        address_mode_v: address,
         mag_filter: FilterMode::Linear,
         min_filter: FilterMode::Linear,
         ..Default::default()
@@ -129,7 +234,7 @@ fn indexed_paints_match_cpu_on_both_gpu_paths() {
             (1f32 / 36.).to_bits(),
             1f32.to_bits(),
             0,
-            48,
+            frame.auxiliary.start / 16,
             0,
         ]),
     );
@@ -175,7 +280,7 @@ fn indexed_paints_match_cpu_on_both_gpu_paths() {
         });
         pass.set_pipeline(&pipe);
         pass.set_bind_group(0, &group, &[]);
-        pass.draw(0..4, 0..6);
+        pass.draw(0..4, 0..instances);
     }
     let rb = gpu::copy_pixels(&device, &mut encoder, &target);
     let pixels: Vec<[u8; 4]> = gpu::read_pixels(&device, queue.submit([encoder.finish()]), &rb);
@@ -199,7 +304,7 @@ fn indexed_paints_match_cpu_on_both_gpu_paths() {
         }
     }
     let cpu = &reference[..];
-    for (name, pixels) in [("ffi-packet", pixels), ("native-wgpu", native)] {
+    for (backend, pixels) in [("ffi-packet", pixels), ("native-wgpu", native)] {
         assert_eq!(pixels.len(), cpu.len());
         let mut errors = 0;
         let diff: Vec<_> = pixels
@@ -218,7 +323,8 @@ fn indexed_paints_match_cpu_on_both_gpu_paths() {
                 v
             })
             .collect();
-        gpu::capture_parity_artifacts([48, 36], name, &pixels, cpu, &diff);
-        assert_eq!(errors, 0, "{name}");
+        gpu::capture_parity_artifacts([48, 36], &format!("{name}-{backend}"), &pixels, cpu, &diff);
+        assert_eq!(errors, 0, "{name} ({backend})");
     }
+    reference
 }

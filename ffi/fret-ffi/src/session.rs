@@ -52,6 +52,7 @@ pub(crate) struct Session {
     pub(crate) max_asset: usize,
     active: Buffer<Lease>,
     pending: Buffer<Lease>,
+    next_receipt: u64,
     a11y: A11yStream,
     suspended: bool,
 }
@@ -518,6 +519,7 @@ impl Session {
             ),
             active: Buffer::new(allocator),
             pending: Buffer::new(allocator),
+            next_receipt: 1,
             a11y: A11yStream::new(allocator),
             suspended: false,
         })
@@ -978,6 +980,9 @@ impl Session {
                 _ => {}
             }
         }
+        self.next_receipt
+            .checked_add(commits as u64)
+            .ok_or(FRET_ERR_CAPACITY)?;
         self.active.reserve(begins)?;
         self.pending.reserve(commits)?;
         self.actions.prepare_append(count, strings.len())?;
@@ -987,7 +992,13 @@ impl Session {
             let (mut pod, lease) = encode_action(ui, item, &mut self.actions.strings())
                 .expect("action encoding was validated before reserving");
             if let Some(lease) = lease {
-                Self::record_lease(&mut self.active, &mut self.pending, &mut pod, lease);
+                Self::record_lease(
+                    &mut self.active,
+                    &mut self.pending,
+                    &mut self.next_receipt,
+                    &mut pod,
+                    lease,
+                );
             }
             self.actions.actions.push_reserved(pod);
         }
@@ -1019,6 +1030,7 @@ impl Session {
     fn record_lease(
         active: &mut Buffer<Lease>,
         pending: &mut Buffer<Lease>,
+        next_receipt: &mut u64,
         pod: &mut FretActionPod,
         mut lease: Lease,
     ) {
@@ -1046,10 +1058,8 @@ impl Session {
                 remove_leases(active, comparison);
                 remove_leases(pending, comparison);
                 if !cancel && lease.key.is_some() {
-                    static NEXT_RECEIPT: std::sync::atomic::AtomicU64 =
-                        std::sync::atomic::AtomicU64::new(1);
-                    lease.receipt_id =
-                        NEXT_RECEIPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    lease.receipt_id = *next_receipt;
+                    *next_receipt += 1;
                     pod.flags |= 2;
                     pod.revision = lease.receipt_id;
                     pending.push_reserved(lease);
@@ -1589,6 +1599,7 @@ export component Main() {
                 ids
             };
             let mut ids = select(&mut session);
+            assert_eq!(ids, [1, 2]);
             if scenario == 2 {
                 session.settle_receipt(ids[0], false, "denied").unwrap();
                 assert_eq!(
@@ -1606,6 +1617,7 @@ export component Main() {
                     Err(FRET_ERR_STALE_HANDLE)
                 );
                 ids = select(&mut session);
+                assert_eq!(ids, [3, 4]);
             }
             if scenario == 1 {
                 ids.reverse();

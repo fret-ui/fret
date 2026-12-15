@@ -31,8 +31,8 @@ use crate::{
 };
 
 pub(super) use dismissal::{
-    DismissIntent, can_delegate_dismiss, delegate_dismiss, has_deliverable_dismiss,
-    interactive_modal_close,
+    DismissIntent, can_delegate_dismiss, delegate_dismiss, dismiss_allowed,
+    has_deliverable_dismiss, interactive_modal_close,
 };
 use dismissal::{LayerDismiss, LayerWrite, PendingClosePayload, top_modal};
 use hover::{Hover, PATIENT_CLICK, Truncation, WARM_GRACE, hover_focus, opposite};
@@ -435,9 +435,8 @@ impl Layers {
         self.delegate_dismiss = flag("delegate-dismiss", false);
         self.trigger_wrapper = flag("trigger-wrapper", false);
         self.follow_cursor = self.hover_kind() && flag("follow-cursor", false);
-        self.delay = scalar(&prop("delay-ms"))
-            .filter(|&value| value >= 0.0)
-            .map_or(PATIENT_CLICK, |value| Duration::from_millis(value as u64));
+        self.delay =
+            crate::runtime::duration_prop(&prop("delay-ms"), PATIENT_CLICK.as_millis() as u64);
         let close_delay = crate::runtime::duration_prop(&prop("close-delay"), 0);
         if self.close_delay != close_delay {
             self.close_delay = close_delay;
@@ -502,6 +501,30 @@ impl BaseRuntime {
             self.drive_hover(tree, store, id, surface);
         } else {
             self.project(tree, id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hover_delay_uses_the_default_for_invalid_milliseconds() {
+        let mut tooltip = Layers::new(ControlKind::Tooltip);
+        for (value, expected) in [
+            (-1.0, PATIENT_CLICK),
+            (f64::NAN, PATIENT_CLICK),
+            (f64::INFINITY, PATIENT_CLICK),
+            (1e25, PATIENT_CLICK),
+            (0.0, Duration::ZERO),
+            (1.5, Duration::from_micros(1500)),
+        ] {
+            tooltip.configure(|name| match name {
+                "delay-ms" => UiValue::F64(value),
+                _ => UiValue::Null,
+            });
+            assert_eq!(tooltip.delay, expected, "delay-ms: {value}");
         }
     }
 }

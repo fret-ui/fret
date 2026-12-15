@@ -883,6 +883,8 @@ impl<'a> PropSchema<'a> {
     }
 }
 
+pub(crate) const READ_ONLY_PROPERTY: &str = "read-only";
+
 /// Returns the property name used by the cascade and write bindings.
 pub fn canonical_property<'a>(tag: &str, name: &'a str) -> &'a str {
     match name.strip_prefix("bind:").unwrap_or(name) {
@@ -894,6 +896,7 @@ pub fn canonical_property<'a>(tag: &str, name: &'a str) -> &'a str {
         "atlas" => "texture",
         "color-matrix" => "filter",
         "focusable" => "focus-mode",
+        "read_only" | "readonly" => READ_ONLY_PROPERTY,
         name => name,
     }
 }
@@ -914,6 +917,7 @@ pub fn property_aliases<'a>(
         "atlas",
         "focusable",
         "color-matrix",
+        "readonly",
     ]
     .into_iter()
     .filter(move |&alias| alias != canonical && canonical_property(tag, alias) == canonical)

@@ -1364,10 +1364,10 @@ impl FretBundle {
             }
         };
         let staging_surface = initial.filter(|_| sandbox.is_some() && store.has_gpu_limits());
+        let anchor = options.parent.unwrap_or_default();
         let mut staging = staging_surface.as_ref().map(|_| {
             let mut staging = UiTree::new();
-            staging.set_root_language(tree.root_direction(), tree.root_locale().map(SmolStr::new));
-            staging.set_reduced_motion(tree.reduced_motion());
+            reload::MountCommitPipeline::stage_for_root(tree, store, anchor, &mut staging);
             staging
         });
         let root = spawn_root(staging.as_mut().unwrap_or(tree));
@@ -1533,10 +1533,15 @@ impl FretBundle {
                 tree.append_child(parent, root).map_err(tree_error)?;
             }
             if initial.is_some() {
-                mounted.structure_direction = reload::MountCommitPipeline::direction(
-                    tree,
-                    store,
-                    options.parent.unwrap_or(root),
+                mounted.structure_direction = staging.as_ref().map_or_else(
+                    || {
+                        reload::MountCommitPipeline::direction(
+                            tree,
+                            store,
+                            options.parent.unwrap_or(root),
+                        )
+                    },
+                    UiTree::root_direction,
                 );
             }
             mounted.instantiate(

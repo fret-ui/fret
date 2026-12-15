@@ -40,10 +40,15 @@ impl MountCommitPipeline {
                 .unwrap_or_else(|| tree.root_direction()),
         )
     }
-    fn stage(mount: &MountedBundle, tree: &UiTree, store: &DataStore, staged: &mut UiTree) {
+    pub(super) fn stage_for_root(
+        tree: &UiTree,
+        store: &DataStore,
+        anchor: NodeId,
+        staged: &mut UiTree,
+    ) {
         staged.set_reduced_motion(tree.reduced_motion());
         staged.set_root_language(
-            Self::direction(tree, store, mount.root),
+            Self::direction(tree, store, anchor),
             store
                 .catalog_locale()
                 .or_else(|| tree.root_locale())
@@ -59,7 +64,6 @@ impl MountCommitPipeline {
             .is_some_and(|i| mount.nodes[i].host_container)
             && tree.children(node).iter().any(|&child| {
                 mount.node_index(child).is_none()
-                    && !tree.is_exiting_snapshot(child)
                     && !mount.exit_removals.contains(&child)
                     && !mount.row_exits.iter().any(|exit| exit.root == child)
             })
@@ -2606,8 +2610,7 @@ impl MountedBundle {
             ..options
         };
         let mut staging = UiTree::new();
-        store.sync_tree_language(&mut staging);
-        MountCommitPipeline::stage(self, tree, store, &mut staging);
+        MountCommitPipeline::stage_for_root(tree, store, self.root, &mut staging);
         let mut candidate =
             bundle.mount_candidate(entry, &mut staging, store, options, Some((self, reconcile)))?;
         candidate.host_environment = self.host_environment;
@@ -3167,7 +3170,6 @@ impl MountedBundle {
                 .map_err(tree_error)?;
         }
         self.release_preview_paint(tree);
-        candidate.scroll_reveals = std::mem::take(&mut self.scroll_reveals);
         plan.reverse_exits(self, tree);
         // Reversals thaw existing snapshots here. This plan's pending removals
         // stay attached until its newly closing layers establish their snapshots.
@@ -3500,6 +3502,10 @@ impl MountedBundle {
         candidate.control_properties = std::mem::take(&mut self.control_properties);
         candidate
             .control_properties
+            .retain(|id, _| managed.contains(id));
+        candidate.scroll_reveals = std::mem::take(&mut self.scroll_reveals);
+        candidate
+            .scroll_reveals
             .retain(|id, _| managed.contains(id));
         candidate.properties.retain(|id, _| managed.contains(id));
         candidate.published_textures.clear();
@@ -4089,4 +4095,224 @@ export component Main() { col &panel {
         assert!(removed.contains(&slot));
         assert!(!removed.contains(&empty));
     }
+}
+
+#[cfg(all(test, feature = "source"))]
+#[test]
+fn sandboxed_cold_staging_uses_the_parent_direction_and_catalog_locale() {
+    use crate::{GpuAdmissionLimits, MountId, SandboxPolicy};
+    use fret_core::{
+        Direction, NodeKind,
+        layout::{LayoutPass, RootSizing, ViewportMetrics},
+    };
+
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+export component Main() {
+    if $view.is_rtl { text &rtl("RTL") } else { text &ltr("LTR") }
+}"#,
+    )
+    .unwrap();
+    let namespace = MountId("mod.language".into());
+    let policy = SandboxPolicy::for_mount(namespace.clone());
+    for use_parent in [false, true] {
+        for sandboxed in [false, true] {
+            let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+            tree.set_root_language(Direction::Ltr, Some("en".into()));
+            let parent = use_parent.then(|| {
+                let parent = tree.spawn(NodeKind::Box, Default::default());
+                tree.layout(
+                    LayoutPass::new(ViewportMetrics::new([200.0, 100.0]))
+                        .for_root(parent, RootSizing::Surface)
+                        .with_direction(Direction::Rtl),
+                );
+                parent
+            });
+            let locale_direction = if use_parent {
+                Direction::Ltr
+            } else {
+                Direction::Rtl
+            };
+            store.set_system_locale(Some("ar"), locale_direction);
+            assert_eq!(tree.root_locale(), Some("en"));
+            let mut staging = UiTree::new();
+            MountCommitPipeline::stage_for_root(
+                &tree,
+                &store,
+                parent.unwrap_or_default(),
+                &mut staging,
+            );
+            assert_eq!(staging.root_locale(), Some("ar"));
+            assert_eq!(staging.root_direction(), Direction::Rtl);
+
+            if sandboxed {
+                store
+                    .set_gpu_device_limits(GpuAdmissionLimits::default())
+                    .unwrap();
+            } else {
+                store.sync_tree_language(&mut tree);
+            }
+            let options = BundleMountOptions::default().with(|options| {
+                options.parent = parent;
+                options.sandbox = sandboxed.then_some(&policy);
+                options.namespace = sandboxed.then_some(&namespace);
+            });
+            let mount = bundle
+                .mount("Main", &mut tree, &mut store, options)
+                .unwrap();
+            assert_eq!(mount.sandbox_policy().is_some(), sandboxed);
+            assert_eq!(mount.structure_direction, Direction::Rtl);
+            assert!(
+                mount.named_node("rtl").is_some(),
+                "sandboxed={sandboxed}, parent={use_parent}"
+            );
+            assert!(
+                mount.named_node("ltr").is_none(),
+                "sandboxed={sandboxed}, parent={use_parent}"
+            );
+        }
+    }
+}
+
+#[cfg(all(test, feature = "source"))]
+#[test]
+fn full_reconciliation_drops_scroll_reveals_while_retaining_exit_paint() {
+    use fret_core::layout::{LayoutPass, ViewportMetrics};
+
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly shown: Bool
+keyframes leave { from { opacity: 1.0 } to { opacity: 0.0 } }
+export component Main() {
+    col {
+        scroll_view &kept(w: 100px, h: 40px, ensure_visible_key: "pending")
+        if shown {
+            scroll_view &outgoing(w: 100px, h: 40px, ensure_visible_key: "pending", bg: #123456)
+                @animation(frames: leave, track: "leave", duration: 1s, curve: .linear, phase: .exit)
+        }
+    }
+}"#,
+    ).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let shown = store.path("shown");
+    assert!(store.set(shown, true.into()));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[shown]),
+        )
+        .unwrap();
+    let kept = mount.named_node("kept").unwrap();
+    let outgoing = mount.named_node("outgoing").unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([200.0, 100.0])));
+    assert_eq!(mount.scroll_reveals.len(), 2);
+
+    assert!(store.set(shown, false.into()));
+    let prepared = mount
+        .prepare_structure(
+            &mut tree,
+            &mut store,
+            None,
+            None,
+            BundleReconcile {
+                force: true,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert!(prepared.plan.scoped.is_none());
+    mount
+        .publish_reconciliation(*prepared, &mut tree, &mut store)
+        .unwrap();
+    assert!(tree.is_exiting_snapshot(outgoing));
+    assert!(!mount.scroll_reveals.contains_key(&outgoing));
+    assert!(mount.scroll_reveals.contains_key(&kept));
+}
+
+#[cfg(all(test, feature = "source"))]
+#[test]
+fn full_and_scoped_removals_distinguish_host_exits_from_authored_children() {
+    use fret_core::{
+        NodeKind,
+        layout::{LayoutPass, ViewportMetrics},
+    };
+
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly shown: Bool
+export component Main() {
+    col &parent {
+        if shown {
+            host_slot &attached(key: "attached") { frame &authored }
+            host_slot &authored_only(key: "authored_only") {
+                frame &a
+                frame &b
+                frame &c
+                frame &d
+            }
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    let deltas = [true, false].map(|force| {
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let shown = store.path("shown");
+        assert!(store.set(shown, false.into()));
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default().with_extern_paths(&[shown]),
+            )
+            .unwrap();
+        let _ = mount.take_delta();
+        let reconcile =
+            |mount: &mut MountedBundle, tree: &mut UiTree, store: &mut DataStore, open| {
+                assert!(store.set(shown, UiValue::Bool(open)));
+                let prepared = mount
+                    .prepare_structure(
+                        tree,
+                        store,
+                        None,
+                        None,
+                        BundleReconcile {
+                            force,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(prepared.plan.scoped.is_none(), force);
+                mount
+                    .publish_reconciliation(*prepared, tree, store)
+                    .unwrap();
+            };
+        reconcile(&mut mount, &mut tree, &mut store, true);
+        let slot = mount.named_node("attached").unwrap();
+        let authored_only = mount.named_node("authored_only").unwrap();
+        let child = tree
+            .spawn_child(slot, NodeKind::Box, Default::default())
+            .unwrap();
+        tree.layout(LayoutPass::new(ViewportMetrics::new([200.0, 100.0])));
+        assert!(tree.reserve_exit_snapshots(1));
+        assert!(tree.begin_exit_snapshot(child, 1).is_some());
+        assert!(tree.is_exiting_snapshot(child));
+        assert_eq!(tree.parent(child), Some(slot));
+        assert_eq!(tree.children(authored_only).len(), 4);
+
+        // A host attachment makes the slot observable even before a spawn delta is drained.
+        reconcile(&mut mount, &mut tree, &mut store, false);
+        assert!(tree.kind(child).is_none());
+        assert!(tree.kind(authored_only).is_none());
+        let delta = mount.take_delta();
+        assert_eq!(delta.removed, [slot]);
+        assert!(delta.spawned.is_empty());
+        delta
+    });
+    assert_eq!(deltas[0], deltas[1]);
 }

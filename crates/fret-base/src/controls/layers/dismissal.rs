@@ -302,7 +302,7 @@ impl BaseRuntime {
             || layers.content != Some(content)
             || intent.attempt().is_none()
                 && !tree.can_interact_for_seat(surface, intent.seat, target, Interaction::Activate)
-            || control.port.is_secret(store)
+            || !dismiss_allowed(control, store)
         {
             intent.reject(tree);
             return LayerDismiss::Rejected;
@@ -422,13 +422,19 @@ impl BaseRuntime {
     }
 }
 
+pub(in crate::runtime) fn dismiss_allowed(control: &ControlState, store: &DataStore) -> bool {
+    !control.secret && !control.port.is_secret(store) && !control.is_authored_read_only()
+}
+
 pub(in crate::runtime) fn can_delegate_dismiss(
     control: &ControlState,
     store: &DataStore,
     tree: &UiTree,
     content: NodeId,
 ) -> bool {
-    !control.can_write(store) && has_deliverable_dismiss(tree, store, content)
+    !control.port.writable()
+        && dismiss_allowed(control, store)
+        && has_deliverable_dismiss(tree, store, content)
 }
 
 pub(in crate::runtime) fn has_deliverable_dismiss(

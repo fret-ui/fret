@@ -222,8 +222,9 @@ typedef struct FretActionPod {
     uint32_t point_bits[2];
 } FretActionPod;
 
+/* A receipt ID identifies an edit within its issuing session. */
 static inline uint64_t fret_action_receipt_id(const FretActionPod *action) {
-    return (action->flags & 2u) ? action->revision : 0;
+    return (action != NULL && (action->flags & 2u)) ? action->revision : 0;
 }
 typedef struct FretActionFrame {
     const FretActionPod *actions;

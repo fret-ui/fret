@@ -399,6 +399,13 @@ impl<'mount> ControlMount<'mount> {
         }
     }
 
+    fn is_authored_read_only(self, store: &DataStore, node: NodeId) -> bool {
+        match self {
+            Self::Source(mount) => mount.is_authored_read_only(store, node),
+            Self::Bundle(mount) => mount.is_authored_read_only(store, node),
+        }
+    }
+
     pub(crate) fn write_binding(self, node: NodeId, prop: &str) -> Option<fret_core::WriteBinding> {
         match self {
             Self::Source(mount) => mount.write_binding(node, prop),
@@ -1379,10 +1386,7 @@ impl BaseRuntime {
             self.authored_read_only.remove(node);
         }
         for &node in delta.spawned.iter().chain(&delta.props_changed) {
-            let read_only = mount
-                .active_prop(store, node, "read-only")
-                .and_then(|value| value.as_bool())
-                == Some(true);
+            let read_only = mount.is_authored_read_only(store, node);
             let changed = if read_only {
                 self.authored_read_only.insert(node)
             } else {

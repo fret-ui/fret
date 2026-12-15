@@ -136,6 +136,7 @@ impl PropKey {
             "placement_point" | "placement-point" => Self::PlacementPoint,
             "start_angle" | "start-angle" => Self::StartAngle,
             "modal" => Self::Modal,
+            "read-only" | "read_only" | "readonly" => Self::Builtin(BuiltinProp::ReadOnly),
             "aria_description" => Self::Builtin(BuiltinProp::A11yDescription),
             "multiline" => Self::Editor(EditorProp::Multiline),
             "select_all_on_focus" => Self::Editor(EditorProp::SelectAllOnFocus),

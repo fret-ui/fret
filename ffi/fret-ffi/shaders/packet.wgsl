@@ -193,7 +193,7 @@ fn oklab_to_linear(lab: vec3<f32>) -> vec3<f32> {
     );
 }
 
-fn gradient_fill(base: u32, kind: u32, count: u32, space: u32, p: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
+fn gradient_fill(base: u32, kind: u32, count: u32, space: u32, indexed: bool, p: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
     let args = floats(base + 3u);
     let delta = p / size + 0.5 - args.xy;
     var amount: f32;
@@ -224,7 +224,10 @@ fn gradient_fill(base: u32, kind: u32, count: u32, space: u32, p: vec2<f32>, siz
     if color.a <= 0.0 || space == 0u { return color; }
     var rgb = color.rgb / color.a;
     if space == 1u { rgb = srgb_to_linear(rgb); }
-    else { rgb = oklab_to_linear(rgb); }
+    else {
+        rgb = oklab_to_linear(rgb);
+        if indexed { rgb = max(rgb, vec3<f32>(0.0)); }
+    }
     return vec4<f32>(rgb * color.a, color.a);
 }
 
@@ -317,7 +320,7 @@ fn quad_color(input: Vertex, local_footprint: mat2x2<f32>, clip: f32, ring_clip:
     let header = words[base + 4u];
     let stop_count = header.z & 0xffffu;
     var fill = plain;
-    if stop_count > 0u { fill = gradient_fill(base, header.y, stop_count, header.z >> 16u, p, bounds.zw); }
+    if stop_count > 0u { fill = gradient_fill(base, header.y, stop_count, header.z >> 16u, (header.x & 8u) != 0u, p, bounds.zw); }
     let inner_size = half_size - 0.5 * (widths.xz + widths.yw);
     let inner_p = p + 0.5 * (widths.yw - widths.xz);
     let inner_radii = padding_radii(2.0 * max(inner_size, vec2<f32>(0.0)), radii, widths);
@@ -486,10 +489,16 @@ fn sprite_sample(input: Vertex, footprint: mat2x2<f32>, kind: u32) -> vec4<f32> 
         let hi = max(uv.xy, uv.zw);
         coord = vec2<f32>(sprite_coord(coord.x, lo.x, hi.x, image_extent.x), sprite_coord(coord.y, lo.y, hi.y, image_extent.y));
     }
-    var color = textureSampleGrad(image, image_sampler, coord, gradient * footprint[0], gradient * footprint[1]);
+    var color: vec4<f32>;
     if (refs.w & 64u) != 0u {
         let pixel = clamp(vec2<i32>(floor(coord * image_extent)), vec2<i32>(0), vec2<i32>(image_extent) - 1);
         color = textureLoad(image, pixel, 0);
+    } else if (refs.w & 128u) != 0u {
+        // Clamp to base-level texel centers even when the sprite sampler repeats.
+        let edge = 0.5 / image_extent;
+        color = textureSampleLevel(image, image_sampler, clamp(coord, edge, 1.0 - edge), 0.0);
+    } else {
+        color = textureSampleGrad(image, image_sampler, coord, gradient * footprint[0], gradient * footprint[1]);
     }
     if globals.texture_alpha_mode == 1u { color = premultiply(color); }
     else if globals.texture_alpha_mode == 2u { color.a = 1.0; }

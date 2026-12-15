@@ -1,6 +1,8 @@
 use super::helpers::Ui;
-use fret_core::{EditMode, EditPhase, InputEvent, KeyCode, KeyStroke, Modifiers, UiAction};
-use fret_data::UiValue;
+use fret_core::{
+    EditMode, EditPhase, EventKind, InputEvent, KeyCode, KeyStroke, Modifiers, UiAction,
+};
+use fret_data::{PathPrivacy, UiValue};
 
 const DELEGATED_SUBMENU_SOURCE: &str = r#"
 @fret(1)
@@ -31,6 +33,100 @@ export component Main() {
     }
 }
 "#;
+
+#[test]
+fn an_open_menu_does_not_emit_dismiss_after_its_binding_becomes_secret() {
+    let mut ui = Ui::new(
+        r#"@fret(1)
+extern readonly second_open: Bool
+action dismiss()
+export component Main() {
+    menu(open: second_open) {
+        row(w: 100px, h: 32px) as export part trigger
+        col(key: "panel", w: 130px) as export part content {
+            on dismiss => emit dismiss()
+            menu_item(key: "entry", h: 32px) as export part entry
+        }
+    }
+}"#,
+    );
+    ui.set("second_open", true);
+    ui.pump(0);
+    let panel = ui.node("panel");
+    assert!(ui.open("panel"));
+    assert!(ui.tree.set_focus_in(ui.root(), ui.node("entry")));
+    assert!(
+        ui.store
+            .has_deliverable_event(&ui.tree, panel, &EventKind::Dismiss)
+    );
+
+    let path = ui.store.find_path("second_open").unwrap();
+    assert!(ui.store.set_privacy(path, PathPrivacy::Secret));
+    // The dismissal runs before the next mount flush can hide the private panel.
+    ui.key(KeyCode::Escape);
+    let batch = ui.store.publish_frame(&mut ui.tree, []).unwrap();
+    assert!(batch.actions.is_empty(), "{:?}", batch.actions);
+    assert!(ui.open("panel"));
+}
+
+#[test]
+fn authored_read_only_blocks_dismissal_delegation_on_writable_open_ports() {
+    for (tag, options) in [
+        ("menu", ""),
+        ("popover", ""),
+        ("popover", ", delegate_dismiss: true"),
+    ] {
+        let source = format!(
+            r#"@fret(1)
+extern second_open: Bool
+extern readonly show_two: Bool
+action dismiss()
+export component Main() {{
+    {tag}(key: "control", open <=> second_open, read_only: show_two{options}) {{
+        row(w: 100px, h: 32px) as export part trigger
+        col(key: "panel", w: 130px, h: 64px) as export part content {{
+            on dismiss => emit dismiss()
+            menu_item(key: "entry", h: 32px) as export part entry
+        }}
+    }}
+}}"#,
+        );
+        let source = if tag == "menu" {
+            source
+        } else {
+            source.replace(
+                "menu_item(key: \"entry\", h: 32px) as export part entry",
+                "button(key: \"entry\", h: 32px)",
+            )
+        };
+        let mut ui = Ui::new(&source);
+        ui.set("second_open", true);
+        ui.pump(0);
+        assert!(ui.open("panel"), "{tag}{options}");
+        assert!(ui.tree.set_focus_in(ui.root(), ui.node("entry")));
+        let panel = ui.node("panel");
+        assert!(
+            ui.store
+                .has_deliverable_event(&ui.tree, panel, &EventKind::Dismiss)
+        );
+        let control = ui.base.control(ui.node("control")).unwrap();
+        assert_eq!(
+            ui.base.state(control).unwrap().port().mode(),
+            fret_base::PortMode::TwoWay
+        );
+
+        ui.key(KeyCode::Escape);
+        let batch = ui.store.publish_frame(&mut ui.tree, []).unwrap();
+        assert!(
+            batch.actions.is_empty(),
+            "{tag}{options}: {:?}",
+            batch.actions
+        );
+        assert!(ui.open("panel"), "{tag}{options}");
+        let path = ui.store.find_path("second_open").unwrap();
+        assert_eq!(ui.store.get(path), Some(&UiValue::Bool(true)));
+    }
+}
 
 #[test]
 fn accepting_submenu_only_dismissal_closes_the_writable_menu_and_continues_tab() {
