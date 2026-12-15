@@ -1431,6 +1431,7 @@ fn write_value(
         }
         E::Constant(Constant::String(string)) => u64::from(strings.id(string)?),
         E::Constant(Constant::Bits(bits)) => *bits,
+        E::Constant(Constant::Asset { id, .. }) => u64::from(*id),
         E::Enum {
             variant,
             payload: None,

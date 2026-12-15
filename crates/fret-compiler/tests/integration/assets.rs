@@ -64,7 +64,7 @@ fn app_files(source: &str, manifest: &str) -> MemoryPackageFs {
     files
 }
 
-fn png_header(width: u32, height: u32) -> Vec<u8> {
+pub(super) fn png_header(width: u32, height: u32) -> Vec<u8> {
     let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
     bytes.extend_from_slice(&width.to_be_bytes());
     bytes.extend_from_slice(&height.to_be_bytes());

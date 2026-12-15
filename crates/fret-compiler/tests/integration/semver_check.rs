@@ -524,6 +524,26 @@ fn an_existing_zero_parameter_entry_cannot_add_a_required_input() {
 }
 
 #[test]
+fn an_app_entry_remains_mountable_without_a_manifest_export() {
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(MANIFEST_PATH, MANIFEST.split_once("[exports]").unwrap().0);
+    fs.insert_text(
+        "dashboard/src/dashboard.fret",
+        "@fret(1)\nexport component Main(title: String) { text(title) }\n",
+    );
+    let output = compile_package_with_contracts(&fs, ROOT, None, &Default::default());
+    assert!(output.diagnostics.is_empty(), "{:#?}", output.diagnostics);
+    assert!(output.fretb.is_some());
+    let interface = output.public_interface.unwrap();
+    let entry = interface.entry(".", "Main").unwrap();
+    assert!(entry.parameters["title"].required());
+    assert_eq!(interface.mounts().collect::<Vec<_>>(), [("Main", entry)]);
+    let abi = output.abi_snapshot.unwrap();
+    assert_eq!(abi.public_entries, Some(["Main".into()].into()));
+    assert!(abi.entry_facades.unwrap()["."]["Main"]["title"]);
+}
+
+#[test]
 fn subpath_entries_and_reexport_aliases_record_parameter_requiredness() {
     let compile_panels = |default: &str| {
         let mut fs = MemoryPackageFs::new();
@@ -740,7 +760,8 @@ fn legacy_entry_parameters_are_distinct_from_an_empty_json_list() {
     let snapshot = format!(
         r#"{{
         "host_schema_hash": {hash}, "presentation_hash": {hash},
-        "export_parts": [], "exported_tokens": {{}}, "public_entries": ["Main"]
+        "export_parts": [], "exported_tokens": {{}}, "public_entries": ["Main"],
+        "entry_facades": {{}}
     }}"#
     );
     let read = |fields: &str| {

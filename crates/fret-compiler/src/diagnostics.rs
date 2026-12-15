@@ -494,13 +494,13 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         name: "app_breaking_entry_removed",
         group: LintGroup::ModCompat,
         default_level: LintLevel::Deny,
-        summary: "removing a public App entry breaks hosts mounting it by name",
+        summary: "removing a public App entry breaks hosts or Mods that refer to its name",
     },
     LintRuleSpec {
         name: "app_entry_snapshot_incomplete",
         group: LintGroup::ModCompat,
         default_level: LintLevel::Warn,
-        summary: "a snapshot is missing public mount entry names or parameter metadata",
+        summary: "a snapshot is missing public entry names, parameter requiredness, or facade metadata",
     },
     LintRuleSpec {
         name: "app_breaking_host_slot_removed",

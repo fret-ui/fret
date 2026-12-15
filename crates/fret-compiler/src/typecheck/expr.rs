@@ -46,10 +46,10 @@ pub(crate) fn length_parts(bits: u64) -> (u32, u32) {
 }
 
 pub(crate) fn scalar(expr: &Expr) -> Option<u64> {
-    if let ExprKind::Constant(Constant::Bits(bits)) = &expr.kind {
-        Some(*bits)
-    } else {
-        None
+    match &expr.kind {
+        ExprKind::Constant(Constant::Bits(bits)) => Some(*bits),
+        ExprKind::Constant(Constant::Asset { id, .. }) => Some(u64::from(*id)),
+        _ => None,
     }
 }
 
@@ -463,8 +463,7 @@ impl Checker<'_> {
                     | TY_ASSET_CURSOR_ID),
                 ) = want
                 {
-                    let id = self.asset(site, lit.syntax(), &value, ty)?;
-                    return Some(constant(ty, u64::from(id)));
+                    return self.asset(site, lit.syntax(), &value, ty);
                 }
                 Some(string_expr(value))
             }

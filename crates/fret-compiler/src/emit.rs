@@ -557,6 +557,7 @@ fn encode_strings(
                     constants.extend_from_slice(&lane.to_le_bytes());
                 }
             }
+            Constant::Asset { .. } => return Err(LoadError::InvalidExprDagTopology),
         }
     }
     let mut index = Vec::new();

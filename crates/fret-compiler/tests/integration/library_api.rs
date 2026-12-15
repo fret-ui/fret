@@ -89,6 +89,123 @@ fn breaking(old: &LibraryApiSnapshot, new: &LibraryApiSnapshot, code: &str, mess
     );
 }
 
+fn diamond_snapshot(
+    branches: [&str; 2],
+    versions: [&str; 2],
+    extra_left_variant: &str,
+) -> LibraryApiSnapshot {
+    let mut fs = MemoryPackageFs::new();
+    let [left, right] = branches;
+    fs.insert_text(
+        "widgets/fret.toml",
+        format!("{ROOT_EXPORT}[dependencies]\n{left} = {{ path = '../{left}' }}\n{right} = {{ path = '../{right}' }}\n"),
+    );
+    fs.insert_text(
+        "widgets/src/public.fret",
+        format!("@fret(1)\nexport import \"{left}\" as left\nexport import \"{right}\" as right\n"),
+    );
+    for (branch, version, variants) in [
+        (left, versions[0], extra_left_variant),
+        (right, versions[1], ", Blue"),
+    ] {
+        fs.insert_text(
+            format!("{branch}/fret.toml"),
+            format!("[package]\nname = '{branch}'\nversion = '1.0.0'\nrole = 'library'\n[exports]\n'.' = 'src/main.fret'\n[dependencies]\ncommon = {{ path = 'common' }}\n"),
+        );
+        fs.insert_text(
+            format!("{branch}/src/main.fret"),
+            "@fret(1)\nexport { Paint as Accent } from \"common\"\nexport import \"common\" as colors\n",
+        );
+        fs.insert_text(
+            format!("{branch}/common/fret.toml"),
+            format!("[package]\nname = 'common'\nversion = '{version}'\nrole = 'library'\n[exports]\n'.' = 'src/main.fret'\n"),
+        );
+        fs.insert_text(
+            format!("{branch}/common/src/main.fret"),
+            format!("@fret(1)\nexport enum Paint {{ Plain{variants} }}\nexport fn paint(choice: Paint = .Plain, fallback: Paint = choice) -> Paint = fallback\n"),
+        );
+    }
+    let output = compile_package_with_contracts(&fs, "widgets", None, &Default::default());
+    assert!(output.diagnostics.is_empty(), "{:#?}", output.diagnostics);
+    output.library_api_snapshot.unwrap()
+}
+
+fn diamond_paint<'a>(snapshot: &'a LibraryApiSnapshot, branch: &str) -> (&'a str, &'a str) {
+    let LibrarySymbol::Namespace { module } = &snapshot.exports["."][branch] else {
+        panic!("{snapshot:#?}");
+    };
+    let bindings = &snapshot.namespaces[module];
+    let LibrarySymbol::Namespace { module } = &bindings["colors"] else {
+        panic!("{bindings:#?}");
+    };
+    let LibrarySymbol::Nominal { id } = &bindings["Accent"] else {
+        panic!("{bindings:#?}");
+    };
+    assert_eq!(bindings["Accent"], snapshot.namespaces[module]["Paint"]);
+    (module, id)
+}
+
+#[test]
+fn library_api_checks_each_same_major_diamond_instance_for_variant_removal() {
+    let old = diamond_snapshot(["left", "right"], ["1.0.0", "1.3.0"], ", Red");
+    let (left_module, left_id) = diamond_paint(&old, "left");
+    let (right_module, right_id) = diamond_paint(&old, "right");
+    assert_ne!(left_module, right_module);
+    assert_ne!(left_id, right_id);
+    assert_eq!(old.nominal_types.len(), 2);
+    let new = diamond_snapshot(["left", "right"], ["1.0.0", "1.3.0"], "");
+    let diagnostics = compare(&old, &new);
+    let [diagnostic] = diagnostics.as_slice() else {
+        panic!("{diagnostics:#?}");
+    };
+    assert_eq!(diagnostic.code, "library_breaking_type");
+    assert_eq!(diagnostic.severity, Severity::Error);
+    assert!(diagnostic.message.contains("removed enum variant `Red`"));
+}
+
+#[test]
+fn library_api_correlates_equivalent_diamond_instances_by_public_usage() {
+    let old = diamond_snapshot(["left", "right"], ["1.0.0", "1.3.0"], ", Red");
+    let new = diamond_snapshot(["west", "east"], ["1.4.0", "1.4.0"], ", Red");
+    assert_ne!(
+        diamond_paint(&new, "left").1,
+        diamond_paint(&new, "right").1
+    );
+    let diagnostics = compare(&old, &new);
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+}
+
+#[test]
+fn library_exports_come_from_the_manifest_even_with_an_internal_entry() {
+    let manifest = "[package]\nname = 'widgets'\nversion = '1.0.0'\nrole = 'library'\nentry = 'src/internal.fret'\n[exports]\n'./widgets' = 'src/widgets.fret'\n";
+    let compile = |manifest: &str, internal: &str| {
+        reflect(
+            manifest,
+            &[
+                ("src/internal.fret", internal),
+                (
+                    "src/widgets.fret",
+                    "@fret(1)\nexport component Widget() { frame }\n",
+                ),
+                (
+                    "src/root.fret",
+                    "@fret(1)\nexport component Root() { frame }\n",
+                ),
+            ],
+        )
+    };
+    let internal = "@fret(1)\nexport component Internal() { frame }\n";
+    let old = compile(manifest, internal);
+    assert_eq!(old.exports.keys().collect::<Vec<_>>(), &["./widgets"]);
+    assert!(old.exports["./widgets"].contains_key("Widget"));
+    let changed = compile(manifest, &internal.replace("Internal", "Hidden"));
+    assert_eq!(old, changed);
+
+    let explicit = compile(&format!("{manifest}'.' = 'src/root.fret'\n"), internal);
+    assert_eq!(explicit.exports.len(), 2);
+    assert_eq!(explicit.exports["."].keys().collect::<Vec<_>>(), &["Root"]);
+}
+
 #[test]
 fn library_api_checks_recursive_namespace_exports_and_member_contracts() {
     let facade = "@fret(1)\nexport import \"./branch.fret\" as controls\n";
@@ -309,6 +426,81 @@ fn changing_a_shadowed_constant_does_not_change_parameter_defaults() {
             .all(|diagnostic| diagnostic.code == "library_default_changed"
                 && diagnostic.severity == Severity::Warning)
     );
+}
+
+#[test]
+fn mixed_defaults_follow_referenced_constants_and_checked_operations() {
+    let source = r#"@fret(1)
+const first: Int = 7
+const unrelated: Int = 8
+const offset: Int = 1 + 2
+fn adjust(value: Int) -> Int = value + offset
+export fn shifted(first: Int, second: Int = adjust(first)) -> Int = second
+export component Shifted(first: Int, second: Int = first + offset) { frame }
+"#;
+    let old = reflect_root(source);
+    for (source, expected) in [
+        (source.replace("1 + 2", "3"), 0),
+        (source.replace("= 7", "= 9").replace("= 8", "= 9"), 0),
+        (source.replace("1 + 2", "1 + 3"), 2),
+        (source.replace("value + offset", "value - offset"), 1),
+    ] {
+        let report = compare(&old, &reflect_root(&source));
+        assert_eq!(report.len(), expected, "{report:#?}");
+        for diagnostic in report {
+            assert_eq!(diagnostic.code, "library_default_changed");
+            assert_eq!(diagnostic.severity, Severity::Warning);
+            assert!(diagnostic.message.contains("parameter `second`"));
+        }
+    }
+}
+
+#[test]
+fn asset_defaults_track_resolved_paths_across_resource_reordering_and_deduplication() {
+    let reflect = |asset: &str, extra| {
+        let mut fs = MemoryPackageFs::new();
+        let include = if asset.contains(".atlas.json/") {
+            "assets/*.atlas.json"
+        } else {
+            "assets/*.png"
+        };
+        fs.insert_text(
+            "fret.toml",
+            format!("{ROOT_EXPORT}[assets]\ninclude = ['{include}']\n"),
+        );
+        fs.insert_text(
+            "src/public.fret",
+            format!("@fret(1)\nconst icon: AssetRef<Image> = \"{asset}\"\nexport component Panel(src: AssetRef<Image> = icon) {{ image(src) }}\n"),
+        );
+        let pixels = super::assets::png_header(2, 2);
+        fs.insert_bytes("assets/logo.png", pixels.clone());
+        fs.insert_bytes("assets/replacement.png", pixels.clone());
+        fs.insert_bytes("assets/icons.atlas.json/first", pixels.clone());
+        fs.insert_bytes("assets/icons.atlas.json/second", pixels);
+        if extra {
+            fs.insert_bytes("assets/earlier.png", super::assets::png_header(1, 1));
+        }
+        let output = compile_package_with_contracts(&fs, "", None, &Default::default());
+        assert!(output.diagnostics.is_empty(), "{:#?}", output.diagnostics);
+        output.library_api_snapshot.unwrap()
+    };
+    let old = reflect("logo", false);
+    assert_eq!(old, reflect("assets/logo.png", true));
+    for (before, after) in [
+        (old, "replacement"),
+        (
+            reflect("assets/icons.atlas.json/first", false),
+            "assets/icons.atlas.json/second",
+        ),
+    ] {
+        let report = compare(&before, &reflect(after, false));
+        let [diagnostic] = report.as_slice() else {
+            panic!("{report:#?}");
+        };
+        assert_eq!(diagnostic.code, "library_default_changed");
+        assert_eq!(diagnostic.severity, Severity::Warning);
+        assert!(diagnostic.message.contains("parameter `src`"));
+    }
 }
 
 #[test]
