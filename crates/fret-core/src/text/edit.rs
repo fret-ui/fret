@@ -50,12 +50,26 @@ impl Default for TextEditState {
 
 impl TextEditState {
     fn new(occupant_epoch: OccupantEpoch, text: SmolStr, share_source: bool) -> Self {
-        let identity = next_identity();
         let draft = if share_source {
             EditBuffer::shared(text)
         } else {
             EditBuffer::from(text.as_str())
         };
+        Self::new_with_buffer(occupant_epoch, draft, share_source)
+    }
+
+    fn new_secret(occupant_epoch: OccupantEpoch, text: &str) -> Self {
+        let mut draft = EditBuffer::from(text);
+        draft.protect();
+        Self::new_with_buffer(occupant_epoch, draft, false)
+    }
+
+    fn new_with_buffer(
+        occupant_epoch: OccupantEpoch,
+        draft: EditBuffer,
+        share_source: bool,
+    ) -> Self {
+        let identity = next_identity();
         Self {
             document: TextDocument {
                 selection: EditSelection::at(draft.len()),
@@ -969,6 +983,38 @@ impl UiTree {
         self.reset_caret_blink(id);
     }
 
+    /// Unconditionally replaces a plain-text node's authoritative text from a borrowed slice.
+    /// For `SemanticsFlags::SECRET` nodes, writes directly into the zeroized `EditBuffer`
+    /// without allocating a `SmolStr` or mirroring plaintext into `NodeKind::Text`.
+    pub fn set_text_authoritative_str(
+        &mut self,
+        id: NodeId,
+        text: &str,
+    ) -> Result<(), crate::TreeError> {
+        self.links.get(id).ok_or(crate::TreeError::MissingNode)?;
+        self.refresh_text_occupant(id);
+        if self.secret_text(id) && matches!(self.kinds.get(id), Some(NodeKind::Text(_))) {
+            self.kinds.clear_cached_text(id);
+            if let Some(NodeKind::Text(authored)) = self.kinds.get_mut(id)
+                && !authored.is_empty()
+            {
+                *authored = SmolStr::default();
+            }
+            if let Some(edit) = self.text_edits.get_mut(id) {
+                edit.sync_external_authoritative_str(text);
+            } else {
+                let epoch = self
+                    .occupant_epoch(id)
+                    .ok_or(crate::TreeError::MissingNode)?;
+                self.text_edits
+                    .insert(id, TextEditState::new_secret(epoch, text));
+            }
+            self.sync_text_draft(id);
+            return Ok(());
+        }
+        self.set_text_authoritative(id, text)
+    }
+
     /// Updates a masked text editor's authoritative draft directly in its zeroized
     /// buffer without copying plaintext into `NodeKind::Text` or creating an `Arc<str>`.
     /// Respects live deferred-commit edit sessions the same way as declarative `"value"` updates.
@@ -983,6 +1029,21 @@ impl UiTree {
             return Ok(false);
         }
         if !self.text_edits.contains_key(id) {
+            if self.secret_text(id) {
+                let epoch = self
+                    .occupant_epoch(id)
+                    .ok_or(crate::TreeError::MissingNode)?;
+                self.kinds.clear_cached_text(id);
+                if let Some(NodeKind::Text(authored)) = self.kinds.get_mut(id)
+                    && !authored.is_empty()
+                {
+                    *authored = SmolStr::default();
+                }
+                self.text_edits
+                    .insert(id, TextEditState::new_secret(epoch, text));
+                self.sync_text_draft(id);
+                return Ok(true);
+            }
             self.set_text_authoritative(id, text)?;
             return Ok(true);
         }
@@ -1977,6 +2038,40 @@ pub(super) mod tests {
         assert_eq!(
             tree.text_edit(id).unwrap().draft(),
             "direct-zeroized-secret-00000000"
+        );
+    }
+
+    #[test]
+    fn cold_mount_secret_editor_never_populates_node_kind_text() {
+        use crate::semantics::SemanticsNode;
+
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let id = tree.spawn(NodeKind::Text(SmolStr::default()), NodeStyle::default());
+        tree.append_child(root, id).unwrap();
+        tree.node_mut(id)
+            .unwrap()
+            .set_semantics(Some(
+                SemanticsNode::default().with(|node| node.flags = SemanticsFlags::SECRET),
+            ))
+            .unwrap();
+        assert!(tree.text_edit(id).is_none());
+        assert!(
+            tree.set_secret_editor_text(id, "cold-mount-api-key-0123456789abcdef")
+                .unwrap()
+        );
+        assert_eq!(tree.kind(id), Some(&NodeKind::Text(SmolStr::default())));
+        assert_eq!(tree.text_content(id).map(|c| c.as_str()), Some(""));
+        assert_eq!(
+            tree.text_edit(id).unwrap().draft(),
+            "cold-mount-api-key-0123456789abcdef"
+        );
+        tree.set_text_input(id, Some(TextEditConfig::default()));
+        assert_eq!(tree.kind(id), Some(&NodeKind::Text(SmolStr::default())));
+        assert_eq!(tree.text_content(id).map(|c| c.as_str()), Some(""));
+        assert_eq!(
+            tree.text_edit(id).unwrap().draft(),
+            "cold-mount-api-key-0123456789abcdef"
         );
     }
 }

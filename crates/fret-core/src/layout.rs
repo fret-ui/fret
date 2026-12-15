@@ -1525,6 +1525,7 @@ pub(crate) struct LayoutState {
     overlay_posts: Vec<presentation::DeferredLayoutPost>,
     overlay_scroll_geometry: FxHashMap<NodeId, ScrollGeometry>,
     solve_roots: FxHashSet<NodeId>,
+    contents_refresh: FxHashSet<NodeId>,
     measures: LeafMeasurements,
 }
 
@@ -1983,7 +1984,8 @@ impl LayoutState {
     }
 
     fn sync_contents(&mut self, styles: &StyleColumns, layers: &LayerStack, scope: &LayoutScope) {
-        let mut refresh = FxHashSet::default();
+        let mut refresh = std::mem::take(&mut self.contents_refresh);
+        refresh.clear();
         for (&id, work) in &self.pending {
             if self.is_exiting(id) || !scope.includes(&self.nodes, layers, id) {
                 continue;
@@ -2032,7 +2034,7 @@ impl LayoutState {
                 refresh.insert(id);
             }
         }
-        for parent in refresh {
+        for parent in refresh.drain() {
             let children = children_of(&self.children, parent);
             if !children
                 .iter()
@@ -2048,6 +2050,7 @@ impl LayoutState {
             flattened.clear();
             flattened.extend(flattened_children(&self.children, styles, parent));
         }
+        self.contents_refresh = refresh;
     }
 
     fn sync<TextUnits>(&mut self, args: LayoutSyncArgs<'_, TextUnits>) -> bool

@@ -472,6 +472,12 @@ impl DataStore {
         #[must_use]
         pub fn set_secret_str(&mut self, path: PathId, text: &str) -> bool = {
             self.reap_dropped_mounts();
+            if self.value_lenses.contains_key(&path)
+                || self.vector_projection(path).is_some()
+                || self.state.projections.contains_key(&path)
+            {
+                return false;
+            }
             let Some(index) = self.state.interner.index(path) else { return false; };
             let slot = &self.state.paths[index];
             if path == PathId::LOCALE_REV

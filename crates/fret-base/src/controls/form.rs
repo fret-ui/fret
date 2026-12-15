@@ -422,8 +422,11 @@ impl PinInput {
             return;
         };
         let retained = prefix.chars().count() + suffix.chars().count();
-        let replacement = limit_pin_replacement(
-            self.pattern.filter(inserted),
+        let mut replacement = fret_core::runtime::SecretScratch::with_capacity(inserted.len());
+        push_filtered_limited(
+            &mut replacement,
+            self.pattern,
+            inserted,
             self.max_length().saturating_sub(retained),
         );
         if replacement.is_empty()
@@ -436,13 +439,18 @@ impl PinInput {
             let selection = paste
                 .selection
                 .map(|byte| previous[..byte].encode_utf16().count());
-            let _ = tree.set_text_authoritative(node, previous);
+            set_pin_editor_text(tree, node, previous);
             let _ = tree.set_text_selection_utf16(node, selection);
             return;
         }
         let caret = prefix.encode_utf16().count() + replacement.encode_utf16().count();
-        let text = smol_str::format_smolstr!("{prefix}{replacement}{suffix}");
-        let _ = tree.set_text_authoritative(node, text);
+        let mut text = fret_core::runtime::SecretScratch::with_capacity(
+            prefix.len() + replacement.len() + suffix.len(),
+        );
+        text.push_str(prefix);
+        text.push_str(&replacement);
+        text.push_str(suffix);
+        set_pin_editor_text(tree, node, &text);
         let _ = tree.set_text_selection_utf16(node, [caret; 2]);
     }
 
@@ -452,8 +460,9 @@ impl PinInput {
             return;
         };
         let draft = edit.draft();
-        let text = self.normalized(draft);
-        if text == draft {
+        let mut text = fret_core::runtime::SecretScratch::with_capacity(draft.len());
+        push_filtered_limited(&mut text, self.pattern, draft, self.max_length());
+        if text.as_str() == draft {
             return;
         }
         let caret = edit.caret();
@@ -472,8 +481,19 @@ impl PinInput {
                 .sum()
         };
         let selection = [offset(anchor), offset(caret)];
-        let _ = tree.set_text_authoritative(node, SmolStr::new(text.as_ref()));
+        set_pin_editor_text(tree, node, &text);
         let _ = tree.set_text_selection_utf16(node, selection);
+    }
+}
+
+fn push_filtered_limited(
+    out: &mut fret_core::runtime::SecretScratch,
+    pattern: PinPattern,
+    text: &str,
+    maximum: usize,
+) {
+    for ch in text.chars().filter(|&ch| pattern.accepts(ch)).take(maximum) {
+        out.push(ch);
     }
 }
 
@@ -502,6 +522,10 @@ fn pin_byte_at_utf16(text: &str, index: usize) -> usize {
     text.len()
 }
 
+fn set_pin_editor_text(tree: &mut UiTree, node: NodeId, value: &str) {
+    let _ = tree.set_text_authoritative_str(node, value);
+}
+
 fn set_pin_text(tree: &mut UiTree, node: NodeId, value: &str) {
     let current = tree
         .text_edit(node)
@@ -511,7 +535,7 @@ fn set_pin_text(tree: &mut UiTree, node: NodeId, value: &str) {
             _ => None,
         });
     if current.is_some_and(|current| current != value) {
-        let _ = tree.set_text_authoritative(node, value);
+        set_pin_editor_text(tree, node, value);
     }
 }
 

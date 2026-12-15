@@ -296,6 +296,7 @@ dependencies = [
  "smallvec",
  "smol_str",
  "unicode-segmentation",
+ "zeroize",
 ]
 
 [[package]]

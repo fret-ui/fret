@@ -1832,8 +1832,16 @@ impl MountedBundle {
             }
         }
         for (node, text) in editors {
-            tree.set_text_authoritative(node, text)
-                .map_err(tree_error)?;
+            match text {
+                super::style::StagedEditorText::Public(text) => {
+                    tree.set_text_authoritative(node, text)
+                        .map_err(tree_error)?;
+                }
+                super::style::StagedEditorText::Secret(text) => {
+                    tree.set_secret_editor_text(node, &text)
+                        .map_err(tree_error)?;
+                }
+            }
         }
         for (window, update) in self
             .virtual_windows

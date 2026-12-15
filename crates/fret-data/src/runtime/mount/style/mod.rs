@@ -900,12 +900,23 @@ struct ProjectedBinding<'a> {
     text: bool,
 }
 
+pub(in crate::runtime::mount) enum StagedEditorText {
+    Public(smol_str::SmolStr),
+    Secret(fret_core::runtime::SecretScratch),
+}
+
+impl Default for StagedEditorText {
+    fn default() -> Self {
+        Self::Public(smol_str::SmolStr::default())
+    }
+}
+
 struct Projection<'a> {
     style: NodeStyle,
     computed: ComputedLengths,
     key: Option<Option<smol_str::SmolStr>>,
     typography: typography::Typography,
-    staged_text: Option<Option<smol_str::SmolStr>>,
+    staged_text: Option<Option<StagedEditorText>>,
     typography_reset: bool,
     units: PixelUnits,
     hidden: bool,

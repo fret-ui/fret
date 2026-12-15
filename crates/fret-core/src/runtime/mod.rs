@@ -23,7 +23,9 @@ pub use math::{
     resolve_definite_border_box,
 };
 pub(crate) use math::{decode_calc_handle, encode_calc_handle};
-pub use str_scratch::{CachedLeafText, FrameScratchBytes, STR_REF_SCRATCH_BIT, StrRef};
+pub use str_scratch::{
+    CachedLeafText, FrameScratchBytes, STR_REF_SCRATCH_BIT, SecretScratch, StrRef,
+};
 pub use theme_and_text::{
     ENV_TOKEN_SCHEMA, InkSlotId, LayoutNodeFlags, LexicalScopeFrame, MetricField,
     NodeTypographySlots, TextLeafPayload, TextMetrics, TextMetricsPool, TextOutline, TextShadow,

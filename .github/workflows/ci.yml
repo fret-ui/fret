@@ -58,6 +58,7 @@ jobs:
           cargo fmt --manifest-path fuzz/Cargo.toml --all -- --check
           cargo fmt --manifest-path bridges/fret-bevy/Cargo.toml --all -- --check
           cargo fmt --manifest-path ffi/fret-ffi/Cargo.toml --all -- --check
+          cargo fmt --manifest-path ffi/fret-ffi/tests/gpu/Cargo.toml --all -- --check
           cargo fmt --manifest-path benches/fret-bench/Cargo.toml --all -- --check
           cargo fmt --manifest-path examples/egui-coexistence/Cargo.toml --all -- --check
           cargo fmt --manifest-path examples/settings-starter/Cargo.toml --all -- --check
@@ -122,6 +123,7 @@ jobs:
       - name: Check standalone bridges and tools
         run: |
           cargo clippy --locked --manifest-path ffi/fret-ffi/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --locked --manifest-path ffi/fret-ffi/tests/gpu/Cargo.toml --all-targets -- -D warnings
           cargo clippy --locked --manifest-path bridges/fret-bevy/Cargo.toml --all-targets -- -D warnings
           cargo check --locked --manifest-path benches/fret-bench/Cargo.toml --features fret
           # The Zed extension does not commit its lockfile.
@@ -363,6 +365,7 @@ jobs:
           cargo test --locked -p fret-wgpu --test pixel_tests
           cargo test --locked -p fret-wgpu --features vello --test vello_layer
           cargo test --locked -p fret-driver --lib
+          cargo test --locked --manifest-path ffi/fret-ffi/tests/gpu/Cargo.toml --test packet
 
       - name: Run renderer upload, atlas & shader regressions
         env:

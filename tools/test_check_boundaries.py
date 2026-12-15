@@ -489,6 +489,35 @@ impl From<notify::Error> for WatchError { fn from(error: notify::Error) -> Self 
         check_boundaries.check_public_dependency_types({path: source}, errors)
         self.assertEqual(errors, [])
 
+    def test_scoped_imports_indirect_aliases_and_globs(self):
+        path = check_boundaries.ROOT / "crates/example/src/lib.rs"
+        source = """\
+mod a {
+    use notify::Error;
+    fn internal(_: Error) {}
+}
+mod b {
+    pub struct Error;
+    pub fn ok() -> Error { Error }
+}
+mod c {
+    use notify::*;
+    pub fn leak() -> Event { todo!() }
+    pub fn count() -> usize { 0 }
+}
+mod d {
+    use notify as watcher;
+    use watcher::Event;
+    pub fn chained() -> Event { todo!() }
+}
+"""
+        errors = []
+        check_boundaries.check_public_dependency_types({path: source}, errors)
+        self.assertEqual(errors, [
+            "crates/example/src/lib.rs:11: keep notify out of public API declarations",
+            "crates/example/src/lib.rs:17: keep notify out of public API declarations",
+        ])
+
     def test_each_seam_requires_its_own_unconditional_attribute(self):
         path = "crates/example/src/lib.rs"
         source = """\

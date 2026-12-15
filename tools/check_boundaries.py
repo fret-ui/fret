@@ -415,89 +415,284 @@ def rust_decl_end(tokens: list[str], groups: dict[int, int], start: int, stops: 
     return index
 
 
-def private_api_imports(tokens: list[str], groups: dict[int, int]) -> dict[str, tuple[str, bool]]:
-    """Find direct imports of private dependency paths, including grouped aliases."""
-    aliases = {}
+RUST_PRELUDE_TYPES = frozenset({
+    "Option", "Some", "None", "Result", "Ok", "Err", "Box", "Vec", "String", "ToOwned",
+    "ToString", "Send", "Sync", "Sized", "Copy", "Clone", "Default", "Debug", "Display",
+    "Drop", "Fn", "FnMut", "FnOnce", "From", "Into", "TryFrom", "TryInto", "AsRef", "AsMut",
+    "Iterator", "IntoIterator", "ExactSizeIterator", "DoubleEndedIterator", "Extend",
+    "FromIterator", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash", "Unpin", "Self", "Arc",
+    "Rc", "Cow", "Pin", "PhantomData", "Future", "IntoFuture", "Write", "Read", "Path",
+    "PathBuf", "Duration", "Instant", "BTreeMap", "BTreeSet", "HashMap", "HashSet", "VecDeque",
+})
 
-    def visit(start: int, end: int, dependency: str | None = None, leaf: str = "") -> None:
-        parts = tokens[start:end]
+
+def parse_use_into(
+    tokens: list[str],
+    groups: dict[int, int],
+    start: int,
+    end: int,
+    aliases: dict[str, tuple[str, bool]],
+    globs: set[str],
+) -> bool:
+    """Resolve one `use` tree into scope-local aliases and glob dependencies. Returns True if anything changed."""
+    changed = False
+
+    def visit(seg_start: int, seg_end: int, dependency: str | None = None, leaf: str = "") -> None:
+        nonlocal changed
+        parts = tokens[seg_start:seg_end]
         if not parts:
             return
         if parts[0] == "::":
-            start += 1
+            seg_start += 1
             parts = parts[1:]
+        if not parts:
+            return
         if parts[0] == "{":
-            index = start + 1
-            while index < end - 1:
+            index = seg_start + 1
+            while index < seg_end - 1:
                 stop = rust_decl_end(tokens, groups, index, {",", "}"})
                 visit(index, stop, dependency, leaf)
                 index = stop + 1
         elif parts[1:2] == ["::"]:
             name = parts[0]
-            origin = dependency or (name if name in PRIVATE_API_DEPENDENCIES else None)
+            origin = dependency
+            if origin is None:
+                if name in PRIVATE_API_DEPENDENCIES:
+                    origin = name
+                elif name in aliases and aliases[name][1]:
+                    origin = aliases[name][0]
             if origin is not None:
-                visit(start + 2, end, origin, name)
-        elif dependency is not None or parts[0] in PRIVATE_API_DEPENDENCIES:
-            name = parts[0] if parts[0] != "self" else leaf
+                visit(seg_start + 2, seg_end, origin, name)
+        elif dependency is not None or parts[0] in PRIVATE_API_DEPENDENCIES or (
+            parts[0] in aliases and aliases[parts[0]][1]
+        ):
+            head = parts[0]
+            if head == "*":
+                if dependency is not None and dependency not in globs:
+                    globs.add(dependency)
+                    changed = True
+                return
+            origin = dependency
+            is_module = False
+            if origin is None:
+                if head in PRIVATE_API_DEPENDENCIES:
+                    origin = head
+                    is_module = True
+                else:
+                    origin, is_module = aliases[head]
+            else:
+                is_module = head == "self" and leaf == origin
+            name = head if head != "self" else leaf
             alias = parts[-1] if parts[1:2] == ["as"] else name
             if alias not in {"_", "*"}:
-                aliases[alias] = (dependency or name, name == (dependency or name))
+                entry = (origin, is_module)
+                if aliases.get(alias) != entry:
+                    aliases[alias] = entry
+                    changed = True
 
-    for index, token in enumerate(tokens):
-        if token == "use":
-            start = index + 1
-            stop = rust_decl_end(tokens, groups, start, {";", "}"})
-            visit(start, stop)
-    return aliases
+    visit(start, end)
+    return changed
 
 
 def public_dependency_uses(source: str) -> Iterator[tuple[int, str]]:
-    """Scan public declarations and re-exports without inspecting function bodies or private fields."""
+    """Scan public declarations and re-exports per lexical scope without inspecting bodies or private fields."""
     lexed = list(rust_tokens(source))
     tokens = [token for token, _ in lexed]
     groups = rust_groups(tokens)
-    aliases = private_api_imports(tokens, groups)
+    hits: list[tuple[int, str]] = []
 
-    def referenced(start: int, end: int, reexport: bool) -> set[str]:
-        found = set()
-        for index in range(start, end):
-            name = tokens[index]
-            dependency, module = aliases.get(name, (name, True))
-            if dependency in PRIVATE_API_DEPENDENCIES and (
-                reexport or not module or tokens[index + 1:index + 2] == ["::"]
-            ):
-                found.add(dependency)
-        return found
+    def is_public_vis(index: int) -> tuple[bool, int]:
+        if tokens[index] != "pub":
+            return False, index
+        if tokens[index + 1:index + 2] == ["("]:
+            if tokens[index + 2:index + 3] in (["crate"], ["in"], ["self"], ["super"]):
+                return False, groups.get(index + 1, index + 1) + 1
+            return True, groups.get(index + 1, index + 1) + 1
+        return True, index + 1
 
-    def declaration(start: int) -> tuple[int, set[str]]:
-        kind = tokens[start]
-        reexport = kind == "use" or tokens[start:start + 2] == ["extern", "crate"]
-        stops = {";", "}"} if reexport else {"{", "}", ";", ",", ")"}
-        if kind in {"struct", "union"}:
-            stops.add("(")  # Tuple fields have their own visibility.
-        if kind in {"const", "static"} and tokens[start + 1:start + 2] != ["fn"]:
-            stops.add("=")
-        end = rust_decl_end(tokens, groups, start, stops)
-        found = referenced(start, end, reexport)
-        if end in groups and kind == "enum":
-            found.update(referenced(end + 1, groups[end], False))
-        if end in groups and kind == "trait":
-            index = end + 1
-            while index < groups[end]:
-                if tokens[index] in {"fn", "type", "const"}:
-                    index, dependencies = declaration(index)
-                    found.update(dependencies)
-                index = groups.get(index, index) + 1
-        return end, found
+    def collect_scope_items(start: int, end: int) -> tuple[list[tuple[int, int]], set[str]]:
+        uses: list[tuple[int, int]] = []
+        local_types: set[str] = set()
+        index = start
+        while index < end:
+            tok = tokens[index]
+            if tok == "#" and tokens[index + 1:index + 2] in (["["], ["!"]):
+                bracket = index + 1 if tokens[index + 1] == "[" else index + 2
+                index = groups.get(bracket, bracket) + 1
+                continue
+            head = index
+            if tok == "pub":
+                _, head = is_public_vis(index)
+            if head >= end:
+                break
+            kind = tokens[head]
+            if kind == "use":
+                stop = rust_decl_end(tokens, groups, head + 1, {";", "}"})
+                uses.append((head + 1, stop))
+                index = stop + 1
+                continue
+            if kind in {"struct", "enum", "trait", "type", "union"} and head + 1 < end:
+                local_types.add(tokens[head + 1])
+            if kind in {"mod", "fn", "struct", "enum", "trait", "union", "impl"}:
+                stop = rust_decl_end(tokens, groups, head, {";", "{"})
+                if stop < end and tokens[stop] == "{" and stop in groups:
+                    index = groups[stop] + 1
+                else:
+                    index = stop + 1
+                continue
+            if index in groups:
+                index = groups[index] + 1
+            else:
+                index += 1
+        return uses, local_types
 
-    for index, token in enumerate(tokens[:-1]):
-        if token != "pub" or (
-            tokens[index + 1] == "(" and tokens[index + 2:index + 3] in (["crate"], ["in"], ["self"], ["super"])
-        ):
-            continue
-        _, dependencies = declaration(index + 1)
-        for dependency in sorted(dependencies):
-            yield source.count("\n", 0, lexed[index][1]) + 1, dependency
+    def scan_scope(
+        start: int,
+        end: int,
+        inherited_aliases: dict[str, tuple[str, bool]],
+        inherited_globs: set[str],
+    ) -> None:
+        aliases = dict(inherited_aliases)
+        globs = set(inherited_globs)
+        uses, local_types = collect_scope_items(start, end)
+        for _ in range(len(uses) + 1):
+            changed = False
+            for u_start, u_end in uses:
+                if parse_use_into(tokens, groups, u_start, u_end, aliases, globs):
+                    changed = True
+            if not changed:
+                break
+
+        def referenced(r_start: int, r_end: int, reexport: bool, skip_decl_name: bool) -> set[str]:
+            found = set()
+            generic_params: set[str] = set()
+            if skip_decl_name:
+                # Collect generic type params declared on the item so glob imports don't misattribute T/U/etc.
+                angle_depth = 0
+                for i in range(r_start, r_end):
+                    if tokens[i] == "<":
+                        angle_depth += 1
+                    elif tokens[i] == ">" and angle_depth and tokens[i - 1] != "-":
+                        angle_depth -= 1
+                    elif angle_depth == 1 and tokens[i].isidentifier() and tokens[i][0].isupper():
+                        if tokens[i - 1] in {"<", ","}:
+                            generic_params.add(tokens[i])
+            for idx in range(r_start, r_end):
+                name = tokens[idx]
+                if name in aliases:
+                    dependency, module = aliases[name]
+                    if dependency in PRIVATE_API_DEPENDENCIES and (
+                        reexport or not module or tokens[idx + 1:idx + 2] == ["::"]
+                    ):
+                        found.add(dependency)
+                    continue
+                if name in PRIVATE_API_DEPENDENCIES and (
+                    reexport or tokens[idx + 1:idx + 2] == ["::"]
+                ):
+                    found.add(name)
+                    continue
+                if (
+                    globs
+                    and not reexport
+                    and idx > r_start + (1 if skip_decl_name else 0)
+                    and name.isidentifier()
+                    and name[0].isupper()
+                    and name not in RUST_PRELUDE_TYPES
+                    and name not in local_types
+                    and name not in generic_params
+                    and tokens[idx - 1:idx] != ["::"]
+                    and tokens[idx + 1:idx + 2] != ["::"]
+                ):
+                    found.update(globs)
+            return found
+
+        def declaration(d_start: int) -> tuple[int, set[str]]:
+            kind = tokens[d_start]
+            reexport = kind == "use" or tokens[d_start:d_start + 2] == ["extern", "crate"]
+            stops = {";", "}"} if reexport else {"{", "}", ";", ",", ")"}
+            if kind in {"struct", "union"}:
+                stops.add("(")  # Tuple fields have their own visibility.
+            if kind in {"const", "static"} and tokens[d_start + 1:d_start + 2] != ["fn"]:
+                stops.add("=")
+            d_end = rust_decl_end(tokens, groups, d_start, stops)
+            skip_name = kind in {"struct", "enum", "trait", "type", "union", "fn", "const", "static", "mod"}
+            found = referenced(d_start, d_end, reexport, skip_name)
+            if d_end in groups and kind == "enum":
+                found.update(referenced(d_end + 1, groups[d_end], False, False))
+            if d_end in groups and kind == "trait":
+                t_idx = d_end + 1
+                while t_idx < groups[d_end]:
+                    if tokens[t_idx] in {"fn", "type", "const"}:
+                        t_idx, dependencies = declaration(t_idx)
+                        found.update(dependencies)
+                    t_idx = groups.get(t_idx, t_idx) + 1
+            return d_end, found
+
+        index = start
+        while index < end:
+            tok = tokens[index]
+            if tok == "#" and tokens[index + 1:index + 2] in (["["], ["!"]):
+                bracket = index + 1 if tokens[index + 1] == "[" else index + 2
+                index = groups.get(bracket, bracket) + 1
+                continue
+            is_pub, head = is_public_vis(index)
+            if head >= end:
+                break
+            kind = tokens[head]
+            if kind == "mod":
+                stop = rust_decl_end(tokens, groups, head, {";", "{"})
+                if stop < end and tokens[stop] == "{" and stop in groups:
+                    # Inline `mod name { ... }` starts a fresh Rust module scope (no inherited imports).
+                    scan_scope(stop + 1, groups[stop], {}, set())
+                    index = groups[stop] + 1
+                else:
+                    index = stop + 1
+                continue
+            if is_pub:
+                d_end, dependencies = declaration(head)
+                for dependency in sorted(dependencies):
+                    hits.append((source.count("\n", 0, lexed[index][1]) + 1, dependency))
+                if kind in {"struct", "union"} and d_end < end and tokens[d_end] in {"{", "("} and d_end in groups:
+                    # Scan public fields inside struct/tuple definitions in the same module scope.
+                    f_idx = d_end + 1
+                    f_end = groups[d_end]
+                    while f_idx < f_end:
+                        f_pub, f_head = is_public_vis(f_idx)
+                        if f_pub and f_head < f_end:
+                            stop, f_deps = declaration(f_head)
+                            for dependency in sorted(f_deps):
+                                hits.append((source.count("\n", 0, lexed[f_idx][1]) + 1, dependency))
+                            f_idx = stop + 1
+                        else:
+                            f_idx = groups.get(f_idx, f_idx) + 1
+                    index = f_end + 1
+                elif d_end < end and tokens[d_end] == "{" and d_end in groups:
+                    index = groups[d_end] + 1
+                else:
+                    index = d_end + 1
+                continue
+            if kind in {"fn", "struct", "enum", "trait", "union", "impl"}:
+                stop = rust_decl_end(tokens, groups, head, {";", "{"})
+                if stop < end and tokens[stop] == "{" and stop in groups:
+                    index = groups[stop] + 1
+                else:
+                    index = stop + 1
+                continue
+            if kind == "use":
+                stop = rust_decl_end(tokens, groups, head + 1, {";", "}"})
+                index = stop + 1
+                continue
+            if index in groups:
+                # Recurse into macro invocations like `records! { ... }` preserving current module imports.
+                if tokens[index] == "{" and index > 0 and tokens[index - 1] == "!":
+                    scan_scope(index + 1, groups[index], aliases, globs)
+                index = groups[index] + 1
+            else:
+                index += 1
+
+    scan_scope(0, len(tokens), {}, set())
+    for hit in hits:
+        yield hit
 
 
 def check_public_dependency_types(sources: dict[Path, str], errors: list[str]) -> None:

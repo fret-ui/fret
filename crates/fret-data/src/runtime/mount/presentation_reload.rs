@@ -737,7 +737,7 @@ impl MountedBundle {
             if tree.kind(node.node).is_none() {
                 return Err(super::tree_error(fret_core::TreeError::MissingNode));
             }
-            if let Some(text) = &prepared_node.text {
+            if let Some(super::style::StagedEditorText::Public(text)) = &prepared_node.text {
                 let len = u32::try_from(text.len()).map_err(|_| rom::INVALID)?;
                 fret_core::runtime::StrRef::from_rom(0, len).ok_or(rom::INVALID)?;
             }

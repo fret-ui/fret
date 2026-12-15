@@ -19,7 +19,7 @@ use super::super::{
 };
 use super::{
     Cascade, Image, Inputs, PixelUnits, ProjectedBinding, Projection, PropKey, SkinCall,
-    collect_skins,
+    StagedEditorText, collect_skins,
     computed::{ComputedLengths, ComputedStyles},
     gates_pass, layout_direction,
     media::MediaProjection,
@@ -284,10 +284,28 @@ impl MountedBundle {
             tree.set_node_typography_reset(id, typography_reset);
             tree.project_node_typography(id, typography.metrics, typography.overrides);
             tree.set_node_text_paints(id, typography.stroke, typography.shadow);
-            if let Some(text) = text {
-                let reference = fret_core::runtime::StrRef::from_rom(0, text.len() as u32)
-                    .ok_or(rom::INVALID)?;
-                tree.set_node_text_from_str_ref(id, text.as_bytes(), reference);
+            match text {
+                Some(StagedEditorText::Public(text)) => {
+                    let reference = fret_core::runtime::StrRef::from_rom(0, text.len() as u32)
+                        .ok_or(rom::INVALID)?;
+                    tree.set_node_text_from_str_ref(id, text.as_bytes(), reference);
+                }
+                Some(StagedEditorText::Secret(text)) => {
+                    let (hash, changed) = paint::secret_editor_text_changed(
+                        tree,
+                        id,
+                        &text,
+                        node.projected_text_hash,
+                    );
+                    if changed {
+                        if paint::set_secret_editor_text(tree, id, &text)? {
+                            node.projected_text_hash = Some(hash);
+                        }
+                    } else {
+                        node.projected_text_hash = Some(hash);
+                    }
+                }
+                None => {}
             }
             if max_lines.is_some() || truncate {
                 tree.set_node_text_leaf_options(
@@ -352,7 +370,7 @@ impl MountedBundle {
         tree: &UiTree,
         store: &DataStore,
         scratch: &mut fret_core::runtime::FrameScratchBytes,
-    ) -> Result<smol_str::SmolStr, BundleError> {
+    ) -> Result<StagedEditorText, BundleError> {
         let node = &self.nodes[index];
         let mut reads = PropertyReads::new();
         let mut projection = Projection::new(node, self, tree, None, None, &mut reads, false);
@@ -1547,7 +1565,7 @@ pub(in crate::runtime::mount) struct PreparedNode {
     density: f32,
     computed: Option<Box<ComputedLengths>>,
     typography: typography::Typography,
-    pub(in crate::runtime::mount) text: Option<smol_str::SmolStr>,
+    pub(in crate::runtime::mount) text: Option<StagedEditorText>,
     properties: Vec<PropertySample>,
     gradient: bool,
     transform: Option<Transform2d>,
@@ -1727,44 +1745,59 @@ impl<'a> Projection<'a> {
             if node.secret {
                 self.sample_property(name, binding, input, node, None);
                 if !self.inspect_only
-                    && self.staged_text.is_none()
                     && node.defaults.editor.is_some()
                     && matches!(
                         binding.key,
                         PropKey::Builtin(BuiltinProp::Text | BuiltinProp::Value)
                     )
                 {
-                    let mut next_hash = self.projected_text_hash;
-                    vm::evaluate_in_with(bundle, binding.dag, input, tree, |result, tree| {
-                        let Some(resolved) = result
-                            .value()
-                            .as_secret_text()
-                            .and_then(|text| text.resolve(tree, bundle.text_bytes()))
-                        else {
-                            return Ok(());
-                        };
-                        let (hash, changed) = paint::secret_editor_text_changed(
-                            tree.tree(),
-                            node.node,
-                            resolved,
-                            node.projected_text_hash,
-                        );
-                        if changed {
-                            let owned = zeroize::Zeroizing::new(resolved.to_owned());
-                            if paint::set_secret_editor_text(
-                                tree.live().ok_or(rom::INVALID)?,
+                    if let Some(staged) = &mut self.staged_text {
+                        vm::evaluate_in_with(bundle, binding.dag, input, tree, |result, tree| {
+                            if let Some(resolved) = result
+                                .value()
+                                .as_secret_text()
+                                .and_then(|text| text.resolve(tree, bundle.text_bytes()))
+                            {
+                                *staged = Some(StagedEditorText::Secret(
+                                    fret_core::runtime::SecretScratch::from_str(resolved),
+                                ));
+                            }
+                            Ok::<(), BundleError>(())
+                        })
+                        .unwrap_or(Ok(()))?;
+                    } else {
+                        let mut next_hash = self.projected_text_hash;
+                        vm::evaluate_in_with(bundle, binding.dag, input, tree, |result, tree| {
+                            let Some(resolved) = result
+                                .value()
+                                .as_secret_text()
+                                .and_then(|text| text.resolve(tree, bundle.text_bytes()))
+                            else {
+                                return Ok(());
+                            };
+                            let (hash, changed) = paint::secret_editor_text_changed(
+                                tree.tree(),
                                 node.node,
-                                &owned,
-                            )? {
+                                resolved,
+                                node.projected_text_hash,
+                            );
+                            if changed {
+                                let owned = zeroize::Zeroizing::new(resolved.to_owned());
+                                if paint::set_secret_editor_text(
+                                    tree.live().ok_or(rom::INVALID)?,
+                                    node.node,
+                                    &owned,
+                                )? {
+                                    next_hash = Some(hash);
+                                }
+                            } else {
                                 next_hash = Some(hash);
                             }
-                        } else {
-                            next_hash = Some(hash);
-                        }
-                        Ok::<(), BundleError>(())
-                    })
-                    .unwrap_or(Ok(()))?;
-                    self.projected_text_hash = next_hash;
+                            Ok::<(), BundleError>(())
+                        })
+                        .unwrap_or(Ok(()))?;
+                        self.projected_text_hash = next_hash;
+                    }
                 }
             }
             return Ok(());
@@ -1811,7 +1844,7 @@ impl<'a> Projection<'a> {
             Err(_) => {
                 self.sample_property(name, binding, input, node, None);
                 if text_binding && let Some(staged) = &mut self.staged_text {
-                    *staged = Some(smol_str::SmolStr::default());
+                    *staged = Some(StagedEditorText::default());
                 } else if !self.inspect_only
                     && text_binding
                     && tree
@@ -1881,7 +1914,7 @@ impl<'a> Projection<'a> {
                     .as_text()
                     .and_then(|text| text.resolve(tree, bundle.text_bytes()))
                 {
-                    *staged = Some(text.into());
+                    *staged = Some(StagedEditorText::Public(text.into()));
                 } else if value.as_span().is_some() || value.span_count().is_some() {
                     return Err(rom::INVALID.into());
                 }

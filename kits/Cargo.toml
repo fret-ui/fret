@@ -47,8 +47,8 @@ fret-syntax = { version = "0.1.0", path = "../crates/fret-syntax" }
 fret-devtools = { version = "0.1.0", path = "../crates/fret-devtools" }
 fret-inspector = { version = "0.1.0", path = "../crates/fret-inspector" }
 fret-render = { version = "0.1.0", path = "../crates/fret-render" }
-fret-game = { path = "fret-game" }
-fret-graph = { path = "fret-graph" }
+fret-game = { version = "0.1.0", path = "fret-game" }
+fret-graph = { version = "0.1.0", path = "fret-graph" }
 fret-grid = { version = "0.1.0", path = "fret-grid" }
 fret-table = { version = "0.1.0", path = "fret-table" }
 fret-test = { version = "0.1.0", path = "fret-test", default-features = false }

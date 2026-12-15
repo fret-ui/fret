@@ -176,30 +176,110 @@ impl CachedLeafText {
     }
 
     pub(crate) fn store(&mut self, next: &str) -> bool {
-        let mut new = String::new();
-        let text = self.text.as_mut().unwrap_or(&mut new);
-        if text
-            .try_reserve(next.len().saturating_sub(text.len()))
-            .is_err()
-        {
+        if let Some(existing) = &mut self.text {
+            if next.len() <= existing.capacity() {
+                existing.zeroize();
+                existing.push_str(next);
+                return true;
+            }
+            let mut replacement = String::new();
+            if replacement.try_reserve_exact(next.len()).is_err() {
+                return false;
+            }
+            replacement.push_str(next);
+            let old = std::mem::replace(existing, replacement);
+            zeroize_owned_string(old);
+            return true;
+        }
+        let mut replacement = String::new();
+        if replacement.try_reserve_exact(next.len()).is_err() {
             return false;
         }
-        text.zeroize();
-        text.push_str(next);
-        if self.text.is_none() {
-            self.text = Some(new);
-        }
+        replacement.push_str(next);
+        self.text = Some(replacement);
         true
+    }
+}
+
+fn zeroize_owned_string(text: String) {
+    let mut bytes = text.into_bytes();
+    let cap = bytes.capacity();
+    bytes.resize(cap, 0);
+    bytes.as_mut_slice().zeroize();
+}
+
+/// Owned temporary UTF-8 buffer whose full heap capacity (`0..capacity()`) is
+/// zeroized on drop and before any growth reallocation.
+#[derive(Default)]
+pub struct SecretScratch(String);
+
+impl SecretScratch {
+    /// Creates an empty scratch buffer with at least `capacity` bytes reserved.
+    #[must_use]
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self(String::with_capacity(capacity))
+    }
+
+    /// Creates a scratch buffer initialized with a copy of `text`.
+    #[must_use]
+    pub fn from_str(text: &str) -> Self {
+        let mut out = Self::with_capacity(text.len());
+        out.push_str(text);
+        out
+    }
+
+    /// Appends one Unicode scalar value, scrubbing any replaced allocation if it grows.
+    pub fn push(&mut self, ch: char) {
+        let mut encoded = [0u8; 4];
+        self.push_str(ch.encode_utf8(&mut encoded));
+    }
+
+    /// Appends a string slice, scrubbing any replaced allocation if it grows.
+    pub fn push_str(&mut self, text: &str) {
+        if self.0.len().saturating_add(text.len()) > self.0.capacity() {
+            let mut replacement =
+                String::with_capacity(self.0.len().saturating_add(text.len()).max(16));
+            replacement.push_str(&self.0);
+            replacement.push_str(text);
+            let old = std::mem::replace(&mut self.0, replacement);
+            zeroize_owned_string(old);
+        } else {
+            self.0.push_str(text);
+        }
+    }
+
+    /// Returns the buffered text slice.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl std::ops::Deref for SecretScratch {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_str()
+    }
+}
+
+impl std::fmt::Debug for SecretScratch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretScratch([REDACTED])")
+    }
+}
+
+impl Drop for SecretScratch {
+    fn drop(&mut self) {
+        let owned = std::mem::take(&mut self.0);
+        zeroize_owned_string(owned);
     }
 }
 
 impl Drop for CachedLeafText {
     fn drop(&mut self) {
         if let Some(text) = self.text.take() {
-            let mut bytes = text.into_bytes();
-            let cap = bytes.capacity();
-            bytes.resize(cap, 0);
-            bytes.as_mut_slice().zeroize();
+            zeroize_owned_string(text);
         }
     }
 }
