@@ -5,7 +5,7 @@ use fret_core::{
 use fret_data::{PathId, UiValue, WriterAuthority, expr::VectorChannel};
 use smol_str::SmolStr;
 
-use crate::{ControlId, ControlState, controls::drag_number::Scrub};
+use crate::{ControlId, ControlState, runtime::drag_number::Scrub};
 
 /// Identifies an edit across its preview, commit, and host receipt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

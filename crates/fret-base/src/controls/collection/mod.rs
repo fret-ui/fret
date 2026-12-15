@@ -5,8 +5,10 @@ mod parts;
 mod popup;
 mod projection;
 mod selection;
+mod virtual_item;
 mod virtual_window;
 
+use crate::controls::props::TypedProps;
 use std::{iter::successors, ops::Range, sync::Arc};
 
 use fret_core::{
@@ -46,6 +48,7 @@ pub(super) use selection::{
     repair_selection_endpoints, row_keys, same_selection, sync_selection_readback,
 };
 use selection::{OptionChoice, OptionItem, OptionsTopology, is_row_key, key_text, without_key};
+pub use virtual_item::{CachedEligibility, VirtualFocusAnchor};
 use virtual_window::Row;
 
 pub(crate) const OPTION: PartId = PartId("option");
@@ -553,19 +556,19 @@ impl Collection {
         }
     }
 
-    pub(crate) fn configure(&mut self, prop: impl Fn(&str) -> UiValue) {
-        let filter_locally = prop("local-filter").as_bool().unwrap_or(true);
+    pub(crate) fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
+        let filter_locally = prop.bool("local-filter", true);
         if self.filter_locally != filter_locally {
             self.filter_locally = filter_locally;
             self.filter_options();
         }
-        self.loading = prop("loading").as_bool().unwrap_or(false);
+        self.loading = prop.bool("loading", false);
         self.multiple = matches!(
             self.kind,
             ControlKind::Listbox | ControlKind::Select | ControlKind::Combobox
-        ) && prop("multiple") == UiValue::Bool(true);
+        ) && prop.bool("multiple", false);
         self.close_on_select = if self.kind == ControlKind::Select || self.multi_combobox() {
-            prop("close-on-select").as_bool().unwrap_or(!self.multiple)
+            prop.bool("close-on-select", !self.multiple)
         } else {
             self.popup() && !self.multiple
         };
@@ -581,26 +584,19 @@ impl Collection {
             self.focus.clear_cursors();
         }
         if self.popup() {
-            self.authored_open = prop("open").as_bool();
+            self.authored_open = prop.opt_bool("open");
         }
-        self.placement_gap =
-            crate::controls::drag_number::length_px_or_scalar(&prop("placement-gap"))
-                .map(|gap| gap as f32)
-                .filter(|gap| gap.is_finite())
-                .map_or(4.0, |gap| gap.max(0.0));
+        self.placement_gap = prop.pixels("placement-gap").map_or(4.0, |gap| gap.max(0.0));
         if self.palette() {
-            let query = prop("query").as_str().map(SmolStr::new);
+            let query = prop.smol_str("query");
             if query != self.bound_query {
                 self.query_read_pending = query.is_some();
                 self.bound_query = query;
             }
-            self.embedded = prop("presentation").as_str() == Some("embedded");
-            self.placement_inset = pixels(prop("placement-inset"));
-            self.scrim_color = match prop("scrim-color") {
-                UiValue::Color(color) => Some(color),
-                _ => None,
-            };
-            self.backdrop_blur = pixels(prop("backdrop-blur"));
+            self.embedded = prop.smol_str("presentation").as_deref() == Some("embedded");
+            self.placement_inset = prop.pixels("placement-inset").unwrap_or_default();
+            self.scrim_color = prop.color("scrim-color");
+            self.backdrop_blur = prop.pixels("backdrop-blur").unwrap_or_default();
         }
     }
 
@@ -627,13 +623,6 @@ impl Collection {
             ControlKind::Select => self.parts.trigger,
             _ => self.parts.input,
         }
-    }
-}
-
-fn pixels(value: UiValue) -> f32 {
-    match value {
-        UiValue::Length(fret_core::layout::Length::Px(value)) => value,
-        value => value.as_f64().unwrap_or_default() as f32,
     }
 }
 

@@ -5,7 +5,7 @@ use fret_core::{
     ItemEligibility, KeyCode, NavDirection, NodeId, PointerButton, PseudoState, SeatId, UiTree,
     WakeReason,
     behaviors::{Interaction, KeepLifecycle, selection::LinearNavDelegate},
-    input::TransactionId,
+    input::{InputDeviceId, TransactionId},
     semantics::Orientation,
     text::TextLayoutCache,
 };
@@ -19,7 +19,7 @@ use fret_data::{
 };
 use smallvec::SmallVec;
 
-use super::{BaseRuntime, ControlMount, RoutedInput, within};
+use super::{BaseRuntime, ControlMount, PointerContact, RoutedInput, within};
 use crate::{
     ControlId, ControlState, DraftPhase, EditKey, EditOrigin, EditProposal, ReadPort, RowKey,
     ValuePort,
@@ -46,6 +46,70 @@ pub(super) struct MiddleTabPress {
     pub(super) header: NodeId,
     pub(super) key: RowKey,
     lease: PointerLease,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct TabRuntime {
+    pub(super) tabs_count: usize,
+    pub(super) tabs_lifecycle: rustc_hash::FxHashSet<ControlId>,
+    tab_close_width_locks: rustc_hash::FxHashMap<ControlId, InputDeviceId>,
+    pub(super) tab_close_presses: rustc_hash::FxHashMap<(NodeId, PointerContact), MiddleTabPress>,
+}
+
+impl TabRuntime {
+    pub(super) fn retire_control(
+        &mut self,
+        tree: &mut UiTree,
+        id: ControlId,
+        control: &mut ControlState,
+        mode: super::LifecycleRetire,
+    ) {
+        let unmount = mode == super::LifecycleRetire::Unmount;
+        if unmount {
+            // Button activations also use the publication lifecycle queue.
+            self.tabs_lifecycle.remove(&id);
+        }
+        let Behavior::Tabs(tabs) = &mut control.behavior else {
+            return;
+        };
+        tabs.release_close_widths(tree);
+        self.tab_close_width_locks.remove(&id);
+        self.tab_close_presses
+            .retain(|_, press| press.control != id);
+        if unmount {
+            self.tabs_count -= 1;
+        }
+    }
+
+    pub(super) fn cleanup_surface(
+        &mut self,
+        tree: &mut UiTree,
+        controls: &mut slotmap::SlotMap<ControlId, ControlState>,
+        surface: NodeId,
+    ) {
+        self.tab_close_presses
+            .retain(|&(root, _), _| root != surface);
+        self.tab_close_width_locks.retain(|&id, _| {
+            let Some(control) = controls.get_mut(id) else {
+                return false;
+            };
+            let Behavior::Tabs(tabs) = &mut control.behavior else {
+                return false;
+            };
+            let Some(widths) = &tabs.close_widths else {
+                return false;
+            };
+            if widths.surface.node != surface {
+                return true;
+            }
+            tabs.release_close_widths(tree);
+            false
+        });
+    }
+
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
 }
 
 impl<'nodes, I> CollectionTopology<NodeId> for HeaderTopology<'nodes, I>
@@ -148,7 +212,7 @@ impl BaseRuntime {
         };
         let surface = input.surface;
         let contact = (surface, (device, pointer));
-        let previous = self.tab_close_presses.remove(&contact);
+        let previous = self.tabs.tab_close_presses.remove(&contact);
         let source = input.source();
         let seat = input.seat;
         if !down
@@ -190,7 +254,7 @@ impl BaseRuntime {
             ) else {
                 return false;
             };
-            self.tab_close_presses.insert(
+            self.tabs.tab_close_presses.insert(
                 contact,
                 MiddleTabPress {
                     control: id,
@@ -255,7 +319,8 @@ impl BaseRuntime {
                     }
                     tabs.lock_remaining_widths(input.tree, strip, target, pointer, point);
                     if tabs.close_widths.is_some() {
-                        self.tab_close_width_locks
+                        self.tabs
+                            .tab_close_width_locks
                             .entry(owner.control)
                             .or_insert(input.pointer_device);
                     }
@@ -352,30 +417,28 @@ impl BaseRuntime {
 
     pub(super) fn cleanup_tab_presses(&mut self, input: &mut RoutedInput<'_>) {
         self.update_tab_close_widths(input);
-        match *input.event {
-            InputEvent::PointerCancel { id }
-            | InputEvent::PointerLeave { id }
-            | InputEvent::PointerUp {
-                id,
-                button: fret_core::PointerButton::Middle,
-                ..
-            } => {
-                self.tab_close_presses
-                    .remove(&(input.surface, (input.pointer_device, id)));
-                input
-                    .tree
-                    .take_middle_click_for_device(input.surface, input.pointer_device, id);
-            }
-            InputEvent::WindowFocus(false) => {
-                self.tab_close_presses
-                    .retain(|&(surface, _), _| surface != input.surface);
-            }
-            _ => {}
+        if let InputEvent::PointerCancel { id }
+        | InputEvent::PointerLeave { id }
+        | InputEvent::PointerUp {
+            id,
+            button: fret_core::PointerButton::Middle,
+            ..
+        } = *input.event
+        {
+            self.tabs
+                .tab_close_presses
+                .remove(&(input.surface, (input.pointer_device, id)));
+            input
+                .tree
+                .take_middle_click_for_device(input.surface, input.pointer_device, id);
         }
     }
 
     fn update_tab_close_widths(&mut self, input: &mut RoutedInput<'_>) {
-        self.tab_close_width_locks.retain(|&id, device| {
+        if matches!(input.event, InputEvent::WindowFocus(false)) {
+            return;
+        }
+        self.tabs.tab_close_width_locks.retain(|&id, device| {
             let Some(control) = self.controls.get_mut(id) else {
                 return false;
             };
@@ -390,7 +453,6 @@ impl BaseRuntime {
             }
             let owns_pointer = *device == input.pointer_device;
             let keep = match *input.event {
-                InputEvent::WindowFocus(false) => false,
                 InputEvent::PointerLeave { id } | InputEvent::PointerCancel { id } => {
                     !owns_pointer || id != widths.pointer
                 }
@@ -412,7 +474,7 @@ impl BaseRuntime {
     }
 
     pub(super) fn release_tab_close_widths(&mut self, tree: &mut UiTree, id: ControlId) {
-        self.tab_close_width_locks.remove(&id);
+        self.tabs.tab_close_width_locks.remove(&id);
         if let Some(control) = self.controls.get_mut(id)
             && let Behavior::Tabs(tabs) = &mut control.behavior
         {
@@ -429,6 +491,7 @@ impl BaseRuntime {
             return;
         };
         let locked: SmallVec<[_; 4]> = self
+            .tabs
             .tab_close_width_locks
             .keys()
             .copied()
@@ -451,7 +514,7 @@ impl BaseRuntime {
                 .is_some_and(|owner| owner.control == id && owner.part == TAB)
         });
         if tabs.close_widths.is_none() {
-            self.tab_close_width_locks.remove(&id);
+            self.tabs.tab_close_width_locks.remove(&id);
         }
     }
 
@@ -635,7 +698,7 @@ impl BaseRuntime {
     }
 
     pub(super) fn sync_tabs(&mut self, tree: &mut UiTree, id: ControlId) {
-        if self.tab_close_width_locks.contains_key(&id) {
+        if self.tabs.tab_close_width_locks.contains_key(&id) {
             self.reconcile_tab_close_widths(tree, id);
         }
         let control = &mut self.controls[id];
@@ -786,7 +849,7 @@ impl BaseRuntime {
             self.indicators.remove(&id);
             self.timed.remove(&id);
         }
-        self.tabs_lifecycle.insert(id);
+        self.tabs.tabs_lifecycle.insert(id);
     }
 
     fn propose_tabs_value(
@@ -834,8 +897,6 @@ impl BaseRuntime {
     ) -> Option<EditKey> {
         let control = &self.controls[id];
         let route = control.port.route_for(authority)?;
-        let root = control.root;
-        let revision = control.observed_revision;
         if !control.writable()
             || !control.accepts_edit(proposal.value())
             || !tree.can_interact_for_seat(
@@ -847,65 +908,76 @@ impl BaseRuntime {
         {
             return None;
         }
-        let reason = proposal.reason;
-        self.cancel_edit_for_changed_target(tree, id, origin.target, reason);
-        let key = self.begin_edit(tree, id, origin, reason)?;
-        self.preview_edit(tree, id, proposal)?;
-        let value = self.controls[id].draft_value()?.clone();
-        let draft = self.controls[id].draft.as_mut()?;
-        draft.writer = Some(authority);
-        let mode = draft.edit_mode(&value);
-        let submitted = match route {
-            WriteRoute::LocalPath(path) | WriteRoute::HostPath(path) => {
-                let (path, channel) =
-                    vector.map_or((path, None), |(base, channel)| (base, Some(channel)));
-                let needs_lease = matches!(authority, WriterAuthority::MountedLocalPath(_));
-                if needs_lease && draft.host_target.is_none() {
-                    draft.address_revision = revision;
-                    let baseline = draft.session.baseline().cloned().unwrap_or_default();
-                    let begin =
-                        draft.proposal(tree, EditPhase::Begin, EditMode::Absolute(baseline));
-                    if tree.queue_path_proposal(
-                        draft.control_occupant,
-                        path,
-                        channel,
-                        origin.source,
-                        begin,
-                        false,
-                    ) {
-                        draft.host_target = Some((path, channel));
+        self.cancel_edit_for_changed_target(tree, id, origin.target, proposal.reason);
+        self.commit_atomic_edit_using(
+            tree,
+            id,
+            origin,
+            proposal,
+            |_, _, _, _| {},
+            |runtime, tree, key| {
+                let control = &mut runtime.controls[id];
+                let root = control.root;
+                let revision = control.observed_revision;
+                let value = control.draft_value()?.clone();
+                let draft = control.draft.as_mut()?;
+                draft.writer = Some(authority);
+                let mode = draft.edit_mode(&value);
+                let submitted = match route {
+                    WriteRoute::LocalPath(path) | WriteRoute::HostPath(path) => {
+                        let (path, channel) =
+                            vector.map_or((path, None), |(base, channel)| (base, Some(channel)));
+                        let needs_lease = matches!(authority, WriterAuthority::MountedLocalPath(_));
+                        if needs_lease && draft.host_target.is_none() {
+                            draft.address_revision = revision;
+                            let baseline = draft.session.baseline().cloned().unwrap_or_default();
+                            let begin = draft.proposal(
+                                tree,
+                                EditPhase::Begin,
+                                EditMode::Absolute(baseline),
+                            );
+                            if tree.queue_path_proposal(
+                                draft.control_occupant,
+                                path,
+                                channel,
+                                origin.source,
+                                begin,
+                                false,
+                            ) {
+                                draft.host_target = Some((path, channel));
+                            }
+                        }
+                        (!needs_lease || draft.host_target == Some((path, channel)))
+                            && tree.queue_path_proposal(
+                                draft.control_occupant,
+                                path,
+                                channel,
+                                origin.source,
+                                draft.proposal(tree, EditPhase::Commit, mode),
+                                draft.host_target.is_some(),
+                            )
                     }
-                }
-                (!needs_lease || draft.host_target == Some((path, channel)))
-                    && tree.queue_path_proposal(
-                        draft.control_occupant,
-                        path,
-                        channel,
-                        origin.source,
+                    _ => route.dispatch_proposal(
+                        tree,
+                        root,
+                        fret_core::input::AuthoredEventInput {
+                            payload: Some(value),
+                            source_kind: origin.source,
+                            seat: origin.seat,
+                            surface: draft.surface,
+                            tx: TransactionId(key.tx),
+                            point: None,
+                            command_context: None,
+                        },
                         draft.proposal(tree, EditPhase::Commit, mode),
-                        draft.host_target.is_some(),
-                    )
-            }
-            _ => route.dispatch_proposal(
-                tree,
-                root,
-                fret_core::input::AuthoredEventInput {
-                    payload: Some(value),
-                    source_kind: origin.source,
-                    seat: origin.seat,
-                    surface: draft.surface,
-                    tx: TransactionId(key.tx),
-                    point: None,
-                    command_context: None,
-                },
-                draft.proposal(tree, EditPhase::Commit, mode),
-            ),
-        };
-        if !submitted {
-            self.cancel_edit(tree, id, false, reason);
-            return None;
-        }
-        self.mark_submitted(tree, id)
+                    ),
+                };
+                if !submitted {
+                    return None;
+                }
+                runtime.mark_submitted(tree, id)
+            },
+        )
     }
 
     pub(super) fn stage_tabs_candidate<'candidate>(
@@ -1018,7 +1090,7 @@ impl BaseRuntime {
         store: &mut DataStore,
         structure_published: bool,
     ) {
-        let mut pending = std::mem::take(&mut self.tabs_lifecycle);
+        let mut pending = std::mem::take(&mut self.tabs.tabs_lifecycle);
         pending.retain(|&id| {
             let Some(control) = self.controls.get_mut(id) else {
                 return false;
@@ -1054,11 +1126,11 @@ impl BaseRuntime {
             }
             !structure_published && tabs.lifecycle == KeepLifecycle::Destroy
         });
-        self.tabs_lifecycle = pending;
+        self.tabs.tabs_lifecycle = pending;
     }
 
     pub(super) fn sync_changed_tab_panels(&self, tree: &mut UiTree, delta: &MountDelta) {
-        if self.tabs_count == 0 {
+        if self.tabs.tabs_count == 0 {
             return;
         }
         let mut panels = rustc_hash::FxHashSet::default();
@@ -1120,7 +1192,7 @@ impl BaseRuntime {
         self.sync_tooltip_truncation(tree, text);
         self.floating.refresh(tree);
         self.sync_overlay_anchors(tree, None);
-        let locked: SmallVec<[_; 4]> = self.tab_close_width_locks.keys().copied().collect();
+        let locked: SmallVec<[_; 4]> = self.tabs.tab_close_width_locks.keys().copied().collect();
         for id in locked {
             if matches!(&self.controls[id].behavior, Behavior::Tabs(tabs)
                 if tabs.close_widths.as_ref().is_some_and(|widths| widths.contains(tree, widths.point)))

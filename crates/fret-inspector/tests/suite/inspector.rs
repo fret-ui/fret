@@ -15,6 +15,7 @@ use fret_data::{
     patch::{MountOptions, MountedBlueprint},
     reflect::{KeyframeAddress, map_entry_path},
 };
+use fret_inspector::HistorySink;
 use fret_inspector::{
     Consensus, DocumentEdit, DocumentId, EditHistory, FieldKindId, FieldWidget, FieldWidgetKind,
     GroupId, InspectorAction, InspectorController, InspectorModel, InspectorParts, InspectorPin,
@@ -457,7 +458,7 @@ fn rejected_canvas_gestures_keep_the_live_drafts_and_begin_snapshots() {
 
     let before = ["curve", "ramp"].map(|path| ui.entries.0[&target(A)].values[path].clone());
     let mut sink = ReflectedSink(&mut ui.entries);
-    let mut recording = history.recording(&mut sink);
+    let mut recording = HistorySink::new(&mut history, &mut sink);
     let mut other_curve = BezierCurve::new(0.0..=1.0, 0.0..=1.0).unwrap();
     other_curve.restore(&curve_baseline);
     assert!(other_curve.begin_gesture());
@@ -876,7 +877,7 @@ component FlatNumber(inout! value: Number?, row_id: String) wraps headless::Drag
                 &ui.store,
                 &ui.mount,
                 published,
-                &mut history.recording(&mut ReflectedSink(&mut ui.entries)),
+                &mut HistorySink::new(&mut history, &mut ReflectedSink(&mut ui.entries)),
             );
             if phase == EditPhase::Commit {
                 assert!(
@@ -1349,7 +1350,7 @@ fn favorite_rows_share_drafts_permissions_and_history_with_canonical_rows() {
             &ui.store,
             &ui.mount,
             &action,
-            &mut history.recording(&mut ReflectedSink(&mut ui.entries)),
+            &mut HistorySink::new(history, &mut ReflectedSink(&mut ui.entries)),
         )
     };
     let assert_same_view = |ui: &Harness| {
@@ -1857,7 +1858,7 @@ fn consensus_keeps_null_distinct_and_reports_per_axis_keyframes_and_inheritance(
     ui.inspector
         .revert_override(
             "weight",
-            &mut history.recording(&mut ReflectedSink(&mut ui.entries)),
+            &mut HistorySink::new(&mut history, &mut ReflectedSink(&mut ui.entries)),
         )
         .unwrap();
     ui.refresh();
@@ -1905,7 +1906,7 @@ fn keyframe_history_replays_at_the_captured_frame_after_the_playhead_moves() {
     ui.inspector
         .toggle_keyframe(
             "weight",
-            &mut history.recording(&mut ReflectedSink(&mut ui.entries)),
+            &mut HistorySink::new(&mut history, &mut ReflectedSink(&mut ui.entries)),
         )
         .unwrap();
     let entry = ui.entries.0.get_mut(&target(A)).unwrap();
@@ -2028,7 +2029,7 @@ fn option_list_and_canvas_transactions_share_the_same_document_sink() {
                         .collect(),
                 )
             },
-            &mut curve_history.recording(&mut ReflectedSink(&mut ui.entries)),
+            &mut HistorySink::new(&mut curve_history, &mut ReflectedSink(&mut ui.entries)),
         )
         .unwrap()
         .unwrap();
@@ -2067,7 +2068,7 @@ fn option_list_and_canvas_transactions_share_the_same_document_sink() {
             &mut gradient,
             ramp_gesture,
             |ramp| UiValue::List(ramp.stops().iter().map(|stop| stop.color.into()).collect()),
-            &mut ramp_history.recording(&mut ReflectedSink(&mut ui.entries)),
+            &mut HistorySink::new(&mut ramp_history, &mut ReflectedSink(&mut ui.entries)),
         )
         .unwrap()
         .unwrap();

@@ -311,7 +311,7 @@ reports `Consensus<T>` independently from edit eligibility. `InspectorController
 groups `Begin`, `Live`, `Commit`, and `Cancel` by gesture and submits stable target
 IDs to a host `TransactionSink`. The sink applies an edit atomically and returns
 canonical values, or returns a `WriteRejection` that preserves the draft.
-`EditHistory::recording` records accepted, nonempty edits. [Edit settlement ADR](adr/0011-host-settled-edits.md) | [Headless controls ADR](adr/0012-skin-agnostic-controls.md)
+`HistorySink::new(&mut history, &mut sink)` records accepted, nonempty edits in Core's `EditHistory`. [Edit settlement ADR](adr/0011-host-settled-edits.md) | [Headless controls ADR](adr/0012-skin-agnostic-controls.md)
 
 ## Contract 3: Unified Input, Cues, Semantics & Dock Host (`fret-core`, `fret-a11y`, `fret-host`)
 
@@ -327,7 +327,7 @@ canonical values, or returns a `WriteRejection` that preserves the draft.
 - `UiTree::dispatch` routes pointer, keyboard, gamepad, and IME input under
   `DispatchOptions` and returns `InputResponse`. `NodeEligibility` applies reachability,
   modal, focus, and read-only rules. `AlphaMaskHitFilter` admits opaque sprite points
-  for screen and ray hits. `capture_edit_pointer` ties capture and pointer-lock
+  for screen and ray hits. `capture_pointer(CaptureRequest::edit(spec))` ties capture and pointer-lock
   lifetime to edit eligibility. Read-only text retains selection and copy.
 - A container with `overscroll: .contain` stops chaining at the edge of an axis
   with positive scroll range. Zero-overflow axes pass the delta along the hit

@@ -1,0 +1,161 @@
+use std::time::Duration;
+
+use fret_core::{layout::Length, semantics::Orientation};
+use fret_data::UiValue;
+use fret_render::Color;
+use smol_str::SmolStr;
+
+/// Reads evaluated controller props using the same conversions across control families.
+pub(crate) struct TypedProps<F>(F);
+
+impl<F: Fn(&str) -> UiValue> TypedProps<F> {
+    pub(crate) fn new(read: F) -> Self {
+        Self(read)
+    }
+
+    pub(crate) fn raw(&self, name: &str) -> UiValue {
+        (self.0)(name)
+    }
+
+    pub(crate) fn bool(&self, name: &str, default: bool) -> bool {
+        self.opt_bool(name).unwrap_or(default)
+    }
+
+    pub(crate) fn opt_bool(&self, name: &str) -> Option<bool> {
+        self.raw(name).as_bool()
+    }
+
+    pub(crate) fn i64(&self, name: &str) -> Option<i64> {
+        self.raw(name).as_i64()
+    }
+
+    pub(crate) fn finite_f64(&self, name: &str) -> Option<f64> {
+        scalar(&self.raw(name))
+    }
+
+    pub(crate) fn f64(&self, name: &str, default: f64) -> f64 {
+        self.finite_f64(name).unwrap_or(default)
+    }
+
+    pub(crate) fn f32(&self, name: &str) -> Option<f32> {
+        self.finite_f64(name).and_then(narrow_f32)
+    }
+
+    pub(crate) fn duration_ms(&self, name: &str) -> Option<Duration> {
+        Duration::try_from_secs_f64(self.finite_f64(name)? / 1000.0).ok()
+    }
+
+    /// Bounds the duration to the supplied maximum and uses the default for invalid input.
+    pub(crate) fn clamped_duration_ms(
+        &self,
+        name: &str,
+        default_ms: u64,
+        max: Duration,
+    ) -> Duration {
+        self.duration_ms(name)
+            .unwrap_or(Duration::from_millis(default_ms))
+            .min(max)
+    }
+
+    pub(crate) fn length_px_or_scalar(&self, name: &str) -> Option<f64> {
+        length_px_or_scalar(&self.raw(name))
+    }
+
+    pub(crate) fn pixels(&self, name: &str) -> Option<f32> {
+        self.length_px_or_scalar(name).and_then(narrow_f32)
+    }
+
+    pub(crate) fn nonnegative_pixels(&self, name: &str, default: f32) -> f32 {
+        self.pixels(name)
+            .filter(|value| *value >= 0.0)
+            .unwrap_or(default)
+    }
+
+    pub(crate) fn str<R>(&self, name: &str, parse: impl FnOnce(&str) -> R) -> Option<R> {
+        self.raw(name).as_str().map(parse)
+    }
+
+    pub(crate) fn smol_str(&self, name: &str) -> Option<SmolStr> {
+        self.raw(name).as_str().map(SmolStr::new)
+    }
+
+    pub(crate) fn vec2(&self, name: &str) -> Option<[f32; 2]> {
+        self.raw(name)
+            .as_vec2()
+            .filter(|point| point.iter().all(|v| v.is_finite()))
+    }
+
+    pub(crate) fn color(&self, name: &str) -> Option<Color> {
+        self.raw(name).as_color().filter(|color| {
+            [color.r, color.g, color.b, color.a]
+                .into_iter()
+                .all(f32::is_finite)
+        })
+    }
+
+    pub(crate) fn orientation(&self, name: &str, default: Orientation) -> Orientation {
+        self.str(name, |axis| match axis {
+            "vertical" => Orientation::Vertical,
+            "horizontal" => Orientation::Horizontal,
+            _ => default,
+        })
+        .unwrap_or(default)
+    }
+
+    // The v1 compiler can publish min and max as lengths.
+    pub(crate) fn numeric_bounds(&self) -> [Option<f64>; 2] {
+        [("minimum", "min"), ("maximum", "max")].map(|(name, fallback)| {
+            self.length_px_or_scalar(name)
+                .or_else(|| self.length_px_or_scalar(fallback))
+        })
+    }
+}
+
+pub(crate) fn scalar(value: &UiValue) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_i64().map(|value| value as f64))
+        .filter(|value| value.is_finite())
+}
+
+pub(crate) fn length_px_or_scalar(value: &UiValue) -> Option<f64> {
+    match *value {
+        UiValue::Length(Length::Px(value)) => value.is_finite().then_some(f64::from(value)),
+        _ => scalar(value),
+    }
+}
+
+fn narrow_f32(value: f64) -> Option<f32> {
+    let narrowed = value as f32;
+    narrowed.is_finite().then_some(narrowed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numeric_props_reject_nonfinite_values_and_narrowing_overflow() {
+        let props = TypedProps::new(|name: &str| match name {
+            "nan" => UiValue::F64(f64::NAN),
+            "overflow" => UiValue::F64(f64::MAX),
+            "pixel" => UiValue::Length(Length::Px(12.0)),
+            "infinite-pixel" => UiValue::Length(Length::Px(f32::INFINITY)),
+            "infinite-color" => {
+                UiValue::Color(Color::from_linear(0.0, 0.0, f32::NEG_INFINITY, 1.0))
+            }
+            "integer" => UiValue::I64(20),
+            _ => UiValue::Null,
+        });
+        assert_eq!(props.f64("nan", 1.0), 1.0);
+        assert_eq!(props.f32("overflow"), None);
+        assert_eq!(props.finite_f64("pixel"), None);
+        assert_eq!(props.pixels("pixel"), Some(12.0));
+        assert_eq!(props.pixels("infinite-pixel"), None);
+        assert_eq!(props.color("infinite-color"), None);
+        assert_eq!(
+            props.clamped_duration_ms("integer", 40, Duration::from_millis(5)),
+            Duration::from_millis(5)
+        );
+    }
+}

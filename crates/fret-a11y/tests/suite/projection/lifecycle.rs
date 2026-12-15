@@ -6,6 +6,7 @@ use fret_a11y::accesskit::{
     Action, ActionData, ActionRequest, Affine, Point, Role, ScrollHint, ScrollUnit, TreeId,
 };
 use fret_core::behaviors::{Layer, LayerKind};
+use fret_core::input::CaptureRequest;
 use fret_core::layout::{
     Display, LayoutDirection, LayoutPass, Length, Overflow, Position, ViewportMetrics,
 };
@@ -420,13 +421,13 @@ fn lifecycle_transitions_keep_input_paint_and_accessibility_in_sync() {
         );
         assert!(press.consumed);
         assert_eq!(tree.focused(), Some(editor));
-        assert!(tree.capture_edit_pointer(PointerCapture {
+        assert!(tree.capture_pointer(CaptureRequest::edit(PointerCapture {
             target: editor,
             id: mouse,
             button: PointerButton::Primary,
             pointer_lock: true,
             cancel_on_escape: true,
-        }));
+        })));
         assert_eq!(tree.take_pointer_lock_request(), Some(true));
         assert!(
             tree.dispatch(

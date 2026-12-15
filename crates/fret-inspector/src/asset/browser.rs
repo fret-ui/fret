@@ -1,6 +1,7 @@
 use std::{collections::HashMap, iter::successors, ops::Range, sync::Arc};
 
 use fret_base::{ScrollAlign, ScrollAnchor, SizeModel, VirtualAxis};
+use fret_core::input::CaptureRequest;
 use fret_core::{
     CollectionTopology, FocusMode, InputEvent, InputResponse, ItemEligibility, KeyCode, Modifiers,
     NavDirection, NodeId, OccupantId, PointerButton, PointerId, PseudoState, SeatId, SeatStamp,
@@ -656,13 +657,13 @@ impl Browser {
                 .viewport_bounds(tree)
                 .is_some_and(|bounds| bounds.contains(point[0], point[1]))
             || !target.is_some_and(|node| self.is_blank(tree, node))
-            || !tree.capture_pointer(PointerCapture {
+            || !tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
                 id,
                 target: self.root,
                 button: PointerButton::Primary,
                 pointer_lock: false,
                 cancel_on_escape: true,
-            })
+            }))
         {
             return false;
         }

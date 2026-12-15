@@ -3,6 +3,7 @@ use std::time::Duration;
 use fret_base::{
     BaseRuntime, ControlEvent, ControlId, ControlInput, EditKey, Toast, ToastTimer, WriteOutcome,
 };
+use fret_core::input::CaptureRequest;
 use fret_core::{
     ActiveInputDevice, ChangeSource, DispatchOptions, InputEvent, InputResponse, InputRoutePolicy,
     KeyCode, KeyStroke, Modifiers, NodeId, PointerButton, PointerId, PseudoState, SeatId, UiAction,
@@ -302,10 +303,9 @@ fn radial_pointer_up_cannot_use_a_replacement_capture_token() {
         .tree
         .controller_capture_token_for_device(InputDeviceId::DEFAULT, pointer)
         .unwrap();
-    assert!(
-        ui.tree
-            .capture_controller_edit_pointer_with_cursor(capture, PointerLockCursor::Visible)
-    );
+    assert!(ui.tree.capture_pointer(
+        CaptureRequest::controller_edit(capture).with_lock_cursor(PointerLockCursor::Visible)
+    ));
     assert_ne!(
         ui.tree
             .controller_capture_token_for_device(InputDeviceId::DEFAULT, pointer),

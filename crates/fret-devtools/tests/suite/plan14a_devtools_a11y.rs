@@ -1,5 +1,6 @@
 use std::{cell::Cell, sync::Arc};
 
+use fret_core::input::CaptureRequest;
 use fret_core::{
     ChangeSource, EventKind, FocusMode, InputEvent, KeyCode, KeyStroke, NodeId, NodeKind,
     NodeStyle, PointerButton, PointerId, UiTree,
@@ -349,17 +350,15 @@ fn pick_does_not_intercept_cancelling_a_secondary_capture() {
     let _ = scene
         .tree
         .dispatch(scene.root, secondary, Default::default());
-    assert!(
-        scene
-            .tree
-            .capture_pointer(fret_core::input::PointerCapture {
-                id,
-                target: scene.subject,
-                button: PointerButton::Secondary,
-                pointer_lock: false,
-                cancel_on_escape: false,
-            })
-    );
+    assert!(scene.tree.capture_pointer(CaptureRequest::pointer(
+        fret_core::input::PointerCapture {
+            id,
+            target: scene.subject,
+            button: PointerButton::Secondary,
+            pointer_lock: false,
+            cancel_on_escape: false,
+        }
+    )));
     let cancel = InputEvent::PointerCancel { id };
     assert!(!scene.input(cancel.clone()));
     let _ = scene.tree.dispatch(scene.root, cancel, Default::default());

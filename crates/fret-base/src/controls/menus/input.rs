@@ -126,19 +126,18 @@ impl BaseRuntime {
                 }
             }
             let reason = ChangeReason::Programmatic;
-            let key = self.begin_edit(tree, id, origin, reason)?;
-            if let Behavior::Menus(menu) = &mut self.controls[id].behavior {
-                menu.selected_close = selection.map(|selection| (key, checked, selection));
-            }
-            let proposal =
-                EditProposal::absolute(UiValue::Bool(checked), EditPhase::Commit, reason);
-            let submitted = self
-                .preview_edit(tree, id, proposal)
-                .and_then(|_| self.submit(tree, store, id));
-            if submitted.is_none() {
-                self.finish_menu_write(tree, key, false);
-            }
-            return submitted;
+            return self.commit_atomic_edit_with(
+                tree,
+                store,
+                id,
+                origin,
+                EditProposal::absolute(UiValue::Bool(checked), EditPhase::Commit, reason),
+                |runtime, _, key, _| {
+                    if let Behavior::Menus(menu) = &mut runtime.controls[id].behavior {
+                        menu.selected_close = selection.map(|selection| (key, checked, selection));
+                    }
+                },
+            );
         }
         if menu.kind == ControlKind::RadialMenu {
             let sector = if target == control.root {

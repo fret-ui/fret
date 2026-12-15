@@ -1,6 +1,7 @@
 //! Unified inventory/hotbar `slot_transfer` controller supporting mouse drag-drop and
 //! gamepad/keyboard pick-move-swap-cancel in a single headless state machine.
 
+use crate::controls::props::TypedProps;
 use std::sync::Arc;
 
 use fret_core::{
@@ -227,11 +228,11 @@ impl Default for SlotTransfer {
 }
 
 impl SlotTransfer {
-    pub(crate) fn configure(&mut self, prop: impl Fn(&str) -> UiValue) {
-        self.enabled = prop("enabled").as_bool().unwrap_or(true);
-        self.wrap = prop("wrap").as_bool().unwrap_or(true);
-        self.preview_rejected = prop("preview-rejected").as_bool().unwrap_or(false);
-        self.drop_rejected = prop("drop-rejected").as_bool().unwrap_or(false);
+    pub(crate) fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
+        self.enabled = prop.bool("enabled", true);
+        self.wrap = prop.bool("wrap", true);
+        self.preview_rejected = prop.bool("preview-rejected", false);
+        self.drop_rejected = prop.bool("drop-rejected", false);
     }
 
     pub(super) fn reset(&mut self, tree: &mut UiTree) {
@@ -652,7 +653,7 @@ impl SlotTransfer {
                 )
                 .filter(|drag| {
                     drag.has_capture(input.tree)
-                        && drag.gesture != input.gesture_before
+                        && drag.gesture() != input.gesture_before
                         && input
                             .tree
                             .input_route_policy_for_seat(surface, seat, slot_node)
@@ -730,7 +731,7 @@ impl SlotTransfer {
                                 drag.accepts_release(
                                     input.pointer_route(),
                                     input.capture_before,
-                                    drag.owner.node,
+                                    drag.owner().node,
                                 )
                             })
                     });

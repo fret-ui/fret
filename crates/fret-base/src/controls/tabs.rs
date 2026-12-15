@@ -1,3 +1,4 @@
+use crate::controls::props::TypedProps;
 use fret_core::behaviors::PanelPresence;
 
 use std::time::Duration;
@@ -369,22 +370,20 @@ pub(crate) fn step(
 }
 
 impl Tabs {
-    pub fn configure(&mut self, prop: impl Fn(&str) -> UiValue) {
-        self.orientation = if prop("orientation").as_str() == Some("vertical") {
-            Orientation::Vertical
-        } else {
-            Orientation::Horizontal
-        };
-        self.automatic = prop("activation").as_str() != Some("manual");
-        self.recent_fallback = prop("selection-fallback").as_str() == Some("recent");
-        self.lock_close_width = prop("lock-close-width").as_bool() == Some(true);
-        self.lifecycle = match prop("keep-lifecycle").as_str() {
+    pub fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
+        self.orientation = prop.orientation("orientation", Orientation::Horizontal);
+        self.automatic = prop.smol_str("activation").as_deref() != Some("manual");
+        self.recent_fallback = prop.smol_str("selection-fallback").as_deref() == Some("recent");
+        self.lock_close_width = prop.bool("lock-close-width", false);
+        self.lifecycle = match prop.smol_str("keep-lifecycle").as_deref() {
             Some("release") => KeepLifecycle::Release,
             Some("destroy") => KeepLifecycle::Destroy,
             _ => KeepLifecycle::Keep,
         };
-        self.indicator.transformed = prop("indicator-space").as_str() == Some("transformed");
-        self.indicator.duration = crate::runtime::duration_prop(&prop("indicator-duration"), 160);
+        self.indicator.transformed =
+            prop.smol_str("indicator-space").as_deref() == Some("transformed");
+        self.indicator.duration =
+            prop.clamped_duration_ms("indicator-duration", 160, Duration::MAX);
     }
 
     pub fn lock_remaining_widths(

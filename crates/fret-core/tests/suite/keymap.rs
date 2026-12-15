@@ -4,6 +4,7 @@ use std::sync::{
 };
 
 use fret_core::behaviors::{Layer, LayerKind};
+use fret_core::input::CaptureRequest;
 use fret_core::{
     ActionId, CommandAvailability, CommandDescriptor, ContextTag, EventKind, InputEvent,
     InputResponse, KeyBinding, KeyChord, KeyCode, KeyStroke, Modifiers, NodeId, NodeKind,
@@ -73,16 +74,18 @@ fn another_seats_capture_or_transfer_preserves_live_chords_and_their_timeout() {
             let _ = tree.advance_pointer_sequence(key, [20.0, 0.0], 2);
             assert!(tree.transfer_drag(key).is_some());
         } else {
-            assert!(tree.capture_pointer_for_device(
-                device,
-                PointerCapture {
-                    id: pointer,
-                    target: drag_target,
-                    button,
-                    pointer_lock: false,
-                    cancel_on_escape: false
-                },
-            ));
+            assert!(
+                tree.capture_pointer(
+                    CaptureRequest::pointer(PointerCapture {
+                        id: pointer,
+                        target: drag_target,
+                        button,
+                        pointer_lock: false,
+                        cancel_on_escape: false
+                    })
+                    .with_device(device)
+                )
+            );
             assert!(tree.transfer_pointer_capture_for_device(device, pointer, primary_target));
         }
 

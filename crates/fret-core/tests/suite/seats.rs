@@ -2,6 +2,7 @@ use fret_core::behaviors::{
     ControllerGlyphFamily, FocusRecovery, FocusScope, Layer, LayerKind, NavNeighbors, NavTarget,
     NavTrap,
 };
+use fret_core::input::CaptureRequest;
 use fret_core::input::{CueSpec, PointerCapture, PointerPhase};
 use fret_core::{
     ActionId, ActiveInputDevice, ChangeSource, CueId, CueTrigger, EventKind, HapticKind,
@@ -781,7 +782,7 @@ fn cancel_routes_to_the_requesting_seat_without_cancelling_primary_ime_or_captur
         pointer_lock: true,
         cancel_on_escape: true,
     };
-    assert!(tree.capture_pointer(capture));
+    assert!(tree.capture_pointer(CaptureRequest::pointer(capture)));
     assert_eq!(tree.take_pointer_lock_request(), Some(true));
     let response = tree.dispatch(root, cancel(P2), Default::default());
     assert!(response.consumed);
@@ -1028,8 +1029,8 @@ fn cancel_and_escape_only_release_pointer_captures_for_their_own_seat() {
         cancel_on_escape: true,
     };
 
-    assert!(tree.capture_pointer_for_device(p1_device, p1_capture));
-    assert!(tree.capture_pointer_for_device(p2_device, p2_capture));
+    assert!(tree.capture_pointer(CaptureRequest::pointer(p1_capture).with_device(p1_device)));
+    assert!(tree.capture_pointer(CaptureRequest::pointer(p2_capture).with_device(p2_device)));
 
     // P1's Escape releases only P1's capture; P2's capture survives intact.
     let _ = tree.dispatch(
@@ -1051,7 +1052,7 @@ fn cancel_and_escape_only_release_pointer_captures_for_their_own_seat() {
     );
 
     // Re-capture for P1; P2's Cancel releases only P2's capture.
-    assert!(tree.capture_pointer_for_device(p1_device, p1_capture));
+    assert!(tree.capture_pointer(CaptureRequest::pointer(p1_capture).with_device(p1_device)));
     let _ = tree.dispatch(
         root,
         InputEvent::Cancel {

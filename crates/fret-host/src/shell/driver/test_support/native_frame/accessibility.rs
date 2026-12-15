@@ -1,3 +1,4 @@
+use fret_core::input::CaptureRequest;
 use fret_core::layout::Length;
 use fret_core::text::TextLayoutCache;
 use fret_core::{InputEvent, NodeId, NodeKind, NodeStyle, PointerId, UiTree};
@@ -230,13 +231,16 @@ fn native_accesskit_waits_for_a_winning_touch_pan_before_coalescing() {
             .scroll_y()
     };
 
-    assert!(ui.tree.capture_pointer(PointerCapture {
-        id: PointerId::Mouse,
-        button: PointerButton::Primary,
-        target: viewport,
-        pointer_lock: false,
-        cancel_on_escape: false,
-    }));
+    assert!(
+        ui.tree
+            .capture_pointer(CaptureRequest::pointer(PointerCapture {
+                id: PointerId::Mouse,
+                button: PointerButton::Primary,
+                target: viewport,
+                pointer_lock: false,
+                cancel_on_escape: false,
+            }))
+    );
     assert!(ui.tree.set_scroll_offset(viewport, [0.0, 3.0]));
     assert_eq!(
         consumer.publish_at(&mut bridge, Some(&mut ui), coordinates, &mut text, at(5)),

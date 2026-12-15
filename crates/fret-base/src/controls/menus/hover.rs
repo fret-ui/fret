@@ -36,7 +36,7 @@ impl BaseRuntime {
         let contact = event.pointer_id().map(|id| (device, id));
         if let InputEvent::PointerMove { point, .. } = *event
             && let Some(contact) = contact
-            && let Some(press) = self.menu_bar_presses.get_mut(&(surface, contact))
+            && let Some(press) = self.menus.menu_bar_presses.get_mut(&(surface, contact))
             && press.holds_capture(tree)
         {
             press.armed |= press.moved(point);
@@ -45,6 +45,7 @@ impl BaseRuntime {
             event,
             InputEvent::Wheel { .. } | InputEvent::TrackpadScroll { .. }
         ) && self
+            .menus
             .menu_pointer_focus
             .0
             .iter()
@@ -59,13 +60,10 @@ impl BaseRuntime {
             event,
             InputEvent::KeyDown { .. } | InputEvent::Navigate { .. } | InputEvent::TextCommit(_)
         ) {
-            self.menu_pointer_focus
+            self.menus
+                .menu_pointer_focus
                 .0
                 .retain(|focus| !focus.on(surface, seat));
-        } else if matches!(event, InputEvent::WindowFocus(false)) {
-            self.menu_pointer_focus
-                .0
-                .retain(|focus| focus.surface != surface);
         }
         let invalid: SmallVec<[_; 4]> = self
             .active_edits
@@ -342,7 +340,7 @@ impl BaseRuntime {
     ) {
         let (device, pointer) = contact;
         let seat = tree.pointer_device_seat(device);
-        self.menu_pointer_focus.0.retain(|owner| {
+        self.menus.menu_pointer_focus.0.retain(|owner| {
             !(owner.on(surface, seat) && (hit.is_some() || owner.contact == contact))
         });
         let raw_hit = hit;
@@ -366,7 +364,7 @@ impl BaseRuntime {
             return;
         }
         if (child.is_none() || next.is_some()) && tree.set_focus_for_seat(surface, seat, target) {
-            self.menu_pointer_focus.0.push(MenuPointerFocus {
+            self.menus.menu_pointer_focus.0.push(MenuPointerFocus {
                 surface,
                 contact,
                 seat: tree.seat_stamp(seat),
@@ -560,7 +558,7 @@ impl BaseRuntime {
         scope: Option<(NodeId, SeatId)>,
     ) {
         let mut changed = SmallVec::<[_; 2]>::new();
-        self.menu_pointer_focus.0.retain(|owner| {
+        self.menus.menu_pointer_focus.0.retain(|owner| {
             if scope.is_some_and(|(surface, seat)| !owner.on(surface, seat)) {
                 return true;
             }
@@ -593,7 +591,8 @@ impl BaseRuntime {
         store: &mut DataStore,
     ) {
         self.reconcile_popup_presses(tree);
-        self.menu_pointer_focus
+        self.menus
+            .menu_pointer_focus
             .0
             .retain(|owner| tree.is_seat_stamp_live(owner.seat));
         let mut settled = false;
@@ -767,6 +766,7 @@ impl BaseRuntime {
             return None;
         }
         if self
+            .menus
             .menu_bar_presses
             .get(&(surface, contact))
             .is_some_and(|press| press.bar.is_some() && !press.armed && press.holds_capture(tree))
@@ -913,6 +913,20 @@ pub(super) struct MenuLeave {
 
 #[derive(Default, Debug)]
 pub(in crate::runtime) struct MenuPointerFocusTable(SmallVec<[MenuPointerFocus; 2]>);
+
+impl MenuPointerFocusTable {
+    pub(super) fn cleanup_surface(&mut self, surface: NodeId) {
+        self.0.retain(|focus| focus.surface != surface);
+    }
+
+    pub(super) fn retire_control(&mut self, control: &ControlState) {
+        self.0.retain(|focus| {
+            focus.hit.is_none_or(|hit| {
+                hit != control.root && !control.parts.iter().any(|part| part.node == hit)
+            })
+        });
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 struct MenuPointerFocus {

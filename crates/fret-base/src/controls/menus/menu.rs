@@ -190,7 +190,7 @@ impl BaseRuntime {
         tree: &UiTree,
         node: NodeId,
     ) -> Option<ControlId> {
-        let &id = self.wrapped_menu_triggers.get(&node)?;
+        let &id = self.menus.wrapped_menu_triggers.get(&node)?;
         let Behavior::Menus(menu) = &self.controls.get(id)?.behavior else {
             return None;
         };
@@ -208,10 +208,10 @@ impl BaseRuntime {
     }
 
     fn clear_wrapped_menu_trigger(&mut self, tree: &mut UiTree, id: ControlId, old: OccupantId) {
-        if self.wrapped_menu_triggers.get(&old.node) != Some(&id) {
+        if self.menus.wrapped_menu_triggers.get(&old.node) != Some(&id) {
             return;
         }
-        self.wrapped_menu_triggers.remove(&old.node);
+        self.menus.wrapped_menu_triggers.remove(&old.node);
         if !old.is_live_in(tree) {
             return;
         }
@@ -376,7 +376,7 @@ impl BaseRuntime {
                 self.clear_wrapped_menu_trigger(tree, id, previous);
             }
             if let Some(node) = wrapped {
-                self.wrapped_menu_triggers.insert(node, id);
+                self.menus.wrapped_menu_triggers.insert(node, id);
             }
         }
         let control = &self.controls[id];
@@ -464,6 +464,7 @@ impl BaseRuntime {
             let _ = node.edit_style(|style| style.direction = direction);
         }
         let held: SmallVec<[_; 1]> = self
+            .menus
             .menu_bar_presses
             .iter()
             .filter_map(|(&(root, contact), press)| {
@@ -654,7 +655,7 @@ impl BaseRuntime {
             self.capture_menu_panel(tree, owner, id, content, surface, &held);
         }
         if let Some(close) = delegated_close {
-            self.delegated_menu_closes.push(MenuSwitch(close));
+            self.menus.delegated_menu_closes.push(MenuSwitch(close));
         }
         if let Some(projector) = &self.projector {
             let control = &self.controls[id];
@@ -830,7 +831,7 @@ impl BaseRuntime {
         }
         for id in descendants.into_iter().rev() {
             if let Some(close) = self.take_delegated_menu_close(tree, id, accepted_close) {
-                self.delegated_menu_closes.push(MenuSwitch(close));
+                self.menus.delegated_menu_closes.push(MenuSwitch(close));
             }
             if let Behavior::Menus(menu) = &mut self.controls[id].behavior {
                 menu.closing = false;
@@ -863,7 +864,6 @@ impl BaseRuntime {
         mode: LifecycleRetire,
     ) {
         self.anchored_overlays.remove(&id);
-        self.unregister_menu_radio(tree, id);
         let control = &self.controls[id];
         let Behavior::Menus(menu) = &control.behavior else {
             return;
@@ -894,28 +894,15 @@ impl BaseRuntime {
             self.floating.unregister(tree, layer);
         }
         if let Some(session) = menu.pointer.take() {
-            self.radials.remove(&session.contact);
             session.release(tree, root);
         }
         if let Some(hold) = menu.context_hold.take() {
             hold.cancel(tree);
         }
-        self.menu_bar_presses.retain(|_, press| {
-            if press.bar != Some(id)
-                && press.menu != id
-                && press.panel.is_none_or(|(owner, _)| owner != id)
-            {
-                return true;
-            }
-            press.lease.release(tree);
-            false
-        });
-        self.radial_aims.retain(|_, active| {
-            active.retain(|owner| *owner != id);
-            !active.is_empty()
-        });
         menu.typeahead.clear();
-        if reset {
+        let radio = self.menus.retire_control(tree, id, &mut self.controls);
+        self.finish_radio_retirement(tree, radio);
+        if reset && let Behavior::Menus(menu) = &mut self.controls[id].behavior {
             let mut next = Menus::new(menu.kind);
             next.layer = retained_exit;
             next.children = std::mem::take(&mut menu.children);
@@ -1036,8 +1023,9 @@ impl BaseRuntime {
             },
             |close| close.reason,
         );
-        let Some(key) = self.begin_edit(
+        let submitted = self.commit_atomic_edit_with(
             tree,
+            store,
             id,
             crate::EditOrigin {
                 target: intent.target,
@@ -1045,60 +1033,55 @@ impl BaseRuntime {
                 seat: intent.seat,
                 source: intent.source,
             },
-            reason,
-        ) else {
-            if let Some(close) = intent.completion.take() {
-                self.abort_menu_close(tree, close);
-            }
-            return None;
-        };
-        let owner = owner.map(|owner| {
-            let group = &mut self.controls[owner];
-            if let Behavior::Menus(menu) = &mut group.behavior {
-                menu.active_child = Some(id);
-            }
-            (owner, tree.semantics_id(group.root))
-        });
-        let control = &mut self.controls[id];
-        let Behavior::Menus(menu) = &mut control.behavior else {
-            return None;
-        };
-        if intent.open {
-            menu.pending_open.set(PendingIntent::new(
-                tree,
-                key,
-                intent.surface,
-                intent.target,
-                intent.seat,
-                PendingMenuOpenPayload {
-                    parent,
-                    owner,
-                    hover: intent.hover,
-                },
-            ));
-            menu.opening = Some(MenuOpening {
-                surface: intent.surface,
-                seat: tree.capture_presentation_seat(intent.seat),
-                target: intent.target,
-                anchor_source: intent.point.map(AnchorSource::Point),
-                context: tree
-                    .capture_command_context(intent.surface, intent.seat, Some(intent.target))
-                    .map(Arc::new),
-                focus: intent.focus,
-                instant: intent.instant,
-                hovered: intent.hover.is_some(),
-            });
-        }
-        menu.completion = intent.completion.map(|completion| (key, completion));
-        let submitted = self
-            .preview_edit(
-                tree,
-                id,
-                EditProposal::absolute(UiValue::Bool(intent.open), EditPhase::Commit, reason),
-            )
-            .and_then(|_| self.submit(tree, store, id));
-        if submitted.is_none() {
-            self.finish_menu_write(tree, key, false);
+            EditProposal::absolute(UiValue::Bool(intent.open), EditPhase::Commit, reason),
+            |runtime, tree, key, _| {
+                let owner = owner.map(|owner| {
+                    let group = &mut runtime.controls[owner];
+                    if let Behavior::Menus(menu) = &mut group.behavior {
+                        menu.active_child = Some(id);
+                    }
+                    (owner, tree.semantics_id(group.root))
+                });
+                let Behavior::Menus(menu) = &mut runtime.controls[id].behavior else {
+                    return;
+                };
+                if intent.open {
+                    menu.pending_open.set(PendingIntent::new(
+                        tree,
+                        key,
+                        intent.surface,
+                        intent.target,
+                        intent.seat,
+                        PendingMenuOpenPayload {
+                            parent,
+                            owner,
+                            hover: intent.hover,
+                        },
+                    ));
+                    menu.opening = Some(MenuOpening {
+                        surface: intent.surface,
+                        seat: tree.capture_presentation_seat(intent.seat),
+                        target: intent.target,
+                        anchor_source: intent.point.map(AnchorSource::Point),
+                        context: tree
+                            .capture_command_context(
+                                intent.surface,
+                                intent.seat,
+                                Some(intent.target),
+                            )
+                            .map(Arc::new),
+                        focus: intent.focus,
+                        instant: intent.instant,
+                        hovered: intent.hover.is_some(),
+                    });
+                }
+                menu.completion = intent.completion.take().map(|completion| (key, completion));
+            },
+        );
+        if submitted.is_none()
+            && let Some(close) = intent.completion.take()
+        {
+            self.abort_menu_close(tree, close);
         }
         submitted
     }

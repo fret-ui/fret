@@ -1,3 +1,4 @@
+use fret_core::input::CaptureRequest;
 use fret_core::{
     ActionId, CursorIcon, EventKind, InputDeviceId, InputEvent, NodeId, NodeKind, NodeStyle,
     PhysicalSequenceId, PointerButton, PointerFilter, PointerId, PseudoState, Ray3, ScrollSample,
@@ -203,13 +204,16 @@ fn secondary_press_in_the_letterbox_cancels_the_captured_hud_gesture() {
         )
     };
     assert_eq!(route(&mut hud, DOWN, inside), Some(Target::Hud));
-    assert!(hud.tree.capture_pointer(PointerCapture {
-        id: pointer,
-        button: PointerButton::Primary,
-        target: hud.root,
-        pointer_lock: false,
-        cancel_on_escape: true,
-    }));
+    assert!(
+        hud.tree
+            .capture_pointer(CaptureRequest::pointer(PointerCapture {
+                id: pointer,
+                button: PointerButton::Primary,
+                target: hud.root,
+                pointer_lock: false,
+                cancel_on_escape: true,
+            }))
+    );
     assert_eq!(route(&mut hud, MOVE, bar), Some(Target::Hud));
     for phase in [
         PointerPhase::Down(PointerButton::Secondary),

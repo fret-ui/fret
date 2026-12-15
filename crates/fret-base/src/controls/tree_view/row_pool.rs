@@ -6,7 +6,7 @@ use fret_core::{
 use fret_data::{GuardedRowAction, PathId, patch::RowTemplateCandidate};
 
 use crate::{
-    PartOwner,
+    CachedEligibility, ItemEligibility, PartOwner,
     virtual_axis::{VirtualFocusOutcome, VirtualPlan},
 };
 
@@ -164,6 +164,7 @@ pub(super) struct Rows {
     pub(super) spring_targets: FxHashMap<NodeId, SlotToken>,
     slots: FxHashMap<NodeId, RowParts>,
     pub(super) live: FxHashMap<RowKey, RowParts>,
+    eligibility: CachedEligibility<RowKey>,
     pub(super) by_node: FxHashMap<NodeId, RowKey>,
     pub(super) draggable: FxHashMap<NodeId, SlotToken>,
     pub(super) drags: Vec<RowDrag>,
@@ -421,6 +422,7 @@ impl Rows {
             skin,
             slots: FxHashMap::default(),
             live: FxHashMap::default(),
+            eligibility: CachedEligibility::default(),
             by_node: FxHashMap::default(),
             draggable: FxHashMap::default(),
             drags: Vec::new(),
@@ -500,6 +502,51 @@ impl Rows {
             && tree.kind(parts.item).is_some()
             && within(tree, parts.item, root))
         .then_some(parts)
+    }
+
+    pub(super) fn item_eligibility(&self, tree: &UiTree, entry: &Entry) -> ItemEligibility {
+        if let Some(parts) = self.bound_parts(tree, &entry.key) {
+            return row_eligibility(tree.semantic_flags(parts.item));
+        }
+        if self.dirty {
+            return ItemEligibility::all();
+        }
+        self.eligibility
+            .get(&entry.key, entry.name_revision)
+            .map_or(ItemEligibility::all(), |(eligibility, _)| eligibility)
+    }
+
+    fn snapshot_recycled_eligibility(&mut self, tree: &UiTree, model: &Model, window: &[usize]) {
+        if self.dirty {
+            self.eligibility.clear();
+            return;
+        }
+        if tree
+            .semantic_flags(self.canvas)
+            .contains(SemanticsFlags::HIDDEN)
+        {
+            return;
+        }
+        for key in self.live.keys() {
+            let Some(entry) = model.get(key) else {
+                continue;
+            };
+            if entry
+                .visible
+                .is_some_and(|visible| window.binary_search(&visible.index).is_ok())
+            {
+                continue;
+            }
+            if let Some(parts) = self.bound_parts(tree, key) {
+                let flags = tree.semantic_flags(parts.item);
+                self.eligibility.record(
+                    key,
+                    entry.name_revision,
+                    row_eligibility(flags),
+                    flags.contains(SemanticsFlags::READ_ONLY),
+                );
+            }
+        }
     }
 
     fn focus_outcome(
@@ -747,6 +794,7 @@ impl Rows {
         let mut window: Vec<_> = plan.indices().collect();
         window.sort_unstable();
         if self.dirty || self.window != window {
+            self.snapshot_recycled_eligibility(tree, model, &window);
             let mut values: Vec<_> = window
                 .iter()
                 .map(|&index| {
@@ -855,6 +903,17 @@ impl Rows {
         let _ = tree.remove_subtree(self.canvas);
         self.pool
     }
+}
+
+fn row_eligibility(flags: SemanticsFlags) -> ItemEligibility {
+    let visible = !flags.contains(SemanticsFlags::HIDDEN);
+    let mut eligibility = ItemEligibility::EXISTS;
+    eligibility.set(ItemEligibility::VISIBLE, visible);
+    eligibility.set(
+        ItemEligibility::FOCUSABLE | ItemEligibility::SELECTABLE,
+        visible && !flags.contains(SemanticsFlags::DISABLED),
+    );
+    eligibility
 }
 
 impl RowHost {

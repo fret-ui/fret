@@ -1,5 +1,6 @@
 use std::ops::Range;
 
+use fret_core::input::CaptureRequest;
 use fret_core::text::{Affinity, Caret, TextEditConfig, TextLayoutCache};
 use fret_core::{
     ActionId, ChangeSource, CommitPolicy, EditMode, EditPhase, InputEvent, KeyBinding, KeyChord,
@@ -267,13 +268,15 @@ fn escape_cancels_ime_then_requests_modal_dismissal_without_ending_a_change_edit
     assert!(tree.pending_actions().is_empty());
 
     preedit(&mut tree, root, "ni");
-    assert!(tree.capture_pointer(fret_core::input::PointerCapture {
-        id: PointerId::Mouse,
-        target: input,
-        button: PointerButton::Primary,
-        pointer_lock: false,
-        cancel_on_escape: true,
-    }));
+    assert!(
+        tree.capture_pointer(CaptureRequest::pointer(fret_core::input::PointerCapture {
+            id: PointerId::Mouse,
+            target: input,
+            button: PointerButton::Primary,
+            pointer_lock: false,
+            cancel_on_escape: true,
+        }))
+    );
     press(&mut tree, root, KeyCode::Escape);
     assert!(tree.pointer_capture(PointerId::Mouse).is_some());
     assert!(tree.release_pointer_capture(PointerId::Mouse, input));

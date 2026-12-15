@@ -2,6 +2,7 @@ use std::borrow::Cow;
 
 use fret_core::{EditPhase, TransactionId, UiTree};
 use fret_data::{DataStore, FieldKind, UiReflect, UiSchema, UiValue, fret_schema, parse_blueprint};
+use fret_inspector::HistorySink;
 use fret_inspector::{
     ColorEditTarget, DocumentEdit, DocumentId, EditHistory, InspectorController, InspectorTargets,
     ReflectedSink, TargetId, TargetRef, TransactionSink,
@@ -347,7 +348,7 @@ fn multiselect_color_alpha_and_ev_preserve_each_target_rgb_and_alpha() {
                     kind: ColorEditKind::Alpha { session: true },
                     ..edit(tx, phase, Color { a: 0.25, ..FIRST })
                 },
-                &mut history.recording(&mut ReflectedSink(&mut targets)),
+                &mut HistorySink::new(&mut history, &mut ReflectedSink(&mut targets)),
             )
             .unwrap();
         assert_eq!(result.is_some(), phase == EditPhase::Commit);
@@ -370,7 +371,7 @@ fn multiselect_color_alpha_and_ev_preserve_each_target_rgb_and_alpha() {
                     &tree,
                     &mount,
                     ev,
-                    &mut history.recording(&mut ReflectedSink(&mut targets))
+                    &mut HistorySink::new(&mut history, &mut ReflectedSink(&mut targets))
                 )
                 .unwrap()
                 .is_some(),

@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use fret_base::{BaseRuntime, ControlId, DraftPhase, EditKey, PortDelta, WakeDemand, WriteOutcome};
+use fret_core::input::CaptureRequest;
 use fret_core::{
     ActiveInputDevice, FocusOnPointer, FrameClockSample, GestureId, InputDeviceId, InputEvent,
     InputResponse, NodeId, PointerButton, PointerId, PseudoState, SeatId, SequencePhase, UiTree,
@@ -455,21 +456,25 @@ fn drawer_config_changes_discard_offset_and_release_only_the_owned_capture() {
             pointer_lock: false,
             cancel_on_escape: true,
         };
-        assert!(scene.tree.capture_controller_edit_pointer_for_device(
-            OTHER_DEVICE,
-            spec,
-            PointerLockCursor::Visible
-        ));
+        assert!(
+            scene.tree.capture_pointer(
+                CaptureRequest::controller_edit(spec)
+                    .with_device(OTHER_DEVICE)
+                    .with_lock_cursor(PointerLockCursor::Visible)
+            )
+        );
         let other = scene
             .tree
             .controller_capture_token_for_device(OTHER_DEVICE, MOUSE)
             .unwrap();
         let replacement = replaced.then(|| {
-            assert!(scene.tree.capture_controller_edit_pointer_for_device(
-                DEFAULT,
-                spec,
-                PointerLockCursor::Visible
-            ));
+            assert!(
+                scene.tree.capture_pointer(
+                    CaptureRequest::controller_edit(spec)
+                        .with_device(DEFAULT)
+                        .with_lock_cursor(PointerLockCursor::Visible)
+                )
+            );
             let replacement = scene
                 .tree
                 .controller_capture_token_for_device(DEFAULT, MOUSE)

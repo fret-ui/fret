@@ -3,6 +3,7 @@ use fret_canvas::{
     GradientRamp, GradientSnapshot, GradientStop, GradientStopId, Painter2D, Stroke, TangentMode,
     TangentSide, ViewPanner,
 };
+use fret_core::input::CaptureRequest;
 use fret_core::{
     DirtyFlags, InputDeviceId, InputEvent, KeyCode, NavDirection, NodeId, NodeStyle, PointerButton,
     PointerId, TransactionSink, UiTree,
@@ -226,16 +227,16 @@ impl CanvasEditors {
         if tree.pointer_capture_for_device(device, id).is_some()
             || !(button == PointerButton::Primary
                 || button == PointerButton::Middle && pane == Pane::Curve)
-            || !tree.capture_controller_edit_pointer_for_device(
-                device,
-                PointerCapture {
+            || !tree.capture_pointer(
+                CaptureRequest::controller_edit(PointerCapture {
                     id,
                     button,
                     target: node,
                     pointer_lock: false,
                     cancel_on_escape: true,
-                },
-                PointerLockCursor::Hidden,
+                })
+                .with_device(device)
+                .with_lock_cursor(PointerLockCursor::Hidden),
             )
         {
             return None;

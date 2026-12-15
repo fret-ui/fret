@@ -369,9 +369,9 @@ impl BaseRuntime {
             || self.timed.iter().any(|id| {
                 matches!(&self.controls[*id].behavior, Behavior::Menus(menu)
                     if menu.context_hold.is_some_and(|hold| hold.is_live(tree)
-                        && hold.lease.surface == sequence.surface
+                        && hold.lease.surface() == sequence.surface
                         && hold.lease.device() == sequence.key.device
-                        && tree.same_interaction_mount(hold.lease.owner.node, target)))
+                        && tree.same_interaction_mount(hold.lease.owner().node, target)))
             })
         {
             return;
@@ -454,7 +454,7 @@ impl BaseRuntime {
                     return None;
                 };
                 let hold = menu.context_hold?;
-                if hold.lease.surface != input.surface {
+                if hold.lease.surface() != input.surface {
                     return None;
                 }
                 if hold.won_release(input) {
@@ -469,7 +469,7 @@ impl BaseRuntime {
                     && input.target.is_some_and(|target| {
                         input
                             .tree
-                            .same_interaction_mount(hold.lease.owner.node, target)
+                            .same_interaction_mount(hold.lease.owner().node, target)
                     }))
                 .then_some((id, false))
             })
@@ -507,17 +507,17 @@ pub(super) struct ContextHold {
 
 impl ContextHold {
     fn won_release(self, input: &RoutedInput<'_>) -> bool {
-        matches!(input.event, InputEvent::PointerUp { button, .. } if *button == self.lease.button)
+        matches!(input.event, InputEvent::PointerUp { button, .. } if *button == self.lease.button())
             && self.lease.matches_input(input.pointer_route())
-            && input.gesture_before == self.lease.gesture
+            && input.gesture_before == self.lease.gesture()
             && self.lease.is_pointer_live(input.tree)
             && self.lease.ended_as_winner(input.tree, self.candidate)
     }
 
     pub(super) fn origin(self) -> EditOrigin {
         EditOrigin {
-            target: self.lease.owner.node,
-            surface: self.lease.surface,
+            target: self.lease.owner().node,
+            surface: self.lease.surface(),
             seat: self.lease.seat(),
             source: self.lease.pointer().source(),
         }
@@ -543,7 +543,7 @@ impl ContextHold {
         }
         let _ = tree.advance_gestures(self.due_ns);
         self.lease
-            .gesture
+            .gesture()
             .is_some_and(|gesture| tree.consume_gesture_hold(gesture, self.candidate))
     }
 }

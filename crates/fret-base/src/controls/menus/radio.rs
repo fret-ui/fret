@@ -33,6 +33,56 @@ pub(in crate::runtime) enum RadioEditState {
     Applied { revision: u64, readback: bool },
 }
 
+#[derive(Default)]
+pub(super) struct RadioRetirement {
+    pending: Option<RadioGroupEdit>,
+    replacement: Option<ControlId>,
+}
+
+impl MenuRuntime {
+    pub(super) fn unregister_radio(
+        &mut self,
+        controls: &mut slotmap::SlotMap<ControlId, ControlState>,
+        id: ControlId,
+    ) -> RadioRetirement {
+        let Behavior::Menus(menu) = &mut controls[id].behavior else {
+            return RadioRetirement::default();
+        };
+        let Some(group_id) = menu.radio_group.take() else {
+            return RadioRetirement::default();
+        };
+        let group = self
+            .menu_radio_groups
+            .get_mut(&group_id)
+            .expect("registered radio group");
+        let pending = group.pending.take_if(|pending| {
+            pending
+                .members
+                .iter()
+                .any(|member| member.key.control == id)
+        });
+        group.members.retain(|member| *member != id);
+        let replacement = if group.selected_key == Some(id) {
+            menu.radio_selected = false;
+            group.selected_key = group
+                .members
+                .iter()
+                .copied()
+                .find(|&member| controls[member].accepted == UiValue::Bool(true));
+            group.selected_key
+        } else {
+            None
+        };
+        if group.members.is_empty() {
+            self.menu_radio_groups.remove(&group_id);
+        }
+        RadioRetirement {
+            pending,
+            replacement,
+        }
+    }
+}
+
 impl BaseRuntime {
     pub(in crate::runtime) fn sync_menu_radio(
         &mut self,
@@ -79,7 +129,8 @@ impl BaseRuntime {
         let joined = menu.radio_group.as_ref() != Some(&group);
         if joined {
             self.unregister_menu_radio(tree, id);
-            self.menu_radio_groups
+            self.menus
+                .menu_radio_groups
                 .entry(group.clone())
                 .or_default()
                 .members
@@ -92,6 +143,7 @@ impl BaseRuntime {
         let previously_checked = std::mem::replace(&mut menu.radio_checked, checked);
         let newly_checked = checked && !previously_checked;
         let group = self
+            .menus
             .menu_radio_groups
             .get_mut(&group)
             .expect("registered radio group");
@@ -138,7 +190,10 @@ impl BaseRuntime {
         let Behavior::Menus(menu) = &self.controls[id].behavior else {
             return None;
         };
-        let group = self.menu_radio_groups.get(menu.radio_group.as_ref()?)?;
+        let group = self
+            .menus
+            .menu_radio_groups
+            .get(menu.radio_group.as_ref()?)?;
         if group.pending.is_some()
             || group
                 .members
@@ -155,33 +210,45 @@ impl BaseRuntime {
             return None;
         }
         let reason = ChangeReason::TriggerToggle;
+        let Some(loser) = loser else {
+            if self.controls[id].draft.is_some() {
+                self.cancel(tree, id, false);
+            }
+            return self.commit_atomic_edit_with(
+                tree,
+                store,
+                id,
+                origin,
+                EditProposal::absolute(UiValue::Bool(true), EditPhase::Commit, reason),
+                |runtime, _, key, _| {
+                    if let Behavior::Menus(menu) = &mut runtime.controls[id].behavior {
+                        menu.selected_close = selection.map(|selection| (key, true, selection));
+                    }
+                },
+            );
+        };
         let winner = self.prepare_menu_radio_edit(tree, id, origin, true, None)?;
         if let Behavior::Menus(menu) = &mut self.controls[id].behavior {
             menu.selected_close = selection.map(|selection| (winner, true, selection));
         }
-        let submitted = if let Some(loser) = loser {
-            let origin = EditOrigin {
-                target: self.controls[loser].root,
-                ..origin
-            };
-            if let Some(loser_key) = self.prepare_menu_radio_edit(
-                tree,
-                loser,
-                origin,
-                false,
-                Some(TransactionId(winner.tx)),
-            ) {
-                let submitted = self.submit_menu_radio_group(tree, store, winner, loser_key);
-                if submitted.is_none() && self.controls[loser].edit_key() == Some(loser_key) {
-                    self.cancel_edit(tree, loser, false, reason);
-                }
-                submitted
-            } else {
-                None
-            }
-        } else {
-            self.submit(tree, store, id)
+        let origin = EditOrigin {
+            target: self.controls[loser].root,
+            ..origin
         };
+        let pending = self.prepare_menu_radio_edit(
+            tree,
+            loser,
+            origin,
+            false,
+            Some(TransactionId(winner.tx)),
+        );
+        let submitted = pending.and_then(|loser_key| {
+            let submitted = self.submit_menu_radio_group(tree, store, winner, loser_key);
+            if submitted.is_none() && self.controls[loser].edit_key() == Some(loser_key) {
+                self.cancel_edit(tree, loser, false, reason);
+            }
+            submitted
+        });
         if submitted.is_none() && self.controls[id].edit_key() == Some(winner) {
             self.cancel_edit(tree, id, false, reason);
         }
@@ -219,7 +286,9 @@ impl BaseRuntime {
         let Behavior::Menus(menu) = &self.controls.get(id)?.behavior else {
             return None;
         };
-        self.menu_radio_groups.get_mut(menu.radio_group.as_ref()?)
+        self.menus
+            .menu_radio_groups
+            .get_mut(menu.radio_group.as_ref()?)
     }
 
     pub(in crate::runtime) fn has_pending_menu_radio_edit(&self, key: EditKey) -> bool {
@@ -230,7 +299,7 @@ impl BaseRuntime {
         };
         menu.radio_group
             .as_ref()
-            .and_then(|id| self.menu_radio_groups.get(id)?.pending.as_ref())
+            .and_then(|id| self.menus.menu_radio_groups.get(id)?.pending.as_ref())
             .is_some_and(|group| group.members.iter().any(|member| member.key == key))
     }
 
@@ -281,42 +350,20 @@ impl BaseRuntime {
     }
 
     pub(super) fn unregister_menu_radio(&mut self, tree: &mut UiTree, id: ControlId) {
-        if let Some(group) = self.menu_radio_group_mut(id).and_then(|group| {
-            group.pending.take_if(|pending| {
-                pending
-                    .members
-                    .iter()
-                    .any(|member| member.key.control == id)
-            })
-        }) {
+        let retired = self.menus.unregister_radio(&mut self.controls, id);
+        self.finish_radio_retirement(tree, retired);
+    }
+
+    pub(super) fn finish_radio_retirement(&mut self, tree: &mut UiTree, retired: RadioRetirement) {
+        let RadioRetirement {
+            pending,
+            replacement,
+        } = retired;
+        if let Some(group) = pending {
             self.cancel_radio_group_edit(tree, group);
         }
-        let Behavior::Menus(menu) = &mut self.controls[id].behavior else {
-            return;
-        };
-        if let Some(group_id) = menu.radio_group.take() {
-            let group = self
-                .menu_radio_groups
-                .get_mut(&group_id)
-                .expect("registered radio group");
-            group.members.retain(|member| *member != id);
-            let replacement = if group.selected_key == Some(id) {
-                menu.radio_selected = false;
-                group.selected_key = group
-                    .members
-                    .iter()
-                    .copied()
-                    .find(|&member| self.controls[member].accepted == UiValue::Bool(true));
-                group.selected_key
-            } else {
-                None
-            };
-            if group.members.is_empty() {
-                self.menu_radio_groups.remove(&group_id);
-            }
-            if let Some(replacement) = replacement {
-                self.project_menu_radio(tree, replacement, true);
-            }
+        if let Some(replacement) = replacement {
+            self.project_menu_radio(tree, replacement, true);
         }
     }
 }

@@ -6,6 +6,7 @@ use std::{
 };
 
 use fret_canvas::{CURVE_SDF_SHADER_WGSL, SdfCurveInstance};
+use fret_core::input::CaptureRequest;
 use fret_core::{
     FocusMode, FocusOnPointer, FrameClockSample, InputEvent, KeyCode, KeyStroke, NodeId, NodeKind,
     NodeStyle, PointerButton, PointerId, TreeError, UiTree,
@@ -532,13 +533,15 @@ export component Main() {
         },
     );
     assert_eq!(tree.focused(), Some(editor_focus));
-    assert!(tree.capture_pointer(PointerCapture {
-        id: MOUSE,
-        button: PointerButton::Primary,
-        target: hud_capture,
-        pointer_lock: false,
-        cancel_on_escape: false
-    }));
+    assert!(
+        tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
+            id: MOUSE,
+            button: PointerButton::Primary,
+            target: hud_capture,
+            pointer_lock: false,
+            cancel_on_escape: false
+        }))
+    );
     host_input(
         &mut tree,
         scene,

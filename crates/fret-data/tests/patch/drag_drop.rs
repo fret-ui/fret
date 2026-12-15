@@ -1,3 +1,4 @@
+use fret_core::input::CaptureRequest;
 use fret_core::{InputEvent, NodeKind, PseudoState, UiTree};
 use fret_data::{
     DataStore, UiValue,
@@ -53,13 +54,15 @@ export component Main() { frame; viewport; frame &compatible }"#;
         (PointerId::Mouse, captured, true),
         (PointerId::Pen(7), keyed, false),
     ] {
-        assert!(tree.capture_pointer(PointerCapture {
-            id,
-            target,
-            button: primary,
-            pointer_lock,
-            cancel_on_escape: true
-        }));
+        assert!(
+            tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
+                id,
+                target,
+                button: primary,
+                pointer_lock,
+                cancel_on_escape: true
+            }))
+        );
     }
     assert_eq!(tree.take_pointer_lock_request(), Some(true));
     let _ = tree.dispatch(

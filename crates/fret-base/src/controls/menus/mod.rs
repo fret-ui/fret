@@ -4,18 +4,21 @@ mod hover;
 mod input;
 mod menu;
 mod menu_bar;
-mod press_lease;
 mod projection;
 mod radial_menu;
 mod radio;
 
+use crate::controls::props::TypedProps;
 use std::{sync::Arc, time::Duration};
 
 use fret_core::{
     ChangeReason, ChangeSource, EditPhase, FocusMode, InputEvent, NodeId, OccupantId,
     PseudoState as P, SeatId, UiTree,
     behaviors::{Interaction, LayerKind},
-    input::{ControlKeys, EventKind, HitFilter, KeyCode, NavDirection, PointerButton},
+    input::{
+        ControlKeys, EventKind, GamepadAxis, HitFilter, InputDeviceId, KeyCode, NavDirection,
+        PointerButton,
+    },
     semantics::{Orientation, SemanticsActions as A, SemanticsFlags as F, SemanticsRole as R},
 };
 use fret_data::{
@@ -31,7 +34,7 @@ use crate::{
     ControlEvent, ControlId, ControlInput, ControlKind, ControlPartSpec, ControlPortSpec,
     ControlSpec, ControlState, EditKey, EditOrigin, EditProposal, OverlayOpenState,
     PartCardinality as Count, PartId, PortDelta, PortKind, PortMode, Typeahead,
-    controls::{Behavior, drag_number::length_px_or_scalar},
+    controls::Behavior,
     hover::HoverTracker,
     logical_axis::is_rtl,
     pending_intent::{PendingIntent, PendingIntentSlot},
@@ -41,17 +44,144 @@ use crate::{
 };
 
 use context_menu::{ContextHold, ContextInvocation};
-pub(super) use dismissal::MenuSwitch;
-use dismissal::{MenuAfter, MenuClose, MenuCloseResult, MenuSelection, MenuTab};
-pub(super) use hover::MenuPointerFocusTable;
-use hover::{MenuHover, MenuLeave, menu_scope_eligible};
+use dismissal::{MenuAfter, MenuClose, MenuCloseResult, MenuSelection, MenuSwitch, MenuTab};
+use hover::{MenuHover, MenuLeave, MenuPointerFocusTable, menu_scope_eligible};
 use input::{MenuSearch, release_allows_target};
 use menu::{MenuInitialFocus, MenuIntent, MenuLayer, MenuOpening, PendingMenuOpenPayload};
-pub(super) use menu_bar::{MenuBarPress, MenuKeyEntry};
-use menu_bar::{MenuSwitchScope, MenuTarget};
-pub(super) use radial_menu::RadialTriggerPress;
-use radial_menu::{RadialAim, RadialPointer};
-pub(super) use radio::{RadioEdit, RadioEditState, RadioGroup, RadioGroupEdit, RadioGroupId};
+use menu_bar::{MenuBarPress, MenuKeyEntry, MenuSwitchScope, MenuTarget};
+use radial_menu::{RadialAim, RadialPointer, RadialTriggerPress};
+pub(super) use radio::{RadioEdit, RadioEditState, RadioGroupEdit};
+use radio::{RadioGroup, RadioGroupId, RadioRetirement};
+
+#[derive(Debug, Default)]
+pub(super) struct MenuRuntime {
+    radials: FxHashMap<PointerContact, ControlId>,
+    radial_aims: FxHashMap<(NodeId, SeatId), SmallVec<[ControlId; 1]>>,
+    radial_triggers: FxHashMap<(SeatId, GamepadAxis), RadialTriggerPress>,
+    menu_key_entries: FxHashMap<(NodeId, SeatId), MenuKeyEntry>,
+    menu_alt_presses: FxHashMap<(NodeId, SeatId, InputDeviceId), fret_core::SeatStamp>,
+    menu_bar_presses: FxHashMap<(NodeId, PointerContact), MenuBarPress>,
+    wrapped_menu_triggers: FxHashMap<NodeId, ControlId>,
+    menu_pointer_focus: MenuPointerFocusTable,
+    delegated_menu_closes: Vec<MenuSwitch>,
+    menu_radio_groups: FxHashMap<RadioGroupId, RadioGroup>,
+}
+
+impl MenuRuntime {
+    fn retire_control(
+        &mut self,
+        tree: &mut UiTree,
+        id: ControlId,
+        controls: &mut slotmap::SlotMap<ControlId, ControlState>,
+    ) -> RadioRetirement {
+        self.radials.retain(|_, owner| *owner != id);
+        self.radial_aims.retain(|_, owners| {
+            owners.retain(|owner| *owner != id);
+            !owners.is_empty()
+        });
+        for press in self.radial_triggers.values_mut() {
+            // A retired owner cannot claim the eventual release of a still-held axis.
+            press.retire_owner(id);
+        }
+        self.menu_key_entries.retain(|_, entry| entry.bar != id);
+        self.menu_bar_presses.retain(|_, press| {
+            if press.bar != Some(id)
+                && press.menu != id
+                && press.panel.is_none_or(|(owner, _)| owner != id)
+            {
+                return true;
+            }
+            press.lease.release(tree);
+            false
+        });
+        self.wrapped_menu_triggers.retain(|_, owner| *owner != id);
+        self.menu_pointer_focus.retire_control(&controls[id]);
+        self.delegated_menu_closes
+            .retain(|close| !close.owns_control(id));
+        self.unregister_radio(controls, id)
+    }
+
+    fn cleanup_surface(
+        &mut self,
+        tree: &mut UiTree,
+        controls: &mut slotmap::SlotMap<ControlId, ControlState>,
+        surface: NodeId,
+    ) -> SmallVec<[ControlId; 4]> {
+        self.menu_alt_presses
+            .retain(|&(root, _, _), _| root != surface);
+        self.menu_key_entries
+            .retain(|&(root, _), _| root != surface);
+        self.menu_pointer_focus.cleanup_surface(surface);
+        self.menu_bar_presses.retain(|&(root, _), press| {
+            if root != surface {
+                return true;
+            }
+            press.lease.release(tree);
+            false
+        });
+        self.radial_triggers
+            .retain(|_, press| press.surface != surface);
+        // A delegated continuation has not yet started its ancestor edits.
+        self.delegated_menu_closes
+            .retain(|close| close.0.surface != surface);
+
+        let mut changed = SmallVec::new();
+        self.radials.retain(|_, &mut id| {
+            let Some(control) = controls.get_mut(id) else {
+                return false;
+            };
+            let Behavior::Menus(menu) = &mut control.behavior else {
+                return false;
+            };
+            if let Some(pointer) = menu.pointer.take_if(|pointer| pointer.surface() == surface) {
+                pointer.release(tree, control.root);
+                changed.push(id);
+                false
+            } else {
+                menu.pointer.is_some()
+            }
+        });
+        self.radial_aims.retain(|&(root, seat), owners| {
+            if root != surface {
+                return true;
+            }
+            for &id in owners.iter() {
+                if let Some(control) = controls.get_mut(id)
+                    && let Behavior::Menus(menu) = &mut control.behavior
+                {
+                    menu.set_radial_target(surface, seat, None);
+                    changed.push(id);
+                }
+            }
+            false
+        });
+        changed.sort_unstable();
+        changed.dedup();
+        changed
+    }
+
+    pub(super) fn retire_missing_surfaces(&mut self, tree: &UiTree) {
+        self.menu_alt_presses.retain(|&(surface, _, _), stamp| {
+            tree.kind(surface).is_some() && tree.is_seat_stamp_live(*stamp)
+        });
+        self.radial_triggers.retain(|_, press| press.is_live(tree));
+    }
+
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+impl BaseRuntime {
+    pub(super) fn cleanup_menu_surface(&mut self, tree: &mut UiTree, surface: NodeId) {
+        for id in self
+            .menus
+            .cleanup_surface(tree, &mut self.controls, surface)
+        {
+            self.project(tree, id);
+        }
+    }
+}
 
 const OPEN: ControlPortSpec = ControlPortSpec {
     phase: fret_data::schema::PortPhase::Presence,
@@ -370,30 +500,29 @@ impl Menus {
         }
     }
 
-    pub(crate) fn configure(&mut self, prop: impl Fn(&str) -> UiValue) {
+    pub(crate) fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
         if self.kind == ControlKind::ContextMenu {
-            self.context_anchor_source = prop("placement-point")
-                .as_vec2()
-                .map(crate::AnchorSource::Point);
+            self.context_anchor_source =
+                prop.vec2("placement-point").map(crate::AnchorSource::Point);
         }
-        self.close_on_select = prop("close-on-select").as_bool();
-        self.group = prop(if self.popup() { "menu-group" } else { "group" })
-            .as_str()
-            .map(SmolStr::new)
+        self.close_on_select = prop.opt_bool("close-on-select");
+        self.group = prop
+            .smol_str(if self.popup() { "menu-group" } else { "group" })
             .unwrap_or_default();
-        self.host_owned_group = self.kind == ControlKind::MenuItemRadio
-            && prop("host-owned-group").as_bool().unwrap_or_default();
-        self.deadzone = length_px_or_scalar(&prop("deadzone"))
+        self.host_owned_group =
+            self.kind == ControlKind::MenuItemRadio && prop.bool("host-owned-group", false);
+        self.deadzone = prop
+            .length_px_or_scalar("deadzone")
             .unwrap_or(12.0)
             .clamp(0.0, f64::from(f32::MAX)) as f32;
         if self.kind == ControlKind::RadialMenu {
-            self.confirm_radius = prop("drag-through").as_bool().unwrap_or_default().then(|| {
-                length_px_or_scalar(&prop("confirm-radius"))
+            self.confirm_radius = prop.bool("drag-through", false).then(|| {
+                prop.length_px_or_scalar("confirm-radius")
                     .unwrap_or(48.0)
                     .clamp(f64::from(self.deadzone), f64::from(f32::MAX)) as f32
             });
             // Typed angles are published as radians. Integer start angles use degrees.
-            let radians = match prop("start-angle") {
+            let radians = match prop.raw("start-angle") {
                 UiValue::I64(degrees) => (degrees.rem_euclid(360) as f64).to_radians(),
                 UiValue::U64(degrees) => ((degrees % 360) as f64).to_radians(),
                 UiValue::F64(radians) if radians.is_finite() => radians,

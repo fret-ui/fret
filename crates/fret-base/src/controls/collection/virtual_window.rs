@@ -249,14 +249,15 @@ impl BaseRuntime {
         {
             return;
         }
-        let index = RowKey::from_focus_key(request.key.as_str())
-            .and_then(|key| collection.focus_index(tree, &key))
-            .or_else(|| {
-                let start = request.previous_index.min(collection.items.len());
-                (start..collection.items.len())
-                    .chain((0..start).rev())
-                    .find(|&index| collection.enabled_live(tree, index))
-            });
+        let anchor = VirtualFocusAnchor::new(
+            RowKey::from_focus_key(request.key.as_str()),
+            request.previous_index,
+        );
+        let index = anchor.resolve_index(
+            collection.items.len(),
+            |key| collection.indices.get(key.as_ref()?).copied(),
+            |index| collection.enabled_live(tree, index),
+        );
         if let Some(key) = index
             .and_then(|index| collection.items.get(index))
             .map(|item| item.key.clone())

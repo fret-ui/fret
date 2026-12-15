@@ -5,6 +5,7 @@ use accesskit_consumer::{NodeRef, Tree, TreeChangeHandler};
 use fret_a11y::{
     A11yFrame, Accessibility, ActionResult, GraftTarget, VirtualItem, VirtualViewport,
 };
+use fret_core::input::CaptureRequest;
 use fret_core::{
     ChangeSource, EditMode, EditPhase, EventKind, NodeKind, NodeStyle, PointerButton, PointerId,
     SeatId, UiAction, UiTree,
@@ -111,13 +112,15 @@ fn scrolling_ten_thousand_rows_reuses_mounts_and_retires_the_recycled_identity()
             .contains("uncommitted")
     );
     assert_eq!(store.get(path), Some(&data[0][0]));
-    assert!(tree.capture_pointer(PointerCapture {
-        id: PointerId::Mouse,
-        button: PointerButton::Primary,
-        target: input,
-        pointer_lock: false,
-        cancel_on_escape: true,
-    }));
+    assert!(
+        tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
+            id: PointerId::Mouse,
+            button: PointerButton::Primary,
+            target: input,
+            pointer_lock: false,
+            cancel_on_escape: true,
+        }))
+    );
     let old_context = tree
         .capture_command_context(root, SeatId::PRIMARY, Some(input))
         .unwrap();

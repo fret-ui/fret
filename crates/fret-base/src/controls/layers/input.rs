@@ -4,17 +4,11 @@ use super::*;
 
 impl<'a> RoutedInput<'a> {
     pub(in crate::runtime) fn pointer_route(&self) -> PointerRoute<'a> {
-        PointerRoute {
-            surface: self.surface,
-            seat: self.seat,
-            device: self.pointer_device,
-            event: self.event,
-            target: self.target,
-            capture_token_before: self.capture_token_before,
-            gesture_before: self.gesture_before,
-            composing: self.composing,
-            cleanup_only: self.cleanup_only,
-        }
+        PointerRoute::new(self.surface, self.seat, self.pointer_device, self.event)
+            .with_target(self.target)
+            .with_capture_before(self.capture_token_before, self.gesture_before)
+            .with_composing(self.composing)
+            .with_cleanup_only(self.cleanup_only)
     }
 }
 

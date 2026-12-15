@@ -362,8 +362,13 @@ impl BaseRuntime {
         {
             return None;
         }
-        let key = self.begin_edit(
+        let previous_source = control.source;
+        let previous_reason = control.reason;
+        let mut previous_opening_seat = None;
+        let mut prepared = false;
+        let submitted = self.commit_atomic_edit_with(
             tree,
+            store,
             request.id,
             crate::EditOrigin {
                 target: request.target,
@@ -371,52 +376,43 @@ impl BaseRuntime {
                 seat: request.seat,
                 source: request.source,
             },
-            request.reason,
-        )?;
-        self.preview_edit(
-            tree,
-            request.id,
             EditProposal::absolute(
                 UiValue::Bool(request.open),
                 EditPhase::Commit,
                 request.reason,
             ),
-        )?;
-        let control = &mut self.controls[request.id];
-        let previous_source = control.source;
-        let previous_reason = control.reason;
-        let mut previous_opening_seat = None;
-        if let Behavior::Layers(layers) = &mut control.behavior {
-            if request.open {
-                previous_opening_seat = layers
-                    .opening_seat
-                    .replace(tree.capture_presentation_seat(request.seat));
-            }
-            layers.pending_close.set(request.dismiss.map(|intent| {
-                PendingIntent::from_occupants(
-                    key,
-                    intent.surface,
-                    intent.content,
-                    tree.seat_stamp(intent.seat),
-                    PendingClosePayload {
-                        dismissal: intent.dismissal,
-                        previous_source,
-                        previous_reason,
-                    },
-                )
-            }));
-        }
-        let submitted = self.submit(tree, store, request.id);
-        if submitted.is_none() {
+            |runtime, tree, key, _| {
+                let Behavior::Layers(layers) = &mut runtime.controls[request.id].behavior else {
+                    return;
+                };
+                prepared = true;
+                if request.open {
+                    previous_opening_seat = layers
+                        .opening_seat
+                        .replace(tree.capture_presentation_seat(request.seat));
+                }
+                layers.pending_close.set(request.dismiss.map(|intent| {
+                    PendingIntent::from_occupants(
+                        key,
+                        intent.surface,
+                        intent.content,
+                        tree.seat_stamp(intent.seat),
+                        PendingClosePayload {
+                            dismissal: intent.dismissal,
+                            previous_source,
+                            previous_reason,
+                        },
+                    )
+                }));
+            },
+        );
+        if submitted.is_none() && prepared {
             if request.open
                 && let Behavior::Layers(layers) = &mut self.controls[request.id].behavior
             {
                 layers.opening_seat = previous_opening_seat;
             }
             self.cancel_layer_close(tree, request.id, false);
-            if self.controls[request.id].edit_key() == Some(key) {
-                self.cancel_edit(tree, request.id, false, request.reason);
-            }
         }
         submitted
     }

@@ -1,4 +1,5 @@
 use fret_compiler::{CompileOptions, MemoryPackageFs, Severity, compile_package};
+use fret_core::input::CaptureRequest;
 use fret_core::{PointerButton, PointerId, UiTree, input::PointerCapture, layout::AxisSizing};
 use fret_data::{
     DataStore, UiValue, parse_blueprint, parse_blueprint_with_file_id,
@@ -358,13 +359,15 @@ export component Main() {
     let root = mount.root();
     let grip = mount.named_node("grip").unwrap();
     let volume = mount.named_node("volume").unwrap();
-    assert!(tree.capture_pointer(PointerCapture {
-        id: PointerId::Mouse,
-        button: PointerButton::Primary,
-        target: grip,
-        cancel_on_escape: true,
-        pointer_lock: false,
-    }));
+    assert!(
+        tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
+            id: PointerId::Mouse,
+            button: PointerButton::Primary,
+            target: grip,
+            cancel_on_escape: true,
+            pointer_lock: false,
+        }))
+    );
     let revision = store.value_revision();
     let error = mount
         .reload(&replacement, "Main", &mut tree, &mut store, options)

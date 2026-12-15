@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use fret_core::input::CaptureRequest;
 use fret_core::{
     ChangeSource, CueId, CueTrigger, CursorIcon, EditMode, EditPhase, HapticKind, InputEvent,
     InputResponse, KeyCode, KeyStroke, NodeId, NodeKind, NodeStyle, PathId, PointerButton,
@@ -80,7 +81,8 @@ pub(super) fn claim_press(
         cancel_on_escape: true,
         ..implicit
     };
-    tree.capture_pointer(capture).then_some(capture)
+    tree.capture_pointer(CaptureRequest::pointer(capture))
+        .then_some(capture)
 }
 
 pub(super) enum CapturedInput {

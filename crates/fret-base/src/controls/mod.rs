@@ -2,8 +2,8 @@ pub(crate) use crate::runtime::carousel;
 pub(crate) use crate::runtime::input_capture;
 pub(crate) use crate::runtime::slot_transfer;
 pub(crate) use crate::runtime::typewriter;
-pub(crate) mod drag_number;
 pub(crate) mod pointer_lease;
+pub(crate) mod props;
 pub(crate) mod tabs;
 pub(crate) mod toggle;
 
@@ -15,8 +15,9 @@ pub use fret_core::{CollectionTopology, NavDelegate, SelectionCore};
 use crate::{
     ControlKind, ControlProjector, ControlReadView, ControlState, EditProposal,
     runtime::{
-        choices::Choices, collection::Collection, disclosure::Disclosure, form::FormBehavior,
-        layers::Layers, menus::Menus, range::Range, toasts::Feedback, tree_view::TreeView,
+        choices::Choices, collection::Collection, disclosure::Disclosure, drag_number,
+        form::FormBehavior, layers::Layers, menus::Menus, range::Range, toasts::Feedback,
+        tree_view::TreeView,
     },
 };
 
@@ -106,6 +107,7 @@ impl Behavior {
     }
 
     pub fn configure(&mut self, prop: impl Fn(&str) -> UiValue, now: std::time::Duration) {
+        let prop = props::TypedProps::new(prop);
         match self {
             Self::Toggle => {}
             Self::Typewriter(tw) => tw.configure(prop, now),

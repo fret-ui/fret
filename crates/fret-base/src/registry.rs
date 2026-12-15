@@ -35,7 +35,8 @@ macro_rules! catalog {
 }
 
 use crate::{
-    controls::{carousel, drag_number, input_capture, slot_transfer, tabs, toggle, typewriter},
+    controls::{carousel, input_capture, slot_transfer, tabs, toggle, typewriter},
+    runtime::drag_number,
     runtime::{choices, collection, disclosure, form, layers, menus, range, toasts, tree_view},
 };
 

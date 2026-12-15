@@ -2,6 +2,7 @@
 
 pub mod edit_session;
 mod focus;
+pub mod history;
 mod layers;
 mod motion;
 mod placement;
@@ -21,6 +22,7 @@ pub use focus::{
     Interaction, NavContinuation, NavNeighbors, NavTarget, NavTrap, RovingFocus, SpatialNav,
 };
 pub use focus::{LogicalFocusRestore, LogicalFocusRow};
+pub use history::{EditHistory, HistoryEntry, MergeMode};
 pub use layers::{
     ChildExitPolicy, DismissAttempt, DismissReason, DomainHit, DomainHitRegistration, FloatingSpec,
     Layer, LayerKind, LayerStack, MountTimer, OpenPresentation, OpeningId, OutsidePressPolicy,

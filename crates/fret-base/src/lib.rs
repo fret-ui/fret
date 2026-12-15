@@ -45,7 +45,9 @@ pub use registry::{
     builtin_descriptor_catalog,
 };
 pub use row_key::RowKey;
-pub use runtime::collection::{Collection, CollectionItem, CommandMatch};
+pub use runtime::collection::{
+    CachedEligibility, Collection, CollectionItem, CommandMatch, VirtualFocusAnchor,
+};
 pub use runtime::form::{FieldValidationState, ValidationKey};
 pub use runtime::toasts::{Toast, ToastId, ToastPresentation, ToastTimer};
 pub use runtime::tree_view::{

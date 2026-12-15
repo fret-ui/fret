@@ -1,4 +1,5 @@
 use super::{HostedSurface, NativeKey, ime_input, surface_input};
+use fret_core::input::CaptureRequest;
 use fret_core::text::TextLayoutCache;
 use fret_core::{
     ActionId, InputEvent, NodeKind, NodeStyle, UiTree, Utf16Range,
@@ -398,13 +399,15 @@ fn action_drain_releases_pointer_lock_without_a_native_input_event() {
 
     let mut tree = UiTree::new();
     let root = tree.spawn(NodeKind::Box, NodeStyle::default());
-    assert!(tree.capture_pointer(PointerCapture {
-        id: PointerId::Mouse,
-        target: root,
-        button: PointerButton::Primary,
-        pointer_lock: true,
-        cancel_on_escape: true,
-    }));
+    assert!(
+        tree.capture_pointer(CaptureRequest::pointer(PointerCapture {
+            id: PointerId::Mouse,
+            target: root,
+            button: PointerButton::Primary,
+            pointer_lock: true,
+            cancel_on_escape: true,
+        }))
+    );
     assert_eq!(tree.take_pointer_lock_request(), Some(true));
     tree.reset_interactive_state(root);
     let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), root);

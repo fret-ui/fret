@@ -6,6 +6,7 @@ use fret_base::{
     BaseRuntime, CONTROL_TAGS, ControlEvent, ControlInput, ControlState, WriteOutcome,
     WriteRejection,
 };
+use fret_core::input::CaptureRequest;
 use fret_core::{
     ChangeSource, EditMode, EditPhase, InputEvent, KeyCode, KeyStroke, Modifiers, NavDirection,
     NodeId, PointerButton, PointerId, PseudoState, SeatId, UiAction, UiTree,
@@ -471,13 +472,16 @@ fn number_press_blocks_steps_and_leaves_a_replacement_capture_intact() {
     assert_eq!(ui.tree.controller_capture_token(pointer), Some(token));
 
     let grip = ui.node("grip");
-    assert!(ui.tree.capture_controller_edit_pointer(PointerCapture {
-        id: pointer,
-        target: grip,
-        button: PointerButton::Primary,
-        pointer_lock: false,
-        cancel_on_escape: false,
-    }));
+    assert!(
+        ui.tree
+            .capture_pointer(CaptureRequest::controller_edit(PointerCapture {
+                id: pointer,
+                target: grip,
+                button: PointerButton::Primary,
+                pointer_lock: false,
+                cancel_on_escape: false,
+            }))
+    );
     let replacement = ui.tree.controller_capture_token(pointer).unwrap();
     assert_ne!(replacement, token);
     ui.set("unit", "m".into());

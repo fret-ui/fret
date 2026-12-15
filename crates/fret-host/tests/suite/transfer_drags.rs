@@ -11,6 +11,7 @@ use fret_core::{
 };
 use fret_data::{DataStore, parse_blueprint};
 use fret_host::{ClipboardService, HostApp, HostWindowId, SurfaceId, session::HostedSurface};
+use fret_inspector::HistorySink;
 use fret_inspector::{
     DocumentEdit, DocumentId, EditHistory, EditReceipt, EditValue, TargetEdit, TargetId, TargetRef,
     TransactionSink,
@@ -427,8 +428,7 @@ fn concurrent_drags(
                             after: EditValue::Field((value + delta).into()),
                         })
                         .collect();
-                    history
-                        .recording(&mut doc)
+                    HistorySink::new(&mut history, &mut doc)
                         .apply(DocumentEdit {
                             label: "Scrub".into(),
                             path: "value".into(),

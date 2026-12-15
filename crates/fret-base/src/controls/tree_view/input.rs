@@ -128,7 +128,8 @@ impl BaseRuntime {
             .previous_parent
             .as_deref()
             .and_then(RowKey::from_focus_key);
-        let index = model.restore_index(&key, request.previous_index, parent.as_ref());
+        let anchor = crate::VirtualFocusAnchor::new(key, request.previous_index);
+        let index = view.topology(tree).restore_index(&anchor, parent.as_ref());
         if let Some(&index) = index.and_then(|index| model.visible.get(index)) {
             let key = model.entries[index].key.clone();
             self.focus_tree_item_by_key(tree, request.surface, id, &key, request.seat);
@@ -285,14 +286,18 @@ impl BaseRuntime {
             return None;
         }
         let reason = ChangeReason::Programmatic;
-        let key = self.begin_edit(tree, id, origin, reason)?;
-        self.tree_view_mut(id)?.pending_cursor = cursor.map(|cursor| (key, cursor));
-        self.preview_edit(
+        self.commit_atomic_edit_with(
             tree,
+            store,
             id,
+            origin,
             EditProposal::absolute(value, EditPhase::Commit, reason),
-        )?;
-        self.submit(tree, store, id)
+            |runtime, _, key, _| {
+                if let Some(view) = runtime.tree_view_mut(id) {
+                    view.pending_cursor = cursor.map(|cursor| (key, cursor));
+                }
+            },
+        )
     }
 
     #[allow(clippy::too_many_arguments)]

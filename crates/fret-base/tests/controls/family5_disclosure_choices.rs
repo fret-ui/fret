@@ -3,6 +3,7 @@ use crate::fixture::{find_by_key, seed_externs};
 use std::time::Duration;
 
 use fret_base::{BaseRuntime, ControlEvent, ControlInput, WriteOutcome};
+use fret_core::input::CaptureRequest;
 use fret_core::{
     ChangeSource, EditPhase, InputEvent, KeyCode, KeyStroke, Modifiers, NavDirection, NodeId,
     PointerButton, PointerId, PseudoState, SeatId, UiAction, UiTree,
@@ -346,7 +347,7 @@ fn middle_click_cannot_close_a_tab_during_explicit_primary_capture() {
         pointer_lock: false,
         cancel_on_escape: false,
     };
-    assert!(ui.tree.capture_pointer(capture));
+    assert!(ui.tree.capture_pointer(CaptureRequest::pointer(capture)));
     ui.middle("b", false);
     ui.middle("b", true);
     assert!(ui.payloads().is_empty());

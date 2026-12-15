@@ -4,7 +4,10 @@ use fret_core::{
     text::TextContent,
 };
 
-use crate::{controls::pointer_lease::PointerLease, virtual_axis::VirtualRange};
+use crate::{
+    controls::pointer_lease::{MenuPressLeaseExt, PointerLease},
+    virtual_axis::VirtualRange,
+};
 
 use super::*;
 
@@ -333,7 +336,7 @@ impl BaseRuntime {
         };
         let lease = press.lease;
         if collection.content != Some(capture.target)
-            || lease.owner.node != capture.target
+            || lease.owner().node != capture.target
             || !lease.matches_input(route)
         {
             return false;

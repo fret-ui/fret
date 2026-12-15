@@ -1,3 +1,4 @@
+use crate::controls::props::TypedProps;
 use fret_core::behaviors::PanelPresence;
 
 use std::{collections::hash_map::Entry, time::Duration};
@@ -16,7 +17,7 @@ use fret_data::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{BaseRuntime, RoutedInput, orientation, tabs::navigate_headers, within};
+use super::{BaseRuntime, RoutedInput, tabs::navigate_headers, within};
 use crate::{
     ControlEvent, ControlId, ControlInput, ControlKind, ControlPartSpec, ControlPortSpec,
     ControlProjector, ControlSpec, ControlState, EditKey, EditOrigin, EditProposal, PartBinding,
@@ -374,9 +375,9 @@ impl Disclosure {
         }
     }
 
-    pub(crate) fn configure(&mut self, prop: impl Fn(&str) -> UiValue) {
-        self.orientation = orientation(&prop("orientation"), Orientation::Vertical);
-        let multiple = prop("multiple") == UiValue::Bool(true);
+    pub(crate) fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
+        self.orientation = prop.orientation("orientation", Orientation::Vertical);
+        let multiple = prop.bool("multiple", false);
         if self.multiple != multiple {
             self.multiple = multiple;
             self.selection = SelectionCore::new(if multiple {
@@ -385,15 +386,13 @@ impl Disclosure {
                 SelectionMode::Single
             });
         }
-        self.collapsible = prop("collapsible") != UiValue::Bool(false);
-        self.atomic_change = prop("atomic-change").as_bool() == Some(true);
-        let level = prop("heading-level");
-        self.heading_level = level
-            .as_f64()
-            .or_else(|| level.as_i64().map(|level| level as f64))
+        self.collapsible = prop.bool("collapsible", true);
+        self.atomic_change = prop.bool("atomic-change", false);
+        self.heading_level = prop
+            .finite_f64("heading-level")
             .filter(|level| (1.0..=6.0).contains(level) && level.fract() == 0.0)
             .map_or(3, |level| level as usize);
-        self.duration = super::duration_prop(&prop("reveal-duration"), 160);
+        self.duration = prop.clamped_duration_ms("reveal-duration", 160, Duration::MAX);
         self.parts_dirty = true;
     }
 
