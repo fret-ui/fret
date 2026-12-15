@@ -27,12 +27,13 @@ use fret_core::{
         CollectionTopology, Interaction, ItemEligibility, NavDelegate, selection::LinearNavDelegate,
     },
     input::{DropZone, KeyCode, NavDirection, PointerCapture},
-    layout::{Direction, EdgeInsets, Length, OverflowAnchor, Position},
+    layout::{AlignItems, Direction, EdgeInsets, Length, OverflowAnchor, Position},
     runtime::AxisSizing,
     semantics::{
         Orientation, SemanticActionRequest, SemanticsActions, SemanticsFlags, SemanticsRole,
         SortDirection as SemanticSortDirection,
     },
+    text::TextVerticalAlign,
 };
 use fret_data::{
     DataStore, ValueKind,
@@ -2845,9 +2846,24 @@ fn position_header(
     } else {
         geometry.x + geometry.width - 8.0_f64.min(geometry.width)
     };
-    position_inline(tree, clip, start, (end - start).max(0.0))?;
-    position_inline(tree, column, geometry.x - start, geometry.width)?;
-    position_inline(tree, divider, edge - start, 8.0_f64.min(geometry.width))
+    let clip_align = tree.style(clip).map(|style| style.align_items);
+    position_inline(tree, clip, start, (end - start).max(0.0), false)?;
+    position_inline(tree, column, geometry.x - start, geometry.width, true)?;
+    if let Some(vertical) = clip_align.and_then(|align| match align {
+        AlignItems::CENTER => Some(TextVerticalAlign::Center),
+        AlignItems::END => Some(TextVerticalAlign::Bottom),
+        AlignItems::START => Some(TextVerticalAlign::Top),
+        _ => None,
+    }) {
+        tree.set_text_vertical_align(column, Some(vertical));
+    }
+    position_inline(
+        tree,
+        divider,
+        edge - start,
+        8.0_f64.min(geometry.width),
+        false,
+    )
 }
 
 fn clear_header_activation(tree: &mut UiTree, node: NodeId) {
@@ -2986,15 +3002,27 @@ fn position_slot(
     Ok(())
 }
 
-fn position_inline(tree: &mut UiTree, node: NodeId, x: f64, width: f64) -> Result<(), TreeError> {
+fn position_inline(
+    tree: &mut UiTree,
+    node: NodeId,
+    x: f64,
+    width: f64,
+    fill_height: bool,
+) -> Result<(), TreeError> {
     let left = Length::Px(x as f32);
     let width = Length::Px(width as f32);
+    let style = tree.style(node).ok_or(TreeError::MissingNode)?;
+    let stretch = fill_height && style.height == Length::Auto && style.h.is_none();
     let inset = EdgeInsets {
         left: Some(left),
         top: Length::Px(0.0),
+        bottom: if stretch {
+            Length::Px(0.0)
+        } else {
+            Length::Auto
+        },
         ..Default::default()
     };
-    let style = tree.style(node).ok_or(TreeError::MissingNode)?;
     let w = style.w.map(|_| AxisSizing::Fixed(width));
     if (style.position, style.width, style.w, style.inset) != (Position::Absolute, width, w, inset)
     {

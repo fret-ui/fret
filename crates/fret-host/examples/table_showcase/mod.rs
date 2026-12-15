@@ -454,7 +454,11 @@ impl TableShowcaseApp {
                             })
                             .unwrap_or_default();
                         let label = format!("{pin_tag}{}{sort_tag}", spec.label);
-                        record([("id", text(spec.key)), ("label", text(&label))])
+                        record([
+                            ("id", text(spec.key)),
+                            ("label", text(&label)),
+                            ("align", text(column_align(spec.key, spec.numeric))),
+                        ])
                     })
                     .collect();
                 set_list(store, "table.columns", col_items);
@@ -1702,6 +1706,16 @@ fn apply_variable_heights(
     }
 }
 
+fn column_align(key: &str, numeric: bool) -> &'static str {
+    if numeric {
+        "end"
+    } else if key == "status" || key == "lod" {
+        "center"
+    } else {
+        "start"
+    }
+}
+
 fn text(value: &str) -> UiValue {
     UiValue::Str(Arc::from(value))
 }
@@ -1807,6 +1821,7 @@ fn build_showcase() -> Result<(TableShowcaseApp, Box<HostedSurface>)> {
             record([
                 ("id", text(spec.key)),
                 ("label", text(&format!("{pin_tag}{}", spec.label))),
+                ("align", text(column_align(spec.key, spec.numeric))),
             ])
         }),
     );
@@ -2221,5 +2236,26 @@ pub(super) fn run() -> Result<()> {
         run_headless(dump_dir)
     } else {
         run_native()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn showcase_blueprint_compiles_and_initializes() -> Result<()> {
+        let (app, _ui) = build_showcase()?;
+        let table_id = app
+            .table_node
+            .ok_or("missing mounted data_table viewport")?;
+        let mounted = app.tables.get(table_id).ok_or("missing table controller")?;
+        assert_eq!(mounted.table.columns().len(), COLUMNS.len());
+        let facets = mounted
+            .table
+            .column_facets("status")
+            .ok_or("missing status column facets")?;
+        assert!(!facets.unique_counts.is_empty());
+        Ok(())
     }
 }

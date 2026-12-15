@@ -21,7 +21,8 @@ extern readonly status_banner: String? = "table.status_banner"
 
 export struct TableColItem {
     id: String,
-    label: String
+    label: String,
+    align: String
 }
 
 extern readonly table_columns: List<TableColItem>? = "table.columns"
@@ -298,6 +299,7 @@ export component TableShowcaseRoot() {
                                                 item_key: col_item.id,
                                                 role: .columnheader,
                                                 a11y_label: col_item.label,
+                                                text_align: col_item.align == "end" ? .end : col_item.align == "center" ? .center : .start,
                                                 selectable: false,
                                                 truncate: true,
                                             )

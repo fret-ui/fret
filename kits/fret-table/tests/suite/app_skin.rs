@@ -511,8 +511,8 @@ fn elastic_header_reserves_the_full_hit_area_at_one_and_two_times_in_both_direct
                 assert!(reserved.height > normal, "{direction:?}: {reserved:?}");
             }
             for id in [1, 2] {
-                let head = heading(&ui, id);
-                let clip = ui.tree.parent(head).unwrap();
+                let head_node = heading(&ui, id);
+                let clip = ui.tree.parent(head_node).unwrap();
                 let divider = ui.tree.find_by_key(clip, "data_table_resize").unwrap();
                 let grip = ui.tree.bounds(divider).unwrap();
                 assert_eq!(grip.height, reserved.height, "{direction:?}/{scale}");
@@ -528,9 +528,26 @@ fn elastic_header_reserves_the_full_hit_area_at_one_and_two_times_in_both_direct
                         column: column_key(id),
                     })
                     .unwrap();
-                let head = ui.tree.bounds(head).unwrap();
+                let head = ui.tree.bounds(head_node).unwrap();
                 let cell = ui.tree.bounds(cell).unwrap();
                 assert_eq!((head.x, head.width), (cell.x, cell.width));
+                assert_eq!(
+                    head.height, reserved.height,
+                    "header label should span full header height ({direction:?}/{scale})"
+                );
+                assert_eq!(
+                    ui.tree.text_vertical_align(head_node),
+                    fret_core::text::TextVerticalAlign::Center,
+                    "header label should mirror clip align_y: .center ({direction:?}/{scale})"
+                );
+                assert_eq!(
+                    ui.tree.hit_test(
+                        ui.root(),
+                        [head.x + head.width / 2.0, head.y + head.height - 2.0]
+                    ),
+                    Some(head_node),
+                    "bottom edge of header label must remain hittable ({direction:?}/{scale})"
+                );
                 assert!(head.y + head.height <= cell.y);
             }
         }
