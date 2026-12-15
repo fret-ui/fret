@@ -191,12 +191,14 @@ impl SafeCorridor {
             self.apex[cross] - APEX_BUFFER,
             self.apex[cross] + APEX_BUFFER,
         ];
-        if gap > BRIDGE_TOLERANCE {
-            bridge.start -= bridge.direction * APEX_BUFFER;
-        }
+        // Keep the cone at the true exit as well. Moving its base backwards
+        // can otherwise cut off the near edge of an off-axis trajectory.
+        let mut buffered = bridge;
+        buffered.start -= bridge.direction * APEX_BUFFER;
         let in_trough = gap <= BRIDGE_TOLERANCE && bridge.contains(point)
             || anchor.is_some_and(|anchor| Bridge::between(anchor, bounds, side).contains(point));
-        let in_triangle = gap > BRIDGE_TOLERANCE && bridge.contains(point);
+        let in_triangle =
+            gap > BRIDGE_TOLERANCE && (bridge.contains(point) || buffered.contains(point));
         // Once the cursor has committed to the crossing, leaving behind
         // the original exit point is a reversal, even in a flush trough.
         if progress < -APEX_BUFFER

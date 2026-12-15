@@ -143,3 +143,70 @@ fn side_arrow_rotates_its_measured_box_and_clears_on_close() {
     assert_eq!(tree.state_attr(arrow, "data-side"), None);
     assert!(tree.local_affine(arrow).is_none());
 }
+
+#[test]
+fn clearing_anchor_removes_only_the_arrow_projection() {
+    let mut tree = UiTree::new();
+    let root = surface(&mut tree);
+    let panel = child(&mut tree, root, [0.0, 0.0, 200.0, 160.0]);
+    let anchor = child(&mut tree, root, [30.0, 40.0, 20.0, 30.0]);
+    let popup = child(&mut tree, root, [0.0, 0.0, 80.0, 60.0]);
+    let arrow = child(&mut tree, popup, [0.0, 0.0, 12.0, 6.0]);
+    super::fixtures::move_node(&mut tree, arrow, [2.0, 3.0]);
+    let authored = tree.local_affine(arrow).unwrap();
+    let mut layer = Layer::new(popup, LayerKind::Persistent);
+    layer.arrow = Some(arrow);
+    let mut request = overlay(&tree, super::fixtures::host(&tree, root, panel), layer);
+    request.floating = Some(floating(anchor));
+    let opening = tree.open_presentation(request).unwrap();
+    tree.layout(pass(root));
+    assert!(tree.state_attr(arrow, "data-side").is_some());
+    assert_ne!(tree.local_affine(arrow), Some(authored));
+    tree.set_anchor_placement(popup, None).unwrap();
+    tree.layout(pass(root));
+    assert_eq!(tree.opening_id(popup), Some(opening));
+    assert_eq!(tree.layer_placement(popup).unwrap().arrow, None);
+    assert_eq!(tree.state_attr(arrow, "data-side"), None);
+    assert_eq!(tree.local_affine(arrow), Some(authored));
+}
+
+#[test]
+fn nested_arrow_tracks_wrapper_transform_and_scroll_without_moving_the_popup() {
+    let mut tree = UiTree::new();
+    let root = surface(&mut tree);
+    let anchor = child(&mut tree, root, [30.0, 40.0, 20.0, 30.0]);
+    let popup = child(&mut tree, root, [0.0, 0.0, 80.0, 60.0]);
+    let wrapper = tree
+        .spawn_child(
+            popup,
+            fret_core::NodeKind::Box,
+            fixed([3.0, 4.0, 60.0, 30.0]).with(|s| s.overflow_y = Overflow::Scroll),
+        )
+        .unwrap();
+    let inner = child(&mut tree, wrapper, [2.0, 3.0, 50.0, 120.0]);
+    let arrow = child(&mut tree, inner, [1.0, 1.0, 12.0, 6.0]);
+    let mut layer = Layer::new(popup, LayerKind::Popover);
+    layer.arrow = Some(arrow);
+    tree.open_presentation(super::fixtures::floating_layer(
+        root,
+        layer,
+        floating(anchor),
+    ))
+    .unwrap();
+    for step in 0..3 {
+        match step {
+            0 => super::fixtures::move_node(&mut tree, wrapper, [5.0, -6.0]),
+            1 => super::fixtures::move_node(&mut tree, wrapper, [-8.0, -9.0]),
+            _ => assert!(tree.set_scroll_offset(wrapper, [0.0, 20.0])),
+        }
+        tree.layout(pass(root));
+        let bounds = tree.visual_bounds(arrow).unwrap();
+        assert_eq!(
+            [
+                bounds.x + bounds.width * 0.5,
+                bounds.y + bounds.height * 0.5
+            ],
+            [40.0, 70.0]
+        );
+    }
+}

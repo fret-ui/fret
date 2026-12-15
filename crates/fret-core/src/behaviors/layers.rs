@@ -1573,10 +1573,16 @@ impl UiTree {
     }
 
     pub(crate) fn has_dismiss_attempts(&self) -> bool {
+        self.queued_dismiss_attempts().next().is_some()
+    }
+
+    /// Inspects live requests in input order without taking the host's decision.
+    pub fn queued_dismiss_attempts(&self) -> impl DoubleEndedIterator<Item = DismissAttempt> + '_ {
         self.layers
             .dismiss_attempts
             .iter()
-            .any(|&attempt| self.is_current_dismiss_attempt(attempt))
+            .copied()
+            .filter(|&attempt| self.is_current_dismiss_attempt(attempt))
     }
 
     /// Delivers requests in input order while allowing the host to resolve each independently.

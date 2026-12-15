@@ -1949,3 +1949,69 @@ export component Main() {
         }
     }
 }
+
+#[test]
+fn single_line_enter_submits_once_after_the_controlled_field_write_is_approved() {
+    for accept in [false, true] {
+        let mut store = DataStore::new();
+        let path = store.path("title");
+        assert!(store.set(path, "old".into()));
+        let mut ui = Ui::with_store(
+            r#"@fret(1)
+extern title: String
+action save() = "save"
+export component Main() {
+    form {
+        on submit => emit save()
+        field(key:"field", value <=> title using .enter) {
+            text_input(key:"editor", w:150px, h:32px) as part input
+        }
+        row(key:"save", w:80px, h:32px) as part trigger
+    }
+}"#,
+            store,
+        );
+        ui.replace_text("editor", "new");
+        ui.key(KeyCode::Enter, false);
+        let actions: Vec<_> = ui
+            .store
+            .publish_frame(&mut ui.tree, [])
+            .unwrap()
+            .into_actions()
+            .collect();
+        assert!(
+            !actions
+                .iter()
+                .any(|a| matches!(a, UiAction::Trigger { .. }))
+        );
+        let commit = actions.iter().find(|a| matches!(a, UiAction::SetPath { phase: EditPhase::Commit, path: written, .. } if *written == path)).unwrap();
+        let edit = ui.base.edit_key_for_action(commit).unwrap();
+        let outcome = if accept {
+            assert!(ui.store.set(path, "new".into()));
+            WriteOutcome::Accepted {
+                canonical: "new".into(),
+                revision: ui.store.revision(path).unwrap(),
+            }
+        } else {
+            WriteOutcome::Rejected(WriteRejection {
+                code: "veto".into(),
+                message: "Rejected".into(),
+            })
+        };
+        assert!(
+            ui.base
+                .acknowledge_write(&mut ui.tree, &mut ui.store, edit, outcome)
+        );
+        ui.base
+            .flush(&mut ui.tree, &mut ui.store, &mut ui.mount)
+            .unwrap();
+        let submitted = ui
+            .store
+            .publish_frame(&mut ui.tree, [])
+            .unwrap()
+            .into_actions()
+            .filter(|a| matches!(a, UiAction::Trigger { .. }))
+            .count();
+        assert_eq!(submitted, usize::from(accept));
+    }
+}
