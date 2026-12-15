@@ -171,7 +171,8 @@ export component Main() {
 "#;
 
 fn fill_fraction(ui: &FretTester, track: NodeId, fill: NodeId) -> f64 {
-    let width = ui.tree.local_bounds(track).unwrap().width;
+    let width = ui.tree.content_bounds(track).unwrap().width;
+    assert_eq!(ui.tree.local_bounds(track).unwrap().width - width, 2.0);
     assert!(width > 0.0);
     f64::from(ui.tree.visual_bounds(fill).map_or(0.0, |rect| rect.width) / width)
 }
@@ -274,7 +275,7 @@ fn progress_sparkbar_and_capacity_match_their_rendered_ratios_under_rtl_and_hc()
         }
         if percent == 25.0 {
             let filled = ui.tree.visual_bounds(spark_fill).unwrap();
-            let track = ui.tree.bounds(*spark_track).unwrap();
+            let track = ui.tree.content_bounds(*spark_track).unwrap();
             assert!(
                 (filled.x + filled.width - track.x - track.width).abs() < 0.5,
                 "RTL fill starts at the right edge"

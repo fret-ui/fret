@@ -81,7 +81,7 @@ export component ConfirmDialog(
         col(
             key: "dialog_panel",
             w: clamp(0dp, 416dp, max(0px, 100vw - 2 * $AppTokens.space.sm)),
-            h: clamp(0dp, .fit, max(0px, 100vh - 2 * $AppTokens.space.sm)),
+            h: clamp(0dp, .fit, min(560dp, max(0dp, 100vh - 24dp))),
             skin: [ElevatedSurfaceSkin(elevation: .Modal), ModalMotionSkin],
             gap: $AppTokens.space.md,
             pad: $AppTokens.space.xl,
@@ -98,12 +98,11 @@ export component ConfirmDialog(
             )
             scroll_view(
                 w: 100%,
-                h: clamp(0dp, .fit, 400dp),
+                h: clamp(0dp, .fit, 1fr),
                 gap: $AppTokens.space.md,
                 axis: .y,
                 overscroll: .contain,
             ) as export part body: Skin<Paint> {
-                when 100vh < 400dp + 11rem { h: clamp(0dp, .fit, max(0px, 100vh - 11rem)) }
                 if description != "" && description != title {
                     text &confirm_description(
                         description,

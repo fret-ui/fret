@@ -176,7 +176,11 @@ fn seed_gallery_store() -> DataStore {
         [
             menu_item(1, "Duplicate", [("shortcut", text("D"))]),
             menu_item(2, "", [("separator", true.into())]),
-            menu_item(3, "Include grid", [("kind", 1u64.into())]),
+            menu_item(
+                3,
+                "Include grid",
+                [("kind", 1u64.into()), ("default_checked", false.into())],
+            ),
             menu_item(
                 4,
                 "Export",
@@ -206,7 +210,7 @@ fn menu_item(
             ("variant", 0u64.into()),
             ("disabled", false.into()),
             ("checked", UiValue::Null),
-            ("default_checked", false.into()),
+            ("default_checked", UiValue::Null),
             ("group", UiValue::Null),
             ("kind", 0u64.into()),
             ("separator", false.into()),
@@ -4600,6 +4604,7 @@ mod tests {
             ui.tree.semantic_node(separator).map(|node| node.role),
             Some(fret_core::semantics::SemanticsRole::Separator)
         );
+        verification::by_role_label(&ui, SemanticsRole::MenuItem, "Duplicate")?;
         let check =
             verification::by_role_label(&ui, SemanticsRole::MenuItemCheckBox, "Include grid")?;
         click_node(&mut gallery, id, &mut ui, check, SCREEN)?;
@@ -4632,6 +4637,9 @@ mod tests {
             .root;
         assert_ne!(child, verification::part(&ui, trigger, "content")?);
         assert_eq!(ui.tree.layer_surface(child), Some(ui.root));
+        for label in ["PNG", "JPEG"] {
+            verification::by_role_label(&ui, SemanticsRole::MenuItem, label)?;
+        }
         let choice = verification::descendant_with_label(&ui, child, "PNG")?;
         click_node(&mut gallery, id, &mut ui, choice, SCREEN)?;
         step_headless(&mut gallery, id, &mut ui, SCREEN)?;

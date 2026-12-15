@@ -140,7 +140,7 @@ component SelectControl<K>(
         }
         col(
             key: "select_options",
-            w: clamp(0dp, max(272dp, pct(100.0)), 100vw),
+            w: clamp(0dp, 272dp, 100vw),
             skin: [ElevatedSurfaceSkin, PopupMotionSkin],
             pad_y: $AppTokens.space.xs,
             pad_x: $AppTokens.space.xs,

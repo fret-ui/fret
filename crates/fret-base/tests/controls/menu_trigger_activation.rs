@@ -70,12 +70,16 @@ pub(super) fn collect_files(workspace: &Path, dir: &str, files: &mut Vec<(String
     }
 }
 
-fn app_blueprint(source: String) -> UiBlueprint {
+fn app_blueprint(
+    source: String,
+    assets: impl IntoIterator<Item = (String, Vec<u8>)>,
+) -> UiBlueprint {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = vec![
         ("test/fret.toml".into(), MANIFEST.as_bytes().to_vec()),
         ("test/src/main.fret".into(), source.into_bytes()),
     ];
+    files.extend(assets);
     for package in ["registries/fret-ui-app", "registries/fret-ui-icons"] {
         collect_files(&workspace, package, &mut files);
     }
@@ -97,7 +101,10 @@ impl Scene {
     }
 
     fn from_source(source: String) -> Self {
-        let blueprint = app_blueprint(source);
+        Self::from_blueprint(app_blueprint(source, []))
+    }
+
+    fn from_blueprint(blueprint: UiBlueprint) -> Self {
         let mut base = BaseRuntime::default();
         let mut tree = UiTree::new();
         let mut store = DataStore::new();
@@ -254,6 +261,22 @@ export component Main() {
     ] {
         let mut scene = Scene::from_source(source.replace("STEP", step));
         let id = scene.base.control(scene.node("gallery")).unwrap();
+        let nodes = |part| {
+            scene
+                .mount
+                .live_nodes()
+                .filter(|&node| scene.mount.part(node) == Some(part))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(nodes("dot").len(), last as usize);
+        assert_eq!(
+            scene
+                .tree
+                .text_content(nodes("status")[0])
+                .unwrap()
+                .as_str(),
+            format!("1 / {last}")
+        );
         let last_dot = scene.labelled(&format!("Page {last}"));
         scene.click(scene.labelled("Next slide"));
         for label in expected {
@@ -385,6 +408,38 @@ fn app_menu_checkables_emit_one_public_select_even_when_acceptance_closes_the_me
                 Some(expected_id)
             );
             assert_eq!(*source_kind, source);
+        }
+    }
+}
+
+#[test]
+fn avatar_keeps_initials_under_an_unregistered_texture_and_after_failure() {
+    let source = r#"@fret(1)
+import { Avatar, AppTokens } from "@fret_ui/app/core"
+const picture: AssetRef<Image> = "photo.png"
+theme square for AppTokens { radius { md = 0dp } }
+export component Main() {
+    col() @theme(apply: square) {
+        Avatar(label: "Pending", initials: "AL", texture: picture)
+        Avatar(label: "Failed", initials: "AL", texture: picture, image_error: true)
+    }
+}"#;
+    let png = include_bytes!("../../../../kits/fret-test/tests/goldens/tile.png");
+    let scene = Scene::from_blueprint(app_blueprint(
+        source.into(),
+        [("test/photo.png".into(), png.to_vec())],
+    ));
+    for (label, count) in [("Pending", 2), ("Failed", 1)] {
+        let avatar = scene.labelled(label);
+        let style = scene.tree.style(avatar).unwrap();
+        assert_eq!(style.corners, fret_render::Corners::all(0.0));
+        assert_eq!(style.background.a, 1.0);
+        let children = scene.tree.children(avatar);
+        assert_eq!(children.len(), count);
+        assert_eq!(scene.mount.part(children[0]), Some("initials"));
+        assert!(scene.tree.eligibility(children[0]).is_painted());
+        if count == 2 {
+            assert_eq!(scene.mount.part(children[1]), Some("image"));
         }
     }
 }

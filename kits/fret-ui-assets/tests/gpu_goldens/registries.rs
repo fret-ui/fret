@@ -28,6 +28,12 @@ fn compare_goldens(kind: &'static str, size: [u32; 2], cases: &[(&str, &str, boo
         );
         let capture = capture_gpu(&tester, size).unwrap();
         assert!(capture.stats.draw_calls > 0 && capture.stats.glyph_instances > 0);
+        if let Some(dir) = std::env::var_os("FRET_REGISTRY_CAPTURE_DIR") {
+            capture
+                .image
+                .save_png(&PathBuf::from(dir).join(format!("{kind}-{case}.png")))
+                .unwrap();
+        }
         capture
             .assert_golden(
                 &path(&format!("../fret-test/tests/goldens/{kind}-{case}.png")),

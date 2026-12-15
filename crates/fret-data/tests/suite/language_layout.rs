@@ -13,6 +13,26 @@ fn layout(tree: &mut UiTree) {
 }
 
 #[test]
+fn fractional_fit_cap_shrinks_while_unbounded_fit_keeps_its_intrinsic_width() {
+    let source = parse_blueprint(
+        r#"@fret(1)
+export component Main() {
+    row(w: 120px) {
+        frame &fixed(w: clamp(0px, .fit, .unbounded)) { row(w: 80px) }
+        frame &flex(w: clamp(12px, .fit, 1fr)) { row(w: 80px) }
+    }
+}"#,
+    )
+    .unwrap();
+    let mut tree = UiTree::new();
+    let mount = mount_blueprint(&mut tree, &mut DataStore::new(), source, "Main", None).unwrap();
+    layout(&mut tree);
+    let width = |name| tree.bounds(mount.named_node(name).unwrap()).unwrap().width;
+    assert_eq!(width("fixed"), 80.0);
+    assert_eq!(width("flex"), 40.0);
+}
+
+#[test]
 fn border_sides_and_corners_override_bound_shorthands() {
     let source = parse_blueprint(
         r#"@fret(1)

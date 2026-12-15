@@ -3,7 +3,8 @@ export enum SurfaceClip { PaddingBox, BorderBox }
 
 export tokens AppTokens as app {
     surface {
-        track: Color = #8C8C8C
+        track: Color = #F1F3F5
+        placeholder: Color = #8C8C8C
         base: Color = #FAFAFA
         raised: Color = #FFFFFF
         elevated: Color = #F5F5F5

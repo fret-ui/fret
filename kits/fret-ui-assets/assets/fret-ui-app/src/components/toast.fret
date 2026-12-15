@@ -121,7 +121,7 @@ component ToastPanel(
     title: String,
     tone: StatusTone,
     loading: Bool,
-    ...root: Props<Layout, Paint, Typography, Transform, Motion, A11y>,
+    ...root: Props<Layout, Paint, Composite, Typography, Transform, Motion, A11y>,
 ) {
     row(
         w: 100%,
@@ -186,41 +186,45 @@ export component Toast(
         @portal_host(space: .local, clip: .surface, modal: .surface) {
         if open {
             if presentation == .Floating {
-                ToastPanel(
-                    title: title,
-                    tone: tone,
-                    loading: loading,
-                    w: clamp(0dp, 320dp, 100vw),
-                    anchor: match placement {
-                        .TopStart => .top_start,
-                        .TopCenter => .top_center,
-                        .TopEnd => .top_end,
-                        .BottomStart => .bottom_start,
-                        .BottomCenter => .bottom_center,
-                        .BottomEnd => .bottom_end,
-                    },
-                    skin: PopupMotionSkin,
-                ) as export part panel = panel @portal(to: &host) {
-                    export part title = title
-                    export part indicator = indicator
-                    export part content = content
-                    fill body(relay: true) {
-                        slot body {
-                            if message != "" {
-                                text(
-                                    message,
-                                    color: $AppTokens.text.secondary,
-                                    overflow_wrap: .anywhere,
-                                    selectable: true,
-                                ) as export part message: Skin<Paint, Typography>
+                stack(w: 100vw, h: 100vh, pad: $AppTokens.space.lg, hit: .passthrough)
+                    @portal(to: &host) {
+                    ToastPanel(
+                        title: title,
+                        tone: tone,
+                        loading: loading,
+                        w: clamp(0dp, 320dp, 100%),
+                        anchor: match placement {
+                            .TopStart => .top_start,
+                            .TopCenter => .top_center,
+                            .TopEnd => .top_end,
+                            .BottomStart => .bottom_start,
+                            .BottomCenter => .bottom_center,
+                            .BottomEnd => .bottom_end,
+                        },
+                        skin: [ElevatedSurfaceSkin, PopupMotionSkin],
+                    ) as export part panel = panel {
+                        export part title = title
+                        export part indicator = indicator
+                        export part content = content
+                        fill body(relay: true) {
+                            slot body {
+                                if message != "" {
+                                    text(
+                                        message,
+                                        color: $AppTokens.text.secondary,
+                                        overflow_wrap: .anywhere,
+                                        selectable: true,
+                                    ) as export part message: Skin<Paint, Typography>
+                                }
                             }
                         }
-                    }
-                    fill actions(relay: true) {
-                        slot actions {
-                            if show_dismiss {
-                                ToastDismiss(label: dismiss_label) as export part close = close {
-                                    on dismiss => emit self::dismiss()
+                        fill actions(relay: true) {
+                            slot actions {
+                                if show_dismiss {
+                                    ToastDismiss(label: dismiss_label)
+                                        as export part close = close {
+                                        on dismiss => emit self::dismiss()
+                                    }
                                 }
                             }
                         }

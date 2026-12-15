@@ -133,7 +133,7 @@ export component RegistryApp(contrast: Bool = false) {
     state range: List<Number> = [20.0, 80.0]
     state page: Int = 1
     state render_quality: String? = "Balanced"
-    state menu_items: List<MenuItem> = [{ id: 1, label: "File", items: [{ id: 2, label: "Export", items: [{ id: 3, label: "Formats", items: [{ id: 4, label: "PNG", kind: "radio", group: "format", checked: true }] }] }] }, { id: 5, label: "Show grid", kind: "checkbox", checked: false }, { id: 6, separator: true }, { id: 7, label: "Actions", kind: "heading" }]
+    state menu_items: List<MenuItem> = [{ id: 1, label: "File", items: [{ id: 2, label: "Export", items: [{ id: 3, label: "Formats", items: [{ id: 4, label: "PNG", kind: .Radio, group: "format", checked: true }] }] }] }, { id: 5, label: "Show grid", kind: .Checkbox, checked: false }, { id: 6, separator: true }, { id: 7, label: "Actions", kind: .Label }]
     col(w: 960dp, h: 100vh, bg: $AppTokens.surface.base, text_style: $AppTokens.font.body) @theme(apply: [contrast ? high_contrast : dark, comfortable]) {
         scroll_view(w: 100%, h: 1fr, axis: .y) {
             col(w: 100%, h: .fit, gap: $AppTokens.space.md, pad: $AppTokens.space.md) {
@@ -239,7 +239,7 @@ export component RegistryApp(contrast: Bool = false) {
                     }
                 }
                 ToastViewport(expanded <=> enabled)
-                Toast(open: open, presentation: "floating", show_dismiss: true)
+                Toast(open: open, presentation: .Floating, show_dismiss: true)
                 UndoToast(remaining: 0.6)
                 ScrollArea(h: 200dp) { text("Scrollable content", selectable: true) }
                 DataTable(columns: columns, rows: rows, selected: selected)

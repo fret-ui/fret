@@ -3,7 +3,8 @@ import { AppTokens } from "./light.fret"
 
 export theme dark for AppTokens {
     surface {
-        track = #787878
+        track = #101318
+        placeholder = #787878
         base = #121212
         raised = #181818
         elevated = #202020

@@ -241,7 +241,7 @@ fn carousel_clickable_card_taps_and_horizontal_drags_are_exclusive() {
 fn overlapping_snaps_cover_the_tail_and_page_keys_follow_the_stride() {
     let source = r#"@fret(1)
 export component Main() {
-    carousel(key: "carousel", slides_per_page: 3) {
+    carousel(key: "carousel", slides_per_page: 3 STEP) {
         row(key: "a") as part slide
         row(key: "b") as part slide
         row(key: "c") as part slide
@@ -260,12 +260,25 @@ export component Main() {
             .filter(|key| scene.tree.state_attr(scene.node(key), "data-active") == Some("true"))
             .collect::<Vec<_>>()
     };
-    for (target, second, last, tail) in [
-        ("b", ["b", "c", "d"], 4, vec!["d", "e", "f"]),
-        ("c", ["c", "d", "e"], 3, vec!["d", "e", "f"]),
-        ("d", ["d", "e", "f"], 2, vec!["d", "e", "f"]),
+    for (step, target, second, last, tail) in [
+        (
+            ", slides_per_move: 1",
+            "b",
+            ["b", "c", "d"],
+            4,
+            vec!["d", "e", "f"],
+        ),
+        (
+            ", slides_per_move: 2",
+            "c",
+            ["c", "d", "e"],
+            3,
+            vec!["d", "e", "f"],
+        ),
+        ("", "b", ["d", "e", "f"], 2, vec!["d", "e", "f"]),
+        ("", "d", ["d", "e", "f"], 2, vec!["d", "e", "f"]),
     ] {
-        let mut scene = Scene::new(&source.replace("target", target), &[]);
+        let mut scene = Scene::new(&source.replace("STEP", step).replace("target", target), &[]);
         scene.focus("first");
         assert_eq!(active(&scene), ["a", "b", "c"]);
         assert!(scene.key(KeyCode::PageDown).consumed);
@@ -391,4 +404,124 @@ export component Main() {{
             "{distance} in {elapsed}ms, held {hold}ms"
         );
     }
+}
+
+#[test]
+fn dotless_stride_and_boundary_keys_share_the_ancestor_scroll_view() {
+    for per_page in [2, 3] {
+        let source = r#"@fret(1)
+export component Main() {
+    scroll_view(key: "outer", w: 220px, h: 120px, axis: .y) {
+        row(w: 100px, h: 200px)
+        carousel(key: "carousel", slides_per_page: COUNT, slides_per_move: 1, autoplay: 5000) {
+            row(key: "a") as part slide
+            row(key: "b") as part slide
+            row(key: "c") as part slide
+            button(key: "toggle", w: 100px, h: 24px) as part autoplay_toggle
+        }
+        row(w: 100px, h: 300px)
+    }
+}"#
+        .replace("COUNT", &per_page.to_string());
+        let mut scene = Scene::new(&source, &[]);
+        scene.focus("toggle");
+        let outer = scene.node("outer");
+        assert!(scene.tree.set_scroll_offset(outer, [0.0, 180.0]));
+        assert_eq!(scene.tree.scroll_offset(outer)[1], 180.0);
+        assert!(scene.key(KeyCode::PageUp).consumed);
+        assert!(scene.tree.scroll_offset(outer)[1] < 180.0);
+        assert!(scene.tree.set_scroll_offset(outer, [0.0, 180.0]));
+        assert_eq!(scene.tree.scroll_offset(outer)[1], 180.0);
+        if per_page == 2 {
+            assert!(scene.key(KeyCode::PageDown).consumed);
+            assert!(!scene.tree.eligibility(scene.node("a")).is_painted());
+            assert_eq!(
+                scene.tree.state_attr(scene.node("b"), "data-active"),
+                Some("true")
+            );
+            assert_eq!(
+                scene.tree.state_attr(scene.node("c"), "data-active"),
+                Some("true")
+            );
+            assert_eq!(scene.tree.scroll_offset(outer)[1], 180.0);
+        }
+        assert!(scene.key(KeyCode::PageDown).consumed);
+        assert!(scene.tree.scroll_offset(outer)[1] > 180.0);
+    }
+}
+
+#[test]
+fn drag_uses_the_slide_viewport_and_preserves_unspent_autoplay_time() {
+    let source = SOURCE.replace(
+        "row(w: 150px, h: 60px) as part slide\n        row(w: 150px, h: 60px) as part slide",
+        r#"row(w: 100px, h: 60px) as part viewport {
+            row(key: "card", w: 100px, h: 60px, hit: .opaque) as part slide
+            row(w: 100px, h: 60px) as part slide
+        }"#,
+    );
+    for distance in [16.0, 21.0] {
+        let mut scene = Scene::new(&source, &[("current", 1.into())]);
+        at(&mut scene, 0);
+        scene.sample_time(65);
+        hover(&mut scene, "card");
+        let start = scene.center("card");
+        let end = [start[0] - distance, start[1]];
+        scene.pointer("card", PointerPhase::Down(PointerButton::Primary));
+        scene.sample_time(165);
+        scene.send(PointerPhase::Move([-distance, 0.0]).at(PointerId::Mouse, end));
+        assert_eq!(
+            scene
+                .tree
+                .state_attr(scene.node("carousel"), "data-dragging"),
+            Some("true")
+        );
+        scene.send(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, end));
+        assert_eq!(
+            scene.state("carousel").edit_key().is_some(),
+            distance >= 20.0
+        );
+        if distance < 20.0 {
+            scene.focus("outside");
+            hover(&mut scene, "outside");
+            assert_eq!(
+                wake(&scene, 165),
+                WakeDemand::OneShotDeadline {
+                    deadline_ns: 200_000_000
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn pending_rotation_after_manual_navigation_stays_silent() {
+    use fret_core::semantics::LiveRegion;
+    let source = SOURCE.replace(
+        "button(key: \"autoplay\"",
+        r#"text("Page", key: "status", aria_live: .polite) as part status
+        button(key: "autoplay""#,
+    );
+    let mut scene = Scene::new(&source, &[("current", 1.into())]);
+    at(&mut scene, 0);
+    scene.focus("autoplay");
+    assert!(scene.key(KeyCode::PageDown).consumed);
+    let edit = scene.state("carousel").edit_key().unwrap();
+    assert!(scene.base.acknowledge_write(
+        &mut scene.tree,
+        &mut scene.store,
+        edit,
+        WriteOutcome::Accepted {
+            canonical: 2_i64.into(),
+            revision: 2
+        }
+    ));
+    let live = |scene: &Scene| scene.tree.semantic_node(scene.node("status")).unwrap().live;
+    assert_eq!(live(&scene), Some(LiveRegion::Polite));
+    scene.focus("outside");
+    at(&mut scene, 1);
+    at(&mut scene, 101);
+    assert!(scene.state("carousel").edit_key().is_some());
+    assert_eq!(live(&scene), Some(LiveRegion::Off));
+    hover(&mut scene, "autoplay");
+    assert_eq!(live(&scene), Some(LiveRegion::Off));
 }

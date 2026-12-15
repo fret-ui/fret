@@ -3,6 +3,8 @@ import { AppTokens } from "../themes/light.fret"
 
 import { LayoutOrientation } from "./separator.fret"
 
+export(package) context attached_buttons: Bool = false
+
 // Slot fills retain the caller's theme. Apply this to each attached button
 // so adjacent 1px borders share a single edge, including in RTL layouts.
 export skin JoinedButtonSkin(orientation: LayoutOrientation = .Horizontal) {
@@ -34,6 +36,7 @@ export component ButtonGroup(
             pad_start: vertical ? 0px : 1px
             pad_top: vertical ? 1px : 0px
         }
+        provide attached_buttons: attached
         slot
     }
 }

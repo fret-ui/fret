@@ -3,7 +3,8 @@ import { AppTokens } from "./light.fret"
 
 export theme high_contrast for AppTokens {
     surface {
-        track = #A2A2A2
+        track = #000000
+        placeholder = #A2A2A2
         base = #000000
         raised = #0A0A0A
         elevated = #141414

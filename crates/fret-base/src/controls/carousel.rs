@@ -5,7 +5,7 @@ use fret_core::{
     ChangeReason, ChangeSource, FocusMode, InputEvent, KeyCode, NodeId, OccupantId, PointerButton,
     PseudoState as P, SeatId, UiTree, WakeReason,
     behaviors::Interaction,
-    input::{ArenaCandidateId, CandidateState, DragAxis, arena::AxisDragOptions},
+    input::{ArenaCandidateId, CandidateState, ControlKeys, DragAxis, arena::AxisDragOptions},
     layout::Direction,
     semantics::{AriaCurrent, LiveRegion, Orientation, SemanticsRole as Role},
 };
@@ -34,7 +34,9 @@ const NEXT: PartId = PartId("next");
 const DOT: PartId = PartId("dot");
 const STATUS: PartId = PartId("status");
 const AUTOPLAY_TOGGLE: PartId = PartId("autoplay_toggle");
-const PARTS: [ControlPartSpec; 6] = [
+const VIEWPORT: PartId = PartId("viewport");
+const PARTS: [ControlPartSpec; 7] = [
+    ControlPartSpec::new(VIEWPORT.0, Count::ZeroOrOne),
     ControlPartSpec::new(SLIDE.0, Count::ZeroOrMore),
     ControlPartSpec::new(PREVIOUS.0, Count::ZeroOrOne),
     ControlPartSpec::new(NEXT.0, Count::ZeroOrOne),
@@ -194,7 +196,8 @@ impl Swipe {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CarouselPhase {
     Idle,
-    Dragging,
+    Dragging { remaining: Option<Duration> },
+    Settling,
     Autoplay { deadline: Duration },
     Paused { remaining: Option<Duration> },
 }
@@ -242,8 +245,8 @@ impl Default for Carousel {
 impl Carousel {
     fn live_status(&self) -> bool {
         match self.phase {
-            CarouselPhase::Autoplay { .. } => false,
-            CarouselPhase::Paused { .. } | CarouselPhase::Dragging => true,
+            CarouselPhase::Autoplay { .. } | CarouselPhase::Settling => false,
+            CarouselPhase::Paused { .. } | CarouselPhase::Dragging { .. } => true,
             // Reaching the end of a non-looping rotation must not announce its last step.
             CarouselPhase::Idle => self.last_page.is_none_or(|page| page.manual),
         }
@@ -284,40 +287,9 @@ impl Carousel {
             .count()
     }
 
-    // A keyed indicator names the first slide of its snap. This also lets
-    // skins declare overlapping snaps on v1 targets with a closed prop set.
-    fn stride(&self, control: &ControlState) -> usize {
-        if let Some(step) = self.per_move {
-            return step;
-        }
-        if self.per_page == 1 {
-            return 1;
-        }
-        let mut dots = control
-            .parts
-            .iter()
-            .filter(|p| p.owner.part == DOT)
-            .map(|p| control.part_key(p.node));
-        let (Some(Some(first)), Some(Some(second))) = (dots.next(), dots.next()) else {
-            return self.per_page;
-        };
-        let mut slides = control
-            .parts
-            .iter()
-            .filter(|p| p.owner.part == SLIDE)
-            .map(|p| control.part_key(p.node));
-        if slides.next() != Some(Some(first)) {
-            return self.per_page;
-        }
-        slides
-            .take(self.per_page - 1)
-            .position(|key| key == Some(second))
-            .map_or(self.per_page, |index| index + 1)
-    }
-
     fn snaps(&self, control: &ControlState) -> Snaps {
         let slides = Self::slides(control);
-        let step = self.stride(control);
+        let step = self.per_move.unwrap_or(self.per_page);
         let tail = slides.saturating_sub(self.per_page);
         let pages = usize::from(slides > 0) + tail.div_ceil(step);
         let page = positive(control.accepted_value()).min(pages);
@@ -364,7 +336,7 @@ impl Carousel {
         let snaps = self.snaps(control);
         let page = snaps.page;
         let rotating = matches!(self.phase, CarouselPhase::Autoplay { .. });
-        let dragging = self.phase == CarouselPhase::Dragging;
+        let dragging = matches!(self.phase, CarouselPhase::Dragging { .. });
         let mut root = Projection::default();
         root.attr("aria-roledescription", "carousel");
         root.attr("data-autoplay", if rotating { "running" } else { "paused" });
@@ -373,9 +345,19 @@ impl Carousel {
         root.semantics.orientation = Some(self.orientation);
         projector.project(tree, &SPEC, control.root, None, root);
         let keys = if control.writable() {
-            roving_keys(self.orientation) | fret_core::input::ControlKeys::PAGE
+            let mut keys = roving_keys(self.orientation);
+            // Core claims keys before ancestor scrolling, so advertise each direction separately.
+            keys.set(
+                ControlKeys::PAGE_UP,
+                snaps.destination(Move::Previous).is_some(),
+            );
+            keys.set(
+                ControlKeys::PAGE_DOWN,
+                snaps.destination(Move::Next).is_some(),
+            );
+            keys
         } else {
-            fret_core::input::ControlKeys::empty()
+            ControlKeys::empty()
         };
         tree.set_control_keys(control.root, keys);
         let mut slide = 0;
@@ -602,9 +584,6 @@ impl Carousel {
         let next = carousel
             .snaps(&runtime.controls[id])
             .destination(movement)?;
-        if let Behavior::Carousel(carousel) = &mut runtime.controls[id].behavior {
-            carousel.phase = CarouselPhase::Idle;
-        }
         runtime.handle_with_reason(
             tree,
             store,
@@ -664,14 +643,20 @@ impl Carousel {
             })
             .and_then(|key| carousel.key(input.tree, root, key));
         let (movement, reason, consumed) = if let Some(movement) = key_move {
+            if matches!(input.key(), Some(KeyCode::PageUp | KeyCode::PageDown))
+                && carousel.snaps(control).destination(movement).is_none()
+            {
+                return false;
+            }
             (Some(movement), ChangeReason::StepKey, false)
         } else if let Some(swipe) = carousel.swipe {
+            let viewport = control.part(VIEWPORT).unwrap_or(root);
             let live = carousel.swipe_is_current(input.tree, control, swipe);
             let Behavior::Carousel(carousel) = &mut runtime.controls[id].behavior else {
                 return false;
             };
             let (movement, consumed) =
-                carousel.route_swipe(input, swipe, live, runtime.timed.now(input.tree));
+                carousel.route_swipe(input, swipe, viewport, live, runtime.timed.now(input.tree));
             (movement, ChangeReason::Drag, consumed)
         } else {
             if let Some(swipe) = Self::begin_swipe(runtime, input, id)
@@ -844,6 +829,7 @@ impl Carousel {
         &mut self,
         input: &mut RoutedInput<'_>,
         mut swipe: Swipe,
+        viewport: NodeId,
         live: bool,
         now: Duration,
     ) -> (Option<Move>, bool) {
@@ -873,7 +859,7 @@ impl Carousel {
             let threshold = self.threshold.unwrap_or_else(|| {
                 input
                     .tree
-                    .content_bounds(root)
+                    .content_bounds(viewport)
                     .map(|bounds| {
                         if horizontal {
                             bounds.width
@@ -957,29 +943,28 @@ impl Carousel {
         } else {
             self.phase
         };
+        let remaining = match countdown {
+            CarouselPhase::Autoplay { deadline } => Some(deadline.saturating_sub(now)),
+            CarouselPhase::Paused { remaining } | CarouselPhase::Dragging { remaining } => {
+                remaining
+            }
+            CarouselPhase::Idle | CarouselPhase::Settling => None,
+        };
         if self
             .swipe
             .is_some_and(|s| s.lease.capture_token().is_some())
         {
-            CarouselPhase::Dragging
+            CarouselPhase::Dragging { remaining }
         } else if self.autoplay_paused {
             CarouselPhase::Paused { remaining: None }
         } else if !eligible {
             CarouselPhase::Idle
         } else if interrupted || self.swipe.is_some() {
-            let remaining = match countdown {
-                CarouselPhase::Autoplay { deadline } => Some(deadline.saturating_sub(now)),
-                CarouselPhase::Paused { remaining } => remaining,
-                _ => None,
-            };
             CarouselPhase::Paused { remaining }
         } else {
             let deadline = match countdown {
                 CarouselPhase::Autoplay { deadline } => deadline,
-                CarouselPhase::Paused {
-                    remaining: Some(time),
-                } => now.saturating_add(time),
-                _ => now.saturating_add(self.autoplay),
+                _ => now.saturating_add(remaining.unwrap_or(self.autoplay)),
             };
             CarouselPhase::Autoplay { deadline }
         }
@@ -1009,10 +994,13 @@ impl Carousel {
         let waiting = control.waiting_for_receipt();
         let eligible = !carousel.autoplay.is_zero()
             && !tree.reduced_motion()
-            && !waiting
             && tree.can_interact_for_seat(surface, SeatId::PRIMARY, root, Interaction::Edit)
             && snaps.destination(Move::Next).is_some();
-        let interrupted = !tree.window_has_focus(surface)
+        let rotating_write = !carousel.autoplay.is_zero()
+            && waiting
+            && control.reason() == ChangeReason::Programmatic;
+        let interrupted = waiting
+            || !tree.window_has_focus(surface)
             || tree
                 .pseudo_state(root)
                 .intersects(P::HOVERED | P::FOCUS_WITHIN);
@@ -1029,18 +1017,21 @@ impl Carousel {
             changed && manual && previous.is_some_and(|old| old.accepted != accepted);
         // A controlled rotation stops the timer while its write is in flight.
         // Keep the old page silent until the host publishes the new one.
-        let rotating_write = !carousel.autoplay.is_zero() && waiting && !manual;
         carousel.last_page = Some(PageTransition {
             accepted,
             visible: page,
             manual: if changed {
                 manually_changed
             } else {
-                !rotating_write && previous.is_none_or(|old| old.manual)
+                previous.is_none_or(|old| old.manual)
             },
         });
         let before = carousel.phase;
-        carousel.phase = carousel.next_phase(now, changed, eligible, interrupted);
+        carousel.phase = if rotating_write {
+            CarouselPhase::Settling
+        } else {
+            carousel.next_phase(now, changed, eligible, interrupted)
+        };
         if let CarouselPhase::Autoplay { deadline } = carousel.phase {
             if !runtime
                 .timed
@@ -1162,20 +1153,28 @@ impl BaseRuntime {
 fn positive(value: &UiValue) -> usize {
     value
         .as_i64()
-        .and_then(|value| usize::try_from(value).ok())
+        .map(|value| usize::try_from(value.max(1)).unwrap_or(usize::MAX))
         .or_else(|| {
             value
                 .as_f64()
-                .filter(|v| v.is_finite() && *v >= 1.0 && *v <= usize::MAX as f64)
+                .filter(|v| v.is_finite() && *v >= 1.0)
                 .map(|v| v as usize)
         })
         .unwrap_or(1)
-        .max(1)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn positive_saturates_at_the_target_word_size() {
+        assert_eq!(
+            positive(&UiValue::I64(i64::MAX)),
+            usize::try_from(i64::MAX).unwrap_or(usize::MAX)
+        );
+        assert_eq!(positive(&UiValue::I64(i64::MIN)), 1);
+    }
 
     #[test]
     fn explicit_slide_stride_is_bounded_and_unset_uses_grouping() {

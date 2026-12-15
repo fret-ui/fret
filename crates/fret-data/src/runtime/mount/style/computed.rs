@@ -326,6 +326,7 @@ fn sizing(
                     fr,
                     max: length(max),
                 }),
+                S::Fit if matches!(max, S::Fr(_)) => Some(A::ShrinkableFit { min }),
                 S::Fit => Some(A::BoundedFit {
                     min,
                     max: length(max),

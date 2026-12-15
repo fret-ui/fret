@@ -65,7 +65,7 @@ export component CardFrame(
         wrap: true,
         distribute: .end,
         skin: PanelSkin,
-        gap_x: $AppTokens.space.sm,
+        gap_x: 0dp,
         gap_y: $AppTokens.space.md,
         ...root,
     ) as export part root: Skin<Paint, Typography> {
@@ -81,7 +81,8 @@ export component CardFrame(
             slot
         }
         if show_footer {
-            row(display: .contents) as export part footer: Skin<Paint> {
+            flow(dir: .row, wrap: true, gap: $AppTokens.space.sm, distribute: .end)
+                as export part footer: Skin<Layout, Paint> {
                 slot footer
             }
         }
@@ -101,7 +102,7 @@ export component Card(
         wrap: true,
         distribute: .end,
         skin: PanelSkin,
-        gap_x: $AppTokens.space.sm,
+        gap_x: 0dp,
         gap_y: $AppTokens.space.md,
         ...root,
     ) as export part root: Skin<Paint, Typography> {
@@ -117,7 +118,8 @@ export component Card(
             slot
         }
         if show_footer {
-            row(display: .contents) as export part footer: Skin<Paint> {
+            flow(dir: .row, wrap: true, gap: $AppTokens.space.sm, distribute: .end)
+                as export part footer: Skin<Layout, Paint> {
                 slot footer
             }
         }

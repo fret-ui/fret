@@ -14,7 +14,7 @@ export component Avatar(
     stack(
         w: size,
         h: size,
-        bg: texture == null || image_error ? $AppTokens.surface.track : #00000000,
+        bg: $AppTokens.surface.placeholder,
         border: { width: 1px, color: $AppTokens.border.subtle },
         radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
         overflow: .clip,
@@ -22,20 +22,19 @@ export component Avatar(
         role: .img,
         a11y_label: label,
     ) as export part root: Skin<Paint> {
+        text(
+            initials,
+            anchor: .center,
+            color: $AppTokens.text.on_track,
+            font_size: min($AppTokens.font.size_sm, size * 0.42),
+            font_weight: 600,
+            selectable: false,
+            a11y: .decorative,
+        ) as export part initials: Skin<Paint, Typography>
         let source = image_error ? null : texture
         if let picture = source {
             image(picture, w: 100%, h: 100%, fit: .cover, a11y: .decorative, hit: .none)
                 as export part image: Skin<Paint>
-        } else {
-            text(
-                initials,
-                anchor: .center,
-                color: $AppTokens.text.on_track,
-                font_size: min($AppTokens.font.size_sm, size * 0.42),
-                font_weight: 600,
-                selectable: false,
-                a11y: .decorative,
-            ) as export part initials: Skin<Paint, Typography>
         }
     }
 }

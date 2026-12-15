@@ -13,7 +13,7 @@ export component Skeleton(
         w: 100%,
         h: $AppDensityTokens.control.height,
         radius: round ? ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill) : $AppTokens.radius.sm,
-        bg: $AppTokens.surface.track,
+        bg: $AppTokens.surface.placeholder,
         border: { width: 1px, color: $AppTokens.border.subtle },
         ...root,
         hit: .none,

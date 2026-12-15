@@ -13,7 +13,6 @@ export component Alert(
     row(
         w: 100%,
         pad: $AppTokens.space.md,
-        gap: $AppTokens.space.sm,
         align_y: .start,
         radius: $AppTokens.radius.md,
         bg: status_tint(tone),
@@ -26,7 +25,8 @@ export component Alert(
         labelled_by: &title,
         described_by: &description,
     ) as export part root: Skin<Paint, Typography> {
-        StatusIcon(tone: tone, margin_top: 2px) as export part icon = icon
+        StatusIcon(tone: tone, margin_top: 2px, margin_end: $AppTokens.space.sm)
+            as export part icon = icon
         col(w: 1fr, gap: $AppTokens.space.xs) as export part body: Skin<Paint, Typography> {
             text &title(title, font_weight: 600, selectable: false)
                 as export part title: Skin<Paint, Typography>
@@ -37,7 +37,8 @@ export component Alert(
             slot
         }
         if show_actions {
-            row(display: .contents) as export part actions: Skin<Paint> {
+            row(gap: $AppTokens.space.sm, align_y: .center)
+                as export part actions: Skin<Layout, Paint> {
                 slot actions
             }
         }

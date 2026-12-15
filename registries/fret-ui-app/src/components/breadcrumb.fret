@@ -58,6 +58,7 @@ export component Breadcrumb(
                     gap: $AppTokens.space.xs,
                     overflow: .clip,
                 ) {
+                    when !wrap { w: clamp(0dp, .fit, 1fr) }
                     if index > 0 {
                         icon(
                             $Icons.chevron_right,

@@ -412,6 +412,11 @@ impl Collection {
         projection.attr("data-key", result.action.0.to_string());
         if let Some(shortcut) = &result.shortcut {
             projection.attr("data-shortcut", shortcut.clone());
+            let properties = projection
+                .semantics
+                .properties
+                .get_or_insert_with(Default::default);
+            std::sync::Arc::make_mut(properties).keyshortcuts = Some(shortcut.clone());
         }
         if let Some(node) = row.label.or_else(|| {
             matches!(tree.text_content(row.node), Some(TextContent::Plain(_))).then_some(row.node)

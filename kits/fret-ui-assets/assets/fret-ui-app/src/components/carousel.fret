@@ -87,7 +87,7 @@ export component Carousel(
             gap: $AppTokens.space.sm,
             w: 100%,
             overflow: .clip,
-        ) {
+        ) as part viewport {
             for slide in slides key slide.id {
                 col(
                     w: vertical ? 100% : 1fr,

@@ -35,6 +35,7 @@ component CommandRow(item: CommandItem, ...root: Props<Layout, Paint, Typography
         item_key: item.id,
         disabled: item.disabled,
         a11y_label: item.label,
+        aria_keyshortcuts: item.shortcut,
     ) as export part option: Skin<Paint, Typography> @container(axis: .inline) {
         on click => {
             if !item.disabled {
@@ -120,10 +121,12 @@ component CommandPaletteSurface(
     event dismiss()
     col(w: 100%, gap: $AppTokens.space.sm, skin: AppTextSkin, ...root, backdrop_blur: backdrop_blur)
         as export part root: Skin<Paint> {
+        when embedded { h: clamp(0dp, .fit, 100vh) }
         slot trigger
         if embedded {
             col(
                 key: "command_palette_panel",
+                h: clamp(0dp, .fit, 1fr),
                 w: 100%,
                 skin: ElevatedSurfaceSkin(elevation: .Modal),
                 gap: $AppTokens.space.sm,
@@ -135,6 +138,7 @@ component CommandPaletteSurface(
         } else {
             col(
                 key: "command_palette_panel",
+                h: clamp(0dp, .fit, max(0dp, 100vh - 24dp)),
                 w: clamp(0dp, 416dp, 100vw),
                 skin: CommandPaletteModalSkin,
                 gap: $AppTokens.space.sm,
@@ -160,6 +164,7 @@ component CommandPalettePanel(
     adapter: VirtualAdapter<CommandItem>?,
 ) {
     event select(RowKey)
+    let results_limit = min(480dp, max(command_row_extent, results_height * 1dp))
     // Instantiate the virtual loop only when its adapter is enabled.
     let active_adapters: List<VirtualAdapter<CommandItem>?> = virtualized && adapter != null ? [
         adapter,
@@ -192,9 +197,8 @@ component CommandPalettePanel(
         overscroll: .contain,
         focusable: false,
     ) as export part results: Skin<Paint> {
-        when (results_height * 1dp) < 480dp || 50vh < 480dp {
-            h: clamp(0dp, .fit, min(50vh, max(0dp, results_height * 1dp)))
-        }
+        when results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
+        when 100vh < 2 * results_limit + 4rem { h: clamp(0dp, .fit, 1fr) }
         text(empty_label, role: .status, color: $AppTokens.text.muted, selectable: false)
             as export part empty: Skin<Paint, Typography>
         for candidate in active_adapters key 0 {

@@ -8,6 +8,7 @@ import { Icon, Icons } from "@fret_ui/icons"
 skin ProgressTrackSkin {
     h: 6dp
     radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill)
+    border: { width: 1px, color: $AppTokens.border.strong }
     bg: $AppTokens.surface.track
     overflow: .clip
 }
@@ -183,16 +184,16 @@ export component Meter(
             }
         }
         row(w: 100%, skin: ProgressTrackSkin, a11y: .decorative) as export part track: Skin<Paint> {
-            // Keep the headless scale projection off the rounded, width-sized ink.
             frame(
-                w: pct(fraction * 100.0),
+                w: 100%,
                 h: 100%,
+                transform: { scale_x: fraction, pivot: (0.0, 0.5) },
                 radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
                 bg: ink,
-                overflow: .clip,
                 a11y: .decorative,
-            ) as export part indicator: Skin<Paint> {
-                frame(w: 100%, h: 100%) as export part fill: Skin<Paint>
+            ) as export part fill: Skin<Paint> {
+                when .rtl { transform: { scale_x: fraction, pivot: (1.0, 0.5) } }
+                frame(w: 100%, h: 100%) as export part indicator: Skin<Paint>
             }
         }
     }
@@ -285,11 +286,18 @@ export component CapacityMeter(
                     as export part value: Skin<Paint, Typography>
             }
         }
-        row(w: 100%, gap: 2px, a11y: .decorative) as export part track: Skin<Paint> {
+        row(
+            w: 100%,
+            skin: ProgressTrackSkin,
+            h: 12dp,
+            radius: $AppTokens.radius.xs,
+            gap: 2px,
+            a11y: .decorative,
+        ) as export part track: Skin<Paint> {
             for tick in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20] key tick {
                 frame(
                     w: 1fr,
-                    h: 12dp,
+                    h: 100%,
                     radius: $AppTokens.radius.xs,
                     bg: tick <= fraction * 20.0 ? ink : $AppTokens.surface.track,
                     a11y: .decorative,
