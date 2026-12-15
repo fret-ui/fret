@@ -1254,10 +1254,21 @@ impl Meter {
         }
     }
 
+    fn reading(&self, accepted: &UiValue) -> (Option<f64>, SmolStr) {
+        let Some(value) = scalar(accepted).filter(|_| self.max > self.min) else {
+            return (None, self.invalid_reading.clone());
+        };
+        let value = value.clamp(self.min, self.max);
+        let reading = self
+            .value_text
+            .clone()
+            .unwrap_or_else(|| smol_str::format_smolstr!("{value} / {}", self.max));
+        (Some(value), reading)
+    }
+
     fn project(&self, projector: &ControlProjector, tree: &mut UiTree, control: &ControlState) {
-        let value = scalar(&control.accepted)
-            .unwrap_or(self.min)
-            .clamp(self.min, self.max);
+        let (accepted, reading) = self.reading(&control.accepted);
+        let value = accepted.unwrap_or(self.min);
         let zone = |value| {
             if value < self.low {
                 0_i32
@@ -1267,7 +1278,7 @@ impl Meter {
                 1
             }
         };
-        let valid = self.max > self.min;
+        let valid = accepted.is_some();
         let threshold = match (valid, zone(value)) {
             (false, _) => "invalid",
             (_, 0) => "low",
@@ -1287,11 +1298,6 @@ impl Meter {
             (value - self.min) / span
         } else {
             (value * 0.5 - self.min * 0.5) / (self.max * 0.5 - self.min * 0.5)
-        };
-        let reading = if valid {
-            SmolStr::new(format_args!("{value} / {}", self.max).to_string())
-        } else {
-            self.invalid_reading.clone()
         };
         let projection = || {
             let mut next = Projection {
@@ -2117,6 +2123,27 @@ fn toast_peek_offsets_stay_finite_for_large_steps() {
         assert_eq!(
             deck.presentation(index, &entry, Duration::ZERO).peek_offset,
             expected
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn meter_readings_validate_before_clamping_or_applying_value_text() {
+    let mut meter = Meter::default();
+    assert_eq!(
+        meter.reading(&UiValue::F64(0.5)),
+        (Some(0.5), "0.5 / 1".into())
+    );
+    meter.value_text = Some("Half full".into());
+    assert_eq!(
+        meter.reading(&UiValue::F64(0.5)),
+        (Some(0.5), "Half full".into())
+    );
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(
+            meter.reading(&UiValue::F64(value)),
+            (None, "Unavailable".into())
         );
     }
 }

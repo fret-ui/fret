@@ -1109,3 +1109,79 @@ fn viewport_resolution_and_resize_events_follow_settled_layout() {
     assert!(tree.drain_resized_nodes().is_empty());
     assert!(tree.set_resize_observer(root, true).is_err());
 }
+
+#[test]
+fn keyboard_focus_reveals_below_pinned_header_and_above_footer() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        fixed(100.0, 120.0).with(|s| {
+            s.overflow_y = Overflow::Scroll;
+            s.flex_direction = FlexDirection::Column;
+        }),
+    );
+    tree.spawn_child(
+        root,
+        NodeKind::Box,
+        fixed(100.0, 40.0).with(|s| {
+            s.position = Position::Sticky;
+            s.inset.top = Length::Px(0.0);
+        }),
+    )
+    .unwrap();
+    let mut item = || {
+        tree.spawn_child(
+            root,
+            NodeKind::Box,
+            fixed(100.0, 20.0).with(|s| s.focus_mode = fret_core::FocusMode::All),
+        )
+        .unwrap()
+    };
+    let items = std::array::from_fn::<_, 12, _>(|_| item());
+    tree.spawn_child(
+        root,
+        NodeKind::Box,
+        fixed(100.0, 20.0).with(|s| {
+            s.position = Position::Sticky;
+            s.inset.bottom = Length::Px(0.0);
+        }),
+    )
+    .unwrap();
+    tree.layout(pass());
+    assert!(tree.set_scroll_offset(root, [0.0, 80.0]));
+    assert!(tree.navigate_focus_for_seat(root, fret_core::SeatId::PRIMARY, items[3]));
+    assert_eq!(tree.visual_bounds(items[3]).unwrap().y, 40.0);
+    assert!(tree.navigate_focus_for_seat(root, fret_core::SeatId::PRIMARY, items[8]));
+    assert_eq!(tree.visual_bounds(items[8]).unwrap().y, 80.0);
+}
+
+#[test]
+fn rtl_reveal_aligns_to_the_scrollports_logical_edges() {
+    use fret_core::layout::{
+        LayoutDirection,
+        RevealAlignment::{End, Nearest, Start},
+    };
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        fixed(100.0, 40.0).with(|s| {
+            s.direction = LayoutDirection::Rtl;
+            s.overflow_x = Overflow::Scroll;
+            s.flex_direction = FlexDirection::Row;
+        }),
+    );
+    tree.spawn_child(root, NodeKind::Box, fixed(120.0, 40.0))
+        .unwrap();
+    let item = tree
+        .spawn_child(root, NodeKind::Box, fixed(20.0, 40.0))
+        .unwrap();
+    tree.spawn_child(root, NodeKind::Box, fixed(120.0, 40.0))
+        .unwrap();
+    tree.layout(pass());
+    let port = tree.visual_bounds(root).unwrap();
+    assert!(tree.scroll_into_view_aligned(root, item, [Start, Nearest]));
+    let aligned = tree.visual_bounds(item).unwrap();
+    assert_eq!(aligned.x + aligned.width, port.x + port.width);
+    assert!(tree.scroll_into_view_aligned(root, item, [End, Nearest]));
+    assert_eq!(tree.visual_bounds(item).unwrap().x, port.x);
+}

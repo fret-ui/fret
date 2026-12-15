@@ -2264,7 +2264,8 @@ impl UiTree {
                 });
                 let scroll = self.scene_scroll_offset(parent).map(|offset| -offset);
                 let item = rect_axes(projected.translated(scroll));
-                let view = rect_axes(view);
+                let view = rect_axes(self.sticky_reveal_view(parent, id, view));
+                let rtl = self.resolved_layout_direction(parent).is_rtl();
                 let delta = std::array::from_fn(|axis| {
                     if !axes[axis] {
                         return 0.0;
@@ -2274,6 +2275,8 @@ impl UiTree {
                     let start = item_start - view_start;
                     let end = start + item_extent - view_extent;
                     match alignment[axis] {
+                        RevealAlignment::Start if axis == 0 && rtl => end,
+                        RevealAlignment::End if axis == 0 && rtl => start,
                         RevealAlignment::Start => start,
                         RevealAlignment::End => end,
                         // Fit the smaller interval inside the larger one.

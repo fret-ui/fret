@@ -113,3 +113,33 @@ fn reference_visibility_tracks_scroll_clipping_independently_of_panel_collision(
         }
     }
 }
+
+#[test]
+fn side_arrow_rotates_its_measured_box_and_clears_on_close() {
+    let mut tree = UiTree::new();
+    let root = surface(&mut tree);
+    let anchor = child(&mut tree, root, [30.0, 40.0, 20.0, 30.0]);
+    let popup = child(&mut tree, root, [0.0, 0.0, 80.0, 60.0]);
+    let arrow = child(&mut tree, popup, [0.0, 0.0, 12.0, 6.0]);
+    let mut layer = Layer::new(popup, LayerKind::Popover);
+    layer.arrow = Some(arrow);
+    let mut spec = floating(anchor);
+    spec.policy.placement = Some(fret_core::layout::AnchorPlacement::EndStart);
+    let mut request = fret_core::behaviors::OpenPresentation::surface(root, layer);
+    request.floating = Some(spec);
+    tree.open_presentation(request).unwrap();
+    tree.layout(pass(root));
+    let bounds = tree.visual_bounds(arrow).unwrap();
+    for (actual, expected) in [
+        (bounds.x, 47.0),
+        (bounds.y, 49.0),
+        (bounds.width, 6.0),
+        (bounds.height, 12.0),
+    ] {
+        assert!((actual - expected).abs() < 0.001, "{bounds:?}");
+    }
+    assert_eq!(tree.state_attr(arrow, "data-side"), Some("right"));
+    assert!(tree.close_layer(popup));
+    assert_eq!(tree.state_attr(arrow, "data-side"), None);
+    assert!(tree.local_affine(arrow).is_none());
+}

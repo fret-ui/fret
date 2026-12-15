@@ -1243,6 +1243,42 @@ impl BaseRuntime {
             pointer_device: device,
             cleanup_only: false,
         };
+        // Resolve the outgoing popup before a context menu can claim focus
+        // and invalidate the outside-press receipt. Menus coordinate their own
+        // switch, including a deferred continuation for controlled writes.
+        if !defer_dismissals
+            && let InputEvent::PointerDown {
+                button: button @ (PointerButton::Secondary | PointerButton::Middle),
+                point,
+                ..
+            } = event
+        {
+            let attempts = input.tree.take_matching_dismiss_attempts(|attempt| {
+                attempt.surface == surface
+                    && attempt.seat == seat
+                    && attempt.reason == DismissReason::PointerDownOutside
+                    && self.part_owner(attempt.root).is_some_and(|owner| {
+                        matches!(
+                            self.controls[owner.control].behavior,
+                            Behavior::Layers(_) | Behavior::Collection(_)
+                        )
+                    })
+            });
+            for attempt in attempts {
+                response.consumed |= self.dismiss_attempt(input.tree, input.store, attempt);
+                if *button == PointerButton::Secondary {
+                    // A select shield swallowed the press. Re-hit through the same
+                    // filter only for a context invoker after a successful close.
+                    input.target = input
+                        .tree
+                        .opening_id(attempt.root)
+                        .is_none()
+                        .then(|| input.hit_at(*point))
+                        .flatten()
+                        .filter(|&node| self.context_menu_at(input.tree, node).is_some());
+                }
+            }
+        }
         response.consumed |= self.route_number_pointer(&mut input);
         let text_edit = self.route_text_field(&mut input, pin_paste);
         input.confirmed_field_edit |= text_edit;

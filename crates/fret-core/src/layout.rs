@@ -733,6 +733,7 @@ impl UiTree {
                 root_size(tree, root)
             });
             publish_clean_bounds(tree);
+            let plan = tree.measured_arrow_plan(root, plan);
             tree.set_clean_placement(
                 root,
                 geometry.and_then(|geometry| geometry.place(plan, size)),

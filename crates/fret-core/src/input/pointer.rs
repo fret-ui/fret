@@ -2046,8 +2046,7 @@ impl UiTree {
             && let Some(layer) =
                 self.outside_dismissal_layer(root, dismissal_hit, shield, point, false)
             && (button == PointerButton::Primary
-                || layer.kind != crate::behaviors::LayerKind::Modal
-                    && !layer.needs_dismiss_receipt())
+                || layer.kind != crate::behaviors::LayerKind::Modal)
             && (!matches!(id, PointerId::Touch(_))
                 || !self.input.buttons.iter().any(|press| {
                     press.surface == Some(root)
@@ -2055,7 +2054,10 @@ impl UiTree {
                         && matches!(press.key.0, PointerId::Touch(_))
                 }))
         {
-            let intentional = !layer.outside_press.dismisses_on_down(id);
+            // Secondary and middle presses have no primary activation to qualify
+            // on release. A context invoker must see the dismissal on this down.
+            let intentional =
+                button == PointerButton::Primary && !layer.outside_press.dismisses_on_down(id);
             self.break_pointer_clicks(root, device, id, Some(button));
             if intentional {
                 let blocked = Self::blocks_outside_press(root, layer, dismissal_hit, shield);

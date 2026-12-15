@@ -342,3 +342,29 @@ fn right_with_gap(target: PlacementTarget) -> FloatingSpec {
     .unwrap();
     spec
 }
+
+#[test]
+fn quantized_exit_and_initial_tremor_can_resume_toward_the_submenu() {
+    let popup = Rect::new(120.0, 0.0, 100.0, 100.0);
+    let side = Some(PlacementSide::Right);
+    let apex = [100.0, 30.0];
+    for first in [[100.0, 32.0], [99.0, 30.0]] {
+        let mut corridor = SafeCorridor::new(apex);
+        corridor.tick(0.2);
+        assert!(corridor.advance(popup, side, apex, first));
+        assert!(corridor.remaining_seconds() < 0.11);
+        assert!(corridor.advance(popup, side, first, [104.0, 34.0]));
+        assert_eq!(corridor.remaining_seconds(), 0.3);
+    }
+}
+
+#[test]
+fn resting_over_a_sibling_expires_even_with_subpixel_jitter() {
+    let popup = Rect::new(120.0, 0.0, 100.0, 100.0);
+    let side = Some(PlacementSide::Right);
+    let mut corridor = SafeCorridor::new([100.0, 30.0]);
+    corridor.tick(0.25);
+    assert!(corridor.advance(popup, side, [100.0, 30.0], [100.5, 32.0]));
+    corridor.tick(0.051);
+    assert!(!corridor.advance(popup, side, [100.5, 32.0], [101.0, 32.0]));
+}

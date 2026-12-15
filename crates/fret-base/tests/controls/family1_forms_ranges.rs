@@ -1879,3 +1879,73 @@ export component Main() {{
         assert_ne!(setter(&mut ui).unwrap(), receipt);
     }
 }
+
+#[test]
+fn single_line_enter_waits_for_native_commit_and_honors_veto() {
+    use fret_data::frame::SettlementOutcome;
+    for accept in [false, true] {
+        let mut store = DataStore::new();
+        let path = store.path("name");
+        assert!(store.set(path, "old".into()));
+        let mut ui = Ui::with_store(
+            r#"@fret(1)
+extern name: String
+action save() = "save"
+export component Main() {
+    form(key:"form", w:300px) {
+        on submit => emit save()
+        field(key:"field", valid:true) {
+            text_input(key:"editor", value <=> name using .enter, w:150px, h:32px) as part input
+        }
+        row(key:"save", w:80px, h:32px) as part trigger
+    }
+}"#,
+            store,
+        );
+        ui.replace_text("editor", "new");
+        ui.key(KeyCode::Enter, false);
+        let actions: Vec<_> = ui
+            .store
+            .publish_frame(&mut ui.tree, [])
+            .unwrap()
+            .into_actions()
+            .collect();
+        let [
+            UiAction::SetPath {
+                source,
+                path: written,
+                phase: EditPhase::Commit,
+                tx,
+                ..
+            },
+        ] = actions.as_slice()
+        else {
+            panic!("expected only the native commit before settlement, got {actions:?}");
+        };
+        assert_eq!((*source, *written), (ui.node("editor"), path));
+        let editor = ui.tree.occupant_id(*source).unwrap();
+        let outcome = if accept {
+            ui.set_path(path, "new".into());
+            SettlementOutcome::Applied {
+                revision: ui.store.revision(path).unwrap(),
+            }
+        } else {
+            SettlementOutcome::Rejected
+        };
+        assert!(
+            ui.base
+                .settle_native_text_commit(&mut ui.tree, editor, *tx, outcome)
+        );
+        let submitted: Vec<_> = ui
+            .store
+            .publish_frame(&mut ui.tree, [])
+            .unwrap()
+            .into_actions()
+            .collect();
+        if accept {
+            assert!(matches!(submitted.as_slice(), [UiAction::Trigger { .. }]));
+        } else {
+            assert!(submitted.is_empty());
+        }
+    }
+}

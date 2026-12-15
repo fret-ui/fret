@@ -57,7 +57,7 @@ records! {
     #[derive(Clone, Copy, Default, PartialEq, Eq)]
     /// When a pointer press outside an eligible layer requests dismissal.
     pub enum OutsidePressPolicy {
-        /// Wait for a qualifying outside release for mouse or pen. Touch dismisses on down.
+        /// Wait for a qualifying primary mouse or pen release. Other presses dismiss on down.
         #[default]
         Intentional,
         /// Request dismissal on the initial outside press.
@@ -92,6 +92,8 @@ records! {
         pub placement_target: Option<PlacementTarget>,
         /// Constraints applied when measuring independently placed content.
         pub placement_size: PlacementSize,
+        /// Upward-pointing descendant centered on the popup border and rotated toward the reference.
+        pub arrow: Option<NodeId>,
         /// Suppresses presentation when its anchor or placement reference detaches.
         pub hide_when_detached: bool,
         /// A menu with occlusion disabled is presented without input shielding or focus trapping.
@@ -310,6 +312,7 @@ impl Layer {
             placement: None,
             placement_target: None,
             placement_size: PlacementSize::empty(),
+            arrow: None,
             hide_when_detached: false,
             occlude: kind != LayerKind::Tooltip,
             safe_corridor: false,
@@ -1078,6 +1081,7 @@ impl UiTree {
         if available_size.is_some() {
             self.publish_placement_metrics_change(surface);
         }
+        self.clear_layer_arrow(layer.arrow);
         self.clear_state_attr_channel(root, AttrChannel::PLACEMENT);
         if let std::collections::hash_map::Entry::Occupied(mut roots) =
             self.layers.by_surface.entry(surface)

@@ -831,7 +831,8 @@ fn hover_card_keeps_interests_and_dwell_per_physical_contact() {
 
 #[test]
 fn final_non_looping_autoplay_page_is_silent_and_manual_navigation_announces_once() {
-    let source = scene_source("", &carousel("autoplay: 100", ""));
+    let source = scene_source("", &carousel("autoplay: 100", ""))
+        .replace(r#"key: "status""#, r#"key: "status", aria_live: .polite"#);
     let mut scene = Scene::new(&source, &[]);
     let status = scene.node("status");
     let mut announcements = scene.tree.subscribe_a11y_announcements(scene.root());
@@ -842,7 +843,7 @@ fn final_non_looping_autoplay_page_is_silent_and_manual_navigation_announces_onc
         assert!(announcements.pull(&scene.tree).is_empty());
         let status = scene.tree.semantic_node(status).unwrap();
         assert_eq!(status.role, SemanticsRole::Text);
-        assert_eq!(status.live, None);
+        assert_eq!(status.live, Some(LiveRegion::Off));
     }
     assert_eq!(scene.wake(300), WakeDemand::Parked);
     scene.click(DEFAULT, "previous");
@@ -856,6 +857,16 @@ fn final_non_looping_autoplay_page_is_silent_and_manual_navigation_announces_onc
     );
     scene.at(301);
     assert!(announcements.pull(&scene.tree).is_empty());
+    let carousel = scene.control("carousel");
+    assert!(
+        scene
+            .base
+            .set_carousel_autoplay_paused(&mut scene.tree, carousel, true)
+    );
+    assert_eq!(
+        scene.tree.semantic_node(status).unwrap().live,
+        Some(LiveRegion::Polite)
+    );
 }
 
 #[test]

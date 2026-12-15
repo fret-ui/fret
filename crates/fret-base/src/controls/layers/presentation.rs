@@ -138,6 +138,14 @@ impl Layers {
         } else {
             anchor.map_or(PlacementTarget::ViewportCenter, PlacementTarget::Anchor)
         };
+        // Keep the trigger-to-panel gap intact for pointer travel, including
+        // non-portal tooltips that inherit the physical layer adjustments.
+        if matches!(target, PlacementTarget::Anchor(_)) {
+            placement.adjustments.remove(match placement.side {
+                PlacementSide::Above | PlacementSide::Below => PlacementAdjustments::SLIDE_Y,
+                PlacementSide::Left | PlacementSide::Right => PlacementAdjustments::SLIDE_X,
+            });
+        }
         let alert = self.alert(tree, content);
         overlay::layer(content, kind).with(|layer| {
             layer.anchor = anchor;
@@ -292,6 +300,7 @@ impl BaseRuntime {
         let control = &mut self.controls[id];
         let root = control.root;
         let content = control.part(CONTENT);
+        let arrow = control.part(ARROW);
         let handle = control.part(HANDLE).or(content);
         let trigger = control
             .part(TRIGGER)
@@ -491,6 +500,7 @@ impl BaseRuntime {
                 }
             }
             let mut layer = layers.spec(tree, surface, content, trigger, safe);
+            layer.arrow = arrow;
             if layers.modal()
                 && layers.delegate_open
                 && bound
