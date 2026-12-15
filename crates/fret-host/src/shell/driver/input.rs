@@ -15,7 +15,7 @@ use fret_core::{
 };
 use fret_dockspace::{
     DockInputOutcome, DockPointerButton, PaneCapture, PanePlacement, PointerClearance,
-    PointerRoute, SurfaceHit,
+    PointerRoute, SurfaceHit, dockspace_chrome::TabStripHit,
 };
 use fret_render::{Rect, SurfaceMapping};
 use winit::dpi::PhysicalPosition;
@@ -1291,6 +1291,7 @@ impl<A: HostApp> Driver<A> {
 
         let now = dock.input_clock.elapsed();
         let mut outcome = DockInputOutcome::default();
+        let previous_popup = dock.chrome.open_popup_node();
         let mut route = if dock_press {
             if chrome_blocked {
                 PointerRoute::Blocked
@@ -1434,6 +1435,10 @@ impl<A: HostApp> Driver<A> {
             }
         };
 
+        if previous_popup != dock.chrome.open_popup_node() {
+            dock.popup_highlight = None;
+            dock.reveal_popup_highlight = false;
+        }
         if matches!(route, PointerRoute::Pane { item, .. } if !dock.is_primary_item(item)) {
             route = PointerRoute::Blocked;
         }
@@ -1459,7 +1464,14 @@ impl<A: HostApp> Driver<A> {
             let frame = dock.presented.as_ref()?;
             let hover = match position.and_then(|pos| frame.surface.hit_test(pos)) {
                 Some(SurfaceHit::TabStrip { tabs_node, hit, .. })
-                    if route == PointerRoute::Dock =>
+                    if route == PointerRoute::Dock
+                        || !chrome_blocked
+                            && clearance == PointerClearance::Unobstructed
+                            && matches!(phase, Mouse::Down(PointerButton::Primary))
+                            && matches!(
+                                hit,
+                                TabStripHit::ScrollBackward | TabStripHit::ScrollForward
+                            ) =>
                 {
                     Some((tabs_node, hit))
                 }
@@ -3694,36 +3706,39 @@ impl<A: HostApp> Driver<A> {
         if !dock.chrome.has_open_popup() {
             return false;
         }
-        let Some((tabs_node, members)) = dock
+        let Some(popup) = dock
             .presented
             .as_ref()
             .and_then(|frame| frame.surface.popup())
-            .map(|popup| (popup.tabs_node, popup.members.clone()))
+            .filter(|popup| dock.chrome.open_popup_node() == Some(popup.tabs_node))
         else {
             return false;
         };
-        if members.is_empty() {
+        let tabs_node = popup.tabs_node;
+        let rows = &popup.menu.rows;
+        if rows.is_empty() {
             return false;
         }
         let current_idx = dock
             .popup_highlight
-            .and_then(|key| members.iter().position(|member| member.key == key))
-            .or_else(|| members.iter().position(|member| member.selected))
+            .and_then(|key| rows.iter().position(|row| row.key == key))
+            .or_else(|| rows.iter().position(|row| row.selected))
             .unwrap_or(0);
         // Navigation previews a row without changing the document or stealing pane focus.
         let index = match stroke.key {
             fret_core::KeyCode::Arrow(fret_core::NavDirection::Down) => {
-                Some((current_idx + 1) % members.len())
+                Some((current_idx + 1) % rows.len())
             }
             fret_core::KeyCode::Arrow(fret_core::NavDirection::Up) => {
-                Some((current_idx + members.len() - 1) % members.len())
+                Some((current_idx + rows.len() - 1) % rows.len())
             }
             fret_core::KeyCode::Home => Some(0),
-            fret_core::KeyCode::End => Some(members.len() - 1),
+            fret_core::KeyCode::End => Some(rows.len() - 1),
             _ => None,
         };
         if let Some(index) = index {
-            dock.popup_highlight = Some(members[index].key);
+            dock.popup_highlight = Some(rows[index].key);
+            dock.reveal_popup_highlight = true;
             dock.titles.focus = Some((
                 tabs_node,
                 fret_dockspace::dockspace_chrome::TabStripHit::OverflowMenu,
@@ -3735,7 +3750,7 @@ impl<A: HostApp> Driver<A> {
             fret_core::KeyCode::Enter
             | fret_core::KeyCode::NumpadEnter
             | fret_core::KeyCode::Space => {
-                let key = members[current_idx].key;
+                let key = rows[current_idx].key;
                 let _ = dock.dock.select_tab(tabs_node, key);
                 if let Some(strip) = dock
                     .presented
@@ -3744,8 +3759,7 @@ impl<A: HostApp> Driver<A> {
                 {
                     dock.chrome.ensure_tab_visible(tabs_node, key, strip);
                 }
-                dock.chrome.close_popup();
-                dock.popup_highlight = None;
+                dock.dismiss_overflow();
                 dock.titles.focus = Some((
                     tabs_node,
                     fret_dockspace::dockspace_chrome::TabStripHit::TabBody(key),

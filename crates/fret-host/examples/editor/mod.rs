@@ -1209,21 +1209,14 @@ impl Editor {
 }
 
 impl HostApp for Editor {
-    fn environment(
-        &mut self,
-        id: SurfaceId,
-        preferences: &mut fret_host::session::HostEnvironment,
-    ) {
-        if id == SCENE {
-            let direction =
-                if fret_data::i18n::document_direction(preferences.locale.as_deref()).is_rtl() {
-                    dockspace::LayoutDirection::Rtl
-                } else {
-                    dockspace::LayoutDirection::Ltr
-                };
-            self.dock_metrics =
-                fret_host::session::DockMetrics::from_system(preferences, direction);
-        }
+    fn dock_environment(&mut self, preferences: &fret_host::session::HostEnvironment) {
+        let direction =
+            if fret_data::i18n::document_direction(preferences.locale.as_deref()).is_rtl() {
+                dockspace::LayoutDirection::Rtl
+            } else {
+                dockspace::LayoutDirection::Ltr
+            };
+        self.dock_metrics = fret_host::session::DockMetrics::from_system(preferences, direction);
     }
     fn dock_metrics(&self) -> Option<fret_host::session::DockMetrics> {
         Some(self.dock_metrics)

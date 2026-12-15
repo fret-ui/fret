@@ -1351,8 +1351,16 @@ pub struct ActiveDocumentPane {
 }
 
 pub trait HostApp {
+    /// Observes window-level preferences before preparing the primary dock layout.
+    fn dock_environment(&mut self, _preferences: &HostEnvironment) {}
+
     /// Current logical window metrics, including application locale and text zoom overrides.
     fn dock_metrics(&self) -> Option<DockMetrics> {
+        None
+    }
+
+    /// A custom dock palette. Native high-contrast preferences take precedence.
+    fn dock_chrome_theme(&self) -> Option<DockChromeTheme> {
         None
     }
 

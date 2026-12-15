@@ -1471,8 +1471,7 @@ impl<A: HostApp> Driver<A> {
                                         {
                                             dock.chrome.ensure_tab_visible(tabs_node, key, strip);
                                         }
-                                        dock.chrome.close_popup();
-                                        dock.popup_highlight = None;
+                                        dock.dismiss_overflow();
                                         self.finish_dock_tab_activation(event_loop, key);
                                     }
                                     (
@@ -1491,8 +1490,7 @@ impl<A: HostApp> Driver<A> {
                                             self.app.on_error(id, &error.to_string());
                                             return;
                                         }
-                                        dock.chrome.close_popup();
-                                        dock.popup_highlight = None;
+                                        dock.dismiss_overflow();
                                         if let Err(error) = self.approve_dock_closes(event_loop) {
                                             self.app.on_error(id, &error.to_string());
                                         }
@@ -1505,8 +1503,7 @@ impl<A: HostApp> Driver<A> {
                                         accesskit::Action::Click,
                                     ) => {
                                         if dock.chrome.open_popup_node() == Some(tabs_node) {
-                                            dock.chrome.close_popup();
-                                            dock.popup_highlight = None;
+                                            dock.dismiss_overflow();
                                         } else if let Some(frame) = dock.presented.as_ref()
                                             && let Some(anchor) = frame
                                                 .surface
@@ -1530,10 +1527,14 @@ impl<A: HostApp> Driver<A> {
                                                 .and_then(|tabs| {
                                                     tabs.members
                                                         .iter()
-                                                        .find(|m| m.selected)
-                                                        .or_else(|| tabs.members.first())
+                                                        .find(|m| m.visible && m.selected)
+                                                        .or_else(|| {
+                                                            tabs.members.iter().find(|m| m.visible)
+                                                        })
                                                         .map(|m| m.key)
                                                 });
+                                            dock.reveal_popup_highlight =
+                                                dock.popup_highlight.is_some();
                                         }
                                         self.request_dock_redraw();
                                     }

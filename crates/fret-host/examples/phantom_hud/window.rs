@@ -427,7 +427,7 @@ impl ArenaWindow {
             WindowEvent::RedrawRequested => self.redraw()?,
             WindowEvent::ModifiersChanged(modifiers) => self.overlay.input.modifiers = modifiers,
             WindowEvent::Focused(focused) => {
-                self.overlay.input.focus(focused);
+                self.overlay.focus(focused);
 
                 self.hud.dispatch(InputEvent::WindowFocus(focused))?;
             }

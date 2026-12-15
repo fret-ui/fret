@@ -41,7 +41,7 @@ use super::super::{HostApp, HostError, HostSession, HostedSurface};
 use super::super::{HostCommand, RedrawPolicy};
 use super::Driver;
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
-use super::dock_paint::{DockPalette, Painter, compose_pane, compose_surface};
+use super::dock_paint::{Painter, compose_pane, compose_surface};
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 use super::drag::MOUSE_CANCEL;
 use super::input::RawReleaseWait;
@@ -203,8 +203,7 @@ fn compose_dock<A: HostApp>(
         std::mem::take(dock.cpu_damage.chrome())
     });
     let mut siblings = Vec::new();
-    let palette =
-        DockPalette::from_environment(window.environment.theme, window.environment.high_contrast);
+    let palette = dock.chrome_theme(app, &window.environment);
     let result = compose_surface(&mut list, mapping, |list| {
         fret_dockspace::paint_surface(
             surface,
@@ -1704,6 +1703,7 @@ impl<A: HostApp> Driver<A> {
         };
         let mapping = window.coordinates.mapping();
         let dock = host.dock.as_mut().ok_or(HostError::Dock)?;
+        self.app.dock_environment(&window.environment);
         let solved = dock.prepare(
             &self.app,
             &mut host.text,

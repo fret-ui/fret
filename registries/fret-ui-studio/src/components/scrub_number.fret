@@ -88,6 +88,7 @@ export(package) struct ScrubSettings {
     drag_speed: Number = 0.01
     proportional: Bool = false
     wrap_around: Bool = false
+    wheel_adjust: Bool = false
     scrub_group: String? = null
     unit: String? = null
 }
@@ -133,6 +134,7 @@ export(package) component ScrubField<Value>(
         drag_speed: settings.drag_speed,
         proportional: settings.proportional,
         wrap_around: settings.wrap_around,
+        wheel_adjust: settings.wheel_adjust,
         scrub_group: scrub_group,
         unit: settings.unit,
         font_numeric: .tabular,

@@ -16,6 +16,7 @@ use crate::{
 pub enum FieldKindId {
     Bool,
     Int,
+    UInt,
     Float,
     String,
     Enum,
@@ -36,7 +37,8 @@ impl FieldKindId {
     pub fn of(kind: &FieldKind) -> Self {
         match kind {
             FieldKind::Bool => Self::Bool,
-            FieldKind::Int { .. } | FieldKind::UInt { .. } => Self::Int,
+            FieldKind::Int { .. } => Self::Int,
+            FieldKind::UInt { .. } => Self::UInt,
             FieldKind::Float { .. } => Self::Float,
             FieldKind::String => Self::String,
             FieldKind::Enum(_) => Self::Enum,
@@ -58,6 +60,7 @@ impl FieldKindId {
         match self {
             Self::Bool => "bool",
             Self::Int => "int",
+            Self::UInt => "uint",
             Self::Float => "float",
             Self::String => "string",
             Self::Enum => "enum",

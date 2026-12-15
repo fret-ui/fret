@@ -238,6 +238,7 @@ component InspectorNumber<T>(
         soft_max: mixed ? caps.mixed_max : caps.soft_max,
         drag_speed: caps.speed,
         step: step,
+        wheel_adjust: true,
         integer: integer,
         precision: caps.precision,
         minimum: caps.min,
@@ -391,6 +392,29 @@ export component PropertyInspector() {
                                     mixed: mixed,
                                     read_only: locked || absent,
                                 )
+                            } else if item.kind == "uint" {
+                                if mixed && item.uint_value == null {
+                                    InspectorNumber(
+                                        target <=> rows[index].number_value,
+                                        row_id: item.id,
+                                        title: item.label,
+                                        caps: caps,
+                                        step: item.step ?? 1.0,
+                                        mixed: mixed,
+                                        read_only: locked || absent,
+                                    )
+                                } else {
+                                    text_input(
+                                        w: 1fr,
+                                        skin: InspectorInput,
+                                        direction: .ltr,
+                                        text_align: .end,
+                                        a11y_label: item.label,
+                                        inspector_row: item.id,
+                                        value <=> rows[index].editor using .enter,
+                                        disabled: locked || absent,
+                                    )
+                                }
                             } else if item.kind == "vec2" || item.kind == "vec3" || item.kind == "vec4" {
                                 VectorRow(
                                     bindings: field.axes,

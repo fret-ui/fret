@@ -6,8 +6,8 @@ use fret_core::{
 };
 use fret_data::{DataStore, FieldKind, UiReflect, UiSchema, UiValue, fret_schema};
 use fret_inspector::{
-    DocumentId, InspectorController, InspectorParts, InspectorTargets, ModelInspectorParts,
-    TargetId, TargetRef,
+    DocumentId, InspectorController, InspectorModel, InspectorParts, InspectorTargets,
+    ModelInspectorParts, TargetId, TargetRef,
 };
 use fret_render::Color;
 use fret_test::{Finder, FretTester};
@@ -388,6 +388,8 @@ impl InspectorTargets for LegacyInspectorScene {
 fn legacy_inspector_projects_text_numeric_controls_and_a_checked_mark() {
     const ROW_TYPE: &str =
         include_str!("../../../../../crates/fret-inspector/tests/fixtures/inspector_rows.fret");
+    const MODEL_TYPES: &str =
+        include_str!("../../../../../crates/fret-inspector/tests/fixtures/inspector_model.fret");
     for theme in ["dark", "light"] {
         let mut pack = RegistryFixture::read("studio");
         pack.replace(
@@ -399,12 +401,15 @@ import {{ ScrubNumber, StudioTokens }} from "@fret_ui/studio"
 import {{ studio_{theme} }} from "@fret_ui/studio/themes"
 
 {row_type}
+{model_types}
 
+extern readonly model: InspectorModel
+extern readonly projected: List<InspectorRow>
 extern rows: List<InspectorFieldRow>
 
 export component Fixture() {{
     state query: String = ""
-    reflection_inspector(rows: rows, key: "legacy-inspector", w: 368px, bg: $StudioTokens.surface.panel)
+    reflection_inspector(model: model, rows: projected, editors: rows, key: "legacy-inspector", w: 368px, bg: $StudioTokens.surface.panel)
         @theme(apply: studio_{theme}) {{
         col(w: 100%, pad: 16px) {{
             text_input(value <=> query, a11y_label: "Filter properties") as part filter
@@ -437,6 +442,7 @@ export component Fixture() {{
 }}
 "#,
                 row_type = ROW_TYPE.strip_prefix("@fret(1)").unwrap(),
+                model_types = MODEL_TYPES.strip_prefix("@fret(1)").unwrap(),
             ),
         );
         let mut tags = tags();
@@ -444,6 +450,18 @@ export component Fixture() {{
         tags.push(InspectorParts::TAG_SPEC);
         let mut store = DataStore::new();
         set_list(&mut store, "rows", []);
+        set_list(&mut store, "projected", []);
+        let model = store.path("model");
+        assert!(
+            store.set(
+                model,
+                InspectorModel {
+                    document: DocumentId(1),
+                    targets: vec![TargetId(1)],
+                }
+                .to_value()
+            )
+        );
         let mut ui = configure(
             FretTester::mount_with_store(
                 pack.load("legacy-inspector.fret"),

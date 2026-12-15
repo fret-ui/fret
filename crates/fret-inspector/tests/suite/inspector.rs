@@ -131,10 +131,12 @@ struct Entry {
     keyframes: Option<BTreeMap<u64, UiValue>>,
     animated: bool,
     rejects_title: bool,
+    rejects_position: bool,
     rejects_item: bool,
     rejects_widget: bool,
     widget_writes: usize,
     weight_locked: bool,
+    weight_kind: Option<FieldKind>,
     tint_locked: bool,
     title_locked: bool,
 }
@@ -172,10 +174,12 @@ impl Entry {
             keyframes: Some(BTreeMap::new()),
             animated: false,
             rejects_title: false,
+            rejects_position: false,
             rejects_item: false,
             rejects_widget: false,
             widget_writes: 0,
             weight_locked: false,
+            weight_kind: None,
             tint_locked: false,
             title_locked: false,
         }
@@ -199,6 +203,15 @@ impl UiReflect for Entry {
             "ramp" => "Ramp", FieldKind::List(Box::new(FieldKind::Color)), category = "Values";
         );
         schema.type_name = self.schema_name.into();
+        if let Some(kind) = &self.weight_kind {
+            let weight = schema
+                .fields
+                .iter_mut()
+                .find(|field| field.path == "weight")
+                .unwrap();
+            weight.kind = kind.clone();
+            weight.step = Some(5.0);
+        }
         schema
             .fields
             .retain(|field| self.omitted_field != Some(field.path.as_str()));
@@ -248,6 +261,12 @@ impl UiReflect for Entry {
     }
 
     fn try_set_field(&mut self, path: &str, value: UiValue) -> Result<(), FieldRejection> {
+        if self.rejects_position && path == "position" {
+            return Err(FieldRejection {
+                code: "position.rejected".into(),
+                message: "Correct the position and try again".into(),
+            });
+        }
         if self.rejects_item && path == "items[0]" {
             return Err(FieldRejection {
                 code: "item.locked".into(),

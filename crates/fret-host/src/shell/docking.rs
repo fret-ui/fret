@@ -6,9 +6,8 @@ use std::{
 use dockspace::LayoutDirection;
 use dockspace::{
     CloseOutcome, ClosePolicy, CloseRequestId, CloseResolution, CloseScope, DockDocument,
-    DockLayout, DockNode, DockPolicy, Dockspace, DragSource, DropZone, ExternalKey, ItemId,
-    ItemKeyMap, LogicalPoint, LogicalRect, LogicalSize, SurfaceId as DockSurfaceId, TabDecl,
-    TabKey, UnknownKeyPolicy,
+    DockLayout, DockPolicy, Dockspace, DragSource, DropZone, ExternalKey, ItemId, ItemKeyMap,
+    LogicalPoint, LogicalRect, LogicalSize, SurfaceId as DockSurfaceId, TabKey, UnknownKeyPolicy,
 };
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 use fret_core::text::ResolvedTextStyle;
@@ -66,7 +65,7 @@ impl DockPaneCapture {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct DockChromeTheme {
     pub hover: Color,
@@ -87,9 +86,6 @@ pub struct DockChromeTheme {
 }
 
 impl DockChromeTheme {
-    pub fn from_system(theme: Option<Theme>, high_contrast: bool) -> Self {
-        Self::from_environment(theme, high_contrast)
-    }
     pub fn from_environment(theme: Option<Theme>, high_contrast: bool) -> Self {
         match (theme, high_contrast) {
             (Some(Theme::Light), false) => Self::light(),
@@ -206,12 +202,6 @@ impl Default for DockMetrics {
     }
 }
 impl DockMetrics {
-    pub fn dark() -> Self {
-        Self::default()
-    }
-    pub fn light() -> Self {
-        Self::default()
-    }
     pub fn from_system(environment: &super::HostEnvironment, direction: LayoutDirection) -> Self {
         Self {
             direction,
@@ -251,7 +241,6 @@ type ChromeHit = (
 pub(super) struct DockTitles {
     pub(super) nodes: TabTextNodes,
     pub(super) metrics: DockMetrics,
-    pub(super) theme: Option<DockChromeTheme>,
     pub(super) hover: Option<ChromeHit>,
     pub(super) pressed: Option<ChromeHit>,
     pub(super) focus: Option<ChromeHit>,
@@ -287,22 +276,6 @@ fn policy() -> DockPolicy {
     }
 }
 
-fn first_item_in_node(node: &DockNode, exclude: Option<ItemId>) -> Option<ItemId> {
-    match node {
-        DockNode::Pane(item) => (Some(*item) != exclude).then_some(*item),
-        DockNode::Tabs { tabs, .. } => tabs.iter().find_map(|tab| match tab {
-            TabDecl::Item(item) => (Some(*item) != exclude).then_some(*item),
-            TabDecl::Layout { node, .. } => first_item_in_node(node, exclude),
-        }),
-        DockNode::Split { children, .. } => children
-            .iter()
-            .find_map(|(child, _)| first_item_in_node(child, exclude)),
-        DockNode::Grid { children, .. } => children
-            .iter()
-            .find_map(|child| first_item_in_node(child, exclude)),
-    }
-}
-
 pub(super) struct DockContainer {
     pub(super) dock: Dockspace,
     pub(super) chrome: DockChromeState,
@@ -332,6 +305,8 @@ pub(super) struct DockContainer {
     pub(super) pending_focus: Option<ItemId>,
     pub(super) pending_reveal: Option<ItemId>,
     pub(super) popup_highlight: Option<TabKey>,
+    pub(super) reveal_popup_highlight: bool,
+    theme: Option<DockChromeTheme>,
     pub(super) pending_closes: Vec<dockspace::ClosePlan>,
     pub(super) input_clock: std::time::Instant,
     pub(super) a11y: DockAccessibility,
@@ -404,6 +379,8 @@ impl DockContainer {
             pending_focus: None,
             pending_reveal: None,
             popup_highlight: None,
+            reveal_popup_highlight: false,
+            theme: None,
             pending_closes: Vec::new(),
             input_clock: std::time::Instant::now(),
             a11y: DockAccessibility::default(),
@@ -417,6 +394,7 @@ impl DockContainer {
     pub(super) fn dismiss_overflow(&mut self) {
         self.chrome.close_popup();
         self.popup_highlight = None;
+        self.reveal_popup_highlight = false;
         self.titles.popup = None;
         self.titles.highlight = None;
         // Keyboard preview never moved the pane focus or the active selection.
@@ -583,12 +561,50 @@ impl DockContainer {
             .collect()
     }
 
-    fn main_anchor_node(&self, exclude: Option<ItemId>) -> Option<dockspace::NodeId> {
-        let layout = self.dock.to_layout();
-        let surf = layout.surfaces.iter().find(|s| s.id == DOCK_SURFACE)?;
-        let main = surf.main.as_ref()?;
-        let item = first_item_in_node(&main.node, exclude)?;
-        self.dock.item_location(item).map(|loc| loc.node)
+    fn main_anchor_node(&self) -> Result<Option<dockspace::NodeId>, HostError> {
+        let Some(root) = self.dock.main_root(DOCK_SURFACE) else {
+            return Ok(None);
+        };
+        if let Some(node) = self
+            .dock
+            .items_in_root(root)
+            .first()
+            .copied()
+            .and_then(|item| self.dock.item_location(item).map(|loc| loc.node))
+        {
+            return Ok(Some(node));
+        }
+        // The declarative layout has no node IDs. Resolve the persistent central
+        // tabs even before the host has presented a frame.
+        let mut unzoomed;
+        let dock = if self.dock.zoomed(DOCK_SURFACE).is_some() {
+            unzoomed = self.dock.clone();
+            unzoomed.unzoom(DOCK_SURFACE)?;
+            &unzoomed
+        } else {
+            &self.dock
+        };
+        let bounds = self
+            .presented
+            .as_ref()
+            .map(|frame| frame.surface.layout().bounds)
+            .unwrap_or(LogicalRect::new(0.0, 0.0, 800.0, 600.0).map_err(|_| HostError::Dock)?);
+        let solved = dock.solve(
+            DOCK_SURFACE,
+            bounds,
+            self.metrics.direction,
+            &dock_metrics(),
+        )?;
+        solved
+            .main
+            .as_ref()
+            .and_then(|tree| {
+                tree.tabs
+                    .iter()
+                    .find(|tabs| tabs.is_central && tabs.root == root)
+            })
+            .map(|tabs| Some(tabs.node))
+            .ok_or(HostError::Dock)
     }
 
     fn default_float_bounds(&self) -> Result<LogicalRect, HostError> {
@@ -613,7 +629,7 @@ impl DockContainer {
         if self.is_item_open(item) {
             staged.set_item_visibility(item, true)?;
         } else {
-            Self::insert_main(&mut staged, item, self.main_anchor_node(None))?;
+            Self::insert_main(&mut staged, item, self.main_anchor_node()?)?;
         }
         self.commit_activation(staged, item)
     }
@@ -676,9 +692,8 @@ impl DockContainer {
         let item = self.bound_item(surface).ok_or(HostError::Dock)?;
         let loc = self.dock.item_location(item).ok_or(HostError::Dock)?;
         let mut staged = self.dock.clone();
-        let anchor = self.main_anchor_node(Some(item));
         if loc.surface != DOCK_SURFACE {
-            if let Some(anchor) = anchor {
+            if let Some(anchor) = self.main_anchor_node()? {
                 staged.dock_back(loc.surface, anchor, DropZone::Center)?;
             } else {
                 staged.recover_surface_to_primary(loc.surface)?;
@@ -697,7 +712,7 @@ impl DockContainer {
                 return Err(HostError::Dock);
             }
             staged.drain_events();
-            Self::insert_main(&mut staged, item, anchor)?;
+            Self::insert_main(&mut staged, item, self.main_anchor_node()?)?;
         }
         self.commit_activation(staged, item)
     }
@@ -767,6 +782,7 @@ impl DockContainer {
             self.dock.config_mut().tabs_chrome.header_height =
                 environment.header_height.max(20.) * factor;
             self.popup_highlight = None;
+            self.reveal_popup_highlight = false;
         }
         self.titles.popup = self.chrome.open_popup_node();
         self.titles.highlight = self.popup_highlight;
@@ -787,9 +803,10 @@ impl DockContainer {
             &metrics,
             &mut measurer,
         )?;
+        let mut revealed = false;
         if let Some(item) = self.pending_reveal.take() {
             let key = TabKey::Item(item);
-            let revealed = solved
+            revealed = solved
                 .layout()
                 .all_tabs()
                 .find(|tabs| tabs.members.iter().any(|member| member.key == key))
@@ -798,18 +815,49 @@ impl DockContainer {
                     Some(self.chrome.ensure_tab_visible(tabs.node, key, strip))
                 })
                 .unwrap_or(false);
-            if revealed {
-                solved = self.chrome.solve(
-                    &self.dock,
-                    DOCK_SURFACE,
-                    bounds,
-                    environment.direction,
-                    &metrics,
-                    &mut measurer,
-                )?;
-            }
+        }
+        if std::mem::take(&mut self.reveal_popup_highlight)
+            && let Some(popup) = solved.popup()
+            && let Some(row) = popup
+                .menu
+                .rows
+                .iter()
+                .find(|row| Some(row.key) == self.popup_highlight)
+        {
+            let viewport = popup.menu.viewport;
+            let delta = if row.bounds.y() < viewport.y() || row.bounds.height() > viewport.height()
+            {
+                row.bounds.y() - viewport.y()
+            } else {
+                (row.bounds.max().y() - viewport.max().y()).max(0.0)
+            };
+            revealed |= self.chrome.scroll_popup(delta, &popup.menu);
+        }
+        if revealed {
+            solved = self.chrome.solve(
+                &self.dock,
+                DOCK_SURFACE,
+                bounds,
+                environment.direction,
+                &metrics,
+                &mut measurer,
+            )?;
         }
         Ok(solved)
+    }
+
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    pub(super) fn chrome_theme(
+        &self,
+        app: &impl HostApp,
+        environment: &super::HostEnvironment,
+    ) -> DockChromeTheme {
+        if !environment.high_contrast
+            && let Some(theme) = app.dock_chrome_theme().or(self.theme)
+        {
+            return theme;
+        }
+        DockChromeTheme::from_environment(environment.theme, environment.high_contrast)
     }
 
     #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
@@ -866,7 +914,7 @@ impl HostSession {
         metrics: DockMetrics,
     ) -> Result<(), HostError> {
         let dock = self.dock.as_mut().ok_or(HostError::Dock)?;
-        dock.titles.theme = theme;
+        dock.theme = theme;
         dock.metrics = metrics;
         Ok(())
     }
@@ -1422,7 +1470,7 @@ impl DockAccessibility {
 #[cfg(test)]
 mod chrome_tests {
     use super::*;
-    use dockspace::{DockRoot, DockSurface, FloatingId, FloatingSpec, RootId};
+    use dockspace::{DockNode, DockRoot, DockSurface, FloatingId, FloatingSpec, RootId};
 
     fn floats() -> DockContainer {
         let mut surface = DockSurface::new(
@@ -1471,6 +1519,79 @@ mod chrome_tests {
         assert_eq!(focus, (dock.pending_focus, dock.pending_reveal));
         dock.dock_back(SurfaceId(1)).unwrap();
         assert!(dock.dock.to_layout().surfaces[0].floating.is_empty());
+    }
+
+    #[test]
+    fn last_central_tab_docks_back_and_reopens_in_the_same_root() {
+        let item = ItemId::const_new::<1>();
+        let surface = SurfaceId(item.get());
+        let mut dock = DockContainer::new(
+            Dockspace::from_layout(DockLayout::single(DockNode::central_tabs([item])), policy())
+                .unwrap(),
+            None,
+            HashMap::new(),
+        )
+        .unwrap();
+        let original = dock.dock.item_location(item).unwrap();
+        for _ in 0..3 {
+            dock.float(surface).unwrap();
+            assert_ne!(dock.dock.item_location(item).unwrap().root, original.root);
+            assert_eq!(dock.dock.main_root(DOCK_SURFACE), Some(original.root));
+            assert!(dock.dock.items_in_root(original.root).is_empty());
+            dock.dock_back(surface).unwrap();
+            assert_eq!(dock.dock.item_location(item), Some(original));
+            assert!(dock.dock.to_layout().surfaces[0].floating.is_empty());
+
+            dock.request_close(surface).unwrap();
+            let close = dock.pending_closes.pop().unwrap();
+            dock.resolve_close_plan(close.request_id, CloseDecision::Allow);
+            assert!(dock.closing.remove(&surface));
+            assert!(dock.dock.item_location(item).is_none());
+            assert_eq!(dock.dock.main_root(DOCK_SURFACE), Some(original.root));
+            assert!(dock.dock.items_in_root(original.root).is_empty());
+            dock.show(surface).unwrap();
+            assert_eq!(dock.dock.item_location(item), Some(original));
+            assert_eq!(dock.pending_focus, Some(item));
+            assert_eq!(dock.pending_reveal, Some(item));
+        }
+    }
+
+    #[test]
+    fn high_contrast_precedes_dock_overrides_and_normal_theme_follows_environment() {
+        struct App(Option<DockChromeTheme>);
+        impl HostApp for App {
+            fn dock_chrome_theme(&self) -> Option<DockChromeTheme> {
+                self.0
+            }
+        }
+        let mut dock = floats();
+        let mut environment = super::super::HostEnvironment {
+            theme: Some(Theme::Light),
+            ..Default::default()
+        };
+        assert_eq!(
+            dock.chrome_theme(&App(None), &environment),
+            DockChromeTheme::light()
+        );
+        dock.theme = Some(DockChromeTheme::dark());
+        assert_eq!(
+            dock.chrome_theme(&App(None), &environment),
+            DockChromeTheme::dark()
+        );
+        assert_eq!(
+            dock.chrome_theme(&App(Some(DockChromeTheme::light())), &environment),
+            DockChromeTheme::light()
+        );
+        environment.high_contrast = true;
+        assert_eq!(
+            dock.chrome_theme(&App(Some(DockChromeTheme::dark())), &environment),
+            DockChromeTheme::from_environment(Some(Theme::Light), true)
+        );
+        environment.theme = Some(Theme::Dark);
+        assert_eq!(
+            dock.chrome_theme(&App(Some(DockChromeTheme::light())), &environment),
+            DockChromeTheme::from_environment(Some(Theme::Dark), true)
+        );
     }
 
     #[test]
