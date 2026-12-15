@@ -77,10 +77,8 @@ fn split_pane_container_switches_toolbar_and_inspector_and_settles() {
             assert!(list.commands().iter().any(|command| matches!(command, DrawCmd::SdfQuad { bounds, fill, .. }
                 if bounds.x == playhead && bounds.y == pane.y && bounds.height == pane.height && *fill == scene.renderer().style.playhead)));
         }
-        let (mesh, batches) =
-            scene
-                .renderer()
-                .curve_strokes(scene.timeline(), curve, f64::from(dope.height), 1.0);
+        let (renderer, timeline) = scene.renderer_and_timeline_mut();
+        let (mesh, batches) = renderer.curve_strokes(timeline, curve, f64::from(dope.height), 1.0);
         assert_eq!(batches.len(), 2);
         assert_eq!(batches[0].indices.start, 0);
         assert_eq!(batches[0].indices.end, batches[1].indices.start);

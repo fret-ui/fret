@@ -167,6 +167,10 @@ impl SplitScene {
         &self.renderer
     }
 
+    pub fn renderer_and_timeline_mut(&mut self) -> (&mut TimelineRenderer, &TimelineController) {
+        (&mut self.renderer, &self.timeline)
+    }
+
     pub fn publish(&mut self, pane: Rect) -> bool {
         self.projection
             .publish(&self.timeline, &mut self.tester.store, pane)
