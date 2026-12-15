@@ -1,6 +1,3 @@
-#[path = "../../../fret-test/tests/support/mod.rs"]
-mod support;
-
 use std::time::Duration;
 
 use fret_base::{BaseRuntime, CONTROL_TAGS, WriteOutcome};
@@ -15,7 +12,9 @@ use fret_data::{DataStore, PathKey, blueprint::parse_blueprint_with_tags, patch:
 use fret_table::{ColumnDef, DATA_TABLE_TAG, MountedTable, Tables};
 use fret_test::{Finder, FretTester, check_a11y_invariants};
 
-use support::{DRAG_NUMBER_TAG, DragNumber, center, key, number_edits};
+use fret_test::test_support::drag_number::{
+    DRAG_NUMBER_TAG, DragNumber, center, key, number_edits,
+};
 
 fn dispatch(
     ui: &mut FretTester,

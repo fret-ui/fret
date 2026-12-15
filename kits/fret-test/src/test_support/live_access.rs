@@ -1,12 +1,14 @@
+//! Live AccessKit deltas for testing an attached accessibility consumer.
+
+use crate::FretTester;
 use accesskit_consumer::{NodeRef, Tree, TreeChangeHandler};
 use fret_a11y::{
     Accessibility, ActionResult, GraftTarget,
     accesskit::{Action, ActionRequest, NodeId as AccessId, TreeId, TreeUpdate},
 };
 use fret_core::{NodeId, text::TextLayoutCache};
-use fret_test::FretTester;
 
-pub(super) struct LiveAccess {
+pub struct LiveAccess {
     bridge: Accessibility,
     consumer: Tree,
     text: TextLayoutCache,
@@ -18,7 +20,7 @@ impl LiveAccess {
         scale: 1.0,
     };
 
-    pub(super) fn new(ui: &FretTester) -> Self {
+    pub fn new(ui: &FretTester) -> Self {
         let mut bridge = Accessibility::default();
         bridge.set_active(true);
         let mut text = TextLayoutCache::new();
@@ -33,7 +35,7 @@ impl LiveAccess {
         }
     }
 
-    pub(super) fn replay(&mut self, ui: &FretTester) {
+    pub fn replay(&mut self, ui: &FretTester) {
         for update in self
             .bridge
             .update(&ui.tree, ui.root(), &mut self.text, Self::TARGET)
@@ -44,13 +46,13 @@ impl LiveAccess {
         }
     }
 
-    pub(super) fn by_id(&self, id: AccessId) -> Option<NodeRef<'_>> {
+    pub fn by_id(&self, id: AccessId) -> Option<NodeRef<'_>> {
         self.consumer
             .state()
             .node_by_tree_local_id(id, TreeId::ROOT)
     }
 
-    pub(super) fn focus(&self) -> Option<AccessId> {
+    pub fn focus(&self) -> Option<AccessId> {
         let state = self.consumer.state();
         state
             .focus_id()
@@ -59,16 +61,16 @@ impl LiveAccess {
     }
 
     #[track_caller]
-    pub(super) fn id(&self, node: NodeId) -> AccessId {
+    pub fn id(&self, node: NodeId) -> AccessId {
         self.bridge.published_id(node).expect("published node")
     }
 
     #[track_caller]
-    pub(super) fn node(&self, node: NodeId) -> NodeRef<'_> {
+    pub fn node(&self, node: NodeId) -> NodeRef<'_> {
         self.by_id(self.id(node)).expect("live consumer node")
     }
 
-    pub(super) fn action(&self, ui: &mut FretTester, id: AccessId, action: Action) -> ActionResult {
+    pub fn action(&self, ui: &mut FretTester, id: AccessId, action: Action) -> ActionResult {
         self.bridge.action(
             &mut ui.tree,
             ActionRequest {

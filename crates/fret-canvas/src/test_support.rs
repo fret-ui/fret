@@ -1,17 +1,22 @@
-use fret_canvas::{CanvasCmd, Painter2D, ViewPanner};
+//! Shared timeline controller and host simulation for the custom control cookbook.
+
 use fret_core::input::CaptureRequest;
 use fret_core::{
     DirtyFlags, EditMode, EditPhase, InputEvent, NodeId, NodeStateMap, PathId, PointerButton,
-    RemovalCursor, RemovalLagged, UiTree,
+    UiTree,
     input::PointerCapture,
     paint::{PaintOverlay, PaintOverlayContext},
 };
+use fret_core::{RemovalCursor, RemovalLagged};
 use fret_render::{ClipShape, Color, DrawCmd, DrawList, Rect};
+
+use crate::{CanvasCmd, Painter2D, ViewPanner};
 
 const RADIUS: f32 = 6.0;
 const PRIMARY: PointerButton = PointerButton::Primary;
 
-pub(crate) struct Timeline {
+/// The cookbook's headless timeline controller.
+pub struct Timeline {
     views: NodeStateMap<ViewPanner>,
     removals: RemovalCursor,
     drag: Option<KeyDrag>,
@@ -33,7 +38,8 @@ impl KeyDrag {
 }
 
 impl Timeline {
-    pub(crate) fn new(tree: &UiTree, path: PathId, time: f64) -> Self {
+    /// Tracks keyframe edits on a document path.
+    pub fn new(tree: &UiTree, path: PathId, time: f64) -> Self {
         Self {
             views: NodeStateMap::new(),
             removals: tree.removal_cursor(),
@@ -44,7 +50,7 @@ impl Timeline {
         }
     }
 
-    pub(crate) fn reconcile(
+    fn reconcile(
         &mut self,
         tree: &mut UiTree,
         removed: &[NodeId],
@@ -66,7 +72,8 @@ impl Timeline {
         }
     }
 
-    fn prune_removals(&mut self, tree: &mut UiTree) -> Result<(), RemovalLagged> {
+    /// Retires tracks removed directly from the tree.
+    pub fn prune_removals(&mut self, tree: &mut UiTree) -> Result<(), RemovalLagged> {
         if self.drag.is_some_and(|drag| !drag.captured(tree)) {
             let _ = self.cancel(tree);
         }
@@ -192,7 +199,8 @@ impl PaintOverlay for Timeline {
     }
 }
 
-pub(crate) mod fixture {
+/// A test host that tracks published edits and their undo history.
+pub mod fixture {
     use super::*;
     use fret_core::{
         ChangeSource, PointerId, SeatId, TransactionId, UiAction,
@@ -200,20 +208,23 @@ pub(crate) mod fixture {
         layout::{LayoutPass, ViewportMetrics},
     };
 
-    pub(crate) const START: f64 = 20.0;
+    /// Initial time of the keyframe used by the cookbook tests.
+    pub const START: f64 = 20.0;
 
-    pub(crate) struct Scene {
-        pub(crate) tree: UiTree,
-        pub(crate) root: NodeId,
-        pub(crate) track: NodeId,
-        pub(crate) timeline: Timeline,
-        pub(crate) time: f64,
-        pub(crate) undo: Vec<(f64, f64)>,
+    /// The mounted timeline and its simulated document state.
+    pub struct Scene {
+        pub(super) tree: UiTree,
+        pub(super) root: NodeId,
+        pub(super) track: NodeId,
+        pub(super) timeline: Timeline,
+        pub(super) time: f64,
+        pub(super) undo: Vec<(f64, f64)>,
         edit: Option<(TransactionId, f64)>,
     }
 
     impl Scene {
-        pub(crate) fn new(tree: UiTree, root: NodeId, track: NodeId, timeline: Timeline) -> Self {
+        /// Attaches the controller to the root and lays out its track.
+        pub fn new(tree: UiTree, root: NodeId, track: NodeId, timeline: Timeline) -> Self {
             let mut scene = Self {
                 tree,
                 root,
@@ -227,12 +238,50 @@ pub(crate) mod fixture {
             scene
         }
 
-        pub(crate) fn layout(&mut self) {
+        /// The inspected tree.
+        pub fn tree(&self) -> &UiTree {
+            &self.tree
+        }
+
+        /// Mutably borrows the inspected tree for mount and reload operations.
+        pub fn tree_mut(&mut self) -> &mut UiTree {
+            &mut self.tree
+        }
+
+        /// The tracked timeline node.
+        pub fn track(&self) -> NodeId {
+            self.track
+        }
+
+        /// Current time of the keyframe, including live edits.
+        pub fn time(&self) -> f64 {
+            self.time
+        }
+
+        /// Committed undo entries as `(before, after)` times.
+        pub fn undo(&self) -> &[(f64, f64)] {
+            &self.undo
+        }
+
+        /// Reconciles controller state with a document mount delta.
+        pub fn reconcile(
+            &mut self,
+            removed: &[NodeId],
+            sessions_reset: &[NodeId],
+            tracks_spawned: impl IntoIterator<Item = NodeId>,
+        ) {
+            self.timeline
+                .reconcile(&mut self.tree, removed, sessions_reset, tracks_spawned);
+        }
+
+        /// Lays out the fixture at its fixed viewport size.
+        pub fn layout(&mut self) {
             self.tree
                 .layout(LayoutPass::new(ViewportMetrics::new([240.0, 140.0])));
         }
 
-        pub(crate) fn send(&mut self, phase: PointerPhase, point: [f32; 2]) -> bool {
+        /// Routes a pointer event through the tree and controller.
+        pub fn send(&mut self, phase: PointerPhase, point: [f32; 2]) -> bool {
             let event = phase.at(PointerId::Mouse, point);
             let response = self
                 .tree
@@ -242,18 +291,21 @@ pub(crate) mod fixture {
                 .is_some()
         }
 
-        pub(crate) fn key_point(&mut self) -> [f32; 2] {
+        /// Returns the current screen position of the keyframe.
+        pub fn key_point(&mut self) -> [f32; 2] {
             let view = &mut self.timeline.views[self.track];
             assert!(view.set_pane(self.tree.bounds(self.track).unwrap()));
             view.data_to_screen([self.time, 0.0])
                 .map(|value| value as f32)
         }
 
-        pub(crate) fn view(&self) -> Option<&ViewPanner> {
+        /// Returns the tracked pane while it remains mounted.
+        pub fn view(&self) -> Option<&ViewPanner> {
             self.timeline.views.get(self.track)
         }
 
-        pub(crate) fn settle(&mut self, actions: Vec<UiAction>) -> Vec<EditPhase> {
+        /// Applies emitted edit phases to the host document model.
+        pub fn settle(&mut self, actions: Vec<UiAction>) -> Vec<EditPhase> {
             let mut phases = Vec::new();
             for action in actions {
                 let UiAction::SetPath {
@@ -315,6 +367,7 @@ pub(crate) mod fixture {
     }
 }
 
+#[cfg(test)]
 mod regression {
     use super::{
         fixture::{START, Scene},
@@ -432,5 +485,17 @@ mod regression {
         assert!(scene.tree.remove_subtree(scene.track));
         scene.timeline.prune_removals(&mut scene.tree).unwrap();
         assert!(scene.timeline.views.is_empty());
+    }
+}
+
+impl std::fmt::Debug for Timeline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Timeline").finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for fixture::Scene {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Scene").finish_non_exhaustive()
     }
 }

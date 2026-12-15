@@ -1,12 +1,9 @@
-#[path = "../support/mod.rs"]
-mod support;
-
 use std::{env, path::PathBuf};
 
 use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
 use fret_render::DamageRegion;
 use fret_test::golden::{GoldenTolerance, RgbaImage, match_golden};
-use support::{HEIGHT, NARROW, SplitScene, WIDE};
+use fret_timeline_test_fixtures::{HEIGHT, NARROW, SplitScene, WIDE};
 
 #[test]
 fn split_pane_paints_the_shared_playhead_and_selected_keys_offscreen() {
@@ -30,7 +27,7 @@ fn split_pane_paints_the_shared_playhead_and_selected_keys_offscreen() {
                     scale_factor: 1.0,
                 },
                 DamageRegion::FULL,
-                scene.tester.text_cache(),
+                scene.tester_mut().text_cache(),
             )
             .unwrap();
         assert_eq!(
@@ -39,9 +36,9 @@ fn split_pane_paints_the_shared_playhead_and_selected_keys_offscreen() {
         );
         let image = RgbaImage::from_rgba8([width, HEIGHT], bytes).unwrap();
         let head = scene
-            .timeline
+            .timeline()
             .time_axis()
-            .time_to_screen(scene.timeline.playhead()) as u32;
+            .time_to_screen(scene.timeline().playhead()) as u32;
         let mark = |x, y| image.pixel(x, y).unwrap();
         for y in [dope.y as u32 + 4, curve.y as u32 + 4] {
             assert!(
@@ -53,7 +50,7 @@ fn split_pane_paints_the_shared_playhead_and_selected_keys_offscreen() {
             );
         }
         let [x, y] = scene
-            .timeline
+            .timeline()
             .curve_editor(curve, f64::from(dope.height))
             .data_to_screen([2.2, 0.92]);
         for y in [y as u32, dope.y as u32 + 26 + 14] {

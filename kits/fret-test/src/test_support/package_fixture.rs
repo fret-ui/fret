@@ -1,0 +1,139 @@
+//! Compile small authored fixtures against a caller-supplied package registry.
+
+use std::{collections::BTreeSet, fmt::Write, path::Path};
+
+use fret_core::NodeId;
+use fret_data::{
+    UiBlueprint,
+    asset::{AssetBytes, AssetProvider, AssetStatus},
+};
+use fret_tooling::project::{EmbeddedPackages, package_import};
+
+use crate::{
+    FretTester,
+    matrix::{MemoryFixtureAssets, StepError},
+};
+
+const FIXTURE_MANIFEST: &str = r#"
+[package]
+name = "fixture"
+version = "1.0.0"
+role = "app"
+entry = "src/main.fret"
+
+[dependencies]
+"#;
+
+fn scan_quoted_package_imports<'a>(source: &'a str, out: &mut Vec<&'a str>) {
+    let bytes = source.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'"' {
+            let start = i + 1;
+            i = start;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(bytes.len());
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    if let Some(slice) = source.get(start..i)
+                        && slice.starts_with('@')
+                    {
+                        out.push(slice);
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        i += 1;
+    }
+}
+
+fn fixture_manifest<'a>(
+    packages: &EmbeddedPackages,
+    sources: impl Iterator<Item = &'a str>,
+) -> String {
+    let mut dependencies = BTreeSet::new();
+    let mut quoted = Vec::new();
+    for source in sources {
+        quoted.clear();
+        scan_quoted_package_imports(source, &mut quoted);
+        for path in &quoted {
+            if let Some((id, _)) = package_import(path)
+                && packages
+                    .uri(&Path::new("registry").join(id).join("fret.toml"))
+                    .is_some()
+            {
+                dependencies.insert(id);
+            }
+        }
+    }
+    let mut manifest = FIXTURE_MANIFEST.to_owned();
+    for id in dependencies {
+        writeln!(manifest, r#""{id}" = {{ path = "../registry/{id}" }}"#).unwrap();
+    }
+    manifest
+}
+
+/// Loads an authored fixture and its local files against embedded packages under `registry`.
+pub fn load_fixture(
+    packages: &EmbeddedPackages,
+    source: &str,
+    files: &[(&str, &str)],
+) -> Result<UiBlueprint, StepError> {
+    // The package linker loads every export of each dependency. Use the direct
+    // imports of the authored fixture and let the actual manifests supply transitive dependencies.
+    let local_sources = files.iter().filter_map(|(path, source)| {
+        (path.ends_with(".fret") && !path.starts_with('@')).then_some(*source)
+    });
+    let manifest = fixture_manifest(packages, std::iter::once(source).chain(local_sources));
+    let files = [("fret.toml", manifest.as_str()), ("src/main.fret", source)]
+        .into_iter()
+        .chain(files.iter().copied())
+        .collect::<Vec<_>>();
+    MemoryFixtureAssets::new(&files)
+        .with_packages(packages)
+        .load("src/main.fret")
+}
+
+/// Finds the single live node exported as `name`.
+#[track_caller]
+pub fn part(ui: &FretTester, name: &str) -> NodeId {
+    let mut matches = parts(ui, name);
+    let node = matches
+        .next()
+        .unwrap_or_else(|| panic!("missing part {name}"));
+    assert!(matches.next().is_none(), "multiple parts named {name}");
+    node
+}
+
+/// Visits the live nodes exported as `name`.
+pub fn parts<'a>(ui: &'a FretTester, name: &'a str) -> impl Iterator<Item = NodeId> + 'a {
+    let mount = ui.mounted().unwrap();
+    mount
+        .live_nodes()
+        .filter(move |&node| mount.part(node) == Some(name))
+}
+
+/// Reads a fixture source that the asset provider exposes as static bytes.
+#[track_caller]
+pub fn static_source(provider: &mut dyn AssetProvider, uri: &str) -> &'static str {
+    let AssetStatus::Ready {
+        bytes: AssetBytes::Static(bytes),
+        ..
+    } = provider.fetch(uri)
+    else {
+        panic!("missing embedded source {uri}");
+    };
+    std::str::from_utf8(bytes).unwrap()
+}

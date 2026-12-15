@@ -118,7 +118,7 @@ read-only projections.
 
 The keyframe timeline pans and zooms around the pointer and groups a keyframe
 drag into one Undo transaction. Its mount test reuses the same controller with
-a declarative mount. [Timeline controller](../crates/fret-canvas/tests/custom_control_cookbook.rs) |
+a declarative mount. [Timeline controller](../crates/fret-canvas/src/test_support.rs) |
 [Mount test](../crates/fret-devtools/tests/custom_control_lifecycle.rs)
 
 1. Register `CustomTagSpec::new("timeline", &[])`. Seed the host-owned `key_time`
@@ -162,7 +162,7 @@ caller's pass. The host also owns clocks, windows, and platform services.
   mounted hostless output.
 - `cargo nextest run -p fret-devtools --test cookbook_skins --test custom_control_lifecycle`
   covers two independent skins and the custom controller's mount lifecycle.
-  `cargo nextest run -p fret-canvas --test custom_control_cookbook` exercises
+  `cargo nextest run -p fret-canvas --lib -E 'test(test_support::regression)'` exercises
   the timeline directly. Inspect incremental AccessKit updates, including
   recycled-row removal and relation cleanup.
 - For rendering or skin changes, run the GPU goldens and inspect rendered PNGs,

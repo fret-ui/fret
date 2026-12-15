@@ -1,9 +1,6 @@
 use super::gpu_harness::read_buffer;
-use super::{
-    SIDE, SURFACE, TARGET, at,
-    canvas::{self, PathBuilder, StrokeMesh, StrokeOptions, StrokePaint},
-    headless_gpu, pipeline, read_pixels, record_pixels,
-};
+use super::{SIDE, SURFACE, TARGET, at, headless_gpu, pipeline, read_pixels, record_pixels};
+use fret_canvas::{PathBuilder, StrokeMesh, StrokeOptions, StrokePaint};
 use fret_render::{Affine2d, ClipShape, Color, Corners, DrawCmd, DrawList, MaterialId, Rect};
 use fret_wgpu::{MaterialDesc, WgpuUiRenderer, renderer::QUAD_SHADER_PRELUDE};
 
@@ -62,7 +59,7 @@ fn feathered_wire_shader_validates_without_an_adapter() {
 
 #[test]
 fn warmed_feathered_wire_batch_and_upload_allocate_nothing() {
-    use super::canvas::{GradientRamp, StrokeDash};
+    use fret_canvas::{GradientRamp, StrokeDash};
     use fret_render::{StrokeLineCap, StrokeLineJoin};
 
     let mut builder = PathBuilder::new();
@@ -299,7 +296,7 @@ fn folded_curve_cap_distances_match_the_wgsl_oracle() {
         source: wgpu::ShaderSource::Wgsl(
             format!(
                 "{QUAD_SHADER_PRELUDE}\n{}\n{}",
-                canvas::CURVE_SDF_SHADER_WGSL,
+                fret_canvas::CURVE_SDF_SHADER_WGSL,
                 include_str!("../../../fret-canvas/src/curve_sdf/folded_caps.wgsl"),
             )
             .into(),

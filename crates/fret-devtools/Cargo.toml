@@ -24,4 +24,5 @@ smol_str.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+fret-canvas = { workspace = true, features = ["test-support"] }
 fret-data = { workspace = true, features = ["hot-reload"] }

@@ -11,14 +11,10 @@ name = "pixels"
 path = "pixels.rs"
 
 [dev-dependencies]
-fret-base = { path = "../../../../crates/fret-base" }
-fret-canvas = { path = "../../../../crates/fret-canvas" }
-fret-core = { path = "../../../../crates/fret-core" }
 fret-cpu = { path = "../../../../crates/fret-cpu" }
-fret-data = { path = "../../../../crates/fret-data", default-features = false }
 fret-render = { path = "../../../../crates/fret-render" }
 fret-test = { path = "../../../fret-test" }
-fret-timeline = { path = "../.." }
+fret-timeline-test-fixtures = { path = "../support" }
 
 [lints.rust]
 unsafe_code = "forbid"

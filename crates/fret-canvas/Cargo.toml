@@ -14,6 +14,9 @@ exclude = ["/tests/"]
 [lints]
 workspace = true
 
+[features]
+test-support = []
+
 [dependencies]
 fret-core.workspace = true
 fret-render.workspace = true

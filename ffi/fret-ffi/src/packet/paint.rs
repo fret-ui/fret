@@ -1,7 +1,8 @@
 use fret_render::{
     BackgroundClip, BorderStyle, BorderWidths, Color, Corners, DrawList, FontResolver, FontScope,
-    GlyphRunSource, GradientColorSpace, GradientView, MAX_BOX_SHADOWS, MAX_GRADIENT_STOPS,
-    PositionedGlyph, Rect, ResolvedDrawCmd, TextureId, UvRect, linear_srgb_to_oklab,
+    GlyphRunSource, GradientColorSpace, GradientView, IndexedGradientInterpolation,
+    MAX_BOX_SHADOWS, MAX_GRADIENT_STOPS, PositionedGlyph, Rect, ResolvedDrawCmd, TextureId, UvRect,
+    linear_srgb_to_oklab,
     raster::{
         GlyphPlacement, GlyphRaster, GlyphRasterizer, IconRasterSize, IconRasterizer, RasterImage,
         fit_image,
@@ -94,12 +95,14 @@ impl PacketBuilder {
                 color: Color::WHITE,
                 offset: 0.0,
             }; MAX_GRADIENT_STOPS];
+            let mut polar_hue = false;
             if let Some((_, row)) = resolved.gradient {
-                let [kind, count, mode, reserved] = row.header_packed.to_le_bytes();
+                let [kind, count, _, _] = row.header_packed.to_le_bytes();
                 let count = usize::from(count);
-                if !(2..=MAX_GRADIENT_STOPS).contains(&count) || mode > 1 || reserved != 0 {
+                if !(2..=MAX_GRADIENT_STOPS).contains(&count) {
                     return Err(FRET_ERR_UNSUPPORTED);
                 }
+                let interpolation = row.interpolation().ok_or(FRET_ERR_UNSUPPORTED)?;
                 for (i, stop) in indexed[..count].iter_mut().enumerate() {
                     let [r, g, b, a] = row.stop_colors[i];
                     let divisor = if a > 0.0 { a } else { 1.0 };
@@ -107,11 +110,13 @@ impl PacketBuilder {
                     stop.offset = row.stop_positions[i];
                 }
                 let stops = &indexed[..count];
-                let color_space = if mode == 1 {
-                    GradientColorSpace::Oklab
-                } else {
-                    GradientColorSpace::Linear
+                use IndexedGradientInterpolation::{Linear, Oklab, Oklch, Srgb};
+                let color_space = match interpolation {
+                    Linear => GradientColorSpace::Linear,
+                    Srgb => GradientColorSpace::Srgb,
+                    Oklab | Oklch => GradientColorSpace::Oklab,
                 };
+                polar_hue = interpolation == Oklch;
                 let center = [row.center_x, row.center_y];
                 gradient = Some(match kind {
                     0 => GradientView::Linear {
@@ -134,10 +139,13 @@ impl PacketBuilder {
                     _ => return Err(FRET_ERR_UNSUPPORTED),
                 });
             }
-            let (kind, space, arguments, stops) = gradient
+            let (kind, mut space, arguments, stops) = gradient
                 .map(gradient_record)
                 .transpose()?
                 .unwrap_or_default();
+            if polar_hue {
+                space = 3;
+            }
             instance.refs[2] = self.add_aux(&[
                 widths.map(f32::to_bits),
                 rgba(paint.border_color)?.map(f32::to_bits),
@@ -154,7 +162,7 @@ impl PacketBuilder {
                 let [r, g, b, a] = rgba(stop.color)?;
                 let rgb = match space {
                     1 => [r, g, b].map(encode_srgb),
-                    2 => linear_srgb_to_oklab([r, g, b].map(f64::from)).map(|v| v as f32),
+                    2 | 3 => linear_srgb_to_oklab([r, g, b].map(f64::from)).map(|v| v as f32),
                     _ => [r, g, b],
                 };
                 self.add_aux(&[

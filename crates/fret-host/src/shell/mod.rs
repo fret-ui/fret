@@ -8,7 +8,7 @@ mod commands;
 #[cfg(feature = "backend-cpu")]
 mod cpu;
 #[cfg(feature = "devtools")]
-mod devtools_skin;
+use crate::devtools_skin;
 mod docking;
 mod driver;
 mod environment;
@@ -839,11 +839,7 @@ impl HostedSurface {
         #[cfg(feature = "devtools")]
         let mut paint_started = None;
         #[cfg(feature = "devtools")]
-        let mut overlay = devtools_skin::DiagnosticOverlay {
-            root: self.root,
-            marks: &[],
-            app: None,
-        };
+        let mut overlay = devtools_skin::DiagnosticOverlay::new(self.root, &[], None);
         let runtime = UiSurfaceRuntime::new(
             SurfaceFrame {
                 tree: &mut self.tree,
@@ -882,8 +878,7 @@ impl HostedSurface {
                             });
                         }
                         paint_started = layout_started.map(|_| Instant::now());
-                        overlay.marks = &inspector.marks;
-                        overlay.app = app.paint_overlay(surface);
+                        overlay.set_overlays(&inspector.marks, app.paint_overlay(surface));
                         return Ok(Some(&mut overlay));
                     }
                     inspector.flush_pending_bundle_release(

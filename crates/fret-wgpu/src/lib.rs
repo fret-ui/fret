@@ -16,6 +16,9 @@ mod sprite;
 pub mod staging;
 pub mod studio_materials;
 mod submission;
+#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub mod test_support;
 #[cfg(feature = "vello")]
 pub mod vello_layer;
 

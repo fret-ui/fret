@@ -270,6 +270,81 @@ include!(concat!(env!("OUT_DIR"), concat!("/", "file.rs")));
         self.assertEqual([error.split(":")[1] for error in errors], ["3", "4", "5", "6"])
 
 
+class ModulePathBoundaryTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(check_boundaries, "ROOT", self.root))
+
+    def write(self, name, contents):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(contents, encoding="utf-8")
+
+    def test_in_package_attributes_resolve_from_files_inline_modules_and_cargo_targets(self):
+        self.write("crates/host/Cargo.toml", '''[package]
+name = "host"
+exclude = ["/examples/"]
+[[test]]
+name = "standalone"
+path = "verify/run.rs"
+''')
+        self.write("crates/host/examples/editor/diagnostics.rs", r'''
+// #[path = "../../../outside.rs"] mod example;
+const EXAMPLE: &str = r#"#[path = "../../../outside.rs"] mod example;"#;
+#[path = r"../../src/module.rs"] mod sibling;
+#[cfg_attr(unix, path = "..\\..\\src\\unix.rs")] mod platform;
+#[cfg(path = "../../../predicate.rs")] fn predicate() {}
+include_str!("../../../shared-document.md");
+''')
+        self.write("crates/host/verify/run.rs", '''mod inline {
+    #[path = "../../src/module.rs"] mod sibling;
+}
+''')
+        self.write("crates/host/src/module.rs", '''mod inline {
+    #[path = "../../../src/local.rs"] mod local;
+}
+''')
+        errors = []
+        check_boundaries.check_module_path_boundaries(errors)
+        self.assertEqual(errors, [])
+
+    def test_cross_package_paths_fail_in_each_source_family(self):
+        families = ("crates", "kits", "bridges", "ffi", "examples", "fuzz")
+        for family in families:
+            self.write(f"{family}/suite/Cargo.toml", '[package]\nname = "suite"\npublish = false\n')
+            self.write(f"{family}/suite/tests/scenario.rs", r'''#[cfg(test)]
+#[path = "../../other/src/fixture.rs"] mod other;
+#[cfg_attr(path = "ignored", cfg_attr(windows, path = r#"..\..\other\src\fixture.rs"#))]
+mod windows;
+#[path = "..\x2f../other/src/fixture.rs"]
+mod escaped;
+''')
+        errors = []
+        check_boundaries.check_module_path_boundaries(errors)
+        self.assertCountEqual(
+            [(error.split(":")[0], int(error.split(":")[1])) for error in errors],
+            [(f"{family}/suite/tests/scenario.rs", line) for family in families for line in (2, 3, 5)],
+        )
+        self.assertTrue(all("escapes the Cargo package root" in error for error in errors))
+
+    def test_nested_package_has_its_own_boundary_and_inline_overrides_are_checked(self):
+        for path in ("ffi/host", "ffi/host/tests/gpu"):
+            self.write(f"{path}/Cargo.toml", '[package]\nname = "example"\n')
+        self.write("ffi/host/tests/packet.rs", '#[path = "gpu/packet.rs"] mod wrong;\n')
+        self.write("ffi/host/tests/gpu/packet.rs", '''#[cfg_attr(unix, path = ".")]
+mod inline {
+    #[path = "../support.rs"] mod parent;
+}
+''')
+        errors = []
+        check_boundaries.check_module_path_boundaries(errors)
+        self.assertCountEqual(
+            errors,
+            ["ffi/host/tests/gpu/packet.rs:3: #[path] '../support.rs' escapes the Cargo package root",
+             "ffi/host/tests/packet.rs:1: #[path] 'gpu/packet.rs' enters another Cargo package"],
+        )
+
+
 class CompiledAbiBoundaryTests(unittest.TestCase):
     def test_raw_syntax_kind_casts_are_rejected_in_emit(self):
         crates = check_boundaries.ROOT / "crates"

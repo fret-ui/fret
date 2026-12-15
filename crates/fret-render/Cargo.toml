@@ -18,6 +18,7 @@ exclude = ["/tests/"]
 workspace = true
 
 [features]
+test-support = []
 raster = ["dep:skrifa", "dep:zeno"]
 raster-png = ["raster", "dep:png"]
 

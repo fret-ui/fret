@@ -1,3 +1,5 @@
+//! A custom number control shared by the external-widget and table tests.
+
 use std::time::Duration;
 
 use fret_core::input::CaptureRequest;
@@ -14,7 +16,7 @@ use fret_data::{
     patch::{CustomPropSpec, CustomTagSpec, MountDelta, MountedBlueprint},
 };
 
-pub(super) fn center(tree: &UiTree, node: NodeId) -> [f32; 2] {
+pub fn center(tree: &UiTree, node: NodeId) -> [f32; 2] {
     let bounds = tree.visual_bounds(node).unwrap();
     [
         bounds.x + bounds.width / 2.0,
@@ -22,7 +24,7 @@ pub(super) fn center(tree: &UiTree, node: NodeId) -> [f32; 2] {
     ]
 }
 
-pub(super) fn key(key: KeyCode) -> InputEvent {
+pub fn key(key: KeyCode) -> InputEvent {
     InputEvent::KeyDown {
         stroke: KeyStroke {
             physical_key: None,
@@ -33,7 +35,7 @@ pub(super) fn key(key: KeyCode) -> InputEvent {
     }
 }
 
-pub(super) fn number_edits(
+pub fn number_edits(
     actions: &[UiAction],
     field: NodeId,
     path: PathId,
@@ -60,7 +62,7 @@ pub(super) fn number_edits(
 }
 
 // Take over the implicit press only when core routed it to our exact node.
-pub(super) fn claim_press(
+pub fn claim_press(
     tree: &mut UiTree,
     node: NodeId,
     id: PointerId,
@@ -85,14 +87,14 @@ pub(super) fn claim_press(
         .then_some(capture)
 }
 
-pub(super) enum CapturedInput {
+pub enum CapturedInput {
     Move { point: [f32; 2], delta: [f32; 2] },
     Release([f32; 2]),
     Cancel,
     Other,
 }
 
-pub(super) fn captured_input(
+pub fn captured_input(
     tree: &UiTree,
     capture: PointerCapture,
     event: &InputEvent,
@@ -124,7 +126,7 @@ pub(super) fn captured_input(
     }
 }
 
-pub(super) const DRAG_NUMBER_TAG: CustomTagSpec = CustomTagSpec::new(
+pub const DRAG_NUMBER_TAG: CustomTagSpec = CustomTagSpec::new(
     "external_drag_number",
     &[CustomPropSpec {
         name: "caption",
@@ -160,7 +162,7 @@ enum Edit {
     Text,
 }
 
-pub(super) struct DragNumber {
+pub struct DragNumber {
     nodes: Option<Nodes>,
     path: PathId,
     value: f64,
@@ -169,7 +171,7 @@ pub(super) struct DragNumber {
 }
 
 impl DragNumber {
-    pub(super) fn new(path: PathId, value: f64) -> Self {
+    pub fn new(path: PathId, value: f64) -> Self {
         Self {
             nodes: None,
             path,
@@ -179,11 +181,11 @@ impl DragNumber {
         }
     }
 
-    pub(super) fn field(&self) -> NodeId {
+    pub fn field(&self) -> NodeId {
         self.nodes.expect("mounted DragNumber").field
     }
 
-    pub(super) fn sync_mount(
+    pub fn sync_mount(
         &mut self,
         tree: &mut UiTree,
         store: &DataStore,
@@ -243,7 +245,7 @@ impl DragNumber {
         }
     }
 
-    pub(super) fn input(
+    pub fn input(
         &mut self,
         tree: &mut UiTree,
         event: &InputEvent,
@@ -409,7 +411,7 @@ impl DragNumber {
         true
     }
 
-    pub(super) fn semantic_action(
+    pub fn semantic_action(
         &mut self,
         tree: &mut UiTree,
         root: NodeId,

@@ -3,14 +3,10 @@
 use std::collections::BTreeMap;
 
 use fret_data::{patch::CustomTagSpec, schema::TagDescriptor};
+use fret_game::GAME_TAGS;
+use fret_graph::GRAPH_CANVAS_TAG;
+use fret_timeline::TIMELINE_TAGS;
 use fret_tooling::catalog::ProjectCatalog;
-
-#[path = "../../fret-game/src/mount/tags.rs"]
-mod game;
-#[path = "../../fret-graph/src/mount/tags.rs"]
-mod graph;
-#[path = "../../fret-timeline/src/mount/tags.rs"]
-mod timeline;
 
 #[test]
 fn standard_catalog_matches_runtime_registrations_bidirectionally() {
@@ -18,8 +14,8 @@ fn standard_catalog_matches_runtime_registrations_bidirectionally() {
         ("fret-base", fret_base::CONTROL_TAGS),
         ("fret-datetime", fret_datetime::mount::DATETIME_TAGS),
         ("fret-devtools", fret_devtools::DevToolsParts::TAGS),
-        ("fret-game", game::GAME_TAGS),
-        ("fret-graph", &[graph::GRAPH_CANVAS_TAG]),
+        ("fret-game", GAME_TAGS),
+        ("fret-graph", &[GRAPH_CANVAS_TAG]),
         ("fret-grid", &[fret_grid::DATA_GRID_TAG]),
         (
             "fret-inspector",
@@ -31,7 +27,7 @@ fn standard_catalog_matches_runtime_registrations_bidirectionally() {
             ],
         ),
         ("fret-table", &[fret_table::DATA_TABLE_TAG]),
-        ("fret-timeline", timeline::TIMELINE_TAGS),
+        ("fret-timeline", TIMELINE_TAGS),
     ];
     let expected = index(runtime.iter().flat_map(|&(package, specs)| {
         specs.iter().map(move |spec| {

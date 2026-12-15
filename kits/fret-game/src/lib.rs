@@ -26,6 +26,8 @@ pub mod strategy;
 pub mod telemetry;
 pub mod touch;
 
+pub use mount::GAME_TAGS;
+
 fn seconds(value: f32) -> f32 {
     if value.is_finite() {
         value.max(0.0)

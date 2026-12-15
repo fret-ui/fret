@@ -15,11 +15,11 @@ use fret_data::{UiValue, frame::SettlementOutcome};
 use fret_test::FretTester;
 use fret_tooling::oracle::{OracleVerdict, inspect_overlay_tail_reachability};
 
-use super::live_access::LiveAccess;
 use super::{
     Projection, accept, advance, center, commit, control, focus, frame, mount, mount_at, node,
     part, parts, press, set, timer_wake,
 };
+use fret_test::test_support::live_access::LiveAccess;
 
 #[test]
 fn command_palette_dismissal_keeps_live_relations_until_the_host_accepts() {

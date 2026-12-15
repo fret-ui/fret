@@ -1,6 +1,5 @@
 #[path = "support/curve_editor.rs"]
 mod curve_editor;
-mod support;
 
 use std::time::Duration;
 
@@ -18,7 +17,9 @@ use fret_render::{DrawCmd, MaterialId};
 use fret_test::{Finder, FretTester, check_a11y_invariants};
 
 use curve_editor::CurveEditor;
-use support::{DRAG_NUMBER_TAG, DragNumber, center, key, number_edits};
+use fret_test::test_support::drag_number::{
+    DRAG_NUMBER_TAG, DragNumber, center, key, number_edits,
+};
 
 const NUMBER_SOURCE: &str = r#"@fret(1)
 

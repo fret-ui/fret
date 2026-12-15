@@ -24,6 +24,7 @@ thiserror.workspace = true
 [dev-dependencies]
 fret-data = { workspace = true, features = ["source"] }
 fret-test = { workspace = true, features = ["cpu-golden", "allocations"] }
+fret-timeline-test-fixtures = { path = "tests/support" }
 
 [lints]
 workspace = true

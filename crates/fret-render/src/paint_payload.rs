@@ -9,7 +9,7 @@ use std::{
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::MAX_GRADIENT_STOPS;
+use crate::{GradientColorSpace, MAX_GRADIENT_STOPS};
 
 /// Index into the ROM pool for a gradient or background image template.
 #[repr(transparent)]
@@ -74,11 +74,36 @@ pub struct BgImageRomTemplate {
     pub slice_insets: [f32; 4],
 }
 
+/// Interpolation mode in the high 16 bits of a runtime [`GpuGradientPayload`] header.
+/// The serialized v1 ROM template uses only `Linear` and `Oklab`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u16)]
+pub enum IndexedGradientInterpolation {
+    /// Interpolate premultiplied linear RGB.
+    Linear = 0,
+    /// Interpolate premultiplied Oklab and clamp negative output channels.
+    Oklab = 1,
+    /// Interpolate premultiplied sRGB and convert the result to linear RGB.
+    Srgb = 2,
+    /// Interpolate alpha-weighted Oklch lightness and chroma along the shorter hue arc.
+    Oklch = 3,
+}
+
+impl From<GradientColorSpace> for IndexedGradientInterpolation {
+    fn from(space: GradientColorSpace) -> Self {
+        match space {
+            GradientColorSpace::Linear => Self::Linear,
+            GradientColorSpace::Oklab => Self::Oklab,
+            GradientColorSpace::Srgb => Self::Srgb,
+        }
+    }
+}
+
 /// Resolved gradient storage buffer record with a stride of eleven 16-byte rows.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Pod, Zeroable)]
 pub struct GpuGradientPayload {
-    /// Kind in bits 0–7, stop count in bits 8–15, and flags in bits 16–31.
+    /// Kind in bits 0–7, stop count in bits 8–15, and interpolation mode in bits 16–31.
     pub header_packed: u32,
     /// Linear angle or conic start angle in radians.
     pub angle_or_from_rad: f32,
@@ -90,6 +115,19 @@ pub struct GpuGradientPayload {
     pub stop_colors: [[f32; 4]; MAX_GRADIENT_STOPS],
     /// Non-decreasing positions in `0.0..=1.0` for the used stops. Unused positions are zero.
     pub stop_positions: [f32; MAX_GRADIENT_STOPS],
+}
+
+impl GpuGradientPayload {
+    /// Decodes the interpolation mode. Returns `None` for a reserved header value.
+    pub const fn interpolation(&self) -> Option<IndexedGradientInterpolation> {
+        match self.header_packed >> 16 {
+            0 => Some(IndexedGradientInterpolation::Linear),
+            1 => Some(IndexedGradientInterpolation::Oklab),
+            2 => Some(IndexedGradientInterpolation::Srgb),
+            3 => Some(IndexedGradientInterpolation::Oklch),
+            _ => None,
+        }
+    }
 }
 
 /// Resolved background image storage buffer record with a stride of three 16-byte rows.

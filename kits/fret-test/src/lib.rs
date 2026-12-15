@@ -50,6 +50,36 @@ mod semantics;
 pub mod stateful;
 #[cfg(feature = "cpu-golden")]
 mod tape;
+#[doc(hidden)]
+pub mod test_support;
+
+impl std::fmt::Debug for test_support::drag_number::CapturedInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Move { point, delta } => f
+                .debug_struct("Move")
+                .field("point", point)
+                .field("delta", delta)
+                .finish(),
+            Self::Release(point) => f.debug_tuple("Release").field(point).finish(),
+            Self::Cancel => f.write_str("Cancel"),
+            Self::Other => f.write_str("Other"),
+        }
+    }
+}
+
+impl std::fmt::Debug for test_support::drag_number::DragNumber {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DragNumber").finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "surface-audit")]
+impl std::fmt::Debug for test_support::live_access::LiveAccess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveAccess").finish_non_exhaustive()
+    }
+}
 
 #[cfg(all(feature = "surface-audit", feature = "cpu-golden"))]
 pub use driver::SurfaceState;

@@ -21,7 +21,7 @@ import tempfile
 import tomllib
 from bisect import bisect_right
 from collections.abc import Callable, Iterator
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -82,6 +82,7 @@ V1_DSL_ROOTS = (
 TAFFY_SCAN_ROOTS = (
     "crates", "kits", "ffi", "bridges", "benches", "examples", "site/wasm-demos", "fuzz",
 )
+MODULE_PATH_ROOTS = ("crates", "kits", "bridges", "ffi", "examples", "fuzz")
 SOURCE_SKIP_DIRS = {".git", "dist", "node_modules", "pkg", "repo-ref", "target"}
 
 # Match Cargo's terminal transport diagnostics, including causes from curl and Git.
@@ -169,6 +170,9 @@ KIT_DEPS: dict[str, set[str]] = {
         "fret-a11y", "fret-base", "fret-core", "fret-cpu", "fret-data", "fret-render", "fret-tooling", "fret-wgpu",
     },
     "fret-timeline": {"fret-base", "fret-canvas", "fret-core", "fret-data", "fret-render"},
+    "fret-timeline-test-fixtures": {
+        "fret-base", "fret-canvas", "fret-core", "fret-data", "fret-render", "fret-test", "fret-timeline",
+    },
     "fret-tooling": {
         "fret-base", "fret-compiler", "fret-core", "fret-data", "fret-datetime", "fret-devtools", "fret-grid",
         "fret-inspector", "fret-render", "fret-syntax", "fret-table",
@@ -227,7 +231,7 @@ ALLOWED_EXTERNAL_DEPS = {
     "fret-lsp": {"dunce", "serde_json", "tempfile", "tokio", "tower-lsp-server"},
     "fret-table": {"gridloom-core", "serde", "thiserror"},
     "fret-tooling": {"serde", "serde_json", "sha2", "thiserror", "toml"},
-    "fret-wgpu": {"bytemuck", "etagere", "rustc-hash", "swash", "thiserror", "vello_gpu", "wgpu"},
+    "fret-wgpu": {"bytemuck", "etagere", "png", "pollster", "rustc-hash", "swash", "thiserror", "vello_gpu", "wgpu"},
 }
 
 FEATURE_FREE_HEADLESS_DEPS = {"fret-graph": "jellyflow", "fret-table": "gridloom-core"}
@@ -1460,34 +1464,48 @@ def package_include_path(args: list[str], crate: Path) -> str | None:
     return None
 
 
-def package_path_inputs(path: Path, source: str, crate: Path) -> Iterator[tuple[int, Path, str | None]]:
+def path_attributes(tokens: list[str], groups: dict[int, int], start: int, end: int):
+    """Read outer `path` attributes, including any alternatives inside `cfg_attr`."""
+    if tokens[start:start + 2] == ["path", "="]:
+        yield False, rust_path_literal(tokens[start + 2]) if end == start + 3 else None
+    elif tokens[start:start + 2] == ["cfg_attr", "("] and groups.get(start + 1) == end - 1:
+        # The first argument is a predicate, where `path = "..."` is an ordinary cfg key.
+        argument = start + 2
+        index = argument
+        while index < end:
+            if tokens[index] in {",", ")"}:
+                if argument != start + 2:
+                    for _, literal in path_attributes(tokens, groups, argument, index):
+                        yield True, literal
+                argument = index + 1
+            index = groups.get(index, index) + 1
+
+
+def package_path_inputs(
+    path: Path, source: str, crate: Path, *, attributes_only: bool = False, target_root: bool = False,
+) -> Iterator[tuple[int, Path, str | None]]:
     lexed = list(rust_tokens(source))
     tokens = [token for token, _ in lexed]
     groups = rust_groups(tokens)
     out_dir = ["concat", "!", "(", "env", "!", "(", '"OUT_DIR"', ")", ","]
     newlines = [match.start() for match in re.finditer("\n", source)]
 
-    def scan(start: int, end: int, module_dir: Path, attribute_dir: Path):
+    def scan(start: int, end: int, module_dirs: set[Path], attribute_dirs: set[Path]):
         index = start
-        override = None
-        conditional_path = False
+        overrides = []
         while index < end:
             token = tokens[index]
             line = bisect_right(newlines, lexed[index][1]) + 1
             if token == "#" and tokens[index + 1:index + 2] == ["["]:
                 attr_end = groups.get(index + 1, index + 2)
                 attr = tokens[index + 2:attr_end]
-                for item in range(len(attr) - 2):
-                    if attr[item:item + 2] == ["path", "="]:
-                        literal = rust_path_literal(attr[item + 2])
-                        yield line, attribute_dir, literal
-                        if item == 0:
-                            override = literal
-                        elif attr[0] == "cfg_attr":
-                            conditional_path = True
+                for conditional, literal in path_attributes(tokens, groups, index + 2, attr_end):
+                    for directory in sorted(attribute_dirs):
+                        yield line, directory, literal
+                    overrides.append((conditional, literal))
                 # Other attributes can contain include macros, such as #[doc = include_str!(...)].
-                if attr[:1] not in (["path"], ["cfg_attr"], ["cfg"]):
-                    yield from scan(index + 2, attr_end, module_dir, attribute_dir)
+                if not attributes_only and attr[:1] not in (["path"], ["cfg_attr"], ["cfg"]):
+                    yield from scan(index + 2, attr_end, module_dirs, attribute_dirs)
                 index = attr_end + 1
                 continue
             if token == "pub":
@@ -1495,7 +1513,8 @@ def package_path_inputs(path: Path, source: str, crate: Path) -> Iterator[tuple[
                 if tokens[index:index + 1] == ["("]:
                     index = groups.get(index, index) + 1
                 continue
-            if token in {"include", "include_str", "include_bytes"} and tokens[index + 1:index + 2] == ["!"]:
+            if (not attributes_only and token in {"include", "include_str", "include_bytes"}
+                    and tokens[index + 1:index + 2] == ["!"]):
                 stop = groups.get(index + 2)
                 if stop is not None:
                     args = tokens[index + 3:stop]
@@ -1512,18 +1531,76 @@ def package_path_inputs(path: Path, source: str, crate: Path) -> Iterator[tuple[
             if token == "mod" and tokens[index + 2:index + 3] == ["{"]:
                 body = index + 2
                 if body in groups:
-                    if conditional_path:
-                        yield line, attribute_dir, None
-                    child = (attribute_dir / override.replace("\\", "/")
-                             if override is not None else module_dir / tokens[index + 1])
-                    yield from scan(body + 1, groups[body], child, child)
+                    if not attributes_only and any(conditional for conditional, _ in overrides):
+                        for directory in sorted(attribute_dirs):
+                            yield line, directory, None
+                    children = {
+                        directory / literal.replace("\\", "/")
+                        for directory in attribute_dirs
+                        for _, literal in overrides if literal is not None
+                    }
+                    if all(conditional for conditional, _ in overrides):
+                        children.update(directory / tokens[index + 1] for directory in module_dirs)
+                    yield from scan(body + 1, groups[body], children, children)
                     index = groups[body]
-            override = None
-            conditional_path = False
+            overrides.clear()
             index += 1
 
-    module_dir = path.parent if path.name in {"lib.rs", "main.rs", "mod.rs"} else path.with_suffix("")
-    yield from scan(0, len(tokens), module_dir, path.parent)
+    module_dir = path.parent if target_root or path.name in {"lib.rs", "main.rs", "mod.rs"} else path.with_suffix("")
+    yield from scan(0, len(tokens), {module_dir}, {path.parent})
+
+
+def cargo_source_targets(root: Path, manifest: dict) -> set[Path]:
+    """Identify crate entry files, whose inline module paths start beside the file."""
+    package = manifest["package"]
+    targets = set()
+    build = package.get("build", "build.rs")
+    if isinstance(build, str):
+        targets.add(root / build)
+    lib_path = manifest.get("lib", {}).get("path", "src/lib.rs")
+    targets.add(root / lib_path)
+    for kind, directory in (("bin", "src/bin"), ("test", "tests"), ("example", "examples"), ("bench", "benches")):
+        targets.update(root / target["path"] for target in manifest.get(kind, ()) if "path" in target)
+        if package.get(f"auto{kind}s", True):
+            targets.update((root / directory).glob("*.rs"))
+    return targets
+
+
+def check_module_path_boundaries(errors: list[str]) -> None:
+    files = sorted(walk_source_roots(MODULE_PATH_ROOTS))
+    packages = {}
+    for path in files:
+        if path.name == "Cargo.toml" and "package" in (manifest := read_manifest(path)):
+            packages[path.parent] = cargo_source_targets(path.parent, manifest)
+
+    def owner(path: Path) -> Path | None:
+        return next((parent for parent in (path, *path.parents) if parent in packages), None)
+
+    for source in files:
+        if source.suffix != ".rs" or "path" not in (text := source.read_text(encoding="utf-8")):
+            continue
+        crate = owner(source)
+        for line, base, literal in package_path_inputs(
+            source, text, crate or ROOT, attributes_only=True, target_root=source in packages.get(crate, ()),
+        ):
+            location = f"{source.relative_to(ROOT).as_posix()}:{line}"
+            if literal is None:
+                errors.append(f"{location}: cannot resolve #[path] statically")
+                continue
+            if crate is None:
+                errors.append(f"{location}: #[path] has no owning Cargo package")
+                continue
+            relative = Path(literal.replace("\\", "/"))
+            try:
+                target = (base / relative).resolve()
+            except (OSError, RuntimeError, ValueError):
+                errors.append(f"{location}: invalid #[path] {literal!r}")
+                continue
+            foreign_drive = PureWindowsPath(literal).drive and not relative.is_absolute()
+            if foreign_drive or not target.is_relative_to(crate):
+                errors.append(f"{location}: #[path] {literal!r} escapes the Cargo package root")
+            elif owner(target) != crate:
+                errors.append(f"{location}: #[path] {literal!r} enters another Cargo package")
 
 
 def _matches_path_segments(pattern: list[str], parts: tuple[str, ...]) -> bool:
@@ -2041,6 +2118,7 @@ def main() -> int:
            for src in (ROOT / "kits").glob("*/src") for path in src.rglob("*.rs")},
     }, errors)
     check_src_packaging(errors)
+    check_module_path_boundaries(errors)
     check_base_floating(base_sources, errors)
     check_taffy_workspace(errors)
     check_official_library_facades(errors)

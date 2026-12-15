@@ -7,7 +7,7 @@ use fret_core::{
 };
 use fret_render::{MaterialId, Rect};
 
-use crate::support::{CapturedInput, captured_input, claim_press};
+use fret_test::test_support::drag_number::{CapturedInput, captured_input, claim_press};
 
 const STEP: f32 = 0.125;
 

@@ -40,7 +40,7 @@ test = true
 
 [[example]]
 name = "live_hud"
-required-features = ["backend-wgpu", "hot-reload"]
+required-features = ["backend-wgpu", "hot-reload", "devtools"]
 test = true
 
 [[example]]

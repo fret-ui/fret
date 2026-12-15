@@ -13,6 +13,9 @@ mod pixel;
 mod quad;
 mod raster;
 mod scene;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_support;
 mod texture;
 
 use std::fmt;

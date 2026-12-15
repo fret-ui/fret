@@ -32,9 +32,6 @@ mod dynamic_state;
 mod fixtures;
 #[path = "registries/gallery.rs"]
 mod gallery;
-#[cfg(not(target_arch = "wasm32"))]
-#[path = "../../fret-test/tests/zag_matrix_app/live_access.rs"]
-mod live_access;
 #[path = "registries/menus.rs"]
 mod menus;
 #[path = "registries/outliner.rs"]
@@ -56,10 +53,10 @@ mod visual_qa;
 
 // Run the Zag cases that use the vertical kit dev dependencies in this existing binary.
 #[cfg(not(target_arch = "wasm32"))]
-#[path = "../../fret-test/tests/zag_matrix_app/vertical_kits.rs"]
+#[path = "registries/vertical_kits.rs"]
 mod zag_app_vertical_kits;
 #[cfg(not(target_arch = "wasm32"))]
-#[path = "../../fret-test/tests/zag_matrix_studio/canvas.rs"]
+#[path = "registries/studio_canvas.rs"]
 mod zag_studio_canvas;
 
 #[cfg(not(target_arch = "wasm32"))]

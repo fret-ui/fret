@@ -18,17 +18,14 @@ use fret_data::frame::{SurfaceFrame, SurfaceFrameInput};
 use fret_data::patch::{MountOptions, MountedBlueprint, ReloadDecision};
 use fret_data::{DataStore, UiValue};
 use fret_devtools::{BatchTrace, DevTools, DevToolsAction, FrameTiming, StageTiming, TimingStage};
-use fret_host::HostSessionDriver;
 use fret_host::driver_core::{SurfaceClock, sequential_frame_clock};
 use fret_host::session::{ClipboardError, ClipboardService, NativeKey};
+use fret_host::{HostSessionDriver, devtools_skin};
 use fret_loader::blake3_64;
 use fret_render::{
     BgImageRomTemplate, Color, DrawList, MaterialId, NineSliceInsets, PaintInkRef, PaintTemplateId,
     Rect, UiSurface, UvRect,
 };
-
-#[path = "../../src/shell/devtools_skin.rs"]
-mod devtools_skin;
 
 use super::{
     Result,
@@ -730,11 +727,7 @@ impl Hud {
         } else {
             Vec::new()
         };
-        let mut overlay = devtools_skin::DiagnosticOverlay {
-            root,
-            marks: &marks,
-            app: Some(&mut cooldown),
-        };
+        let mut overlay = devtools_skin::DiagnosticOverlay::new(root, &marks, Some(&mut cooldown));
         SurfaceFrame {
             tree: &mut self.tree,
             store: &mut self.store,

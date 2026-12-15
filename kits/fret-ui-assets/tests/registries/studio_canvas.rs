@@ -18,7 +18,9 @@ use fret_timeline::{
     TimelineTransaction, TrackId,
 };
 
-use super::{keyed, live_access::LiveAccess, mount_registry_fixture};
+use fret_test::test_support::live_access::LiveAccess;
+
+use super::{keyed, mount_registry_fixture};
 
 struct Journal<Edit>(Vec<Edit>);
 

@@ -15,6 +15,9 @@ pub mod path;
 pub mod routing;
 pub mod selection;
 pub mod stroke;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_support;
 
 pub use curve::{
     BezierCurve, CurveKey, CurveKeyId, CurveSnapshot, CurveTransaction, TangentMode, TangentSide,
