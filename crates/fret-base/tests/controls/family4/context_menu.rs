@@ -627,3 +627,79 @@ fn touch_context_hold_cancels_on_motion_or_multitouch_and_never_selects_on_relea
     });
     assert!(ui.open("context_panel"));
 }
+
+fn outside_press_scene(kind: &str) -> Ui {
+    let trigger = if kind == "combobox" {
+        r#"text_input(key: "trigger", w:100px, h:32px) as part input"#
+    } else {
+        r#"row(key: "trigger", w:100px, h:32px, a11y_label:"Open") as part trigger"#
+    };
+    let child = match kind {
+        "menu" => r#"row(w:100px, h:30px, a11y_label:"Action") as part entry"#,
+        "select" | "combobox" => r#"text("Option", item_key:"one", h:30px) as part option"#,
+        "popover" => r#"frame(key:"arrow", w:8px,h:8px) as part arrow"#,
+        _ => "",
+    };
+    let mut ui = Ui::new(&format!(
+        r#"@fret(1)
+export component Main() {{
+    row(w:760px,h:510px) {{
+        {kind}(key:"control", w:120px, h:32px) {{
+            {trigger}
+            col(key:"popup", w:130px,h:80px) as part content {{ {child} }}
+        }}
+        row(w:280px,h:32px)
+        context_menu(w:140px,h:40px) {{
+            row(key:"zone", w:140px,h:40px,hit:.opaque) as part trigger
+            col(key:"context", w:110px,h:32px) as part content {{
+                row(a11y_label:"Inspect",w:110px,h:32px) as part entry
+            }}
+        }}
+    }}
+}}"#
+    ));
+    click_at(&mut ui, "trigger", PointerId::Mouse, PointerButton::Primary);
+    ui.pump(0);
+    if kind == "combobox" && !ui.open("popup") {
+        ui.key(KeyCode::Arrow(fret_core::NavDirection::Down));
+        ui.pump(0);
+    }
+    assert!(ui.open("popup"), "{kind} did not open");
+    ui
+}
+
+#[test]
+fn managed_outside_secondary_and_middle_press_respect_modality() {
+    for kind in ["menu", "select", "combobox", "popover", "dialog"] {
+        for button in [PointerButton::Secondary, PointerButton::Middle] {
+            let mut ui = outside_press_scene(kind);
+            let id = PointerId::Mouse;
+            let point = [700.0, 450.0];
+            ui.dispatch(InputEvent::PointerDown { id, button, point });
+            ui.dispatch(InputEvent::PointerUp { id, button, point });
+            ui.pump(0);
+            assert_eq!(ui.open("popup"), kind == "dialog", "{kind} {button:?}");
+            assert!(!ui.open("context"));
+        }
+    }
+}
+
+#[test]
+fn outside_secondary_switches_directly_to_the_context_target() {
+    for kind in ["menu", "popover", "select", "combobox"] {
+        let mut ui = outside_press_scene(kind);
+        if kind == "popover" {
+            let arrow = ui.node("arrow");
+            let placement = ui.tree.layer_placement(ui.node("popup")).unwrap();
+            assert_eq!(ui.tree.state_attr(arrow, "data-side"), Some("bottom"));
+            assert_eq!(
+                ui.tree.visual_bounds(arrow).unwrap().y + 4.0,
+                placement.bounds.y
+            );
+        }
+        click_at(&mut ui, "zone", PointerId::Mouse, PointerButton::Secondary);
+        ui.pump(0);
+        assert!(!ui.open("popup"), "{kind} remained open");
+        assert!(ui.open("context"), "{kind} swallowed the context press");
+    }
+}

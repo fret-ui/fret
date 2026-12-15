@@ -782,6 +782,12 @@ impl UiTree {
         {
             return Err(TreeError::InvalidLayer);
         }
+        if layer
+            .arrow
+            .is_some_and(|arrow| arrow == id || !self.is_within(arrow, id))
+        {
+            return Err(TreeError::InvalidLayer);
+        }
         let opener = logical_opener.map(|opener| opener.node);
         self.validate_layer_geometry(
             request.surface,
@@ -1361,7 +1367,8 @@ impl UiTree {
         }
         self.validate_opening(&request, retained_opener, mount)?;
         let previous = self.layers.is_positioned(root);
-        let geometry_changed = old.placement_target != layer.placement_target
+        let geometry_changed = old.arrow != layer.arrow
+            || old.placement_target != layer.placement_target
             || old.position() != layer.position()
             || old.placement != layer.placement
             || old.placement_size != layer.placement_size
@@ -1388,6 +1395,9 @@ impl UiTree {
             for focus in &mut entry.return_focus {
                 focus.prefer_opener = layer.prefer_anchor_focus_on_close;
             }
+        }
+        if old.arrow != layer.arrow {
+            self.clear_layer_arrow(old.arrow);
         }
         if portal_kind_changed && let Some(portal) = request.portal {
             self.layers.portals.insert(root, portal);

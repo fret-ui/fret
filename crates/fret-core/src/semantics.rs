@@ -177,6 +177,8 @@ records! {
         Polite,
         /// Announce urgently, potentially interrupting speech.
         Assertive,
+        /// Explicitly silence a live region, overriding inherited or authored priority.
+        Off,
     }
     #[derive(Clone, Copy, Eq, PartialEq, Hash)]
     /// Axis along which a control operates or arranges its items.

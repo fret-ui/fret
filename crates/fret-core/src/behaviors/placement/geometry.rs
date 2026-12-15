@@ -113,6 +113,7 @@ impl GeometryInput {
 /// Resolved attachment and constraints, ready for one final popup measurement.
 #[derive(Debug, Clone, Copy)]
 pub struct FitPlan {
+    arrow_size: [f32; 2],
     input: GeometryInput,
     pipeline: PlacementPipeline,
     inverse: Option<Homography2d>,
@@ -152,6 +153,18 @@ impl ReferenceClip {
 }
 
 impl FitPlan {
+    /// Supplies the final measured arrow border box in popup-local units.
+    pub fn with_arrow_size(mut self, size: [f32; 2]) -> Self {
+        self.arrow_size = cap_size(size, [None; 2]);
+        self.pipeline.stages.insert(Stage::ARROW);
+        self
+    }
+
+    pub(super) fn with_arrow_padding(mut self, padding: f32) -> Self {
+        self.pipeline.arrow_padding = padding;
+        self
+    }
+
     /// Resolved physical side. Finishing does not reconsider it after measurement.
     pub fn side(&self) -> PlacementSide {
         self.attachment.resolve_side_align(self.input.rtl).0
@@ -320,9 +333,20 @@ impl FloatingEngine {
             fit_axes,
             inverse,
         );
+        let mut pipeline = *pipeline;
+        if pipeline.stages.contains(Stage::CROSS_FLIP)
+            && pipeline.fallback == Fallback::OppositeOnly
+        {
+            // Recheck only the alignment if fitting changed the measured size.
+            let cross = 1 - attachment.resolve_side_align(input.rtl).0.axis();
+            pipeline
+                .axes
+                .insert([AxisStages::FLIP_X, AxisStages::FLIP_Y][cross]);
+        }
         FitPlan {
+            arrow_size: [0.0; 2],
             input,
-            pipeline: *pipeline,
+            pipeline,
             inverse,
             reference,
             attachment,
@@ -428,8 +452,31 @@ impl FitPlan {
                 tether_ranges(reference, ranges)
             }),
         };
-        let shifted = shift_origin(attachment.origin, size, shift, limits);
+        let mut shifted = shift_origin(attachment.origin, size, shift, limits);
+        let cross = 1 - side.axis();
+        let arrow_len = self.arrow_size[cross];
+        // Reset only the shift stage. A narrow aligned reference can leave the
+        // arrow pointing past its edge, but a reset must never flip the side again.
+        if physical_align != PlacementAlign::Center && arrow_len > 0.0 {
+            let [start, length] = rect_axes(reference)[cross];
+            let inset = arrow_inset(measured[cross], arrow_len, pipeline.arrow_padding);
+            let scale = size[cross] / measured[cross];
+            if scale.is_finite() && length * 0.5 < inset * scale {
+                let center = start + length * 0.5 - shifted[cross];
+                let min = inset * scale;
+                let offset = center.clamp(min, (size[cross] - min).max(min));
+                shifted[cross] = saturated(shifted[cross] + (center - offset));
+                shifted = shift_origin(shifted, size, shift, limits);
+            }
+        }
         let (local, bounds, quad) = if let Some(projection) = sample.projection {
+            let attachment = if !axes[cross] && shifted[cross] != attachment.origin[cross] {
+                let mut origin = attachment.origin;
+                origin[cross] = shifted[cross];
+                attachment.moved_to(origin)
+            } else {
+                attachment
+            };
             let (local, quad) = projection.place(attachment, shifted, measured, shift, limits)?;
             (local, quad.bounds, Some(quad))
         } else {
@@ -470,6 +517,7 @@ impl FitPlan {
                 aim,
                 side.opposite(),
                 pipeline.arrow_padding,
+                self.arrow_size,
             )
         });
         let transform_origin = pivot(local, arrow, || {
@@ -832,6 +880,19 @@ fn flip(
         }
     };
     match pipeline.fallback {
+        Fallback::OppositeOnly if pipeline.stages.contains(Stage::CROSS_FLIP) => {
+            consider(AnchorPlacement::from_side_align(
+                side,
+                align.mirrored(),
+                rtl,
+            ));
+            consider(opposite);
+            consider(AnchorPlacement::from_side_align(
+                side.opposite(),
+                align.mirrored(),
+                rtl,
+            ));
+        }
         Fallback::OppositeOnly => consider(opposite),
         Fallback::BestFit => {
             consider(opposite);
@@ -1208,6 +1269,16 @@ fn pivot(
             0.5
         }
     })
+}
+
+// ArrowLayout stores the center, while middleware padding is edge-to-edge.
+fn arrow_inset(extent: f32, length: f32, padding: f32) -> f32 {
+    // A point-only pivot has no measured box or one-pixel corner clearance.
+    if length == 0.0 {
+        return padding;
+    }
+    let half = length.min(extent) * 0.5;
+    half + padding.min((extent * 0.5 - half - 1.0).max(0.0))
 }
 
 fn pad_arrow(offset: f32, extent: f32, padding: f32) -> f32 {
@@ -1718,6 +1789,7 @@ fn projected_arrow(
     aim: [f32; 2],
     facing: PlacementSide,
     padding: f32,
+    size: [f32; 2],
 ) -> ArrowLayout {
     let [_, _, w] = homography_rows(transform);
     let aim = aim.map(f64::from);
@@ -1731,6 +1803,7 @@ fn projected_arrow(
     } else {
         local.height
     };
+    let padding = arrow_inset(extent, size[1 - edge.axis()], padding);
     let offset = pad_arrow((local_fraction * f64::from(extent)) as f32, extent, padding);
     ArrowLayout { edge, offset }
 }

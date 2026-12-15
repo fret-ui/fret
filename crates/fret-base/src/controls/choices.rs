@@ -33,7 +33,7 @@ use crate::{
     logical_axis::{drag_sign, is_rtl},
     pending_intent::DeferredActivations,
     projector::{Projection, activatable, activation},
-    registry::{INDICATOR, INPUT, ITEM, TRIGGER, action_port, project, schema_parts, value_ports},
+    registry::{INDICATOR, ITEM, TRIGGER, action_port, project, schema_parts, value_ports},
 };
 
 const PRESS: &str = "press";
@@ -1544,25 +1544,38 @@ impl BaseRuntime {
         }
         let root = control.root;
         let toolbar = choices.kind == ControlKind::Toolbar;
-        let order = control
+        let items = control
             .parts
             .iter()
             .filter(|part| part.owner.part == ITEM)
-            .filter_map(|part| {
-                let node = part.node;
-                if toolbar {
-                    let focus = self
-                        .control(node)
-                        .and_then(|id| self.controls.get(id))
-                        .and_then(|nested| nested.part(TRIGGER).or_else(|| nested.part(INPUT)))
-                        .unwrap_or(node);
-                    Some(focus)
+            .map(|part| part.node);
+        let mut order = Vec::new();
+        if toolbar {
+            let explicit = items.clone().next().is_some();
+            let mut pending: SmallVec<[_; 8]> = if explicit {
+                items.rev().collect()
+            } else {
+                tree.children(root).iter().rev().copied().collect()
+            };
+            while let Some(node) = pending.pop() {
+                if let Some(nested) = self.control(node).and_then(|id| self.controls.get(id)) {
+                    if let Some(owner) = super::form::control_focus_owner(tree, nested)
+                        .or_else(|| nested.part(TRIGGER))
+                        .or_else(|| (nested.spec.kind == ControlKind::Button).then_some(node))
+                    {
+                        order.push(owner);
+                    }
+                } else if explicit || tree.focus_mode(node) != FocusMode::None {
+                    order.push(node);
                 } else {
-                    (choices.keys.contains_key(&node) && !choices.duplicates.contains(&node))
-                        .then_some(node)
+                    pending.extend(tree.children(node).iter().rev().copied());
                 }
-            });
-        let order: Vec<_> = order.collect();
+            }
+        } else {
+            order.extend(items.filter(|node| {
+                choices.keys.contains_key(node) && !choices.duplicates.contains(node)
+            }));
+        }
         if toolbar {
             for &node in &order {
                 if tree.focus_mode(node) != FocusMode::All {
@@ -1881,7 +1894,12 @@ impl BaseRuntime {
             Behavior::Toggle => false,
             _ => return false,
         };
-        if button && button_trigger(control) != target {
+        if button
+            && (button_trigger(control) != target
+                || tree
+                    .control_semantics(target)
+                    .is_some_and(|node| node.role == Role::Link))
+        {
             return false;
         }
         if !button {

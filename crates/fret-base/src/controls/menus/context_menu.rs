@@ -29,7 +29,11 @@ impl Menus {
 }
 
 impl BaseRuntime {
-    pub(super) fn context_menu_at(&self, tree: &UiTree, target: NodeId) -> Option<ControlId> {
+    pub(in crate::runtime) fn context_menu_at(
+        &self,
+        tree: &UiTree,
+        target: NodeId,
+    ) -> Option<ControlId> {
         std::iter::successors(Some(target), |&node| tree.parent(node)).find_map(|node| {
             if let Some(owner) = self.part_owner(node)
                 && owner.part == TRIGGER
@@ -98,7 +102,10 @@ impl BaseRuntime {
         else {
             return false;
         };
-        if self.controls[previous].spec.kind != ControlKind::ContextMenu {
+        if !matches!(
+            self.controls[previous].spec.kind,
+            ControlKind::Menu | ControlKind::ContextMenu
+        ) {
             return false;
         }
         if tree.surface_layers(surface).any(|layer| {
@@ -144,6 +151,16 @@ impl BaseRuntime {
             return true;
         }
         if let Some(invocation) = next.filter(|invocation| invocation.menu == previous) {
+            // Reinvoking the same context menu moves its current opening. Retire
+            // only the outside request for this press before repositioning it.
+            for attempt in tree.take_matching_dismiss_attempts(|attempt| {
+                attempt.surface == surface
+                    && attempt.seat == seat
+                    && attempt.root == top.root
+                    && attempt.reason == fret_core::behaviors::DismissReason::PointerDownOutside
+            }) {
+                let _ = tree.resolve_dismiss_attempt(attempt, false);
+            }
             return self.invoke_context_menu(
                 tree,
                 input.store,

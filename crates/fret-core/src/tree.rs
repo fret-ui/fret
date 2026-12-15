@@ -2263,6 +2263,7 @@ impl UiTree {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct LayerProjection {
+    pub(crate) rotation: f32,
     pub(crate) offset: [f32; 2],
     pub(crate) origin: [f32; 2],
 }
@@ -2471,7 +2472,13 @@ impl UiTree {
         id: NodeId,
         projection: Option<&LayerProjection>,
     ) -> Option<Transform2d> {
-        let mut transform = self.transform(id)?;
+        let rotation = projection.map_or(0.0, |projection| projection.rotation);
+        let mut transform = match self.transform(id) {
+            Some(transform) => transform,
+            None if rotation != 0.0 => Transform2d::default(),
+            None => return None,
+        };
+        transform.rotation += rotation;
         if let Some(projection) = projection
             && !self.transform_origin_sources.contains_key(id)
         {
@@ -2485,7 +2492,9 @@ impl UiTree {
 
     pub(crate) fn set_layer_projection(&mut self, id: NodeId, projection: Option<LayerProjection>) {
         let projection = projection.filter(|projection| {
-            projection.offset != [0.0; 2] || projection.origin != Transform2d::default().origin
+            projection.rotation != 0.0
+                || projection.offset != [0.0; 2]
+                || projection.origin != Transform2d::default().origin
         });
         if update_sparse(&mut self.layer_projections, id, projection) {
             self.publish_spatial_change(id);

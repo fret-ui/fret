@@ -10,7 +10,7 @@ use crate::{
 /// Ordered alternatives considered when the requested placement overflows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FallbackStrategy {
-    /// Only the opposite side with the original alignment.
+    /// Stay on the original axis. Cross-axis flipping also tries mirrored alignments.
     OppositeOnly,
     /// Try all placements, preferring the opposite side before the remaining candidates.
     BestFit,
@@ -45,11 +45,11 @@ pub enum OffscreenPolicy {
 pub enum CollisionPolicy {
     /// Keep the preferred attachment and position.
     None,
-    /// Try the opposite side on main-axis overflow.
+    /// Try the opposite alignment and side on overflow.
     Flip,
-    /// Slide along both axes.
+    /// Slide parallel to the attachment edge.
     Shift,
-    /// Try the opposite side, then slide along both axes.
+    /// Flip alignment and side, then slide parallel to the attachment edge.
     FlipShift,
 }
 
@@ -76,17 +76,24 @@ impl PlacementPolicy {
         self.pipeline.stages.insert(Stage::COLLISION_OVERRIDE);
         self.pipeline
             .stages
-            .remove(Stage::CROSS_FLIP | Stage::LIMIT_TO_ANCHOR);
-        self.pipeline.stages.set(Stage::FLIP, flip);
-        self.pipeline.stages.set(
-            Stage::SHIFT | Stage::ALONG_EDGE | Stage::NORMAL_TO_EDGE,
-            shift,
-        );
+            .remove(Stage::NORMAL_TO_EDGE | Stage::LIMIT_TO_ANCHOR);
+        self.pipeline
+            .stages
+            .set(Stage::FLIP | Stage::CROSS_FLIP, flip);
+        self.pipeline
+            .stages
+            .set(Stage::SHIFT | Stage::ALONG_EDGE, shift);
         self.pipeline
             .axes
             .remove(AxisStages::FLIP | AxisStages::SHIFT | AxisStages::SHIFT_VIEWPORT);
         self.pipeline.fallback = Fallback::OppositeOnly;
         self.pipeline.shift_padding = 0.0;
+        self
+    }
+
+    /// Also clamp perpendicular to the attachment edge, allowing overlap with the anchor.
+    pub fn with_normal_to_edge(mut self, enabled: bool) -> Self {
+        self.pipeline.stages.set(Stage::NORMAL_TO_EDGE, enabled);
         self
     }
 
@@ -172,7 +179,7 @@ pub enum PlacementStep {
     Size(PlacementSize),
     /// Positions an arrow on the final local border box.
     Arrow {
-        /// Minimum distance from the edge endpoints, capped at half the edge extent.
+        /// Minimum corner clearance from the arrow box, capped to preserve centering.
         padding: f32,
     },
     /// Reports reference clipping and popup escape without suppressing placement.

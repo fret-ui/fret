@@ -91,7 +91,7 @@ impl AnchorPlacementOverrides {
         };
         if let Some(fallback) = flip {
             steps.push(PlacementStep::Flip {
-                cross_axis: fallback == FallbackStrategy::BestFit,
+                cross_axis: true,
                 fallback,
             });
         }
@@ -103,7 +103,7 @@ impl AnchorPlacementOverrides {
         );
         let slide = [PlacementAdjustments::SLIDE_X, PlacementAdjustments::SLIDE_Y];
         let (along_edge, normal_to_edge) = match collision {
-            Some(CollisionPolicy::Shift | CollisionPolicy::FlipShift) => (true, true),
+            Some(CollisionPolicy::Shift | CollisionPolicy::FlipShift) => (true, false),
             None if limit_shift == Some(true) && layer.placement.is_some() => {
                 let [x, y] = slide.map(|flag| base.adjustments.contains(flag));
                 if horizontal_main { (y, x) } else { (x, y) }
@@ -377,7 +377,10 @@ impl MountedBundle {
             {
                 continue;
             }
-            let request = portal_request(tree, id, &policy);
+            let mut request = portal_request(tree, id, &policy);
+            if policy.floating.is_some() {
+                request.layer.arrow = self.portal_arrow(tree, index);
+            }
             let opening = if let Some((opening, prior)) = owned {
                 let parent = tree
                     .presentation_layer(opening)
@@ -386,7 +389,12 @@ impl MountedBundle {
                     == tree
                         .resolved_presentation_parent(&request)
                         .map_err(tree_error)?;
-                if policy == *prior && same_parent {
+                if policy == *prior
+                    && same_parent
+                    && tree
+                        .presentation_layer(opening)
+                        .is_some_and(|prior| prior.arrow == request.layer.arrow)
+                {
                     continue;
                 } else if policy.host == prior.host
                     && policy.seat == prior.seat
@@ -779,6 +787,26 @@ impl MountedBundle {
             },
             placement,
         )))
+    }
+
+    fn portal_arrow(&self, tree: &UiTree, root: usize) -> Option<NodeId> {
+        let portal = &self.nodes[root];
+        let mut pending: SmallVec<[_; 8]> = tree.children(portal.node).iter().copied().collect();
+        while let Some(child) = pending.pop() {
+            let Some(index) = self.live_node_index(child) else {
+                continue;
+            };
+            let part = &self.nodes[index];
+            if part.instance != portal.instance || self.tables.portal_bindings.contains_key(&child)
+            {
+                continue;
+            }
+            if part.part_name.as_deref() == Some("arrow") {
+                return Some(child);
+            }
+            pending.extend_from_slice(tree.children(child));
+        }
+        None
     }
 
     fn portal_anatomy(
