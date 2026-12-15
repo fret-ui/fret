@@ -35,11 +35,16 @@ skin ToolItemSkin(selected: Bool = false) {
     when .disabled { color: $StudioTokens.text.disabled }
 }
 
-component ToolCaption(item: ToolItem) {
+component ToolCaption(item: ToolItem, selected: Bool) {
     if let icon = item.icon {
         icon(icon, size: 14dp, a11y: .decorative) as part glyph: Skin<Paint>
     }
-    text(item.label, truncate: true, selectable: false)
+    text(
+        item.label,
+        truncate: true,
+        color: item.disabled ? $StudioTokens.text.disabled : selected ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
+        selectable: false,
+    )
     if let shortcut = item.shortcut {
         text(
             shortcut,
@@ -63,7 +68,7 @@ component ToolButton(item: ToolItem, selected: Bool, ...root: Props<Layout, Pain
         a11y_keyshortcuts: item.shortcut,
     ) as export part trigger: Skin<Paint> {
         on press => emit self::activate()
-        ToolCaption(item: item)
+        ToolCaption(item: item, selected: selected)
     }
 }
 
@@ -79,7 +84,7 @@ component ToolToggle(item: ToolItem, selected: Bool, ...root: Props<Layout, Pain
             a11y_label: item.label,
             a11y_keyshortcuts: item.shortcut,
         ) as export part trigger: Skin<Paint> {
-            ToolCaption(item: item)
+            ToolCaption(item: item, selected: selected)
         }
     }
 }

@@ -145,6 +145,75 @@ export component Main() {
 "#;
 
 #[test]
+fn desktop_listbox_replaces_only_plain_pointer_clicks() {
+    let mut scene = Scene::new(
+        r#"@fret(1)
+export component Main() {
+    listbox(key: "control", multiple: true, click_replaces: true, w: 120px, h: 72px) {
+        col(w: 120px, h: 72px) {
+            for item in ["a", "b", "c"] key item {
+                row(key: item, item_key: item, w: 120px, h: 24px) as part option
+            }
+        }
+    }
+}
+"#,
+    );
+    scene.layout();
+    let click = |scene: &mut Scene, key: &str, modifiers| {
+        scene.tree.set_input_modifiers(modifiers);
+        let rect = scene.tree.bounds(scene.node(key)).unwrap();
+        let point = [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5];
+        assert_eq!(
+            scene.tree.hit_test(scene.mount.root(), point),
+            Some(scene.node(key))
+        );
+        use fret_core::input::PointerPhase;
+        for phase in [
+            PointerPhase::Down(PointerButton::Primary),
+            PointerPhase::Up(PointerButton::Primary),
+        ] {
+            scene.dispatch(phase.at(PointerId::Mouse, point));
+        }
+    };
+    click(&mut scene, "a", Modifiers::default());
+    scene.selection(&["a"]);
+    click(&mut scene, "b", Modifiers::default());
+    scene.selection(&["b"]);
+    click(
+        &mut scene,
+        "c",
+        Modifiers {
+            ctrl: true,
+            ..Default::default()
+        },
+    );
+    scene.selection(&["b", "c"]);
+    click(
+        &mut scene,
+        "b",
+        Modifiers {
+            meta: true,
+            ..Default::default()
+        },
+    );
+    scene.selection(&["c"]);
+    click(
+        &mut scene,
+        "a",
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    scene.selection(&["a", "b"]);
+    scene.key(KeyCode::Space, false);
+    scene.selection(&["b"]);
+    scene.activate("c", SeatId::PRIMARY, false);
+    scene.selection(&["b", "c"]);
+}
+
+#[test]
 fn listbox_shift_range_skips_a_live_disabled_row() {
     let mut scene = Scene::new(LISTBOX);
     let root = scene.control_node();

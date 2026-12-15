@@ -65,7 +65,14 @@ export component InspectorSection(
                         when .open { opacity: 1.0 }
                     }
                 }
-                text(label, w: 1fr, truncate: true, font_weight: 600, selectable: false)
+                text(
+                    label,
+                    w: 1fr,
+                    truncate: true,
+                    font_weight: 600,
+                    color: $StudioTokens.text.primary,
+                    selectable: false,
+                )
             }
             slot tools
         }

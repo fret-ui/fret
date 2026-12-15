@@ -30,6 +30,7 @@ export theme studio_high_contrast for StudioTokens {
         subtle = #1B2938
     }
     scrub {
+        range = #9DCEFF
         fill = #23364B
     }
     control {

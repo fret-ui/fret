@@ -96,8 +96,13 @@ component MenuCaption(
         if let icon = glyph {
             Icon(glyph: icon, size: 14dp, a11y: .decorative)
         }
-        text(label, w: fit ? .fit : 1fr, truncate: !fit, selectable: false)
-            as export part label: Skin<Paint, Typography> {
+        text(
+            label,
+            w: fit ? .fit : 1fr,
+            truncate: !fit,
+            color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+            selectable: false,
+        ) as export part label: Skin<Paint, Typography> {
             when destructive && !disabled { color: $StudioTokens.status.danger }
         }
         if let keys = shortcut {
@@ -184,16 +189,9 @@ component RadioMenuOption(
     ) {
         on change(value) => {
             emit self::change(value == true)
-            // Changing groups also sends a false change to the previous winner.
-            if value == true && item.checked != null {
-                emit self::select(item.id)
-            }
         }
-        on click => {
-            if item.checked == null {
-                emit self::select(item.id)
-            }
-        }
+        // Activation also fires for the current winner, unlike a value change.
+        on click => emit self::select(item.id)
         icon(
             path: "M 12 7 A 5 5 0 1 0 12 17 A 5 5 0 1 0 12 7 Z",
             view_box: (0.0, 0.0, 24.0, 24.0),

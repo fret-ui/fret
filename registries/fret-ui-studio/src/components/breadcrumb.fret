@@ -85,7 +85,15 @@ export component Breadcrumb(
                     a11y_label: item.label,
                 ) as part segment: Skin<Paint> {
                     on click => emit self::select(item.id)
-                    text(item.label, truncate: true, selectable: false, hit: .none)
+                    text(
+                        item.label,
+                        truncate: true,
+                        color: $StudioTokens.text.secondary,
+                        selectable: false,
+                        hit: .none,
+                    ) {
+                        when .disabled { color: $StudioTokens.text.disabled }
+                    }
                 }
             }
         }

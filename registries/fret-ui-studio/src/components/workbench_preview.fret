@@ -46,6 +46,7 @@ export component PreviewInspector(
     event clear()
     event search(query: String)
 
+    state local_open: Bool = false
     let reason = match inventory.status {
         .Missing => "Preview mesh is missing",
         .Incompatible => "Asset is incompatible with mesh preview",
@@ -56,7 +57,7 @@ export component PreviewInspector(
             PropertyRow(label: "Preview Mesh", reason: reason) {
                 fill control {
                     AssetPickerPopover(
-                        open <=>? open,
+                        open <=>? open ?? local_open,
                         query <=>? query,
                         label: "Preview Mesh",
                         reference: inventory.label,
@@ -64,7 +65,12 @@ export component PreviewInspector(
                         empty: len(inventory.options) == 0 && len(inventory.inline_items ?? []) == 0,
                         items: windowed ? null : inventory.inline_items ?? [],
                     ) as export part picker = content: Skin<Paint> {
-                        on open => emit self::open()
+                        on open => {
+                            if !is_provided(open) {
+                                set local_open = true
+                            }
+                            emit self::open()
+                        }
                         on dismiss => emit self::dismiss()
                         on pick(key) => emit self::pick(key)
                         on clear => emit self::clear()
@@ -76,21 +82,11 @@ export component PreviewInspector(
                                         row_key: item.id,
                                         label: item.label,
                                         disabled: item.disabled,
-                                    ) as part option = item {
-                                        on choose(key) => {
-                                            emit write_intent(open, false)
-                                            emit self::pick(key)
-                                        }
-                                    }
+                                    ) as part option = item
                                 }
                                 for asset in inventory.options key asset.id {
                                     AssetPickerRow(row_key: asset.id, label: asset.label)
-                                        as part option = item {
-                                        on choose(key) => {
-                                            emit write_intent(open, false)
-                                            emit self::pick(key)
-                                        }
-                                    }
+                                        as part option = item
                                 }
                             }
                         }

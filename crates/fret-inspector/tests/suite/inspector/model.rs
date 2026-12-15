@@ -1381,6 +1381,31 @@ fn projected_field<'a>(
 }
 
 #[test]
+fn studio_mixed_vector_bounds_intersect_each_axis_independently() {
+    let mut ui = StudioInspector::new();
+    ui.inspector.set_soft_bounds("position", [0., 10.]);
+    for (id, value) in [(A, [2., 4., 1.]), (B, [9., 5., 1.])] {
+        ui.entries
+            .0
+            .get_mut(&target(id))
+            .unwrap()
+            .values
+            .insert("position", UiValue::Vec3(value));
+    }
+    ui.refresh();
+    let axes = projected_field(&ui, "position")["channels"]
+        .as_list()
+        .unwrap();
+    for (index, label, lo, hi) in [(0, "X", -2., 1.), (1, "Y", -4., 5.)] {
+        let axis = axes[index].as_object().unwrap();
+        assert_eq!(axis["label"].as_str(), Some(label));
+        assert_eq!(axis["mixed"], UiValue::Bool(true));
+        assert_eq!(axis["mixed_min"], UiValue::F64(lo));
+        assert_eq!(axis["mixed_max"], UiValue::F64(hi));
+    }
+}
+
+#[test]
 fn studio_consensus_tracks_each_axis_including_partial_and_all_mixed_vectors() {
     let mut ui = StudioInspector::new();
     for (path, value, expected) in [
@@ -1712,7 +1737,11 @@ fn studio_unsigned_text_edits_preserve_the_entire_u64_range() {
     for (from, to) in values.into_iter().zip(values.into_iter().cycle().skip(1)) {
         let input = ui.configure_weight(kind.clone(), [from.into(), from.into()]);
         let field = projected_field(&ui, "weight");
-        assert_eq!(field["kind"].as_str(), Some("uint"));
+        assert_eq!(field["kind"], UiValue::U64(3)); // InspectorFieldKind.UInt
+        assert_eq!(
+            field["numeric"].as_object().unwrap()["kind"],
+            UiValue::U64(2)
+        );
         assert_eq!(field["uint_value"], UiValue::U64(from));
         assert!(ui.tree.set_focus_in(ui.mount.root(), input));
         ui.tree.set_text_editing(input, true);

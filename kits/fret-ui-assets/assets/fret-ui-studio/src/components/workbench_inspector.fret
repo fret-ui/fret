@@ -34,8 +34,26 @@ export enum InspectorValue {
 
 export enum InspectorConsensus { Same(Number), SameNull, Mixed, Unavailable(String) }
 
+export enum InspectorNumberKind { Float, Int, UInt }
+
+export enum InspectorFieldKind {
+    Unavailable,
+    Number,
+    Int,
+    UInt,
+    Boolean,
+    Text,
+    Choice,
+    Color,
+    Rgb,
+    Asset,
+    List,
+    Map,
+    Record,
+}
+
 export struct InspectorNumeric {
-    kind: String = "float"
+    kind: InspectorNumberKind = .Float
     min: Number? = null
     max: Number? = null
     mixed_min: Number? = null
@@ -54,6 +72,8 @@ export struct InspectorChannel {
     value: Number? = null
     consensus: InspectorConsensus = .SameNull
     mixed: Bool = false
+    mixed_min: Number? = null
+    mixed_max: Number? = null
     axis: ScrubAxis = .None
     read_only: Bool = false
     reason: String = ""
@@ -86,7 +106,7 @@ export struct InspectorField {
     label: String
     path: String? = null
     address: String = ""
-    kind: String = ""
+    kind: InspectorFieldKind = .Unavailable
     depth: Int = 0
     count: Int = 0
     asset_types: List<String> = []
@@ -188,7 +208,15 @@ component InspectorChoiceField(
             a11y_label: label,
             a11y_description: reason,
         ) as part trigger {
-            text("Choose value", w: 1fr, truncate: true, selectable: false) as part value_label
+            text(
+                "Choose value",
+                w: 1fr,
+                truncate: true,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+                selectable: false,
+            ) as part value_label {
+                when .disabled { color: $StudioTokens.text.disabled }
+            }
             icon($Icons.chevron_down, size: 14dp, a11y: .decorative)
         }
         scroll_view(
@@ -224,8 +252,15 @@ component InspectorChoiceField(
                     item_key: choice.id,
                     a11y_label: choice.label,
                 ) as part option {
-                    text(choice.label, w: 1fr, truncate: true, selectable: false)
-                        as part option_label
+                    text(
+                        choice.label,
+                        w: 1fr,
+                        truncate: true,
+                        color: $StudioTokens.text.primary,
+                        selectable: false,
+                    ) as part option_label {
+                        when .disabled { color: $StudioTokens.text.disabled }
+                    }
                 }
             }
         }
@@ -264,7 +299,7 @@ component InspectorFieldEditor(field: InspectorField) {
 
     col(w: 1fr, gap: $StudioTokens.space.xs) {
         let uint_text = field.uint_value == null ? "" : f"{field.uint_value ?? 0u64}"
-        let editor_value: InspectorValue = field.kind == "uint" && !field.status.mixed ? .Text(
+        let editor_value: InspectorValue = field.kind == .UInt && !field.status.mixed ? .Text(
             uint_text,
         ) : field.value
         match editor_value {
@@ -358,12 +393,23 @@ component InspectorFieldEditor(field: InspectorField) {
                         reference == "" ? "No asset" : reference,
                         w: 1fr,
                         truncate: true,
+                        color: $StudioTokens.text.primary,
                         selectable: true,
                     )
                 }
             }
             .Collection => {
-                text(f"{field.kind} ({field.count})", w: 1fr, selectable: false)
+                let collection_label = match field.kind {
+                    .List => "list",
+                    .Map => "map",
+                    _ => "record",
+                }
+                text(
+                    f"{collection_label} ({field.count})",
+                    w: 1fr,
+                    color: $StudioTokens.text.primary,
+                    selectable: false,
+                )
             }
             .Unavailable => {
                 if len(field.channels) == 0 {
@@ -411,8 +457,8 @@ component InspectorChannelField(
             placeholder: channel.mixed ? "Mixed" : "—",
             min: numeric.min,
             max: numeric.max,
-            soft_min: channel.mixed ? numeric.mixed_min : numeric.soft_min,
-            soft_max: channel.mixed ? numeric.mixed_max : numeric.soft_max,
+            soft_min: channel.mixed ? channel.mixed_min : numeric.soft_min,
+            soft_max: channel.mixed ? channel.mixed_max : numeric.soft_max,
             wheel_adjust: true,
             step: numeric.step,
             precision: numeric.precision,
@@ -535,6 +581,7 @@ export component WorkbenchInspector(
                                                             reference == "" ? "No asset" : reference,
                                                             w: 1fr,
                                                             truncate: true,
+                                                            color: $StudioTokens.text.primary,
                                                             selectable: true,
                                                         )
                                                     }

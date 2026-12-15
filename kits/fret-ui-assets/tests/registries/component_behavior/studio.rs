@@ -156,7 +156,7 @@ LogConsole(
     let repeats = part(&ui, "repeats");
     assert_eq!(
         ui.tree.text_content(repeats).map(|text| text.as_str()),
-        Some("×2")
+        Some("×3")
     );
     ui.click(&collapse, true).unwrap();
     ui.pump(Duration::ZERO).unwrap();
@@ -784,6 +784,15 @@ WorkbenchInspector(model: {groups: [{id: 1u64, label: "Display", fields: [
         assert_eq!(ui.tree.children(stack).last(), Some(&fill));
         let bar = ui.tree.bounds(fill).unwrap();
         let track = ui.tree.bounds(stack).unwrap();
+        let palette = registry_palette("studio", theme);
+        let range = ui.tree.style(fill).unwrap().background;
+        assert_eq!(range, palette("$scrub.range"));
+        for surface in [palette("$surface.input"), palette("$scrub.fill")] {
+            assert!(
+                contrast_over(range, surface) >= 3.0,
+                "{theme}: {range:?} over {surface:?}"
+            );
+        }
         assert_eq!(bar.height, 2.0);
         assert!((bar.width - track.width * 0.5).abs() <= 1.0);
         assert_eq!(bar.y + bar.height, track.y + track.height);
@@ -812,9 +821,12 @@ fn studio_inline_disclosure_and_touch_keyframe_emit_once() {
         "dark",
         r#"import "@fret_ui/studio"
 action expand_branch(RowKey)
+action select_row(List<RowKey>)
+state chosen: List<RowKey> = [19u64]
 action add_key()"#,
         r#"
-TreeOutliner(items: [{id: 17u64, branch: true, label: "Parent"}]) {
+TreeOutliner(selection <=> chosen, items: [{id: 17u64, branch: true, label: "Parent"}, {id: 19u64, label: "Other"}]) {
+    on select(keys) => emit select_row(keys)
     on expand(key) => emit expand_branch(key)
 }
 PropertyRow(label: "Scale", can_keyframe: true) @theme(apply: touch) {
@@ -825,7 +837,13 @@ PropertyRow(label: "Scale", can_keyframe: true) @theme(apply: touch) {
         DataStore::new(),
     );
     ui.pump_until_settled().unwrap();
-    let trigger = part(&ui, "trigger");
+    let trigger = only(
+        &ui,
+        Finder::Label("Expand or collapse").and(Finder::Role(SemanticsRole::Button)),
+    );
+    let owner = ui.base.control(keyed(&ui, "outline-inline")).unwrap();
+    let expected = UiValue::List([UiValue::U64(19)].into());
+    assert_eq!(ui.base.state(owner).unwrap().accepted_value(), &expected);
     let action = only(&ui, Finder::Label("Keyframe Scale"));
     assert!(ui.tree.bounds(action).unwrap().height >= 44.0);
     for (node, name, payload) in [
@@ -847,17 +865,25 @@ PropertyRow(label: "Scale", can_keyframe: true) @theme(apply: touch) {
             UiAction::Trigger {action, payload: value, ..} if ui.store.action_interner().resolve(*action) == Some(name) && *value == payload
         )).count();
         assert_eq!(matches, 1, "{name}: {actions:?}");
+        assert_eq!(actions.len(), 1, "unexpected selection: {actions:?}");
+        assert_eq!(ui.base.state(owner).unwrap().accepted_value(), &expected);
     }
 }
 
 #[test]
 fn studio_menu_toggles_select_once_per_activation() {
     for kind in [".Checkbox", ".Radio"] {
-        for checked in ["null", "false"] {
+        for checked in ["null", "false", "true"] {
+            let sibling = if kind == ".Radio" && checked == "null" {
+                r#"{id: 3u64, label: "Guides", kind: .Radio, group: "mode", default_checked: true},"#
+            } else {
+                ""
+            };
             let body = format!(
                 r#"
 MenuBar(menus: [{{id: 1u64, label: "View", items: [
-    {{id: 2u64, label: "Grid", kind: {kind}, checked: {checked}}},
+    {{id: 2u64, label: "Grid", kind: {kind}, group: "mode", checked: {checked}}},
+    {sibling}
 ]}}]) {{ on select(id) => emit select_menu(id) }}
 "#
             );
@@ -885,7 +911,8 @@ action select_menu(RowKey)"#,
                     } else {
                         SemanticsRole::MenuItemCheckBox
                     };
-                    ui.click(&Finder::Role(role), true).unwrap();
+                    ui.click(&Finder::Role(role).and(Finder::Label("Grid")), true)
+                        .unwrap();
                 }
                 let actions = ui.take_output().actions;
                 assert!(
@@ -948,6 +975,25 @@ DevTools() {
             Some(pressed || local),
             "{name}"
         );
+    }
+    for tab in ["Cascade", "Elements"] {
+        ui.click(
+            &Finder::Label(tab).and(Finder::Role(SemanticsRole::Tab)),
+            true,
+        )
+        .unwrap();
+        ui.pump_until_settled().unwrap();
+        for name in ["Box model", "Hover"] {
+            let toggle = Finder::Label(name).and(Finder::Role(SemanticsRole::Button));
+            if tab == "Cascade" {
+                assert!(toggle.find(&ui.snapshot()).is_empty());
+            } else {
+                assert_eq!(
+                    ui.tree.semantic_node(only(&ui, toggle)).unwrap().pressed,
+                    Some(true)
+                );
+            }
+        }
     }
 }
 
@@ -1033,6 +1079,393 @@ LogConsole(collapse: true, rows: [
                 badge.x + badge.width <= viewport.x + viewport.width,
                 "{badge:?} in {viewport:?}"
             );
+        }
+    }
+}
+
+#[test]
+fn studio_inline_rename_owns_the_caret_and_keeps_selection() {
+    let mut ui = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+state chosen: List<RowKey> = [2u64]
+action select_row(List<RowKey>)
+action renamed(String)"#,
+        r#"
+TreeOutliner(selection <=> chosen, items: [
+    {id: 1u64, label: "Cube", editing: true}, {id: 2u64, label: "Light"},
+]) {
+    on select(keys) => emit select_row(keys)
+    on rename(_, label) => emit renamed(label)
+}
+"#,
+        DataStore::new(),
+    );
+    ui.pump_until_settled().unwrap();
+    let editor = only(&ui, Finder::Role(SemanticsRole::TextInput));
+    let list = keyed(&ui, "outline-inline");
+    assert_eq!(ui.tree.focused(), Some(editor));
+    for finish in [KeyCode::Escape, KeyCode::Enter] {
+        assert!(ui.tree.set_focus_in(ui.root(), list));
+        ui.click(&Finder::Id(editor), true).unwrap();
+        assert_eq!(ui.tree.focused(), Some(editor));
+        assert_eq!(
+            ui.base
+                .state(ui.base.control(list).unwrap())
+                .unwrap()
+                .accepted_value()
+                .as_list(),
+            Some(&[UiValue::U64(2)][..])
+        );
+        assert!(ui.take_output().actions.is_empty());
+        let _ = ui.tree.set_text_selection_utf16(editor, [0, 4]);
+        assert!(ui.dispatch(InputEvent::TextCommit("Ball".into())).consumed);
+        ui.pump_until_settled().unwrap();
+        assert_eq!(ui.tree.text_edit(editor).unwrap().draft(), "Ball");
+        key(&mut ui, finish.clone());
+        ui.pump_until_settled().unwrap();
+        assert_eq!(ui.tree.focused(), Some(list));
+        let actions = ui.take_output().actions;
+        if finish == KeyCode::Escape {
+            assert!(actions.is_empty(), "{actions:?}");
+        } else {
+            assert!(
+                matches!(actions.as_slice(), [UiAction::Trigger{payload: Some(s), ..}] if s.as_str()==Some("Ball")),
+                "{actions:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn studio_rename_rebases_at_the_same_callsite_when_the_owner_changes() {
+    let mut store = DataStore::new();
+    let id = store.path("owner");
+    let name = store.path("name");
+    assert!(store.set(id, UiValue::U64(10)));
+    assert!(store.set(name, "Cube".into()));
+    let mut ui = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+extern readonly owner: RowKey
+extern readonly name: String
+action rename(String)"#,
+        r#"
+OutlinerRow(row_key: owner, label: name, editing: true) {
+    on rename(id, label) => emit rename(f"{id}:{label}")
+}
+"#,
+        store,
+    );
+    ui.pump_until_settled().unwrap();
+    let editor = only(&ui, Finder::Role(SemanticsRole::TextInput));
+    ui.click(&Finder::Id(editor), true).unwrap();
+    ui.dispatch(InputEvent::TextCommit("stale".into()));
+    ui.pump_until_settled().unwrap();
+    assert!(ui.tree.text_edit(editor).unwrap().draft().contains("stale"));
+    assert!(ui.store.set(id, UiValue::U64(20)));
+    for label in ["Sphere", "Corrected"] {
+        assert!(ui.store.set(name, label.into()));
+        ui.pump_until_settled().unwrap();
+        let next = only(&ui, Finder::Role(SemanticsRole::TextInput));
+        ui.click(&Finder::Id(next), true).unwrap();
+        key(&mut ui, KeyCode::Enter);
+        let actions = ui.take_output().actions;
+        let expected = format!("20:{label}");
+        assert!(
+            matches!(actions.as_slice(), [UiAction::Trigger {payload: Some(s), ..}] if s.as_str()==Some(expected.as_str())),
+            "{actions:?}"
+        );
+    }
+}
+
+#[test]
+fn studio_wrapping_vectors_disable_link_but_keep_numeric_editing() {
+    let mut ui = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+state point: Vec3 = {x: 2.0, y: 3.0, z: 4.0}"#,
+        r#"
+Vec3Row(value <=> point, min: 0.0, max: 10.0, step: 1.0, drag_speed: 0.5, show_link: true, wrap_around: true, proportional: true)
+text(f"Position {point.x:.1} / {point.y:.1}")
+"#,
+        DataStore::new(),
+    );
+    ui.pump_until_settled().unwrap();
+    let link = only(&ui, Finder::Label("Link Position axes"));
+    assert!(ui.tree.pseudo_state(link).contains(PseudoState::DISABLED));
+    assert_eq!(ui.tree.semantic_node(link).unwrap().pressed, Some(false));
+    let editor = only(&ui, Finder::Label("Position X"));
+    key(&mut ui, KeyCode::Tab);
+    assert_eq!(ui.tree.focused(), Some(editor));
+    key(&mut ui, KeyCode::Enter);
+    let len = ui.tree.text_edit(editor).unwrap().draft().len();
+    let _ = ui.tree.set_text_selection_utf16(editor, [0, len]);
+    assert!(ui.dispatch(InputEvent::TextCommit("7".into())).consumed);
+    key(&mut ui, KeyCode::Enter);
+    ui.pump_until_settled().unwrap();
+    crate::craft_harness::required_text(&ui, "Position 7.0 / 3.0");
+    let handle = parts(&ui, "handle").next().unwrap();
+    ui.drag(&Finder::Id(handle), [12.0, 0.0], true).unwrap();
+    ui.pump_until_settled().unwrap();
+    crate::craft_harness::required_text(&ui, "Position 3.0 / 3.0");
+}
+
+#[test]
+fn studio_inline_picker_can_reopen_and_pick_the_same_asset() {
+    let mut ui = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+action pick_asset(RowKey)"#,
+        r#"
+AssetPickerPopover(items: [{id: 4u64, label: "Sphere"}]) {
+    on pick(key) => emit pick_asset(key)
+}
+"#,
+        DataStore::new(),
+    );
+    ui.pump_until_settled().unwrap();
+    for attempt in 1..=2 {
+        ui.click(&Finder::Label("Choose Asset"), true).unwrap();
+        ui.pump_until_settled().unwrap();
+        let option = Finder::Label("Sphere").and(Finder::Key("asset-picker-option"));
+        let [item] = option.find(&ui.snapshot()).try_into().unwrap();
+        let root = keyed(&ui, "asset_picker_results");
+        let owner = ui.base.control(root).unwrap();
+        assert_eq!(
+            ui.base.state(owner).unwrap().draft_phase(),
+            None,
+            "attempt {attempt}"
+        );
+        assert_eq!(
+            ui.base.state(owner).unwrap().accepted_value(),
+            &UiValue::Null,
+            "attempt {attempt}"
+        );
+        assert_eq!(
+            ui.tree.semantic_node(item).unwrap().role,
+            SemanticsRole::Option
+        );
+        assert!(!ui.tree.pseudo_state(item).contains(PseudoState::DISABLED));
+        ui.click(&option, true).unwrap();
+        let actions = ui.take_output().actions;
+        ui.pump_until_settled().unwrap();
+        assert!(
+            matches!(
+                actions.as_slice(),
+                [UiAction::Trigger {
+                    payload: Some(UiValue::U64(4)),
+                    ..
+                }]
+            ),
+            "pick {attempt}: {actions:?}"
+        );
+        assert!(option.find(&ui.snapshot()).is_empty());
+    }
+}
+
+#[test]
+fn studio_controlled_preview_respects_a_vetoed_open_request() {
+    let mut ui = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+action requested()"#,
+        r#"
+PreviewInspector(open: false, inventory: {inline_items: [{id: 1u64, label: "Sphere"}]}) {
+    on open => emit requested()
+}
+"#,
+        DataStore::new(),
+    );
+    ui.pump_until_settled().unwrap();
+    ui.click(&Finder::Label("Choose Preview Mesh"), true)
+        .unwrap();
+    ui.pump_until_settled().unwrap();
+    assert_eq!(ui.take_output().actions.len(), 1);
+    assert!(
+        Finder::Key("asset-picker-option")
+            .find(&ui.snapshot())
+            .is_empty()
+    );
+}
+
+#[test]
+fn studio_uncontrolled_preview_opens_and_picks_inline_by_keyboard() {
+    let mut ui = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+action pick_asset(RowKey)"#,
+        r#"
+PreviewInspector(inventory: {inline_items: [
+    {id: 2u64, label: "Unavailable", disabled: true}, {id: 4u64, label: "Sphere"},
+]}) { on pick(key) => emit pick_asset(key) }
+"#,
+        DataStore::new(),
+    );
+    ui.pump_until_settled().unwrap();
+    ui.click(&Finder::Label("Choose Preview Mesh"), true)
+        .unwrap();
+    ui.pump_until_settled().unwrap();
+    let option = Finder::Label("Sphere").and(Finder::Key("asset-picker-option"));
+    assert_eq!(option.find(&ui.snapshot()).len(), 1);
+    let list = keyed(&ui, "asset_picker_results");
+    assert_eq!(ui.tree.focused(), Some(list));
+    key(&mut ui, KeyCode::Arrow(fret_core::NavDirection::Down));
+    key(&mut ui, KeyCode::Enter);
+    ui.pump_until_settled().unwrap();
+    let actions = ui.take_output().actions;
+    assert!(
+        matches!(
+            actions.as_slice(),
+            [UiAction::Trigger {
+                payload: Some(UiValue::U64(4)),
+                ..
+            }]
+        ),
+        "{actions:?}"
+    );
+    assert!(option.find(&ui.snapshot()).is_empty());
+}
+
+#[test]
+fn studio_virtual_asset_grid_replaces_the_previous_pointer_selection() {
+    let mut ui = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+state keys: List<RowKey> = []
+action selection_changed(List<RowKey>)"#,
+        r#"
+AssetGrid(virtualized: true, multiple: true, selected_keys <=> keys, content_height: 110dp) {
+    on select_multiple(next) => emit selection_changed(next)
+    fill virtual_rows {
+        row(w: 1fr, h: 100dp) {
+            AssetTile(asset_key: 1u64, label: "Asset A") as part option = option
+            AssetTile(asset_key: 2u64, label: "Asset B") as part option = option
+        }
+    }
+}
+"#,
+        DataStore::new(),
+    );
+    ui.pump_until_settled().unwrap();
+    for (label, id) in [("Asset A", 1), ("Asset B", 2)] {
+        ui.click(&Finder::Label(label).and(Finder::Key("tile")), true)
+            .unwrap();
+        ui.pump_until_settled().unwrap();
+        let owner = ui.base.control(keyed(&ui, "assets-listbox")).unwrap();
+        assert_eq!(
+            ui.base.state(owner).unwrap().accepted_value().as_list(),
+            Some(&[UiValue::U64(id)][..])
+        );
+    }
+}
+
+#[test]
+fn studio_log_console_sums_filtered_runs_and_preserves_positional_fallbacks() {
+    let mut ui = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio""#,
+        r#"
+LogConsole(collapse: true, warning: false, rows: [
+    {id: 1u64, message: "Ready", repeats: 2},
+    {id: 2u64, level: .Warning, message: "Hidden", repeats: 100},
+    {id: 3u64, level: .Warning, message: "Hidden again"},
+    {id: 4u64, message: "Ready", repeats: 5},
+    {id: 5u64, message: "Ready"}, {id: 6u64, message: "Ready"},
+    {message: "No ID"}, {message: "Also no ID"},
+])
+"#,
+        DataStore::new(),
+    );
+    ui.pump_until_settled().unwrap();
+    assert_eq!(parts(&ui, "message").count(), 3);
+    for text in ["×9", "No ID", "Also no ID"] {
+        crate::craft_harness::required_text(&ui, text);
+    }
+}
+
+#[test]
+fn studio_coarse_pointer_expands_disclosures_and_actions_without_hover() {
+    let mut ui = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio""#,
+        r#"
+WorkbenchOutlinerRow(item: {id: 1u64, label: "Cube", branch: true})
+PropertyRow(label: "Scale", can_keyframe: true) { fill control { text("1") } }
+"#,
+        DataStore::new(),
+    );
+    let mut env = fret_data::SurfaceEnvironment::new(
+        fret_core::layout::ViewportMetrics::new([360., 420.]),
+        1.,
+        1.,
+    );
+    env.pointer_coarse = true;
+    ui.set_environment(env);
+    ui.pump_until_settled().unwrap();
+    for name in [
+        "Hide Cube",
+        "Lock Cube",
+        "Change layer for Cube",
+        "Keyframe Scale",
+    ] {
+        let node = only(
+            &ui,
+            Finder::Label(name).and(Finder::Role(SemanticsRole::Button)),
+        );
+        let rect = ui.tree.bounds(node).unwrap();
+        assert!(rect.width >= 44. && rect.height >= 44., "{name}: {rect:?}");
+        assert_eq!(ui.tree.hit_test(ui.root(), center(&ui, node)), Some(node));
+    }
+    let trigger = only(
+        &ui,
+        Finder::Label("Expand or collapse").and(Finder::Role(SemanticsRole::Button)),
+    );
+    assert!(
+        ui.tree
+            .semantic_flags(trigger)
+            .contains(SemanticsFlags::COLLAPSED)
+    );
+    let rect = ui.tree.bounds(trigger).unwrap();
+    assert!(
+        rect.width >= 44. && rect.height >= 44.,
+        "disclosure: {rect:?}"
+    );
+}
+
+#[test]
+fn studio_reasons_use_caption_ink_in_all_palettes() {
+    for theme in ["dark", "light", "high-contrast"] {
+        let mut ui = mount(
+            "studio",
+            theme,
+            r#"import "@fret_ui/studio""#,
+            r#"
+PropertyRow(label: "Scale", reason: "Host locked") { fill control { text("1") } }
+Vec4Row(label: "Rotation", reason: "Local axes")
+"#,
+            DataStore::new(),
+        );
+        ui.pump_until_settled().unwrap();
+        let palette = registry_palette("studio", theme);
+        for reason in ["Host locked", "Local axes"] {
+            let text = crate::craft_harness::required_text(&ui, reason);
+            let ink = ui.tree.node_foreground(text);
+            assert_eq!(
+                ui.tree.effective_font_size(text),
+                Some(fret_core::layout::Length::Rem(0.6875))
+            );
+            assert_eq!(ink, palette("$text.secondary"), "{theme} {reason}");
+            assert!(contrast_over(ink, palette("$surface.panel")) >= 4.5);
         }
     }
 }

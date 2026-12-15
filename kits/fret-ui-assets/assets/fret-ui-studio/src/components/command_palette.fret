@@ -59,13 +59,15 @@ export component CommandPalette(
         slot trigger(part: trigger) {
             row(skin: StudioButtonSkin, align_y: .center, a11y_label: "Command palette")
                 as export part trigger: Skin<Paint> {
-                on press => emit self::open()
-                text("Commands", selectable: false)
+                on click => emit self::open()
+                text("Commands", color: $StudioTokens.text.primary, selectable: false) {
+                    when .disabled { color: $StudioTokens.text.disabled }
+                }
             }
         }
         col(
             key: "studio_command_palette_panel",
-            w: clamp(176dp, 94%, 356dp),
+            w: clamp(0dp, 356dp, 100vw),
             h: clamp(0dp, .fit, 288dp),
             skin: StudioPopupSkin,
             a11y_label: "Command palette",
@@ -123,6 +125,7 @@ export component CommandPalette(
                                 w: 1fr,
                                 hit: .none,
                                 truncate: true,
+                                color: command.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
                                 selectable: false,
                             ) as part option_label
                             if let shortcut = command.shortcut {
@@ -144,8 +147,16 @@ export component CommandPalette(
                     slot results {
                         for result_slot in [1u64, 2u64, 3u64, 4u64, 5u64] key result_slot {
                             row(w: 1fr, align_y: .center, skin: CommandOptionSkin) as part option {
-                                text("", w: 1fr, hit: .none, truncate: true, selectable: false)
-                                    as part option_label
+                                text(
+                                    "",
+                                    w: 1fr,
+                                    hit: .none,
+                                    truncate: true,
+                                    color: $StudioTokens.text.primary,
+                                    selectable: false,
+                                ) as part option_label {
+                                    when .disabled { color: $StudioTokens.text.disabled }
+                                }
                                 text(
                                     "",
                                     direction: .ltr,

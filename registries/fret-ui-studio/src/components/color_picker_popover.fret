@@ -111,7 +111,11 @@ export(package) component PickerButton(
         as export part action: Skin<Paint> {
         on click => emit self::activate()
         when selected { bg: $StudioTokens.accent.subtle }
-        text(label, selectable: false)
+        text(
+            label,
+            color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+            selectable: false,
+        )
     }
 }
 
@@ -421,7 +425,13 @@ export component ColorPickerPopover(
                     }
                 }
                 slot trigger {
-                    text(label, w: 1fr, truncate: true, selectable: false)
+                    text(
+                        label,
+                        w: 1fr,
+                        truncate: true,
+                        color: locked && !open ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+                        selectable: false,
+                    )
                 }
             }
         }

@@ -8,7 +8,8 @@ import { StudioTokens, StudioDensityTokens as Density } from "@fret_ui/studio/th
 import {
     WorkbenchInspector,
     InspectorModel as StudioModel,
-    InspectorNumeric,
+    InspectorNumeric as StudioNumeric,
+    InspectorChannel as StudioChannel,
     InspectorBinding,
     ScrubAxis,
 } from "@fret_ui/studio"
@@ -45,6 +46,8 @@ struct InspectorDraft {
 }
 
 struct InspectorChannel {
+    mixed_min: Number? = null
+    mixed_max: Number? = null
     id: String
     label: String
     value: Consensus<Number>
@@ -73,6 +76,20 @@ struct InspectorScalar {
     driven: Bool
     read_only_reason: String?
     draft: InspectorDraft?
+}
+
+struct InspectorNumeric {
+    kind: String = "float"
+    min: Number? = null
+    max: Number? = null
+    mixed_min: Number? = null
+    mixed_max: Number? = null
+    soft_min: Number? = null
+    soft_max: Number? = null
+    step: Number? = null
+    unit: String? = null
+    speed: Number = 0.01
+    precision: Int = 2
 }
 
 struct InspectorRow {
@@ -218,7 +235,7 @@ component InspectorNumber<T>(
     row_id: String,
     title: String,
     axis: ScrubAxis = .None,
-    caps: InspectorNumeric = {},
+    caps: StudioNumeric = {},
     mixed: Bool = false,
     read_only: Bool = false,
     step: Number = 0.01,
@@ -292,14 +309,15 @@ component VectorRow(
     path: String,
     label: String,
     size: Int,
-    caps: InspectorNumeric,
+    caps: StudioNumeric,
+    channels: List<StudioChannel>,
     step: Number,
 ) {
     grid(key: "axes", w: 1fr, cols: [1fr, 1fr], direction: .ltr, gap: $StudioTokens.space.xs)
         @container(axis: .inline) {
         when size == 3 { cols: [1fr, 1fr, 1fr] }
         when size == 4 && container.w >= 246dp { cols: [1fr, 1fr, 1fr, 1fr] }
-        for binding in bindings key binding.id {
+        for binding, channel in bindings key binding.id {
             let index = binding.index
             let axis = rows[index]
             if axis.role == "channel" && axis.path == path {
@@ -315,7 +333,11 @@ component VectorRow(
                         "W" => .W,
                         _ => .None,
                     },
-                    caps: caps,
+                    caps: {
+                        ...caps,
+                        mixed_min: channels[channel].mixed_min,
+                        mixed_max: channels[channel].mixed_max,
+                    },
                     mixed: axis.state == "mixed",
                     read_only: axis.read_only ?? false,
                     step: step,
@@ -418,6 +440,7 @@ export component PropertyInspector() {
                             } else if item.kind == "vec2" || item.kind == "vec3" || item.kind == "vec4" {
                                 VectorRow(
                                     bindings: field.axes,
+                                    channels: field.channels,
                                     path: item.path ?? "",
                                     label: item.label,
                                     caps: caps,
@@ -501,7 +524,7 @@ export component PropertyInspector() {
                                 }
                             }
                         }
-                    } else if field.kind == "map" && item.role == "map-key" {
+                    } else if field.kind == .Map && item.role == "map-key" {
                         row(w: .fill, gap: $StudioTokens.space.xs) {
                             text_input(
                                 key: "map-key-edit",

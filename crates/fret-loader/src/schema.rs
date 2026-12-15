@@ -535,6 +535,8 @@ pub enum BuiltinProp {
     SelectionColor,
     /// Text editor placeholder color (`placeholder_color`).
     PlaceholderColor,
+    /// Explicit toggle state of a button (`aria_pressed`).
+    AriaPressed,
 }
 
 macro_rules! impl_builtin_props {
@@ -745,6 +747,7 @@ impl_builtin_props! {
         (AriaInvalid, "aria_invalid"),
         (AriaBusy, "aria_busy"),
         (AriaExpanded, "aria_expanded"),
+        (AriaPressed, "aria_pressed"),
         (AriaRequired, "aria_required"),
         (AriaErrormessage, "aria_errormessage"),
         (AriaKeyshortcuts, "aria_keyshortcuts"),
@@ -873,7 +876,7 @@ impl BuiltinProp {
             A11y | A11yLabel | A11yRole | A11yLive | A11yInvalid | A11yDescription
             | A11yKeyshortcuts | Role | TabIndex | LabelledBy | DescribedBy | Description
             | AriaLabel | AriaLabelledBy | AriaDescribedBy | AriaLabelledby | AriaDescribedby
-            | AriaHidden | AriaInvalid | AriaBusy | AriaExpanded | AriaRequired
+            | AriaHidden | AriaInvalid | AriaBusy | AriaExpanded | AriaPressed | AriaRequired
             | AriaErrormessage | AriaKeyshortcuts | AriaValuetext | AriaValuenow | AriaValuemin
             | AriaValuemax | AriaLive | AriaOrientation | AriaSort | AriaCurrent
             | AriaRoledescription => CAP_A11Y,

@@ -93,6 +93,8 @@ export(package) component VectorRow(
     event copy()
     event toggle_proportional()
 
+    let effective_proportional = proportional && !wrap_around
+    let link_disabled = disabled || read_only || wrap_around
     let settings: ScrubSettings = {
         label: label,
         compact: true,
@@ -107,7 +109,7 @@ export(package) component VectorRow(
         step: step,
         drag_speed: drag_speed,
         unit: unit,
-        proportional: proportional,
+        proportional: effective_proportional,
         wrap_around: wrap_around,
     }
 
@@ -128,7 +130,14 @@ export(package) component VectorRow(
         on keyframe => emit self::keyframe()
         on copy => emit self::copy()
         fill reason {
-            text &vector_reason(reason, w: 1fr, overflow_wrap: .anywhere, selectable: true)
+            text &vector_reason(
+                reason,
+                w: 1fr,
+                color: $StudioTokens.text.secondary,
+                font_size: $StudioTokens.font.xs,
+                overflow_wrap: .anywhere,
+                selectable: true,
+            )
         }
         fill control {
             col(w: 1fr, gap: $StudioTokens.space.xs, direction: .ltr)
@@ -236,14 +245,15 @@ export(package) component VectorRow(
                     ToggleButton(
                         label: f"Link {label} axes",
                         icon: $Icons.sliders,
-                        checked <=>? proportional,
-                        disabled: disabled || read_only,
+                        checked: effective_proportional,
+                        disabled: link_disabled,
                         self_align_x: .end,
-                        opacity: (disabled || read_only) && !$env.prefers_high_contrast ? $StudioTokens.control.disabled_opacity : ratio(
+                        opacity: link_disabled && !$env.prefers_high_contrast ? $StudioTokens.control.disabled_opacity : ratio(
                             1.0,
                         ),
-                        border_style: (disabled || read_only) && $env.prefers_high_contrast ? .dashed : .solid,
+                        border_style: link_disabled && $env.prefers_high_contrast ? .dashed : .solid,
                     ) {
+                        on change(value) => emit write_intent(proportional, value)
                         on activate => emit self::toggle_proportional()
                     }
                 }

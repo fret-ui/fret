@@ -3,7 +3,7 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
-import { StudioDensityTokens } from "../themes/density.fret"
+import { StudioDensityTokens, studio_target } from "../themes/density.fret"
 
 import { IconButton, StudioButtonSkin, StudioIconButtonSkin } from "./icon_button.fret"
 
@@ -62,6 +62,7 @@ export component PropertyGroup(
             bg: $StudioTokens.surface.section,
             font_weight: 600,
             truncate: true,
+            color: $StudioTokens.text.primary,
             selectable: false,
         ) as export part group_label: Skin<Paint, Typography>
         slot
@@ -86,8 +87,8 @@ component PropertyActionButton(
     event activate()
 
     row &trigger(
-        w: $StudioDensityTokens.density.row,
-        h: $StudioDensityTokens.density.row,
+        w: studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
+        h: studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
         skin: StudioIconButtonSkin,
         align_x: .center,
         align_y: .center,
@@ -131,15 +132,19 @@ export component PropertyRow(
     let standalone_label_width: Size = clamp(72dp, 34%, 220dp)
     let show_reset = overridden && can_reset
     let keyed = keyframe_state != .None
-    let action_extent = $StudioDensityTokens.density.row + $StudioTokens.space.sm
+    let action_extent = studio_target($env.pointer_coarse, $StudioDensityTokens.density.row) + $StudioTokens.space.sm
     let revealed_extent = (show_reset ? action_extent : 0dp) + (can_keyframe ? action_extent : 0dp)
 
     col &property(w: 1fr, h: .fit, ...root) as export part property: Skin<Paint> {
-        let show_actions = overridden || modified || keyed || $StudioDensityTokens.density.input >= 40dp
+        let show_actions = overridden || modified || keyed || $env.pointer_coarse || $StudioDensityTokens.density.input >= 40dp
         stack(w: 1fr) @container(axis: .inline) {
             row(
                 w: 1fr,
-                h: clamp($StudioDensityTokens.density.row, .fit, .unbounded),
+                h: clamp(
+                    studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
+                    .fit,
+                    .unbounded,
+                ),
                 gap: $StudioTokens.space.sm,
                 align_y: .center,
                 pad_end: revealed_extent,
@@ -148,7 +153,7 @@ export component PropertyRow(
                 when show_reset || can_keyframe {
                     when container.w < 280dp {
                         pad_end: 0dp
-                        pad_bottom: $StudioDensityTokens.density.row + $StudioTokens.space.sm
+                        pad_bottom: action_extent
                     }
                 }
                 row(
@@ -195,6 +200,8 @@ export component PropertyRow(
                     if can_copy {
                         IconButton(
                             key: "copy",
+                            w: studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
+                            h: studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
                             label: f"Copy {label}",
                             icon: $Icons.copy,
                             disabled: disabled,
@@ -287,8 +294,14 @@ export component PropertyRow(
                 }
                 if reason != "" {
                     slot reason(handle: &property_reason) {
-                        text(reason, w: 1fr, overflow_wrap: .anywhere, selectable: true)
-                            as export part reason: Skin<Paint, Typography>
+                        text(
+                            reason,
+                            w: 1fr,
+                            color: $StudioTokens.text.secondary,
+                            font_size: $StudioTokens.font.xs,
+                            overflow_wrap: .anywhere,
+                            selectable: true,
+                        ) as export part reason: Skin<Paint, Typography>
                     }
                 }
             }
@@ -327,8 +340,13 @@ export component ColorField(
             a11y: .decorative,
             hit: .none,
         ) as export part swatch: Skin<Paint> {}
-        text(caption, w: 1fr, truncate: true, selectable: false)
-            as export part caption: Skin<Paint, Typography>
+        text(
+            caption,
+            w: 1fr,
+            truncate: true,
+            color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+            selectable: false,
+        ) as export part caption: Skin<Paint, Typography>
         if hdr {
             text(
                 "HDR",
@@ -337,7 +355,13 @@ export component ColorField(
             )
         }
         if let stops = exposure {
-            text(stops, direction: .ltr, font_numeric: .tabular, selectable: false)
+            text(
+                stops,
+                direction: .ltr,
+                font_numeric: .tabular,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+                selectable: false,
+            )
         }
     }
 }
@@ -370,7 +394,13 @@ export component AssetReferenceField(
             color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
             a11y: .decorative,
         )
-        text(caption, w: 1fr, truncate: true, direction: .ltr, selectable: false)
-            as export part caption: Skin<Paint, Typography>
+        text(
+            caption,
+            w: 1fr,
+            truncate: true,
+            direction: .ltr,
+            color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+            selectable: false,
+        ) as export part caption: Skin<Paint, Typography>
     }
 }

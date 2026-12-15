@@ -1087,12 +1087,8 @@ impl UiTree {
         }
     }
 
-    pub(crate) fn autofocus_in(
-        &self,
-        surface: NodeId,
-        scope: NodeId,
-        seat: SeatId,
-    ) -> Option<NodeId> {
+    /// Finds the first eligible authored autofocus target inside a focus scope.
+    pub fn autofocus_in(&self, surface: NodeId, scope: NodeId, seat: SeatId) -> Option<NodeId> {
         if self.focus.autofocus.is_empty() {
             return None;
         }
