@@ -83,6 +83,12 @@ const MENU_SELECTION: &str = "gallery.menu_selection";
 const OUTLINER_SELECTION: &str = "gallery.outliner_selection";
 const RENDER_QUALITY: &str = "gallery.render_quality";
 
+const PALETTE_SHORTCUT: &str = if cfg!(target_os = "macos") {
+    "⌘⇧P"
+} else {
+    "Ctrl+Shift+P"
+};
+
 const GALLERY_CHROME: &str = include_str!("chrome.fret");
 
 const APP_SHOWCASE: &str = include_str!("app_showcase.fret");
@@ -139,15 +145,7 @@ fn seed_showcase_chrome(store: &mut DataStore) {
             "Ctrl+Z"
         },
     );
-    set_str(
-        store,
-        "showcase.palette_shortcut",
-        if cfg!(target_os = "macos") {
-            "⌘⇧P"
-        } else {
-            "Ctrl+Shift+P"
-        },
-    );
+    set_str(store, "showcase.palette_shortcut", PALETTE_SHORTCUT);
 }
 
 fn seed_gallery_store() -> DataStore {
@@ -1646,8 +1644,6 @@ import {{ AppTokens, dark as app_dark, light as app_light, high_contrast as app_
 import {{ GalleryCommandPalette }} from "@fret_ui/stories/app/_command_palette.fret"
 import {{ ShowcaseBar, current_theme }} from "./chrome.fret"
 
-extern readonly catalog_shortcut: String? = "showcase.palette_shortcut"
-
 action open_story(String) = "showcase.open_story"
 
 skin StoryCardSkin {{
@@ -1698,7 +1694,7 @@ export component CatalogShowcase() {{
                         selectable: false,
                     )
                     text(
-                        f"Browse every App, Studio, and Game HUD story directly, or press {{catalog_shortcut ?? "Ctrl+Shift+P"}} anywhere for the command palette.",
+                        "Browse every App, Studio, and Game HUD story directly, or press {PALETTE_SHORTCUT} anywhere for the command palette.",
                         color: $AppTokens.text.secondary,
                         selectable: false,
                     )
