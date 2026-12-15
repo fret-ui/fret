@@ -10,7 +10,28 @@ use fret_loader::EntryPortDesc;
 
 pub(crate) type Origin = (usize, u32);
 pub(crate) type Bindings = BTreeMap<String, InterfaceBinding>;
-type FacadeComponents = BTreeMap<String, BTreeMap<String, Origin>>;
+type ComponentAliases = BTreeMap<String, Origin>;
+
+const MAX_FACADE_ENTRIES: usize = 4_096;
+const MAX_FACADE_NAME_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug, Default)]
+pub(crate) struct FacadeComponents {
+    pub(crate) exports: BTreeMap<String, ComponentAliases>,
+    pub(crate) app_entry: ComponentAliases,
+}
+
+struct FacadeBudget {
+    entries: usize,
+    name_bytes: usize,
+}
+
+impl FacadeBudget {
+    fn charge_name(&mut self, bytes: usize) -> Option<()> {
+        self.name_bytes = self.name_bytes.checked_sub(bytes)?;
+        Some(())
+    }
+}
 
 #[derive(Debug)]
 pub(crate) enum InterfaceBinding {
@@ -24,7 +45,7 @@ pub(crate) enum InterfaceBinding {
 pub struct PublicInterfaceModel {
     pub(crate) package: String,
     pub(crate) exports: BTreeMap<String, Bindings>,
-    pub(crate) app_entry: Option<Bindings>,
+    pub(crate) app_entry_fallback: Option<Bindings>,
     pub(crate) namespaces: BTreeMap<String, Bindings>,
     pub(crate) provenance: BTreeMap<String, String>,
     pub(crate) nominal_types: BTreeMap<String, LibrarySymbol>,
@@ -33,7 +54,7 @@ pub struct PublicInterfaceModel {
     pub(crate) modules: BTreeMap<String, usize>,
     pub(crate) mounts: BTreeMap<String, Origin>,
     pub(crate) entry_ports: BTreeMap<(String, String), EntryPortDesc>,
-    facade_components: OnceLock<FacadeComponents>,
+    facade_components: OnceLock<Option<FacadeComponents>>,
 }
 
 impl PublicInterfaceModel {
@@ -66,7 +87,7 @@ impl PublicInterfaceModel {
             .get(path)
             .and_then(|bindings| self.qualified_binding(bindings, name))
             .or_else(|| {
-                let bindings = self.app_entry.as_ref().filter(|_| path == ".")?;
+                let bindings = self.app_entry_fallback.as_ref().filter(|_| path == ".")?;
                 self.qualified_binding(bindings, name)
             })
     }
@@ -91,6 +112,7 @@ impl PublicInterfaceModel {
     }
 
     /// Looks up a component by manifest export path and visible name, including namespace aliases.
+    /// At `.` this also supports local lookups in the App entry module.
     #[must_use]
     pub fn entry(&self, path: &str, name: &str) -> Option<&PublicEntryInterface> {
         let InterfaceBinding::Component(origin) = self.binding(path, name)? else {
@@ -115,11 +137,12 @@ impl PublicInterfaceModel {
             .filter_map(|(name, origin)| Some((name.as_str(), self.components.get(origin)?)))
     }
 
-    /// Iterates public component bindings, including qualified aliases and subpaths.
+    /// Iterates explicit manifest component exports, including qualified aliases and subpaths.
+    /// Yields no entries if the package exceeds the facade expansion budget.
     pub fn facade_entries(&self) -> impl Iterator<Item = (&str, &str, &PublicEntryInterface)> {
-        self.facade_components
-            .get_or_init(|| self.index_facade_entries())
-            .iter()
+        self.facade_components()
+            .into_iter()
+            .flat_map(|facades| &facades.exports)
             .flat_map(|(path, entries)| {
                 entries.iter().filter_map(|(name, origin)| {
                     Some((path.as_str(), name.as_str(), self.components.get(origin)?))
@@ -127,18 +150,36 @@ impl PublicInterfaceModel {
             })
     }
 
-    fn index_facade_entries(&self) -> FacadeComponents {
-        let mut facades = FacadeComponents::new();
-        for (path, bindings) in &self.exports {
-            self.index_components(bindings, facades.entry(path.clone()).or_default());
-        }
-        if let Some(bindings) = &self.app_entry {
-            self.index_components(bindings, facades.entry(".".into()).or_default());
-        }
-        facades
+    pub(crate) fn facade_components(&self) -> Option<&FacadeComponents> {
+        self.facade_components
+            .get_or_init(|| self.index_facade_entries())
+            .as_ref()
     }
 
-    fn index_components(&self, bindings: &Bindings, entries: &mut BTreeMap<String, Origin>) {
+    fn index_facade_entries(&self) -> Option<FacadeComponents> {
+        let mut budget = FacadeBudget {
+            entries: MAX_FACADE_ENTRIES,
+            name_bytes: MAX_FACADE_NAME_BYTES,
+        };
+        let mut facades = FacadeComponents::default();
+        for (path, bindings) in &self.exports {
+            budget.charge_name(path.len())?;
+            facades
+                .exports
+                .insert(path.clone(), self.index_components(bindings, &mut budget)?);
+        }
+        if let Some(bindings) = &self.app_entry_fallback {
+            facades.app_entry = self.index_components(bindings, &mut budget)?;
+        }
+        Some(facades)
+    }
+
+    fn index_components(
+        &self,
+        bindings: &Bindings,
+        budget: &mut FacadeBudget,
+    ) -> Option<ComponentAliases> {
+        let mut entries = ComponentAliases::new();
         let mut prefix = String::new();
         let mut ancestors = BTreeSet::new();
         let mut stack = vec![(bindings.iter(), None)];
@@ -150,9 +191,20 @@ impl PublicInterfaceModel {
                 }
                 continue;
             };
+            // Charge every visit, including paths through namespaces with no components.
+            budget.charge_name(prefix.len().checked_add(name.len())?)?;
             match binding {
                 InterfaceBinding::Component(origin) => {
-                    entries.entry(format!("{prefix}{name}")).or_insert(*origin);
+                    budget.entries = budget.entries.checked_sub(1)?;
+                    if let Some(signature) = self.components.get(origin)
+                        && signature.type_parameters == 0
+                    {
+                        for parameter in signature.parameters.keys() {
+                            // Account for repeated parameter entries in the serialized facade too.
+                            budget.charge_name(parameter.len().saturating_add(8))?;
+                        }
+                    }
+                    entries.insert(format!("{prefix}{name}"), *origin);
                 }
                 InterfaceBinding::Symbol(LibrarySymbol::Namespace { module })
                     if let Some(bindings) = self.namespaces.get(module)
@@ -166,6 +218,7 @@ impl PublicInterfaceModel {
                 InterfaceBinding::Symbol(_) => {}
             }
         }
+        Some(entries)
     }
 
     /// Looks up an interface by normalized compiler source path and declaration offset.

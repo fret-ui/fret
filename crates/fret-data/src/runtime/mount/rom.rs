@@ -116,6 +116,7 @@ pub(super) struct Record {
     pub(super) flags: u16,
     pub(super) site_ordinal: u32,
     pub(super) loop_ordinal: u32,
+    pub(super) duplicate_loop: bool,
     refs: Range<usize>,
     payload: Range<usize>,
 }
@@ -201,6 +202,7 @@ impl Owner {
                 flags: record.flags,
                 site_ordinal,
                 loop_ordinal: 0,
+                duplicate_loop: false,
                 refs: start..payload_start,
                 payload: payload_start..words.len(),
             });
@@ -262,7 +264,7 @@ impl Owner {
             frames: Vec::new(),
             words,
         };
-        let mut loop_counts = FxHashMap::<_, u32>::default();
+        let mut loop_groups = FxHashMap::<_, SmallVec<[usize; 1]>>::default();
         let mut scopes = SmallVec::<[(usize, usize); 8]>::new();
         for index in 0..owner.records.len() {
             while scopes.last().is_some_and(|&(_, end)| end <= index) {
@@ -282,9 +284,9 @@ impl Owner {
                     };
                     let header = u64::from(lo) | u64::from(hi) << 32;
                     let scope = scopes.last().map(|&(scope, _)| scope);
-                    let ordinal = loop_counts.entry((scope, header)).or_default();
-                    owner.records[index].loop_ordinal = *ordinal;
-                    *ordinal += 1;
+                    let group = loop_groups.entry((scope, header)).or_default();
+                    owner.records[index].loop_ordinal = group.len() as u32;
+                    group.push(index);
                 }
                 _ => {}
             }
@@ -293,6 +295,11 @@ impl Owner {
             // transparent. Count inactive branches so scoped rebuilds keep ordinals.
             if matches!(tag, NODE | FOR | FILL) && end > index + 1 {
                 scopes.push((index, end));
+            }
+        }
+        for group in loop_groups.into_values().filter(|group| group.len() > 1) {
+            for index in group {
+                owner.records[index].duplicate_loop = true;
             }
         }
         Ok(owner)

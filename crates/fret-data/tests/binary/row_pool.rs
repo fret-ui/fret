@@ -152,13 +152,29 @@ fn authoritative_refresh_keeps_the_occupant_and_other_locals() {
 
 #[test]
 fn warmed_authoritative_row_updates_reuse_projection_storage() {
+    for count in [8, 9, 32, 33, 128] {
+        assert_allocation_free_authoritative_updates(count, 0);
+    }
+    assert_allocation_free_authoritative_updates(128, 64);
+}
+
+fn assert_allocation_free_authoritative_updates(count: usize, parked: usize) {
     let program = module(ROWS, Default::default());
-    let count = 6;
-    let mut pool = VirtualRowPool::new(program, "Window", count, ["name"]);
+    let capacity = count + parked;
+    let mut pool = VirtualRowPool::new(program, "Window", capacity, ["name"]);
     let mut store = DataStore::new();
     let mut tree = UiTree::new();
     let container = tree.spawn(NodeKind::Box, NodeStyle::default());
     let values = ["first", "second"].map(|value| [UiValue::from(value)]);
+    if parked != 0 {
+        pool.reconcile_authoritative(
+            &mut tree,
+            &mut store,
+            container,
+            (0..capacity).map(|key| (key, values[0].as_slice())),
+        )
+        .unwrap();
+    }
     for row in values.iter().cycle().take(4) {
         tree.begin_frame();
         pool.reconcile_authoritative(
@@ -192,7 +208,10 @@ fn warmed_authoritative_row_updates_reuse_projection_storage() {
             }
         }
     });
-    assert_eq!(allocations.count_total, 0, "{allocations:?}");
+    assert_eq!(
+        allocations.count_total, 0,
+        "{count} visible rows, {parked} parked: {allocations:?}"
+    );
 }
 
 #[test]

@@ -1016,23 +1016,32 @@ fn event_provenance_uses_the_originating_seat_while_presentation_roles_remain_sc
 }
 
 #[test]
-fn event_input_prompts_follow_rebound_seats_after_incremental_flush() {
+fn event_input_prompts_follow_rebound_seats_through_structural_publications() {
     let program = compiled(
         r#"@fret(1)
 action save()
+extern readonly expanded: Bool = "expanded"
 export component Main() {
-    button &probe {
-        on click => {
-            let player = input_prompt(save, seat: .player)
-            let presentation = input_prompt(save)
+    col {
+        button &probe {
+            on click => {
+                let player = input_prompt(save, seat: .player)
+                let presentation = input_prompt(save)
+            }
         }
+        row &scope @input_seat(.player) { frame }
+        if expanded { text("Expanded") }
     }
 }
 "#,
     );
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
+    let expanded = store.path("expanded");
+    assert!(store.set(expanded, false.into()));
     let gamepad = SeatId(1);
+    tree.retire_input_seat(gamepad);
+    assert_ne!(tree.input_seat_generation(gamepad), 0);
     let seen = Arc::new(Mutex::new(Vec::new()));
     store.set_localizer(Some(Box::new(Prompts(Some(Arc::clone(&seen))))));
     let mut mount = program
@@ -1047,6 +1056,7 @@ export component Main() {
         )
         .unwrap();
     let button = mount.named_node("probe").unwrap();
+    let scope = mount.named_node("scope").unwrap();
     let _ = tree.dispatch(
         mount.root(),
         InputEvent::Confirm {
@@ -1083,6 +1093,32 @@ export component Main() {
         mount.mounted_bundle().unwrap().structure_generation(),
         generation
     );
+    assert_eq!(click(&mut tree, &mut store, &mut mount), ["kbm", "xbox"]);
+
+    mount
+        .set_input_role(&tree, &mut store, "player", gamepad)
+        .unwrap();
+    mount
+        .set_presentation_seat(&tree, &mut store, SeatId::PRIMARY)
+        .unwrap();
+    mount.hard_reset_state(&mut tree, &mut store).unwrap();
+    let bundle = mount.mounted_bundle().unwrap();
+    assert_ne!(bundle.structure_generation(), generation);
+    assert_eq!(bundle.input_scope_seat(&tree, scope), Some(gamepad));
+    let generation = bundle.structure_generation();
+    assert_eq!(click(&mut tree, &mut store, &mut mount), ["xbox", "kbm"]);
+
+    mount
+        .set_input_role(&tree, &mut store, "player", SeatId::PRIMARY)
+        .unwrap();
+    mount
+        .set_presentation_seat(&tree, &mut store, gamepad)
+        .unwrap();
+    assert!(store.set(expanded, true.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    let bundle = mount.mounted_bundle().unwrap();
+    assert_ne!(bundle.structure_generation(), generation);
+    assert_eq!(bundle.input_scope_seat(&tree, scope), Some(SeatId::PRIMARY));
     assert_eq!(click(&mut tree, &mut store, &mut mount), ["kbm", "xbox"]);
 }
 

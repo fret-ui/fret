@@ -2,6 +2,7 @@
 
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
+use smol_str::SmolStr;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -70,6 +71,21 @@ pub(crate) enum ReconcileAdmission {
     RowWindow,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct ReloadInputSeats<'a> {
+    pub(crate) presentation: (fret_core::SeatId, u64),
+    pub(crate) roles: &'a [(SmolStr, fret_core::SeatId, u64)],
+}
+
+impl ReloadInputSeats<'_> {
+    pub(crate) fn roles(&self) -> SmallVec<[(SmolStr, fret_core::SeatId); 4]> {
+        self.roles
+            .iter()
+            .map(|(role, seat, _)| (role.clone(), *seat))
+            .collect()
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct BundleReconcile<'a> {
     pub(crate) replacement: bool,
@@ -79,6 +95,7 @@ pub(crate) struct BundleReconcile<'a> {
     pub(crate) dormant_children: Option<&'a FxHashSet<u64>>,
     pub(crate) retained_output: Option<&'a RetainedOutput<'a>>,
     pub(crate) controller_outputs: Option<&'a super::ControllerOutputs>,
+    pub(crate) input_seats: Option<ReloadInputSeats<'a>>,
     pub(crate) admission: ReconcileAdmission,
     pub(crate) restricted_interaction: bool,
     pub(crate) edit_pins: Option<&'a EditPins>,
@@ -496,6 +513,7 @@ impl MountedBundle {
         scopes: Option<&[usize]>,
         project_in_staging: bool,
     ) -> Result<Box<PreparedReload>, BundleError> {
+        let input_roles = reconcile.input_seats.map(|input| input.roles());
         let fields: Vec<_> = self
             .record_fields
             .iter()
@@ -542,8 +560,10 @@ impl MountedBundle {
                 .map(|name| name.as_str())
                 .collect::<Vec<_>>(),
             environment: environment.or(self.host_environment),
-            input_roles: &self.input_roles,
-            presentation_seat: self.presentation_seat,
+            input_roles: input_roles.as_deref().unwrap_or(&self.input_roles),
+            presentation_seat: reconcile
+                .input_seats
+                .map_or(self.presentation_seat, |input| input.presentation.0),
             virtual_adapters: Some(adapters),
             textures: &self
                 .textures
@@ -792,6 +812,9 @@ impl MountedBundle {
         self.check_reload_header(bundle, options)?;
         let checkpoint = store.action_interner().checkpoint();
         if let Some(scopes) = reconcile.scopes
+            && reconcile
+                .input_seats
+                .is_none_or(|input| self.same_input_seats(input.presentation, input.roles))
             && self.scope_boundaries_allow_staging(scopes, tree, store, options.environment)
         {
             let scoped = self
@@ -826,21 +849,8 @@ impl MountedBundle {
             ..reconcile
         };
         let prepared = self
-            .prepare_reload(bundle, entry, store, options, tree, reconcile)
-            .and_then(|(mut candidate, mut staging)| {
-                let plan = self.plan_reload(&mut candidate, &staging, tree, store, reconcile)?;
-                candidate.admit_virtual_extents(staging.tree_mut()?, tree, store, |index| {
-                    plan.previous[index]
-                        .map(|prior| self.nodes[prior].node)
-                        .or_else(|| plan.reopening.get(&index).map(|exit| exit.node))
-                })?;
-                let mut prepared = Box::new(PreparedReload {
-                    candidate,
-                    staging,
-                    plan,
-                    events: None,
-                    anchors: Default::default(),
-                });
+            .prepare_full_reconciliation(bundle, entry, (tree, store), options, reconcile)
+            .and_then(|mut prepared| {
                 if reconcile.admission != ReconcileAdmission::Deferred {
                     self.admit_mount_reconciliation(
                         tree,
@@ -855,6 +865,31 @@ impl MountedBundle {
             store.action_interner_mut().rollback(checkpoint);
         }
         prepared
+    }
+
+    pub(super) fn prepare_full_reconciliation(
+        &self,
+        bundle: &FretBundle,
+        entry: &str,
+        (tree, store): (&UiTree, &mut DataStore),
+        options: BundleMountOptions<'_>,
+        reconcile: BundleReconcile<'_>,
+    ) -> Result<Box<PreparedReload>, BundleError> {
+        let (mut candidate, mut staging) =
+            self.prepare_reload(bundle, entry, store, options, tree, reconcile)?;
+        let plan = self.plan_reload(&mut candidate, &staging, tree, store, reconcile)?;
+        candidate.admit_virtual_extents(staging.tree_mut()?, tree, store, |index| {
+            plan.previous[index]
+                .map(|prior| self.nodes[prior].node)
+                .or_else(|| plan.reopening.get(&index).map(|exit| exit.node))
+        })?;
+        Ok(Box::new(PreparedReload {
+            candidate,
+            staging,
+            plan,
+            events: None,
+            anchors: Default::default(),
+        }))
     }
 
     fn scope_boundaries_allow_staging(
@@ -1022,9 +1057,11 @@ impl MountedBundle {
                 }
             }
         }
-        for (&seat, &generation) in &self.seat_generations {
-            if let Some(next) = candidate.seat_generations.get_mut(&seat) {
-                *next = generation;
+        if reconcile.input_seats.is_none() {
+            for (&seat, &generation) in &self.seat_generations {
+                if let Some(next) = candidate.seat_generations.get_mut(&seat) {
+                    *next = generation;
+                }
             }
         }
         let staged = staging.tree_mut()?;
@@ -1046,23 +1083,25 @@ impl MountedBundle {
         // The staged topology must admit every query scope before the live tree is edited.
         candidate.install_queries(staged, store)?;
         candidate.link_choreography(staged, store)?;
-        for (role, seat) in &candidate.input_roles {
-            let generation = self
-                .input_roles
-                .iter()
-                .any(|(prior_role, prior_seat)| (prior_role, prior_seat) == (role, seat))
-                .then(|| self.role_generations.get(role).copied())
-                .flatten();
-            if let Some(next) = candidate.role_generations.get_mut(role) {
-                *next = generation.unwrap_or_else(|| tree.input_seat_generation(*seat));
+        if reconcile.input_seats.is_none() {
+            for (role, seat) in &candidate.input_roles {
+                let generation = self
+                    .input_roles
+                    .iter()
+                    .any(|(prior_role, prior_seat)| (prior_role, prior_seat) == (role, seat))
+                    .then(|| self.role_generations.get(role).copied())
+                    .flatten();
+                if let Some(next) = candidate.role_generations.get_mut(role) {
+                    *next = generation.unwrap_or_else(|| tree.input_seat_generation(*seat));
+                }
             }
+            candidate.presentation_seat_generation =
+                if candidate.presentation_seat == self.presentation_seat {
+                    self.presentation_seat_generation
+                } else {
+                    tree.input_seat_generation(candidate.presentation_seat)
+                };
         }
-        candidate.presentation_seat_generation =
-            if candidate.presentation_seat == self.presentation_seat {
-                self.presentation_seat_generation
-            } else {
-                tree.input_seat_generation(candidate.presentation_seat)
-            };
         for (layer, (staged, prior)) in candidate.mods.iter_mut().zip(prior_ids) {
             if layer.id != staged {
                 return Err(rom::INVALID.into());

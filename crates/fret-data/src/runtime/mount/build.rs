@@ -333,6 +333,8 @@ impl Branch {
 #[derive(Clone, Copy)]
 pub(super) struct LoopInputs {
     pub(super) frame: usize,
+    pub(super) group: u64,
+    pub(super) duplicate_group: bool,
     pub(super) row_key: Option<(u32, u64)>,
     pub(super) parent: usize,
     pub(super) source: Option<u32>,
@@ -452,6 +454,8 @@ struct LoopFrame {
     index_slot: Option<u16>,
     virtualized: bool,
     loop_identity: u64,
+    group: u64,
+    duplicate_group: bool,
     items: Option<Arc<[UiValue]>>,
     window: Option<(
         SmolStr,
@@ -2718,12 +2722,22 @@ impl Build<'_> {
             || site.parent_identity.unwrap_or(outer.identity),
             |parent| self.mount.nodes[parent].identity,
         );
-        let loop_identity = super::reload::loop_identity(
+        let duplicate_loop = record.duplicate_loop;
+        let image_digest = bundle.header().content_blake3_128;
+        let duplicate_group = duplicate_loop.then(|| {
+            // Without authored correspondence, ordinals are valid only in this image.
+            bundle
+                .string(record.symbol)
+                .and_then(|symbol| symbol.strip_prefix("loop-group:"))
+                .map_or(image_digest.as_slice(), str::as_bytes)
+        });
+        let (group, loop_identity) = super::reload::loop_identity(
             u64::from(lo) | u64::from(hi) << 32,
             outer.identity,
             parent,
             site.projection.map(|projection| projection.identity),
             record.loop_ordinal,
+            duplicate_group,
         );
         let (items, window) = if virtualized {
             let Some((
@@ -2800,6 +2814,8 @@ impl Build<'_> {
             index_slot,
             virtualized,
             loop_identity,
+            group,
+            duplicate_group: duplicate_loop,
             items,
             window,
             count,
@@ -2904,6 +2920,8 @@ impl Build<'_> {
             parameters,
             loop_inputs: Some(LoopInputs {
                 frame: id,
+                group: frame.group,
+                duplicate_group: frame.duplicate_group,
                 row_key: None,
                 parent: frame.site.instance,
                 source: (!frame.virtualized).then_some(frame.source),

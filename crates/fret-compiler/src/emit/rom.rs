@@ -589,6 +589,69 @@ fn node_site(node: &SyntaxNode) -> NodeSite {
     (range.start, range.end, node.kind())
 }
 
+fn loop_boundary(kind: K) -> bool {
+    matches!(kind, K::Node | K::ForNode | K::FillSlot)
+}
+
+fn loop_header(source: &ast::ForSource) -> Result<[u8; 8], LoadError> {
+    let mut hash = Blake3Hasher::new();
+    hash_syntax(source.syntax(), &mut hash)?;
+    let [a, b, c, d, e, f, g, h, ..] = hash.finalize();
+    Ok([a, b, c, d, e, f, g, h])
+}
+
+fn loop_group_symbols(root: &SyntaxNode) -> Result<FxHashMap<NodeSite, String>, LoadError> {
+    let mut groups = FxHashMap::<_, Vec<_>>::default();
+    for node in tree_nodes(root).filter(|node| node.kind() == K::ForNode) {
+        let parent = std::iter::successors(node.parent(), |parent| parent.parent())
+            .find(|parent| loop_boundary(parent.kind()))
+            .map(node_site);
+        let source = ast::child::<ast::ForSource>(&node).ok_or(INVALID)?;
+        groups
+            .entry((parent, loop_header(&source)?))
+            .or_default()
+            .push(node);
+    }
+    let mut symbols = FxHashMap::default();
+    for group in groups.into_values().filter(|group| group.len() > 1) {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut correspondence = Blake3Hasher::new();
+        for member in &group {
+            let mut hash = Blake3Hasher::new();
+            hash_syntax(member, &mut hash)?;
+            for parent in std::iter::successors(member.parent(), |parent| parent.parent())
+                .take_while(|parent| !loop_boundary(parent.kind()))
+                .filter(|parent| {
+                    matches!(
+                        parent.kind(),
+                        K::IfNode | K::ElseNode | K::MatchNode | K::NodeArm | K::Slot
+                    )
+                })
+            {
+                hash.update(&record_tag(parent.kind()).ok_or(INVALID)?.to_le_bytes());
+                for header in parent.children().take_while(|child| {
+                    !matches!(child.kind(), K::Body | K::NodeArm | K::ElseNode | K::IfNode)
+                }) {
+                    hash_syntax(&header, &mut hash)?;
+                }
+            }
+            let digest = hash.finalize();
+            seen.insert(digest);
+            correspondence.update(&digest);
+        }
+        if seen.len() == group.len() {
+            // The optional ForNode symbol records ordered sibling correspondence.
+            // The header payload keeps its source and key identity.
+            let symbol = format!(
+                "loop-group:{}",
+                crate::public_interface::digest_hex(correspondence)
+            );
+            symbols.extend(group.iter().map(|node| (node_site(node), symbol.clone())));
+        }
+    }
+    Ok(symbols)
+}
+
 struct Tree<'a> {
     checked: &'a Checked,
     types: &'a EncodedTypes,
@@ -596,6 +659,7 @@ struct Tree<'a> {
     bindings: &'a [&'a ValueBinding],
     bindings_by_span: BTreeMap<u32, Vec<u32>>,
     records: FxHashMap<NodeSite, u32>,
+    loop_group_symbols: FxHashMap<NodeSite, String>,
 }
 
 impl<'a> Tree<'a> {
@@ -624,6 +688,7 @@ impl<'a> Tree<'a> {
             bindings,
             bindings_by_span,
             records,
+            loop_group_symbols: loop_group_symbols(root)?,
         })
     }
 
@@ -665,6 +730,11 @@ impl<'a> Tree<'a> {
             _ => None,
         }
         .or_else(|| node_symbol(node));
+        let symbol = self
+            .loop_group_symbols
+            .get(&node_site(node))
+            .map(String::as_str)
+            .or(symbol.as_deref());
         let handle = ast::child::<ast::Ref>(node).and_then(|r| r.name());
         let refs = self
             .bindings_by_span
@@ -686,7 +756,7 @@ impl<'a> Tree<'a> {
         bytes.extend_from_slice(&[0; 4]);
         bytes.extend_from_slice(
             &symbol
-                .map_or(Ok(u32::MAX), |s| strings.id(&s))?
+                .map_or(Ok(u32::MAX), |s| strings.id(s))?
                 .to_le_bytes(),
         );
         bytes.extend_from_slice(
@@ -780,9 +850,7 @@ impl<'a> Tree<'a> {
             }
             K::ForNode => {
                 let source = ast::child::<ast::ForSource>(node).ok_or(INVALID)?;
-                let mut identity = Blake3Hasher::new();
-                hash_syntax(source.syntax(), &mut identity)?;
-                let identity = identity.finalize();
+                let [a, b, c, d, e, f, g, h] = loop_header(&source)?;
                 let &[item, index] = self
                     .checked
                     .loop_slots
@@ -794,8 +862,8 @@ impl<'a> Tree<'a> {
                     self.child_record(node, &[K::Body]),
                     item.map_or(NO_RECORD, u32::from),
                     index.map_or(NO_RECORD, u32::from),
-                    u32::from_le_bytes(identity[..4].try_into().map_err(|_| INVALID)?),
-                    u32::from_le_bytes(identity[4..8].try_into().map_err(|_| INVALID)?),
+                    u32::from_le_bytes([a, b, c, d]),
+                    u32::from_le_bytes([e, f, g, h]),
                 ]);
                 u16::from(source.virtualization().is_some())
             }

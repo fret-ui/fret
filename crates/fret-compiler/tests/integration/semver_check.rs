@@ -540,7 +540,56 @@ fn an_app_entry_remains_mountable_without_a_manifest_export() {
     assert_eq!(interface.mounts().collect::<Vec<_>>(), [("Main", entry)]);
     let abi = output.abi_snapshot.unwrap();
     assert_eq!(abi.public_entries, Some(["Main".into()].into()));
-    assert!(abi.entry_facades.unwrap()["."]["Main"]["title"]);
+    assert_eq!(abi.entry_facades, Some(Default::default()));
+    assert!(abi.entry_parameters.unwrap()[&("Main".into(), "title".into())]);
+    assert!(abi.app_entry_facade.unwrap()["Main"]["title"]);
+}
+
+#[test]
+fn app_facade_snapshot_bounds_shared_namespace_expansion() {
+    let compile_diamond = |layers: usize, leaf: &str| {
+        let mut fs = MemoryPackageFs::new();
+        fs.insert_text(
+            MANIFEST_PATH,
+            format!("{MANIFEST}\n'./aliases' = 'src/layer0.fret'\n"),
+        );
+        fs.insert_text(
+            "dashboard/src/dashboard.fret",
+            "@fret(1)\nexport component Main() { frame }\n",
+        );
+        for layer in 0..layers {
+            let next = layer + 1;
+            fs.insert_text(
+                format!("dashboard/src/layer{layer}.fret"),
+                format!("@fret(1)\nexport import \"./layer{next}.fret\" as a\nexport import \"./layer{next}.fret\" as b\n"),
+            );
+        }
+        fs.insert_text(
+            format!("dashboard/src/layer{layers}.fret"),
+            format!("@fret(1)\n{leaf}\n"),
+        );
+        let output = compile(&fs, ROOT, None);
+        assert!(output.fretb.is_some());
+        let snapshot = output.abi_snapshot.unwrap();
+        assert_eq!(snapshot.public_entries, Some(["Main".into()].into()));
+        snapshot
+    };
+    let component = "export component Leaf() { frame }";
+    let small = compile_diamond(3, component);
+    assert_eq!(small.entry_facades.as_ref().unwrap()["./aliases"].len(), 8);
+
+    for leaf in [component, "export const value: Int = 1"] {
+        let large = compile_diamond(24, leaf);
+        assert!(large.entry_facades.is_none());
+        let report = diff_app_abi(
+            &large,
+            &small,
+            &ResolvedLintConfig::default(),
+            MANIFEST_PATH,
+        );
+        assert_eq!(report.len(), 1, "{report:#?}");
+        assert_eq!(report[0].code, "app_entry_snapshot_incomplete");
+    }
 }
 
 #[test]

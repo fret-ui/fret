@@ -459,28 +459,39 @@ struct WindowPartition {
     free: SmallVec<[usize; 32]>,
 }
 
-#[derive(Debug, Default)]
-struct WindowScratch {
+#[derive(Debug)]
+struct WindowScratch<K> {
     partitions: SmallVec<[WindowPartition; 1]>,
     retained: SmallVec<[bool; 32]>,
     seen: FxHashMap<u64, usize>,
-    assignments: SmallVec<[WindowAssignment; 32]>,
+    rows: SmallVec<[WindowRow<K>; 32]>,
+    values: Vec<UiValue>,
     ordered: SmallVec<[usize; 32]>,
     child_order: SmallVec<[NodeId; 32]>,
 }
 
-#[derive(Debug)]
-struct WindowAssignment {
-    slot: usize,
-    rebind: bool,
+impl<K> Default for WindowScratch<K> {
+    fn default() -> Self {
+        Self {
+            partitions: SmallVec::new(),
+            retained: SmallVec::new(),
+            seen: FxHashMap::default(),
+            rows: SmallVec::new(),
+            values: Vec::new(),
+            ordered: SmallVec::new(),
+            child_order: SmallVec::new(),
+        }
+    }
 }
 
-struct WindowRow<'values, K> {
+#[derive(Debug)]
+struct WindowRow<K> {
     key: K,
-    template: usize,
-    values: &'values [UiValue],
-    survivor: Option<usize>,
+    slot: usize,
     same_hash: Option<usize>,
+    survivor: Option<usize>,
+    template: usize,
+    values: std::ops::Range<usize>,
 }
 
 /// Retains a bounded window of template mounts for one container and store.
@@ -501,7 +512,8 @@ pub struct VirtualRowPool<K> {
     slots: Vec<Slot<K>>,
     live: FxHashMap<K, usize>,
     roots: FxHashMap<NodeId, usize>,
-    window_scratch: WindowScratch,
+    window_scratch: WindowScratch<K>,
+    window_changes: WindowChanges<K>,
     flush_plans: Vec<(usize, PreparedPoolSlot)>,
 }
 
@@ -524,6 +536,23 @@ enum SlotChange<K> {
     New(Box<NewPoolSlot<K>>),
 }
 
+#[derive(Debug)]
+struct WindowChanges<K> {
+    slots: SmallVec<[SlotChange<K>; 8]>,
+    retiring: SmallVec<[usize; 32]>,
+    parked: SmallVec<[usize; 32]>,
+}
+
+impl<K> Default for WindowChanges<K> {
+    fn default() -> Self {
+        Self {
+            slots: SmallVec::new(),
+            retiring: SmallVec::new(),
+            parked: SmallVec::new(),
+        }
+    }
+}
+
 /// A window update staged in the same publication as its owner.
 #[doc(hidden)]
 #[derive(Debug)]
@@ -531,14 +560,13 @@ pub struct PreparedRowWindow<K> {
     owner: Owner,
     batch: PublishBatchId,
     pool: u64,
-    changes: SmallVec<[SlotChange<K>; 8]>,
-    retiring: SmallVec<[usize; 32]>,
-    parked: SmallVec<[usize; 32]>,
+    changes: WindowChanges<K>,
 }
 
 impl<K> PreparedRowWindow<K> {
     pub fn closing_layers(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.changes
+            .slots
             .iter()
             .flat_map(|change| match change {
                 SlotChange::Existing { plan, .. } => plan.closing_layers(),
@@ -548,7 +576,7 @@ impl<K> PreparedRowWindow<K> {
     }
 
     pub fn new_templates(&self) -> impl Iterator<Item = RowTemplateCandidate<'_>> {
-        self.changes.iter().filter_map(|change| match change {
+        self.changes.slots.iter().filter_map(|change| match change {
             SlotChange::New(slot) => Some(slot.plan.row_template()),
             SlotChange::Existing { .. } => None,
         })
@@ -673,6 +701,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             live: FxHashMap::default(),
             roots: FxHashMap::default(),
             window_scratch: WindowScratch::default(),
+            window_changes: WindowChanges::default(),
             flush_plans: Vec::new(),
         }
     }
@@ -798,10 +827,15 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         path: PathId,
         value: UiValue,
     ) -> bool {
-        self.guarded_slot(tree, store, token).is_some_and(|slot| {
-            slot.owns_path(store.row_source_path(path))
-                && slot.mount.accepts_pool_write(store, path, &value)
-        }) && store.set(path, value)
+        let Some(slot) = self.guarded_slot(tree, store, token) else {
+            return false;
+        };
+        slot.owns_path(store.row_source_path(path))
+            && slot.mount.accepts_pool_write(store, path, &value)
+            && slot
+                .mount
+                .admit_guarded_row_write(tree, store, |store| store.set(path, value))
+                .unwrap_or(false)
     }
 
     /// Refreshes only the configured model fields of a captured row. Other locals,
@@ -817,7 +851,9 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             return Ok(false);
         };
         self.validate_values(store, slot, values)?;
-        Ok(write_fields(store, &slot.fields, values))
+        slot.mount.admit_guarded_row_write(tree, store, |store| {
+            write_fields(store, &slot.fields, values)
+        })
     }
 
     /// Stamp an action when capturing it for deferred delivery. A drag between rows in
@@ -1012,34 +1048,43 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
     ) -> Result<(), VirtualRowPoolError> {
         let mut store = store.begin_publication().map_err(BlueprintError::from)?;
         let mut scratch = std::mem::take(&mut self.window_scratch);
-        let staged = self.prepare_window_inner(
+        let mut changes = std::mem::take(&mut self.window_changes);
+        let staged = self.stage_window(
             (tree, &mut store),
             container,
             rows,
             authoritative,
-            &mut scratch,
+            (&mut scratch, &mut changes),
         );
         self.window_scratch = scratch;
-        let staged = staged.and_then(|prepared| {
+        let staged = staged.and_then(|(owner, batch)| {
             store
                 .validate_gpu_reservations()
                 .map_err(BlueprintError::from)?;
-            Ok(prepared)
+            Ok(PreparedRowWindow {
+                owner,
+                batch,
+                pool: self.id,
+                changes: std::mem::take(&mut changes),
+            })
         });
-        let prepared = match staged {
+        let mut prepared = match staged {
             Ok(prepared) => prepared,
             Err(error) => {
+                self.recycle_window_changes(changes);
                 store.reject_publication(tree);
                 return Err(error);
             }
         };
         store.start_projection(prepared.closing_layers());
-        if let Err(error) = self.validate_window(tree, &store, &prepared) {
-            store.reject_publication(tree);
-            return Err(error);
-        }
-        store.release_reserved_overlays(tree);
-        if let Err(error) = self.try_publish_window(tree, &mut store, prepared) {
+        let published = self
+            .validate_window(tree, &store, &prepared)
+            .and_then(|()| {
+                store.release_reserved_overlays(tree);
+                self.publish_staged_window((tree, &mut store), &mut prepared)
+            });
+        self.recycle_window_changes(prepared.changes);
+        if let Err(error) = published {
             store.reject_publication(tree);
             return Err(error);
         }
@@ -1061,13 +1106,40 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         rows: impl IntoIterator<Item = (K, &'values [UiValue])>,
         authoritative: bool,
     ) -> Result<PreparedRowWindow<K>, VirtualRowPoolError> {
-        self.prepare_window_inner(
+        let mut changes = WindowChanges::default();
+        let (owner, batch) = self.stage_window(
             (tree, store),
             container,
             rows.into_iter().map(|(key, values)| (key, None, values)),
             authoritative,
-            &mut WindowScratch::default(),
-        )
+            (&mut WindowScratch::default(), &mut changes),
+        )?;
+        Ok(PreparedRowWindow {
+            owner,
+            batch,
+            pool: self.id,
+            changes,
+        })
+    }
+
+    fn stage_window<'values>(
+        &self,
+        (tree, store): (&mut UiTree, &mut DataStore),
+        container: NodeId,
+        rows: impl IntoIterator<Item = (K, Option<&'values str>, &'values [UiValue])>,
+        authoritative: bool,
+        (scratch, changes): (&mut WindowScratch<K>, &mut WindowChanges<K>),
+    ) -> Result<(Owner, PublishBatchId), VirtualRowPoolError> {
+        let result = self.prepare_window_inner(
+            (tree, store),
+            container,
+            rows,
+            authoritative,
+            (scratch, changes),
+        );
+        scratch.rows.clear();
+        scratch.values.clear();
+        result
     }
 
     fn prepare_window_inner<'values>(
@@ -1076,8 +1148,13 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         container: NodeId,
         rows: impl IntoIterator<Item = (K, Option<&'values str>, &'values [UiValue])>,
         authoritative: bool,
-        scratch: &mut WindowScratch,
-    ) -> Result<PreparedRowWindow<K>, VirtualRowPoolError> {
+        (scratch, changes): (&mut WindowScratch<K>, &mut WindowChanges<K>),
+    ) -> Result<(Owner, PublishBatchId), VirtualRowPoolError> {
+        let WindowChanges {
+            slots: changes,
+            retiring,
+            parked,
+        } = changes;
         let Some((batch, PublicationStage::PhaseAStaging)) = store.publication_stage() else {
             return Err(VirtualRowPoolError::PublicationStage);
         };
@@ -1091,7 +1168,6 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         scratch.retained.clear();
         scratch.retained.resize(resident, false);
         scratch.seen.clear();
-        scratch.assignments.clear();
         scratch
             .partitions
             .resize_with(self.templates.len(), Default::default);
@@ -1100,9 +1176,8 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             partition.free.clear();
         }
 
-        let mut window = SmallVec::<[WindowRow<'_, K>; 32]>::new();
         for (key, name, values) in rows {
-            if window.len() == self.capacity {
+            if scratch.rows.len() == self.capacity {
                 return Err(VirtualRowPoolError::Capacity(self.capacity));
             }
             let template = match name {
@@ -1126,9 +1201,9 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             }
             let same_hash = scratch
                 .seen
-                .insert(FxBuildHasher.hash_one(&key), window.len());
-            if successors(same_hash, |&index| window[index].same_hash)
-                .any(|index| window[index].key == key)
+                .insert(FxBuildHasher.hash_one(&key), scratch.rows.len());
+            if successors(same_hash, |&index| scratch.rows[index].same_hash)
+                .any(|index| scratch.rows[index].key == key)
             {
                 return Err(VirtualRowPoolError::DuplicateKey);
             }
@@ -1141,16 +1216,18 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                 scratch.retained[index] = true;
             }
             partition.count += 1;
-            window.push(WindowRow {
+            let start = scratch.values.len();
+            scratch.values.extend_from_slice(values);
+            scratch.rows.push(WindowRow {
                 key,
-                template,
-                values,
+                slot: 0,
                 survivor,
+                template,
+                values: start..scratch.values.len(),
                 same_hash,
             });
         }
 
-        let mut retiring = SmallVec::<[_; 32]>::new();
         for (index, slot) in self.slots.iter().enumerate().rev() {
             if !scratch.retained[index] {
                 scratch.partitions[slot.template].free.push(index);
@@ -1161,7 +1238,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         }
         retiring.reverse();
         let mut next_slot = resident;
-        for row in &window {
+        for row in &mut scratch.rows {
             let index = row.survivor.unwrap_or_else(|| {
                 scratch.partitions[row.template]
                     .free
@@ -1173,62 +1250,63 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                     })
             });
             if index < resident {
-                self.validate_values(store, &self.slots[index], row.values)?;
+                self.validate_values(
+                    store,
+                    &self.slots[index],
+                    &scratch.values[row.values.clone()],
+                )?;
                 scratch.retained[index] = true;
             }
-            scratch.assignments.push(WindowAssignment {
-                slot: index,
-                rebind: row.survivor.is_none(),
-            });
+            row.slot = index;
         }
-        let parked: SmallVec<[usize; 32]> = scratch
-            .retained
-            .iter()
-            .enumerate()
-            .filter_map(|(index, &assigned)| (!assigned).then_some(index))
-            .collect();
+        parked.extend(
+            scratch
+                .retained
+                .iter()
+                .enumerate()
+                .filter_map(|(index, &assigned)| (!assigned).then_some(index)),
+        );
         store
             .prepare_mount(MountToken::default(), |store| {
-                for (assignment, row) in scratch.assignments.iter().zip(&window) {
-                    if let Some(slot) = self.slots.get(assignment.slot) {
-                        if assignment.rebind {
-                            slot.write(store, row.values);
+                for row in &scratch.rows {
+                    let values = &scratch.values[row.values.clone()];
+                    if let Some(slot) = self.slots.get(row.slot) {
+                        if row.survivor.is_none() {
+                            slot.write(store, values);
                         } else if authoritative {
-                            write_fields(store, &slot.fields, row.values);
+                            write_fields(store, &slot.fields, values);
                         }
                     }
                 }
-                for &index in &parked {
+                for &index in parked.iter() {
                     self.slots[index].write(store, &[]);
                 }
                 Ok(())
             })
             .map_err(BlueprintError::from)?;
-        let mut changes = SmallVec::with_capacity(window.len());
         let mut scopes = 0;
         let mut overlays = 0usize;
         let mut closing = SmallVec::<[NodeId; 4]>::new();
-        for (assignment, row) in scratch.assignments.iter().zip(window) {
-            let WindowAssignment {
-                slot: index,
-                rebind,
-            } = *assignment;
+        for row in scratch.rows.drain(..) {
             let WindowRow {
                 key,
+                slot: index,
+                survivor,
                 template,
                 values,
                 ..
             } = row;
+            let values = &scratch.values[values];
+            let rebind = survivor.is_none();
             let change = if index < resident {
                 let slot = &self.slots[index];
-                // Admission may repeat after the row's field writes have already staged.
-                let values_changed = slot
-                    .fields
-                    .iter()
-                    .any(|&path| store.staged_path_changed(path));
                 let update = if rebind {
                     PoolSlotUpdate::Rebind
-                } else if values_changed {
+                } else if slot
+                    .fields
+                    .iter()
+                    .any(|&path| store.staged_path_changed(path))
+                {
                     PoolSlotUpdate::FieldsChanged
                 } else {
                     PoolSlotUpdate::Refresh
@@ -1285,14 +1363,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         )?;
         store.admit_row_theme_growth(tree, container, scopes)?;
         self.stage_owner(tree, store, owner)?;
-        Ok(PreparedRowWindow {
-            owner,
-            batch,
-            pool: self.id,
-            changes,
-            retiring,
-            parked,
-        })
+        Ok((owner, batch))
     }
 
     /// Installs a resident window in the publication that staged it.
@@ -1332,20 +1403,46 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        prepared: PreparedRowWindow<K>,
+        mut prepared: PreparedRowWindow<K>,
     ) -> Result<(), VirtualRowPoolError> {
-        self.validate_window(tree, store, &prepared)?;
+        let result = self
+            .validate_window(tree, store, &prepared)
+            .and_then(|()| self.publish_staged_window((tree, store), &mut prepared));
+        self.recycle_window_changes(prepared.changes);
+        result
+    }
+
+    fn recycle_window_changes(&mut self, mut changes: WindowChanges<K>) {
+        if changes.slots.capacity() >= self.window_changes.slots.capacity()
+            && changes.retiring.capacity() >= self.window_changes.retiring.capacity()
+            && changes.parked.capacity() >= self.window_changes.parked.capacity()
+        {
+            changes.slots.clear();
+            changes.retiring.clear();
+            changes.parked.clear();
+            self.window_changes = changes;
+        }
+    }
+
+    fn publish_staged_window(
+        &mut self,
+        (tree, store): (&mut UiTree, &mut DataStore),
+        prepared: &mut PreparedRowWindow<K>,
+    ) -> Result<(), VirtualRowPoolError> {
         let PreparedRowWindow {
             owner,
             batch: _,
             pool: _,
-            changes,
-            retiring,
-            parked,
+            changes:
+                WindowChanges {
+                    slots: changes,
+                    retiring,
+                    parked,
+                },
         } = prepared;
         let container = owner.container;
-        self.owner = Some(owner);
-        for &index in &retiring {
+        self.owner = Some(*owner);
+        for &index in retiring.iter() {
             let slot = &mut self.slots[index];
             // Keep host-configured focus constraints through parking and occupant retirement.
             slot.focus_policies = slot
@@ -1363,7 +1460,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                 .iter()
                 .flat_map(|&index| self.slots[index].defaults.iter().map(|(path, _)| *path)),
         );
-        for index in retiring {
+        for &index in retiring.iter() {
             let slot = &mut self.slots[index];
             let root = slot.mount.root();
             slot.epoch = tree
@@ -1376,7 +1473,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         }
 
         self.window_scratch.ordered.clear();
-        for change in changes {
+        for change in changes.drain(..) {
             let index = match change {
                 SlotChange::New(slot) => self.publish_new_slot(tree, store, container, *slot)?,
                 SlotChange::Existing {
@@ -1404,11 +1501,11 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             };
             self.window_scratch.ordered.push(index);
         }
-        for &index in &parked {
+        for &index in parked.iter() {
             let slot = &self.slots[index];
             set_visible(tree, slot.mount.root(), false)?;
         }
-        self.reorder_resident_slots(tree, container, parked)
+        self.reorder_resident_slots(tree, container, parked.iter().copied())
     }
 
     fn reorder_resident_slots(

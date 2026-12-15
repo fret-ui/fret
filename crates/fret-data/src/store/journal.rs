@@ -835,12 +835,20 @@ impl DataStore {
         &mut self,
         edit: impl FnOnce(&mut Self) -> Result<T, SettlementOutcome>,
     ) -> Result<T, SettlementOutcome> {
+        self.admit_source_write(SettlementOutcome::Retired, edit)
+    }
+
+    pub(crate) fn admit_source_write<T, E>(
+        &mut self,
+        retired: E,
+        edit: impl FnOnce(&mut Self) -> Result<T, E>,
+    ) -> Result<T, E> {
         self.reap_dropped_mounts();
         let parent = self.journal.take();
         self.journal = Some(self.checkpoint(MountToken::default()));
         let result = edit(self);
         let Some(mut checkpoint) = mem::replace(&mut self.journal, parent) else {
-            return Err(SettlementOutcome::Retired);
+            return Err(retired);
         };
         if result.is_err() {
             self.rollback_checkpoint(checkpoint);
@@ -868,10 +876,9 @@ impl DataStore {
             self.recycle_bundle_changes(checkpoint.bundle_changes);
             self.recycle_touched_paths(checkpoint.touched);
         } else {
-            for (path, (old, changed)) in self.checkpoint_notifications(&checkpoint) {
+            for (path, (old, changed)) in self.finish_mount_preparation(checkpoint) {
                 self.notify(path, Some(&old), changed);
             }
-            self.commit_checkpoint(checkpoint);
         }
         result
     }
