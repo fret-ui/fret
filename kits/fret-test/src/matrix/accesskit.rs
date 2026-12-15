@@ -138,6 +138,7 @@ fn append_announcements(
     let mut nodes = Vec::with_capacity(messages.len());
     for message in messages {
         let (role, live) = match message.priority {
+            LiveRegion::Off => continue,
             LiveRegion::Polite => (Role::Status, Live::Polite),
             LiveRegion::Assertive => (Role::Alert, Live::Assertive),
         };
