@@ -22,6 +22,27 @@ pub struct ActionContext<'a> {
     commands: &'a mut Vec<HostCommand>,
 }
 
+/// Disjoint borrows of the services available to an action handler.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct ActionContextParts<'a> {
+    pub ui: &'a mut HostedSurface,
+    pub text: &'a mut TextLayoutCache,
+    pub clipboard: &'a mut ClipboardService,
+    pub textures: &'a mut TextureUploads,
+    pub commands: ActionCommands<'a>,
+}
+
+/// Appends commands to be executed after action delivery.
+#[derive(Debug)]
+pub struct ActionCommands<'a>(&'a mut Vec<HostCommand>);
+
+impl ActionCommands<'_> {
+    pub fn push(&mut self, command: HostCommand) {
+        self.0.push(command);
+    }
+}
+
 impl fmt::Debug for ActionContext<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ActionContext")
@@ -62,6 +83,25 @@ impl<'a> ActionContext<'a> {
     /// Borrows the session text cache shared by all panes.
     pub fn text(&mut self) -> &mut TextLayoutCache {
         self.text
+    }
+
+    /// Borrows the surface and session services together for the current action.
+    pub fn parts_mut(&mut self) -> ActionContextParts<'_> {
+        let Self {
+            surface: _,
+            ui,
+            text,
+            clipboard,
+            textures,
+            commands,
+        } = self;
+        ActionContextParts {
+            ui,
+            text,
+            clipboard,
+            textures,
+            commands: ActionCommands(commands),
+        }
     }
 
     pub fn command(&mut self, command: HostCommand) {
@@ -327,6 +367,55 @@ mod tests {
     use fret_core::{NodeKind, NodeStyle, UiTree};
 
     use super::*;
+
+    #[test]
+    fn action_context_splits_surface_and_session_services() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+        let mut text = TextLayoutCache::new();
+        let mut clipboard = ClipboardService::default();
+        let mut textures = TextureUploads::default();
+        let mut queue = vec![HostCommand::Redraw(SurfaceId::ROOT)];
+        let mut ctx = ActionContext::new(
+            SurfaceId::ROOT,
+            &mut ui,
+            &mut textures,
+            &mut clipboard,
+            &mut text,
+            &mut queue,
+        );
+        let ActionContextParts {
+            ui,
+            text,
+            clipboard,
+            textures,
+            mut commands,
+        } = ctx.parts_mut();
+        ui.layout(
+            fret_render::UiSurface::ScreenOverlay {
+                width: 32.0,
+                height: 24.0,
+                scale_factor: 1.0,
+            },
+            text,
+        )
+        .unwrap();
+        assert!(matches!(
+            clipboard.read_preferred(&[], 0),
+            Err(crate::ClipboardError::ContentUnavailable)
+        ));
+        textures
+            .upload_rgba8(fret_render::TextureId(1), 1, 1, &[255; 4])
+            .unwrap();
+        commands.push(HostCommand::Exit);
+        assert!(ui.tree.visual_bounds(root).is_some());
+        assert_eq!(textures.revision(), 1);
+        assert!(matches!(
+            queue.as_slice(),
+            [HostCommand::Redraw(SurfaceId::ROOT), HostCommand::Exit]
+        ));
+    }
 
     #[test]
     fn builder_installs_hooks_and_per_surface_gear_before_startup() {

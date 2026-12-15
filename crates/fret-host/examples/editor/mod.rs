@@ -861,6 +861,7 @@ enum SmokeMode {
 struct SmokeRun {
     mode: SmokeMode,
     step: Rc<Cell<Smoke>>,
+    timer_error: Rc<Cell<Option<std::io::Error>>>,
     popup_fallback: Option<NodeId>,
     console_root: NodeId,
     console_glyphs: bool,
@@ -909,15 +910,49 @@ fn dropping_smoke_timer_cancels_and_joins_it() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn smoke_timer_start_failure_requests_exit_and_keeps_the_spawn_error() {
+    let smoke = SmokeRun::new(SmokeMode::Commands, NodeId::default(), None);
+    let observer = smoke.clone();
+    let exit_requested = Cell::new(false);
+    let timer = smoke.handle_timer_start(Err(std::io::Error::other("thread unavailable")), || {
+        exit_requested.set(true);
+    });
+    assert!(timer.is_none());
+    assert!(exit_requested.get());
+    assert_eq!(observer.step.get(), Smoke::Failed);
+    assert_eq!(
+        observer.timer_error.take().unwrap().to_string(),
+        "thread unavailable"
+    );
+}
+
 impl SmokeRun {
     fn new(mode: SmokeMode, console_root: NodeId, popup_fallback: Option<NodeId>) -> Self {
         Self {
             mode,
             step: Rc::new(Cell::new(Smoke::Scene)),
+            timer_error: Rc::new(Cell::new(None)),
             popup_fallback,
             console_root,
             console_glyphs: false,
             saw_drag_preview: false,
+        }
+    }
+
+    fn handle_timer_start(
+        &self,
+        timer: std::io::Result<SmokeTimer>,
+        request_exit: impl FnOnce(),
+    ) -> Option<SmokeTimer> {
+        match timer {
+            Ok(timer) => Some(timer),
+            Err(error) => {
+                self.step.set(Smoke::Failed);
+                self.timer_error.set(Some(error));
+                request_exit();
+                None
+            }
         }
     }
 
@@ -1302,7 +1337,7 @@ impl HostApp for Editor {
                     document,
                     ..
                 } = self.workspace.as_mut();
-                inspector.retire_closed_color(runtime.frame.tree, runtime.frame.store);
+                inspector.retire_closed_color(runtime.frame.tree, runtime.frame.store)?;
                 if !runtime.is_layout_feedback() {
                     report(assets.sync(
                         runtime.frame.tree,
@@ -1320,7 +1355,7 @@ impl HostApp for Editor {
                     return Ok(());
                 }
                 report(hierarchy.project(runtime.frame.tree, &document.targets.objects));
-                inspector.retire_closed_color(runtime.frame.tree, runtime.frame.store);
+                inspector.retire_closed_color(runtime.frame.tree, runtime.frame.store)?;
                 report(diagnostics.sync(
                     runtime.frame.tree,
                     runtime.frame.store,
@@ -1346,9 +1381,13 @@ impl HostApp for Editor {
                 20
             };
             drop(self.smoke_timer.take());
-            self.smoke_timer = report(SmokeTimer::start(Duration::from_secs(seconds), move || {
+            let timeout_proxy = proxy.clone();
+            let timer = SmokeTimer::start(Duration::from_secs(seconds), move || {
+                let _ = timeout_proxy.send_event(HostEvent::Commands(vec![HostCommand::Exit]));
+            });
+            self.smoke_timer = smoke.handle_timer_start(timer, || {
                 let _ = proxy.send_event(HostEvent::Commands(vec![HostCommand::Exit]));
-            }));
+            });
         }
     }
 
@@ -2063,7 +2102,11 @@ pub(super) fn run() -> Result<()> {
     editor.dock_items = Some(items);
     let smoke = mode.map(|mode| SmokeRun::new(mode, console_root, popup_fallback));
     editor.smoke = smoke.clone();
-    host.run(*editor)?;
+    let host_result = host.run(*editor);
+    if let Some(error) = smoke.as_ref().and_then(|smoke| smoke.timer_error.take()) {
+        return Err(error.into());
+    }
+    host_result?;
     if let Some(smoke) = smoke {
         let step = smoke.step.get();
         if step != Smoke::Complete {
