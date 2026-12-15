@@ -222,7 +222,7 @@ impl SecretScratch {
 
     /// Creates a scratch buffer initialized with a copy of `text`.
     #[must_use]
-    pub fn from_str(text: &str) -> Self {
+    pub fn from_slice(text: &str) -> Self {
         let mut out = Self::with_capacity(text.len());
         out.push_str(text);
         out

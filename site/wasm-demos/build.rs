@@ -170,23 +170,30 @@ fn studio_scene() -> String {
     source.replace("            drag: None,\n", "");
     source.take_before("    pub fn input(", "    pub fn orbit(&mut self");
     source.take_before("#[cfg(test)]\n#[test]", "pub(super) struct SceneGpu {");
-    source.take_before("pub(super) const SV_MATERIAL", "const SHADER:");
-    source.replace(", MaterialId, QUAD_SHADER_PRELUDE", "");
     source.replace(
-        "ExternalTextureDesc, MaterialDesc, PassTargetKey, WgpuUiRenderer",
-        "ExternalTextureDesc, WgpuUiRenderer",
+        "    fn attachments(\n        device: &wgpu::Device,\n        renderer: &mut WgpuUiRenderer,\n        extent: [u32; 2],\n        replace: bool,\n    ) -> (wgpu::TextureView, wgpu::TextureView) {",
+        "    async fn attachments(\n        device: &wgpu::Device,\n        renderer: &mut WgpuUiRenderer,\n        extent: [u32; 2],\n        replace: bool,\n    ) -> Result<(wgpu::TextureView, wgpu::TextureView), fret_wgpu::RenderError> {",
     );
     source.replace(
-        "pub fn new(device: &wgpu::Device, renderer: &mut WgpuUiRenderer) -> Self",
-        "pub async fn new(device: &wgpu::Device, renderer: &mut WgpuUiRenderer) -> Result<Self, fret_wgpu::RenderError>",
+        "            renderer\n                .register_external_texture(TEXTURE, descriptor)\n                .expect(\"register scene texture\");",
+        "            renderer\n                .register_external_texture_async(TEXTURE, descriptor)\n                .await?;",
     );
     source.replace(
-        ".register_external_texture(TEXTURE, descriptor)\n            .expect(\"register the editor scene color texture\");",
-        ".register_external_texture_async(TEXTURE, descriptor).await?;",
+        "        (view, depth)\n    }",
+        "        Ok((view, depth))\n    }",
+    );
+    source.take_before("    pub fn resize(", "    pub fn new(");
+    source.replace(
+        "pub fn new(device: &wgpu::Device, renderer: &mut WgpuUiRenderer, extent: [u32; 2]) -> Self {",
+        "pub async fn new(device: &wgpu::Device, renderer: &mut WgpuUiRenderer, extent: [u32; 2]) -> Result<Self, fret_wgpu::RenderError> {",
     );
     source.replace(
-        "        Self {\n            pipeline,",
-        "        Ok(Self {\n            pipeline,",
+        "let (view, depth) = Self::attachments(device, renderer, extent, false);",
+        "let (view, depth) = Self::attachments(device, renderer, extent, false).await?;",
+    );
+    source.replace(
+        "        Self {\n            extent,\n            pipeline,",
+        "        Ok(Self {\n            extent,\n            pipeline,",
     );
     source.replace(
         "            depth,\n        }",

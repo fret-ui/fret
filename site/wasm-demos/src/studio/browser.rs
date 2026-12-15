@@ -25,6 +25,7 @@ mod gpu_canvas;
 // The shared document can also record native hierarchy edits. Browser rows are selection-only.
 mod lists {
     pub(super) enum TreeReparent {}
+    pub(super) enum DeletedRows {}
 }
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -329,7 +330,7 @@ impl StudioWorkbench {
         };
         let changed = self
             .document
-            .replay(direction, |edit| match *edit {})
+            .replay(direction, |_edit| Ok(()))
             .map_err(error)?;
         if changed {
             self.refresh();
@@ -413,15 +414,17 @@ pub struct StudioViewport {
     last: Option<u32>,
 }
 
+const VIEWPORT_EXTENT: [u32; 2] = [768, 512];
+
 #[wasm_bindgen]
 impl StudioViewport {
     pub async fn create(canvas: HtmlCanvasElement) -> std::result::Result<StudioViewport, JsError> {
-        let output = GpuCanvas::create(canvas, scene::EXTENT).await?;
+        let output = GpuCanvas::create(canvas, VIEWPORT_EXTENT).await?;
         let validation = output
             .device
             .push_error_scope(wgpu::ErrorFilter::Validation);
         let mut renderer = WgpuUiRenderer::new(&output.device, &output.adapter).map_err(error)?;
-        let scene = scene::SceneGpu::new(&output.device, &mut renderer)
+        let scene = scene::SceneGpu::new(&output.device, &mut renderer, VIEWPORT_EXTENT)
             .await
             .map_err(error)?;
         let pass = renderer.create_pass_state();
@@ -430,7 +433,7 @@ impl StudioViewport {
         }
         let target = PassTargetKey::new(output.format);
         let mut list = DrawList::new();
-        let [width, height] = scene::EXTENT.map(|value| value as f32);
+        let [width, height] = VIEWPORT_EXTENT.map(|value| value as f32);
         list.push_external_texture(
             Rect::new(0.0, 0.0, width, height),
             scene::TEXTURE,
@@ -454,7 +457,7 @@ impl StudioViewport {
         if self.last == Some(app.revision) {
             return Ok(true);
         }
-        let [width, height] = scene::EXTENT.map(|value| value as f32);
+        let [width, height] = VIEWPORT_EXTENT.map(|value| value as f32);
         let surface = UiSurface::ScreenOverlay {
             width,
             height,
@@ -497,7 +500,10 @@ impl StudioViewport {
                     ..Default::default()
                 });
                 self.renderer
-                    .render_screen(&self.pass, &mut UiRenderPass::new(&mut pass, scene::EXTENT))
+                    .render_screen(
+                        &self.pass,
+                        &mut UiRenderPass::new(&mut pass, VIEWPORT_EXTENT),
+                    )
                     .map_err(error)?;
             }
             self.output.queue.submit([encoder.finish()]);

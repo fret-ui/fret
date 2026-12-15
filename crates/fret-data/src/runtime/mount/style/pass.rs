@@ -1759,7 +1759,7 @@ impl<'a> Projection<'a> {
                                 .and_then(|text| text.resolve(tree, bundle.text_bytes()))
                             {
                                 *staged = Some(StagedEditorText::Secret(
-                                    fret_core::runtime::SecretScratch::from_str(resolved),
+                                    fret_core::runtime::SecretScratch::from_slice(resolved),
                                 ));
                             }
                             Ok::<(), BundleError>(())

@@ -1649,13 +1649,16 @@ mod tests {
         let raw = ops(&output, 0, BundleRole::App)?;
         let codes = opcodes(raw);
         assert_eq!(
-            &codes[..4],
-            &[
-                OP_CONST_SCALAR,
-                OP_RICH_SPAN,
-                OP_RICH_SPAN,
-                OP_BUILD_RICH_TEXT
-            ]
+            codes.get(..4),
+            Some(
+                [
+                    OP_CONST_SCALAR,
+                    OP_RICH_SPAN,
+                    OP_RICH_SPAN,
+                    OP_BUILD_RICH_TEXT
+                ]
+                .as_slice()
+            )
         );
         assert_eq!(codes.last(), Some(&OP_BUILD_RICH_TEXT));
         assert_eq!(
