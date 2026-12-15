@@ -693,7 +693,15 @@ impl PaintOverlay for CanvasEditors {
         );
         out.push(DrawCmd::PushClip(ClipShape::rect(inner)));
         match pane {
-            Pane::Curve => self.paint_curve(bounds, &style, context.opacity),
+            Pane::Curve => {
+                // StudioCanvas paints the input surface behind its transparent render slot.
+                let surface = tree.parent(context.node).and_then(|id| tree.style(id));
+                let background = match surface {
+                    Some(parent) if style.background.a == 0.0 => parent.background,
+                    _ => style.background,
+                };
+                self.paint_curve(bounds, background, style.border_color, context.opacity);
+            }
             Pane::Gradient => self.paint_ramp(bounds, &style, context.opacity, out),
         }
         self.painter.emit_draw_list(out, 0.35);
@@ -701,15 +709,25 @@ impl PaintOverlay for CanvasEditors {
     }
 }
 
+fn curve_ink(background: Color) -> Color {
+    // Choose the higher WCAG contrast using the renderer's linear RGB channels.
+    let luminance = 0.2126 * background.r + 0.7152 * background.g + 0.0722 * background.b;
+    if luminance < 0.179 {
+        Color::WHITE
+    } else {
+        Color::BLACK
+    }
+}
+
 impl CanvasEditors {
-    fn paint_curve(&mut self, bounds: Rect, style: &NodeStyle, opacity: f32) {
+    fn paint_curve(&mut self, bounds: Rect, background: Color, border: Color, opacity: f32) {
         self.view.resize(bounds);
         let origin = [bounds.x, bounds.y];
         let point = |data| translate(self.view.point(data), origin);
         let plot = self.view.plot;
         let zoom = self.view.panner.zoom() as f32;
-        let ink = style.text_color.modulate_alpha(opacity);
-        let neutral = style.border_color.modulate_alpha(opacity);
+        let ink = curve_ink(background).modulate_alpha(opacity);
+        let neutral = border.modulate_alpha(opacity);
         self.painter.push(CanvasCmd::Grid {
             rect: plot.translated(origin),
             spacing_x: plot.width * zoom / 4.0,
@@ -728,7 +746,7 @@ impl CanvasEditors {
                     p1,
                     p2,
                     p3,
-                    stroke_width: 2.0,
+                    stroke_width: 3.0,
                     color: ink,
                 });
             }
@@ -747,12 +765,12 @@ impl CanvasEditors {
             {
                 if let Some(handle) = handle {
                     let center = point(handle);
-                    line(&mut self.painter, [base, center], ink.modulate_alpha(0.7));
+                    line(&mut self.painter, [base, center], ink);
                     marker(
                         &mut self.painter,
                         center,
-                        3.0,
-                        style.background.modulate_alpha(opacity),
+                        3.5,
+                        background.modulate_alpha(opacity),
                         ink,
                         selected == CurvePoint::Handle(key.id, side),
                     );
@@ -766,8 +784,8 @@ impl CanvasEditors {
             marker(
                 &mut self.painter,
                 point(key.position.map(f64::from)),
-                4.0,
-                style.background.modulate_alpha(opacity),
+                4.5,
+                background.modulate_alpha(opacity),
                 ink,
                 selected,
             );
@@ -1289,6 +1307,16 @@ mod tests {
         let redo = scene.canvas.gradient_history.redo_entry().unwrap();
         assert_eq!(redo.commands()[0].after, accepted);
         assert!(scene.tree.pointer_capture(PointerId::Mouse).is_none());
+    }
+
+    #[test]
+    fn curve_stroke_meets_contrast_across_canvas_luminances() {
+        for level in 0..=1000 {
+            let y = level as f32 / 1000.0;
+            let ink = curve_ink(Color::from_linear(y, y, y, 1.0));
+            let contrast = (ink.r.max(y) + 0.05) / (ink.r.min(y) + 0.05);
+            assert!(contrast >= 4.5, "{y}: {contrast}");
+        }
     }
 
     #[test]

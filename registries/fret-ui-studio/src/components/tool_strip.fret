@@ -21,6 +21,7 @@ skin ToolItemSkin(selected: Bool = false) {
     radius: $StudioTokens.radius.xs
     bg: $StudioTokens.surface.frame
     color: $StudioTokens.text.secondary
+    @transition(prop: .bg, duration: 90ms, curve: .ease_out)
     when selected {
         bg: $StudioTokens.accent.subtle
         color: $StudioTokens.accent.text
@@ -40,7 +41,11 @@ component ToolCaption(item: ToolItem) {
     }
     text(item.label, truncate: true, selectable: false)
     if let shortcut = item.shortcut {
-        text(shortcut, color: $StudioTokens.text.muted, selectable: false)
+        text(
+            shortcut,
+            color: item.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.muted,
+            selectable: false,
+        )
     }
 }
 
@@ -102,9 +107,11 @@ export component ToolStrip(
                 as export part tools: Skin<Layout> {
                 for item in tools key item.id {
                     let selected = item.id == active_key
-                    if let checked = item.checked {
-                        ToolToggle(item: item, selected: exclusive ? selected : checked)
-                            as part item {
+                    if exclusive || item.checked != null {
+                        ToolToggle(
+                            item: item,
+                            selected: exclusive ? selected : item.checked == true,
+                        ) as part item {
                             on activate => emit self::activate(item.id)
                         }
                     } else {
@@ -121,9 +128,11 @@ export component ToolStrip(
                     as export part tools: Skin<Layout> {
                     for item in tools key item.id {
                         let selected = item.id == active_key
-                        if let checked = item.checked {
-                            ToolToggle(item: item, selected: exclusive ? selected : checked)
-                                as part item {
+                        if exclusive || item.checked != null {
+                            ToolToggle(
+                                item: item,
+                                selected: exclusive ? selected : item.checked == true,
+                            ) as part item {
                                 on activate => emit self::activate(item.id)
                             }
                         } else {

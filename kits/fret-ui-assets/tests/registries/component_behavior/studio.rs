@@ -761,3 +761,278 @@ fn studio_palette_launcher_focus_and_result_highlight_paint_independently() {
         palette("$accent.subtle")
     );
 }
+
+#[test]
+fn studio_scrub_bar_and_checkbox_ink_are_visible_in_each_palette() {
+    for theme in ["dark", "light", "high-contrast"] {
+        let mut ui = mount(
+            "studio",
+            theme,
+            r#"import "@fret_ui/studio""#,
+            r#"
+ScrubNumber(label: "X", value: 0.5, min: 0.0, max: 1.0)
+WorkbenchInspector(model: {groups: [{id: 1u64, label: "Display", fields: [
+    {id: 2u64, label: "Visible", value: .Boolean(true)},
+    {id: 3u64, label: "Mixed visibility", value: .Boolean(null)},
+]}]})
+"#,
+            DataStore::new(),
+        );
+        ui.pump_until_settled().unwrap();
+        let fill = part(&ui, "fill");
+        let stack = ui.tree.parent(fill).unwrap();
+        assert_eq!(ui.tree.children(stack).last(), Some(&fill));
+        let bar = ui.tree.bounds(fill).unwrap();
+        let track = ui.tree.bounds(stack).unwrap();
+        assert_eq!(bar.height, 2.0);
+        assert!((bar.width - track.width * 0.5).abs() <= 1.0);
+        assert_eq!(bar.y + bar.height, track.y + track.height);
+        for name in ["Visible", "Mixed visibility"] {
+            let checkbox = only(
+                &ui,
+                Finder::Label(name).and(Finder::Role(SemanticsRole::CheckBox)),
+            );
+            let mark = ui.tree.children(checkbox)[0];
+            let ink = ui.tree.node_foreground(mark);
+            let surface = ui.tree.style(checkbox).unwrap().background;
+            let minimum = if theme == "high-contrast" { 7.0 } else { 4.5 };
+            assert!(
+                contrast_over(ink, surface) >= minimum,
+                "{name} in {theme}: {ink:?} over {surface:?}"
+            );
+        }
+        crate::craft_harness::capture_fixture(&mut ui, &format!("studio-ink-{theme}.png"));
+    }
+}
+
+#[test]
+fn studio_inline_disclosure_and_touch_keyframe_emit_once() {
+    let mut ui = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+action expand_branch(RowKey)
+action add_key()"#,
+        r#"
+TreeOutliner(items: [{id: 17u64, branch: true, label: "Parent"}]) {
+    on expand(key) => emit expand_branch(key)
+}
+PropertyRow(label: "Scale", can_keyframe: true) @theme(apply: touch) {
+    on keyframe => emit add_key()
+    fill control { text("100%") }
+}
+"#,
+        DataStore::new(),
+    );
+    ui.pump_until_settled().unwrap();
+    let trigger = part(&ui, "trigger");
+    let action = only(&ui, Finder::Label("Keyframe Scale"));
+    assert!(ui.tree.bounds(action).unwrap().height >= 44.0);
+    for (node, name, payload) in [
+        (trigger, "expand_branch", Some(UiValue::U64(17))),
+        (action, "add_key", None),
+    ] {
+        let point = center(&ui, node);
+        let overlay = ui.tree.parent(node).unwrap();
+        assert_eq!(ui.tree.style(overlay).unwrap().opacity, 1.0, "{name}");
+        assert_eq!(ui.tree.hit_test(ui.root(), point), Some(node), "{name}");
+        for phase in [
+            PointerPhase::Down(PointerButton::Primary),
+            PointerPhase::Up(PointerButton::Primary),
+        ] {
+            ui.dispatch(phase.at(PointerId::Touch(1), point));
+        }
+        let actions = ui.take_output().actions;
+        let matches = actions.iter().filter(|event| matches!(event,
+            UiAction::Trigger {action, payload: value, ..} if ui.store.action_interner().resolve(*action) == Some(name) && *value == payload
+        )).count();
+        assert_eq!(matches, 1, "{name}: {actions:?}");
+    }
+}
+
+#[test]
+fn studio_menu_toggles_select_once_per_activation() {
+    for kind in [".Checkbox", ".Radio"] {
+        for checked in ["null", "false"] {
+            let body = format!(
+                r#"
+MenuBar(menus: [{{id: 1u64, label: "View", items: [
+    {{id: 2u64, label: "Grid", kind: {kind}, checked: {checked}}},
+]}}]) {{ on select(id) => emit select_menu(id) }}
+"#
+            );
+            for code in [None, Some(KeyCode::Enter), Some(KeyCode::Space)] {
+                let mut ui = mount(
+                    "studio",
+                    "dark",
+                    r#"import "@fret_ui/studio"
+action select_menu(RowKey)"#,
+                    &body,
+                    DataStore::new(),
+                );
+                ui.pump_until_settled().unwrap();
+                ui.click(
+                    &Finder::Label("View").and(Finder::Role(SemanticsRole::MenuItem)),
+                    true,
+                )
+                .unwrap();
+                ui.pump_until_settled().unwrap();
+                if let Some(code) = code.clone() {
+                    key(&mut ui, code);
+                } else {
+                    let role = if kind == ".Radio" {
+                        SemanticsRole::MenuItemRadio
+                    } else {
+                        SemanticsRole::MenuItemCheckBox
+                    };
+                    ui.click(&Finder::Role(role), true).unwrap();
+                }
+                let actions = ui.take_output().actions;
+                assert!(
+                    matches!(actions.as_slice(), [UiAction::Trigger {action, payload: Some(UiValue::U64(2)), ..}] if ui.store.action_interner().resolve(*action) == Some("select_menu")),
+                    "{kind} {checked} {code:?}: {actions:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn studio_action_toggles_expose_pressed_and_dispatch_once() {
+    let mut ui = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+action activate()"#,
+        r#"
+WorkbenchOutlinerRow(item: {id: 1u64, label: "Cube"}) {
+    on lock(key) => emit activate()
+    on visibility(key) => emit activate()
+}
+ToolStrip(exclusive: true, active_key: 1u64, tools: [{id: 1u64, label: "Move", icon: null, shortcut: null, checked: null}]) {
+    on activate(key) => emit activate()
+}
+DevTools() {
+    on toggle_overlay(which) => emit activate()
+    on toggle_state(which) => emit activate()
+}
+"#,
+        DataStore::new(),
+    );
+    ui.pump_until_settled().unwrap();
+    for (name, pressed, local) in [
+        ("Hide Cube", true, false),
+        ("Lock Cube", false, false),
+        ("Move", true, false),
+        ("Box model", false, true),
+        ("Hover", false, true),
+    ] {
+        let node = only(
+            &ui,
+            Finder::Label(name).and(Finder::Role(SemanticsRole::Button)),
+        );
+        assert_eq!(
+            ui.tree.semantic_node(node).unwrap().pressed,
+            Some(pressed),
+            "{name}"
+        );
+        ui.click(&Finder::Id(node), true).unwrap();
+        let actions = ui.take_output().actions;
+        ui.pump_until_settled().unwrap();
+        assert!(
+            matches!(actions.as_slice(), [UiAction::Trigger {action,..}] if ui.store.action_interner().resolve(*action) == Some("activate")),
+            "{name}: {actions:?}"
+        );
+        assert_eq!(
+            ui.tree.semantic_node(node).unwrap().pressed,
+            Some(pressed || local),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn studio_preview_pick_closes_the_inline_picker_and_preserves_source_reference() {
+    let mut ui = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+state picker_visible: Bool = false
+action select_asset(RowKey)"#,
+        r#"
+PreviewInspector(open <=> picker_visible, inventory: {reference: "mesh/cube", options: [
+    {id: 4u64, name: "Sphere", label: "Sphere"},
+]}) { on open => set picker_visible = true
+ on pick(key) => emit select_asset(key) }
+"#,
+        DataStore::new(),
+    );
+    ui.pump_until_settled().unwrap();
+    crate::craft_harness::required_text(&ui, "mesh/cube");
+    ui.click(&Finder::Label("Choose Preview Mesh"), true)
+        .unwrap();
+    ui.pump_until_settled().unwrap();
+    let option = Finder::Label("Sphere").and(Finder::Key("asset-picker-option"));
+    ui.click(&option, true).unwrap();
+    let actions = ui.take_output().actions;
+    ui.pump_until_settled().unwrap();
+    assert!(
+        option.find(&ui.snapshot()).is_empty(),
+        "picker remained open {actions:?}"
+    );
+    assert!(
+        matches!(actions.as_slice(), [UiAction::Trigger {action, payload: Some(UiValue::U64(4)), ..}] if ui.store.action_interner().resolve(*action) == Some("select_asset")),
+        "{actions:?}"
+    );
+}
+
+#[test]
+fn studio_log_console_filters_without_counts_and_groups_visible_neighbors() {
+    let mut ui = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio""#,
+        r#"
+LogConsole(collapse: true, rows: [
+    {id: 1, message: "Ready"},
+    {id: 2, level: .Warning, message: "Stale"},
+    {id: 3, message: "Ready"},
+])
+"#,
+        DataStore::new(),
+    );
+    ui.pump_until_settled().unwrap();
+    for (name, count) in [("Show Warnings", 1), ("Show Info", 0), ("Show Info", 1)] {
+        ui.click(
+            &Finder::Label(name).and(Finder::Role(SemanticsRole::CheckBox)),
+            true,
+        )
+        .unwrap();
+        ui.pump_until_settled().unwrap();
+        assert_eq!(parts(&ui, "message").count(), count);
+        assert_eq!(
+            ui.tree.node_ids().any(|id| ui.tree.is_painted(id)
+                && ui
+                    .tree
+                    .text_content(id)
+                    .is_some_and(|text| text.as_str() == "No entries")),
+            count == 0
+        );
+        if count == 1 {
+            let viewport = ui.tree.visual_bounds(part(&ui, "viewport")).unwrap();
+            let fixture = ui.tree.bounds(ui.root()).unwrap();
+            assert!(
+                viewport.x + viewport.width <= fixture.x + fixture.width - 8.0,
+                "filtered console escaped the fixture padding: {viewport:?} in {fixture:?}"
+            );
+            let badge = ui
+                .tree
+                .visual_bounds(crate::craft_harness::required_text(&ui, "×2"))
+                .unwrap();
+            assert!(
+                badge.x + badge.width <= viewport.x + viewport.width,
+                "{badge:?} in {viewport:?}"
+            );
+        }
+    }
+}

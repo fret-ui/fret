@@ -3,6 +3,8 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
+import { StudioDensityTokens } from "../themes/density.fret"
+
 import { StudioButtonSkin, StudioSelectionSkin } from "./icon_button.fret"
 
 import { StudioPopupSkin } from "./asset_picker_popover.fret"
@@ -55,11 +57,13 @@ export struct MenuCheckRequest {
     checked: Bool
 }
 
-keyframes context_menu_exit { from { opacity: 1.0 } to { opacity: 0.0 } }
+export(package) keyframes studio_popup_enter { from { opacity: 0.65 } to { opacity: 1.0 } }
+
+export(package) keyframes studio_popup_exit { from { opacity: 1.0 } to { opacity: 0.0 } }
 
 skin MenuTriggerSkin {
     ...StudioButtonSkin
-    when .open && !.disabled {
+    when .open && !.disabled && !.pressed {
         bg: $StudioTokens.accent.subtle
         border_color: $StudioTokens.accent.text
     }
@@ -67,6 +71,7 @@ skin MenuTriggerSkin {
 
 skin MenuRowSkin(destructive: Bool = false) {
     ...StudioSelectionSkin
+    when destructive && !.disabled { color: $StudioTokens.status.danger }
     when destructive && .hover && !.selected && !.checked && !.pressed && !.disabled {
         bg: $StudioTokens.status.danger_tint
     }
@@ -84,21 +89,24 @@ component MenuCaption(
     shortcut: String? = null,
     nested: Bool = false,
     fit: Bool = false,
-    ink: Color = $StudioTokens.text.primary,
+    disabled: Bool,
+    destructive: Bool = false,
 ) {
     row(w: fit ? .fit : 1fr, align_y: .center, gap: $StudioTokens.space.sm, hit: .none) {
         if let icon = glyph {
             Icon(glyph: icon, size: 14dp, a11y: .decorative)
         }
-        text(label, w: fit ? .fit : 1fr, truncate: !fit, selectable: false, color: ink)
-            as export part label: Skin<Paint, Typography>
+        text(label, w: fit ? .fit : 1fr, truncate: !fit, selectable: false)
+            as export part label: Skin<Paint, Typography> {
+            when destructive && !disabled { color: $StudioTokens.status.danger }
+        }
         if let keys = shortcut {
             text(
                 keys,
                 direction: .ltr,
                 font_numeric: .tabular,
                 font_family: $StudioTokens.font.mono,
-                color: $StudioTokens.text.secondary,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
                 selectable: false,
             ) as export part shortcut: Skin<Paint, Typography>
         }
@@ -129,10 +137,25 @@ component CheckMenuOption(
         a11y_label: item.label,
         disabled: item.disabled,
     ) {
-        on change(value) => emit self::change(value == true)
-        on click => emit self::select(item.id)
+        on change(value) => {
+            emit self::change(value == true)
+            if item.checked != null {
+                emit self::select(item.id)
+            }
+        }
+        on click => {
+            if item.checked == null {
+                emit self::select(item.id)
+            }
+        }
         icon($Icons.check, size: 14dp, skin: MenuCheckSkin, a11y: .decorative) as part indicator
-        MenuCaption(label: item.label, glyph: item.icon, shortcut: item.shortcut)
+        MenuCaption(
+            label: item.label,
+            disabled: item.disabled,
+            destructive: item.destructive,
+            glyph: item.icon,
+            shortcut: item.shortcut,
+        )
     }
 }
 
@@ -159,8 +182,18 @@ component RadioMenuOption(
         group: item.group,
         host_owned_group: item.checked != null,
     ) {
-        on change(value) => emit self::change(value == true)
-        on click => emit self::select(item.id)
+        on change(value) => {
+            emit self::change(value == true)
+            // Changing groups also sends a false change to the previous winner.
+            if value == true && item.checked != null {
+                emit self::select(item.id)
+            }
+        }
+        on click => {
+            if item.checked == null {
+                emit self::select(item.id)
+            }
+        }
         icon(
             path: "M 12 7 A 5 5 0 1 0 12 17 A 5 5 0 1 0 12 7 Z",
             view_box: (0.0, 0.0, 24.0, 24.0),
@@ -170,7 +203,13 @@ component RadioMenuOption(
             skin: MenuCheckSkin,
             a11y: .decorative,
         ) as part indicator
-        MenuCaption(label: item.label, glyph: item.icon, shortcut: item.shortcut)
+        MenuCaption(
+            label: item.label,
+            disabled: item.disabled,
+            destructive: item.destructive,
+            glyph: item.icon,
+            shortcut: item.shortcut,
+        )
     }
 }
 
@@ -219,7 +258,8 @@ component ActionMenuOption(
             label: item.label,
             glyph: item.icon,
             shortcut: item.shortcut,
-            ink: item.disabled ? $StudioTokens.text.disabled : item.destructive ? $StudioTokens.status.danger : $StudioTokens.text.primary,
+            destructive: item.destructive,
+            disabled: item.disabled,
         )
     }
 }
@@ -276,38 +316,49 @@ component MenuFlyout(
     inout open: Bool,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Menu {
-    event open()
-    event dismiss()
-
     col(w: .fit, ...root, open <=>? open, disabled: disabled, menu_group: menu_group) {
         row(
-            w: nested ? 1fr : .fit,
+            w: nested ? 1fr : clamp($StudioDensityTokens.density.row * 2, .fit, 100vw),
             align_y: .center,
             skin: MenuTriggerSkin,
             item_key: item_key,
             a11y_label: label,
             disabled: disabled,
         ) as export part trigger: Skin<Paint> {
-            on press => emit self::open()
             slot trigger {
                 MenuCaption(
                     label: label,
                     glyph: glyph,
                     shortcut: shortcut,
                     nested: nested,
+                    disabled: disabled,
                     fit: !nested,
                 )
             }
         }
         scroll_view(
-            w: clamp(176dp, .fit, 320dp),
+            w: clamp(min(176dp, 100vw), .fit, min(320dp, 100vw)),
             h: clamp(0dp, .fit, 296dp),
             axis: .y,
             overscroll: .contain,
             skin: StudioPopupSkin,
             a11y_label: label,
-        ) as export part content: Skin<Paint> {
-            on dismiss => emit self::dismiss()
+        )
+            as export part content: Skin<Paint>
+            @animation(
+                frames: studio_popup_enter,
+                duration: 120ms,
+                track: "studio.menu.enter",
+                curve: .ease_out,
+                phase: .enter,
+            )
+            @animation(
+                frames: studio_popup_exit,
+                duration: 100ms,
+                track: "studio.menu.exit",
+                curve: .ease_in,
+                phase: .exit,
+            ) {
             slot items
         }
     }
@@ -389,6 +440,7 @@ export component Submenu(
                     label: item.label,
                     glyph: item.icon,
                     shortcut: item.shortcut,
+                    disabled: item.disabled,
                     nested: true,
                 )
             }
@@ -448,7 +500,7 @@ export component ContextMenu(
         }
         scroll_view(
             key: "context_panel",
-            w: clamp(176dp, .fit, 320dp),
+            w: clamp(min(176dp, 100vw), .fit, min(320dp, 100vw)),
             h: clamp(0dp, .fit, 296dp),
             axis: .y,
             overscroll: .contain,
@@ -458,7 +510,14 @@ export component ContextMenu(
         )
             as export part content: Skin<Paint>
             @animation(
-                frames: context_menu_exit,
+                frames: studio_popup_enter,
+                duration: 120ms,
+                track: "studio.context_menu.enter",
+                curve: .ease_out,
+                phase: .enter,
+            )
+            @animation(
+                frames: studio_popup_exit,
                 duration: 100ms,
                 track: "studio.context_menu.exit",
                 curve: .ease_in,

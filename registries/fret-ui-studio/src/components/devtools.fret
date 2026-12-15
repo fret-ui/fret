@@ -11,7 +11,7 @@ import { DataTable, StudioDataTableColumn, StudioDataTableRow } from "./data_tab
 
 import { DockTab, DockTabBar } from "./dock_tab_bar.fret"
 
-import { IconButton, StudioAction, StudioSelectionSkin } from "./icon_button.fret"
+import { IconButton, StudioAction, StudioButtonSkin, StudioSelectionSkin } from "./icon_button.fret"
 
 import { LogConsole, LogEntry } from "./log_console.fret"
 
@@ -124,6 +124,23 @@ export struct DevToolsStorePath {
 export enum DevToolsOverlay { BoxModel, Clips, Dirty, Batches }
 
 export enum DevToolsState { Hover, FocusVisible, Pressed, Disabled }
+
+component DevToolsToggle(label: String) wraps headless::Toggle {
+    event activate()
+
+    state checked: Bool = false
+    row(skin: StudioButtonSkin, align_y: .center, a11y_label: label, value <=> checked)
+        as part trigger {
+        when .checked && !.pressed {
+            bg: $StudioTokens.accent.subtle
+            when .hover { bg: $StudioTokens.surface.selected_secondary }
+            border_color: $StudioTokens.accent.primary
+            color: $StudioTokens.accent.text
+        }
+        on click => emit self::activate()
+        text(label, selectable: false)
+    }
+}
 
 struct OverlayCommand {
     id: DevToolsOverlay;
@@ -367,7 +384,7 @@ export component DevTools(
                                 a11y_label: "Inspection overlays",
                             ) {
                                 for command in overlay_commands key command.id {
-                                    StudioAction(label: command.label) {
+                                    DevToolsToggle(label: command.label) {
                                         on activate => emit self::toggle_overlay(command.id)
                                     }
                                 }
@@ -379,7 +396,7 @@ export component DevTools(
                                 a11y_label: "Preview states",
                             ) {
                                 for command in state_commands key command.id {
-                                    StudioAction(label: command.label) {
+                                    DevToolsToggle(label: command.label) {
                                         on activate => emit self::toggle_state(command.id)
                                     }
                                 }

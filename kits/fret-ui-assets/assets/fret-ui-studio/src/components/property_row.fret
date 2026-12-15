@@ -135,6 +135,7 @@ export component PropertyRow(
     let revealed_extent = (show_reset ? action_extent : 0dp) + (can_keyframe ? action_extent : 0dp)
 
     col &property(w: 1fr, h: .fit, ...root) as export part property: Skin<Paint> {
+        let show_actions = overridden || modified || keyed || $StudioDensityTokens.density.input >= 40dp
         stack(w: 1fr) @container(axis: .inline) {
             row(
                 w: 1fr,
@@ -224,11 +225,14 @@ export component PropertyRow(
                     anchor: .end,
                     w: .fit,
                     gap: $StudioTokens.space.sm,
-                    hit: overridden || keyed ? .passthrough : .none,
-                    opacity: overridden || keyed ? 1.0 : 0.0,
-                ) @visual_from(&property, .hover, .focused, .selected) {
+                    hit: show_actions ? .passthrough : .none,
+                    opacity: show_actions ? 1.0 : 0.0,
+                ) @visual_from(&property, .hover, .focused, .selected, .active) {
                     when container.w < 280dp { anchor: .bottom_end }
-                    when .hover || .focused || .selected { opacity: 1.0; hit: .passthrough }
+                    when .hover || .focused || .selected || .active {
+                        opacity: 1.0;
+                        hit: .passthrough
+                    }
                     if show_reset {
                         PropertyActionButton(
                             key: "reset",
@@ -318,7 +322,7 @@ export component ColorField(
             w: 24dp,
             h: 14dp,
             bg: swatch,
-            radius: 2px,
+            radius: $StudioTokens.radius.xs,
             border: { width: 1px, color: $StudioTokens.border.control },
             a11y: .decorative,
             hit: .none,

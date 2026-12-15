@@ -1,9 +1,7 @@
 @fret(1)
-import { StudioTokens } from "../themes/dark.fret"
+import { KeyframeState } from "./property_row.fret"
 
-import { PropertyRow } from "./property_row.fret"
-
-import { ScrubAxis, ScrubEditor, ScrubField, ScrubSettings } from "./scrub_number.fret"
+import { VectorRow } from "./vec3_row.fret"
 
 export struct Vec2 {
     x: Number = 0.0
@@ -17,187 +15,75 @@ export struct Vec4 {
     w: Number = 0.0
 }
 
-export(package) component VectorAxisField(
-    axis_label: String,
-    axis: ScrubAxis,
-    inout value: Number?,
-    inout coordinate: Number,
-    settings: ScrubSettings,
-) {
-    let accessible_name = f"{settings.label} {axis_label}"
-
-    if is_provided(value) {
-        ScrubField(
-            value <=>? value,
-            settings: settings,
-            label: axis_label,
-            axis: axis,
-            accessible_name: accessible_name,
-            scrub_group: settings.label,
-            allow_empty: true,
-        ) {
-            fill editor(relay: true) {
-                slot editor {
-                    ScrubEditor(
-                        label: accessible_name,
-                        reason: settings.reason,
-                        placeholder: settings.placeholder,
-                        compact: settings.compact,
-                    )
-                }
-            }
-        }
-    } else {
-        ScrubField(
-            value <=>? coordinate,
-            settings: settings,
-            label: axis_label,
-            axis: axis,
-            accessible_name: accessible_name,
-            scrub_group: settings.label,
-            allow_empty: false,
-        ) {
-            fill editor(relay: true) {
-                slot editor {
-                    ScrubEditor(
-                        label: accessible_name,
-                        reason: settings.reason,
-                        placeholder: settings.placeholder,
-                        compact: settings.compact,
-                    )
-                }
-            }
-        }
-    }
-}
-
-component VectorRow(
-    label: String,
-    four_axes: Bool,
-    inout x: Number?,
-    inout y: Number?,
-    inout z: Number?,
-    inout w_axis: Number?,
-    inout x_coordinate: Number,
-    inout y_coordinate: Number,
-    inout z_coordinate: Number,
-    inout w_coordinate: Number,
-    precision: Int,
-    step: Number?,
-    drag_speed: Number,
-    proportional: Bool,
-    wrap_around: Bool,
-    disabled: Bool,
-    read_only: Bool,
-    reason: String,
-    ...root: Props<Layout, Paint, A11y>,
-) {
-    let settings: ScrubSettings = {
-        label: label,
-        compact: true,
-        disabled: disabled,
-        read_only: read_only,
-        reason: reason,
-        precision: precision,
-        step: step,
-        drag_speed: drag_speed,
-        proportional: proportional,
-        wrap_around: wrap_around,
-    }
-
-    PropertyRow(label: label, disabled: disabled, read_only: read_only, reason: reason, ...root)
-        as export part vector = property: Skin<Paint> {
-        fill control {
-            flow(
-                w: 1fr,
-                h: .fit,
-                dir: .col,
-                direction: .ltr,
-                wrap: four_axes,
-                gap_x: $StudioTokens.space.xs,
-                gap_y: $StudioTokens.space.xs,
-                font_numeric: .tabular,
-            ) {
-                when container.w >= 120dp && container.w >= 7.5rem { dir: .row }
-                when four_axes {
-                    when container.w >= 120dp && container.w >= 7.5rem {
-                        gap_y: $StudioTokens.space.xs / 2
-                    }
-                }
-                VectorAxisField(
-                    axis_label: "X",
-                    axis: .X,
-                    value <=>? x,
-                    coordinate <=>? x_coordinate,
-                    settings: settings,
-                )
-                VectorAxisField(
-                    axis_label: "Y",
-                    axis: .Y,
-                    value <=>? y,
-                    coordinate <=>? y_coordinate,
-                    settings: settings,
-                )
-                if four_axes {
-                    // A full-width break keeps all four scrubbers siblings for linked edits.
-                    frame(w: 100%, h: 0dp, display: .none, hit: .none, a11y: .decorative) {
-                        when container.w >= 120dp && container.w >= 7.5rem { display: .auto }
-                        when container.w >= 240dp && container.w >= 15rem { display: .none }
-                    }
-                    VectorAxisField(
-                        axis_label: "Z",
-                        axis: .Z,
-                        value <=>? z,
-                        coordinate <=>? z_coordinate,
-                        settings: settings,
-                    )
-                    VectorAxisField(
-                        axis_label: "W",
-                        axis: .W,
-                        value <=>? w_axis,
-                        coordinate <=>? w_coordinate,
-                        settings: settings,
-                    )
-                }
-            }
-        }
-    }
-}
-
 export component Vec2Row(
     label: String = "Offset",
     inout value: Vec2,
     inout x: Number?,
     inout y: Number?,
-    precision: Int = 2,
+    min: Number? = null,
+    max: Number? = null,
+    soft_min: Number? = min,
+    soft_max: Number? = max,
     step: Number? = null,
+    precision: Int = 2,
     drag_speed: Number = 0.01,
-    proportional: Bool = false,
+    unit: String? = null,
+    inout proportional: Bool = false,
+    show_link: Bool = false,
     wrap_around: Bool = false,
-    disabled: Bool = false,
+    overridden: Bool = false,
+    keyframe_state: KeyframeState = .None,
     read_only: Bool = false,
+    disabled: Bool = false,
     reason: String = "",
+    mixed: Bool = false,
+    can_reset: Bool = false,
+    can_keyframe: Bool = false,
+    can_copy: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) {
+    event reset()
+    event keyframe()
+    event copy()
+    event toggle_proportional()
+
     state coordinates: Vec2 = {}
 
     VectorRow(
         label: label,
-        four_axes: false,
+        dimensions: 2,
         x <=>? x,
         x_coordinate <=>? value.x ?? coordinates.x,
         y <=>? y,
         y_coordinate <=>? value.y ?? coordinates.y,
-        precision: precision,
+        min: min,
+        max: max,
+        soft_min: soft_min,
+        soft_max: soft_max,
         step: step,
+        precision: precision,
         drag_speed: drag_speed,
-        proportional: proportional,
+        unit: unit,
+        proportional <=>? proportional,
+        show_link: show_link,
         wrap_around: wrap_around,
-        disabled: disabled,
+        overridden: overridden,
+        keyframe_state: keyframe_state,
         read_only: read_only,
+        disabled: disabled,
         reason: reason,
+        mixed: mixed,
+        can_reset: can_reset,
+        can_keyframe: can_keyframe,
+        can_copy: can_copy,
         ...root,
-    ) as export part vector = vector: Skin<Paint>
+    ) as export part vector = vector: Skin<Paint> {
+        export part axes = axes: Skin<Paint>
+        on reset => emit self::reset()
+        on keyframe => emit self::keyframe()
+        on copy => emit self::copy()
+        on toggle_proportional => emit self::toggle_proportional()
+    }
 }
 
 export component Vec4Row(
@@ -207,21 +93,38 @@ export component Vec4Row(
     inout y: Number?,
     inout z: Number?,
     inout w_axis: Number?,
-    precision: Int = 2,
+    min: Number? = null,
+    max: Number? = null,
+    soft_min: Number? = min,
+    soft_max: Number? = max,
     step: Number? = null,
+    precision: Int = 2,
     drag_speed: Number = 0.01,
-    proportional: Bool = false,
+    unit: String? = null,
+    inout proportional: Bool = false,
+    show_link: Bool = false,
     wrap_around: Bool = false,
-    disabled: Bool = false,
+    overridden: Bool = false,
+    keyframe_state: KeyframeState = .None,
     read_only: Bool = false,
+    disabled: Bool = false,
     reason: String = "",
+    mixed: Bool = false,
+    can_reset: Bool = false,
+    can_keyframe: Bool = false,
+    can_copy: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) {
+    event reset()
+    event keyframe()
+    event copy()
+    event toggle_proportional()
+
     state coordinates: Vec4 = {}
 
     VectorRow(
         label: label,
-        four_axes: true,
+        dimensions: 4,
         x <=>? x,
         x_coordinate <=>? value.x ?? coordinates.x,
         y <=>? y,
@@ -230,14 +133,32 @@ export component Vec4Row(
         z_coordinate <=>? value.z ?? coordinates.z,
         w_axis <=>? w_axis,
         w_coordinate <=>? value.w ?? coordinates.w,
-        precision: precision,
+        min: min,
+        max: max,
+        soft_min: soft_min,
+        soft_max: soft_max,
         step: step,
+        precision: precision,
         drag_speed: drag_speed,
-        proportional: proportional,
+        unit: unit,
+        proportional <=>? proportional,
+        show_link: show_link,
         wrap_around: wrap_around,
-        disabled: disabled,
+        overridden: overridden,
+        keyframe_state: keyframe_state,
         read_only: read_only,
+        disabled: disabled,
         reason: reason,
+        mixed: mixed,
+        can_reset: can_reset,
+        can_keyframe: can_keyframe,
+        can_copy: can_copy,
         ...root,
-    ) as export part vector = vector: Skin<Paint>
+    ) as export part vector = vector: Skin<Paint> {
+        export part axes = axes: Skin<Paint>
+        on reset => emit self::reset()
+        on keyframe => emit self::keyframe()
+        on copy => emit self::copy()
+        on toggle_proportional => emit self::toggle_proportional()
+    }
 }

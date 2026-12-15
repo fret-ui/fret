@@ -62,7 +62,7 @@ export component PreviewInspector(
                         reference: inventory.label,
                         can_clear: inventory.can_clear,
                         empty: len(inventory.options) == 0 && len(inventory.inline_items ?? []) == 0,
-                        items: windowed ? null : inventory.inline_items,
+                        items: windowed ? null : inventory.inline_items ?? [],
                     ) as export part picker = content: Skin<Paint> {
                         on open => emit self::open()
                         on dismiss => emit self::dismiss()
@@ -77,13 +77,19 @@ export component PreviewInspector(
                                         label: item.label,
                                         disabled: item.disabled,
                                     ) as part option = item {
-                                        on choose(key) => emit self::pick(key)
+                                        on choose(key) => {
+                                            emit write_intent(open, false)
+                                            emit self::pick(key)
+                                        }
                                     }
                                 }
                                 for asset in inventory.options key asset.id {
                                     AssetPickerRow(row_key: asset.id, label: asset.label)
                                         as part option = item {
-                                        on choose(key) => emit self::pick(key)
+                                        on choose(key) => {
+                                            emit write_intent(open, false)
+                                            emit self::pick(key)
+                                        }
                                     }
                                 }
                             }
@@ -93,7 +99,13 @@ export component PreviewInspector(
             }
             PropertyRow(label: "Source Mesh", read_only: true) {
                 fill control {
-                    text("Built-in", color: $StudioTokens.text.secondary, selectable: true)
+                    text(
+                        inventory.reference == "" ? "Built-in" : inventory.reference,
+                        w: .fit,
+                        overflow_wrap: .anywhere,
+                        color: $StudioTokens.text.secondary,
+                        selectable: true,
+                    )
                 }
             }
             if feedback != "" {

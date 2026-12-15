@@ -88,6 +88,30 @@ component OutlinerActionGlyph(glyph: AssetRef<Icon>, ink: Color) {
     icon(glyph, size: 12dp, anchor: .center, color: ink, a11y: .decorative, hit: .none)
 }
 
+export(package) component OutlinerActionToggle(
+    key: String,
+    label: String,
+    glyph: AssetRef<Icon>,
+    available: Bool,
+    disabled: Bool,
+    pressed: Bool,
+    ink: Color,
+) wraps headless::Toggle {
+    event activate()
+
+    stack(
+        key: key,
+        skin: OutlinerActionSkin,
+        display: available ? .auto : .none,
+        a11y_label: label,
+        disabled: disabled,
+        value: pressed,
+    ) as part trigger {
+        on change => emit self::activate()
+        OutlinerActionGlyph(glyph: glyph, ink: disabled ? $StudioTokens.text.disabled : ink)
+    }
+}
+
 export(package) component OutlinerActionButton(
     key: String,
     label: String,
@@ -118,10 +142,12 @@ component OutlinerPoolActionButton(
     available: Bool,
     disabled: Bool,
     ink: Color = $StudioTokens.text.secondary,
+    pressed: Bool = false,
 ) {
     event activate()
 
     button(
+        checked: pressed,
         key: key,
         skin: OutlinerActionSkin,
         display: available ? .auto : .none,
@@ -144,6 +170,7 @@ component OutlinerPoolActions(label: String, actions: OutlinerActions, disabled:
         glyph: actions.visible ? $Icons.eye : $Icons.eye_off,
         available: actions.can_toggle_visibility,
         disabled: disabled,
+        pressed: actions.visible,
         ink: actions.visible ? $StudioTokens.text.secondary : $StudioTokens.text.muted,
     ) {
         on activate => emit self::visibility()
@@ -153,6 +180,8 @@ component OutlinerPoolActions(label: String, actions: OutlinerActions, disabled:
         label: actions.locked ? f"Unlock {label}" : f"Lock {label}",
         glyph: actions.locked ? $Icons.lock : $Icons.unlock,
         available: actions.can_toggle_lock,
+        pressed: actions.locked,
+        ink: actions.locked ? $StudioTokens.status.warning : $StudioTokens.text.secondary,
         disabled: disabled,
     ) {
         on activate => emit self::lock()
@@ -234,7 +263,7 @@ export component TreeOutliner(
 
     let suspended = loading || empty
 
-    col(
+    col &outliner(
         w: 1fr,
         gap: $StudioTokens.space.xs,
         bg: $StudioTokens.surface.panel,
@@ -252,7 +281,7 @@ export component TreeOutliner(
             bg: $StudioTokens.surface.section,
             border_bottom_width: 1px,
             border_color: $StudioTokens.border.default,
-        ) as export part header: Skin<Paint> @visual_from(&outline, .focused) {
+        ) as export part header: Skin<Paint> @visual_from(&outliner, .focused) {
             when .focused { border_color: $StudioTokens.border.focus }
             text(
                 label,

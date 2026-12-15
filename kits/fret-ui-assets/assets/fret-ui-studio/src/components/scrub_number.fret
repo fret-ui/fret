@@ -68,6 +68,7 @@ skin ScrubHandleSkin(axis: ScrubAxis = .None, compact: Bool = false) {
     when axis == .W { color: $StudioTokens.axis.w.ink }
     when .hover && !.disabled { bg: $StudioTokens.surface.hover }
     when (.pressed || .dragging) && !.disabled { bg: $StudioTokens.surface.pressed }
+    when .disabled { color: $StudioTokens.text.disabled }
 }
 
 export(package) struct ScrubSettings {
@@ -151,15 +152,6 @@ export(package) component ScrubField<Value>(
                     }
                 }
                 stack(w: 1fr, align_y: .stretch) {
-                    if settings.soft_min != null && settings.soft_max != null {
-                        frame(
-                            h: 2px,
-                            anchor: .bottom_start,
-                            bg: $StudioTokens.scrub.fill,
-                            hit: .none,
-                            a11y: .decorative,
-                        ) as part fill {}
-                    }
                     slot editor(part: input) {
                         text_input(
                             w: 1fr,
@@ -170,6 +162,15 @@ export(package) component ScrubField<Value>(
                             a11y_description: settings.reason,
                             placeholder: settings.placeholder,
                         ) as export part input: Skin<Paint, Typography>
+                    }
+                    if settings.soft_min != null && settings.soft_max != null {
+                        frame(
+                            h: 2px,
+                            anchor: .bottom_start,
+                            bg: $StudioTokens.scrub.fill,
+                            hit: .none,
+                            a11y: .decorative,
+                        ) as part fill {}
                     }
                 }
             }

@@ -34,10 +34,10 @@ export theme studio_comfortable for StudioDensityTokens {
 
 export theme touch for StudioDensityTokens {
     density {
-        row = 32dp
-        input = 30dp
-        section = 34dp
-        chrome = 36dp
+        row = 44dp
+        input = 44dp
+        section = 44dp
+        chrome = 44dp
         status = 28dp
     }
 }

@@ -22,6 +22,7 @@ export struct OutlinerItem {
 skin OutlinerDisclosureSkin {
     radius: $StudioTokens.radius.xs
     when .hover && !.disabled { bg: $StudioTokens.surface.hover }
+    when .pressed && !.disabled { bg: $StudioTokens.surface.pressed }
     when .focus_visible { outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus } }
 }
 
@@ -63,6 +64,22 @@ skin OutlinerRowSkin(selected: Bool = false, compact: Bool = false) {
     when .disabled { color: $StudioTokens.text.disabled }
 }
 
+// Each edit session starts from the owner's latest accepted label.
+component RenameEditor(label: String, disabled: Bool) {
+    event rename(next: String)
+    state draft: String = label
+
+    text_input(
+        w: 1fr,
+        skin: StudioInputSkin,
+        value <=> draft using .change,
+        a11y_label: t("fret-ui-studio-tree-outliner-rename"),
+        disabled: disabled,
+    ) as export part input: Skin<Paint, Typography> {
+        on submit => emit self::rename(draft)
+    }
+}
+
 export component OutlinerRow(
     label: String = "Object",
     row_key: RowKey = 0u64,
@@ -78,7 +95,6 @@ export component OutlinerRow(
 ) {
     event expand(key: RowKey)
     event rename(key: RowKey, label: String)
-    state draft: String = label
 
     row(
         w: 1fr,
@@ -94,7 +110,9 @@ export component OutlinerRow(
             slot guides
         }
         if branch {
-            row(
+            button(
+                disabled: disabled,
+                aria_expanded: expanded,
                 w: compact ? 16dp : 20dp,
                 h: 1fr,
                 align_x: .center,
@@ -102,11 +120,12 @@ export component OutlinerRow(
                 skin: OutlinerDisclosureSkin,
                 a11y_label: t("fret-ui-studio-tree-outliner-toggle"),
             ) as export part trigger: Skin<Paint> {
-                on press => emit self::expand(row_key)
+                on click => emit self::expand(row_key)
                 icon(
                     expanded ? $Icons.chevron_down : $Icons.chevron_right,
                     size: compact ? 12dp : 14dp,
                     mirror_rtl: !expanded,
+                    hit: .none,
                     a11y: .decorative,
                 )
             }
@@ -125,15 +144,11 @@ export component OutlinerRow(
                 max_lines: 1,
                 selectable: false,
             ) as export part label: Skin<Paint, Typography>
-            text_input(
-                w: 1fr,
-                display: editing ? .auto : .none,
-                skin: StudioInputSkin,
-                value <=> draft using .change,
-                a11y_label: t("fret-ui-studio-tree-outliner-rename"),
-                disabled: disabled,
-            ) as export part input: Skin<Paint, Typography> {
-                on submit => emit self::rename(row_key, draft)
+            if editing {
+                RenameEditor(label: label, disabled: disabled)
+                    as export part input = input: Skin<Paint, Typography> {
+                    on rename(next) => emit self::rename(row_key, next)
+                }
             }
         }
         slot accessories
