@@ -249,7 +249,7 @@ impl ControlState {
     }
 
     pub(crate) fn writable(&self) -> bool {
-        !self.secret && self.port.writable()
+        self.value_state.writable()
     }
 
     fn accepts_value(&self, value: &UiValue) -> bool {
@@ -573,7 +573,7 @@ pub struct BaseRuntime {
     menu_pointer_focus: menus::MenuPointerFocusTable,
     delegated_menu_closes: Vec<menus::MenuSwitch>,
     range_drags: FxHashMap<PointerContact, ControlId>,
-    ranges: FxHashSet<ControlId>,
+    ranges: Vec<ControlId>,
     tree_views: FxHashSet<ControlId>,
     menu_radio_groups: FxHashMap<menus::RadioGroupId, menus::RadioGroup>,
     authored_read_only: FxHashSet<NodeId>,
@@ -605,7 +605,7 @@ impl BaseRuntime {
             .filter(|control| control.initialized)
             .map_or(WriterAuthority::ReadOnly, |control| {
                 if let Some(draft) = &control.draft {
-                    if !draft.matches_nodes(tree, control.root) || control.port.is_secret(store) {
+                    if !draft.matches_nodes(tree, control.root) || !control.can_write(store) {
                         return WriterAuthority::ReadOnly;
                     }
                     if let Some(writer) = draft.writer {
@@ -1686,7 +1686,9 @@ impl BaseRuntime {
                     );
                 }
                 Behavior::Range(_) => {
-                    self.ranges.insert(id);
+                    if let Err(index) = self.ranges.binary_search(&id) {
+                        self.ranges.insert(index, id);
+                    }
                     self.sync_range_parts(tree, id);
                 }
                 Behavior::SlotTransfer(_) => slot_transfer::SlotTransfer::reconcile(self, tree, id),
@@ -1893,8 +1895,8 @@ impl BaseRuntime {
             }
             Behavior::Range(range) => {
                 range.clear_layout(tree);
-                if !reset {
-                    self.ranges.remove(&id);
+                if !reset && let Ok(index) = self.ranges.binary_search(&id) {
+                    self.ranges.remove(index);
                 }
                 spec.metadata.reset.is_some()
             }

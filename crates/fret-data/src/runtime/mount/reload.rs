@@ -6,7 +6,7 @@ use std::{
 };
 
 use crate::patch::{AdmittedWindow, VirtualAdmission};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use smol_str::SmolStr;
 
@@ -23,6 +23,75 @@ use super::{
 
 mod scoped;
 pub(super) use scoped::ScopeScratch;
+
+/// Common publication order for cold, full and scoped structural updates.
+/// Reap only old exits, before the new closing layers enter the removal queue.
+pub(super) struct MountCommitPipeline;
+impl MountCommitPipeline {
+    pub(super) fn direction(
+        tree: &UiTree,
+        store: &DataStore,
+        root: NodeId,
+    ) -> fret_core::Direction {
+        tree.layout_direction_for(
+            root,
+            store
+                .locale_direction()
+                .unwrap_or_else(|| tree.root_direction()),
+        )
+    }
+    fn stage(mount: &MountedBundle, tree: &UiTree, store: &DataStore, staged: &mut UiTree) {
+        staged.set_reduced_motion(tree.reduced_motion());
+        staged.set_root_language(
+            Self::direction(tree, store, mount.root),
+            store
+                .catalog_locale()
+                .or_else(|| tree.root_locale())
+                .map(SmolStr::new),
+        );
+    }
+    pub(super) fn begin(mount: &mut MountedBundle, tree: &mut UiTree, store: &mut DataStore) {
+        mount.reap_exit_removals(tree, store);
+    }
+    fn has_host_children(mount: &MountedBundle, tree: &UiTree, node: NodeId) -> bool {
+        mount
+            .node_index(node)
+            .is_some_and(|i| mount.nodes[i].host_container)
+            && tree.children(node).iter().any(|&child| {
+                mount.node_index(child).is_none()
+                    && !tree.is_exiting_snapshot(child)
+                    && !mount.exit_removals.contains(&child)
+                    && !mount.row_exits.iter().any(|exit| exit.root == child)
+            })
+    }
+    pub(super) fn structure(
+        mount: &mut MountedBundle,
+        tree: &mut UiTree,
+        indices: impl IntoIterator<Item = usize>,
+    ) {
+        for index in indices {
+            mount.sync_theme_parent(index, tree);
+        }
+        let mut drag = std::mem::take(&mut mount.drag);
+        drag.retain(|&node, config| {
+            if mount.node_index(node).is_some() {
+                return true;
+            }
+            crate::patch::configuration::DragConfig::default().apply(
+                tree,
+                node,
+                config,
+                Arc::downgrade(&mount.lifetime),
+            );
+            false
+        });
+        mount.drag = drag;
+    }
+    pub(super) fn finish(mount: &mut MountedBundle, tree: &mut UiTree, store: &mut DataStore) {
+        mount.observe_focus_requests(tree, store);
+        mount.publish_motion_faults(store);
+    }
+}
 
 fn reads_lexical_direction(
     bundle: &FretBundle,
@@ -55,6 +124,8 @@ struct ReloadPlan {
     scope_parents: SmallVec<[NodeId; 4]>,
     // New-node ordinal to previous-node ordinal.
     previous: Vec<Option<usize>>,
+    next_by_old: FxHashMap<usize, usize>,
+    indices: Arc<PriorIndices>,
     retiring_roots: Vec<NodeId>,
     retiring_scopes: BTreeSet<NodeId>,
     scope_additions: usize,
@@ -588,9 +659,9 @@ impl<'a> BundleCandidate<'a> {
         };
         prepared
             .plan
-            .previous
-            .iter()
-            .position(|&prior| prior == Some(old))
+            .next_by_old
+            .get(&old)
+            .copied()
             .map(|index| self.mount().nodes[index].node)
     }
 
@@ -614,9 +685,9 @@ impl<'a> BundleCandidate<'a> {
     }
 
     pub(crate) fn property(self, store: &DataStore, staged: NodeId, name: &str) -> Option<UiValue> {
-        if self.prepared.is_some() {
+        if let Some(prepared) = self.prepared {
             self.mount()
-                .candidate_property(Some(self.current), store, staged, name)
+                .candidate_property(Some(&prepared.prior(self.current)), store, staged, name)
                 .cloned()
         } else {
             self.current
@@ -657,15 +728,6 @@ impl ReloadImpact {
         };
 
         let structure = update.and_then(PreparedBundleUpdate::structure);
-        let mut next_by_old = Vec::new();
-        if let Some(prepared) = structure {
-            next_by_old.resize(mount.nodes.len(), None);
-            for (next, &prior) in prepared.plan.previous.iter().enumerate() {
-                if let Some(prior) = prior {
-                    next_by_old[prior] = prepared.candidate.nodes.get(next);
-                }
-            }
-        }
         let recycled: FxHashSet<_> = match update {
             Some(PreparedBundleUpdate::Window(window)) => window
                 .plan
@@ -685,7 +747,11 @@ impl ReloadImpact {
             .map(|(index, node)| {
                 let old_site = (mount.instances[node.instance].owner, node.record);
                 let next_site = match structure {
-                    Some(prepared) => next_by_old[index]
+                    Some(prepared) => prepared
+                        .plan
+                        .next_by_old
+                        .get(&index)
+                        .and_then(|&next| prepared.candidate.nodes.get(next))
                         .map(|next| {
                             (
                                 prepared.candidate.instances[next.instance].owner,
@@ -998,17 +1064,35 @@ struct RecycledRow {
     roots: SmallVec<[usize; 1]>,
 }
 
-pub(super) struct PriorState<'a> {
-    mount: &'a MountedBundle,
+#[cfg(test)]
+thread_local! {
+    static GLOBAL_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SLOT_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static INDEX_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[derive(Default, Clone)]
+pub(super) struct PriorIndices {
     instances: BTreeMap<u64, Option<usize>>,
     nodes: BTreeMap<u64, Option<usize>>,
+}
+
+impl PreparedReload {
+    pub(super) fn prior<'a>(&self, mount: &'a MountedBundle) -> PriorState<'a> {
+        PriorState::borrow(mount, &self.plan.indices)
+    }
+}
+
+pub(super) struct PriorState<'a> {
+    mount: &'a MountedBundle,
+    pub(super) indices: Arc<PriorIndices>,
     pub(super) retained_output: Option<&'a RetainedOutput<'a>>,
     pub(super) controller_outputs: Option<&'a super::ControllerOutputs>,
 }
 
 pub(super) fn prior_diagnostic_path(
     next: &MountedBundle,
-    old: &MountedBundle,
+    prior: &PriorState<'_>,
     target: WriteTarget,
 ) -> Option<crate::PathId> {
     let previous = match target {
@@ -1017,36 +1101,43 @@ pub(super) fn prior_diagnostic_path(
             instance: usize::MAX,
             slot,
         } => {
-            let owner = next.rom.globals.iter().copied().find(|&owner| {
-                next.rom
-                    .survivors
-                    .iter()
-                    .any(|(&(id, ..), &value)| id == owner && value == slot)
-            })?;
-            let slot = PriorState::new(old).global_slot(next, owner, slot)?;
+            let &owner = next.rom.global_owners.get(&slot)?;
+            let slot = prior.global_slot(next, owner, slot)?;
             WriteTarget::State {
                 instance: usize::MAX,
                 slot,
             }
         }
         WriteTarget::State { instance, slot } => {
-            let (instance, slot) = PriorState::new(old).component_slot(next, instance, slot)?;
+            let (instance, slot) = prior.component_slot(next, instance, slot)?;
             WriteTarget::State { instance, slot }
         }
         WriteTarget::Backing { instance, slot } => {
-            let (instance, slot) = PriorState::new(old).backing_slot(next, instance, slot)?;
+            let (instance, slot) = prior.backing_slot(next, instance, slot)?;
             WriteTarget::Backing { instance, slot }
         }
     };
-    old.diagnostic_target_path(previous)
+    prior.mount.diagnostic_target_path(previous)
 }
 
 impl<'a> PriorState<'a> {
-    pub(super) fn new(mount: &'a MountedBundle) -> Self {
+    pub(super) fn borrow(mount: &'a MountedBundle, indices: &Arc<PriorIndices>) -> Self {
         Self {
             mount,
-            instances: unique_indices(mount.instances.iter().map(|instance| instance.identity)),
-            nodes: unique_indices(mount.nodes.iter().map(|node| node.identity)),
+            indices: Arc::clone(indices),
+            retained_output: None,
+            controller_outputs: None,
+        }
+    }
+    pub(super) fn new(mount: &'a MountedBundle) -> Self {
+        #[cfg(test)]
+        INDEX_BUILDS.with(|count| count.set(count.get() + 1));
+        Self {
+            mount,
+            indices: Arc::new(PriorIndices {
+                instances: unique_indices(mount.instances.iter().map(|instance| instance.identity)),
+                nodes: unique_indices(mount.nodes.iter().map(|node| node.identity)),
+            }),
             retained_output: None,
             controller_outputs: None,
         }
@@ -1066,30 +1157,28 @@ impl<'a> PriorState<'a> {
         }
         Self {
             mount,
-            instances,
-            nodes,
+            indices: Arc::new(PriorIndices { instances, nodes }),
             retained_output: None,
             controller_outputs: None,
         }
     }
 
     pub(super) fn forget_revoked_rows(&mut self, adapters: &VirtualAdapters) {
+        let indices = Arc::make_mut(&mut self.indices);
         for row in self.mount.revoked_virtual_rows(adapters) {
             for index in row.frames.clone() {
-                self.instances.remove(&self.mount.instances[index].identity);
+                indices
+                    .instances
+                    .remove(&self.mount.instances[index].identity);
             }
             for index in row.nodes.clone() {
-                self.nodes.remove(&self.mount.nodes[index].identity);
+                indices.nodes.remove(&self.mount.nodes[index].identity);
             }
         }
     }
 
     fn slot(&self, next: &MountedBundle, owner: u16, slot: u16, old_owner: u16) -> Option<u16> {
-        let (&(_, name, ty), _) = next
-            .rom
-            .survivors
-            .iter()
-            .find(|&(&(id, ..), &value)| id == owner && value == slot)?;
+        let (name, ty) = next.rom.survivor_keys.get(&(owner, slot))?.key;
         let &old_slot = self.mount.rom.survivors.get(&(old_owner, name, ty))?;
         compatible_slot(
             self.mount,
@@ -1110,7 +1199,7 @@ impl<'a> PriorState<'a> {
         slot: u16,
     ) -> Option<(usize, u16)> {
         let instance = &next.instances[index];
-        let index = (*self.instances.get(&instance.identity)?)?;
+        let index = (*self.indices.instances.get(&instance.identity)?)?;
         let previous = &self.mount.instances[index];
         Some((
             index,
@@ -1142,7 +1231,7 @@ impl<'a> PriorState<'a> {
         slot: u16,
     ) -> Option<(usize, u16)> {
         let instance = &next.instances[index];
-        let prior = (*self.instances.get(&instance.identity)?)?;
+        let prior = (*self.indices.instances.get(&instance.identity)?)?;
         let previous = &self.mount.instances[prior];
         let old_slot = compatible_backing(self.mount, previous.owner, next, instance.owner, slot)?;
         previous.channels.get(&old_slot).filter(|channel| {
@@ -1187,14 +1276,7 @@ impl<'a> PriorState<'a> {
     }
 
     pub(super) fn global_slot(&self, next: &MountedBundle, owner: u16, slot: u16) -> Option<u16> {
-        let mut candidates = self.mount.rom.globals.iter().filter_map(|&old| {
-            if self.mount.bundle.global_module(old) != next.bundle.global_module(owner) {
-                return None;
-            }
-            self.slot(next, owner, slot, old)
-        });
-        let previous = candidates.next()?;
-        candidates.next().is_none().then_some(previous)
+        self.mount.prior_global_slot(next, owner, slot)
     }
 
     pub(super) fn seed_globals(&self, next: &mut MountedBundle, store: &DataStore) {
@@ -1211,13 +1293,8 @@ impl<'a> PriorState<'a> {
                 }
             }
         }
-        for (&(owner, ..), &slot) in &next.rom.survivors {
-            if next.rom.globals.contains(&owner)
-                && let Some(prior) = self.global_slot(next, owner, slot)
-                && let Some(binding) = next.rom.owners[&owner]
-                    .bindings
-                    .iter()
-                    .find(|binding| binding.slot == Some(slot))
+        for (&slot, &owner) in &next.rom.global_owners {
+            if let Some(prior) = self.global_slot(next, owner, slot)
                 && let Some(value) = self
                     .retained_value(
                         store,
@@ -1225,7 +1302,7 @@ impl<'a> PriorState<'a> {
                             instance: usize::MAX,
                             slot: prior,
                         },
-                        binding.taint,
+                        next.rom.survivor_keys[&(owner, slot)].taint,
                     )
                     .or_else(|| self.mount.globals.get(&prior))
             {
@@ -1239,7 +1316,7 @@ impl<'a> PriorState<'a> {
     }
 
     pub(super) fn node(&self, next: &super::Retained) -> Option<NodeId> {
-        let index = (*self.nodes.get(&next.identity)?)?;
+        let index = (*self.indices.nodes.get(&next.identity)?)?;
         let previous = &self.mount.nodes[index];
         (previous.tag == next.tag && previous.secret == next.secret && previous.visible)
             .then_some(previous.node)
@@ -2029,9 +2106,7 @@ impl MountedBundle {
         environment: Option<crate::SurfaceEnvironment>,
     ) -> bool {
         let environment = environment.or(self.host_environment);
-        let direction = store
-            .locale_direction()
-            .unwrap_or_else(|| tree.root_direction());
+        let direction = MountCommitPipeline::direction(tree, store, self.root);
         let same_view =
             self.structure_environment == environment && self.structure_direction == direction;
         (match &self.invalidation {
@@ -2231,7 +2306,7 @@ impl MountedBundle {
         let prepared = self
             .prepare_reload(bundle, entry, store, options, tree, reconcile)
             .and_then(|(mut candidate, mut staging)| {
-                let plan = self.plan_reload(&candidate, &staging, tree, store, reconcile)?;
+                let plan = self.plan_reload(&mut candidate, &staging, tree, store, reconcile)?;
                 candidate.admit_virtual_extents(&mut staging, tree, store, |index| {
                     plan.previous[index]
                         .map(|prior| self.nodes[prior].node)
@@ -2471,10 +2546,11 @@ impl MountedBundle {
                     &Default::default(),
                 );
             }
-            Ok(())
         } else {
-            self.commit_reload(prepared, tree, store)
+            self.commit_reload(prepared, tree, store)?;
         }
+        MountCommitPipeline::finish(self, tree, store);
+        Ok(())
     }
 
     fn prepare_reload(
@@ -2522,20 +2598,8 @@ impl MountedBundle {
             ..options
         };
         let mut staging = UiTree::new();
-        staging.set_reduced_motion(tree.reduced_motion());
         store.sync_tree_language(&mut staging);
-        let root_direction = tree.root_direction();
-        let surface_direction = super::style::layout_direction(tree, self.root);
-        let direction = if surface_direction != root_direction {
-            surface_direction
-        } else {
-            store.locale_direction().unwrap_or(root_direction)
-        };
-        let locale = staging
-            .root_locale()
-            .map(SmolStr::new)
-            .or_else(|| tree.root_locale().map(SmolStr::new));
-        staging.set_root_language(direction, locale);
+        MountCommitPipeline::stage(self, tree, store, &mut staging);
         let mut candidate =
             bundle.mount_candidate(entry, &mut staging, store, options, Some((self, reconcile)))?;
         candidate.host_environment = self.host_environment;
@@ -2628,7 +2692,7 @@ impl MountedBundle {
 
     fn plan_reload(
         &self,
-        candidate: &Self,
+        candidate: &mut Self,
         staging: &UiTree,
         tree: &UiTree,
         store: &DataStore,
@@ -2656,18 +2720,10 @@ impl MountedBundle {
                         .flatten(),
                 )
         };
-        let mut old_indices = BTreeMap::new();
-        for index in affected() {
-            old_indices
-                .entry(self.nodes[index].identity)
-                .and_modify(|previous| *previous = None)
-                .or_insert(Some(index));
-        }
-        for row in self.revoked_virtual_rows(&candidate.virtual_adapters) {
-            for index in row.nodes.clone() {
-                old_indices.remove(&self.nodes[index].identity);
-            }
-        }
+        let indices = candidate.prior_indices.take().ok_or(rom::INVALID)?;
+        let prior_state = PriorState::borrow(self, &indices);
+        let old_indices = &prior_state.indices.nodes;
+        let mut next_by_old = FxHashMap::default();
         let new_indices = unique_indices(candidate.nodes.iter().map(|node| node.identity));
         let same_schemas = theme_schemas(self) == theme_schemas(candidate);
         let mut previous = Vec::with_capacity(candidate.nodes.len());
@@ -2810,6 +2866,9 @@ impl MountedBundle {
                 }
                 scopes += 1;
             }
+            if let Some(old) = prior {
+                next_by_old.insert(old, next);
+            }
             previous.push(prior);
         }
 
@@ -2853,10 +2912,15 @@ impl MountedBundle {
             {
                 continue;
             }
-            if let Some(index) = previous.iter().position(|&prior| prior == Some(owner))
+            if let Some(index) = next_by_old.get(&owner).copied()
                 && candidate.presence_property(index) == Some(property)
                 && candidate
-                    .candidate_property(Some(self), store, candidate.nodes[index].node, property)
+                    .candidate_property(
+                        Some(&prior_state),
+                        store,
+                        candidate.nodes[index].node,
+                        property,
+                    )
                     .and_then(UiValue::as_bool)
                     == Some(false)
             {
@@ -2985,6 +3049,8 @@ impl MountedBundle {
                 .collect(),
             window_nodes: window_only.then(|| self.changed_window_nodes(candidate, &previous)),
             previous,
+            next_by_old,
+            indices,
             retiring_roots,
             retiring_scopes,
             scope_additions: scopes,
@@ -3097,7 +3163,7 @@ impl MountedBundle {
         plan.reverse_exits(self, tree);
         // Reversals thaw existing snapshots here. This plan's pending removals
         // stay attached until its newly closing layers establish their snapshots.
-        self.reap_exit_removals(tree, store);
+        MountCommitPipeline::begin(self, tree, store);
         candidate.closing_layers = plan.closing_layers;
         let reset_sessions = plan.reset_sessions;
         let window_nodes = plan.window_nodes;
@@ -3233,13 +3299,7 @@ impl MountedBundle {
             order.entry(parent).or_default();
             // A slot used for Rust children has an observable lifetime even if
             // the host attached those children before its first delta drain.
-            if node.host_container
-                && tree.children(node.node).iter().any(|&child| {
-                    self.node_index(child).is_none()
-                        && !self.exit_removals.contains(&child)
-                        && !self.row_exits.iter().any(|exit| exit.root == child)
-                })
-            {
+            if MountCommitPipeline::has_host_children(self, tree, node.node) {
                 removed_host_attachments.insert(node.node);
             }
         }
@@ -3254,12 +3314,11 @@ impl MountedBundle {
                 children.iter().copied(),
             );
         }
-        for (index, node) in candidate.nodes.iter().enumerate() {
+        for node in &candidate.nodes {
             let parent = parent_of(&candidate, node);
             if tree.parent(node.node) != Some(parent) {
                 tree.append_child(parent, node.node).map_err(tree_error)?;
             }
-            candidate.sync_theme_parent(index, tree);
         }
         // Reparenting rescues retained children of obsolete containers. Retire the
         // old scopes before using the slots reserved for their replacements.
@@ -3411,19 +3470,6 @@ impl MountedBundle {
                 .or_else(|| reopened_motion.remove(&node.node));
         }
         candidate.drag = std::mem::take(&mut self.drag);
-        candidate.drag.retain(|id, config| {
-            if managed.contains(id) {
-                true
-            } else {
-                crate::patch::configuration::DragConfig::default().apply(
-                    tree,
-                    *id,
-                    config,
-                    std::sync::Arc::downgrade(&self.lifetime),
-                );
-                false
-            }
-        });
         candidate.properties = std::mem::take(&mut self.properties);
         candidate.transition_values = std::mem::take(&mut self.transition_values);
         candidate
@@ -3476,6 +3522,9 @@ impl MountedBundle {
         candidate.presence_changes.clear();
         let prune_portals = plan.replacement || !structure.is_empty();
         candidate.inherit_control_changes(self, &managed, structure, removed_host_attachments);
+        let indices = 0..candidate.nodes.len();
+        MountCommitPipeline::structure(&mut candidate, tree, indices);
+
         for (index, &prior) in plan.previous.iter().enumerate() {
             let Some(old_index) = prior else { continue };
             let next = &candidate.nodes[index];
@@ -3572,7 +3621,10 @@ impl MountedBundle {
                 tree,
                 store,
                 events,
-                super::events::EventSurvivors::reload(&previous),
+                super::events::EventSurvivors::reload(
+                    &previous,
+                    PriorState::borrow(&previous, &plan.indices),
+                ),
                 plan.reset,
                 preserved_routes.as_ref(),
             );
@@ -3590,7 +3642,10 @@ impl MountedBundle {
                 tree,
                 store,
                 events,
-                super::events::EventSurvivors::reload(&previous),
+                super::events::EventSurvivors::reload(
+                    &previous,
+                    PriorState::borrow(&previous, &plan.indices),
+                ),
                 plan.reset,
                 preserved_routes.as_ref(),
             );
@@ -3625,8 +3680,6 @@ impl MountedBundle {
         } else {
             self.reset_sessions.extend(reset_sessions);
         }
-        self.observe_focus_requests(tree, store);
-        self.publish_motion_faults(store);
         Ok(())
     }
 
@@ -3661,7 +3714,41 @@ impl MountedBundle {
             })
     }
 
-    fn same_write_target(&self, old: WriteTarget, next: &Self, new: WriteTarget) -> bool {
+    fn prior_global_slot(&self, next: &Self, owner: u16, slot: u16) -> Option<u16> {
+        #[cfg(test)]
+        GLOBAL_PROBES.with(|count| count.set(count.get() + 1));
+        let key = &next.rom.survivor_keys.get(&(owner, slot))?.key;
+        if self.bundle.same_image(&next.bundle) {
+            return Some(slot);
+        }
+        let module = next.bundle.global_module(owner)?;
+        let rom::GlobalTarget::Unique(old_owner, old_slot) =
+            *self.rom.global_targets.get(module)?.get(key)?
+        else {
+            return None;
+        };
+        if next.rom.global_targets.get(module)?.get(key)? != &rom::GlobalTarget::Unique(owner, slot)
+        {
+            return None;
+        }
+        compatible_slot(
+            self,
+            &next.bundle,
+            &next.rom,
+            old_owner,
+            owner,
+            old_slot,
+            slot,
+        )
+        .then_some(old_slot)
+    }
+
+    pub(super) fn same_write_target(
+        &self,
+        old: WriteTarget,
+        next: &Self,
+        new: WriteTarget,
+    ) -> bool {
         let (old_instance, old_slot, new_instance, new_slot) = match (old, new) {
             (WriteTarget::Extern(old), WriteTarget::Extern(new)) => return old == new,
             (
@@ -3693,34 +3780,22 @@ impl MountedBundle {
             .filter(|(left, right)| left.identity == right.identity);
         match old {
             WriteTarget::State { .. } => {
-                self.rom
-                    .survivors
-                    .iter()
-                    .any(|(&(owner, name, ty), &slot)| {
-                        let global = self.rom.globals.contains(&owner);
-                        (global || same_instance.is_some_and(|(left, _)| owner == left.owner))
-                            && slot == old_slot
-                            && next
-                                .rom
-                                .survivors
-                                .iter()
-                                .any(|(&(callee, key, tag), &target)| {
-                                    (if global {
-                                        next.rom.globals.contains(&callee)
-                                    } else {
-                                        right.is_some_and(|right| callee == right.owner)
-                                    }) && (name, ty, new_slot) == (key, tag, target)
-                                        && compatible_slot(
-                                            self,
-                                            &next.bundle,
-                                            &next.rom,
-                                            owner,
-                                            callee,
-                                            slot,
-                                            target,
-                                        )
-                                })
-                    })
+                if old_instance == usize::MAX && new_instance == usize::MAX {
+                    return next.rom.global_owners.get(&new_slot).is_some_and(|&owner| {
+                        self.prior_global_slot(next, owner, new_slot) == Some(old_slot)
+                    });
+                }
+                same_instance.is_some_and(|(left, right)| {
+                    compatible_slot(
+                        self,
+                        &next.bundle,
+                        &next.rom,
+                        left.owner,
+                        right.owner,
+                        old_slot,
+                        new_slot,
+                    )
+                })
             }
             WriteTarget::Backing { .. } => same_instance.is_some_and(|(left, right)| {
                 compatible_backing(self, left.owner, next, right.owner, new_slot) == Some(old_slot)
@@ -3806,38 +3881,22 @@ fn compatible_slot(
     old_slot: u16,
     slot: u16,
 ) -> bool {
-    let slot_type = |bundle: &FretBundle, owner: &rom::Owner, slot| {
-        owner
-            .records
-            .iter()
-            .filter(|record| record.tag == rom::STATE)
-            .find_map(|record| {
-                let binding = owner
-                    .refs(record)
-                    .find(|binding| binding.slot == Some(slot))?;
-                owner.state_type(bundle, record, binding)
-            })
-    };
-    let Some(old) = prior
-        .rom
-        .owners
-        .get(&old_owner)
-        .and_then(|owner| slot_type(&prior.bundle, owner, old_slot))
-    else {
+    let Some(old) = prior.rom.survivor_keys.get(&(old_owner, old_slot)) else {
         return false;
     };
-    let Some(new) = rom
-        .owners
-        .get(&owner)
-        .and_then(|owner| slot_type(next, owner, slot))
-    else {
+    let Some(new) = rom.survivor_keys.get(&(owner, slot)) else {
         return false;
     };
-    same_type(&prior.bundle, old, next, new)
+    #[cfg(test)]
+    SLOT_COMPARISONS.with(|count| count.set(count.get() + 1));
+    old.key == new.key && same_type(&prior.bundle, old.slot_type, next, new.slot_type)
 }
 
 fn same_type(old: &FretBundle, old_ty: u16, new: &FretBundle, new_ty: u16) -> bool {
     use fret_loader::{FIRST_NOMINAL_TYPE_ID, NULLABLE_TYPE_BIT};
+    if old_ty & !NULLABLE_TYPE_BIT < FIRST_NOMINAL_TYPE_ID {
+        return old_ty == new_ty && old.taint(old_ty) == new.taint(new_ty);
+    }
     let mut checked = BTreeSet::new();
     let mut pending = vec![(old_ty, new_ty)];
     while let Some((left, right)) = pending.pop() {
@@ -3869,4 +3928,157 @@ fn same_type(old: &FretBundle, old_ty: u16, new: &FretBundle, new_ty: u16) -> bo
         }
     }
     true
+}
+
+#[cfg(all(test, feature = "source"))]
+#[test]
+fn global_survivors_build_one_index_and_probe_linearly() {
+    use std::fmt::Write;
+    for count in [128, 256, 512] {
+        let mut source = String::from("@fret(1)\n");
+        for n in 0..count {
+            writeln!(source, "state value{n}: Int = {n}").unwrap();
+        }
+        source.push_str("export component Main(){row(value <=> value0)}");
+        let image = || FretBundle::compile_single_module(&source).unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let options = BundleMountOptions::default();
+        let mount = image()
+            .mount("Main", &mut tree, &mut store, options)
+            .unwrap();
+        assert_eq!(mount.rom.global_owners.len(), count);
+        INDEX_BUILDS.set(0);
+        GLOBAL_PROBES.set(0);
+        SLOT_COMPARISONS.set(0);
+        let next = image();
+        let prepared = mount
+            .prepare_reconciliation(
+                &next,
+                "Main",
+                (&mut tree, &mut store),
+                options,
+                BundleReconcile {
+                    replacement: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        for _ in 0..count {
+            let prior = prepared.prior(&mount);
+            assert!(Arc::ptr_eq(&prior.indices, &prepared.plan.indices));
+        }
+        assert_eq!(INDEX_BUILDS.get(), 1);
+        assert!((count..=count * 4).contains(&GLOBAL_PROBES.get()));
+        assert!((count..=count * 4).contains(&SLOT_COMPARISONS.get()));
+        mount.unmount(&mut tree, &mut store).unwrap();
+    }
+}
+
+#[cfg(all(test, feature = "source"))]
+#[test]
+fn cold_full_and_scoped_commits_publish_the_same_structure() {
+    use fret_core::{
+        Direction, NodeKind,
+        layout::{LayoutPass, ViewportMetrics},
+    };
+    let source = r#"@fret(1)
+extern readonly open: Bool
+extern readonly spacing: Duration
+keyframes pulse { from {opacity:0} to {opacity:1} }
+component Receiver() { row { slot body } }
+export component Main() { col &panel {
+    if open {
+        button &target(focusable:true,w:32px,h:16px) @focus(request: 1)
+        frame &drag(draggable:true,drag_kind:17,drag_handle:1)
+        row &animated @animation(track:"pulse",frames:pulse,duration:100ms,delay:59901ms + spacing,curve:.linear);
+        Receiver &receiver() { fill body { row &projected() } }
+        host_slot &tools(key:"slot")
+        host_slot &empty(key:"empty")
+    }
+    text("stable")
+} }
+"#;
+    let bundle = FretBundle::compile_single_module(source).unwrap();
+    for mode in ["cold", "full", "scoped"] {
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let parent = tree.spawn(NodeKind::Box, Default::default());
+        tree.layout(
+            LayoutPass::new(ViewportMetrics::new([200., 100.]))
+                .for_root(parent, fret_core::layout::RootSizing::Surface)
+                .with_direction(Direction::Rtl),
+        );
+        assert_eq!(tree.root_direction(), Direction::Ltr);
+        let open = store.path("open");
+        let spacing = store.path("spacing");
+        assert!(store.set(open, (mode == "cold").into()));
+        assert!(store.set(spacing, UiValue::F64(0.)));
+        let paths = [open, spacing];
+        let options = BundleMountOptions::default()
+            .with_extern_paths(&paths)
+            .with(|opts| opts.parent = Some(parent));
+        let mut mount = bundle
+            .mount("Main", &mut tree, &mut store, options)
+            .unwrap();
+        let change =
+            |mount: &mut MountedBundle, tree: &mut UiTree, store: &mut DataStore, open_now| {
+                assert!(store.set(open, UiValue::Bool(open_now)));
+                let prepared = mount
+                    .prepare_structure(
+                        tree,
+                        store,
+                        None,
+                        None,
+                        BundleReconcile {
+                            force: mode != "scoped",
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(prepared.plan.scoped.is_some(), mode == "scoped", "{mode}");
+                mount
+                    .publish_reconciliation(*prepared, tree, store)
+                    .unwrap();
+            };
+        if mode != "cold" {
+            change(&mut mount, &mut tree, &mut store, true);
+        }
+        assert_eq!(mount.structure_direction, Direction::Rtl, "{mode}");
+        let target = mount.named_node("target").unwrap();
+        assert!(mount.focus_observations.contains_key(&target), "{mode}");
+        assert_eq!(
+            store.evaluation_faults().animation_delay_out_of_range,
+            1,
+            "{mode}"
+        );
+        assert!(!tree.set_node_theme_parent(target, None));
+        let projected = mount.named_node("projected").unwrap();
+        let panel = mount.named_node("panel").unwrap();
+        assert_ne!(tree.parent(projected), Some(panel));
+        assert!(
+            !tree.set_node_theme_parent(projected, Some(panel)),
+            "{mode}"
+        );
+        let drag = mount.named_node("drag").unwrap();
+        assert!(mount.drag.contains_key(&drag));
+        let slot = mount.named_node("tools").unwrap();
+        let exiting = tree.spawn(NodeKind::Box, Default::default());
+        let empty = mount.named_node("empty").unwrap();
+        tree.append_child(empty, exiting).unwrap();
+        mount.exit_removals.push(exiting);
+        assert!(!MountCommitPipeline::has_host_children(
+            &mount, &tree, empty
+        ));
+        let host = tree.spawn(NodeKind::Box, Default::default());
+        tree.append_child(slot, host).unwrap();
+        assert!(MountCommitPipeline::has_host_children(&mount, &tree, slot));
+        change(&mut mount, &mut tree, &mut store, false);
+        assert!(!mount.drag.contains_key(&drag));
+        assert!(tree.kind(exiting).is_none());
+        assert!(!mount.exit_removals.contains(&exiting));
+        let removed = mount.take_control_membership().2;
+        assert!(removed.contains(&slot));
+        assert!(!removed.contains(&empty));
+    }
 }

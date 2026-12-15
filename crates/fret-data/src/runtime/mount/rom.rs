@@ -11,6 +11,7 @@ use fret_loader::{
     ROM_MOTION_TRANSITION, ROM_NODE_COMPONENT, ROM_NODE_TEXT, RomMotionTiming, RomOwnerHeader,
     RomRecordTag, RomTree, SafeBytes, SectionKind, TAINT_PUBLIC, blake3_64,
 };
+use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
 
 use crate::runtime::{FretBundle, bundle::ConstantValue};
@@ -533,6 +534,21 @@ impl Skin {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GlobalTarget {
+    Unique(u16, u16),
+    Ambiguous,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Survivor {
+    pub key: (u64, u64),
+    pub slot_type: u16,
+    pub taint: u8,
+}
+
+type GlobalIndex = FxHashMap<SmolStr, FxHashMap<(u64, u64), GlobalTarget>>;
+
 #[derive(Debug)]
 #[cfg_attr(test, derive(PartialEq))]
 pub(super) struct Templates {
@@ -540,7 +556,10 @@ pub(super) struct Templates {
     pub(super) owners: BTreeMap<u16, Owner>,
     pub(super) entries: BTreeMap<SmolStr, u16>,
     pub(super) caps: BTreeMap<(u64, u64), u8>,
-    pub(super) survivors: BTreeMap<(u16, u64, u64), u16>,
+    pub(super) survivor_keys: FxHashMap<(u16, u16), Survivor>,
+    pub(super) global_owners: FxHashMap<u16, u16>,
+    pub(super) global_targets: GlobalIndex,
+    pub(super) survivors: FxHashMap<(u16, u64, u64), u16>,
     pub(super) globals: Vec<u16>,
     pub(super) skins: BTreeMap<u32, Skin>,
     pub(super) skin_luts: u32,
@@ -603,7 +622,10 @@ impl Templates {
             owners: BTreeMap::new(),
             entries: BTreeMap::new(),
             caps: BTreeMap::new(),
-            survivors: BTreeMap::new(),
+            survivor_keys: FxHashMap::default(),
+            global_owners: FxHashMap::default(),
+            global_targets: FxHashMap::default(),
+            survivors: FxHashMap::default(),
             globals: Vec::new(),
             skins: BTreeMap::new(),
             skin_luts: 0,
@@ -658,17 +680,58 @@ impl Templates {
                     .map(|binding| binding.dag)
             });
             reader.done()?;
-            for (&(owner, _, _), &slot) in &rom.survivors {
-                let owner = rom.owners.get(&owner).ok_or(INVALID)?;
-                if !owner
-                    .records
-                    .iter()
-                    .filter(|record| record.tag == RomRecordTag::State)
-                    .flat_map(|record| owner.refs(record))
-                    .any(|binding| binding.slot == Some(slot))
-                {
+            // Walk each state record once, including component owners with many slots.
+            // Type IDs are image-local. The stable key selects a candidate, then the
+            // recorded type proves compatibility without searching either owner again.
+            let mut keys = FxHashMap::default();
+            for (&(owner, name, ty), &slot) in &rom.survivors {
+                if keys.insert((owner, slot), (name, ty)).is_some() {
                     return Err(INVALID);
                 }
+            }
+            let globals: FxHashSet<_> = rom.globals.iter().copied().collect();
+            for (&id, owner) in &rom.owners {
+                if keys.is_empty() {
+                    break;
+                }
+                for record in owner
+                    .records
+                    .iter()
+                    .filter(|r| r.tag == RomRecordTag::State)
+                {
+                    for binding in owner.refs(record) {
+                        let Some(slot) = binding.slot else { continue };
+                        let Some(key) = keys.remove(&(id, slot)) else {
+                            continue;
+                        };
+                        let slot_type = owner.state_type(bundle, record, binding).ok_or(INVALID)?;
+                        rom.survivor_keys.insert(
+                            (id, slot),
+                            Survivor {
+                                key,
+                                slot_type,
+                                taint: binding.taint,
+                            },
+                        );
+                        if !globals.contains(&id) {
+                            continue;
+                        }
+                        if rom.global_owners.insert(slot, id).is_some() {
+                            return Err(INVALID);
+                        }
+                        if let Some(module) = bundle.global_module(id) {
+                            rom.global_targets
+                                .entry(module.into())
+                                .or_default()
+                                .entry(key)
+                                .and_modify(|target| *target = GlobalTarget::Ambiguous)
+                                .or_insert(GlobalTarget::Unique(id, slot));
+                        }
+                    }
+                }
+            }
+            if !keys.is_empty() {
+                return Err(INVALID);
             }
         }
         if let Some(section) = bundle.section(SectionKind::SkinAndKeyframe) {

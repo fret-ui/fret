@@ -447,3 +447,139 @@ export component Main() {
         &rom::Templates::read(&original).unwrap()
     );
 }
+
+#[test]
+fn duplicate_texture_keys_cannot_hide_a_removed_binding() {
+    let bundle =
+        FretBundle::compile_single_module("@fret(1)\nexport component Main(){frame()}").unwrap();
+    let a = ([1; 16], fret_render::TextureId(1));
+    let b = ([2; 16], fret_render::TextureId(2));
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_textures(&[a, b]),
+        )
+        .unwrap();
+    let duplicate = [a, a];
+    let options = BundleMountOptions::default().with_textures(&duplicate);
+    assert!(
+        mount
+            .prepare_presentation_reload(&bundle, "Main", &tree, &store, options)
+            .is_none()
+    );
+    mount
+        .reload(&bundle, "Main", &mut tree, &mut store, options)
+        .unwrap();
+    let cold = bundle
+        .mount("Main", &mut tree, &mut store, options)
+        .unwrap();
+    assert_eq!(cold.textures, mount.textures);
+    assert!(!mount.textures.contains_key(&b.0));
+}
+
+fn global_image(module: Option<&str>, source: String) -> FretBundle {
+    let path = format!("src/{}.fret", module.unwrap_or("a"));
+    let mut fs = fret_compiler::MemoryPackageFs::new();
+    fs.insert_text(
+        "fret.toml",
+        format!("[package]\nname = 'app'\nversion = '0.0.0'\nrole = 'app'\nentry = '{path}'\n"),
+    );
+    fs.insert_text(&path, source);
+    let bundle = FretBundle::compile_package(&fs, "", None, &Default::default()).unwrap();
+    if module.is_some() {
+        bundle
+    } else {
+        FretBundle::from_fretb(bundle.as_fretb().unwrap(), &MountProfile::default()).unwrap()
+    }
+}
+
+#[test]
+fn global_values_and_edit_routes_require_matching_provenance() {
+    let image = |module: Option<&str>, initial| {
+        global_image(
+            module,
+            format!(
+                "@fret(1)\nstate count: Int = {initial}\nexport component Main() {{ row(value <=> count) }}"
+            ),
+        )
+    };
+    for (a, b, retain) in [
+        (Some("a"), Some("a"), true),
+        (Some("a"), Some("b"), false),
+        (None, None, false),
+        (Some("a"), None, false),
+    ] {
+        let (old, new) = (image(a, 1), image(b, 2));
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let options = BundleMountOptions::default();
+        let mut mount = old.mount("Main", &mut tree, &mut store, options).unwrap();
+        let path = mount.public_global_path("count").unwrap();
+        assert!(store.set(path, crate::UiValue::I64(77)));
+        let next = new.mount("Main", &mut tree, &mut store, options).unwrap();
+        let target = |m: &MountedBundle| super::super::WriteTarget::State {
+            instance: usize::MAX,
+            slot: *m.rom.global_owners.keys().next().unwrap(),
+        };
+        assert_eq!(
+            mount.same_write_target(target(&mount), &next, target(&next)),
+            retain
+        );
+        mount
+            .reload(&new, "Main", &mut tree, &mut store, options)
+            .unwrap();
+        let after = mount.public_global_path("count").unwrap();
+        assert_eq!(after == path, retain);
+        assert_eq!(
+            store.get(after),
+            Some(&crate::UiValue::I64(if retain { 77 } else { 2 }))
+        );
+    }
+}
+
+#[test]
+fn global_editor_keeps_preedit_only_with_proven_module_identity() {
+    let source = r#"@fret(1)
+state draft: String = "initial"
+export component Main() { text_input &editor(value <=> draft using .enter) }
+"#;
+    for (a, b, retain) in [
+        (Some("a"), Some("a"), true),
+        (Some("a"), Some("b"), false),
+        (None, None, false),
+        (Some("a"), None, false),
+    ] {
+        let old = global_image(a, source.into());
+        let new = global_image(b, source.into());
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let options = BundleMountOptions::default();
+        let mut mount = old.mount("Main", &mut tree, &mut store, options).unwrap();
+        let editor = mount.named_node("editor").unwrap();
+        tree.set_focus(Some(editor));
+        let _ = tree.dispatch(
+            mount.root(),
+            fret_core::InputEvent::ImePreedit {
+                text: "pending".into(),
+                selection_utf16: None,
+            },
+            Default::default(),
+        );
+        assert!(tree.marked_range_utf16(editor).is_some());
+        mount
+            .reload(&new, "Main", &mut tree, &mut store, options)
+            .unwrap();
+        let after = mount.named_node("editor").unwrap();
+        assert_eq!(
+            tree.marked_range_utf16(after).is_some(),
+            retain,
+            "{a:?} -> {b:?}"
+        );
+        if !retain {
+            assert_eq!(tree.text_edit(after).unwrap().draft(), "initial");
+        }
+    }
+}

@@ -114,10 +114,13 @@ enum SurvivingFrames<'a> {
 }
 
 impl<'a> EventSurvivors<'a> {
-    pub(super) fn reload(previous: &'a MountedBundle) -> Option<Self> {
+    pub(super) fn reload(
+        previous: &'a MountedBundle,
+        prior: super::reload::PriorState<'a>,
+    ) -> Option<Self> {
         Some(Self {
             scope: previous.event_scope.as_ref()?,
-            frames: SurvivingFrames::Reload(super::reload::PriorState::new(previous)),
+            frames: SurvivingFrames::Reload(prior),
         })
     }
 
@@ -163,7 +166,7 @@ struct Image {
     actions: BTreeMap<u64, (ActionId, ActionDesc)>,
     fields: Arc<BTreeMap<u16, Vec<SmolStr>>>,
     globals: RwLock<rustc_hash::FxHashMap<u16, UiValue>>,
-    global_state: BTreeMap<u16, PathId>,
+    global_state: rustc_hash::FxHashMap<u16, PathId>,
     global_computed: BTreeMap<u16, PathId>,
     state: BTreeMap<(usize, u16), PathId>,
     backing: BTreeMap<(usize, u16), PathId>,
@@ -1245,7 +1248,7 @@ impl MountedBundle {
                 }
             }
         }
-        let mut global_state = BTreeMap::new();
+        let mut global_state = rustc_hash::FxHashMap::default();
         let mut global_computed = BTreeMap::new();
         let prior_computed =
             prior_scope.filter(|scope| self.bundle.same_image(&scope.image.bundle));

@@ -2414,3 +2414,76 @@ mod tests {
         assert!(list.glyphs.capacity() < 12_000);
     }
 }
+
+/// Borrowed paint side tables for one command. Indexed gradients supersede inline stops.
+#[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
+pub struct ResolvedDrawCmd<'a> {
+    /// Quad geometry and uniform border.
+    pub quad: QuadPaint,
+    /// Decoration with signed ring offset and optional per-side colors.
+    pub decoration: Option<QuadDecorationView<'a>>,
+    /// Validated indexed gradient and its source row.
+    pub gradient: Option<(GradientPayloadIndex, &'a crate::GpuGradientPayload)>,
+    /// Effective texture paint including sampling.
+    pub texture: TexturePaint,
+    /// Effective image fit.
+    pub fit: TextureFit,
+    /// Background opacity, direction and resolved image row.
+    pub background: Option<(BgImagePaint, &'a crate::GpuBgImagePayload)>,
+    /// Local transform snapping policy.
+    pub snap: SnapMode,
+}
+
+impl DrawList {
+    /// Resolves side-table references without allocating. Invalid references fail closed.
+    pub fn resolve_cmd(&self, command: &DrawCmd) -> Option<ResolvedDrawCmd<'_>> {
+        let mut result = ResolvedDrawCmd::default();
+        match *command {
+            DrawCmd::SdfQuad {
+                paint: Some(id), ..
+            } => {
+                result.quad = *self.quad_paint(id)?;
+                if let Some(decoration) = result.quad.decoration {
+                    result.decoration = Some(self.decoration(decoration)?);
+                }
+                if let Some(index) = self.quad_gradient(id) {
+                    result.gradient = Some((index, self.paint_payloads()?.gradient(index)?));
+                    if let Some(style) = &mut result.decoration {
+                        style.gradient = None;
+                    }
+                }
+            }
+            DrawCmd::Sprite {
+                paint: Some(id), ..
+            }
+            | DrawCmd::ExternalTexture {
+                paint: Some(id), ..
+            } => {
+                result.texture = *self.texture_paint(id)?;
+                if matches!(command, DrawCmd::Sprite { .. }) {
+                    result.fit = self.texture_fit(id)?;
+                    if let Some(image) = self.texture_bg_image(id) {
+                        let row = self.paint_payloads()?.bg_image(image.index)?;
+                        result.background = Some((image, row));
+                        let [fit, _, sampling, _] = row.modes_packed.to_le_bytes();
+                        result.fit = match fit {
+                            1 => TextureFit::Contain,
+                            2 => TextureFit::Cover,
+                            3 => TextureFit::ScaleDown,
+                            _ => TextureFit::Fill,
+                        };
+                        result.texture.sampling = if sampling == 1 {
+                            TextureSampling::Nearest
+                        } else {
+                            TextureSampling::Linear
+                        };
+                    }
+                }
+            }
+            DrawCmd::PushTransform(id) => result.snap = self.transform_snap(id)?,
+            _ => {}
+        }
+        Some(result)
+    }
+}

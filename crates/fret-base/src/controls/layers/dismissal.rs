@@ -349,8 +349,7 @@ impl BaseRuntime {
         request: LayerWrite,
     ) -> Option<EditKey> {
         let control = self.controls.get(request.id)?;
-        if !control.writable()
-            || control.port.is_secret(store)
+        if !control.can_write(store)
             || tree.semantic_flags(control.root).contains(Flags::READ_ONLY)
             || !request.allow_unavailable
                 && tree
@@ -429,9 +428,7 @@ pub(in crate::runtime) fn can_delegate_dismiss(
     tree: &UiTree,
     content: NodeId,
 ) -> bool {
-    !control.writable()
-        && !control.port.is_secret(store)
-        && has_deliverable_dismiss(tree, store, content)
+    !control.can_write(store) && has_deliverable_dismiss(tree, store, content)
 }
 
 pub(in crate::runtime) fn has_deliverable_dismiss(

@@ -2391,9 +2391,7 @@ impl BaseRuntime {
                     };
                     if control.generation != binding.generation
                         || control.root != binding.root
-                        || !control.writable()
-                        || control.secret
-                        || control.port.is_secret(store)
+                        || !control.can_write(store)
                         || !control.accepts_edit(&value)
                         || tree
                             .semantic_flags(target.owner)
@@ -2962,7 +2960,7 @@ impl BaseRuntime {
             self.project(tree, id);
             return escape && (pending || restore);
         }
-        if !control.writable() || control.port.is_secret(input.store) {
+        if !control.can_write(input.store) {
             return false;
         }
         pin.filter_editor(tree, node);
@@ -3105,7 +3103,7 @@ impl BaseRuntime {
         if self.controls[key.control].edit_key() == Some(key) {
             self.cancel_edit(tree, key.control, false, queued.payload.reason);
         }
-        self.commit_value_proposal(
+        self.commit_atomic_edit(
             tree,
             store,
             key.control,
@@ -3281,7 +3279,7 @@ impl BaseRuntime {
         if control.waiting_for_receipt() {
             return enter;
         }
-        if !control.writable() || control.port.is_secret(input.store) {
+        if !control.can_write(input.store) {
             return false;
         }
         let policy = match control.port {

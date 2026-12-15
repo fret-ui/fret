@@ -36,8 +36,8 @@ pub use damage::{DamageHistory, DamageRegion};
 pub use draw_list::{
     BgImagePaint, ClipPolygonId, ColorMatrixId, DrawCmd, DrawList, DrawListCacheKey,
     DrawListReplayError, FontScope, GlyphModulation, GlyphRunSource, MaterialPayload,
-    MaterialPayloadError, QuadDecorationId, QuadPaint, QuadPaintId, SnapMode, TexturePaint,
-    TexturePaintId, TransformId, next_font_namespace,
+    MaterialPayloadError, QuadDecorationId, QuadPaint, QuadPaintId, ResolvedDrawCmd, SnapMode,
+    TexturePaint, TexturePaintId, TransformId, next_font_namespace,
 };
 pub use font::{FontResolver, FontSource, font_resolver};
 pub use homography::Homography2d;

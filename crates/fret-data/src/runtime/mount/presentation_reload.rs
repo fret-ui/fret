@@ -338,6 +338,7 @@ impl MountedBundle {
         if entry != self.entry.name
             || !self.same_mount_options(options)
             || !self.same_linkage(bundle)
+            || !self.same_global_provenance(bundle)
             || dirty.paths_changed(self)
             || self.has_structure && dirty.structure_inputs_changed(self, tree)
             || !self.pseudo_previews.is_empty()
@@ -439,6 +440,7 @@ impl MountedBundle {
             styles_changed,
             !self.choreography.is_empty(),
         )?;
+        let event_nodes: FxHashSet<_> = self.event_sites.iter().map(|site| site.node).collect();
         // Reject ineligible nodes before reserving the PreparedNode staging buffer.
         for &index in &affected {
             let index = usize::from(index);
@@ -457,7 +459,7 @@ impl MountedBundle {
                 || node.host_container
                 || node.material
                 || self.caller_styles.contains_key(&index)
-                || self.event_sites.iter().any(|site| site.node == index)
+                || event_nodes.contains(&index)
                 || (!self.mods.is_empty() && !node.parts.is_empty())
             {
                 return None;
@@ -573,6 +575,10 @@ impl MountedBundle {
             namespace,
             capture_properties,
         } = options;
+        fn unique<K: std::hash::Hash + Eq>(keys: impl Iterator<Item = K>) -> bool {
+            let mut seen = FxHashSet::default();
+            keys.into_iter().all(|key| seen.insert(key))
+        }
         self.sandbox.is_none()
             && sandbox.is_none()
             && namespace.is_none()
@@ -583,14 +589,17 @@ impl MountedBundle {
                 .zip(tags)
                 .all(|(old, new)| old.is_compatible_with(new))
             && self.textures.len() == textures.len()
+            && unique(textures.iter().map(|(k, _)| k))
             && textures
                 .iter()
                 .all(|(digest, texture)| self.textures.get(digest) == Some(texture))
             && self.icons.len() == icons.len()
+            && unique(icons.iter().map(|(k, _)| k))
             && icons
                 .iter()
                 .all(|(digest, icon)| self.icons.get(digest) == Some(icon))
             && self.cursors.len() == cursors.len()
+            && unique(cursors.iter().map(|(k, _)| k))
             && cursors
                 .iter()
                 .all(|(digest, icon)| self.cursors.get(digest) == Some(icon))
@@ -626,6 +635,7 @@ impl MountedBundle {
                 .map(|(name, value)| (name.as_str(), value))
                 .eq(parameters.iter().map(|(name, value)| (*name, value)))
             && self.record_fields.len() == record_fields.len()
+            && unique(record_fields.iter().map(|(k, _)| k))
             && record_fields.iter().all(|(ty, names)| {
                 self.record_fields.get(ty).is_some_and(|fields| {
                     fields
@@ -641,9 +651,20 @@ impl MountedBundle {
                 .values()
                 .all(|external| extern_paths.contains(&external.path))
             && self.bus.action_keys.len() == actions.len()
+            && unique(actions.iter())
             && actions
                 .iter()
                 .all(|name| self.bus.action_keys.contains_key(*name))
+    }
+
+    // Equal serialized ROM bytes alone do not prove owner identity across images.
+    pub(crate) fn same_global_provenance(&self, bundle: &FretBundle) -> bool {
+        self.bundle.same_image(bundle)
+            || self.rom.global_owners.values().all(|&owner| {
+                self.bundle
+                    .global_module(owner)
+                    .is_some_and(|module| bundle.global_module(owner) == Some(module))
+            })
     }
 
     fn same_linkage(&self, bundle: &FretBundle) -> bool {
@@ -743,31 +764,21 @@ impl MountedBundle {
                         }
                     }
                 } else {
-                    let min_start = group
-                        .iter()
-                        .map(|patch| patch.bindings.start)
-                        .min()
-                        .unwrap_or(0);
-                    let max_end = group
-                        .iter()
-                        .map(|patch| patch.bindings.end)
-                        .max()
-                        .unwrap_or(0);
-                    for (offset, binding) in owner.bindings[min_start as usize..max_end as usize]
-                        .iter_mut()
-                        .enumerate()
-                    {
-                        if binding.pool == 3 {
-                            let idx = min_start + offset as u32;
-                            for patch in group {
-                                if idx >= patch.bindings.start
-                                    && idx < patch.bindings.end
-                                    && binding.handle == patch.old_handle
-                                {
-                                    binding.handle = patch.new_handle;
-                                    break;
-                                }
-                            }
+                    // Patches start in binding order. At most one range is active per source handle.
+                    let mut pending = group.iter().peekable();
+                    let mut active = FxHashMap::default();
+                    let start = group[0].bindings.start;
+                    let end = group.iter().map(|p| p.bindings.end).max().unwrap_or(start);
+                    for index in start..end {
+                        while let Some(patch) = pending.next_if(|p| p.bindings.start == index) {
+                            active.insert(patch.old_handle, (patch.bindings.end, patch.new_handle));
+                        }
+                        let binding = &mut owner.bindings[index as usize];
+                        if binding.pool == 3
+                            && let Some(&(until, target)) = active.get(&binding.handle)
+                            && index < until
+                        {
+                            binding.handle = target;
                         }
                     }
                 }
@@ -1008,8 +1019,8 @@ fn diff_owner_solid_inks(
     let count = header.count(8).ok()?;
     let old_rows = old.take(count, 20).ok()?.0.as_chunks::<20>().0;
     let new_rows = new.take(count, 20).ok()?.0.as_chunks::<20>().0;
-    // Open bijective ranges for this owner: (old_handle, new_handle, patch_index).
-    let mut open: SmallVec<[(u32, u32, usize); 4]> = SmallVec::new();
+    let mut by_old = FxHashMap::<u32, (u32, usize)>::default();
+    let mut by_new = FxHashMap::<u32, u32>::default();
     const BLOCK: usize = 64;
     for (block, (old, new)) in old_rows
         .chunks(BLOCK)
@@ -1017,7 +1028,8 @@ fn diff_owner_solid_inks(
         .enumerate()
     {
         if !check_unchanged && old == new {
-            open.clear();
+            by_old.clear();
+            by_new.clear();
             continue;
         }
         for (offset, (prior, next)) in old.iter().zip(new).enumerate() {
@@ -1027,25 +1039,24 @@ fn diff_owner_solid_inks(
             let old_handle = SafeBytes(prior).u32_le(16)?;
             let new_handle = SafeBytes(next).u32_le(16)?;
             let static_ink = prior[13] == 3 && InkSlotId(old_handle).is_static();
+            let matched = by_old
+                .get(&old_handle)
+                .copied()
+                .filter(|&(to, _)| to == new_handle)
+                .map(|(_, index)| index);
+            if static_ink && matched.is_none() {
+                if let Some((to, _)) = by_old.remove(&old_handle) {
+                    by_new.remove(&to);
+                }
+                if let Some(from) = by_new.remove(&new_handle) {
+                    by_old.remove(&from);
+                }
+            }
             if old_handle != new_handle {
                 if !static_ink || !InkSlotId(new_handle).is_static() {
                     return None;
                 }
                 let index = (block * BLOCK + offset) as u32;
-                // Seal any open patch whose old or new handle collides with a different mapping.
-                let mut matched = None;
-                let mut cursor = 0;
-                while cursor < open.len() {
-                    let (open_old, open_new, patch_idx) = open[cursor];
-                    if open_old == old_handle && open_new == new_handle {
-                        matched = Some(patch_idx);
-                        cursor += 1;
-                    } else if open_old == old_handle || open_new == new_handle {
-                        open.swap_remove(cursor);
-                    } else {
-                        cursor += 1;
-                    }
-                }
                 if let Some(patch_idx) = matched {
                     edits.patches[patch_idx].bindings.end = index + 1;
                 } else {
@@ -1056,14 +1067,10 @@ fn diff_owner_solid_inks(
                         new_handle,
                         bindings: index..index + 1,
                     });
-                    open.push((old_handle, new_handle, patch_idx));
+                    by_old.insert(old_handle, (new_handle, patch_idx));
+                    by_new.insert(new_handle, old_handle);
                 }
             } else {
-                if static_ink {
-                    open.retain(|&mut (open_old, open_new, _)| {
-                        open_old != old_handle && open_new != new_handle
-                    });
-                }
                 if !static_ink || !check_unchanged {
                     continue;
                 }

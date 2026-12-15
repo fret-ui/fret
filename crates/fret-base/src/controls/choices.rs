@@ -1344,8 +1344,7 @@ impl BaseRuntime {
         let Behavior::Choices(choices) = &control.behavior else {
             return None;
         };
-        if !control.writable()
-            || control.port.is_secret(store)
+        if !control.can_write(store)
             || !tree.can_interact_for_seat(
                 origin.surface,
                 origin.seat,
@@ -1360,15 +1359,7 @@ impl BaseRuntime {
             return None;
         }
         let proposal = EditProposal::absolute(value, EditPhase::Commit, reason);
-        self.begin_edit(tree, id, origin, reason)?;
-        let committed = self
-            .preview_edit(tree, id, proposal)
-            .and_then(|_| self.submit(tree, store, id));
-        if committed.is_none() {
-            self.cancel_edit(tree, id, false, reason);
-            self.project(tree, id);
-        }
-        committed
+        self.commit_atomic_edit(tree, store, id, origin, proposal)
     }
 
     fn activate_focused_choice(
@@ -1382,8 +1373,7 @@ impl BaseRuntime {
         let Behavior::Choices(choices) = &control.behavior else {
             return;
         };
-        if !control.writable()
-            || control.port.is_secret(store)
+        if !control.can_write(store)
             || !tree.can_interact_for_seat(
                 origin.surface,
                 origin.seat,
@@ -2052,7 +2042,7 @@ impl BaseRuntime {
             .count()
             + 1;
         match choices.kind {
-            ControlKind::Switch if control.writable() && !control.port.is_secret(store) => {
+            ControlKind::Switch if control.can_write(store) => {
                 let spec = GestureSpec::AxisDrag {
                     axis: DragAxis::Horizontal,
                     slop: tree.gesture_slop(pointer),

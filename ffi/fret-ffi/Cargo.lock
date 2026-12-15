@@ -258,6 +258,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fret-cpu"
+version = "0.1.0"
+dependencies = [
+ "fret-render",
+ "rustc-hash 2.1.4",
+]
+
+[[package]]
 name = "fret-data"
 version = "0.1.0"
 dependencies = [
@@ -285,6 +293,7 @@ dependencies = [
  "fret-base",
  "fret-compiler",
  "fret-core",
+ "fret-cpu",
  "fret-data",
  "fret-loader",
  "fret-render",

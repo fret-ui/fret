@@ -226,6 +226,7 @@ impl<'a> BundleMountOptions<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
 struct InitialSurface(Option<NodeId>);
 
 fn spawn_root(tree: &mut UiTree) -> NodeId {
@@ -995,6 +996,8 @@ struct EntryInputs {
 
 /// A verified App instantiated in one tree and one data store.
 pub struct MountedBundle {
+    // Present only while constructing a replacement, then transferred into ReloadPlan.
+    prior_indices: Option<Arc<reload::PriorIndices>>,
     bundle: FretBundle,
     rom: Arc<Templates>,
     pools: Arc<Pools>,
@@ -1256,11 +1259,13 @@ impl FretBundle {
                 return Err(error);
             }
         };
+        reload::MountCommitPipeline::begin(&mut mount, tree, store);
+        let indices = 0..mount.nodes.len();
+        reload::MountCommitPipeline::structure(&mut mount, tree, indices);
         mount.activate_events(tree, store, events, None, false, None);
         mount.publish_sandbox_gpu(None, store, surface);
         mount.bind_invalidation(tree, store);
-        mount.observe_focus_requests(tree, store);
-        mount.publish_motion_faults(store);
+        reload::MountCommitPipeline::finish(&mut mount, tree, store);
         mount.presence_changes.clear();
         Ok(mount)
     }
@@ -1368,6 +1373,7 @@ impl FretBundle {
         let root = spawn_root(staging.as_mut().unwrap_or(tree));
         let mut live_root = staging.is_none().then_some(root);
         let mut mounted = MountedBundle {
+            prior_indices: None,
             bundle: self.clone(),
             rom,
             pools,
@@ -1525,6 +1531,13 @@ impl FretBundle {
         let result = (|| {
             if let Some(parent) = options.parent.filter(|_| mounted.sandbox.is_none()) {
                 tree.append_child(parent, root).map_err(tree_error)?;
+            }
+            if initial.is_some() {
+                mounted.structure_direction = reload::MountCommitPipeline::direction(
+                    tree,
+                    store,
+                    options.parent.unwrap_or(root),
+                );
             }
             mounted.instantiate(
                 (staging.as_mut().unwrap_or(tree), store),

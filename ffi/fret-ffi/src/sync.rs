@@ -78,6 +78,7 @@ pub struct FretActionPod {
     pub channel: u32,
     pub tx: u64,
     pub source_identity: u64,
+    /// Opaque receipt ID for flagged commits, canonical revision for settlements.
     pub revision: u64,
     pub name: FretTapeRange,
     pub payload: FretValuePod,
@@ -86,6 +87,13 @@ pub struct FretActionPod {
     pub flags: u32,
     /// When flags & 1 is set, these are the bit patterns of two logical f32 coordinates.
     pub point_bits: [u32; 2],
+}
+
+impl FretActionPod {
+    /// Identifies one pending controller write, including members sharing a transaction.
+    pub fn receipt_id(&self) -> Option<u64> {
+        (self.flags & 2 != 0).then_some(self.revision)
+    }
 }
 
 #[repr(C)]

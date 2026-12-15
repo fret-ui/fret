@@ -575,7 +575,7 @@ impl BaseRuntime {
                 }
                 Behavior::DragNumber(ref number) => {
                     let proposal = number.button_step(control, self.part_owner(target)?.part)?;
-                    return self.commit_value_proposal(
+                    return self.commit_atomic_edit(
                         tree,
                         store,
                         id,
@@ -680,11 +680,11 @@ impl BaseRuntime {
         let value = match input.event {
             ControlEvent::Activate => {
                 let proposal = control.behavior.activation(target, control.read_view())?;
-                return self.commit_value_proposal(tree, store, id, origin, proposal);
+                return self.commit_atomic_edit(tree, store, id, origin, proposal);
             }
             ControlEvent::Commit(value) => {
                 let proposal = EditProposal::absolute(value, EditPhase::Commit, reason);
-                return self.commit_value_proposal(tree, store, id, origin, proposal);
+                return self.commit_atomic_edit(tree, store, id, origin, proposal);
             }
             ControlEvent::Preview(value) => Some(value),
             ControlEvent::Begin => None,
@@ -720,8 +720,7 @@ impl BaseRuntime {
     ) -> bool {
         let control = &self.controls[id];
         control.spec.value_port().is_some()
-            && control.writable()
-            && !control.port.is_secret(store)
+            && control.can_write(store)
             && !(control.spec.kind == ControlKind::PinInput
                 && self.pin_input_has_private_editor(id))
             && (control.spec.kind != ControlKind::Field
@@ -753,13 +752,26 @@ impl BaseRuntime {
             })
     }
 
-    pub(super) fn commit_value_proposal(
+    pub(super) fn commit_atomic_edit(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        id: ControlId,
+        origin: EditOrigin,
+        proposal: EditProposal,
+    ) -> Option<EditKey> {
+        self.commit_atomic_edit_with(tree, store, id, origin, proposal, |_, _, _, _| {})
+    }
+
+    /// Records control-specific state against the admitted key before synchronous settlement.
+    pub(super) fn commit_atomic_edit_with(
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
         id: ControlId,
         origin: EditOrigin,
         mut proposal: EditProposal,
+        prepare: impl FnOnce(&mut Self, &mut UiTree, EditKey, &UiValue),
     ) -> Option<EditKey> {
         if !self.value_edit_allowed(tree, store, id, origin, Some(&proposal.value)) {
             return None;
@@ -770,7 +782,8 @@ impl BaseRuntime {
             proposal = EditProposal::absolute(proposal.value, proposal.phase, proposal.reason);
         }
         let field_changed = self.field_proposal_changed(id, Some(&proposal.value));
-        self.begin_edit(tree, id, origin, proposal.reason)?;
+        let key = self.begin_edit(tree, id, origin, proposal.reason)?;
+        prepare(self, tree, key, &proposal.value);
         if field_changed {
             self.invalidate_field_validation(id);
         }
@@ -782,8 +795,16 @@ impl BaseRuntime {
         {
             proposal.reason = ChangeReason::ImeCommit;
         }
-        self.preview_edit(tree, id, proposal)?;
-        self.submit(tree, store, id)
+        let reason = proposal.reason;
+        let result = self
+            .preview_edit(tree, id, proposal)
+            .and_then(|_| self.submit(tree, store, id));
+        if result.is_none() && self.controls[id].edit_key() == Some(key) {
+            self.settle_range_focus(tree, key, fret_data::frame::SettlementOutcome::Retired);
+            self.cancel_edit(tree, id, false, reason);
+            self.project(tree, id);
+        }
+        result
     }
 
     /// Routes input through the core before handling activation, roving focus and numeric edits.
@@ -1749,7 +1770,7 @@ impl BaseRuntime {
                 match &control.behavior {
                     Behavior::DragNumber(number) if self.number_input(target).is_some() => {
                         let proposal = number.semantic_proposal(&control.accepted, request)?;
-                        return self.commit_value_proposal(
+                        return self.commit_atomic_edit(
                             tree,
                             store,
                             id,
@@ -1817,9 +1838,8 @@ impl BaseRuntime {
         let Behavior::DragNumber(number) = &control.behavior else {
             return None;
         };
-        if !control.writable()
+        if !control.can_write(store)
             || !number.valid()
-            || control.port.is_secret(store)
             || tree.marked_range_utf16(node).is_some()
             || !tree.can_interact_for_seat(origin.surface, origin.seat, node, Interaction::Edit)
             || number.scrub_active(control)
@@ -1974,10 +1994,7 @@ impl BaseRuntime {
                     || number.pressed.is_some()
                     || self.scrubs.contains_key(&identity)
                     || control.draft.is_some() && !self.can_replace_rejected_draft(id, seat)
-                    || !control.writable()
-                    || control.port.is_secret(store)
-                    || !number.scrub_group.is_empty()
-                        && control.writer_authority(store) == WriterAuthority::ReadOnly
+                    || !control.can_write(store)
                     || !tree.can_interact_for_seat(surface, seat, target, Interaction::Edit)
                     || control
                         .part(INPUT)
@@ -2256,7 +2273,7 @@ impl BaseRuntime {
         if self.controls[id].writer_authority(store) == WriterAuthority::ReadOnly
             || self
                 .number_button_step(id, target)
-                .and_then(|proposal| self.commit_value_proposal(tree, store, id, origin, proposal))
+                .and_then(|proposal| self.commit_atomic_edit(tree, store, id, origin, proposal))
                 .is_none()
         {
             self.stop_number_step_hold(tree, id);
@@ -2756,7 +2773,7 @@ impl BaseRuntime {
         let Some(proposal) = drag_number::step(number, event, control.read_view()).proposal else {
             return false;
         };
-        self.commit_value_proposal(
+        self.commit_atomic_edit(
             input.tree,
             input.store,
             id,
@@ -2837,7 +2854,7 @@ impl BaseRuntime {
             || number.wheel_focus_required && tree.focused_for_seat(seat) != Some(input)
             || control.draft_phase().is_some()
             || number.pressed.is_some()
-            || control.port.is_secret(store)
+            || !control.can_write(store)
             || tree.marked_range_utf16(input).is_some()
             || !tree.can_interact_for_seat(surface, seat, target, Interaction::Edit)
         {
@@ -2868,7 +2885,7 @@ impl BaseRuntime {
             return;
         };
         let source = input_source(tree, seat, event);
-        self.commit_value_proposal(
+        self.commit_atomic_edit(
             tree,
             store,
             id,

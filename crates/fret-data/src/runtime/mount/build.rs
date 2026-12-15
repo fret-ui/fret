@@ -495,6 +495,7 @@ impl MountedBundle {
             }
             prior
         });
+        self.prior_indices = prior_state.as_ref().map(|prior| Arc::clone(&prior.indices));
         let reset = previous.is_some_and(|(_, reconcile)| reconcile.reset);
         let retained_state = prior_state.as_ref().filter(|_| !reset);
         if let Some(prior) = retained_state {
@@ -631,6 +632,8 @@ impl MountedBundle {
         }
         self.refresh_values(tree, store)?;
         let mut prior = super::reload::PriorState::for_scopes(current, scopes.indices);
+        prior.forget_revoked_rows(&self.virtual_adapters);
+        self.prior_indices = Some(Arc::clone(&prior.indices));
         prior.retained_output = reconcile.retained_output;
         {
             prior.controller_outputs = reconcile.controller_outputs;

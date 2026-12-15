@@ -1,0 +1,19 @@
+[package]
+name = "fret-grid-allocation-test"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Steady-state allocation tests for Fret grids"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/fret-ui/fret"
+
+[workspace]
+
+[[test]]
+name = "steady"
+path = "steady.rs"
+
+[dev-dependencies]
+allocation-counter = "0.8"
+fret-core = { path = "../../../../crates/fret-core" }
+fret-grid = { path = "../.." }

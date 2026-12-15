@@ -534,6 +534,9 @@ impl MountedBlueprint {
         let replacement = replacement.filter(|replacement| {
             mount.sandbox() != sandbox.as_ref()
                 || self.program.fretb_bytes() != replacement.fretb_bytes()
+                || replacement
+                    .bundle()
+                    .is_none_or(|image| !mount.same_global_provenance(image))
                 || self.program.bundle_bindings != replacement.bundle_bindings
                 || self.program.bundle_row_templates != replacement.bundle_row_templates
                 || self.program.internal_row_entries != replacement.internal_row_entries

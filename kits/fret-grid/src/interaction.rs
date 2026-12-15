@@ -30,8 +30,20 @@ use crate::{
 pub const GRID_ITEM_DRAG: DragKindId = DragKindId(u32::from_be_bytes(*b"FGRD"));
 static NEXT_INSTANCE: AtomicU32 = AtomicU32::new(1);
 
+#[derive(Debug, Default)]
+struct SyncBuffers {
+    plan: GridPlan,
+    pins: HashSet<Cell>,
+    slot_keys: Vec<SlotKey>,
+    order: Vec<usize>,
+    root_order: Vec<NodeId>,
+    row_order: Vec<NodeId>,
+    occupancies: HashMap<GridSlot, u64>,
+}
+
 #[derive(Debug)]
 pub(crate) struct Slots {
+    buffers: SyncBuffers,
     instance: u32,
     pool: NodePool<SlotKey>,
     tree: Option<TreeId>,
@@ -116,6 +128,7 @@ impl Default for Slots {
         Self {
             instance: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
             pool: NodePool::default(),
+            buffers: SyncBuffers::default(),
             tree: None,
             parent: None,
             managed_focus: false,
@@ -495,6 +508,33 @@ impl Grid {
         pins: &[Cell],
         mut bind: impl FnMut(&mut UiTree, PoolChange<'_, GridSlot>),
     ) -> Result<GridPlan, GridError> {
+        self.sync_nodes_borrowed(tree, parent, pins, &mut bind)?;
+        Ok(std::mem::take(&mut self.slots.buffers.plan))
+    }
+
+    /// Reuses the previous tile storage and sort buffers. The plan lives until the next mutation.
+    pub fn sync_nodes_borrowed(
+        &mut self,
+        tree: &mut UiTree,
+        parent: NodeId,
+        pins: &[Cell],
+        mut bind: impl FnMut(&mut UiTree, PoolChange<'_, GridSlot>),
+    ) -> Result<&GridPlan, GridError> {
+        let mut buffers = std::mem::take(&mut self.slots.buffers);
+        let result = self.sync_into(tree, parent, pins, &mut bind, &mut buffers);
+        self.slots.buffers = buffers;
+        result?;
+        Ok(&self.slots.buffers.plan)
+    }
+
+    fn sync_into(
+        &mut self,
+        tree: &mut UiTree,
+        parent: NodeId,
+        pins: &[Cell],
+        mut bind: impl FnMut(&mut UiTree, PoolChange<'_, GridSlot>),
+        buffers: &mut SyncBuffers,
+    ) -> Result<(), GridError> {
         let owner = tree.occupant_id(parent).ok_or(TreeError::MissingNode)?;
         if self.slots.tree.is_some_and(|id| id != tree.id()) {
             return Err(TreeError::MissingNode.into());
@@ -526,7 +566,16 @@ impl Grid {
                 self.cell_of(self.resident_item(tree, occupant.node)?)
             });
         let pins = pins.iter().copied().chain(live_pins).chain(edit_pins);
-        let plan = self.plan_cells(pins);
+        let SyncBuffers {
+            plan,
+            pins: retained,
+            slot_keys,
+            order,
+            root_order,
+            row_order,
+            occupancies,
+        } = buffers;
+        *plan = self.plan_cells(pins, std::mem::take(&mut plan.tiles), retained);
         if plan
             .tiles
             .iter()
@@ -551,7 +600,7 @@ impl Grid {
             tree.set_control_focus_mode(parent, Some(FocusMode::Accessibility));
             self.slots.managed_focus = true;
         }
-        self.recover_recycled_focus(tree, parent, &plan);
+        self.recover_recycled_focus(tree, parent, plan);
         let mut keys = ControlKeys::HORIZONTAL
             | ControlKeys::VERTICAL
             | ControlKeys::EDGES
@@ -584,14 +633,11 @@ impl Grid {
         if !retired.is_empty() {
             self.change_drop_occupancies(|slot| slot.is_some_and(|slot| retired.contains(slot)));
         }
-        let slot_keys: Vec<_> = plan
-            .tiles
-            .iter()
-            .map(|tile| {
-                self.slots
-                    .slot_key(tile.slot.clone(), (!responsive).then_some(tile.cell))
-            })
-            .collect();
+        slot_keys.clear();
+        slot_keys.extend(plan.tiles.iter().map(|tile| {
+            self.slots
+                .slot_key(tile.slot.clone(), (!responsive).then_some(tile.cell))
+        }));
         let group_payload = if self.slots.drag_mapper.is_none() {
             self.group_payload()
         } else {
@@ -662,17 +708,17 @@ impl Grid {
         } else {
             self.lanes()
         };
-        let mut order: Vec<_> = plan.tiles.iter().zip(&slot_keys).collect();
-        let sticky = order.pop_if(
-            |(tile, _)| matches!(&tile.slot, GridSlot::Header(key) if plan.sticky.as_ref() == Some(key)),
-        );
-        order.sort_unstable_by_key(|(tile, _)| tile.cell);
+        order.clear();
+        order.extend(0..plan.tiles.len());
+        let sticky = order.pop_if(|&mut i| matches!(&plan.tiles[i].slot, GridSlot::Header(key) if plan.sticky.as_ref() == Some(key)));
+        order.sort_unstable_by_key(|&i| plan.tiles[i].cell);
         order.extend(sticky);
-        let mut root_order = Vec::new();
-        let mut row_order = Vec::new();
+        root_order.clear();
+        row_order.clear();
+        occupancies.clear();
         let mut current_row = None;
-        let mut occupancies = HashMap::new();
-        for (tile, slot_key) in order {
+        for &index in order.iter() {
+            let (tile, slot_key) = (&plan.tiles[index], &slot_keys[index]);
             let role = match tile.slot {
                 GridSlot::Header(_) => SemanticsRole::Text,
                 _ if responsive => SemanticsRole::Option,
@@ -716,7 +762,7 @@ impl Grid {
             } else {
                 if current_row.is_none_or(|(row, _)| row != tile.cell.row) {
                     if let Some((_, row_node)) = current_row {
-                        order_children(tree, row_node, &mut row_order)?;
+                        order_children(tree, row_node, row_order)?;
                         row_order.clear();
                     }
                     let row_node = self.matrix_row(tree, parent, tile)?;
@@ -753,7 +799,7 @@ impl Grid {
             tree.set_pseudo_state(node, PseudoState::SELECTED, selected);
         }
         if let Some((_, row_node)) = current_row {
-            order_children(tree, row_node, &mut row_order)?;
+            order_children(tree, row_node, row_order)?;
         }
         self.slots.rows.retain(|_, row| {
             if tree.children(*row).is_empty() {
@@ -763,8 +809,8 @@ impl Grid {
                 true
             }
         });
-        order_children(tree, parent, &mut root_order)?;
-        self.slots.occupancies = occupancies;
+        order_children(tree, parent, root_order)?;
+        std::mem::swap(&mut self.slots.occupancies, occupancies);
         let sticky_bottom = plan
             .sticky
             .as_ref()
@@ -817,7 +863,7 @@ impl Grid {
         }
         self.snapshot_live_eligibility(tree, parent);
         self.publish_collection_semantics(tree, parent);
-        Ok(plan)
+        Ok(())
     }
 
     fn snapshot_live_eligibility(&mut self, tree: &UiTree, parent: NodeId) {
@@ -825,7 +871,7 @@ impl Grid {
         let parent_disabled = parent_flags.contains(SemanticsFlags::DISABLED);
         let parent_read_only = parent_flags.contains(SemanticsFlags::READ_ONLY);
         let parent_visible = NodeEligibility::projects_semantics(parent_flags);
-        let mut live_updates = Vec::new();
+
         for (&node, resident) in &self.slots.targets {
             if !resident.token.occupant().is_live_in(tree) {
                 continue;
@@ -857,16 +903,15 @@ impl Grid {
                 } else {
                     semantics.contains(SemanticsFlags::READ_ONLY)
                 };
-                live_updates.push((key.clone(), location.generation, flags, read_only));
-            }
-        }
-        for (key, generation, flags, read_only) in live_updates {
-            if flags == ItemEligibility::all() && !read_only {
-                self.slots.cached_eligibility.remove(&key);
-            } else {
-                self.slots
-                    .cached_eligibility
-                    .insert(key, (generation, flags, read_only));
+                let generation = location.generation;
+                let key = key.clone();
+                if flags == ItemEligibility::all() && !read_only {
+                    self.slots.cached_eligibility.remove(&key);
+                } else {
+                    self.slots
+                        .cached_eligibility
+                        .insert(key, (generation, flags, read_only));
+                }
             }
         }
         self.slots

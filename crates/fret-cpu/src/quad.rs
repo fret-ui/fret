@@ -135,21 +135,13 @@ impl Quad {
         if paint_id.is_none() && !has_border && axis_aligned {
             return Some(quad);
         }
-        let paint = match paint_id {
-            Some(id) => *list.quad_paint(id)?,
-            None => Default::default(),
-        };
+        let resolved = list.resolve_cmd(command)?;
+        let paint = resolved.quad;
         let radii = ClipBox::new(bounds, paint.corners).resolve(None).radii;
-        let decoration = match paint.decoration {
-            Some(id) => Some(list.decoration(id)?),
-            None => None,
-        };
+        let decoration = resolved.decoration;
         let size = [bounds.width, bounds.height];
-        let gradient = match paint_id.and_then(|id| list.quad_gradient(id)) {
-            Some(index) => list
-                .paint_payloads()
-                .and_then(|buffer| buffer.gradient(index))
-                .and_then(|gradient| PreparedGradient::from_payload(gradient, size)),
+        let gradient = match resolved.gradient {
+            Some((_, row)) => PreparedGradient::from_payload(row, size),
             None => decoration
                 .and_then(|data| data.gradient)
                 .and_then(|gradient| PreparedGradient::new(gradient, size)),
@@ -388,26 +380,10 @@ fn ring_coverage(coverage: f32) -> f32 {
 
 impl Ring {
     fn new(data: QuadDecorationView<'_>, snap: Option<PixelSnap>) -> Option<Self> {
-        let mut width = finite_length(data.ring_width).max(0.0);
-        let mut offset = finite_length(data.ring_offset);
+        let (width, offset) = data.ring_geometry(snap);
         let color = premultiply(data.ring_color);
         if width == 0.0 || color[3] <= 0.0 {
             return None;
-        }
-        if let Some([x, y]) = snap.map(PixelSnap::density)
-            && x == y
-            && x.is_finite()
-            && x > 0.0
-        {
-            let density = f64::from(x);
-            let near = (f64::from(offset) * density).round();
-            let far = ((f64::from(offset) + f64::from(width)) * density).round();
-            let snapped_width = ((far - near).max(1.0) / density) as f32;
-            let snapped_offset = (near / density) as f32;
-            if finite_length(snapped_width) > 0.0 && (12.0 * snapped_offset).is_finite() {
-                width = snapped_width;
-                offset = snapped_offset;
-            }
         }
         Some(Self {
             width,

@@ -150,7 +150,11 @@ fn clip_coverage(world: vec2<f32>, world_footprint: mat2x2<f32>, head: u32) -> f
         } else {
             let half_size = 0.5 * bounds.zw;
             let point = local - bounds.xy - half_size;
-            if (info.y & 3u) == 3u {
+            let aligned = (x.y == 0.0 && y.x == 0.0) || (x.x == 0.0 && y.y == 0.0);
+            if all(radii == vec4<f32>(0.0)) && (aligned || (info.y & 8u) != 0u) {
+                let outside = (local < bounds.xy) | (local >= bounds.xy + bounds.zw);
+                if ((info.y & 1u) != 0u && outside.x) || ((info.y & 2u) != 0u && outside.y) { return 0.0; }
+            } else if (info.y & 3u) == 3u {
                 var contour = round_contour(point, half_size, radii, footprint);
                 if (info.y & 4u) != 0u {
                     contour = ellipse_contour(point, half_size, padding_radii(bounds.zw, radii, decode_widths(info.zw)), footprint);
@@ -290,7 +294,11 @@ fn blurred_round(p: vec2<f32>, size: vec2<f32>, radii: vec4<f32>, sigma: f32) ->
     return clamp(0.5 * erf7(peak) * (erf7((edge + distance) / s) - erf7(distance / s)), 0.0, 1.0);
 }
 
-fn quad_color(input: Vertex, local_footprint: mat2x2<f32>, clip: f32) -> vec4<f32> {
+fn ring_coverage(value: f32) -> f32 {
+    return floor(value * 1024.0 + 0.5) / 1024.0;
+}
+
+fn quad_color(input: Vertex, local_footprint: mat2x2<f32>, clip: f32, ring_clip: f32) -> vec4<f32> {
     let bounds = floats(input.word);
     let plain = premultiply(floats(input.word + 1u));
     let radii = floats(input.word + 3u);
@@ -299,12 +307,13 @@ fn quad_color(input: Vertex, local_footprint: mat2x2<f32>, clip: f32) -> vec4<f3
     let half_size = 0.5 * bounds.zw;
     let p = input.local - bounds.xy - half_size;
     let contour = round_contour(p, half_size, radii, local_footprint);
-    let coverage = sdf_coverage(contour);
+    var coverage = sdf_coverage(contour);
+    if style.y > 0.0 { coverage = ring_coverage(coverage); }
     if refs.z == NO_AUX { return plain * (clip * coverage * style.x); }
 
     let base = globals.auxiliary_base_word + refs.z;
     let widths = floats(base);
-    let border = premultiply(floats(base + 1u));
+    var border = premultiply(floats(base + 1u));
     let header = words[base + 4u];
     let stop_count = header.z & 0xffffu;
     var fill = plain;
@@ -315,11 +324,19 @@ fn quad_color(input: Vertex, local_footprint: mat2x2<f32>, clip: f32) -> vec4<f3
     var inner = 0.0;
     if all(inner_size > vec2<f32>(0.0)) {
         inner = min(coverage, sdf_coverage(ellipse_contour(inner_p, inner_size, inner_radii, local_footprint)));
+        if style.y > 0.0 { inner = ring_coverage(inner); }
     }
 
     var inset = vec4<f32>(0.0);
     var outer = vec4<f32>(0.0);
     let shadows = base + 5u + 2u * stop_count;
+    if (header.x & 4u) != 0u {
+        let distances = vec4<f32>(half_size.x + p.x, half_size.x - p.x, half_size.y + p.y, half_size.y - p.y);
+        let t = select(vec4<f32>(1e30), distances / max(widths, vec4<f32>(1e-6)), widths > vec4<f32>(0.0));
+        var side = 0u;
+        for (var i = 1u; i < 4u; i++) { if t[i] < t[side] { side = i; } }
+        border = premultiply(floats(shadows + header.w * 3u + side));
+    }
     for (var i = 0u; i < header.w; i += 1u) {
         let settings = floats(shadows + i * 3u);
         let shape = words[shadows + i * 3u + 1u];
@@ -355,9 +372,9 @@ fn quad_color(input: Vertex, local_footprint: mat2x2<f32>, clip: f32) -> vec4<f3
     var inner_weight = inner;
     var ring = vec4<f32>(0.0);
     if style.y > 0.0 {
-        let near = sdf_coverage(vec2<f32>(contour.x - style.z, contour.y));
-        let far = sdf_coverage(vec2<f32>(contour.x - style.z - style.y, contour.y));
-        let ring_color = premultiply(floats(base + 2u));
+        let near = ring_coverage(sdf_coverage(vec2<f32>(contour.x - style.z, contour.y)));
+        let far = ring_coverage(sdf_coverage(vec2<f32>(contour.x - (style.z + style.y), contour.y)));
+        let ring_color = premultiply(floats(base + 2u)) * ring_clip;
         ring = ring_color * (far - near);
         box_weight -= ring_color.a * (min(coverage, far) - min(coverage, near));
         inner_weight -= ring_color.a * (min(inner, far) - min(inner, near));
@@ -433,12 +450,21 @@ fn sprite_sample(input: Vertex, footprint: mat2x2<f32>, kind: u32) -> vec4<f32> 
     var fitted = bounds.zw;
     if params.x != 0.0 && all(size > vec2<f32>(0.0)) {
         let ratio = bounds.zw / size;
-        fitted = size * select(max(ratio.x, ratio.y), min(ratio.x, ratio.y), params.x == 1.0);
+        let contain = min(ratio.x, ratio.y);
+        let scale = select(contain, max(ratio.x, ratio.y), params.x == 2.0);
+        fitted = size * select(scale, min(1.0, contain), params.x == 3.0);
     }
     if any(fitted <= vec2<f32>(0.0)) { return vec4<f32>(0.0); }
-    let center = input.local - bounds.xy - bounds.zw * 0.5;
-    var unit = 0.5 + center / fitted;
-    if params.x == 1.0 && any(abs(unit - 0.5) >= vec2<f32>(0.5)) { return vec4<f32>(0.0); }
+    let point = input.local - bounds.xy;
+    let start = (bounds.zw - fitted) * 0.5;
+    if params.x == 1.0 || params.x == 3.0 {
+        // Match the inclusive leading edge of the CPU and WGPU fit calculation.
+        let epsilon = min(0.000001 * bounds.zw, 0.25 * fitted);
+        if any(point < max(start, vec2<f32>(0.0)) - epsilon) || any(point >= min(start + fitted, bounds.zw) - epsilon) {
+            return vec4<f32>(0.0);
+        }
+    }
+    var unit = saturate((point - start) / fitted);
     if params.z <= 0.0 { return vec4<f32>(0.0); }
     if params.z < 1.0 && any(unit != vec2<f32>(0.5)) {
         let direction = select(1.0, -1.0, (refs.w & 32u) != 0u);
@@ -461,8 +487,13 @@ fn sprite_sample(input: Vertex, footprint: mat2x2<f32>, kind: u32) -> vec4<f32> 
         coord = vec2<f32>(sprite_coord(coord.x, lo.x, hi.x, image_extent.x), sprite_coord(coord.y, lo.y, hi.y, image_extent.y));
     }
     var color = textureSampleGrad(image, image_sampler, coord, gradient * footprint[0], gradient * footprint[1]);
+    if (refs.w & 64u) != 0u {
+        let pixel = clamp(vec2<i32>(floor(coord * image_extent)), vec2<i32>(0), vec2<i32>(image_extent) - 1);
+        color = textureLoad(image, pixel, 0);
+    }
     if globals.texture_alpha_mode == 1u { color = premultiply(color); }
     else if globals.texture_alpha_mode == 2u { color.a = 1.0; }
+    if (refs.w & 128u) != 0u { return color * floats(input.word + 1u); }
     return color * premultiply(floats(input.word + 1u));
 }
 
@@ -501,12 +532,16 @@ fn packet_fs(input: Vertex) -> @location(0) vec4<f32> {
     let refs = words[input.word + 7u];
     let clip = clip_coverage(input.world, world_footprint, refs.y);
     let kind = refs.x;
-    if kind == QUAD { return quad_color(input, footprint, clip); }
+    if kind == QUAD {
+        var ring_clip = 1.0;
+        if floats(input.word + 6u).y > 0.0 { ring_clip = clip_coverage(input.world, world_footprint, refs.w); }
+        return quad_color(input, footprint, clip, ring_clip);
+    }
     if kind == BLUR { return filtered_backdrop(vec2<i32>(input.position.xy), floats(input.word + 6u)); }
     let bounds = floats(input.word);
     let radii = floats(input.word + 3u);
     let p = input.local - bounds.xy - bounds.zw * 0.5;
-    let rounded = sdf_coverage(round_contour(p, bounds.zw * 0.5, radii, footprint));
+    var rounded = sdf_coverage(round_contour(p, bounds.zw * 0.5, radii, footprint));
     if kind == BACKDROP {
         let params = floats(input.word + 6u);
         let limit = vec2<i32>(textureDimensions(image)) - 1;
@@ -518,7 +553,10 @@ fn packet_fs(input: Vertex) -> @location(0) vec4<f32> {
         return mix(original, saturated, clip * rounded * params.w);
     }
     if kind == SPRITE || kind == EXTERNAL_TEXTURE {
-        return sprite_sample(input, footprint, kind) * (clip * rounded);
+        if all(radii == vec4<f32>(0.0)) && ((footprint[0].y == 0.0 && footprint[1].x == 0.0) || (footprint[0].x == 0.0 && footprint[1].y == 0.0)) {
+            rounded = 1.0;
+        }
+        return sprite_sample(input, footprint, kind) * min(clip, rounded);
     }
 
     let color = floats(input.word + 1u);

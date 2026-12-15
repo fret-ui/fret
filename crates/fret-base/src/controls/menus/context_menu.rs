@@ -120,8 +120,7 @@ impl BaseRuntime {
             .menu_bar_hit_test_in(context, top.root, contact.1, point)
             .and_then(|target| {
                 let menu = self.context_menu_at(tree, target)?;
-                (self.controls[menu].writable()
-                    && !self.controls[menu].port.is_secret(input.store)
+                (self.controls[menu].can_write(input.store)
                     && self.menu_trigger_enabled(tree, menu, target)
                     && tree
                         .overlay_anchor_bounds(surface, target)
@@ -221,10 +220,7 @@ impl BaseRuntime {
         {
             return false;
         }
-        if !self.controls[id].writable()
-            || self.controls[id].port.is_secret(store)
-            || !self.menu_trigger_enabled(tree, id, target)
-        {
+        if !self.controls[id].can_write(store) || !self.menu_trigger_enabled(tree, id, target) {
             return false;
         }
         let Some(placement_point) = point
@@ -362,8 +358,7 @@ impl BaseRuntime {
             return;
         };
         if menu.context_hold.is_some_and(|hold| hold.is_live(tree))
-            || !control.writable()
-            || control.port.is_secret(store)
+            || !control.can_write(store)
             || !self.menu_trigger_enabled(tree, id, target)
             || !tree.can_interact_for_seat(
                 sequence.surface,

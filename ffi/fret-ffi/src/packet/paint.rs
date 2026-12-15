@@ -1,7 +1,7 @@
 use fret_render::{
     BackgroundClip, BorderStyle, BorderWidths, Color, Corners, DrawList, FontResolver, FontScope,
     GlyphRunSource, GradientColorSpace, GradientView, MAX_BOX_SHADOWS, MAX_GRADIENT_STOPS,
-    PositionedGlyph, QuadPaintId, Rect, TextureId, TexturePaintId, UvRect, linear_srgb_to_oklab,
+    PositionedGlyph, Rect, ResolvedDrawCmd, TextureId, UvRect, linear_srgb_to_oklab,
     raster::{
         GlyphPlacement, GlyphRaster, GlyphRasterizer, IconRasterSize, IconRasterizer, RasterImage,
         fit_image,
@@ -27,11 +27,10 @@ pub(super) struct TextRaster {
 impl PacketBuilder {
     pub(super) fn quad(
         &mut self,
-        list: &DrawList,
         bounds: Rect,
         fill: Color,
         border_width: BorderWidths,
-        paint: Option<QuadPaintId>,
+        resolved: ResolvedDrawCmd<'_>,
         opacity: f32,
     ) -> FretResult<()> {
         let snap = self.snap();
@@ -40,18 +39,8 @@ impl PacketBuilder {
             .map_or(border_width, |snap| snap.border(border_width))
             .sanitized()
             .0;
-        let paint = paint
-            .map(|id| {
-                list.quad_paint(id)
-                    .copied()
-                    .ok_or(FRET_ERR_INVALID_ARGUMENT)
-            })
-            .transpose()?
-            .unwrap_or_default();
-        let decoration = paint
-            .decoration
-            .map(|id| list.decoration(id).ok_or(FRET_ERR_INVALID_ARGUMENT))
-            .transpose()?;
+        let paint = resolved.quad;
+        let decoration = resolved.decoration;
         let mut instance = self.local_instance(bounds, FRET_INSTANCE_QUAD)?;
         instance.color = rgba(fill)?;
         instance.radii = radii(paint.corners, bounds);
@@ -66,13 +55,14 @@ impl PacketBuilder {
         let mut gradient = None;
         let mut shadows = &[][..];
         if let Some(decoration) = decoration {
-            let [width, offset] =
-                finite([decoration.ring_width, decoration.ring_offset])?.map(|v| v.max(0.0));
+            finite([decoration.ring_width, decoration.ring_offset])?;
+            let (width, offset) = decoration.ring_geometry(snap);
             if width > 0.0 && decoration.ring_color.a > 0.0 && !self.visible(bounds, 0)?.empty() {
                 instance.params[1] = width;
                 instance.params[2] = offset;
                 ring_color = rgba(decoration.ring_color)?;
-                outset = width + offset;
+                outset = (width + offset).max(0.0);
+                instance.refs[3] = self.hard_clip();
             }
             flags = u32::from(decoration.border_style == BorderStyle::Dashed)
                 | (u32::from(decoration.background_clip == BackgroundClip::PaddingBox) << 1);
@@ -95,7 +85,55 @@ impl PacketBuilder {
         let pad = finite(self.aa_pad().map(|value| value + outset))?;
         instance.transform_x[3] = pad[0];
         instance.transform_y[3] = pad[1];
-        if paint != Default::default() || widths != [0.0; 4] {
+        if paint != Default::default() || widths != [0.0; 4] || resolved.gradient.is_some() {
+            let sides = decoration.and_then(|data| data.border_colors);
+            if sides.is_some() {
+                flags |= 4;
+            }
+            let mut indexed = [fret_render::GradientStop {
+                color: Color::WHITE,
+                offset: 0.0,
+            }; MAX_GRADIENT_STOPS];
+            if let Some((_, row)) = resolved.gradient {
+                let [kind, count, mode, reserved] = row.header_packed.to_le_bytes();
+                let count = usize::from(count);
+                if !(2..=MAX_GRADIENT_STOPS).contains(&count) || mode > 1 || reserved != 0 {
+                    return Err(FRET_ERR_UNSUPPORTED);
+                }
+                for (i, stop) in indexed[..count].iter_mut().enumerate() {
+                    let [r, g, b, a] = row.stop_colors[i];
+                    let divisor = if a > 0.0 { a } else { 1.0 };
+                    stop.color = Color::from_linear(r / divisor, g / divisor, b / divisor, a);
+                    stop.offset = row.stop_positions[i];
+                }
+                let stops = &indexed[..count];
+                let color_space = if mode == 1 {
+                    GradientColorSpace::Oklab
+                } else {
+                    GradientColorSpace::Linear
+                };
+                let center = [row.center_x, row.center_y];
+                gradient = Some(match kind {
+                    0 => GradientView::Linear {
+                        angle: row.angle_or_from_rad,
+                        color_space,
+                        stops,
+                    },
+                    1 => GradientView::Radial {
+                        center,
+                        radius: [0.5; 2],
+                        color_space,
+                        stops,
+                    },
+                    2 => GradientView::Conic {
+                        center,
+                        start_angle: row.angle_or_from_rad,
+                        color_space,
+                        stops,
+                    },
+                    _ => return Err(FRET_ERR_UNSUPPORTED),
+                });
+            }
             let (kind, space, arguments, stops) = gradient
                 .map(gradient_record)
                 .transpose()?
@@ -137,6 +175,11 @@ impl PacketBuilder {
                     rgba(shadow.color)?.map(f32::to_bits),
                 ])?;
             }
+            if let Some(colors) = sides {
+                for color in colors.to_array() {
+                    self.add_aux(&[rgba(color)?.map(f32::to_bits)])?;
+                }
+            }
         }
         self.draw(
             self.target(),
@@ -149,26 +192,16 @@ impl PacketBuilder {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn texture(
         &mut self,
-        list: &DrawList,
         bounds: Rect,
         texture: TextureId,
         uv: UvRect,
         tint: Color,
-        paint: Option<TexturePaintId>,
+        resolved: ResolvedDrawCmd<'_>,
         sprite: bool,
     ) -> FretResult<()> {
         let bounds = self.snap().map_or(bounds, |snap| snap.rect(bounds));
-        let fit = paint
-            .and_then(|id| list.texture_fit(id))
-            .unwrap_or_default();
-        let paint = paint
-            .map(|id| {
-                list.texture_paint(id)
-                    .copied()
-                    .ok_or(FRET_ERR_INVALID_ARGUMENT)
-            })
-            .transpose()?
-            .unwrap_or_default();
+        let paint = resolved.texture;
+        let fit = resolved.fit;
         let scissor = self.visible(bounds, 0)?;
         if scissor.empty() || unit_opacity(tint.a) == 0.0 {
             return Ok(());
@@ -186,7 +219,22 @@ impl PacketBuilder {
         instance.params[0] = fit as u8 as f32;
         instance.params[1] = 1.0;
         instance.params[2] = 1.0;
-        if sprite {
+        if let Some((image, row)) = resolved.background {
+            let [fit, repeat, sampling, flags] = row.modes_packed.to_le_bytes();
+            if fit > 3 || repeat > 3 || sampling > 1 || flags != 0 || texture.0 != row.asset_id {
+                return Err(FRET_ERR_UNSUPPORTED);
+            }
+            instance.color = finite(row.tint_rgba.map(|c| c * unit_opacity(image.opacity)))?;
+            let [top, bottom, start, end] = row.slice_insets;
+            let (left, right) = if image.rtl {
+                (end, start)
+            } else {
+                (start, end)
+            };
+            instance.refs[2] =
+                self.add_aux(&[finite([left, right, top, bottom])?.map(f32::to_bits)])?;
+            instance.refs[3] = 128 | u32::from((repeat & 1) | ((repeat & 2) << 1));
+        } else if sprite {
             if let Some(insets) = paint.nine_slice.map(|insets| insets.sanitized()) {
                 instance.params[1] = insets.inset_scale;
                 instance.refs[2] = self.add_aux(&[insets.to_array().map(f32::to_bits)])?;
@@ -199,6 +247,9 @@ impl PacketBuilder {
                 instance.params[3] = radial.start_angle;
                 instance.refs[3] |= u32::from(!radial.clockwise) << 5;
             }
+        }
+        if paint.sampling == fret_render::TextureSampling::Nearest {
+            instance.refs[3] |= 64;
         }
         let source = FretResourceRef {
             kind: FRET_RESOURCE_EXTERNAL_TEXTURE,
@@ -255,7 +306,9 @@ impl PacketBuilder {
                         y: glyph.y + offset[1],
                         ..glyph
                     };
-                    let Some(placement) = raster.placement(glyph, stroke_width) else {
+                    let Some(placement) =
+                        raster.placement_with_snap(glyph, stroke_width, self.snap_mode())
+                    else {
                         continue;
                     };
                     let Some(tile) =

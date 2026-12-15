@@ -21,11 +21,12 @@ use crate::{
 };
 
 impl ControlState {
+    pub(crate) fn can_write(&self, store: &DataStore) -> bool {
+        self.writer_authority(store) != WriterAuthority::ReadOnly
+    }
+
     pub(crate) fn writer_authority(&self, store: &DataStore) -> WriterAuthority {
-        if !self.writable() {
-            return WriterAuthority::ReadOnly;
-        }
-        self.port().writer_authority(store)
+        self.live_writer(store)
     }
 }
 

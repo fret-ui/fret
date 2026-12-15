@@ -55,17 +55,8 @@ impl Collection {
                         part.owner.part == CONTENT && self.multiple;
                     self.project_status(tree, &mut projection);
                     if part.owner.part == GROUP {
-                        projection.semantics.labelled_by = control.parts.iter().find_map(|label| {
-                            (label.owner.part == GROUP_LABEL
-                                && successors(tree.parent(label.node), |&node| tree.parent(node))
-                                    .find(|&node| {
-                                        control.parts.iter().any(|binding| {
-                                            binding.node == node && binding.owner.part == GROUP
-                                        })
-                                    })
-                                    == Some(part.node))
-                            .then_some(label.node)
-                        });
+                        projection.semantics.labelled_by =
+                            self.parts.labels.get(&part.node).copied();
                     }
                 }
                 CHIP_REMOVE => {

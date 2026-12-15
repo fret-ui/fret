@@ -783,7 +783,7 @@ impl Tabs {
             projection.pseudo.set(PseudoState::SELECTED, active);
             projection.attr("data-orientation", direction);
             projection.semantics.controls.extend(tab.panel);
-            projection.semantics.actions = activatable(control.port.writable());
+            projection.semantics.actions = activatable(control.writable());
             for (node, part) in std::iter::once((tab.header, TAB))
                 .chain(tab.close.map(|node| (node, CLOSE)))
                 .chain(tab.panel.map(|node| (node, PANEL)))

@@ -439,7 +439,7 @@ impl MountedBundle {
 
     pub(super) fn candidate_property(
         &self,
-        previous: Option<&Self>,
+        previous: Option<&super::reload::PriorState<'_>>,
         store: &DataStore,
         id: NodeId,
         name: &str,
