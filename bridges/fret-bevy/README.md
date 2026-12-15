@@ -139,7 +139,9 @@ implement `ExternalReflectAdapter` on a short-lived wrapper around the reflected
 component. Use Bevy's `GetPath` or the type registry to translate Fret field paths
 and convert values. `ReflectAdapter::new(&mut fields, schema)` implements
 `UiReflect` and checks schema paths, writability and value kinds before forwarding
-edits. The host setter validates domain rules before mutation and returns
+edits. For repeated transactions, keep a `ReflectSchemaHandle::new(schema)` in the
+host and pass a clone to `ReflectAdapter::with_schema(&mut fields, handle.clone())`.
+The host setter validates domain rules before mutation and returns
 `FieldRejection` to keep the inspector draft and report the reason.
 
 ```rust,ignore

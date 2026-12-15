@@ -1,8 +1,4 @@
-use std::{
-    borrow::Cow,
-    collections::HashMap,
-    sync::{Arc, LazyLock, Mutex, OnceLock},
-};
+use std::{borrow::Cow, sync::Arc};
 
 use fret_data::{
     FieldRejection, UiReflect, UiSchema, UiValue,
@@ -23,51 +19,47 @@ pub trait ExternalReflectAdapter {
 #[derive(Debug)]
 pub struct ReflectAdapter<'a, T: ?Sized> {
     object: &'a mut T,
-    schema: &'static UiSchema,
-    fields: SharedFieldIndex,
+    schema: ReflectSchemaHandle,
 }
 
-type SharedFieldIndex = Arc<OnceLock<FieldIndex<'static>>>;
+/// Owns the field index for one registered schema. Clone the handle to reuse the index
+/// across reflection transactions. The index is freed with the last handle or adapter.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct ReflectSchemaHandle {
+    schema: &'static UiSchema,
+    fields: Arc<FieldIndex<'static>>,
+}
 
-static FIELD_INDEXES: LazyLock<Mutex<HashMap<usize, SharedFieldIndex>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-impl<'a, T: ExternalReflectAdapter + ?Sized> ReflectAdapter<'a, T> {
-    /// Borrows a host object for the duration of the reflection transaction.
-    pub fn new(object: &'a mut T, schema: &'static UiSchema) -> Self {
-        // Static schemas retain their identity across reflection transactions.
-        let fields = {
-            let mut indexes = FIELD_INDEXES
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            Arc::clone(
-                indexes
-                    .entry(std::ptr::from_ref(schema) as usize)
-                    .or_default(),
-            )
-        };
-        fields.get_or_init(|| FieldIndex::new(schema));
+impl ReflectSchemaHandle {
+    /// Indexes the fields of an immutable schema.
+    pub fn new(schema: &'static UiSchema) -> Self {
         Self {
-            object,
             schema,
-            fields,
+            fields: Arc::new(FieldIndex::new(schema)),
         }
     }
+}
 
-    fn field_index(&self) -> &FieldIndex<'static> {
-        self.fields
-            .get()
-            .expect("adapter initializes its field index")
+impl<'a, T: ExternalReflectAdapter + ?Sized> ReflectAdapter<'a, T> {
+    /// Borrows a host object and builds an index for this reflection transaction.
+    pub fn new(object: &'a mut T, schema: &'static UiSchema) -> Self {
+        Self::with_schema(object, ReflectSchemaHandle::new(schema))
+    }
+
+    /// Borrows a host object using a previously indexed schema.
+    pub fn with_schema(object: &'a mut T, schema: ReflectSchemaHandle) -> Self {
+        Self { object, schema }
     }
 }
 
 impl<T: ExternalReflectAdapter + ?Sized> UiReflect for ReflectAdapter<'_, T> {
     fn schema(&self) -> Cow<'static, UiSchema> {
-        Cow::Borrowed(self.schema)
+        Cow::Borrowed(self.schema.schema)
     }
 
     fn get_field(&self, path: &str) -> Option<UiValue> {
-        let kind = self.field_index().field_kind(path)?;
+        let kind = self.schema.fields.field_kind(path)?;
         self.object
             .read_field(path)
             .filter(|value| kind.accepts_value(value))
@@ -78,7 +70,7 @@ impl<T: ExternalReflectAdapter + ?Sized> UiReflect for ReflectAdapter<'_, T> {
     }
 
     fn try_set_field(&mut self, path: &str, value: UiValue) -> Result<(), FieldRejection> {
-        if !ReflectedWrite::SetField(&value).preflight_indexed(self, path, self.field_index()) {
+        if !ReflectedWrite::SetField(&value).preflight_indexed(self, path, &self.schema.fields) {
             return Err(FieldRejection {
                 code: "field.schema".into(),
                 message: format!("Schema rejects the write to {path}").into(),
@@ -95,7 +87,7 @@ mod tests {
 
     use fret_data::{FieldKind, FieldMeta, FieldRejection, UiReflect, UiSchema, UiValue};
 
-    use crate::{BevyReflect, ExternalReflectAdapter, ReflectAdapter};
+    use crate::{ExternalReflectAdapter, ReflectAdapter, ReflectSchemaHandle};
 
     #[derive(Debug)]
     struct Component(u64);
@@ -112,7 +104,10 @@ mod tests {
             type_name: "Second".into(),
             fields: vec![],
         });
-        let schemas = [&*FIRST, &*SECOND, &*FIRST, &*SECOND];
+        let first = ReflectSchemaHandle::new(&FIRST);
+        let second = ReflectSchemaHandle::new(&SECOND);
+        let first_index = Arc::downgrade(&first.fields);
+        let schemas = [first.clone(), second.clone(), first, second];
         let start = Barrier::new(schemas.len());
         let indexes = std::thread::scope(|scope| {
             let start = &start;
@@ -121,9 +116,10 @@ mod tests {
                     scope.spawn(move || {
                         let mut component = Component(3);
                         start.wait();
-                        let adapter = ReflectAdapter::new(&mut component, schema);
-                        assert!(adapter.fields.get().is_some());
-                        adapter.fields
+                        let metadata = schema.schema;
+                        let adapter = ReflectAdapter::with_schema(&mut component, schema);
+                        assert!(matches!(adapter.schema(), Cow::Borrowed(schema) if std::ptr::eq(schema, metadata)));
+                        adapter.schema.fields
                     })
                 })
                 .map(|thread| thread.join().unwrap())
@@ -131,6 +127,8 @@ mod tests {
         assert!(Arc::ptr_eq(&indexes[0], &indexes[2]));
         assert!(Arc::ptr_eq(&indexes[1], &indexes[3]));
         assert!(!Arc::ptr_eq(&indexes[0], &indexes[1]));
+        drop(indexes);
+        assert!(first_index.upgrade().is_none());
     }
 
     #[test]
@@ -158,11 +156,15 @@ mod tests {
                 })
                 .collect(),
         });
+        let handle = ReflectSchemaHandle::new(schema);
         let mut component = Component(7);
-        let bridge = ReflectAdapter::new(&mut component, schema);
+        let bridge = ReflectAdapter::with_schema(&mut component, handle.clone());
         let mut other = Component(9);
-        let next = ReflectAdapter::new(&mut other, schema);
-        assert!(std::sync::Arc::ptr_eq(&bridge.fields, &next.fields));
+        let next = ReflectAdapter::with_schema(&mut other, handle);
+        assert!(std::sync::Arc::ptr_eq(
+            &bridge.schema.fields,
+            &next.schema.fields
+        ));
         for field in schema.fields.iter().rev() {
             assert_eq!(bridge.get_field(&field.path), Some(UiValue::U64(7)));
         }
@@ -212,7 +214,7 @@ mod tests {
                 .collect(),
         });
         let mut component = Component(3);
-        let fields: &mut dyn BevyReflect = &mut component;
+        let fields: &mut dyn ExternalReflectAdapter = &mut component;
         let mut bridge = ReflectAdapter::new(fields, schema);
         let reflected: &mut dyn UiReflect = &mut bridge;
         assert!(

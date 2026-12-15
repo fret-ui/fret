@@ -31,23 +31,34 @@ impl VisibilityScheduler {
     }
 }
 
-/// Identifies one focus and composition lifetime, including rebinds to the same node.
+/// Identifies one editor focus and composition lifetime, including rebinds to the same node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ImeOwner {
+#[non_exhaustive]
+pub struct ImeFocusStamp {
     editor: OccupantId,
     focus_revision: u64,
     epoch: u64,
 }
 
-impl ImeOwner {
-    fn current(tree: &UiTree, query: Option<&ImeQuery>) -> Option<Self> {
-        let query = query
-            .filter(|q| q.purpose != ImePurpose::Password && tree.focused() == Some(q.node))?;
+impl ImeFocusStamp {
+    /// Captures the focused text editor for a seat.
+    pub fn capture(tree: &UiTree, seat: SeatId) -> Option<Self> {
+        let editor = tree.focused_for_seat(seat)?;
         Some(Self {
-            editor: tree.occupant_id(query.node)?,
-            focus_revision: tree.focus_revision_for_seat(SeatId::PRIMARY),
-            epoch: tree.text_ime_epoch(query.node)?,
+            editor: tree.occupant_id(editor)?,
+            focus_revision: tree.focus_revision_for_seat(seat),
+            epoch: tree.text_ime_epoch(editor)?,
         })
+    }
+
+    /// Checks that the same occupant still owns this focus and composition.
+    pub fn is_current(self, tree: &UiTree, seat: SeatId) -> bool {
+        Self::capture(tree, seat) == Some(self)
+    }
+
+    fn for_query(tree: &UiTree, query: Option<&ImeQuery>) -> Option<Self> {
+        let query = query.filter(|q| q.purpose != ImePurpose::Password)?;
+        Self::capture(tree, SeatId::PRIMARY).filter(|stamp| stamp.editor.node == query.node)
     }
 }
 
@@ -73,17 +84,122 @@ enum ImeState {
     Draining,
 }
 
+/// Tracks the platform context across editor changes and native event batches.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct ImeHandoffSession<Owner = ImeFocusStamp> {
+    owner: Option<Owner>,
+    state: ImeState,
+}
+
+impl<Owner> Default for ImeHandoffSession<Owner> {
+    fn default() -> Self {
+        Self {
+            owner: None,
+            state: ImeState::Idle,
+        }
+    }
+}
+
+impl<Owner: PartialEq> ImeHandoffSession<Owner> {
+    /// Retires the old editor as soon as the desired focus or composition changes.
+    /// Returns whether the caller must discard its last native cursor area.
+    pub fn retire_if_changed(&mut self, desired: Option<Owner>) -> bool {
+        self.owner != desired && self.retire()
+    }
+
+    /// Retires a context with a successful platform enable, fencing subsequent callbacks.
+    pub fn retire(&mut self) -> bool {
+        if self.owner.take().is_none() {
+            return false;
+        }
+        self.state = ImeState::PendingDisable;
+        true
+    }
+
+    /// Sends the pending disable and starts draining only after success.
+    pub fn disable(&mut self, send: impl FnOnce() -> bool) -> bool {
+        if !self.disable_pending() || !send() {
+            return false;
+        }
+        self.state = ImeState::Draining;
+        true
+    }
+
+    /// Whether the platform disable still needs to be sent or retried.
+    pub fn disable_pending(&self) -> bool {
+        self.state == ImeState::PendingDisable
+    }
+
+    /// Returns whether a retired context still fences new enable requests.
+    pub fn replacement_blocked(&self) -> bool {
+        matches!(self.state, ImeState::PendingDisable | ImeState::Draining)
+    }
+
+    /// Releases the disable barrier at the end of a batch of native events.
+    pub fn finish_event_batch(&mut self) -> bool {
+        if self.state != ImeState::Draining {
+            return false;
+        }
+        self.state = ImeState::Idle;
+        true
+    }
+
+    /// Associates a successful enable with the desired editor.
+    pub fn enabled_for(&mut self, owner: Owner) {
+        if !self.replacement_blocked() && self.owner.is_none() {
+            self.owner = Some(owner);
+            self.state = ImeState::AwaitingEnable;
+        }
+    }
+
+    /// Whether the host has enabled a platform context for the current owner.
+    pub fn is_enabled(&self) -> bool {
+        self.owner.is_some()
+    }
+
+    /// Refreshes the owner's stamp when the platform ends a composition on the same editor.
+    pub fn refresh_owner(&mut self, owner: Owner) {
+        if let Some(current) = &mut self.owner {
+            *current = owner;
+        }
+    }
+
+    /// Checks the editor identity before admitting native events.
+    pub fn owns(&self, owner: Option<Owner>) -> bool {
+        self.is_enabled() && self.owner == owner
+    }
+
+    /// Admits callbacks after native enable acknowledgment for the current editor.
+    pub fn admit(&mut self, owner: Option<Owner>, event: ImeWindowEvent) -> bool {
+        if !self.owns(owner) {
+            return false;
+        }
+        use ImeWindowEvent::*;
+        self.state = match (self.state, event) {
+            (ImeState::AwaitingEnable | ImeState::Active | ImeState::Disabled { .. }, Enabled)
+            | (ImeState::Active, Preedit | Commit) => ImeState::Active,
+            (ImeState::Active, Disabled) => ImeState::Disabled { allow_commit: true },
+            (ImeState::Disabled { allow_commit: true }, Commit) => ImeState::Disabled {
+                allow_commit: false,
+            },
+            _ => return false,
+        };
+        true
+    }
+}
+
 /// Keep clipped compositions alive and drain retired native input contexts between owners.
 #[derive(Debug, Default)]
 pub struct ImeWindowAdapter {
-    owner: Option<ImeOwner>,
+    handoff: ImeHandoffSession,
     area: Option<Rect>,
     retry: Option<Instant>,
-    state: ImeState,
 }
+
 impl ImeWindowAdapter {
     pub fn owns(&self, tree: &UiTree, query: Option<&ImeQuery>) -> bool {
-        self.owner.is_some() && self.owner == ImeOwner::current(tree, query)
+        self.handoff.owns(ImeFocusStamp::for_query(tree, query))
     }
 
     /// Admit callbacks only for the current editor after native enable acknowledgment.
@@ -93,33 +209,23 @@ impl ImeWindowAdapter {
         query: Option<&ImeQuery>,
         event: ImeWindowEvent,
     ) -> bool {
-        if !self.owns(tree, query) {
+        if !self
+            .handoff
+            .admit(ImeFocusStamp::for_query(tree, query), event)
+        {
             return false;
         }
-        use ImeWindowEvent::*;
-        self.state = match (self.state, event) {
-            (ImeState::AwaitingEnable | ImeState::Active | ImeState::Disabled { .. }, Enabled)
-            | (ImeState::Active, Preedit | Commit) => ImeState::Active,
-            (ImeState::Active, Disabled) => {
-                self.area = None;
-                ImeState::Disabled { allow_commit: true }
-            }
-            (ImeState::Disabled { allow_commit: true }, Commit) => ImeState::Disabled {
-                allow_commit: false,
-            },
-            _ => return false,
-        };
+        if event == ImeWindowEvent::Disabled {
+            self.area = None;
+        }
         true
     }
 
     /// Release the disable barrier at the end of a native event batch.
     pub fn finish_event_batch(&mut self) -> bool {
-        if self.state != ImeState::Draining {
-            return false;
-        }
-        self.state = ImeState::Idle;
-        true
+        self.handoff.finish_event_batch()
     }
+
     pub fn retry(&self) -> Option<Instant> {
         self.retry
     }
@@ -130,44 +236,126 @@ impl ImeWindowAdapter {
         query: Option<&ImeQuery>,
         mut send: impl FnMut(Option<Rect>) -> bool,
     ) {
-        let desired = ImeOwner::current(tree, query);
-        if self.owner != desired && self.owner.take().is_some() {
+        let desired = ImeFocusStamp::for_query(tree, query);
+        if self.handoff.retire_if_changed(desired) {
             self.retry = None;
             self.area = None;
-            self.state = ImeState::PendingDisable;
-        } else if desired.is_none() && self.state == ImeState::Idle {
+        } else if desired.is_none() && !self.handoff.replacement_blocked() {
             self.retry = None;
         }
         if self.retry.is_some_and(|t| now < t) {
             return;
         }
         self.retry = None;
-        if self.state == ImeState::PendingDisable {
-            if send(None) {
-                self.state = ImeState::Draining;
-            } else {
+        if self.handoff.disable_pending() {
+            if !self.handoff.disable(|| send(None)) {
                 self.retry = Some(now + Duration::from_millis(100));
             }
             return;
         }
-        if self.state == ImeState::Draining {
+        if self.handoff.replacement_blocked() {
             return;
         }
         if let Some(q) = query
-            && desired.is_some()
+            && let Some(desired) = desired
             && !q.clipped
             && self.area != Some(q.cursor_area)
         {
             if send(Some(q.cursor_area)) {
-                if self.owner.is_none() {
-                    self.state = ImeState::AwaitingEnable;
-                }
-                self.owner = desired;
+                self.handoff.enabled_for(desired);
                 self.area = Some(q.cursor_area);
             } else {
                 self.retry = Some(now + Duration::from_millis(100));
             }
         }
+    }
+}
+
+/// Differences between successive observations of the same native window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct EnvironmentChange {
+    dpi: bool,
+    scale: bool,
+    preferences: bool,
+}
+
+impl EnvironmentChange {
+    /// Whether the platform's physical pixels per native logical pixel changed.
+    pub fn dpi(self) -> bool {
+        self.dpi
+    }
+
+    /// Whether the effective UI scale changed, including application zoom and snapping.
+    pub fn scale(self) -> bool {
+        self.scale
+    }
+
+    /// Whether the host-supplied platform preferences changed.
+    pub fn preferences(self) -> bool {
+        self.preferences
+    }
+
+    /// Whether any value needs to be published again.
+    pub fn any(self) -> bool {
+        self.dpi || self.scale || self.preferences
+    }
+}
+
+/// Tracks the host's latest window metrics and preferences. Keep one per native window.
+/// The host supplies its complete preference snapshot, including theme, accessibility and locale.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct EnvironmentSync<P> {
+    observed: Option<(f64, f64, P)>,
+}
+
+impl<P> Default for EnvironmentSync<P> {
+    fn default() -> Self {
+        Self { observed: None }
+    }
+}
+
+impl<P: PartialEq + Clone> EnvironmentSync<P> {
+    /// Updates the latest observation while tracking native DPI and UI scale independently.
+    pub fn observe(&mut self, dpi: f64, scale: f64, preferences: &P) -> EnvironmentChange {
+        let change = self.observed.as_ref().map_or(
+            EnvironmentChange {
+                dpi: true,
+                scale: true,
+                preferences: true,
+            },
+            |(old_dpi, old_scale, old_preferences)| EnvironmentChange {
+                dpi: *old_dpi != dpi,
+                scale: *old_scale != scale,
+                preferences: old_preferences != preferences,
+            },
+        );
+        if change.any() {
+            self.observed = Some((dpi, scale, preferences.clone()));
+        }
+        change
+    }
+}
+
+#[test]
+fn window_environment_tracks_dpi_scale_and_preferences_independently() {
+    let mut sync = EnvironmentSync::default();
+    let light = (false, false, false, "en");
+    assert!(sync.observe(1.25, 2.0, &light).any());
+    assert!(!sync.observe(1.25, 2.0, &light).any());
+    let dpi = sync.observe(1.5, 2.0, &light);
+    assert!(dpi.dpi() && !dpi.scale() && !dpi.preferences());
+    let scale = sync.observe(1.5, 2.25, &light);
+    assert!(!scale.dpi() && scale.scale() && !scale.preferences());
+    for preferences in [
+        (true, false, false, "en"),
+        (true, true, false, "en"),
+        (true, true, true, "en"),
+        (true, true, true, "ar"),
+    ] {
+        let change = sync.observe(1.5, 2.25, &preferences);
+        assert!(!change.dpi() && !change.scale() && change.preferences());
     }
 }
 

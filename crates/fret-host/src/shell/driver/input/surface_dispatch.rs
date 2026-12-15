@@ -1,0 +1,986 @@
+//! Deliver admitted input to a retained surface and settle its native effects.
+
+use std::time::Instant;
+
+use fret_core::input::{InputDeviceId, ScrollPhase, ScrollSessionState};
+use fret_core::{
+    FrameStage, InputEvent, InputOrigin, InputResponse, InputSample, PointerId, UiTree,
+};
+use winit::event::{Ime, Modifiers as NativeModifiers};
+use winit::event_loop::{ActiveEventLoop, DeviceEvents};
+
+use super::{
+    Driver, InputStamp,
+    modal_fence::{InputFence, degrade_for_cleanup},
+};
+use crate::session::docking::DockContact;
+use crate::session::driver::drain_actions;
+use crate::session::input::{
+    PhysicalPress, cancel_intercepted_key_chord, cancel_intercepted_key_release,
+    dispatch_surface_input, intercept_skips_input, native_ime_consumes_terminating_key,
+    native_ime_process_key, prepare_native_input,
+};
+use crate::session::key::input_modifiers;
+use crate::session::window::{PointerCaptureFallback, live_window};
+use crate::session::{HostApp, HostedSurface, NativeKey};
+use crate::{HostWindowId, SurfaceId};
+
+pub(in crate::session::driver) fn dispatch_stamped_input(
+    ui: &mut HostedSurface,
+    event: &InputEvent,
+    origin: InputOrigin,
+    stamp: InputStamp,
+    clipboard: impl FnOnce(Option<&str>) -> Option<String>,
+) -> InputResponse {
+    match stamp {
+        InputStamp::Transfer(press) => {
+            crate::session::driver::drag::dispatch_transfer(ui, press, event)
+        }
+        _ => dispatch_surface_input(
+            ui,
+            event,
+            origin,
+            stamp.scroll(event),
+            (stamp.device(), stamp.press()),
+            clipboard,
+        ),
+    }
+}
+
+pub(in crate::session::driver) fn apply_input_lock(
+    tree: &UiTree,
+    request: Option<bool>,
+    press: Option<PhysicalPress>,
+    apply: impl FnOnce(bool, bool, PointerCaptureFallback) -> bool,
+) -> bool {
+    request.is_none_or(|lock| {
+        let (device, pointer) = press.map_or((InputDeviceId::DEFAULT, PointerId::Mouse), |press| {
+            (press.device, press.pointer)
+        });
+        let captured = tree
+            .pointer_capture_for_device(device, pointer)
+            .is_some_and(|capture| capture.pointer_lock);
+        let fallback = if captured {
+            PointerCaptureFallback::Retain
+        } else {
+            PointerCaptureFallback::Cancel
+        };
+        let hide_cursor = !captured || tree.pointer_lock_hides_cursor_for_device(device, pointer);
+        apply(lock, hide_cursor, fallback)
+    })
+}
+
+pub(in crate::session::driver) fn failed_lock_acquisition(
+    request: Option<bool>,
+    applied: bool,
+) -> bool {
+    request == Some(true) && !applied
+}
+
+impl<A: HostApp> Driver<A> {
+    pub(in crate::session::driver) fn advance_window_shortcut_clock(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        now: Instant,
+    ) {
+        if self.session.modal_blocks_target(id, None) {
+            return;
+        }
+        if self
+            .session
+            .active_mut(id)
+            .is_some_and(|(_, _, ui, _)| ui.advance_shortcut_clock(now))
+        {
+            self.actions(event_loop, id, None, InputResponse::default());
+        }
+    }
+
+    pub(in crate::session::driver) fn actions(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        event: Option<&InputEvent>,
+        response: InputResponse,
+    ) -> InputResponse {
+        self.actions_with_press(event_loop, id, event, response, None)
+    }
+
+    pub(super) fn actions_with_press(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        event: Option<&InputEvent>,
+        mut response: InputResponse,
+        press: Option<PhysicalPress>,
+    ) -> InputResponse {
+        let host = &mut self.session;
+        let Some(window) = live_window(&mut host.windows, id) else {
+            return InputResponse::default();
+        };
+        let Some((surface, ui)) = window.active_surface(&mut host.surfaces) else {
+            return InputResponse::default();
+        };
+        let mut commands = drain_actions(
+            &mut self.app,
+            (
+                &mut host.clipboard,
+                &mut host.on_action,
+                &mut host.rendering.uploads,
+            ),
+            (id, surface),
+            ui,
+            event,
+            &mut response,
+            &mut host.text,
+        );
+        let scrub_press = host.pointer_lock.scrub_press(id);
+        let mouse_press = press.filter(|press| press.pointer == PointerId::Mouse);
+        let lock = response
+            .pointer_lock
+            .filter(|&lock| !lock || !response.suppressed);
+        // Core emits unlock when its final lock capture ends. Use the native
+        // owner's receipt to settle that request even if another device ended it.
+        let lock_press = if lock == Some(false) {
+            scrub_press.or(mouse_press)
+        } else {
+            let conflict = press.filter(|press| scrub_press.is_some_and(|held| *press != held));
+            conflict.or(mouse_press).or(scrub_press)
+        };
+        let applied =
+            apply_input_lock(&ui.tree, lock, lock_press, |lock, hide_cursor, fallback| {
+                host.pointer_lock
+                    .widget(id, window, lock_press, lock, hide_cursor, fallback)
+            });
+        if failed_lock_acquisition(lock, applied) {
+            let stamp = InputStamp::for_press(lock_press);
+            let cancel = InputEvent::PointerCancel {
+                id: lock_press.map_or(PointerId::Mouse, |press| press.pointer),
+            };
+            response =
+                dispatch_stamped_input(ui, &cancel, InputOrigin::Programmatic, stamp, |_| None);
+            commands.extend(drain_actions(
+                &mut self.app,
+                (
+                    &mut host.clipboard,
+                    &mut host.on_action,
+                    &mut host.rendering.uploads,
+                ),
+                (id, surface),
+                ui,
+                Some(&cancel),
+                &mut response,
+                &mut host.text,
+            ));
+            apply_input_lock(
+                &ui.tree,
+                response.pointer_lock.filter(|&lock| !lock),
+                lock_press,
+                |lock, hide, fallback| {
+                    host.pointer_lock
+                        .widget(id, window, lock_press, lock, hide, fallback)
+                },
+            );
+        }
+        window.validate_ime_session(Some(ui));
+        window.apply_input_effects(&ui.tree, ui.cursor_with_app(surface, &self.app), false);
+        response.accepts_text &= response.target == ui.tree.focused();
+        self.commands(event_loop, commands);
+        response
+    }
+
+    pub(in crate::session::driver) fn dispatch(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        event: impl Into<InputSample>,
+    ) -> InputResponse {
+        let sample = event.into();
+        let press = match sample.event {
+            InputEvent::PointerCancel {
+                id: PointerId::Mouse,
+            } if sample.origin == InputOrigin::Programmatic => {
+                self.session.pointer_lock.scrub_press(id)
+            }
+            _ => None,
+        };
+        self.dispatch_native_sample(event_loop, id, sample, InputStamp::for_press(press))
+    }
+
+    pub(in crate::session::driver) fn dispatch_native_pointer(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        event: InputEvent,
+        device: InputDeviceId,
+        press: Option<PhysicalPress>,
+    ) -> InputResponse {
+        self.dispatch_native_sample(
+            event_loop,
+            id,
+            event.into(),
+            InputStamp::Pointer(device, press),
+        )
+    }
+
+    pub(in crate::session::driver) fn leave_pointer_surface(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        surface: SurfaceId,
+        (device, pointer): DockContact,
+    ) {
+        self.dispatch_surface_with_stamp(
+            event_loop,
+            id,
+            surface,
+            InputEvent::PointerLeave { id: pointer }.into(),
+            InputStamp::Pointer(device, None),
+        );
+    }
+
+    pub(in crate::session::driver) fn dispatch_surface(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        surface: SurfaceId,
+        sample: InputSample,
+    ) -> InputResponse {
+        self.dispatch_surface_with_stamp(event_loop, id, surface, sample, InputStamp::Unstamped)
+    }
+
+    pub(in crate::session::driver) fn dispatch_transferred_pointer(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        surface: SurfaceId,
+        event: InputEvent,
+        press: PhysicalPress,
+    ) -> InputResponse {
+        self.dispatch_surface_with_stamp(
+            event_loop,
+            id,
+            surface,
+            event.into(),
+            InputStamp::Transfer(press),
+        )
+    }
+
+    pub(super) fn dispatch_surface_with_stamp(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        surface: SurfaceId,
+        sample: InputSample,
+        stamp: InputStamp,
+    ) -> InputResponse {
+        let ended = match sample.event {
+            InputEvent::PointerUp { id, .. } | InputEvent::PointerCancel { id } => Some(id),
+            _ => None,
+        };
+        let response = self.dispatch_to(event_loop, id, Some(surface), sample, stamp);
+        if let Some(pointer) = ended {
+            self.finish_dock_touch(event_loop, id, surface, pointer);
+        }
+        response
+    }
+
+    fn preempt_live_edits(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        surface: SurfaceId,
+    ) -> InputResponse {
+        let mut response = InputResponse::default();
+        let host = &mut self.session;
+        let Some((ui, _)) = host.surfaces.get_mut(&surface) else {
+            return response;
+        };
+        let commands = crate::session::driver::preempt_edit_leases(
+            &mut self.app,
+            (
+                &mut host.clipboard,
+                &mut host.on_action,
+                &mut host.rendering.uploads,
+            )
+                .into(),
+            (id, surface),
+            ui,
+            &mut response,
+            &mut host.text,
+        );
+        if let Some(window) = live_window(&mut host.windows, id) {
+            if response.pointer_lock == Some(false) {
+                host.pointer_lock.widget(
+                    id,
+                    window,
+                    None,
+                    false,
+                    true,
+                    PointerCaptureFallback::Cancel,
+                );
+            }
+            window.validate_ime_session(Some(ui));
+            window.request_redraw();
+        }
+        self.commands(event_loop, commands);
+        response
+    }
+
+    pub(super) fn dispatch_to(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        target: Option<SurfaceId>,
+        InputSample { mut event, origin }: InputSample,
+        stamp: InputStamp,
+    ) -> InputResponse {
+        let blocked = self.session.modal_blocks_target(id, target);
+        if blocked && !stamp.modal_cleanup(&mut event) {
+            return InputResponse::default().with(|response| response.consumed = true);
+        }
+        let now = Instant::now();
+        let Some(surface) = self
+            .session
+            .windows
+            .get(&id)
+            .and_then(|window| target.or(window.active))
+        else {
+            return InputResponse::default();
+        };
+        let fence = self
+            .session
+            .surfaces
+            .get(&surface)
+            .and_then(|(ui, _)| InputFence::capture(ui, &event, stamp));
+        if blocked && matches!(event, InputEvent::KeyUp { .. }) {
+            return self.cleanup_input(
+                id,
+                (target, surface),
+                InputSample { event, origin },
+                stamp,
+                fence.as_ref(),
+            );
+        }
+        self.advance_window_shortcut_clock(event_loop, id, now);
+        if !matches!(
+            event,
+            InputEvent::PointerLeave { .. } | InputEvent::ExternalFileLeave
+        ) && self
+            .session
+            .surfaces
+            .get(&surface)
+            .is_some_and(|(ui, _)| ui.store.has_pending_publication(&ui.tree))
+        {
+            let prior =
+                self.actions_for_surface(event_loop, id, surface, None, InputResponse::default());
+            if prior.suppressed {
+                return self.cleanup_input(
+                    id,
+                    (target, surface),
+                    InputSample { event, origin },
+                    stamp,
+                    fence.as_ref(),
+                );
+            }
+        }
+        if self.session.modal_blocks_target(id, Some(surface)) {
+            if matches!(event, InputEvent::KeyUp { .. }) {
+                return self.cleanup_input(
+                    id,
+                    (target, surface),
+                    InputSample { event, origin },
+                    stamp,
+                    fence.as_ref(),
+                );
+            }
+            if !stamp.modal_cleanup(&mut event) {
+                return InputResponse::default().with(|response| response.consumed = true);
+            }
+        }
+        if let Some(interrupt) = crate::driver_core::EditInterrupt::from_event(&event)
+            && self.session.surfaces.get(&surface).is_some_and(|(ui, _)| {
+                !ui.delivered_edits.is_empty() && !ui.tree.ime_owns_input(ui.root, &event)
+            })
+        {
+            let response = self.preempt_live_edits(event_loop, id, surface);
+            if response.suppressed {
+                return self.cleanup_input(
+                    id,
+                    (target, surface),
+                    InputSample { event, origin },
+                    stamp,
+                    fence.as_ref(),
+                );
+            }
+            if interrupt == crate::driver_core::EditInterrupt::Escape {
+                return response.with(|response| response.consumed = true);
+            }
+        }
+        if let InputStamp::FileDrop(target) = stamp
+            && !self.file_drop_is_current(id, target)
+        {
+            return InputResponse::default();
+        }
+        let host = &mut self.session;
+        let Some(window) = live_window(&mut host.windows, id) else {
+            return InputResponse::default();
+        };
+        if target.or(window.active) != Some(surface) {
+            return InputResponse::default();
+        }
+        let Some((ui, _)) = host.surfaces.get_mut(&surface) else {
+            return InputResponse::default();
+        };
+        if matches!(event, InputEvent::PointerDown { .. }) {
+            window.clear_ime_escape_handoff();
+        }
+        let caret_changed = !window.occluded
+            && window.window.is_minimized() != Some(true)
+            && window.caret_clock.tick(ui, now);
+        let input = if id == HostWindowId::PRIMARY
+            && let Some(dock) = &host.dock
+        {
+            dock.placement(surface)
+                .or(window
+                    .pane_placement
+                    .filter(|_| window.active == Some(surface)))
+                .map(|pane| window.pane_input(pane, ui, 0.0, window.input_mapping()))
+        } else {
+            Some(window.frame_input(ui, 0.0))
+        };
+        let sample = InputSample { event, origin };
+        let device = stamp.device().unwrap_or_default();
+        #[cfg(feature = "devtools")]
+        let visual_inspector = window.options.visual_inspector;
+        let intercepted = prepare_native_input(
+            ui,
+            (surface, input),
+            &sample,
+            &mut host.text,
+            &mut self.app,
+            |ui| {
+                if window.active == Some(surface) {
+                    window.validate_ime_session(Some(ui));
+                }
+                fence
+                    .as_ref()
+                    .is_some_and(|fence| fence.matches(window, ui, &sample.event, stamp))
+                    && !matches!(stamp, InputStamp::FileDrop(target) if !target.is_current_in(ui))
+            },
+            |app, ui| {
+                let intercepted =
+                    app.intercept_input_for_device(surface, ui, device, &sample.event);
+                #[cfg(feature = "devtools")]
+                let intercepted = intercepted
+                    || ui
+                        .inspector_input(surface, app, visual_inspector, device, &sample.event)
+                        .unwrap_or_else(|error| {
+                            app.on_error(id, &error.to_string());
+                            true
+                        });
+                intercepted
+            },
+        );
+        let intercepted = match intercepted {
+            Ok(Some(intercepted)) => intercepted,
+            Ok(None) => {
+                let mut cleanup = sample;
+                if degrade_for_cleanup(&mut cleanup.event, stamp) {
+                    return self.cleanup_input(
+                        id,
+                        (target, surface),
+                        cleanup,
+                        stamp,
+                        fence.as_ref(),
+                    );
+                }
+                if ui.tree.has_dirty_visuals() {
+                    window.request_redraw();
+                }
+                ui.tree
+                    .flush_diagnostics(ui.next_native_frame_epoch(), FrameStage::InputArbitration);
+                return InputResponse::default().with(|response| response.suppressed = true);
+            }
+            Err(error) => {
+                self.app.on_error(id, &error.to_string());
+                return self.cleanup_input(id, (target, surface), sample, stamp, fence.as_ref());
+            }
+        };
+        let InputSample { mut event, origin } = sample;
+        if intercepted {
+            degrade_for_cleanup(&mut event, stamp);
+        }
+        if !matches!(
+            event,
+            InputEvent::PointerLeave { .. } | InputEvent::ExternalFileLeave
+        ) && intercept_skips_input(&event, intercepted)
+        {
+            if let Some(fence) = &fence {
+                cancel_intercepted_key_release(ui, &event, fence.seat, device);
+            }
+            cancel_intercepted_key_chord(ui, &event);
+            if let Some(lock) = ui.tree.take_pointer_lock_request() {
+                return self.actions_for_surface(
+                    event_loop,
+                    id,
+                    surface,
+                    None,
+                    InputResponse::default().with(|response| {
+                        response.consumed = true;
+                        response.pointer_lock = Some(lock);
+                    }),
+                );
+            }
+            window.apply_input_effects(
+                &ui.tree,
+                ui.cursor_with_app(surface, &self.app),
+                caret_changed,
+            );
+            ui.tree
+                .flush_diagnostics(ui.next_native_frame_epoch(), FrameStage::InputArbitration);
+            return InputResponse::default().with(|response| response.consumed = true);
+        }
+        let mut clipboard_error = None;
+        let mut response = dispatch_stamped_input(ui, &event, origin, stamp, |write| {
+            let result = match write {
+                Some(text) => host.clipboard.set_text(text).map(|()| String::new()),
+                None => host
+                    .clipboard
+                    .get_text_limited(crate::session::clipboard::TEXT_INPUT_LIMIT),
+            };
+            match result {
+                Ok(text) => Some(text),
+                Err(error) => {
+                    clipboard_error = Some(error);
+                    None
+                }
+            }
+        });
+        if let Some(error) = clipboard_error {
+            self.app.on_error(id, &error.to_string());
+        }
+        if response.suppressed {
+            response.consumed |= intercepted;
+            ui.tree
+                .flush_diagnostics(ui.next_native_frame_epoch(), FrameStage::InputArbitration);
+            return response;
+        }
+        if window.a11y.is_active()
+            || id == HostWindowId::PRIMARY
+                && host.dock.as_ref().is_some_and(|dock| dock.a11y.active)
+        {
+            if let Some(mut scroll) = stamp.scroll(&event) {
+                if matches!(
+                    ui.tree.scroll_session_state(ui.root, scroll.sample.source),
+                    Some(ScrollSessionState::RetiredTail)
+                ) && !matches!(scroll.sample.phase, ScrollPhase::Ended)
+                {
+                    scroll.state = Some(ScrollSessionState::RetiredTail);
+                }
+                if response.consumed
+                    || matches!(
+                        scroll.sample.phase,
+                        ScrollPhase::Ended | ScrollPhase::Cancelled
+                    )
+                {
+                    ui.accessibility_scroll.observe(scroll, now);
+                }
+            } else if origin == InputOrigin::Real
+                && let InputEvent::PointerDown { id: pointer, .. }
+                | InputEvent::PointerMove { id: pointer, .. } = event
+            {
+                ui.observe_accessibility_pointer(stamp.device().unwrap_or_default(), pointer);
+            }
+        }
+        response.consumed |= intercepted;
+        if let Some(editor) = response.primary_paste
+            && let Ok(text) = host
+                .clipboard
+                .get_primary_text_limited(crate::session::clipboard::TEXT_INPUT_LIMIT)
+        {
+            ui.apply_primary_paste(editor, &text);
+        }
+        if let Some(press) = stamp.press()
+            && press.pointer == PointerId::Mouse
+            && let Some(active) = host.drag.track_transfer(id, surface, press, ui)
+        {
+            let transferable = active.is_transferable();
+            event_loop.listen_device_events(DeviceEvents::Always);
+            if transferable && id == HostWindowId::PRIMARY && host.dock.is_some() {
+                self.retire_dock_pointer(event_loop, (press.device, press.pointer), Some(press));
+            }
+        }
+        self.actions_for_surface_with_press(
+            event_loop,
+            id,
+            surface,
+            Some(&event),
+            response,
+            stamp.press(),
+        )
+    }
+
+    pub(in crate::session::driver) fn actions_for_surface(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        surface: SurfaceId,
+        event: Option<&InputEvent>,
+        response: InputResponse,
+    ) -> InputResponse {
+        self.actions_for_surface_with_press(event_loop, id, surface, event, response, None)
+    }
+
+    fn actions_for_surface_with_press(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        surface: SurfaceId,
+        event: Option<&InputEvent>,
+        mut response: InputResponse,
+        press: Option<PhysicalPress>,
+    ) -> InputResponse {
+        let host = &mut self.session;
+        let Some(window) = live_window(&mut host.windows, id) else {
+            return InputResponse::default();
+        };
+        if window.active == Some(surface) {
+            return self.actions_with_press(event_loop, id, event, response, press);
+        }
+        let Some((ui, _)) = host.surfaces.get_mut(&surface) else {
+            return InputResponse::default();
+        };
+        let commands = drain_actions(
+            &mut self.app,
+            (
+                &mut host.clipboard,
+                &mut host.on_action,
+                &mut host.rendering.uploads,
+            ),
+            (id, surface),
+            ui,
+            event,
+            &mut response,
+            &mut host.text,
+        );
+        // Revalidate the window's native target after callbacks, even when a
+        // non-focused pane produced the edit.
+        let active_ui = window
+            .active
+            .and_then(|surface| host.surfaces.get_mut(&surface).map(|(ui, _)| ui.as_mut()));
+        window.validate_ime_session(active_ui);
+        if let Some((ui, _)) = host.surfaces.get(&surface) {
+            window.apply_input_effects(&ui.tree, ui.cursor_with_app(surface, &self.app), false);
+        }
+        self.commands(event_loop, commands);
+        response
+    }
+
+    pub(in crate::session::driver) fn sync_window_input(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+    ) {
+        let dragging = self.session.drag.attached_to(id);
+        let Some((window, _, ui, _)) = self.session.active_mut(id) else {
+            return;
+        };
+        let focused = window.has_focus();
+        let modifiers = if focused {
+            input_modifiers(window.modifiers)
+        } else {
+            Default::default()
+        };
+        if !dragging {
+            ui.tree
+                .set_input_modifiers_for_device(ui.root, InputDeviceId::DEFAULT, modifiers);
+        }
+        if focused != ui.tree.window_has_focus(ui.root) {
+            self.focus_changed(event_loop, id, focused);
+        }
+    }
+
+    pub(in crate::session::driver) fn blur_dock_pane(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        surface: SurfaceId,
+    ) {
+        let Some((ui, _)) = self.session.surfaces.get_mut(&surface) else {
+            return;
+        };
+        let event = if ui.active_touches.is_empty() {
+            InputEvent::WindowFocus(false)
+        } else {
+            // Fret's window blur retires pointer capture. Defer it until the pane's
+            // contacts finish, while ending its native composition immediately.
+            ui.controls
+                .retire_keyboard_interactions(&mut ui.tree, ui.root);
+            InputEvent::ImePreedit {
+                text: String::new().into(),
+                selection_utf16: None,
+            }
+        };
+        self.dispatch_surface(event_loop, HostWindowId::PRIMARY, surface, event.into());
+    }
+
+    pub(in crate::session) fn focus_changed(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        focused: bool,
+    ) {
+        self.check_popup_lifetimes = true;
+        self.capture_popup_blurs(id, focused);
+        if !focused {
+            self.popup_outside_presses.cancel_window(id);
+            self.cancel_dock_pointer(event_loop, id);
+            self.leave_drag_window(event_loop, id);
+            if let Some(dock) = self
+                .session
+                .dock
+                .as_ref()
+                .filter(|_| id == HostWindowId::PRIMARY)
+            {
+                let surfaces: Vec<_> = dock.open_surfaces();
+                let pressed: Vec<_> = dock
+                    .dock_presses
+                    .iter()
+                    .map(|&contact| (contact, dock.physical_presses.get(&contact).copied()))
+                    .collect();
+                for ((device, pointer), press) in pressed {
+                    self.dispatch_native_pointer(
+                        event_loop,
+                        id,
+                        InputEvent::PointerCancel { id: pointer },
+                        device,
+                        press,
+                    );
+                }
+                self.cancel_dock_scroll(event_loop, None);
+                for surface in surfaces {
+                    self.cancel_pane_captures(event_loop, surface);
+                }
+            }
+            self.session.drag.forget_uncaptured_presses(id);
+        }
+        let dragging = self.session.drag.attached_to(id);
+        let Some(window) = live_window(&mut self.session.windows, id) else {
+            return;
+        };
+        window.request_redraw();
+        if !focused {
+            window.dock_escape = false;
+            window.set_dock_cursor(None);
+            window.set_modifiers(NativeModifiers::default(), &mut self.session.surfaces);
+            self.session.pointer_lock.release(id, window);
+            window.release_on_blur(Instant::now());
+        } else {
+            let surface = window.active;
+            if !dragging && let Some((_, ui)) = window.active_surface(&mut self.session.surfaces) {
+                ui.tree.set_input_modifiers_for_device(
+                    ui.root,
+                    InputDeviceId::DEFAULT,
+                    input_modifiers(window.modifiers),
+                );
+            }
+            if let Some(surface) = surface {
+                self.remember_document(id, surface);
+            }
+        }
+        self.dispatch(event_loop, id, InputEvent::WindowFocus(focused));
+    }
+
+    pub(super) fn modifiers_changed(&mut self, id: HostWindowId, modifiers: NativeModifiers) {
+        let host = &mut self.session;
+        let Some(window) = live_window(&mut host.windows, id) else {
+            return;
+        };
+        let focused = window.has_focus();
+        if host.drag.attached_to(id) {
+            window.modifiers = modifiers;
+        } else {
+            window.set_modifiers(modifiers, &mut host.surfaces);
+        }
+        if let Some(owner) = host
+            .drag
+            .set_modifiers(&mut host.surfaces, modifiers, focused)
+            && let Some(window) = live_window(&mut host.windows, owner)
+        {
+            window.request_redraw();
+        }
+    }
+
+    pub(super) fn route_ime(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        ime: Ime,
+    ) {
+        if let Ime::DeleteSurrounding {
+            before_bytes,
+            after_bytes,
+        } = ime
+        {
+            self.delete_ime_surrounding(event_loop, id, before_bytes, after_bytes);
+            return;
+        }
+        let Some(window) = live_window(&mut self.session.windows, id) else {
+            return;
+        };
+        let consumes_key = native_ime_consumes_terminating_key(std::env::consts::OS, &ime);
+        if let Some(surface) = window.active
+            && let Some((ui, _)) = self.session.surfaces.get_mut(&surface)
+            && let Some((event, stamp)) = window.ime_event(surface, ui, ime)
+        {
+            let response =
+                self.dispatch_to(event_loop, id, None, event.into(), InputStamp::Ime(stamp));
+            if consumes_key
+                && !response.suppressed
+                && let Some((window, active, ui, _)) = self.session.active_mut(id)
+                && active == surface
+                && window.matches_ime_owner(stamp, ui)
+            {
+                ui.tree.finish_ime_key_sequence(ui.root);
+            }
+        }
+    }
+
+    fn delete_ime_surrounding(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        before_bytes: usize,
+        after_bytes: usize,
+    ) {
+        let Some(surface) = self
+            .session
+            .windows
+            .get(&id)
+            .and_then(|window| window.active)
+        else {
+            return;
+        };
+        let response =
+            self.actions_for_surface(event_loop, id, surface, None, InputResponse::default());
+        if response.suppressed || self.session.modal_blocks_target(id, Some(surface)) {
+            return;
+        }
+        if let Some((window, active, ui, _)) = self.session.active_mut(id)
+            && active == surface
+            && window.delete_ime_surrounding(surface, ui, before_bytes, after_bytes)
+        {
+            self.actions_for_surface(event_loop, id, surface, None, InputResponse::default());
+        }
+    }
+
+    pub(in crate::session::driver) fn route_key(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        source: HostWindowId,
+        key: NativeKey<'_>,
+    ) {
+        if native_ime_process_key(key.key) {
+            return;
+        }
+        if self.session.modal_blocks_target(source, None) {
+            key.dispatch(|event| {
+                if matches!(event, InputEvent::KeyUp { .. }) {
+                    return self.dispatch(event_loop, source, event);
+                }
+                InputResponse::default().with(|response| response.consumed = true)
+            });
+            return;
+        }
+        let id = self.session.popup_keyboard_target(source);
+        let cancels_drag = key.cancels_drag();
+        key.dispatch(|event| {
+            let consumed = InputResponse::default().with(|response| response.consumed = true);
+            match &event {
+                InputEvent::KeyUp { stroke }
+                    if stroke.key == fret_core::KeyCode::Escape && self.popup_escape =>
+                {
+                    self.popup_escape = false;
+                    return consumed;
+                }
+                InputEvent::KeyDown { stroke, repeat }
+                    if stroke.key == fret_core::KeyCode::Escape =>
+                {
+                    if *repeat && self.popup_escape {
+                        return consumed;
+                    }
+                    self.popup_escape = false;
+                }
+                _ => {}
+            }
+            if let Some(window) = self.session.windows.get_mut(&id)
+                && window.dock_escape
+            {
+                match &event {
+                    InputEvent::KeyDown {
+                        stroke,
+                        repeat: true,
+                    } if stroke.key == fret_core::KeyCode::Escape => return consumed,
+                    InputEvent::KeyUp { stroke } if stroke.key == fret_core::KeyCode::Escape => {
+                        window.dock_escape = false;
+                        return consumed;
+                    }
+                    _ => {}
+                }
+            }
+            let escape_pressed = cancels_drag && matches!(event, InputEvent::KeyDown { .. });
+            if self
+                .session
+                .active_mut(source)
+                .is_some_and(|(window, surface, ui, _)| window.ime_owns_key(surface, ui, &event))
+                || source != id
+                    && self
+                        .session
+                        .active_mut(id)
+                        .is_some_and(|(window, surface, ui, _)| {
+                            window.ime_owns_key(surface, ui, &event)
+                        })
+            {
+                return consumed.with(|response| response.ime_owned = true);
+            }
+            if escape_pressed && self.cancel_dock_pointer(event_loop, id) {
+                if let Some(window) = self.session.windows.get_mut(&id) {
+                    window.dock_escape = true;
+                }
+                return consumed;
+            }
+            if escape_pressed
+                && self
+                    .session
+                    .active_mut(id)
+                    .is_none_or(|(_, _, ui, _)| !ui.tree.ime_owns_input(ui.root, &event))
+            {
+                self.cancel_window_drags(event_loop, id);
+            }
+            if id == HostWindowId::PRIMARY
+                && !self.session.modal_blocks_dock_chrome()
+                && self.handle_dock_popup_key(event_loop, &event)
+            {
+                return consumed;
+            }
+            let response = self.dispatch(event_loop, id, event.clone());
+            if escape_pressed
+                && !response.consumed
+                && !response.ime_owned
+                && !response.suppressed
+                && self.dismiss_popup_on_escape(event_loop, id)
+            {
+                self.popup_escape = true;
+                return consumed;
+            }
+            if !response.consumed
+                && id == HostWindowId::PRIMARY
+                && !self.session.modal_blocks_dock_chrome()
+                && self.handle_dock_tab_cycle_key(event_loop, &event)
+            {
+                return consumed;
+            }
+            response
+        });
+    }
+}
