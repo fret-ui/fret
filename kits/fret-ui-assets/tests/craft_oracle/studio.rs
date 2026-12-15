@@ -277,6 +277,14 @@ export component Scene() {
                     ui.pump(Duration::ZERO).unwrap();
                 };
             let visibility = ui.tree.find_by_key(slot, "visibility").unwrap();
+            let lock = ui.tree.find_by_key(slot, "lock").unwrap();
+            let layer = ui.tree.find_by_key(slot, "layer").unwrap();
+            let assert_toggles = |ui: &FretTester, visible, locked| {
+                for (button, expected) in [(visibility, Some(visible)), (lock, Some(locked)), (layer, None)] {
+                    assert_eq!(ui.tree.semantic_node(button).unwrap().pressed, expected);
+                }
+            };
+            assert_toggles(&ui, true, false);
             let glyph = ui.tree.children(visibility)[0];
             let eye = ui.tree.kind(glyph).unwrap().clone();
             assert!(matches!(&eye, NodeKind::Icon { .. }));
@@ -288,6 +296,8 @@ export component Scene() {
                     .find(&ui.snapshot())
                     .is_empty()
             );
+            assert_eq!(ui.tree.semantic_node(visibility).unwrap().pressed, Some(false));
+            assert_eq!(ui.tree.semantic_node(lock).unwrap().pressed, Some(true));
             let show = Finder::Label("Show Camera").and(Finder::Role(SemanticsRole::Button));
             assert_eq!(
                 only(
@@ -331,6 +341,7 @@ export component Scene() {
                 assert!(Finder::Label(label).find(&ui.snapshot()).is_empty());
             }
             publish(&mut ui, &replacement_key, true, false, [true; 3]);
+            assert_toggles(&ui, true, false);
             only(&ui, Finder::Label("Hide Camera"));
             only(&ui, Finder::Label("Lock Camera"));
             ui.by_role(Role::Button, "Change layer for Camera")

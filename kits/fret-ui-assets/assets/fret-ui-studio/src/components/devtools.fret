@@ -11,7 +11,7 @@ import { DataTable, StudioDataTableColumn, StudioDataTableRow } from "./data_tab
 
 import { DockTab, DockTabBar } from "./dock_tab_bar.fret"
 
-import { IconButton, StudioAction, StudioSelectionSkin } from "./icon_button.fret"
+import { IconButton, StudioAction, StudioButtonSkin, StudioSelectionSkin } from "./icon_button.fret"
 
 import { LogConsole, LogEntry } from "./log_console.fret"
 
@@ -69,6 +69,7 @@ component DevToolsElementSelect(
             w: 1fr,
             font_family: $StudioTokens.font.mono,
             truncate: true,
+            color: disabled ? $StudioTokens.text.disabled : node.selected ? $StudioTokens.accent.text : $StudioTokens.text.primary,
             selectable: false,
         ) as export part label: Skin<Paint, Typography>
     }
@@ -124,6 +125,28 @@ export struct DevToolsStorePath {
 export enum DevToolsOverlay { BoxModel, Clips, Dirty, Batches }
 
 export enum DevToolsState { Hover, FocusVisible, Pressed, Disabled }
+
+component DevToolsToggle(label: String, inout! checked: Bool) wraps headless::Toggle {
+    event activate()
+
+    row(skin: StudioButtonSkin, align_y: .center, a11y_label: label, value <=> checked)
+        as part trigger {
+        when .checked && !.pressed {
+            bg: $StudioTokens.accent.subtle
+            when .hover { bg: $StudioTokens.surface.selected_secondary }
+            border_color: $StudioTokens.accent.primary
+            color: $StudioTokens.accent.text
+        }
+        on click => emit self::activate()
+        text(
+            label,
+            color: checked ? $StudioTokens.accent.text : $StudioTokens.text.primary,
+            selectable: false,
+        ) {
+            when .disabled { color: $StudioTokens.text.disabled }
+        }
+    }
+}
 
 struct OverlayCommand {
     id: DevToolsOverlay;
@@ -184,6 +207,8 @@ export component DevTools(
     event filter_events(query: String)
     event select_view(key: RowKey?)
 
+    state overlays: List<Bool> = [false, false, false, false]
+    state previews: List<Bool> = [false, false, false, false]
     state local_view: RowKey? = 1u64
 
     col(
@@ -248,6 +273,7 @@ export component DevTools(
                                         page,
                                         font_numeric: .tabular,
                                         direction: .ltr,
+                                        color: $StudioTokens.text.primary,
                                         selectable: true,
                                     )
                                 }
@@ -366,8 +392,11 @@ export component DevTools(
                                 gap: $StudioTokens.space.xs,
                                 a11y_label: "Inspection overlays",
                             ) {
-                                for command in overlay_commands key command.id {
-                                    StudioAction(label: command.label) {
+                                for command, index in overlay_commands key command.id {
+                                    DevToolsToggle(
+                                        label: command.label,
+                                        checked <=> overlays[index],
+                                    ) {
                                         on activate => emit self::toggle_overlay(command.id)
                                     }
                                 }
@@ -378,8 +407,11 @@ export component DevTools(
                                 gap: $StudioTokens.space.xs,
                                 a11y_label: "Preview states",
                             ) {
-                                for command in state_commands key command.id {
-                                    StudioAction(label: command.label) {
+                                for command, index in state_commands key command.id {
+                                    DevToolsToggle(
+                                        label: command.label,
+                                        checked <=> previews[index],
+                                    ) {
                                         on activate => emit self::toggle_state(command.id)
                                     }
                                 }

@@ -90,7 +90,13 @@ export component WorkbenchColorPicker(
                     a11y: .decorative,
                 ) {}
                 if mixed {
-                    text("Mixed colors", w: 1fr, truncate: true, selectable: false)
+                    text(
+                        "Mixed colors",
+                        w: 1fr,
+                        truncate: true,
+                        color: $StudioTokens.text.primary,
+                        selectable: false,
+                    )
                 }
             }
         }

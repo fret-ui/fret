@@ -243,6 +243,8 @@ The other four craft rules listed here default to `warn`.
 
 | Check | Status | Reproduction and expected behavior |
 | --- | --- | --- |
+| `studio-caption-ink` | Implemented in `studio_reasons_use_caption_ink_in_all_palettes` | Render a standalone `PropertyRow` and the `Vec4Row` reason slot at 1× on Dark, Light and High Contrast. Require the resolved secondary ink, 0.6875rem caption size and at least 4.5:1 against the panel. Set both properties on the slot's text leaf. |
+| `studio-inline-option-activation` | Implemented in the Studio registry and Core pointer tests | Select a sibling, click a disclosure or edit a label in an inline Listbox, then press Enter or Escape. The button owns expansion, the editor owns the caret and the original selection stays intact. |
 | `concentric-radius-mismatch` | Preview `FRT-RT-006` | Check measured inset and corner radii in Combobox, CommandPalette, and Accordion. Match concentric radii or round the exposed corners. |
 | `idle-redraw-leak` | Preview `FRT-RT-008` | A paused Toast parks wake once its visible motion settles. An active finite exit at the sampling cap needs review. |
 | `drawlist-focus-indicator`, clipped and offset focus | Preview `FRT-RT-009`, additional geometry cases proposed | Compare Tab-focused and resting DrawLists. Check clippings, physical signed outline offsets, and contrast against the composited backdrop. Include flush Combobox search headers, Studio scrub fields, and transformed local portals. Clear a resting shadow that offsets the focus stroke. |

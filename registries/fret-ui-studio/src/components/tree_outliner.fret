@@ -3,7 +3,7 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
-import { StudioDensityTokens } from "../themes/density.fret"
+import { StudioDensityTokens, studio_target } from "../themes/density.fret"
 
 import { StudioIconButtonSkin } from "./icon_button.fret"
 
@@ -77,7 +77,6 @@ export struct WorkbenchOutlinerRowProjection {
 
 skin OutlinerActionSkin {
     ...StudioIconButtonSkin
-    w: $StudioDensityTokens.density.row - 4dp
     when !.hover && !.pressed {
         bg: #0000
         border_color: #0000
@@ -86,6 +85,32 @@ skin OutlinerActionSkin {
 
 component OutlinerActionGlyph(glyph: AssetRef<Icon>, ink: Color) {
     icon(glyph, size: 12dp, anchor: .center, color: ink, a11y: .decorative, hit: .none)
+}
+
+export(package) component OutlinerActionToggle(
+    key: String,
+    label: String,
+    glyph: AssetRef<Icon>,
+    available: Bool,
+    disabled: Bool,
+    pressed: Bool,
+    ink: Color,
+) wraps headless::Toggle {
+    event activate()
+
+    stack(
+        key: key,
+        skin: OutlinerActionSkin,
+        w: studio_target($env.pointer_coarse, $StudioDensityTokens.density.row - 4dp),
+        h: studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
+        display: available ? .auto : .none,
+        a11y_label: label,
+        disabled: disabled,
+        value: pressed,
+    ) as part trigger {
+        on change => emit self::activate()
+        OutlinerActionGlyph(glyph: glyph, ink: disabled ? $StudioTokens.text.disabled : ink)
+    }
 }
 
 export(package) component OutlinerActionButton(
@@ -101,6 +126,8 @@ export(package) component OutlinerActionButton(
     stack(
         key: key,
         skin: OutlinerActionSkin,
+        w: studio_target($env.pointer_coarse, $StudioDensityTokens.density.row - 4dp),
+        h: studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
         display: available ? .auto : .none,
         a11y_label: label,
         disabled: disabled,
@@ -118,12 +145,16 @@ component OutlinerPoolActionButton(
     available: Bool,
     disabled: Bool,
     ink: Color = $StudioTokens.text.secondary,
+    pressed: Bool? = null,
 ) {
     event activate()
 
     button(
+        aria_pressed: pressed,
         key: key,
         skin: OutlinerActionSkin,
+        w: studio_target($env.pointer_coarse, $StudioDensityTokens.density.row - 4dp),
+        h: studio_target($env.pointer_coarse, $StudioDensityTokens.density.row),
         display: available ? .auto : .none,
         a11y_label: label,
         disabled: disabled,
@@ -144,6 +175,7 @@ component OutlinerPoolActions(label: String, actions: OutlinerActions, disabled:
         glyph: actions.visible ? $Icons.eye : $Icons.eye_off,
         available: actions.can_toggle_visibility,
         disabled: disabled,
+        pressed: actions.visible,
         ink: actions.visible ? $StudioTokens.text.secondary : $StudioTokens.text.muted,
     ) {
         on activate => emit self::visibility()
@@ -153,6 +185,8 @@ component OutlinerPoolActions(label: String, actions: OutlinerActions, disabled:
         label: actions.locked ? f"Unlock {label}" : f"Lock {label}",
         glyph: actions.locked ? $Icons.lock : $Icons.unlock,
         available: actions.can_toggle_lock,
+        pressed: actions.locked,
+        ink: actions.locked ? $StudioTokens.status.warning : $StudioTokens.text.secondary,
         disabled: disabled,
     ) {
         on activate => emit self::lock()
@@ -234,7 +268,7 @@ export component TreeOutliner(
 
     let suspended = loading || empty
 
-    col(
+    col &outliner(
         w: 1fr,
         gap: $StudioTokens.space.xs,
         bg: $StudioTokens.surface.panel,
@@ -252,7 +286,7 @@ export component TreeOutliner(
             bg: $StudioTokens.surface.section,
             border_bottom_width: 1px,
             border_color: $StudioTokens.border.default,
-        ) as export part header: Skin<Paint> @visual_from(&outline, .focused) {
+        ) as export part header: Skin<Paint> @visual_from(&outliner, .focused) {
             when .focused { border_color: $StudioTokens.border.focus }
             text(
                 label,
@@ -300,7 +334,7 @@ export component TreeOutliner(
                 selection_mode: .multiple,
                 row_template: !suspended ? row_template : null,
                 // TreeView reads logical pixels for the virtual axis and depth offsets.
-                row_height: outliner_pool_row_height($view.text_a11y_scale) * $view.hud_scale,
+                row_height: outliner_pool_row_height($view.text_a11y_scale, $env.pointer_coarse) * $view.hud_scale,
                 indentation: ($StudioTokens.space.xl + $StudioTokens.space.sm) * $view.hud_scale,
                 row_capacity: row_capacity,
                 row_overscan: 2,

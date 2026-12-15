@@ -25,6 +25,8 @@ export struct LogSeverityCounts {
     success: LogSeverityCount? = null
 }
 
+/// Supply unique non-zero IDs for stable identity across appends and reorders.
+/// Zero is reserved for standalone LogRow and positional inline fallbacks.
 export struct LogEntry {
     id: RowKey = 0u64
     time: String = ""
@@ -52,13 +54,84 @@ fn same_log_message(prior: LogEntry, entry: LogEntry) -> Bool {
     prior.level == entry.level && prior.message == entry.message && prior.detail == entry.detail
 }
 
+struct LogLevels {
+    info: Bool
+    warning: Bool
+    error: Bool
+    success: Bool
+}
+
+fn log_visible(level: LogSeverity, levels: LogLevels) -> Bool {
+    match level {
+        .Info => levels.info,
+        .Warning => levels.warning,
+        .Error => levels.error,
+        .Success => levels.success,
+    }
+}
+
+// Each inline fold stays within the v1 expression budget. Bound work to a
+// 16-entry page and start a fresh group at a page boundary, retaining every
+// occurrence. Streaming hosts can project arbitrary runs through the rows slot.
+struct LogRun {
+    index: Int
+    remaining: Int
+    repeats: Int = 0
+}
+
+fn log_step(rows: List<LogEntry>, entry: LogEntry, levels: LogLevels, run: LogRun, step: Int) -> LogRun {
+    let i = run.index
+    run.remaining == 0 || i < 0 || i >= len(rows) ? run : !log_visible(rows[i].level, levels) ? {
+        index: i + step,
+        remaining: run.remaining - 1,
+        repeats: run.repeats,
+    } : same_log_message(rows[i], entry) ? {
+        index: i + step,
+        remaining: run.remaining - 1,
+        repeats: run.repeats + max(1, rows[i].repeats),
+    } : { index: i, remaining: 0, repeats: run.repeats }
+}
+
+// Keep each step in its own expression. A nested fold would exceed the v1
+// instruction budget. The same scan finds a predecessor and sums followers.
+component LogScan(
+    rows: List<LogEntry>,
+    entry: LogEntry,
+    levels: LogLevels,
+    index: Int,
+    step: Int,
+    limit: Int,
+) {
+    let start: LogRun = { index: index + step, remaining: limit }
+    let s1 = log_step(rows, entry, levels, start, step)
+    let s2 = log_step(rows, entry, levels, s1, step)
+    let s3 = log_step(rows, entry, levels, s2, step)
+    let s4 = log_step(rows, entry, levels, s3, step)
+    let s5 = log_step(rows, entry, levels, s4, step)
+    let s6 = log_step(rows, entry, levels, s5, step)
+    let s7 = log_step(rows, entry, levels, s6, step)
+    let s8 = log_step(rows, entry, levels, s7, step)
+    let s9 = log_step(rows, entry, levels, s8, step)
+    let s10 = log_step(rows, entry, levels, s9, step)
+    let s11 = log_step(rows, entry, levels, s10, step)
+    let s12 = log_step(rows, entry, levels, s11, step)
+    let s13 = log_step(rows, entry, levels, s12, step)
+    let s14 = log_step(rows, entry, levels, s13, step)
+    let s15 = log_step(rows, entry, levels, s14, step)
+    slot result(repeats: s15.repeats)
+}
+
 skin LogTimeSkin {
     font_family: $StudioTokens.font.mono
     font_numeric: .tabular
     direction: .ltr
 }
 
-export component LogRow(entry: LogEntry = {}, ...root: Props<Layout, Paint, A11y>) {
+export component LogRow(
+    entry: LogEntry = {},
+    repeat_label: String = entry.repeats > 1 ? f"×{entry.repeats}" : "",
+    ...root: Props<Layout, Paint, A11y>,
+) {
     let meta_width = max(58dp, 3.625rem)
     col(w: 1fr, pad_x: $StudioTokens.space.sm, ...root) as export part entry: Skin<Paint> {
         flow(w: 1fr, dir: .row, wrap: true, align_y: .start, gap: $StudioTokens.space.md) {
@@ -103,11 +176,12 @@ export component LogRow(entry: LogEntry = {}, ...root: Props<Layout, Paint, A11y
                         w: clamp(4rem, 1fr, 100%),
                         line_height: 1.4x,
                         overflow_wrap: .anywhere,
+                        color: $StudioTokens.text.primary,
                         selectable: true,
                     ) as export part message: Skin<Paint, Typography>
-                    if entry.repeats > 1 {
+                    if repeat_label != "" {
                         text &repeats(
-                            f"×{entry.repeats}",
+                            repeat_label,
                             w: clamp(0dp, meta_width, 100%),
                             skin: LogTimeSkin,
                             color: $StudioTokens.text.secondary,
@@ -149,7 +223,9 @@ component LogFilter(
         value <=>? checked,
     ) as part trigger {
         on change => emit self::change()
-        text(label, selectable: false)
+        text(label, color: $StudioTokens.text.primary, selectable: false) {
+            when .disabled { color: $StudioTokens.text.disabled }
+        }
         if let count = counts {
             text(
                 collapse && count.raw != count.groups ? f"{count.groups}/{count.raw}" : f"{count.raw}",
@@ -192,10 +268,22 @@ export component LogConsole(
     event filters_change()
 
     let header_action_height = max($StudioDensityTokens.density.input, 1.375rem)
+    let levels: LogLevels = {
+        info: !filters || info,
+        warning: !filters || warning,
+        error: !filters || error,
+        success: !filters || success,
+    }
     let no_visible_levels = filters && (!info || severity_counts.info?.raw == 0) && (
         !warning || severity_counts.warning?.raw == 0
     ) && (!error || severity_counts.error?.raw == 0) && (
         !success || severity_counts.success?.raw == 0
+    )
+    let show_empty = empty || len(rows) == 0 || no_visible_levels
+    let check_filtered = filters && !(info && warning && error && success) && (
+        (info && severity_counts.info == null) || (warning && severity_counts.warning == null) || (
+            error && severity_counts.error == null
+        ) || (success && severity_counts.success == null)
     )
 
     col(
@@ -310,7 +398,7 @@ export component LogConsole(
                             emit self::filters_change()
                         }
                         fill {
-                            text("Collapse", selectable: false)
+                            text("Collapse", color: $StudioTokens.text.primary, selectable: false)
                         }
                     }
                 }
@@ -333,30 +421,66 @@ export component LogConsole(
                     success: success,
                     collapse: collapse,
                 ) {
-                    if empty || len(rows) == 0 || no_visible_levels {
-                        slot empty {
-                            text(
-                                empty_label,
-                                pad: $StudioTokens.space.lg,
-                                color: $StudioTokens.text.secondary,
-                                a11y_role: .status,
-                                a11y_live: .polite,
-                                aria_valuetext: empty_label,
-                                selectable: false,
-                            )
-                        }
-                    } else {
-                        for entry, index in rows key entry.id {
-                            let show = match entry.level {
-                                .Info => info,
-                                .Warning => warning,
-                                .Error => error,
-                                .Success => success,
-                            }
-                            if (show || !filters) && (
-                                !collapse || index == 0 || !same_log_message(rows[index - 1], entry)
+                    // Keep the trailing gutter on the last line. With no visible rows
+                    // the empty state has a full line to itself, even without counts.
+                    flow(w: 1fr, dir: .row, wrap: true, align_y: .stretch) {
+                        if !show_empty {
+                            for entry, index in rows key (
+                                entry.id == 0u64 ? f"index-{index}" : f"id-{entry.id}"
                             ) {
-                                LogRow(entry: entry)
+                                if log_visible(entry.level, levels) {
+                                    let offset = index % 16
+                                    LogScan(
+                                        rows: rows,
+                                        entry: entry,
+                                        levels: levels,
+                                        index: index,
+                                        step: -1,
+                                        limit: collapse ? offset : 0,
+                                    ) {
+                                        fill result(previous) {
+                                            if previous == 0 {
+                                                LogScan(
+                                                    rows: rows,
+                                                    entry: entry,
+                                                    levels: levels,
+                                                    index: index,
+                                                    step: 1,
+                                                    limit: collapse ? 15 - offset : 0,
+                                                ) {
+                                                    fill result(following) {
+                                                        let repeats = max(1, entry.repeats) + following
+                                                        LogRow(
+                                                            entry: entry,
+                                                            w: check_filtered ? 100% - $StudioTokens.space.sm : 100%,
+                                                            pad_end: check_filtered ? 0dp : $StudioTokens.space.sm,
+                                                            repeat_label: repeats > 1 ? f"×{repeats}" : "",
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if show_empty || check_filtered {
+                            col(w: 1fr) @container(axis: .inline) {
+                                col(w: 1fr) {
+                                    when container.w <= $StudioTokens.space.sm { display: .none }
+                                    slot empty {
+                                        text(
+                                            empty_label,
+                                            w: 1fr,
+                                            pad: $StudioTokens.space.lg,
+                                            color: $StudioTokens.text.secondary,
+                                            a11y_role: .status,
+                                            a11y_live: .polite,
+                                            aria_valuetext: empty_label,
+                                            selectable: false,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

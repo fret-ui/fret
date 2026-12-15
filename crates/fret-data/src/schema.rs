@@ -572,7 +572,7 @@ general_properties! {
     Any => ["arg", "focus-scope", "nav-trap", "aspect-ratio", "drag-handle", "drop-kinds",
         "grid-column", "grid-row", "grid-auto-columns", "grid-auto-rows", "transform-origin"],
     Bool => [
-        "aria-busy", "aria-expanded", "aria-hidden", "aria-invalid", "aria-required", "autofocus", "block-shortcuts", "checked", "click-through-dismiss",
+        "aria-busy", "aria-expanded", "aria-hidden", "aria-invalid", "aria-pressed", "aria-required", "autofocus", "block-shortcuts", "checked", "click-through-dismiss",
         "clip-children", "disabled", "dismiss-on-backdrop", "dismiss-on-blur", "dismiss-on-escape", "dismiss-on-wheel",
         "draggable", "drop-allow-ui-descendant",
         "focusable", "hide-when-detached", "interactive-tooltip", "isolate-layer", "mirror-rtl", "open", "read-only", "safe-corridor",

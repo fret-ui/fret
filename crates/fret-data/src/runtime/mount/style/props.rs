@@ -490,6 +490,7 @@ impl Projection<'_> {
                 ));
             }
             AriaBusy => self.semantics.busy = Some(value.as_bool()),
+            AriaPressed => self.semantics.pressed = Some(value.as_bool()),
             AriaExpanded => self.semantics.expanded = Some(value.as_bool()),
             AriaRequired => self.semantics.required = Some(value.as_bool()),
             AriaErrormessage => self.semantics.error_message = Some(input.handle(value)),

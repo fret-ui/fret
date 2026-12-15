@@ -34,7 +34,7 @@ skin AssetPickerOptionSkin {
     when .active && !.disabled {
         box_shadow: { inset: true, spread: 2px, color: $StudioTokens.border.focus }
     }
-    when .drop_target && !.disabled {
+    when .drop_target && !.disabled && !.pressed {
         bg: $StudioTokens.status.success_tint
         border_color: $StudioTokens.status.success
     }
@@ -61,8 +61,13 @@ export component AssetPickerRow(
         a11y_label: label,
     ) as export part item: Skin<Paint> {
         on click => emit self::choose(row_key)
-        text(label, w: 1fr, truncate: true, selectable: false)
-            as export part label: Skin<Paint, Typography>
+        text(
+            label,
+            w: 1fr,
+            truncate: true,
+            color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+            selectable: false,
+        ) as export part label: Skin<Paint, Typography>
     }
 }
 
@@ -78,19 +83,26 @@ export(package) component AssetPickerPoolRow() {
         item_key: row_key,
     ) as export part item: Skin<Paint> {
         // TreeView owns the accessible name while the slot is bound to a result.
-        text(label, w: 1fr, truncate: true, selectable: false, a11y: .decorative, a11y_label: "")
-            as export part label: Skin<Paint, Typography>
+        text(
+            label,
+            w: 1fr,
+            truncate: true,
+            color: $StudioTokens.text.primary,
+            selectable: false,
+            a11y: .decorative,
+            a11y_label: "",
+        ) as export part label: Skin<Paint, Typography>
     }
 }
 
-component AssetPickerResults(windowed: Bool, hidden: Bool) wraps headless::TreeView {
+component AssetPickerResults(hidden: Bool) wraps headless::TreeView {
     event activate(key: RowKey)
 
     col &asset_picker_results(
         w: 1fr,
         key: "asset_picker_results",
         display: hidden ? .none : .auto,
-        row_template: windowed ? "AssetPickerPoolRow" : null,
+        row_template: "AssetPickerPoolRow",
         row_height: option_height(
             $StudioDensityTokens.density.row,
             $view.text_a11y_scale,
@@ -98,7 +110,7 @@ component AssetPickerResults(windowed: Bool, hidden: Bool) wraps headless::TreeV
         ),
         indentation: 0,
         selection_mode: .single,
-        activate_on_click: windowed,
+        activate_on_click: true,
         a11y_label: "Matching assets",
     ) {
         when .focus_visible {
@@ -111,15 +123,42 @@ component AssetPickerResults(windowed: Bool, hidden: Bool) wraps headless::TreeV
             overscroll: .contain,
             focusable: false,
         ) as export part viewport: Skin<Layout, Paint> {
-            if windowed {
-                host_slot &asset_picker_content(w: 1fr, h: .fit, key: "asset-picker-content")
-                    as export part content: Skin<Layout, Paint> {
-                    slot
-                }
-            } else {
-                col(w: 1fr, h: .fit) as export part content: Skin<Layout, Paint> {
-                    slot
-                }
+            host_slot &asset_picker_content(w: 1fr, h: .fit, key: "asset-picker-content")
+                as export part content: Skin<Layout, Paint> {
+                slot
+            }
+        }
+    }
+}
+
+component InlinePickerResults(hidden: Bool, selected: RowKey?) wraps headless::Listbox {
+    event pick(key: RowKey)
+
+    col(
+        w: 1fr,
+        key: "asset_picker_results",
+        display: hidden ? .none : .auto,
+        autofocus: true,
+        value: selected,
+        a11y_label: "Matching assets",
+    ) {
+        on change(key: next) => {
+            if let picked = next {
+                emit self::pick(picked)
+            }
+        }
+        when .focus_visible {
+            outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus }
+        }
+        scroll_view(
+            w: 1fr,
+            h: clamp(32dp, .fit, 168dp),
+            axis: .y,
+            overscroll: .contain,
+            focusable: false,
+        ) as part content {
+            col(w: 1fr, h: .fit) as export part results: Skin<Layout, Paint> {
+                slot
             }
         }
     }
@@ -141,17 +180,21 @@ export component AssetPickerPopover(
     event clear()
     event search(query: String)
 
-    col &host(w: 1fr, ...root, open <=>? open, delegate_open: true)
+    state local_open: Bool = false
+    state last_pick: RowKey? = null
+    let expanded = is_provided(open) ? open : local_open
+
+    col &host(w: 1fr, ...root, open <=>? open ?? local_open, delegate_open: is_provided(open))
         @portal_host(space: .local, clip: .surface, modal: .surface) {
         row &trigger(
             w: 1fr,
             align_y: .center,
             skin: StudioButtonSkin,
-            aria_expanded: open,
+            aria_expanded: expanded,
             a11y_label: f"Choose {label}",
         ) as export part trigger: Skin<Paint> {
             on click => {
-                if !open {
+                if !expanded {
                     emit self::open()
                 }
             }
@@ -161,8 +204,11 @@ export component AssetPickerPopover(
                     reference == "" ? f"Choose {label}…" : reference,
                     w: 1fr,
                     truncate: true,
+                    color: $StudioTokens.text.primary,
                     selectable: false,
-                )
+                ) {
+                    when .disabled { color: $StudioTokens.text.disabled }
+                }
             }
         }
         col(
@@ -183,7 +229,7 @@ export component AssetPickerPopover(
                     value <=>? query using .change,
                     a11y_label: "Search assets",
                     placeholder: "Search assets…",
-                    autofocus: true,
+                    autofocus: items == null || empty,
                 ) as export part search: Skin<Paint, Typography> {
                     on change(value) => emit self::search(value)
                 }
@@ -200,28 +246,46 @@ export component AssetPickerPopover(
                     a11y_live: .polite,
                 )
             }
-            AssetPickerResults(windowed: items == null, hidden: empty)
-                as export part results = content: Skin<Layout, Paint> {
-                on activate(key) => {
-                    emit write_intent(open, false)
-                    emit self::pick(key)
-                }
-                fill {
-                    slot results {
-                        if let inline_items = items {
-                            for item in inline_items key item.id {
-                                AssetPickerRow(
-                                    row_key: item.id,
-                                    label: item.label,
-                                    disabled: item.disabled,
-                                ) as part item = item {
-                                    on choose(key) => {
-                                        set open = false
-                                        emit self::pick(key)
-                                    }
+            if let inline_items = items {
+                InlinePickerResults(hidden: empty, selected: expanded ? null : last_pick)
+                    as export part results = results: Skin<Layout, Paint> {
+                    on pick(key) => {
+                        // Acknowledge the listbox request on close. Each open starts unselected.
+                        set last_pick = key
+                        if is_provided(open) {
+                            emit write_intent(open, false)
+                        } else {
+                            set local_open = false
+                        }
+                        emit self::pick(key)
+                    }
+                    fill {
+                        if expanded {
+                            slot results {
+                                for item in inline_items key item.id {
+                                    AssetPickerRow(
+                                        row_key: item.id,
+                                        label: item.label,
+                                        disabled: item.disabled,
+                                    ) as part option = item
                                 }
                             }
                         }
+                    }
+                }
+            } else {
+                AssetPickerResults(hidden: empty)
+                    as export part results = content: Skin<Layout, Paint> {
+                    on activate(key) => {
+                        if is_provided(open) {
+                            emit write_intent(open, false)
+                        } else {
+                            set local_open = false
+                        }
+                        emit self::pick(key)
+                    }
+                    fill {
+                        slot results
                     }
                 }
             }

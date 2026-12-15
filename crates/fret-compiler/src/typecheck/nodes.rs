@@ -658,6 +658,7 @@ impl Controller {
                 | "dismiss_on_wheel",
             )
             | (ToastViewport, "expanded" | "default_expanded" | "swipe_motion")
+            | (Listbox, "click_replaces")
             | (TreeView, "activate_on_click" | "swipe_toggle")
             | (Carousel, "loop" | "swipe")
             | (Typewriter, "paused" | "reduced_motion")

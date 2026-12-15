@@ -69,6 +69,34 @@ fn local_pointer_focus_places_the_caret_under_a_keep_prior_ancestor() {
     );
 }
 
+#[test]
+fn native_editor_owns_pointer_focus_before_a_row_redirect() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|style| {
+            style.focus_mode = fret_core::FocusMode::All;
+        }),
+    );
+    let row = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let editor = field(&mut tree, "ABCD");
+    tree.append_child(root, row).unwrap();
+    tree.append_child(row, editor).unwrap();
+    tree.set_control_pointer_focus(row, Some(root));
+    let mut text = view(&mut tree);
+    assert!(tree.set_focus_in(root, root));
+    let point = at(&tree, editor, 2, &mut text);
+    click(&mut tree, root, point);
+    assert_eq!(tree.focused(), Some(editor));
+    assert_eq!(
+        tree.selected_range_utf16(editor),
+        Some(Utf16Range::new(2, 2))
+    );
+    tree.set_control_pointer_focus(editor, Some(root));
+    click(&mut tree, root, point);
+    assert_eq!(tree.focused(), Some(root));
+}
+
 fn field(tree: &mut UiTree, value: &str) -> NodeId {
     let id = tree.spawn(
         NodeKind::Text(value.into()),

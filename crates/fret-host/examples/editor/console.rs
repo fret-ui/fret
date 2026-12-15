@@ -551,12 +551,13 @@ struct LogFilter {
 #[derive(Clone, Copy)]
 struct LogRow {
     first: usize,
+    last: usize,
     repeats: usize,
 }
 
 impl LogRow {
     fn end(self) -> usize {
-        self.first + self.repeats
+        self.last + 1
     }
 
     fn height(self, row_height: f64, variable: bool) -> f64 {
@@ -621,23 +622,35 @@ impl LogView {
         if !self.query_matches[level] {
             return false;
         }
-        let repeat = index > 0 && log_level(index - 1) == level;
+        // Each severity has a single message/detail pair in this example.
+        // A hidden row must not interrupt the run of visible messages.
+        let repeat = self
+            .entries
+            .last()
+            .is_some_and(|row| log_level(row.first) == level);
         let count = &mut self.counts[level];
         count.raw += 1;
-        count.groups += usize::from(!repeat);
+        count.groups += usize::from(if filter.levels[level] {
+            !repeat
+        } else {
+            index == 0 || log_level(index - 1) != level
+        });
         if !filter.levels[level] {
             return false;
         }
         self.visible_raw += 1;
         if filter.collapse && repeat {
-            self.entries
+            let row = self
+                .entries
                 .last_mut()
-                .expect("previous matching occurrence")
-                .repeats += 1;
+                .expect("previous matching occurrence");
+            row.last = index;
+            row.repeats += 1;
             return false;
         }
         self.entries.push(LogRow {
             first: index,
+            last: index,
             repeats: 1,
         });
         true
@@ -647,7 +660,14 @@ impl LogView {
         let first = self.entries.partition_point(|row| row.end() <= seen);
         self.entries[first..]
             .iter()
-            .map(|row| row.end() - row.first.max(seen))
+            .map(|row| {
+                if row.first >= seen {
+                    return row.repeats;
+                }
+                // Only the group crossing the read marker needs a partial count.
+                let level = log_level(row.first);
+                (seen..row.end()).filter(|&i| log_level(i) == level).count()
+            })
             .sum()
     }
 
@@ -878,6 +898,25 @@ mod tests {
             self.console.input(&self.ui, Some(&event), &mut response);
             response.consumed
         }
+    }
+
+    #[test]
+    fn filtered_log_groups_span_hidden_rows_without_counting_them_as_unread() {
+        let filter = LogFilter {
+            query: "".into(),
+            levels: [false, true, false, false],
+            collapse: true,
+        };
+        let mut view = LogView::new(26, &filter);
+        assert!(!view.push(26, &filter));
+        assert_eq!(view.entries.len(), 1);
+        let row = view.entries[0];
+        assert_eq!((row.first, row.last, row.repeats), (0, 26, 3));
+        assert_eq!(view.counts[1], SeverityCount { raw: 3, groups: 1 });
+        assert_eq!(view.newer_than(0), 3);
+        assert_eq!(view.newer_than(2), 2);
+        assert_eq!(view.newer_than(14), 1);
+        assert_eq!(view.newer_than(27), 0);
     }
 
     #[test]

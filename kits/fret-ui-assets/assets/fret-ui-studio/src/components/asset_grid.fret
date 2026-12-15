@@ -30,12 +30,12 @@ skin AssetTileSkin(lifting: Bool = false, drop_rejected: Bool = false) {
     when .active && !.disabled && !.drop_target {
         box_shadow: { inset: true, spread: 1px, color: $StudioTokens.border.strong }
     }
-    when lifting && !.drop_target {
+    when lifting && !.pressed && !.drop_target {
         bg: $StudioTokens.accent.subtle
         border_color: $StudioTokens.accent.text
         border_style: .dashed
     }
-    when drop_rejected && !.drop_target {
+    when drop_rejected && !.pressed && !.drop_target {
         bg: $StudioTokens.status.danger_tint
         border_color: $StudioTokens.status.danger
         border_style: .dashed
@@ -72,16 +72,24 @@ component AssetTileBody(disabled: Bool, label: String, kind_label: String, glyph
         pad_y: 2dp,
         align_y: .center,
     ) {
-        text(label, w: 1fr, overflow_wrap: .anywhere, selectable: false)
-            as export part caption: Skin<Paint, Typography>
+        text(
+            label,
+            w: 1fr,
+            overflow_wrap: .anywhere,
+            color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+            selectable: false,
+        ) as export part caption: Skin<Paint, Typography>
     }
 }
 
 component AssetThumbnail(disabled: Bool, kind_label: String, glyph: AssetRef<Icon>) {
     Icon(glyph: glyph, size: 18dp, a11y: .decorative)
-    text(kind_label, truncate: true, selectable: false) {
-        when !disabled { color: $StudioTokens.text.secondary }
-    }
+    text(
+        kind_label,
+        truncate: true,
+        color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+        selectable: false,
+    )
 }
 
 export component AssetTile(
@@ -211,6 +219,7 @@ component AssetListbox<Selection>(
     col(
         w: 1fr,
         key: "assets-listbox",
+        click_replaces: multiple,
         value <=>? selection,
         multiple: multiple,
         a11y_label: label,

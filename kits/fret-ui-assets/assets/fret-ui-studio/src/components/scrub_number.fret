@@ -54,20 +54,27 @@ export(package) component ScrubEditor(
     )
 }
 
+fn axis_ink(axis: ScrubAxis) -> Color {
+    match axis {
+        .X => $StudioTokens.axis.x.ink,
+        .Y => $StudioTokens.axis.y.ink,
+        .Z => $StudioTokens.axis.z.ink,
+        .W => $StudioTokens.axis.w.ink,
+        _ => $StudioTokens.text.secondary,
+    }
+}
+
 skin ScrubHandleSkin(axis: ScrubAxis = .None, compact: Bool = false) {
     w: compact ? 1rem : 1.5rem
     h: clamp($StudioDensityTokens.density.input, .fit, 60dp)
     radius: $StudioTokens.radius.xs
     font_size: $StudioTokens.font.size_sm
     font_weight: 600
-    color: $StudioTokens.text.secondary
+    color: axis_ink(axis)
     bg: $StudioTokens.surface.control
-    when axis == .X { color: $StudioTokens.axis.x.ink }
-    when axis == .Y { color: $StudioTokens.axis.y.ink }
-    when axis == .Z { color: $StudioTokens.axis.z.ink }
-    when axis == .W { color: $StudioTokens.axis.w.ink }
     when .hover && !.disabled { bg: $StudioTokens.surface.hover }
     when (.pressed || .dragging) && !.disabled { bg: $StudioTokens.surface.pressed }
+    when .disabled { color: $StudioTokens.text.disabled }
 }
 
 export(package) struct ScrubSettings {
@@ -93,7 +100,7 @@ export(package) struct ScrubSettings {
     unit: String? = null
 }
 
-fn axis_ink(axis: ScrubAxis) -> Color {
+fn axis_stripe(axis: ScrubAxis) -> Color {
     match axis {
         .None => #0000,
         .X => $StudioTokens.axis.x.base,
@@ -147,19 +154,19 @@ export(package) component ScrubField<Value>(
                         align_y: .center,
                         skin: ScrubHandleSkin(axis: axis, compact: settings.compact),
                     ) as part handle {
-                        text(label, w: 1fr, text_align: .center, selectable: false, hit: .none)
+                        text(
+                            label,
+                            w: 1fr,
+                            text_align: .center,
+                            color: settings.disabled ? $StudioTokens.text.disabled : axis_ink(axis),
+                            selectable: false,
+                            hit: .none,
+                        ) {
+                            when .disabled { color: $StudioTokens.text.disabled }
+                        }
                     }
                 }
                 stack(w: 1fr, align_y: .stretch) {
-                    if settings.soft_min != null && settings.soft_max != null {
-                        frame(
-                            h: 2px,
-                            anchor: .bottom_start,
-                            bg: $StudioTokens.scrub.fill,
-                            hit: .none,
-                            a11y: .decorative,
-                        ) as part fill {}
-                    }
                     slot editor(part: input) {
                         text_input(
                             w: 1fr,
@@ -171,6 +178,15 @@ export(package) component ScrubField<Value>(
                             placeholder: settings.placeholder,
                         ) as export part input: Skin<Paint, Typography>
                     }
+                    if settings.soft_min != null && settings.soft_max != null {
+                        frame(
+                            h: 2px,
+                            anchor: .bottom_start,
+                            bg: $StudioTokens.scrub.range,
+                            hit: .none,
+                            a11y: .decorative,
+                        ) as part fill {}
+                    }
                 }
             }
             if axis != .None {
@@ -179,7 +195,7 @@ export(package) component ScrubField<Value>(
                     w: 2px,
                     h: 1fr,
                     anchor: .top_start,
-                    bg: axis_ink(axis),
+                    bg: axis_stripe(axis),
                     hit: .none,
                     a11y: .decorative,
                 ) {}

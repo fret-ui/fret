@@ -12,6 +12,10 @@ export tokens StudioDensityTokens as studio_density {
     }
 }
 
+export(package) fn studio_target(coarse: Bool, size: Length) -> Length {
+    coarse || $StudioDensityTokens.density.input >= 40dp ? max(size, 44dp) : size
+}
+
 export theme compact for StudioDensityTokens {
     density {
         row = 20dp
@@ -34,10 +38,10 @@ export theme studio_comfortable for StudioDensityTokens {
 
 export theme touch for StudioDensityTokens {
     density {
-        row = 32dp
-        input = 30dp
-        section = 34dp
-        chrome = 36dp
+        row = 44dp
+        input = 44dp
+        section = 44dp
+        chrome = 44dp
         status = 28dp
     }
 }
