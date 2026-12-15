@@ -1,0 +1,399 @@
+//! Orchestrate native input decoding, admission, routing, and dispatch.
+
+mod decode;
+mod dock_router;
+mod file_drop;
+mod modal_fence;
+mod surface_dispatch;
+
+pub(super) use decode::{PendingRawRelease, RawReleaseWait};
+#[cfg(test)]
+pub(super) use decode::{native_touch_input, wheel_phase};
+pub(in crate::session) use dock_router::DockScroll;
+pub(in crate::session) use file_drop::FileDropTarget;
+#[cfg(test)]
+pub(super) use surface_dispatch::dispatch_stamped_input;
+pub(super) use surface_dispatch::{apply_input_lock, failed_lock_acquisition};
+
+use std::time::Instant;
+
+use fret_core::input::{InputDeviceId, PointerPhase as Mouse, ScrollPhase};
+use fret_core::{InputEvent, InputOrigin, InputResponse, InputSample, PointerId};
+use winit::{event::WindowEvent, event_loop::ActiveEventLoop, window::WindowId};
+
+use super::Driver;
+use crate::HostWindowId;
+use crate::session::input::{NativeScroll, PhysicalPress};
+use crate::session::window::{ImeSessionStamp, PlatformWindowSeam, live_window};
+use crate::session::{HostApp, HostEnvironment, HostError, NativeKey};
+
+#[cfg(test)]
+use self::{
+    decode::{
+        RAW_RELEASE_RECONCILE_GRACE, RawReleaseDecision, decide_raw_release,
+        fractional_wheel_overlay, locked_motion, resolve_raw_mouse_device, retire_window_presses,
+        touchpad_gesture,
+    },
+    dock_router::{DockScrollStream, ScrollReceiver, dock_pointer_position},
+    modal_fence::{InputFence, degrade_for_cleanup, modal_cleanup, modal_touch_cleanup},
+};
+#[cfg(test)]
+use crate::{
+    SurfaceId,
+    driver_core::MouseMotionBatch,
+    session::{
+        HostedSurface, LockOwner, SurfaceCoordinates,
+        docking::DOCK_SURFACE,
+        driver::drain_actions,
+        input::{NativeInput, TrackpadHandoff},
+        window::{ContactPhase, PointerCaptureFallback, TouchSample},
+    },
+};
+#[cfg(test)]
+use dockspace::{DesktopDragInput, ItemId, LogicalPoint};
+#[cfg(all(test, feature = "backend-cpu"))]
+use fret_core::NodeId;
+#[cfg(test)]
+use fret_core::{Modifiers, PointerButton, UiTree, input::ScrollSourceId, text::TextLayoutCache};
+#[cfg(test)]
+use fret_dockspace::PaneCapture;
+#[cfg(test)]
+use winit::{
+    dpi::PhysicalPosition,
+    event::{MouseScrollDelta, ScrollSource, TouchPhase},
+};
+
+#[derive(Clone, Copy, Default)]
+pub(super) enum InputStamp<'a> {
+    #[default]
+    Unstamped,
+    Pointer(InputDeviceId, Option<PhysicalPress>),
+    Transfer(PhysicalPress),
+    Scroll(NativeScroll),
+    Ime(ImeSessionStamp),
+    FileDrop(&'a FileDropTarget),
+}
+
+impl InputStamp<'_> {
+    fn for_press(press: Option<PhysicalPress>) -> Self {
+        press.map_or(Self::Unstamped, |press| {
+            Self::Pointer(press.device, Some(press))
+        })
+    }
+
+    fn press(self) -> Option<PhysicalPress> {
+        match self {
+            Self::Pointer(_, press) => press,
+            Self::Transfer(press) => Some(press),
+            _ => None,
+        }
+    }
+
+    fn device(self) -> Option<InputDeviceId> {
+        match self {
+            Self::Pointer(device, _) => Some(device),
+            Self::Transfer(press) => Some(press.device),
+            Self::Scroll(scroll) => Some(scroll.sample.source.device),
+            _ => None,
+        }
+    }
+
+    fn scroll(self, event: &InputEvent) -> Option<NativeScroll> {
+        match self {
+            Self::Scroll(scroll) => Some(scroll.routed(event)),
+            _ => None,
+        }
+    }
+}
+
+impl<A: HostApp> Driver<A> {
+    pub(super) fn dispatch_native_sample(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        mut sample: InputSample,
+        stamp: InputStamp,
+    ) -> InputResponse {
+        self.session.driver.note_input();
+        if self.session.modal_blocks_window(id) && !stamp.modal_cleanup(&mut sample.event) {
+            return InputResponse::default().with(|response| response.consumed = true);
+        }
+        if id == HostWindowId::PRIMARY
+            && self.session.dock.is_some()
+            && sample.event.pointer_id().is_some()
+        {
+            let scroll = stamp.scroll(&sample.event);
+            if let Some(scroll) = scroll.filter(|scroll| {
+                scroll.state.is_some() && scroll.sample.phase == ScrollPhase::Started
+            }) {
+                let source = scroll.sample.source;
+                let old = self.session.dock.as_mut().and_then(|dock| {
+                    dock.scroll
+                        .sequences
+                        .remove(&(source.device, source.pointer))
+                });
+                if let Some(old) = old {
+                    self.end_dock_scroll_stream(event_loop, old, scroll.sample.time_ns, false);
+                }
+            }
+            let contact = (stamp.device().unwrap_or_default(), PointerId::Mouse);
+            let captured = matches!(
+                sample.event,
+                InputEvent::PointerUp {
+                    id: PointerId::Mouse,
+                    ..
+                }
+            ) && self
+                .session
+                .dock
+                .as_ref()
+                .is_some_and(|dock| dock.has_pointer_capture(contact));
+            let response = self.dispatch_dock_sample(event_loop, &mut sample, stamp);
+            if captured
+                && let InputEvent::PointerUp { point, .. } = sample.event
+                && self
+                    .session
+                    .dock
+                    .as_ref()
+                    .is_some_and(|dock| !dock.has_pointer_capture(contact))
+            {
+                self.rehit_released_mouse(event_loop, id, contact.0, point);
+            }
+            response
+        } else {
+            self.dispatch_to(event_loop, id, None, sample, stamp)
+        }
+    }
+
+    pub(super) fn rehit_released_mouse(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: HostWindowId,
+        device: InputDeviceId,
+        point: [f32; 2],
+    ) {
+        let Some(window) = self.session.windows.get(&id).filter(|window| {
+            !window.retiring && !window.occluded && !self.session.pointer_lock.held_in(id)
+        }) else {
+            return;
+        };
+        let event = if point.into_iter().all(f32::is_finite)
+            && window.input_mapping().contains_logical_point(point)
+            && !self.session.modal_blocks_window(id)
+        {
+            Mouse::Move([0.0; 2]).at(PointerId::Mouse, point)
+        } else {
+            InputEvent::PointerLeave {
+                id: PointerId::Mouse,
+            }
+        };
+        self.dispatch_native_sample(
+            event_loop,
+            id,
+            event.with_origin(InputOrigin::Programmatic),
+            InputStamp::Pointer(device, None),
+        );
+    }
+
+    pub(super) fn route_window_event(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        native: WindowId,
+        mut event: WindowEvent,
+    ) {
+        if matches!(event, WindowEvent::Destroyed) {
+            if let Some(&id) = self.session.native.get(&native) {
+                self.window_destroyed(event_loop, id);
+            }
+            return;
+        }
+        let Some(&id) = self.session.native.get(&native) else {
+            return;
+        };
+        let now = Instant::now();
+        let Some(window) = self
+            .session
+            .windows
+            .get(&id)
+            .filter(|window| !window.retiring)
+        else {
+            return;
+        };
+        if let Some(pointer) = window.window.pointer_event(&event) {
+            self.route_pointer(event_loop, id, pointer, now);
+            return;
+        }
+        self.flush_mouse_motion(event_loop);
+        if !self.admit_window_input(event_loop, id, &mut event, now) {
+            return;
+        }
+        if matches!(event, WindowEvent::CloseRequested)
+            && self.session.modal_blocks_target(id, None)
+            && self.session.window_input_is_live(id)
+        {
+            return;
+        }
+        let Some(window) = live_window(&mut self.session.windows, id) else {
+            return;
+        };
+        window.sync_accessibility_geometry(&event);
+        if matches!(
+            &event,
+            WindowEvent::SurfaceResized(_) | WindowEvent::Occluded(_)
+        ) {
+            self.check_popup_lifetimes = true;
+        }
+        match event {
+            event @ (WindowEvent::DragDropped { .. }
+            | WindowEvent::DragEntered { .. }
+            | WindowEvent::DragPosition { .. }
+            | WindowEvent::DragLeft { .. }
+            | WindowEvent::DataTransferReceived { .. }) => {
+                self.route_file_event(event_loop, id, event, now);
+            }
+            WindowEvent::RedrawRequested => {
+                self.dispatch_interrupted_by_redraw = true;
+                if let Err(error) = self.redraw(event_loop, id)
+                    && !self.session.gpu_is_lost()
+                {
+                    let popup_flush_failed = matches!(&error, HostError::Blueprint(_))
+                        && self
+                            .session
+                            .windows
+                            .get(&id)
+                            .is_some_and(|window| window.popup.is_some());
+                    if !popup_flush_failed && !self.close_popup_at(event_loop, id) {
+                        self.drop_frame(event_loop, id);
+                    }
+                    #[cfg(feature = "backend-wgpu")]
+                    if crate::session::window::configuration_error_was_reported(&error) {
+                        return;
+                    }
+                    self.app.on_error(id, &error.to_string());
+                }
+            }
+            WindowEvent::Moved(_) => {
+                window.invalidate_display_refresh();
+                if window
+                    .popup
+                    .as_ref()
+                    .is_some_and(|popup| popup.is_transitioning())
+                {
+                    window.request_redraw();
+                }
+                self.session.record_dock_window_placement(id);
+                self.sync_popups(event_loop, id);
+            }
+            WindowEvent::SurfaceResized(size) => {
+                let limit = self.session.max_surface_extent();
+                if let Some(window) = live_window(&mut self.session.windows, id) {
+                    window.resize(size, limit);
+                }
+                if size.width != 0 && size.height != 0 {
+                    self.session.record_dock_window_placement(id);
+                    self.sync_environment(id, None, false);
+                }
+            }
+            WindowEvent::ScaleFactorChanged {
+                scale_factor,
+                surface_size_writer,
+            } => {
+                self.session.monitor_work_areas.invalidate();
+                let limit = self.session.max_surface_extent();
+                if let Some(window) = live_window(&mut self.session.windows, id) {
+                    let previous_dpi = window.coordinates.dpi();
+                    window.scale_factor_changed(scale_factor, surface_size_writer, limit);
+                    if window.coordinates.dpi() != previous_dpi {
+                        self.cancel_scaled_pointer_sequences(event_loop, id);
+                    }
+                }
+                self.sync_environment(id, None, false);
+                self.sync_popups(event_loop, id);
+            }
+            WindowEvent::ThemeChanged(theme) => self.sync_environment(id, Some(theme), true),
+            WindowEvent::Occluded(occluded) => {
+                window.occluded = occluded && window.revealed;
+                if window.occluded {
+                    #[cfg(feature = "backend-cpu")]
+                    if let Some(cpu) = &mut window.cpu {
+                        cpu.invalidate();
+                    }
+                    self.cancel_dock_pointer(event_loop, id);
+                } else if !occluded {
+                    window.request_redraw();
+                }
+            }
+            WindowEvent::CloseRequested if window.popup.is_some() => {
+                self.close_popup_at(event_loop, id);
+            }
+            WindowEvent::CloseRequested => self.request_close(event_loop, id),
+            WindowEvent::Focused(focused) => {
+                window.set_focused(focused);
+                if focused {
+                    self.sync_environment(id, None, true);
+                }
+                self.focus_changed(event_loop, id, focused);
+            }
+            WindowEvent::MouseWheel {
+                device_id,
+                delta,
+                phase,
+                source,
+            } => {
+                self.route_wheel(event_loop, id, (device_id, delta, phase, source), now);
+            }
+            event @ (WindowEvent::PinchGesture { .. }
+            | WindowEvent::RotationGesture { .. }
+            | WindowEvent::DoubleTapGesture { .. }) => self.route_gesture(event_loop, id, &event),
+            WindowEvent::ModifiersChanged(modifiers) => {
+                if window.modifiers != modifiers {
+                    window.trackpad.interrupt();
+                }
+                self.modifiers_changed(id, modifiers);
+            }
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } => {
+                window.trackpad.interrupt();
+                let key = NativeKey::from_winit(&event, window.modifiers, is_synthetic);
+                self.route_key(event_loop, id, key);
+            }
+            WindowEvent::Ime(ime) => self.route_ime(event_loop, id, ime),
+            _ => {}
+        }
+    }
+
+    pub(super) fn sync_environment(
+        &mut self,
+        id: HostWindowId,
+        theme: Option<winit::window::Theme>,
+        refresh_portal: bool,
+    ) {
+        let Some(window) = live_window(&mut self.session.windows, id) else {
+            return;
+        };
+        let cached = (!refresh_portal).then_some(&window.environment);
+        let environment = HostEnvironment::native(window.window.as_ref(), theme, cached);
+        window
+            .environment
+            .refresh(environment, window.options.theme);
+        let changes = self.window_environment.entry(id).or_default().observe(
+            window.coordinates.dpi(),
+            window.coordinates.scale(),
+            &window.environment,
+        );
+        if changes.any() {
+            window.extracted = None;
+            window.request_redraw();
+        }
+        if let Some((surface, ui)) = window.active_surface(&mut self.session.surfaces) {
+            let mut input = window.frame_input(ui, 0.0);
+            window.sync_surface_environment(surface, ui, &mut self.app, &mut input);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -5,7 +5,5 @@ mod reflect;
 mod render;
 
 pub use assets::{BevyAssetProvider, BevyAssetUpdate};
-/// Compatibility name for [`ExternalReflectAdapter`].
-pub use reflect::ExternalReflectAdapter as BevyReflect;
-pub use reflect::{ExternalReflectAdapter, ReflectAdapter};
+pub use reflect::{ExternalReflectAdapter, ReflectAdapter, ReflectSchemaHandle};
 pub use render::{BevyViewTarget, BevyViewport, FretBevyBridge};

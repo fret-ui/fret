@@ -1,9 +1,71 @@
 use std::io::Write;
+use std::sync::Mutex;
+#[cfg(target_os = "macos")]
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::mpsc::Sender;
+use std::thread;
 
 use notify::EventKind;
 use notify::event::{CreateKind, DataChange, ModifyKind, RenameMode};
 
 use super::*;
+
+impl FsAssetProvider {
+    fn poll_ready(&mut self) -> AssetChanges {
+        self.wake.begin_poll();
+        self.schedule_refresh();
+        if let Some(inflight) = self.inflight.take() {
+            let batch = inflight.recv_timeout(Duration::from_secs(5)).unwrap();
+            let mut changes = AssetChanges::default();
+            self.apply_refresh(batch, &mut changes);
+            self.changes.publish(changes);
+            self.arm_retry();
+        }
+        self.changes.poll(None)
+    }
+
+    fn poll_with(
+        &mut self,
+        now: impl FnOnce() -> Instant,
+        read: impl FnMut(&mut Snapshot) -> io::Result<AssetBytes>,
+        windows: bool,
+    ) -> AssetChanges {
+        self.poll_with_directory(now, read, DirectorySnapshot::read, windows)
+    }
+
+    fn poll_with_directory(
+        &mut self,
+        now: impl FnOnce() -> Instant,
+        read: impl FnMut(&mut Snapshot) -> io::Result<AssetBytes>,
+        read_directory: impl FnMut(&mut DirectorySnapshot) -> io::Result<Vec<String>>,
+        windows: bool,
+    ) -> AssetChanges {
+        self.wake.begin_poll();
+        let mut changes = AssetChanges::default();
+        let now = now();
+        let batch = self.plan_refresh(|| now, &mut changes.errors);
+        let stopped = AtomicBool::new(false);
+        self.apply_refresh(
+            batch.load(now, read, read_directory, windows, &stopped),
+            &mut changes,
+        );
+        self.changes.publish(changes);
+        self.arm_retry();
+        self.changes.poll(None)
+    }
+
+    fn discover_with(
+        &mut self,
+        directory: &AssetDirectory,
+        read: impl FnOnce(&mut DirectorySnapshot) -> io::Result<Vec<String>>,
+        now: Instant,
+        windows: bool,
+    ) -> AssetDiscovery {
+        let mut job = self.prepare_directory(directory).unwrap();
+        job.load(read, now, windows);
+        self.store_directory(job)
+    }
+}
 
 #[test]
 fn rescan_flags_and_path_overflow_refresh_unreported_assets() {
@@ -27,7 +89,7 @@ fn rescan_flags_and_path_overflow_refresh_unreported_assets() {
         fs::write(&path, bytes).unwrap();
         send.send(Ok(event)).unwrap();
         assert_eq!(
-            assets.poll_changes().changed,
+            assets.poll_ready().changed,
             [AssetUri::new("asset.fret").unwrap()]
         );
         ready(&mut assets, "asset.fret", bytes);
@@ -47,7 +109,8 @@ fn watcher_queue_overflow_reports_dropped_errors_and_rescans() {
 
     let (send, receive) = mpsc::sync_channel(MAX_WATCH_PATHS);
     assets.events = receive;
-    let queue = |event| queue_watch_event(&send, &assets.watch_overflow, &assets.wake, event);
+    let wake = assets.wake.signal();
+    let queue = |event| queue_watch_event(&send, &assets.watch_overflow, &wake, event);
     for _ in 0..MAX_WATCH_PATHS {
         queue(Ok(
             Event::new(EventKind::Any).add_path(root.join("unrelated"))
@@ -57,7 +120,7 @@ fn watcher_queue_overflow_reports_dropped_errors_and_rescans() {
         queue(Err(notify::Error::generic("lost watcher event")));
     }
 
-    let changes = assets.poll_changes();
+    let changes = assets.poll_ready();
     assert_eq!(changes.changed, [AssetUri::new("asset.fret").unwrap()]);
     assert_eq!(changes.errors.len(), 1);
     assert!(
@@ -71,7 +134,14 @@ fn watcher_queue_overflow_reports_dropped_errors_and_rescans() {
 }
 
 fn injected(root: &Path) -> (FsAssetProvider, Sender<notify::Result<Event>>) {
-    let mut assets = FsAssetProvider::with_watcher::<notify::NullWatcher>(root, || {}).unwrap();
+    injected_with_wake(root, || {})
+}
+
+fn injected_with_wake(
+    root: &Path,
+    wake: impl Fn() + Send + 'static,
+) -> (FsAssetProvider, Sender<notify::Result<Event>>) {
+    let mut assets = FsAssetProvider::with_watcher::<notify::NullWatcher>(root, wake).unwrap();
     let (send, receive) = mpsc::channel();
     assets.events = receive;
     (assets, send)
@@ -84,6 +154,181 @@ fn ready(assets: &mut FsAssetProvider, uri: &str, expected: &[u8]) -> u64 {
     };
     assert_eq!(bytes.as_ref(), expected, "{uri}");
     rev
+}
+
+#[test]
+fn two_asset_cursors_each_observe_changes_after_the_default_subscriber_polls() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let uri = AssetUri::new("asset.fret").unwrap();
+    let path = root.join(uri.as_str());
+    fs::write(&path, b"initial").unwrap();
+    let (wake_tx, wake) = mpsc::channel();
+    let (mut assets, events) = injected_with_wake(&root, move || wake_tx.send(()).unwrap());
+    ready(&mut assets, uri.as_str(), b"initial");
+    let mut first = assets.subscribe();
+    let mut second = assets.subscribe();
+    let mut epoch = assets.change_epoch();
+
+    for bytes in [b"first".as_slice(), b"second", b"third"] {
+        fs::write(&path, bytes).unwrap();
+        events
+            .send(Ok(Event::new(EventKind::Any).add_path(path.clone())))
+            .unwrap();
+        assert_eq!(
+            wait_for_change(&mut assets, &wake, uri.as_str()).changed,
+            std::slice::from_ref(&uri)
+        );
+        assert_eq!(
+            assets.poll_changes_since(&mut first).changed,
+            std::slice::from_ref(&uri)
+        );
+        assert!(assets.poll_changes_since(&mut first).changed.is_empty());
+        assert_eq!(
+            assets.poll_changes_since(&mut second).changed,
+            std::slice::from_ref(&uri)
+        );
+        assert!(assets.poll_changes_since(&mut second).changed.is_empty());
+        assert_eq!(first.epoch(), second.epoch());
+        assert_eq!(second.epoch(), assets.change_epoch());
+        assert!(second.epoch() > epoch);
+        epoch = second.epoch();
+        ready(&mut assets, uri.as_str(), bytes);
+    }
+
+    let sibling = AssetUri::new("sibling.fret").unwrap();
+    assert!(matches!(
+        assets.fetch(sibling.as_str()),
+        AssetStatus::NotFound
+    ));
+    for changed in [&uri, &sibling] {
+        let path = root.join(changed.as_str());
+        fs::write(&path, b"updated").unwrap();
+        events
+            .send(Ok(Event::new(EventKind::Any).add_path(path)))
+            .unwrap();
+        assert_eq!(
+            wait_for_change(&mut assets, &wake, changed.as_str()).changed,
+            std::slice::from_ref(changed)
+        );
+        assert_eq!(
+            assets.poll_changes_since(&mut first).changed,
+            std::slice::from_ref(changed)
+        );
+    }
+    assert_eq!(
+        assets.poll_changes_since(&mut second).changed,
+        [uri, sibling]
+    );
+}
+
+#[test]
+fn wake_can_reenter_the_provider_and_request_another_wake() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("asset.fret"), b"loaded by the worker").unwrap();
+    let provider = Arc::new(Mutex::new(None::<FsAssetProvider>));
+    let weak = Arc::downgrade(&provider);
+    let (finished, completion) = mpsc::channel();
+    let first = std::cell::Cell::new(true);
+    let (assets, _events) = injected_with_wake(dir.path(), move || {
+        if let Some(provider) = weak.upgrade() {
+            let mut locked = provider.lock().unwrap();
+            if let Some(assets) = locked.as_mut() {
+                assets.poll_changes();
+                let loaded = assets.fetch("asset.fret");
+                if first.replace(false) {
+                    assets.wake.request();
+                }
+                finished.send(loaded).unwrap();
+            }
+        }
+    });
+    let wake = assets.wake.signal();
+    *provider.lock().unwrap() = Some(assets);
+    // Deliver the wake while the caller still holds its own provider lock.
+    {
+        let _locked = provider.lock().unwrap();
+        wake.request();
+    }
+    for _ in 0..2 {
+        let AssetStatus::Ready { bytes, .. } =
+            completion.recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("reentrant lookup did not load the asset");
+        };
+        assert_eq!(bytes.as_ref(), b"loaded by the worker");
+    }
+    let assets = provider.lock().unwrap().take();
+    drop(assets);
+}
+
+#[test]
+fn dropping_the_provider_joins_the_loader_and_wake_workers() {
+    let dir = tempfile::tempdir().unwrap();
+    let (callback, callback_lifetime) = mpsc::channel::<()>();
+    let (assets, _) = injected_with_wake(dir.path(), move || callback.send(()).unwrap());
+    let (started, running) = mpsc::channel();
+    let completed = assets.loader.submit(false, move |stopped| {
+        started.send(thread::current().id()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !stopped.load(Ordering::Acquire) && Instant::now() < deadline {
+            thread::yield_now();
+        }
+        stopped.load(Ordering::Acquire)
+    });
+    assert_ne!(
+        running.recv_timeout(Duration::from_secs(5)).unwrap(),
+        thread::current().id()
+    );
+    drop(assets);
+    assert_eq!(completed.try_recv(), Ok(true));
+    assert_eq!(
+        callback_lifetime.try_recv(),
+        Err(mpsc::TryRecvError::Disconnected)
+    );
+}
+
+#[test]
+fn background_lookups_and_polling_return_while_io_is_queued() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("entries")).unwrap();
+    fs::write(dir.path().join("entries/asset.fret"), b"loaded").unwrap();
+    let (wake_tx, wake) = mpsc::channel();
+    let (assets, _events) = injected_with_wake(dir.path(), move || wake_tx.send(()).unwrap());
+    let mut assets = assets.with_background_loading();
+    let (resume, paused) = mpsc::channel();
+    let completed = assets
+        .loader
+        .submit(false, move |_| paused.recv_timeout(Duration::from_secs(5)));
+    let directory = AssetDirectory::new(assets.package_roots(), "entries").unwrap();
+
+    assert!(matches!(
+        assets.fetch("entries/asset.fret"),
+        AssetStatus::Pending
+    ));
+    assert_eq!(assets.discover(&directory), AssetDiscovery::Pending);
+    let changes = assets.poll_changes();
+    assert!(changes.changed.is_empty() && changes.directories.is_empty());
+    resume.send(()).unwrap();
+    assert_eq!(
+        completed.recv_timeout(Duration::from_secs(5)).unwrap(),
+        Ok(())
+    );
+
+    wait_for_change(&mut assets, &wake, "entries/asset.fret");
+    ready(&mut assets, "entries/asset.fret", b"loaded");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if assets.poll_changes().directories.contains(&directory) {
+            break;
+        }
+        wake.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+    }
+    assert_eq!(
+        assets.discover(&directory),
+        AssetDiscovery::Entries(vec!["asset.fret".into()])
+    );
 }
 
 #[test]
@@ -155,7 +400,16 @@ fn native_watch_reloads_atomic_saves_with_more_than_300_cached_files() {
         ready(&mut assets, &format!("asset-{index}.fret"), b"old");
     }
     #[cfg(target_os = "macos")]
-    assert_eq!(assets.watcher.watched_paths().unwrap().len(), 1);
+    assert_eq!(
+        assets
+            .watcher
+            .as_mut()
+            .unwrap()
+            .watched_paths()
+            .unwrap()
+            .len(),
+        1
+    );
 
     let untouched = ready(&mut assets, "asset-0.fret", b"old");
     let baseline = ready(&mut assets, "asset-320.fret", b"old");
@@ -194,20 +448,19 @@ fn directory_watch_publishes_consecutive_atomic_replacements() {
         let mut staged = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
         staged.write_all(bytes).unwrap();
         staged.persist(&source).unwrap();
-        wake.recv_timeout(Duration::from_secs(5)).unwrap();
-        let changes = assets.poll_changes();
-        assert!(changes.errors.is_empty());
+        let changes = wait_for_change(&mut assets, &wake, "hud.fret");
         assert_eq!(changes.changed, [AssetUri::new("hud.fret").unwrap()]);
         assert_eq!(ready(&mut assets, "hud.fret", bytes), revision + change);
     }
     drop(assets);
+    wake.try_iter().for_each(drop);
     assert_eq!(
         wake.recv_timeout(Duration::from_secs(5)),
         Err(RecvTimeoutError::Disconnected)
     );
 }
 
-fn wait_for_change(assets: &mut FsAssetProvider, wake: &Receiver<()>, uri: &str) {
+fn wait_for_change(assets: &mut FsAssetProvider, wake: &Receiver<()>, uri: &str) -> AssetChanges {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let changes = assets.poll_changes();
@@ -217,7 +470,7 @@ fn wait_for_change(assets: &mut FsAssetProvider, wake: &Receiver<()>, uri: &str)
             .iter()
             .any(|changed| changed.as_str() == uri)
         {
-            return;
+            return changes;
         }
         wake.recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .unwrap();
@@ -245,7 +498,6 @@ fn watcher_survives_a_panicking_wake_callback() {
 
     fs::write(&path, b"first").unwrap();
     panicked.recv_timeout(Duration::from_secs(5)).unwrap();
-    drop(assets.wake.call.lock().unwrap());
     wait_for_change(&mut assets, &wake, "asset.fret");
     assert_eq!(ready(&mut assets, "asset.fret", b"first"), revision + 1);
 
@@ -257,15 +509,17 @@ fn watcher_survives_a_panicking_wake_callback() {
 #[test]
 fn wake_requests_coalesce_and_rearm_on_poll() {
     let (send, receive) = mpsc::channel();
-    let wake = Wake::new(move || send.send(()).unwrap());
+    let wake = Wake::new(move || send.send(()).unwrap()).unwrap();
     for _ in 0..321 {
         wake.request();
     }
-    assert_eq!(receive.try_iter().count(), 1);
+    receive.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(receive.try_iter().count(), 0);
     wake.begin_poll();
     wake.request();
     wake.request();
-    assert_eq!(receive.try_iter().count(), 1);
+    receive.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(receive.try_iter().count(), 0);
 }
 
 #[test]
@@ -276,10 +530,9 @@ fn events_arriving_during_a_refresh_schedule_another_poll() {
     let second = root.join("second.fret");
     fs::write(&first, b"before").unwrap();
     fs::write(&second, b"before").unwrap();
-    let (mut assets, send) = injected(&root);
     let (wake_tx, wake_rx) = mpsc::channel();
-    assets.wake = Arc::new(Wake::new(move || wake_tx.send(()).unwrap()));
-    let wake = Arc::clone(&assets.wake);
+    let (mut assets, send) = injected_with_wake(&root, move || wake_tx.send(()).unwrap());
+    let wake = assets.wake.signal();
     ready(&mut assets, "first.fret", b"before");
     ready(&mut assets, "second.fret", b"before");
     fs::write(&first, b"after").unwrap();
@@ -291,7 +544,7 @@ fn events_arriving_during_a_refresh_schedule_another_poll() {
         wake.request();
     };
     enqueue(&first);
-    wake_rx.try_recv().unwrap();
+    wake_rx.recv_timeout(Duration::from_secs(5)).unwrap();
     let changes = assets.poll_with(
         Instant::now,
         |asset| {
@@ -301,9 +554,10 @@ fn events_arriving_during_a_refresh_schedule_another_poll() {
         false,
     );
     assert_eq!(changes.changed, [AssetUri::new("first.fret").unwrap()]);
-    assert_eq!(wake_rx.try_iter().count(), 1);
+    wake_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(wake_rx.try_iter().count(), 0);
     assert_eq!(
-        assets.poll_changes().changed,
+        assets.poll_ready().changed,
         [AssetUri::new("second.fret").unwrap()]
     );
 }
@@ -417,7 +671,7 @@ fn retry_deadline_wakes_the_provider_without_another_fs_event() {
     );
     wake.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(
-        assets.poll_changes().changed,
+        assets.poll_ready().changed,
         [AssetUri::new("asset.fret").unwrap()]
     );
     assert_eq!(ready(&mut assets, "asset.fret", b"new"), 2);
@@ -592,7 +846,7 @@ fn a_dangling_link_tracks_its_target_and_cannot_escape_its_root() {
             .unwrap()
     };
     notify();
-    assert_eq!(assets.poll_changes().changed, std::slice::from_ref(&uri));
+    assert_eq!(assets.poll_ready().changed, std::slice::from_ref(&uri));
     ready(&mut assets, uri.as_str(), b"inside");
 
     let outside = dir.path().join("outside.fret");
@@ -600,12 +854,12 @@ fn a_dangling_link_tracks_its_target_and_cannot_escape_its_root() {
     fs::remove_file(&target).unwrap();
     symlink(outside, &target).unwrap();
     notify();
-    assert_eq!(assets.poll_changes().changed, std::slice::from_ref(&uri));
+    assert_eq!(assets.poll_ready().changed, std::slice::from_ref(&uri));
     assert!(matches!(assets.fetch(uri.as_str()), AssetStatus::Error(_)));
     fs::remove_file(&target).unwrap();
     fs::write(&target, b"back inside").unwrap();
     notify();
-    assert_eq!(assets.poll_changes().changed, std::slice::from_ref(&uri));
+    assert_eq!(assets.poll_ready().changed, std::slice::from_ref(&uri));
     ready(&mut assets, uri.as_str(), b"back inside");
 }
 
@@ -678,7 +932,7 @@ fn unmapped_packages_are_absent_unless_workspace_fallback_is_enabled() {
     let rev = mapped_only.revision(uri).unwrap();
     assert!(mapped_only.assets[&blocked].watch_paths.is_empty());
     mapped_only.mount_package(package, &mounted).unwrap();
-    assert_eq!(mapped_only.poll_changes().changed, [blocked]);
+    assert_eq!(mapped_only.poll_ready().changed, [blocked]);
     assert!(ready(&mut mapped_only, uri, b"mounted") > rev);
     assert!(matches!(mapped_only.fetch(sibling), AssetStatus::Error(_)));
 
@@ -710,7 +964,7 @@ fn scoped_mount_refreshes_a_cached_package_uri() {
     let mut assets = FsAssetProvider::with_watch_config::<notify::NullWatcher>(
         &root,
         UnmappedPackagePolicy::WorkspaceFallback,
-        Arc::new(Wake::new(|| {})),
+        || {},
         Config::default(),
     )
     .unwrap();
@@ -725,7 +979,7 @@ fn scoped_mount_refreshes_a_cached_package_uri() {
     let uri = assets.package_roots().resolve(name).unwrap();
     assert_eq!(uri.package_id(), Some("@org/pkg"));
     assert_eq!(uri.rel_path(), "source.fret");
-    assert_eq!(assets.poll_changes().changed, [original_uri]);
+    assert_eq!(assets.poll_ready().changed, [original_uri]);
     assert!(ready(&mut assets, name, b"mounted") > previous);
     assert!(assets.evict(&uri));
     assert_eq!(assets.revision(name), None);
@@ -822,7 +1076,7 @@ export const title: String = secret"#,
     )
     .unwrap();
     report_save();
-    let changes = assets.primary_mut().poll_changes();
+    let changes = assets.primary_mut().poll_ready();
     assert!(changes.errors.is_empty());
     assert_eq!(
         changes.changed,
@@ -841,7 +1095,7 @@ export const title: String = secret"#,
 
     fs::write(&path, replacement).unwrap();
     report_save();
-    let changes = assets.primary_mut().poll_changes();
+    let changes = assets.primary_mut().poll_ready();
     assert!(live.watches(&changes.changed[0]));
     assert_eq!(
         live.reload(&mut assets, &mut tree, surface, &mut store, &mut mount)

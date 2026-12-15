@@ -7,6 +7,7 @@ use fret_core::{
 };
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 use fret_core::{ImeQuery, SurfaceMapping};
+use fret_driver::native::ImeHandoffSession;
 use winit::event::Ime;
 
 use super::super::{
@@ -247,29 +248,8 @@ impl ImeEscape {
 }
 
 #[derive(Default)]
-enum ImePlatformState {
-    #[default]
-    Disabled,
-    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
-    Enabled,
-    PendingDisable,
-    Draining,
-}
-
-impl ImePlatformState {
-    fn is_enabled(&self) -> bool {
-        #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
-        {
-            matches!(self, Self::Enabled)
-        }
-        #[cfg(not(any(test, feature = "backend-cpu", feature = "backend-wgpu")))]
-        false
-    }
-}
-
-#[derive(Default)]
 pub(super) struct ImeCache {
-    platform: ImePlatformState,
+    handoff: ImeHandoffSession<Option<ImeTarget>>,
     enable_retry_at: Option<Instant>,
     events: ImeEventState,
     target: Option<ImeTarget>,
@@ -321,18 +301,11 @@ impl ImeCache {
 
     #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     fn replacement_blocked(&self) -> bool {
-        matches!(
-            self.platform,
-            ImePlatformState::PendingDisable | ImePlatformState::Draining
-        )
+        self.handoff.replacement_blocked()
     }
 
     fn confirm_disable(&mut self, send: impl FnOnce(ImeUpdate) -> bool) -> bool {
-        if matches!(self.platform, ImePlatformState::PendingDisable) && send(ImeUpdate::Disable) {
-            self.platform = ImePlatformState::Draining;
-            return true;
-        }
-        false
+        self.handoff.disable(|| send(ImeUpdate::Disable))
     }
 
     #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
@@ -362,10 +335,10 @@ impl ImeCache {
                 ..
             }
         );
-        if reopen || matches!(self.platform, ImePlatformState::Disabled) {
+        if reopen || !self.handoff.is_enabled() {
             if send(ImeUpdate::Enable(area.window_logical())) {
                 self.enable_retry_at = None;
-                self.platform = ImePlatformState::Enabled;
+                self.handoff.enabled_for(self.target);
                 self.last_sent_ime_area = Some(area);
                 self.surrounding = None;
                 if let ImeEventState::Disabled { needs_reenable, .. } = &mut self.events {
@@ -449,7 +422,7 @@ impl ImeCache {
     }
 
     fn accepts_event(&mut self, event: &Ime) -> bool {
-        if !self.platform.is_enabled() {
+        if !self.handoff.is_enabled() {
             return false;
         }
         let next = match (self.events, event) {
@@ -486,6 +459,7 @@ impl ImeCache {
             }
         }
         self.target = Some(target);
+        self.handoff.refresh_owner(self.target);
         self.surrounding = None;
         self.invalidate_cursor_area();
     }
@@ -494,7 +468,7 @@ impl ImeCache {
         let target = self.target?;
         let occupant = self.occupant?;
         let doc_revision = ui.tree.text_edit(target.node)?.doc_revision();
-        (self.platform.is_enabled()
+        (self.handoff.owns(Some(self.target))
             && occupant.node == target.node
             && occupant.tree == target.tree
             && occupant.is_live_in(&ui.tree)
@@ -518,9 +492,7 @@ impl ImeCache {
     }
 
     fn retire(&mut self, send: impl FnOnce(ImeUpdate) -> bool) {
-        if self.platform.is_enabled() {
-            self.platform = ImePlatformState::PendingDisable;
-        }
+        self.handoff.retire();
         if self.target.take().is_some() {
             self.ime_session_epoch += 1;
         }
@@ -582,11 +554,7 @@ impl ImeCache {
     fn finish_event_batch(&mut self) -> bool {
         // Winit events carry no IME serial. Drain the disabled input context
         // before enabling a replacement target on a subsequent redraw.
-        if matches!(self.platform, ImePlatformState::Draining) {
-            self.platform = ImePlatformState::Disabled;
-            return true;
-        }
-        false
+        self.handoff.finish_event_batch()
     }
 
     fn enable_wake(&mut self, now: Instant, redraw: impl FnOnce()) -> Option<Instant> {
@@ -717,7 +685,7 @@ impl NativeWindow {
     }
 
     pub(in crate::session) fn ime_disable_pending(&self) -> bool {
-        matches!(self.ime.platform, ImePlatformState::PendingDisable)
+        self.ime.handoff.disable_pending()
     }
 
     pub(in crate::session) fn ime_enable_wake(&mut self, now: Instant) -> Option<Instant> {

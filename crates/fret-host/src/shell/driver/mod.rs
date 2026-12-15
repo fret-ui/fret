@@ -21,6 +21,7 @@ use accesskit_xplat::WindowEvent as AccessEventKind;
 use fret_core::behaviors::KeepLifecycle;
 use fret_core::{FrameClockSample, FrameStage, InputEvent, InputResponse, UiCue};
 use fret_data::frame::{PublishedAction, SurfaceFrameInput};
+use fret_driver::native::EnvironmentSync;
 use fret_render::DrawList;
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
@@ -33,8 +34,8 @@ use super::gpu::GpuRecovery;
 use super::window::{PlatformWindowSeam, WindowOptions, live_window, window_attributes};
 use super::{
     ActiveDocumentPane, ClipboardService, CloseDecision, ClosePlan, CloseReason, HostApp,
-    HostCommand, HostError, HostEvent, HostSession, HostedSurface, NativePopupPolicy, SurfaceRole,
-    Surfaces,
+    HostCommand, HostEnvironment, HostError, HostEvent, HostSession, HostedSurface,
+    NativePopupPolicy, SurfaceRole, Surfaces,
 };
 use crate::{HostWindowId, SurfaceId};
 
@@ -52,6 +53,7 @@ pub(super) struct Driver<A> {
     popup_escape: bool,
     dispatch_interrupted_by_redraw: bool,
     pending_raw_releases: Vec<input::PendingRawRelease>,
+    window_environment: BTreeMap<HostWindowId, EnvironmentSync<HostEnvironment>>,
     semantic_flushes: BTreeMap<SurfaceId, Option<Instant>>,
     #[cfg(feature = "backend-wgpu")]
     pub(super) gpu_recovery: GpuRecovery,
@@ -116,6 +118,7 @@ impl<A> Driver<A> {
             popup_escape: false,
             dispatch_interrupted_by_redraw: false,
             pending_raw_releases: Vec::new(),
+            window_environment: BTreeMap::new(),
             semantic_flushes: BTreeMap::new(),
             #[cfg(feature = "backend-wgpu")]
             gpu_recovery: Default::default(),
@@ -1705,6 +1708,8 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.refresh_popup_work_areas(event_loop, Instant::now());
         self.wait(event_loop);
+        self.window_environment
+            .retain(|id, _| self.session.windows.contains_key(id));
         if self
             .session
             .events

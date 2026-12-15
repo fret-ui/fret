@@ -1,14 +1,12 @@
 use crate::records;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Debug};
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use fret_data::asset::{
@@ -17,6 +15,13 @@ use fret_data::asset::{
 };
 use notify::{Config, Event, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use thiserror::Error;
+
+mod changes;
+mod worker;
+
+pub use changes::AssetCursor;
+use changes::ChangeLog;
+use worker::{Loader, Wake, WakeSignal};
 
 #[cfg(target_os = "macos")]
 #[path = "atomic_save.rs"]
@@ -31,8 +36,8 @@ const WATCH_OVERFLOW: u8 = 1;
 const WATCH_ERROR_DROPPED: u8 = 2;
 
 /// An error reported by the native filesystem watcher.
-#[derive(Debug)]
-pub struct WatchError(notify::Error);
+#[derive(Clone, Debug)]
+pub struct WatchError(Arc<notify::Error>);
 
 impl fmt::Display for WatchError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -49,7 +54,7 @@ impl std::error::Error for WatchError {
 #[doc(hidden)]
 impl From<notify::Error> for WatchError {
     fn from(error: notify::Error) -> Self {
-        Self(error)
+        Self(Arc::new(error))
     }
 }
 
@@ -64,6 +69,8 @@ records! {
         Package(#[from] PackageRootError),
         #[error("asset retry timer: {0}")]
         RetryTimer(io::Error),
+        #[error("asset worker: {0}")]
+        Worker(io::Error),
         #[error(transparent)]
         Watch(#[from] WatchError),
     }
@@ -76,46 +83,6 @@ records! {
         /// Queries whose direct child names or availability changed.
         pub directories: Vec<AssetDirectory>,
         pub errors: Vec<WatchError>,
-    }
-}
-
-struct Wake {
-    queued: AtomicBool,
-    call: Mutex<Box<dyn Fn() + Send>>,
-}
-
-impl Wake {
-    fn new(call: impl Fn() + Send + 'static) -> Self {
-        Self {
-            queued: AtomicBool::new(false),
-            call: Mutex::new(Box::new(call)),
-        }
-    }
-
-    fn request(&self) {
-        if !self.queued.swap(true, Ordering::AcqRel) {
-            let result = {
-                let call = self.call.lock().unwrap_or_else(|error| error.into_inner());
-                catch_unwind(AssertUnwindSafe(&*call))
-            };
-            if let Err(payload) = result {
-                self.begin_poll();
-                // A custom panic payload may also panic in its destructor.
-                if let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
-                    std::mem::forget(payload);
-                }
-            }
-        }
-    }
-
-    fn begin_poll(&self) {
-        self.queued.store(false, Ordering::Release);
-    }
-}
-
-impl std::fmt::Debug for Wake {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_struct("Wake").finish_non_exhaustive()
     }
 }
 
@@ -136,66 +103,7 @@ impl Retry {
     }
 }
 
-#[derive(Debug)]
-struct RetryTimer {
-    schedule: Option<Sender<Option<Instant>>>,
-    armed: Option<Instant>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl RetryTimer {
-    fn new(wake: Arc<Wake>) -> io::Result<Self> {
-        let (schedule, updates) = mpsc::channel::<Option<Instant>>();
-        let thread = thread::Builder::new()
-            .name("fret-asset-retry".into())
-            .spawn(move || {
-                let mut deadline: Option<Instant> = None;
-                loop {
-                    deadline = match deadline {
-                        Some(at) => match updates
-                            .recv_timeout(at.saturating_duration_since(Instant::now()))
-                        {
-                            Ok(next) => next,
-                            Err(RecvTimeoutError::Timeout) => {
-                                wake.request();
-                                None
-                            }
-                            Err(RecvTimeoutError::Disconnected) => break,
-                        },
-                        None => match updates.recv() {
-                            Ok(next) => next,
-                            Err(_) => break,
-                        },
-                    };
-                }
-            })?;
-        Ok(Self {
-            schedule: Some(schedule),
-            armed: None,
-            thread: Some(thread),
-        })
-    }
-
-    fn arm(&mut self, deadline: Option<Instant>) {
-        if self.armed != deadline {
-            self.armed = deadline;
-            if let Some(schedule) = &self.schedule {
-                let _ = schedule.send(deadline);
-            }
-        }
-    }
-}
-
-impl Drop for RetryTimer {
-    fn drop(&mut self) {
-        drop(self.schedule.take());
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Location {
     path: PathBuf,
     root: PathBuf,
@@ -210,8 +118,10 @@ impl Location {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct DirectorySnapshot {
+    load_id: u64,
+    needs_read: bool,
     location: Option<Location>,
     watch_paths: Vec<PathBuf>,
     listing: AssetDiscovery,
@@ -300,8 +210,10 @@ fn within_root(root: &Path, path: &Path) -> io::Result<PathBuf> {
     Ok(canonical)
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Snapshot {
+    load_id: u64,
+    needs_read: bool,
     location: Option<Location>,
     watch_paths: Vec<PathBuf>,
     rev: u64,
@@ -657,6 +569,110 @@ fn refresh_snapshot(
     (asset.update(status), None)
 }
 
+#[derive(Debug)]
+struct FileRead {
+    uri: AssetUri,
+    snapshot: Snapshot,
+    retry: Option<Retry>,
+    changed: bool,
+}
+
+impl FileRead {
+    fn new(uri: AssetUri, snapshot: Snapshot, retry: Option<Retry>) -> Self {
+        Self {
+            uri,
+            snapshot,
+            retry,
+            changed: false,
+        }
+    }
+
+    fn load(
+        &mut self,
+        read: impl FnOnce(&mut Snapshot) -> io::Result<AssetBytes>,
+        now: Instant,
+        windows: bool,
+    ) {
+        let result = read(&mut self.snapshot);
+        (self.changed, self.retry) =
+            refresh_snapshot(&mut self.snapshot, result, self.retry, now, windows);
+        self.snapshot.needs_read = false;
+    }
+}
+
+#[derive(Debug)]
+struct DirectoryRead {
+    directory: AssetDirectory,
+    snapshot: DirectorySnapshot,
+    changed: bool,
+}
+
+impl DirectoryRead {
+    fn new(directory: AssetDirectory, snapshot: DirectorySnapshot) -> Self {
+        Self {
+            directory,
+            snapshot,
+            changed: false,
+        }
+    }
+
+    fn load(
+        &mut self,
+        read: impl FnOnce(&mut DirectorySnapshot) -> io::Result<Vec<String>>,
+        now: Instant,
+        windows: bool,
+    ) {
+        let result = read(&mut self.snapshot);
+        self.changed = self.snapshot.refresh(result, now, windows);
+        self.snapshot.needs_read = false;
+    }
+}
+
+#[derive(Debug, Default)]
+struct RefreshBatch {
+    files: Vec<FileRead>,
+    directories: Vec<DirectoryRead>,
+}
+
+impl RefreshBatch {
+    fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.directories.is_empty()
+    }
+
+    fn load(
+        mut self,
+        now: Instant,
+        mut read: impl FnMut(&mut Snapshot) -> io::Result<AssetBytes>,
+        mut read_directory: impl FnMut(&mut DirectorySnapshot) -> io::Result<Vec<String>>,
+        windows: bool,
+        stopped: &AtomicBool,
+    ) -> Self {
+        for file in &mut self.files {
+            if stopped.load(Ordering::Relaxed) {
+                return Self::default();
+            }
+            file.load(&mut read, now, windows);
+        }
+        for directory in &mut self.directories {
+            if stopped.load(Ordering::Relaxed) {
+                return Self::default();
+            }
+            directory.load(&mut read_directory, now, windows);
+        }
+        self
+    }
+
+    fn load_native(self, stopped: &AtomicBool) -> Self {
+        self.load(
+            Instant::now(),
+            Snapshot::read,
+            DirectorySnapshot::read,
+            cfg!(windows),
+            stopped,
+        )
+    }
+}
+
 /// Filesystem lookup for package URIs without an explicit mount.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum UnmappedPackagePolicy {
@@ -667,16 +683,20 @@ pub enum UnmappedPackagePolicy {
     WorkspaceFallback,
 }
 
-/// Synchronously serves assets from recursively watched directories.
+/// Serves cached assets from recursively watched directories.
 ///
-/// Package URIs use explicit mounts by default. Polling publishes a revision only when a cached
-/// asset's bytes or status change. Retriable reads preserve the last good snapshot until they
-/// succeed or exhaust retries.
+/// A worker reads files and enumerates directories. Polling publishes finished refreshes without
+/// waiting for the worker. The default cold lookup waits for the first snapshot.
+/// Use [`Self::with_background_loading`] for nonblocking lookups on an event loop.
+///
+/// Package URIs use explicit mounts by default. A revision changes only when a cached asset's
+/// bytes or status change. Retriable refreshes keep the last good snapshot until they succeed or
+/// exhaust retries.
 /// Fetching an evicted URI starts a newer revision so pinned source snapshots remain distinct.
 /// Each file is limited to 64 MiB. Linux uses `/proc/self/fd` to verify the opened file path.
 #[derive(Debug)]
 pub struct FsAssetProvider {
-    watcher: Box<dyn AssetWatcher>,
+    watcher: Option<Box<dyn AssetWatcher>>,
     root: PathBuf,
     package_roots: PackageRoots,
     packages: HashMap<String, PathBuf>,
@@ -686,16 +706,18 @@ pub struct FsAssetProvider {
     events: Receiver<notify::Result<Event>>,
     watch_overflow: Arc<AtomicU8>,
     watch_paths: HashSet<PathBuf>,
-    wake: Arc<Wake>,
-    timer: RetryTimer,
+    loader: Loader,
+    wake: Wake,
+    inflight: Option<Receiver<RefreshBatch>>,
+    background_loading: bool,
+    has_unread_snapshots: bool,
+    next_load_id: u64,
     retries: HashMap<AssetUri, Retry>,
     assets: HashMap<AssetUri, Snapshot>,
     directories: HashMap<AssetDirectory, DirectorySnapshot>,
-    changed_directories: BTreeSet<AssetDirectory>,
     // Seed new cache entries above every published revision, including evicted entries.
     revision_watermark: u64,
-    changed: BTreeSet<AssetUri>,
-    watch_errors: Vec<WatchError>,
+    changes: ChangeLog,
 }
 
 trait AssetWatcher: Watcher + Send + Debug {}
@@ -704,7 +726,7 @@ impl<W: Watcher + Send + Debug> AssetWatcher for W {}
 fn queue_watch_event(
     send: &mpsc::SyncSender<notify::Result<Event>>,
     overflow: &AtomicU8,
-    wake: &Wake,
+    wake: &WakeSignal,
     result: notify::Result<Event>,
 ) {
     if result
@@ -729,13 +751,27 @@ fn queue_watch_event(
     wake.request();
 }
 
+fn watch_root<W: AssetWatcher + 'static>(
+    root: &Path,
+    config: Config,
+    deliver: impl FnMut(notify::Result<Event>) + Send + 'static,
+) -> Result<Box<dyn AssetWatcher>, WatchError> {
+    let config = config
+        .with_follow_symlinks(false)
+        .with_event_kinds(EventKindMask::CORE | EventKindMask::ACCESS_CLOSE);
+    let mut watcher = W::new(deliver, config)?;
+    watcher.watch(root, RecursiveMode::Recursive)?;
+    Ok(Box::new(watcher))
+}
+
 impl FsAssetProvider {
     pub fn new(root: impl AsRef<Path>) -> Result<Self, FsAssetError> {
         Self::with_wakeup(root, || {})
     }
 
-    /// Invokes `wake` when a poll is needed. The callback may run on a background thread.
-    /// Call [`Self::poll_changes`] to consume the wake and rearm notifications.
+    /// Invokes `wake` on a background thread when a poll is needed. The callback may re-enter
+    /// the provider. Dropping the provider waits for callbacks on other threads to finish.
+    /// Poll changes to rearm notifications for subsequent work.
     /// On macOS, failure to start the native event stream uses a polling watcher.
     pub fn with_wakeup(
         root: impl AsRef<Path>,
@@ -762,7 +798,7 @@ impl FsAssetProvider {
 
     #[cfg(target_os = "macos")]
     fn watch_atomic_saves(&mut self) -> Result<(), FsAssetError> {
-        let wake = Arc::clone(&self.wake);
+        let wake = self.wake.signal();
         self.atomic_save = Some(
             atomic_save::AtomicSaveWatch::new(&self.root, move || wake.request())
                 .map_err(notify::Error::io)
@@ -777,39 +813,29 @@ impl FsAssetProvider {
         unmapped_packages: UnmappedPackagePolicy,
         wake: impl Fn() + Send + 'static,
     ) -> Result<Self, FsAssetError> {
-        let root = root.as_ref();
-        let wake = Arc::new(Wake::new(wake));
-        #[cfg(target_os = "macos")]
-        {
-            match Self::with_watch_config::<RecommendedWatcher>(
-                root,
-                unmapped_packages,
-                Arc::clone(&wake),
-                Config::default(),
-            ) {
-                Err(FsAssetError::Watch(error))
-                    if matches!(error.0.kind, notify::ErrorKind::WatchStartFailed) =>
-                {
-                    let config = Config::default()
-                        .with_poll_interval(Duration::from_millis(500))
-                        .with_compare_contents(true);
-                    Self::with_watch_config::<notify::PollWatcher>(
-                        root,
-                        unmapped_packages,
-                        wake,
-                        config,
-                    )
-                }
-                result => result,
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
         Self::with_watch_config::<RecommendedWatcher>(
-            root,
+            root.as_ref(),
             unmapped_packages,
             wake,
             Config::default(),
         )
+    }
+
+    /// Makes cold file and directory lookups return `Pending` while the worker loads them.
+    /// Poll changes after a wake to publish their results. Cached lookups stay immediate.
+    pub fn with_background_loading(mut self) -> Self {
+        self.background_loading = true;
+        self
+    }
+
+    /// Starts a new subscriber at the currently published epoch.
+    pub fn subscribe(&mut self) -> AssetCursor {
+        self.changes.subscribe()
+    }
+
+    /// The current epoch of the published filesystem snapshots and watcher errors.
+    pub fn change_epoch(&self) -> u64 {
+        self.changes.epoch()
     }
 
     #[cfg(test)]
@@ -817,41 +843,43 @@ impl FsAssetProvider {
         root: &Path,
         wake: impl Fn() + Send + 'static,
     ) -> Result<Self, FsAssetError> {
-        Self::with_watch_config::<W>(
-            root,
-            UnmappedPackagePolicy::Reject,
-            Arc::new(Wake::new(wake)),
-            Config::default(),
-        )
+        Self::with_watch_config::<W>(root, UnmappedPackagePolicy::Reject, wake, Config::default())
     }
 
     fn with_watch_config<W: AssetWatcher + 'static>(
         root: &Path,
         unmapped_packages: UnmappedPackagePolicy,
-        wake: Arc<Wake>,
+        wake: impl Fn() + Send + 'static,
         config: Config,
     ) -> Result<Self, FsAssetError> {
         let root = directory(root)?;
-        let watcher_wake = Arc::clone(&wake);
+        let wake = Wake::new(wake).map_err(FsAssetError::Worker)?;
+        let loader = Loader::new(wake.signal()).map_err(FsAssetError::Worker)?;
+        let watcher_wake = wake.signal();
         let (send, events) = mpsc::sync_channel(MAX_WATCH_PATHS);
         let watch_overflow = Arc::new(AtomicU8::new(0));
         let overflow = Arc::clone(&watch_overflow);
-        let config = config
-            .with_follow_symlinks(false)
-            .with_event_kinds(EventKindMask::CORE | EventKindMask::ACCESS_CLOSE);
-        let mut watcher = W::new(
-            move |result: notify::Result<Event>| {
+        let watched = root.clone();
+        let watcher = loader.load(move || {
+            let deliver = move |result| {
                 queue_watch_event(&send, &overflow, &watcher_wake, result);
-            },
-            config,
-        )
-        .map_err(WatchError::from)?;
-        watcher
-            .watch(&root, RecursiveMode::Recursive)
-            .map_err(WatchError::from)?;
-        let timer = RetryTimer::new(Arc::clone(&wake)).map_err(FsAssetError::RetryTimer)?;
+            };
+            #[cfg(not(target_os = "macos"))]
+            let watcher = watch_root::<W>(&watched, config, deliver);
+            #[cfg(target_os = "macos")]
+            let watcher = match watch_root::<W>(&watched, config, deliver.clone()) {
+                Err(error) if matches!(error.0.kind, notify::ErrorKind::WatchStartFailed) => {
+                    let config = Config::default()
+                        .with_poll_interval(Duration::from_millis(500))
+                        .with_compare_contents(true);
+                    watch_root::<notify::PollWatcher>(&watched, config, deliver)
+                }
+                result => result,
+            };
+            watcher
+        })?;
         Ok(Self {
-            watcher: Box::new(watcher),
+            watcher: Some(watcher),
             root,
             package_roots: PackageRoots::new(),
             packages: HashMap::new(),
@@ -861,15 +889,17 @@ impl FsAssetProvider {
             events,
             watch_overflow,
             watch_paths: HashSet::new(),
+            loader,
             wake,
-            timer,
+            inflight: None,
+            background_loading: false,
+            has_unread_snapshots: false,
+            next_load_id: 0,
             retries: HashMap::new(),
             assets: HashMap::new(),
             directories: HashMap::new(),
-            changed_directories: BTreeSet::new(),
             revision_watermark: 0,
-            changed: BTreeSet::new(),
-            watch_errors: Vec::new(),
+            changes: ChangeLog::default(),
         })
     }
 
@@ -882,39 +912,43 @@ impl FsAssetProvider {
     ) -> Result<(), FsAssetError> {
         let mut package_roots = self.package_roots.clone();
         package_roots.insert(package)?;
-        let root = directory(path.as_ref())?;
+        let path = path.as_ref().to_owned();
+        let root = self.loader.load(move || directory(&path))?;
         if self.packages.get(package) == Some(&root) {
             return Ok(());
         }
         if !root.starts_with(&self.root) && !self.packages.values().any(|path| *path == root) {
-            self.watcher
-                .watch(&root, RecursiveMode::Recursive)
-                .map_err(WatchError::from)?;
+            let root = root.clone();
+            self.update_watcher(move |watcher| watcher.watch(&root, RecursiveMode::Recursive))?;
         }
+        let mut changes = AssetChanges::default();
         if package_roots != self.package_roots {
-            self.invalidate_changed_boundaries(&package_roots);
+            self.invalidate_changed_boundaries(&package_roots, &mut changes);
             self.package_roots = package_roots;
         }
         if let Some(old) = self.packages.insert(package.to_owned(), root.clone())
             && !old.starts_with(&self.root)
             && !self.packages.values().any(|path| *path == old)
-            && let Err(error) = self.watcher.unwatch(&old)
+            && let Err(error) = self.update_watcher(move |watcher| watcher.unwatch(&old))
         {
-            self.watch_errors.push(error.into());
+            changes.errors.push(error);
         }
-        let now = Instant::now();
+        let mut batch = RefreshBatch::default();
         for (uri, asset) in &mut self.assets {
             if uri.package_id() == Some(package) {
+                self.next_load_id += 1;
+                asset.load_id = self.next_load_id;
                 asset.location = Some(Location::new(root.clone(), uri));
+                asset.watch_paths.clear();
+                asset.needs_read = true;
                 self.retries.remove(uri);
-                let result = asset.read();
-                let (changed, retry) = refresh_snapshot(asset, result, None, now, cfg!(windows));
-                if let Some(retry) = retry {
-                    self.retries.insert(uri.clone(), retry);
-                }
-                if changed || (retry.is_some() && asset.update(AssetStatus::Pending)) {
-                    self.revision_watermark = self.revision_watermark.max(asset.rev);
-                    self.changed.insert(uri.clone());
+                if self.background_loading {
+                    asset.status = AssetStatus::Pending;
+                    self.has_unread_snapshots = true;
+                } else {
+                    batch
+                        .files
+                        .push(FileRead::new(uri.clone(), asset.clone(), None));
                 }
             }
         }
@@ -923,21 +957,49 @@ impl FsAssetProvider {
                 || AssetDirectory::new(&self.package_roots, directory.as_str()).as_ref()
                     != Ok(directory);
             if affected {
-                self.changed_directories.insert(directory.clone());
+                changes.directories.push(directory.clone());
             }
             !affected
         });
-        self.arm_timer();
-        if !self.changed_directories.is_empty()
-            || !self.changed.is_empty()
-            || !self.watch_errors.is_empty()
-        {
+        if !batch.is_empty() {
+            let mut batch = self
+                .loader
+                .submit(false, |stop| batch.load_native(stop))
+                .recv()
+                .expect("asset loader stopped");
+            for file in &mut batch.files {
+                if file.retry.is_some() {
+                    file.changed |= file.snapshot.update(AssetStatus::Pending);
+                }
+            }
+            self.apply_refresh(batch, &mut changes);
+        }
+        let before = self.change_epoch();
+        self.changes.publish(changes);
+        self.arm_retry();
+        if self.change_epoch() != before {
             self.wake.request();
+        }
+        if self.background_loading {
+            self.schedule_refresh();
         }
         Ok(())
     }
 
-    fn invalidate_changed_boundaries(&mut self, roots: &PackageRoots) {
+    fn update_watcher(
+        &mut self,
+        update: impl FnOnce(&mut dyn AssetWatcher) -> notify::Result<()> + Send + 'static,
+    ) -> Result<(), WatchError> {
+        let mut watcher = self.watcher.take().expect("mounted asset watcher");
+        let (watcher, result) = self.loader.load(move || {
+            let result = update(watcher.as_mut());
+            (watcher, result)
+        });
+        self.watcher = Some(watcher);
+        result.map_err(WatchError::from)
+    }
+
+    fn invalidate_changed_boundaries(&mut self, roots: &PackageRoots, changes: &mut AssetChanges) {
         // Registering a scoped package can invalidate unresolved package names.
         // Notify consumers of the old URI so they reload against the new boundary.
         self.assets.retain(|uri, _| {
@@ -948,16 +1010,15 @@ impl FsAssetProvider {
                 return true;
             }
             self.retries.remove(uri);
-            self.changed.insert(uri.clone());
+            changes.changed.push(uri.clone());
             false
         });
     }
 
     /// Drops a cached snapshot and cancels any pending refresh for the URI.
     pub fn evict(&mut self, uri: &AssetUri) -> bool {
-        self.changed.remove(uri);
         if self.retries.remove(uri).is_some() {
-            self.arm_timer();
+            self.arm_retry();
         }
         self.assets.remove(uri).is_some()
     }
@@ -966,9 +1027,8 @@ impl FsAssetProvider {
     pub fn retain_active<'uri>(&mut self, active: impl IntoIterator<Item = &'uri AssetUri>) {
         let active: HashSet<&AssetUri> = active.into_iter().collect();
         self.assets.retain(|uri, _| active.contains(uri));
-        self.changed.retain(|uri| active.contains(uri));
         self.retries.retain(|uri, _| active.contains(uri));
-        self.arm_timer();
+        self.arm_retry();
     }
 
     /// Keeps only directory listings observed by the given active consumers.
@@ -979,9 +1039,7 @@ impl FsAssetProvider {
         let active: HashSet<_> = active.into_iter().collect();
         self.directories
             .retain(|directory, _| active.contains(directory));
-        self.changed_directories
-            .retain(|directory| active.contains(directory));
-        self.arm_timer();
+        self.arm_retry();
     }
 
     fn location(&self, package: Option<&str>, relative: &str) -> Option<Location> {
@@ -999,8 +1057,8 @@ impl FsAssetProvider {
         Some(Location { root, path })
     }
 
-    fn arm_timer(&mut self) {
-        self.timer.arm(
+    fn arm_retry(&mut self) {
+        self.loader.arm(
             self.retries
                 .values()
                 .copied()
@@ -1014,29 +1072,52 @@ impl FsAssetProvider {
         );
     }
 
-    /// Coalesces pending events, refreshing only affected snapshots and retries that are due.
+    /// Polls the default subscriber. Each URI or directory is reported once per poll.
     pub fn poll_changes(&mut self) -> AssetChanges {
-        self.poll_with(Instant::now, Snapshot::read, cfg!(windows))
+        self.refresh_poll();
+        self.changes.poll(None)
     }
 
-    fn poll_with(
-        &mut self,
-        now: impl FnOnce() -> Instant,
-        read: impl FnMut(&mut Snapshot) -> io::Result<AssetBytes>,
-        windows: bool,
-    ) -> AssetChanges {
-        self.poll_with_directory(now, read, DirectorySnapshot::read, windows)
+    /// Polls an independent subscriber. Changes are coalesced per key since its last poll.
+    ///
+    /// # Panics
+    /// Panics if `cursor` was created by another provider.
+    pub fn poll_changes_since(&mut self, cursor: &mut AssetCursor) -> AssetChanges {
+        self.refresh_poll();
+        self.changes.poll(Some(cursor))
     }
 
-    fn poll_with_directory(
-        &mut self,
-        now: impl FnOnce() -> Instant,
-        mut read: impl FnMut(&mut Snapshot) -> io::Result<AssetBytes>,
-        mut read_directory: impl FnMut(&mut DirectorySnapshot) -> io::Result<Vec<String>>,
-        windows: bool,
-    ) -> AssetChanges {
+    fn refresh_poll(&mut self) {
         self.wake.begin_poll();
-        let mut errors = std::mem::take(&mut self.watch_errors);
+        if let Some(receiver) = &self.inflight {
+            match receiver.try_recv() {
+                Ok(batch) => {
+                    self.inflight = None;
+                    let mut changes = AssetChanges::default();
+                    self.apply_refresh(batch, &mut changes);
+                    self.changes.publish(changes);
+                    self.arm_retry();
+                }
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => panic!("asset loader stopped"),
+            }
+        }
+        self.schedule_refresh();
+    }
+
+    fn schedule_refresh(&mut self) {
+        if self.inflight.is_some() {
+            return;
+        }
+        let mut changes = AssetChanges::default();
+        let batch = self.plan_refresh(Instant::now, &mut changes.errors);
+        self.changes.publish(changes);
+        if !batch.is_empty() {
+            self.inflight = Some(self.loader.submit(true, |stop| batch.load_native(stop)));
+        }
+    }
+
+    fn collect_watch_paths(&mut self, errors: &mut Vec<WatchError>) -> bool {
         let paths = &mut self.watch_paths;
         paths.clear();
         let overflow = self.watch_overflow.swap(0, Ordering::AcqRel);
@@ -1081,90 +1162,129 @@ impl FsAssetProvider {
         if drained == MAX_WATCH_PATHS {
             self.wake.request();
         }
+        rescan
+    }
+
+    fn plan_refresh(
+        &mut self,
+        now: impl FnOnce() -> Instant,
+        errors: &mut Vec<WatchError>,
+    ) -> RefreshBatch {
+        let rescan = self.collect_watch_paths(errors);
         let now = now();
-        if rescan || !paths.is_empty() || self.retries.values().any(|retry| retry.deadline <= now) {
-            for (uri, asset) in &mut self.assets {
-                let retry = self.retries.get(uri).copied();
-                let affected = retry.map_or_else(
+        let mut batch = RefreshBatch::default();
+        let paths = &self.watch_paths;
+        if !rescan && paths.is_empty() && !self.has_unread_snapshots && !self.loader.retry_due(now)
+        {
+            return batch;
+        }
+        self.has_unread_snapshots = false;
+        for (uri, snapshot) in &self.assets {
+            let retry = self.retries.get(uri).copied();
+            let affected = snapshot.needs_read
+                || retry.map_or_else(
                     || {
                         rescan
-                            || asset.watch_paths.iter().any(|path| {
+                            || snapshot.watch_paths.iter().any(|path| {
                                 path.ancestors().any(|ancestor| paths.contains(ancestor))
                             })
                     },
                     |retry| retry.deadline <= now,
                 );
-                if !affected || asset.location.is_none() {
-                    continue;
-                }
-                let result = read(asset);
-                let (changed, next) = refresh_snapshot(asset, result, retry, now, windows);
-                if let Some(next) = next {
-                    self.retries.insert(uri.clone(), next);
-                } else if retry.is_some() {
-                    self.retries.remove(uri);
-                }
-                if changed {
-                    self.revision_watermark = self.revision_watermark.max(asset.rev);
-                    self.changed.insert(uri.clone());
-                }
+            if affected && (snapshot.needs_read || snapshot.location.is_some()) {
+                batch
+                    .files
+                    .push(FileRead::new(uri.clone(), snapshot.clone(), retry));
             }
         }
-        for (directory, snapshot) in &mut self.directories {
-            let affected = snapshot.retry.map_or_else(
-                || {
-                    rescan
-                        || snapshot.watch_paths.iter().any(|path| {
-                            path.ancestors().any(|ancestor| paths.contains(ancestor))
-                                || paths.iter().any(|changed| changed.parent() == Some(path))
-                        })
-                },
-                |retry| retry.deadline <= now,
-            );
+        for (directory, snapshot) in &self.directories {
+            let affected = snapshot.needs_read
+                || snapshot.retry.map_or_else(
+                    || {
+                        rescan
+                            || snapshot.watch_paths.iter().any(|path| {
+                                path.ancestors().any(|ancestor| paths.contains(ancestor))
+                                    || paths.iter().any(|changed| changed.parent() == Some(path))
+                            })
+                    },
+                    |retry| retry.deadline <= now,
+                );
             if affected {
-                let result = read_directory(snapshot);
-                if snapshot.refresh(result, now, windows) {
-                    self.changed_directories.insert(directory.clone());
-                }
+                batch
+                    .directories
+                    .push(DirectoryRead::new(directory.clone(), snapshot.clone()));
             }
         }
-        self.arm_timer();
-        AssetChanges {
-            changed: std::mem::take(&mut self.changed).into_iter().collect(),
-            directories: std::mem::take(&mut self.changed_directories)
-                .into_iter()
-                .collect(),
-            errors,
+        batch
+    }
+
+    fn apply_refresh(&mut self, batch: RefreshBatch, changes: &mut AssetChanges) {
+        // A mount change, eviction or refetch can supersede a job while it is reading.
+        for file in batch.files {
+            if self
+                .assets
+                .get(&file.uri)
+                .is_some_and(|active| active.load_id == file.snapshot.load_id)
+            {
+                if file.changed {
+                    changes.changed.push(file.uri.clone());
+                }
+                self.store_file(file);
+            }
+        }
+        for directory in batch.directories {
+            if let Some(active) = self.directories.get_mut(&directory.directory)
+                && active.load_id == directory.snapshot.load_id
+            {
+                if directory.changed {
+                    changes.directories.push(directory.directory);
+                }
+                *active = directory.snapshot;
+            }
         }
     }
 
-    fn discover_with(
+    fn store_file(&mut self, file: FileRead) {
+        if let Some(retry) = file.retry {
+            self.retries.insert(file.uri.clone(), retry);
+        } else {
+            self.retries.remove(&file.uri);
+        }
+        self.revision_watermark = self.revision_watermark.max(file.snapshot.rev);
+        self.assets.insert(file.uri, file.snapshot);
+    }
+
+    fn prepare_directory(
         &mut self,
         directory: &AssetDirectory,
-        read: impl FnOnce(&mut DirectorySnapshot) -> io::Result<Vec<String>>,
-        now: Instant,
-        windows: bool,
-    ) -> AssetDiscovery {
+    ) -> Result<DirectoryRead, AssetDiscovery> {
         if directory.scheme().is_some() {
-            return AssetDiscovery::Denied("unmapped asset directory scheme".into());
+            return Err(AssetDiscovery::Denied(
+                "unmapped asset directory scheme".into(),
+            ));
         }
         if AssetDirectory::new(&self.package_roots, directory.as_str()).as_ref() != Ok(directory) {
-            return AssetDiscovery::Denied("unmapped asset directory".into());
+            return Err(AssetDiscovery::Denied("unmapped asset directory".into()));
         }
         if let Some(snapshot) = self.directories.get(directory) {
-            return snapshot.listing.clone();
+            return Err(snapshot.listing.clone());
         }
-        let mut snapshot = DirectorySnapshot {
+        self.next_load_id += 1;
+        let snapshot = DirectorySnapshot {
+            load_id: self.next_load_id,
+            needs_read: self.background_loading,
             location: self.location(directory.package_id(), directory.rel_path()),
             watch_paths: Vec::new(),
             listing: AssetDiscovery::Pending,
             retry: None,
         };
-        let result = read(&mut snapshot);
-        snapshot.refresh(result, now, windows);
-        let listing = snapshot.listing.clone();
-        self.directories.insert(directory.clone(), snapshot);
-        self.arm_timer();
+        Ok(DirectoryRead::new(directory.clone(), snapshot))
+    }
+
+    fn store_directory(&mut self, read: DirectoryRead) -> AssetDiscovery {
+        let listing = read.snapshot.listing.clone();
+        self.directories.insert(read.directory, read.snapshot);
+        self.arm_retry();
         listing
     }
 }
@@ -1175,12 +1295,21 @@ impl AssetProvider for FsAssetProvider {
     }
 
     fn discover(&mut self, directory: &AssetDirectory) -> AssetDiscovery {
-        self.discover_with(
-            directory,
-            DirectorySnapshot::read,
-            Instant::now(),
-            cfg!(windows),
-        )
+        let mut read = match self.prepare_directory(directory) {
+            Ok(read) => read,
+            Err(listing) => return listing,
+        };
+        if self.background_loading {
+            self.store_directory(read);
+            self.has_unread_snapshots = true;
+            self.schedule_refresh();
+            return AssetDiscovery::Pending;
+        }
+        read = self.loader.load(move || {
+            read.load(DirectorySnapshot::read, Instant::now(), cfg!(windows));
+            read
+        });
+        self.store_directory(read)
     }
 
     fn fetch(&mut self, uri: &str) -> AssetStatus {
@@ -1191,21 +1320,29 @@ impl AssetProvider for FsAssetProvider {
         if let Some(asset) = self.assets.get(&uri) {
             return asset.status.clone();
         }
-        let mut asset = Snapshot {
+        self.next_load_id += 1;
+        let asset = Snapshot {
+            load_id: self.next_load_id,
+            needs_read: self.background_loading,
             location: self.location(uri.package_id(), uri.rel_path()),
             watch_paths: Vec::new(),
             rev: self.revision_watermark,
             status: AssetStatus::Pending,
         };
-        let result = asset.read();
-        let (_, retry) = refresh_snapshot(&mut asset, result, None, Instant::now(), cfg!(windows));
-        if let Some(retry) = retry {
-            self.retries.insert(uri.clone(), retry);
-            self.arm_timer();
+        let mut read = FileRead::new(uri, asset, None);
+        if self.background_loading {
+            self.store_file(read);
+            self.has_unread_snapshots = true;
+            self.schedule_refresh();
+            return AssetStatus::Pending;
         }
-        let status = asset.status.clone();
-        self.revision_watermark = self.revision_watermark.max(asset.rev);
-        self.assets.insert(uri, asset);
+        read = self.loader.load(move || {
+            read.load(Snapshot::read, Instant::now(), cfg!(windows));
+            read
+        });
+        let status = read.snapshot.status.clone();
+        self.store_file(read);
+        self.arm_retry();
         status
     }
 

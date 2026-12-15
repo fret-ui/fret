@@ -851,7 +851,13 @@ mod linux {
         }
     }
 
-    type SharedOffer = Mutex<Option<Arc<Offer>>>;
+    #[derive(Default)]
+    struct PublishedOffer {
+        active: Option<Arc<Offer>>,
+        claiming: bool,
+    }
+
+    type SharedOffer = Mutex<PublishedOffer>;
 
     struct X11Writer {
         owner: Arc<X11Window>,
@@ -875,7 +881,7 @@ mod linux {
                     .try_clone_to_owned()
                     .map_err(native_error)?,
             );
-            let offer = Arc::new(Mutex::new(None));
+            let offer = Arc::new(SharedOffer::default());
             let (worker, served) = (Arc::clone(&owner), Arc::clone(&offer));
             let worker = thread::Builder::new()
                 .name("fret-clipboard-x11".into())
@@ -889,7 +895,7 @@ mod linux {
             })
         }
 
-        fn write(&self, mime: &str, bytes: &[u8]) -> Result<bool, ReplyError> {
+        fn write(&mut self, mime: &str, bytes: &[u8]) -> Result<bool, ReplyError> {
             let owner = &self.owner;
             let connection = &owner.connection;
             let target = connection
@@ -900,23 +906,36 @@ mod linux {
                 target,
                 bytes: bytes.to_vec(),
             });
+            // The server can send a selection request as soon as it grants ownership.
+            let previous = {
+                let mut offer = self
+                    .offer
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                offer.claiming = true;
+                offer.active.replace(next)
+            };
+            let result = (|| {
+                connection
+                    .set_selection_owner(owner.window, owner.clipboard, CURRENT_TIME)?
+                    .check()?;
+                Ok(connection
+                    .get_selection_owner(owner.clipboard)?
+                    .reply()?
+                    .owner
+                    == owner.window)
+            })();
             let mut offer = self
                 .offer
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            connection
-                .set_selection_owner(owner.window, owner.clipboard, CURRENT_TIME)?
-                .check()?;
-            if connection
-                .get_selection_owner(owner.clipboard)?
-                .reply()?
-                .owner
-                != owner.window
-            {
-                return Ok(false);
+            match &result {
+                Ok(true) => {}
+                Ok(false) => offer.active = None,
+                Err(_) => offer.active = previous,
             }
-            *offer = Some(next);
-            Ok(true)
+            offer.claiming = false;
+            result
         }
     }
 
@@ -973,7 +992,7 @@ mod linux {
                     } else {
                         event.property
                     };
-                    let offer = published.lock().ok().and_then(|offer| offer.clone());
+                    let offer = published.lock().ok().and_then(|offer| offer.active.clone());
                     let accepted = offer.is_some_and(|offer| {
                         let key = (event.requestor, property);
                         if transfers.iter().any(|(active, _)| *active == key) {
@@ -1023,10 +1042,19 @@ mod linux {
                     }
                 }
                 Event::SelectionClear(event) if event.selection == owner.clipboard => {
-                    if let Ok(mut offer) = published.lock()
+                    let cleared = published.lock().ok().and_then(|offer| {
+                        (!offer.claiming).then(|| offer.active.clone()).flatten()
+                    });
+                    if let Some(cleared) = cleared
                         && selection_owner(owner).is_ok_and(|current| current != owner.window)
+                        && let Ok(mut offer) = published.lock()
+                        && !offer.claiming
+                        && offer
+                            .active
+                            .as_ref()
+                            .is_some_and(|current| Arc::ptr_eq(current, &cleared))
                     {
-                        *offer = None;
+                        offer.active = None;
                     }
                 }
                 Event::DestroyNotify(event) if event.window == owner.window => break,
