@@ -2,8 +2,8 @@
 
 use super::super::{LinkedProgram, PackageManifest};
 use super::{
-    AstNode, BTreeSet, DISABLED, Expr, HOVER, K, LintLevel, Lints, PRESSED, Rule, SELECTED, Source,
-    SyntaxNode, ast, border_shorthand, guards::FOCUSED, name, record_fields, skin_rules, skins,
+    AstNode, BTreeSet, Expr, K, LintLevel, Lints, PRESSED, Rule, Source, SyntaxNode, ast,
+    border_shorthand, name, record_fields, skin_rules, skins,
 };
 
 const COLOR: &str = "border_color_without_border_width";
@@ -44,16 +44,49 @@ pub(in super::super) fn referenced_skins(program: &LinkedProgram) -> BTreeSet<(u
     referenced
 }
 
-fn border_width(rule: &Rule) -> Option<(u8, Expr)> {
+fn border_field(rule: &Rule, field: &str) -> Option<(u8, Expr)> {
     let key = rule.key.as_str();
-    let (edge, width) = if border_shorthand(key) {
-        let (_, width) = record_fields(&rule.value).find(|(field, _)| field == "width")?;
-        (key, width)
+    let (edge, value) = if border_shorthand(key) {
+        let (_, value) = record_fields(&rule.value).find(|(name, _)| name == field)?;
+        (key, value)
     } else {
-        (key.strip_suffix("_width")?, rule.value.clone())
+        (
+            key.strip_suffix(field)?.strip_suffix('_')?,
+            rule.value.clone(),
+        )
     };
     let side = edge.strip_prefix("border")?.trim_start_matches('_');
-    Some((super::edge_mask(side), width))
+    Some((super::edge_mask(side), value))
+}
+
+struct Width<'a> {
+    rule: &'a Rule,
+    edges: u8,
+    value: Expr,
+    zero: bool,
+}
+
+// Walk the cascade backwards. Earlier widths are visible only where no later
+// assignment (including zero) covers the same edge and guard.
+fn visible_border(color: &Rule, edges: u8, widths: &[Width<'_>]) -> bool {
+    (0..8).any(|bit| {
+        let edge = 1 << bit;
+        if edges & edge == 0 {
+            return false;
+        }
+        let mut covering = Vec::new();
+        for width in widths.iter().rev().filter(|width| width.edges & edge != 0) {
+            let Some(overlap) = color.guard.and(&width.rule.guard) else {
+                // An over-budget intersection cannot prove the color is dead.
+                return true;
+            };
+            if !width.zero && !overlap.is_covered_by(&covering) {
+                return true;
+            }
+            covering.push(width.rule.guard.clone());
+        }
+        false
+    })
 }
 
 fn shadows_press(backgrounds: &[&Rule], i: usize) -> bool {
@@ -84,7 +117,7 @@ fn shadows_press(backgrounds: &[&Rule], i: usize) -> bool {
 impl Lints<'_, '_> {
     pub(in super::super) fn standalone_skin(&mut self, skin: &ast::Skin) {
         let items = skins::declaration(self.source, skin);
-        self.composed_states(skin.syntax(), &skin_rules(&items), &[]);
+        self.composed_states(skin.syntax(), Some(&skin_rules(&items)), &[]);
     }
 
     fn report_state(&mut self, code: &'static str, rule: &Rule, host: &SyntaxNode, message: &str) {
@@ -98,8 +131,19 @@ impl Lints<'_, '_> {
         }
     }
 
-    pub(super) fn composed_states(&mut self, host: &SyntaxNode, skin: &[Rule], inline: &[Rule]) {
-        let rules = skin.iter().chain(inline);
+    pub(super) fn composed_states(
+        &mut self,
+        host: &SyntaxNode,
+        skin: Option<&[Rule]>,
+        inline: &[Rule],
+    ) {
+        // Even an empty skin enables both passes. Preserve source order within
+        // each pass, and across all inline rules on an unskinned node.
+        let mut ordered: Vec<_> = skin.unwrap_or_default().iter().chain(inline).collect();
+        if skin.is_some() {
+            ordered.sort_by_key(|rule| rule.guard.response());
+        }
+        let rules = ordered.iter().copied();
         if self.enabled(PRESS) {
             let backgrounds: Vec<_> = rules.clone().filter(|rule| rule.key == "bg").collect();
             for (i, rule) in backgrounds.iter().enumerate() {
@@ -108,54 +152,68 @@ impl Lints<'_, '_> {
                 }
             }
         }
-        let widths: Vec<_> = rules
-            .clone()
-            .filter_map(|rule| {
-                let (edge, width) = border_width(rule)?;
-                Some((rule, edge, width))
-            })
-            .collect();
         let program = self.source.program;
         let origin = |rule: &Rule| Source {
             program,
             module: rule.module,
         };
-        if self.enabled(COLOR)
-            && widths.iter().all(|(rule, _, width)| {
-                self.length_tokens
-                    .all(origin(rule), width, |(n, _)| n == 0.0)
+        if !self.enabled(COLOR) && !self.enabled(SHIFT) {
+            return;
+        }
+        let widths: Vec<_> = rules
+            .clone()
+            .filter_map(|rule| {
+                let (edges, value) = border_field(rule, "width")?;
+                let zero = self
+                    .length_tokens
+                    .all(origin(rule), &value, |(n, _)| n == 0.0);
+                Some(Width {
+                    rule,
+                    edges,
+                    value,
+                    zero,
+                })
             })
-        {
-            for rule in rules.filter(|rule| rule.key == "border_color") {
-                self.report_state(COLOR, rule, host, "border_color has no visible width. Reserve a non-zero border width at rest or remove the color");
+            .collect();
+        if self.enabled(COLOR) {
+            for rule in rules {
+                if let Some((edges, _)) = border_field(rule, "color")
+                    && !visible_border(rule, edges, &widths)
+                {
+                    self.report_state(COLOR, rule, host, "this border color has no visible width. Reserve a non-zero border width at rest or remove the color");
+                }
             }
         }
         if self.enabled(SHIFT) {
-            for (rule, edge, width) in &widths {
-                if !rule
-                    .guard
-                    .includes(HOVER | DISABLED | FOCUSED | SELECTED | PRESSED)
-                {
+            for width in &widths {
+                let rule = width.rule;
+                if !rule.guard.has_visual_state() {
                     continue;
                 }
-                // Compare each affected side against the last resting assignment to it.
+                // A compound response can imply a data guard on a resting width.
                 let changed = (0..8).any(|bit| {
                     let mask = 1 << bit;
-                    if edge & mask == 0 {
+                    if width.edges & mask == 0 {
                         return false;
                     }
-                    let resting = widths.iter().rev().find(|(base, sides, _)| {
-                        base.guard.is_unconditional() && sides & mask != 0
+                    let resting = widths.iter().rev().find(|base| {
+                        base.edges & mask != 0
+                            && !base.rule.guard.response()
+                            && rule
+                                .guard
+                                .is_covered_by(std::slice::from_ref(&base.rule.guard))
                     });
                     match resting {
-                        Some((base, _, value)) => {
-                            value.syntax().text().trim() != width.syntax().text().trim()
-                                && (base.module != rule.module
-                                    || !self.length_tokens.same(origin(rule), value, width))
+                        Some(base) => {
+                            base.value.syntax().text().trim() != width.value.syntax().text().trim()
+                                && (base.rule.module != rule.module
+                                    || !self.length_tokens.same(
+                                        origin(rule),
+                                        &base.value,
+                                        &width.value,
+                                    ))
                         }
-                        None => !self
-                            .length_tokens
-                            .all(origin(rule), width, |(n, _)| n == 0.0),
+                        None => !width.zero,
                     }
                 });
                 if changed {

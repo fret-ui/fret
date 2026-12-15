@@ -937,6 +937,7 @@ struct Layout<'a> {
     rtl: bool,
     split: bool,
     component_has_open_dismiss: bool,
+    enclosing_controller: Option<Controller>,
 }
 
 impl Lints<'_, '_> {
@@ -1200,7 +1201,12 @@ impl Lints<'_, '_> {
             );
         }
         if callee.is_none() {
-            self.primitive_press(node, &tag, layout.location.wrapped_root);
+            let owner = if named_part(node, "trigger").is_some() {
+                layout.enclosing_controller
+            } else {
+                layout.location.wrapped_root
+            };
+            self.primitive_press(node, &tag, owner);
         }
         let target = interaction(source, node, callee.is_some(), layout.location);
         let interactive = target.owner || pointer_handler(node);
@@ -1407,13 +1413,14 @@ pub(super) fn check_source_lints(
                         &component,
                         row_templates.contains(&lints.source.at(component.syntax())),
                     );
+                    let enclosing_controller = native_controller(&component);
                     lints.walk_layout(
                         body.syntax(),
                         Layout {
                             parent: None,
                             context: ChildContext::default(),
                             location: ControlLocation {
-                                wrapped_root: native_controller(&component),
+                                wrapped_root: enclosing_controller,
                                 ..Default::default()
                             },
                             visual: VisualContext::root(
@@ -1423,6 +1430,7 @@ pub(super) fn check_source_lints(
                             rtl,
                             split: false,
                             component_has_open_dismiss,
+                            enclosing_controller,
                         },
                     );
                 }

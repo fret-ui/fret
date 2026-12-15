@@ -19,7 +19,8 @@ use crate::{
 
 use super::{
     AstNode, Controller, Expr, K, Lints, Source, SyntaxNode, ast, dot, is_true, key, literal, name,
-    sizing::inline_property, skins, ungroup,
+    sizing::{Axis, LayoutProps, inline_property},
+    skins, ungroup,
 };
 use guards::{CHECKED, CONTRAST, DISABLED, Guard, HOVER, PRESSED, RTL, SELECTED};
 
@@ -424,6 +425,22 @@ fn popup_content(source: Source<'_>, node: &ast::Node) -> bool {
     false
 }
 
+fn is_popup(node: &ast::Node) -> bool {
+    super::has_directive(node, fret_syntax::BuiltinDirective::AnchorTo)
+        || matches!(
+            node.name().map(name).as_deref(),
+            Some("popup" | "popover" | "dialog" | "Popup" | "Popover" | "Dialog")
+        )
+        || inline_property(node, &["role", "a11y_role", "layer"])
+            .and_then(|value| dot(&value))
+            .is_some_and(|role| {
+                matches!(
+                    role.as_str(),
+                    "dialog" | "alertdialog" | "popover" | "popup"
+                )
+            })
+}
+
 fn fixed_minimum(source: Source<'_>, width: &Expr) -> bool {
     let Some(Expr::Call(call)) = ungroup(width.clone()) else {
         return false;
@@ -435,8 +452,8 @@ fn fixed_minimum(source: Source<'_>, width: &Expr) -> bool {
             .next()
             .and_then(|arg| arg.value())
             .is_some_and(|min| {
-                fixed_extent(&min, false)
-                    && super::measure(source, &min).is_some_and(|(n, _)| n > 0.0)
+                super::measure(source, &min)
+                    .is_some_and(|(n, unit)| n > 0.0 && matches!(unit, "dp" | "px" | "rem"))
             })
 }
 
@@ -595,7 +612,7 @@ impl Lints<'_, '_> {
             self.dashed_borders(&rules);
             self.hover_rules(&rules, &[], &mut BTreeSet::new());
             if self.check_composition && node.kind() != K::SkinBody {
-                self.composed_states(node, &[], &rules);
+                self.composed_states(node, Some(&rules), &[]);
             }
         }
     }
@@ -821,32 +838,64 @@ impl Lints<'_, '_> {
         }
     }
 
+    fn popup_width(&mut self, node: &ast::Node) {
+        let mut source = self.source;
+        let mut props = LayoutProps::resolve(source, node, &LayoutProps::default());
+        let Some((origin, width)) = props.resting_axis(Axis::Inline) else {
+            return;
+        };
+        let fixed = super::measure(origin, &width)
+            .is_some_and(|(_, unit)| matches!(unit, "dp" | "px" | "rem"));
+        if !fixed && !fixed_minimum(origin, &width) {
+            return;
+        }
+        let mut popup = is_popup(node);
+        let mut content = popup_content(source, node);
+        // Follow forwarded props only while this caller's width wins. A locked
+        // width on the callee is checked at its own declaration.
+        let mut current = node.clone();
+        for _ in 0..64 {
+            let Some((callee_source, callee)) = super::component_call(source, &current) else {
+                break;
+            };
+            let Some(root) = super::component_root(&callee) else {
+                break;
+            };
+            if !root
+                .actuals()
+                .is_some_and(|args| args.spreads().next().is_some())
+            {
+                break;
+            }
+            source = callee_source;
+            current = root;
+            props = LayoutProps::resolve(source, &current, &props);
+            if !props
+                .resting_axis(Axis::Inline)
+                .is_some_and(|(owner, value)| owner.at(value.syntax()) == origin.at(width.syntax()))
+            {
+                return;
+            }
+            popup |= is_popup(&current);
+            content |= popup_content(source, &current);
+        }
+        let fix = "bound the popup with w: clamp(0dp, preferred, 100vw)";
+        let site = if origin.module == self.source.module {
+            width.syntax()
+        } else {
+            node.syntax()
+        };
+        if popup && fixed {
+            self.emit("unbounded_popup_width", site, fix);
+        } else if popup || content {
+            self.emit("unbounded_popup_content_width", site, fix);
+        }
+    }
+
     fn craft_node(&mut self, node: &ast::Node) {
         let tag = node.name().map(name);
-        let popup = super::has_directive(node, fret_syntax::BuiltinDirective::AnchorTo)
-            || matches!(
-                tag.as_deref(),
-                Some("popup" | "popover" | "dialog" | "Popup" | "Popover" | "Dialog")
-            )
-            || inline_property(node, &["role", "layer"])
-                .and_then(|value| dot(&value))
-                .is_some_and(|role| {
-                    matches!(
-                        role.as_str(),
-                        "dialog" | "alertdialog" | "popover" | "popup"
-                    )
-                });
-        if let Some(width) = inline_property(node, &["w"]) {
-            let fixed = fixed_extent(&width, false);
-            let fix = "bound the popup with w: clamp(0dp, preferred, 100vw)";
-            if popup && fixed {
-                self.emit("unbounded_popup_width", width.syntax(), fix);
-            } else if self.enabled("unbounded_popup_content_width")
-                && (fixed || fixed_minimum(self.source, &width))
-                && (popup || popup_content(self.source, node))
-            {
-                self.emit("unbounded_popup_content_width", width.syntax(), fix);
-            }
+        if self.enabled("unbounded_popup_width") || self.enabled("unbounded_popup_content_width") {
+            self.popup_width(node);
         }
         self.live_region(node);
         if tag.as_deref() == Some("tree_view")
@@ -959,7 +1008,7 @@ impl Lints<'_, '_> {
             }
             if self.check_composition && variant.iter().all(|item| item.syntax.is_some()) {
                 let site = skin.as_ref().map_or(node.syntax(), AstNode::syntax);
-                self.composed_states(site, &attached, &local);
+                self.composed_states(site, skin.as_ref().map(|_| attached.as_slice()), &local);
             }
             if check_icon && !flips && attached.iter().any(Rule::icon_flip) {
                 self.emit(
