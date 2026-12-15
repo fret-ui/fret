@@ -319,7 +319,7 @@ pub(crate) struct Choices {
     press_binding: PressBinding,
     hold_duration: Duration,
     cancel_threshold: f32,
-    decay_rate: f32,
+    decay_rate: f64,
     hold_binding: Option<HoldBinding>,
     hold: Option<Hold>,
 }
@@ -369,6 +369,7 @@ struct Hold {
     input: HoldInput,
     duration: Duration,
     elapsed: Duration,
+    fractional_decay_ns: f64,
     decaying: bool,
 }
 
@@ -477,6 +478,21 @@ impl HoldKey {
 }
 
 impl Hold {
+    fn decay(&mut self, step: Duration, rate: f64) {
+        let nanos = step.as_nanos() as f64 * rate + self.fractional_decay_ns;
+        let whole_nanos = nanos as u128;
+        if whole_nanos >= self.elapsed.as_nanos() {
+            self.elapsed = Duration::ZERO;
+            self.fractional_decay_ns = 0.0;
+        } else {
+            self.elapsed -= Duration::new(
+                (whole_nanos / 1_000_000_000) as u64,
+                (whole_nanos % 1_000_000_000) as u32,
+            );
+            self.fractional_decay_ns = nanos.fract();
+        }
+    }
+
     fn seat(self) -> SeatId {
         self.seat_stamp.seat
     }
@@ -681,8 +697,8 @@ impl Choices {
                 .filter(|value| *value >= 0.0)
                 .unwrap_or(12.0);
             self.decay_rate = prop
-                .f32("decay-rate")
-                .filter(|value| *value >= 0.0)
+                .finite_f64("decay-rate")
+                .filter(|value| !value.is_sign_negative())
                 .unwrap_or(0.0);
             self.hold_binding = prop.str("hold-key", HoldBinding::parse).flatten();
         }
@@ -1177,7 +1193,8 @@ impl Choices {
                             },
                         )
                     } else {
-                        let fraction = hold.elapsed.as_secs_f64() / hold.duration.as_secs_f64();
+                        let fraction = (hold.elapsed.as_nanos() as f64 - hold.fractional_decay_ns)
+                            / hold.duration.as_nanos() as f64;
                         (fraction.min(1.0_f64.next_down()), "holding")
                     }
                 });
@@ -2096,6 +2113,7 @@ impl BaseRuntime {
                     },
                     duration,
                     elapsed: resumed,
+                    fractional_decay_ns: 0.0,
                     decaying: false,
                 };
                 if let Behavior::Choices(choices) = &mut self.controls[id].behavior {
@@ -2314,6 +2332,7 @@ impl BaseRuntime {
             input: key,
             duration: choices.hold_duration,
             elapsed: resumed_elapsed.unwrap_or(Duration::ZERO),
+            fractional_decay_ns: 0.0,
             decaying: false,
         };
         self.begin_hold(tree, id, hold);
@@ -2391,6 +2410,7 @@ impl BaseRuntime {
             input: HoldInput::Confirm,
             duration: choices.hold_duration,
             elapsed: resumed_elapsed,
+            fractional_decay_ns: 0.0,
             decaying: false,
         };
         self.begin_hold(tree, id, hold);
@@ -2527,10 +2547,7 @@ impl BaseRuntime {
                 self.project(tree, id);
                 return;
             }
-            let step = elapsed.min(Duration::from_millis(50));
-            let delta = Duration::try_from_secs_f64(step.as_secs_f64() * f64::from(decay_rate))
-                .unwrap_or(step);
-            hold.elapsed = hold.elapsed.saturating_sub(delta);
+            hold.decay(elapsed.min(Duration::from_millis(50)), decay_rate);
             if hold.elapsed.is_zero() {
                 self.end_hold(tree, id);
             } else if let Behavior::Choices(choices) = &mut self.controls[id].behavior {

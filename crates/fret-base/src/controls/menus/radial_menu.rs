@@ -428,7 +428,6 @@ impl BaseRuntime {
                 key,
                 RadialTriggerPress {
                     seat: seat_stamp,
-                    surface,
                     owner,
                 },
             );
@@ -832,17 +831,20 @@ impl RadialPointer {
 #[derive(Debug)]
 pub(in crate::runtime) struct RadialTriggerPress {
     seat: SeatStamp,
-    pub(super) surface: NodeId,
     owner: Option<RadialTriggerOwner>,
 }
 
 impl RadialTriggerPress {
     pub(super) fn is_live(&self, tree: &UiTree) -> bool {
-        tree.kind(self.surface).is_some() && tree.is_seat_stamp_live(self.seat)
+        tree.is_seat_stamp_live(self.seat)
     }
 
     pub(super) fn retire_owner(&mut self, id: ControlId) {
         self.owner.take_if(|owner| owner.id == id);
+    }
+
+    pub(super) fn retire_surface_owner(&mut self, surface: NodeId) {
+        self.owner.take_if(|owner| owner.surface == surface);
     }
 }
 

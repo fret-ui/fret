@@ -9,10 +9,10 @@ fn ends_coalescing_keeps_the_original_undo_and_latest_redo_across_failed_replay(
     let revision = history.revision();
     assert_eq!(history.try_undo(|_| Err("rejected")), Err("rejected"));
     assert_eq!(history.revision(), revision);
-    assert_eq!(history.undo_entry().unwrap().commands, [(0, 1)]);
+    assert_eq!(history.undo_entry().unwrap().commands(), [(0, 1)]);
     assert!(history.try_undo::<()>(|_| Ok(())).unwrap());
     assert!(!history.is_dirty());
-    assert_eq!(history.redo_entry().unwrap().commands, [(1, 2)]);
+    assert_eq!(history.redo_entry().unwrap().commands(), [(1, 2)]);
     assert!(history.try_redo::<()>(|_| Ok(())).unwrap());
     assert_eq!(history.revision(), revision);
 

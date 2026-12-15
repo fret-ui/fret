@@ -929,8 +929,12 @@ fn record_edit<T: PartialEq>(
 ) -> bool {
     let current = history
         .undo_entry()
-        .map(|entry| &entry.commands[0].after)
-        .or_else(|| history.redo_entry().map(|entry| &entry.commands[0].before));
+        .map(|entry| &entry.commands()[0].after)
+        .or_else(|| {
+            history
+                .redo_entry()
+                .map(|entry| &entry.commands()[0].before)
+        });
     if current.is_some_and(|current| current != &edit.before) {
         return false;
     }
@@ -1283,7 +1287,7 @@ mod tests {
         assert_eq!(scene.canvas.gradient_history.undo_len(), 0);
         assert_eq!(scene.canvas.gradient_history.redo_len(), 1);
         let redo = scene.canvas.gradient_history.redo_entry().unwrap();
-        assert_eq!(redo.commands[0].after, accepted);
+        assert_eq!(redo.commands()[0].after, accepted);
         assert!(scene.tree.pointer_capture(PointerId::Mouse).is_none());
     }
 

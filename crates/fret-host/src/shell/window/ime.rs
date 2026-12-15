@@ -7,7 +7,7 @@ use fret_core::{
 };
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 use fret_core::{ImeQuery, SurfaceMapping};
-use fret_driver::native::{ImeHandoffSession, ImeWindowEvent};
+use fret_driver::native::ImeHandoffSession;
 use winit::event::Ime;
 
 use super::super::{
@@ -399,13 +399,8 @@ impl ImeCache {
     }
 
     fn accepts_event(&mut self, event: &Ime) -> bool {
-        let event = match event {
-            Ime::Enabled => ImeWindowEvent::Enabled,
-            Ime::Disabled => ImeWindowEvent::Disabled,
-            Ime::Preedit(text, _) if text.is_empty() => ImeWindowEvent::EmptyPreedit,
-            Ime::Preedit(..) => ImeWindowEvent::Preedit,
-            Ime::Commit(_) => ImeWindowEvent::Commit,
-            _ => return false,
+        let Some(event) = crate::session::native_ime_window_event(event) else {
+            return false;
         };
         if !self.handoff.admit(Some(self.target), event) {
             return false;
@@ -807,17 +802,17 @@ mod ime_session_tests {
         cache.disable_editor(cache.target.unwrap(), &mut ui, std::env::consts::OS);
         assert!(
             cache
+                .admit_event(SURFACE, &ui, &Ime::Preedit(String::new(), None))
+                .is_none()
+        );
+        assert!(
+            cache
                 .admit_event(SURFACE, &ui, &Ime::Commit("first".into()))
                 .is_some()
         );
         assert!(
             cache
                 .admit_event(SURFACE, &ui, &Ime::Commit("duplicate".into()))
-                .is_none()
-        );
-        assert!(
-            cache
-                .admit_event(SURFACE, &ui, &Ime::Preedit(String::new(), None))
                 .is_none()
         );
         assert!(

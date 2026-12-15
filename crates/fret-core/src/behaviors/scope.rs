@@ -1351,6 +1351,13 @@ impl UiTree {
         })
     }
 
+    /// Whether a live modal on the surface can receive input, including mount-local modals.
+    pub fn has_interactive_modal(&self, surface: NodeId) -> bool {
+        self.interactive_layers(surface).any(|layer| {
+            layer.kind == LayerKind::Modal && self.layer_scope_policy(layer.root).is_some()
+        })
+    }
+
     pub(crate) fn layer_input_scope(&self, surface: NodeId) -> Option<NodeId> {
         self.layer_input_scope_for(surface, None)
     }

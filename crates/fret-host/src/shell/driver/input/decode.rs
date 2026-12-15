@@ -342,7 +342,7 @@ impl<A: HostApp> Driver<A> {
         self.session.driver.note_pointer_samples(samples);
         let blocked = match owner {
             LockOwner::EngineFpsLook | LockOwner::EngineCameraOrbit => {
-                self.session.modal_blocks_target(id, None)
+                self.session.modal_blocks_engine_pointer_lock(id)
             }
             _ => self.session.modal_blocks_window(id),
         };
@@ -394,7 +394,13 @@ impl<A: HostApp> Driver<A> {
             if owner == LockOwner::FretWidget {
                 self.dispatch_native_pointer(event_loop, id, movement, device, press);
             } else {
-                self.actions(event_loop, id, Some(&movement), InputResponse::default());
+                self.actions_with_press(
+                    event_loop,
+                    id,
+                    crate::session::driver::ActionEvent::EngineMotion(&movement),
+                    InputResponse::default(),
+                    None,
+                );
             }
         }
     }
@@ -666,6 +672,13 @@ impl<A: HostApp> Driver<A> {
                 return;
             };
             (id, owner) = target;
+        }
+        if matches!(
+            owner,
+            LockOwner::EngineFpsLook | LockOwner::EngineCameraOrbit
+        ) && self.session.modal_blocks_engine_pointer_lock(id)
+        {
+            return;
         }
         let delta = if owner == LockOwner::FretWidget {
             let Some(delta) = self.session.windows[&id]

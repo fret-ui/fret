@@ -119,8 +119,9 @@ impl MenuRuntime {
             press.lease.release(tree);
             false
         });
-        self.radial_triggers
-            .retain(|_, press| press.surface != surface);
+        for press in self.radial_triggers.values_mut() {
+            press.retire_surface_owner(surface);
+        }
         // A delegated continuation has not yet started its ancestor edits.
         self.delegated_menu_closes
             .retain(|close| close.0.surface != surface);
@@ -168,7 +169,11 @@ impl MenuRuntime {
     }
 
     pub(super) fn clear(&mut self) {
-        *self = Self::default();
+        // Physical trigger holds can outlive every mounted menu.
+        *self = Self {
+            radial_triggers: std::mem::take(&mut self.radial_triggers),
+            ..Self::default()
+        };
     }
 }
 

@@ -7,6 +7,93 @@ use crate::SurfaceId;
 use crate::session::{ClipboardService, HostApp, HostedSurface, driver::drain_actions};
 
 #[test]
+fn modal_opened_during_publication_fences_queued_engine_motion() {
+    use fret_core::behaviors::{Layer, LayerKind, OpenPresentation};
+
+    struct App {
+        root: NodeId,
+        modal_to_open: Option<NodeId>,
+        motion_delivered: Vec<bool>,
+    }
+    impl HostApp for App {
+        fn flush_surface_mounts(
+            &mut self,
+            _: SurfaceId,
+            runtime: &mut crate::UiSurfaceRuntime<'_>,
+        ) -> Result<(), fret_data::BlueprintError> {
+            if let Some(modal) = self.modal_to_open.take() {
+                runtime
+                    .frame
+                    .tree
+                    .open_presentation(OpenPresentation::surface(
+                        self.root,
+                        Layer::new(modal, LayerKind::Modal),
+                    ))
+                    .unwrap();
+            }
+            Ok(())
+        }
+
+        fn on_actions(
+            &mut self,
+            _: SurfaceId,
+            _: &mut HostedSurface,
+            event: Option<&InputEvent>,
+            _: &mut InputResponse,
+            _: &mut ClipboardService,
+            _: &mut TextLayoutCache,
+        ) -> Vec<crate::HostCommand> {
+            self.motion_delivered
+                .push(matches!(event, Some(InputEvent::PointerMove { .. })));
+            Vec::new()
+        }
+    }
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let modal = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+    let mut app = App {
+        root,
+        modal_to_open: None,
+        motion_delivered: Vec::new(),
+    };
+    let event = InputEvent::PointerMove {
+        id: PointerId::Mouse,
+        point: [0.0; 2],
+        delta: [12.0, -4.0],
+    };
+    let mut clipboard = ClipboardService::default();
+    let mut text = TextLayoutCache::new();
+    for modal_to_open in [None, Some(modal)] {
+        app.modal_to_open = modal_to_open;
+        drain_actions(
+            &mut app,
+            &mut clipboard,
+            (crate::HostWindowId::PRIMARY, SURFACE),
+            &mut ui,
+            crate::session::driver::ActionEvent::EngineMotion(&event),
+            &mut InputResponse::default(),
+            &mut text,
+        );
+        assert_eq!(
+            ui.tree.active_modal_for(root, root).map(|layer| layer.root),
+            modal_to_open
+        );
+    }
+    drain_actions(
+        &mut app,
+        &mut clipboard,
+        (crate::HostWindowId::PRIMARY, SURFACE),
+        &mut ui,
+        Some(&event),
+        &mut InputResponse::default(),
+        &mut text,
+    );
+    assert_eq!(app.motion_delivered, [true, false, true]);
+}
+
+#[test]
 fn native_host_decides_before_publishing_modal_dismissal() {
     use fret_core::behaviors::{DismissAttempt, DismissReason, Layer, LayerKind, PlacementTarget};
     use fret_core::layout::{LayoutPass, RootSizing};

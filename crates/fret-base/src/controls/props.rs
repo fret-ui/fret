@@ -42,7 +42,10 @@ impl<F: Fn(&str) -> UiValue> TypedProps<F> {
     }
 
     pub(crate) fn duration_ms(&self, name: &str) -> Option<Duration> {
-        Duration::try_from_secs_f64(self.finite_f64(name)? / 1000.0).ok()
+        let millis = self
+            .finite_f64(name)
+            .filter(|value| !value.is_sign_negative())?;
+        Duration::try_from_secs_f64(millis / 1000.0).ok()
     }
 
     /// Bounds the duration to the supplied maximum and uses the default for invalid input.
@@ -66,8 +69,9 @@ impl<F: Fn(&str) -> UiValue> TypedProps<F> {
     }
 
     pub(crate) fn nonnegative_pixels(&self, name: &str, default: f32) -> f32 {
-        self.pixels(name)
-            .filter(|value| *value >= 0.0)
+        self.length_px_or_scalar(name)
+            .filter(|value| !value.is_sign_negative())
+            .and_then(narrow_f32)
             .unwrap_or(default)
     }
 
@@ -130,6 +134,11 @@ fn narrow_f32(value: f64) -> Option<f32> {
     narrowed.is_finite().then_some(narrowed)
 }
 
+/// Scales a nonnegative pixel step while keeping its layout representation finite.
+pub(crate) fn scaled_pixels(step: f32, count: usize) -> f32 {
+    (f64::from(step) * count as f64).min(f64::from(f32::MAX)) as f32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,5 +166,17 @@ mod tests {
             props.clamped_duration_ms("integer", 40, Duration::from_millis(5)),
             Duration::from_millis(5)
         );
+    }
+
+    #[test]
+    fn nonnegative_props_check_the_sign_before_conversion() {
+        for value in [-f64::from_bits(1), -1e-50, -0.0] {
+            let props = TypedProps::new(|_: &str| UiValue::F64(value));
+            assert_eq!(props.duration_ms("value"), None, "{value:?}");
+            assert_eq!(props.nonnegative_pixels("value", 12.0), 12.0, "{value:?}");
+        }
+        let props = TypedProps::new(|_: &str| UiValue::F64(0.0));
+        assert_eq!(props.duration_ms("value"), Some(Duration::ZERO));
+        assert_eq!(props.nonnegative_pixels("value", 12.0).to_bits(), 0);
     }
 }

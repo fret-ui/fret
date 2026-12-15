@@ -2,7 +2,6 @@ use fret_core::behaviors::OpeningId;
 
 use crate::{
     DismissAttempt,
-    controls::pointer_lease::MenuPressLeaseExt,
     runtime::layers::{DismissIntent, can_delegate_dismiss, dismiss_allowed},
 };
 
@@ -346,12 +345,22 @@ impl BaseRuntime {
                                 && press.armed
                                 && press.holds_capture(tree)
                         })
+                        && let Some(mut press) = self.menus.menu_bar_presses.remove(&gesture)
                     {
-                        handoff = self
-                            .menus
-                            .menu_bar_presses
-                            .remove(&gesture)
-                            .map(|press| (contact, press));
+                        // Move the capture before closing the panel that owns it.
+                        if tree.semantics_id(target.trigger) == target.trigger_identity
+                            && let Some(id) = self.menu_trigger_owner(tree, target.trigger)
+                            && self.menu_trigger_enabled(tree, id, target.trigger)
+                            && press.lease.transfer_capture(tree, target.trigger)
+                        {
+                            press.menu = id;
+                            press.trigger = target.trigger;
+                            press.identity = target.trigger_identity;
+                            press.panel = None;
+                            handoff = Some((contact, press));
+                        } else {
+                            press.lease.release(tree);
+                        }
                     }
                 }
                 true
@@ -392,16 +401,8 @@ impl BaseRuntime {
                     target: Some(target),
                     ..
                 }) => {
-                    if let Some((contact, mut press)) = handoff {
-                        if tree.semantics_id(target.trigger) == target.trigger_identity
-                            && let Some(id) = self.menu_trigger_owner(tree, target.trigger)
-                            && self.menu_trigger_enabled(tree, id, target.trigger)
-                            && press.lease.transfer_popup_press(tree, target.trigger, true)
-                        {
-                            press.menu = id;
-                            press.trigger = target.trigger;
-                            press.identity = target.trigger_identity;
-                            press.panel = None;
+                    if let Some((contact, press)) = handoff {
+                        if press.holds_capture(tree) {
                             self.menus
                                 .menu_bar_presses
                                 .insert((close.surface, contact), press);

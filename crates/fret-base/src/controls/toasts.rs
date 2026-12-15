@@ -1,4 +1,4 @@
-use crate::controls::props::TypedProps;
+use crate::controls::props::{TypedProps, scaled_pixels};
 use fret_core::behaviors::{PanelExit, PanelPresence};
 
 use std::{
@@ -550,7 +550,7 @@ impl Deck {
             peek_offset: if self.expanded || entry.node.is_none() {
                 0.0
             } else {
-                index as f32 * self.peek_size
+                scaled_pixels(self.peek_size, index)
             },
             interactive,
             timer,
@@ -2093,5 +2093,30 @@ impl BaseRuntime {
         _elapsed: Duration,
     ) {
         self.project(tree, id);
+    }
+}
+
+#[test]
+fn toast_peek_offsets_stay_finite_for_large_steps() {
+    let mut deck = Deck::default();
+    deck.configure(TypedProps::new(|name: &str| match name {
+        "peek-size" => UiValue::F64(2e38),
+        _ => UiValue::Null,
+    }));
+    let node = UiTree::new().spawn(NodeKind::Box, NodeStyle::default());
+    let entry = Entry {
+        id: ToastId(1),
+        toast: Toast::new("Stored", None),
+        tone: None,
+        deadline: None,
+        _timer: None,
+        node: Some(node),
+        announcement: None,
+    };
+    for (index, expected) in [(0, 0.0), (1, 2e38), (2, f32::MAX)] {
+        assert_eq!(
+            deck.presentation(index, &entry, Duration::ZERO).peek_offset,
+            expected
+        );
     }
 }

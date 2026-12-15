@@ -21,14 +21,10 @@ pub enum MergeMode {
 /// One recorded transaction. The history assigns `version` when the entry is pushed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryEntry<T> {
-    /// Label shown for this group of edits.
-    pub label: SmolStr,
-    /// Commands in their original application order.
-    pub commands: Vec<T>,
-    /// Persistent change version assigned when this entry is recorded.
-    pub version: u64,
-    /// Whether this entry changes the document revision.
-    pub mark_unsaved: bool,
+    label: SmolStr,
+    commands: Vec<T>,
+    version: u64,
+    mark_unsaved: bool,
 }
 
 impl<T> HistoryEntry<T> {
@@ -44,6 +40,26 @@ impl<T> HistoryEntry<T> {
             version: 0,
             mark_unsaved,
         }
+    }
+
+    /// Label shown for this group of edits.
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// Commands in their original application order.
+    pub fn commands(&self) -> &[T] {
+        &self.commands
+    }
+
+    /// Persistent change version assigned when this entry is recorded.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Whether this entry changes the document revision.
+    pub fn marks_unsaved(&self) -> bool {
+        self.mark_unsaved
     }
 }
 
@@ -122,12 +138,12 @@ impl<T> EditHistory<T> {
 
     /// Label of the next entry available to undo.
     pub fn undo_label(&self) -> Option<&str> {
-        Some(&self.undo_entry()?.label)
+        self.undo_entry().map(HistoryEntry::label)
     }
 
     /// Label of the next entry available to redo.
     pub fn redo_label(&self) -> Option<&str> {
-        Some(&self.redo_entry()?.label)
+        self.redo_entry().map(HistoryEntry::label)
     }
 
     /// Monotonic version of persistent changes, including successful persistent undo and redo.
@@ -290,10 +306,14 @@ mod tests {
         history.mark_saved();
         assert_eq!(history.saved_version(), history.version());
 
-        assert_eq!(history.undo_entry().unwrap().commands, [(0, 1)]);
+        let entry = history.undo_entry().unwrap();
+        assert_eq!(entry.label(), "Opacity");
+        assert_eq!(entry.commands(), [(0, 1)]);
+        assert_eq!(entry.version(), history.version());
+        assert!(entry.marks_unsaved());
         assert!(history.try_undo::<()>(|_| Ok(())).unwrap());
         assert!(history.is_dirty());
-        assert_eq!(history.redo_entry().unwrap().commands, [(1, 2)]);
+        assert_eq!(history.redo_entry().unwrap().commands(), [(1, 2)]);
         assert!(history.try_redo::<()>(|_| Ok(())).unwrap());
         assert_eq!(history.revision(), revision);
         assert_eq!(history.save_revision(), revision);
@@ -349,7 +369,7 @@ mod tests {
         }
         history.mark_saved();
         history.set_capacity(3);
-        assert_eq!(history.undo_entry().unwrap().commands, [3]);
+        assert_eq!(history.undo_entry().unwrap().commands(), [3]);
         assert!(history.try_undo::<()>(|_| Ok(())).unwrap());
         assert!(!history.try_undo::<()>(|_| unreachable!()).unwrap());
         history.set_capacity(2);

@@ -74,6 +74,17 @@ pub enum ImeWindowEvent {
     Commit,
 }
 
+impl ImeWindowEvent {
+    /// Classifies native preedit text for the handoff state machine.
+    pub fn preedit(text: &str) -> Self {
+        if text.is_empty() {
+            Self::EmptyPreedit
+        } else {
+            Self::Preedit
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum ImeState {
     #[default]
@@ -532,10 +543,10 @@ fn disabled_native_context_admits_only_one_trailing_commit() {
     for (event, admitted) in [
         (Enabled, true),
         (Disabled, true),
+        (ImeWindowEvent::preedit(""), false),
         (Commit, true),
         (Commit, false),
-        (EmptyPreedit, false),
-        (Preedit, true),
+        (ImeWindowEvent::preedit("reopen"), true),
         (Commit, true),
     ] {
         assert_eq!(ime.admit(&tree, Some(&query), event), admitted, "{event:?}");
