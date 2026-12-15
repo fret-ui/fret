@@ -1,13 +1,19 @@
 use std::{
-    cmp::Ordering,
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashSet},
     fmt,
     sync::Arc,
 };
 
 use fret_core::UiValue;
+use gridloom_core::{
+    CellValue, CustomFilterId, FacetOrder, FilterExpr, FilterOp, NumericBound, OwnedValue,
+    TypedValueKey, cmp_numeric, compute_column_facets,
+};
 
-use crate::{ColumnKey, Row, RowKey, rows::compare_cells};
+use crate::{
+    ColumnKey, Row, RowKey, Table, TableRowKey,
+    source::{Fields, RowSource, scalar},
+};
 
 /// A pure host-supplied row test. Install a new predicate when its inputs change.
 #[derive(Clone)]
@@ -66,64 +72,72 @@ pub enum Filter {
 }
 
 impl Filter {
-    pub(crate) fn column(&self) -> Option<&ColumnKey> {
-        match self {
-            Self::Equals { column, .. }
-            | Self::Contains { column, .. }
-            | Self::ContainsInsensitive { column, .. }
-            | Self::NumberRange { column, .. }
-            | Self::OneOf { column, .. } => Some(column),
-            Self::Custom { column, .. } => column.as_ref(),
-        }
-    }
-}
-
-pub(crate) enum PreparedFilter<'a> {
-    Plain(&'a Filter),
-    ContainsInsensitive { column: &'a ColumnKey, text: String },
-}
-
-impl<'a> From<&'a Filter> for PreparedFilter<'a> {
-    fn from(filter: &'a Filter) -> Self {
-        match filter {
-            Filter::ContainsInsensitive { column, text } => Self::ContainsInsensitive {
-                column,
-                text: text.to_lowercase(),
+    pub(crate) fn expression(&self, index: usize, fields: &mut Fields) -> FilterExpr {
+        use FilterOp as Op;
+        let (column, op) = match self {
+            Self::Equals { column, value } => (Some(column), exact_key(value).map(Op::Equals)),
+            Self::OneOf { column, values } => (
+                Some(column),
+                values
+                    .iter()
+                    .map(exact_key)
+                    .collect::<Option<Vec<_>>>()
+                    .map(Op::OneOf),
+            ),
+            Self::Contains { column, text } => {
+                (Some(column), Some(Op::Contains(text.as_str().into())))
+            }
+            Self::ContainsInsensitive { column, text } => (Some(column), lowercase_op(text)),
+            Self::NumberRange { column, min, max } => {
+                let bound = |value: f64| {
+                    NumericBound::Float(if value.is_finite() { value } else { f64::NAN }.into())
+                };
+                (
+                    Some(column),
+                    Some(Op::NumberRange {
+                        min: min.map(bound),
+                        max: max.map(bound),
+                    }),
+                )
+            }
+            Self::Custom { column, .. } => (column.as_ref(), None),
+        };
+        let field = column.map(|key| fields.intern(key));
+        match op {
+            Some(op) => FilterExpr::Predicate {
+                field: field.expect("column predicate"),
+                op,
             },
-            _ => Self::Plain(filter),
+            None => FilterExpr::Custom {
+                id: CustomFilterId(u32::try_from(index).expect("filter ID fits u32")),
+                field,
+            },
         }
     }
-}
 
-impl PreparedFilter<'_> {
-    pub fn matches(&self, row: &Row) -> bool {
+    pub(crate) fn host_matches(&self, row: &Row) -> bool {
         let cell = |column| row.cell(column).unwrap_or(&UiValue::Null);
         match self {
+            Self::Equals { column, value } => cell(column) == value,
+            Self::OneOf { column, values } => values.contains(cell(column)),
             Self::ContainsInsensitive { column, text } => cell(column)
                 .as_str()
-                .is_some_and(|value| value.to_lowercase().contains(text.as_str())),
-            Self::Plain(filter) => match filter {
-                Filter::Equals { column, value } => cell(column) == value,
-                Filter::Contains { column, text } => cell(column)
-                    .as_str()
-                    .is_some_and(|value| value.contains(text.as_str())),
-                Filter::NumberRange { column, min, max } => {
-                    let value = cell(column);
-                    number(value).is_some()
-                        && min.is_none_or(|min| {
-                            min.is_finite()
-                                && compare_cells(value, &UiValue::F64(min)) != Ordering::Less
-                        })
-                        && max.is_none_or(|max| {
-                            max.is_finite()
-                                && compare_cells(value, &UiValue::F64(max)) != Ordering::Greater
-                        })
-                }
-                Filter::OneOf { column, values } => values.contains(cell(column)),
-                Filter::Custom { predicate, .. } => (predicate.0)(row),
-                Filter::ContainsInsensitive { .. } => unreachable!("compiled substring filter"),
-            },
+                .is_some_and(|value| value.to_lowercase().contains(&text.to_lowercase())),
+            Self::Custom { predicate, .. } => (predicate.0)(row),
+            _ => unreachable!("native Gridloom predicate"),
         }
+    }
+}
+
+/// Use Fret's string lowercase for needles affected by contextual final sigma.
+fn lowercase_op(text: &str) -> Option<FilterOp> {
+    (!text.contains(['Σ', 'σ', 'ς'])).then(|| FilterOp::ContainsUnicodeLowercase(text.into()))
+}
+
+fn exact_key(value: &UiValue) -> Option<TypedValueKey> {
+    match scalar(value)? {
+        CellValue::Float(0.0) => None,
+        value => Some(TypedValueKey::from_cell(value)),
     }
 }
 
@@ -133,29 +147,6 @@ pub struct ColumnFacets {
     pub unique_counts: Vec<(UiValue, usize)>,
     /// Exact typed minimum and maximum among finite numbers.
     pub min_max: Option<[UiValue; 2]>,
-}
-
-impl ColumnFacets {
-    pub(crate) fn collect<'a>(values: impl Iterator<Item = &'a UiValue>) -> Self {
-        let mut indices = HashMap::new();
-        let mut unique_counts = Vec::new();
-        let mut extent = None;
-        for value in values {
-            let index = *indices.entry(value).or_insert_with(|| {
-                let index = unique_counts.len();
-                unique_counts.push((value.clone(), 0));
-                index
-            });
-            unique_counts[index].1 += 1;
-            if number(value).is_some() {
-                include(&mut extent, value);
-            }
-        }
-        Self {
-            unique_counts,
-            min_max: extent.map(|bounds| bounds.map(UiValue::clone)),
-        }
-    }
 }
 
 /// `Count` counts matching records. The other operations use finite numeric cells only.
@@ -168,84 +159,128 @@ pub enum Aggregation {
     Count,
 }
 
-pub(crate) fn aggregate<'a>(
-    rows: impl IntoIterator<Item = &'a Row>,
-    specs: &BTreeMap<ColumnKey, Aggregation>,
-) -> BTreeMap<ColumnKey, UiValue> {
-    let mut states: Vec<_> = specs
+impl From<Aggregation> for gridloom_core::Aggregation {
+    fn from(op: Aggregation) -> Self {
+        match op {
+            Aggregation::Sum => Self::Sum,
+            Aggregation::Avg => Self::Avg,
+            Aggregation::Min => Self::Min,
+            Aggregation::Max => Self::Max,
+            Aggregation::Count => Self::CountRows,
+        }
+    }
+}
+
+impl Table {
+    /// Counts values and measures numeric bounds after every filter except this column's own.
+    /// Includes collapsed records. Missing cells contribute to the null bucket.
+    pub fn column_facets(&self, column: &str) -> Option<ColumnFacets> {
+        self.column(column)?;
+        let field = self.fields.id(column)?;
+        let source = self.source().for_facets(field);
+        let filter = self
+            .engine
+            .query()
+            .filter
+            .as_ref()
+            .map(|(_, filter)| filter);
+        let facets = compute_column_facets(&source, field, filter, FacetOrder::FirstSeen)
+            .expect("complete local facet source");
+        let unique_counts: Vec<_> = facets
+            .unique_counts
+            .into_iter()
+            .map(|(_, value, count)| (source.ui_value(value.as_cell_value()), count as usize))
+            .collect();
+        let mut min_max = facets.min_max.map(|(min, max)| {
+            [
+                source.ui_value(min.as_cell_value()),
+                source.ui_value(max.as_cell_value()),
+            ]
+        });
+        include_facet_negative_zero(&unique_counts, &mut min_max);
+        Some(ColumnFacets {
+            unique_counts,
+            min_max,
+        })
+    }
+
+    /// Aggregates all directly matching records in this group, including collapsed descendants.
+    pub fn group_aggregates(
+        &mut self,
+        group: &TableRowKey,
+        specs: &BTreeMap<ColumnKey, Aggregation>,
+    ) -> Option<BTreeMap<ColumnKey, UiValue>> {
+        self.prepare_rows();
+        let id = *self.group_ids.get(group)?;
+        self.engine.prepared()?.group_node(id)?;
+        let requests = specs
+            .iter()
+            .map(|(key, &op)| (self.fields.intern(key), op.into()))
+            .collect::<Vec<_>>();
+        let source = self.source();
+        let results = self
+            .engine
+            .group_aggregates(&source, id, &requests)
+            .expect("complete local group membership");
+        Some(aggregate_results(&source, specs, results))
+    }
+
+    /// Aggregates directly matching records across the table, independent of the window.
+    pub fn footer_aggregates(
+        &mut self,
+        specs: &BTreeMap<ColumnKey, Aggregation>,
+    ) -> BTreeMap<ColumnKey, UiValue> {
+        let requests = specs
+            .iter()
+            .map(|(key, &op)| (self.fields.intern(key), op.into()))
+            .collect::<Vec<_>>();
+        self.prepare_rows();
+        let source = self.source();
+        let results = self
+            .engine
+            .footer_aggregates(&source, &requests)
+            .expect("complete local membership");
+        aggregate_results(&source, specs, results)
+    }
+}
+
+/// The distinct -0.0 bucket is opaque to Gridloom. Restore its extrema with
+/// source-order tie breaking against the other representations of zero.
+fn include_facet_negative_zero(counts: &[(UiValue, usize)], extent: &mut Option<[UiValue; 2]>) {
+    fn numeric(value: &UiValue) -> Option<NumericBound> {
+        scalar(value).and_then(NumericBound::from_cell)
+    }
+    let zero = NumericBound::Int(0);
+    if counts
         .iter()
-        .map(|(column, &op)| (column, op, AggregateState::default()))
-        .collect();
-    for row in rows {
-        for (column, op, state) in &mut states {
-            state.add(*op, row.cell(column));
+        .find(|(value, _)| numeric(value) == Some(zero))
+        .is_some_and(|(value, _)| *value == UiValue::F64(-0.0))
+    {
+        let [min, max] = extent.get_or_insert([UiValue::F64(-0.0), UiValue::F64(-0.0)]);
+        if numeric(min).is_some_and(|min| !cmp_numeric(min, zero).is_lt()) {
+            *min = UiValue::F64(-0.0);
+        }
+        if numeric(max).is_some_and(|max| !cmp_numeric(max, zero).is_gt()) {
+            *max = UiValue::F64(-0.0);
         }
     }
-    states
-        .into_iter()
-        .map(|(column, op, state)| (column.clone(), state.finish(op)))
+}
+
+fn aggregate_results(
+    source: &RowSource<'_>,
+    specs: &BTreeMap<ColumnKey, Aggregation>,
+    results: Vec<OwnedValue>,
+) -> BTreeMap<ColumnKey, UiValue> {
+    specs
+        .iter()
+        .zip(results)
+        .map(|((key, &op), value)| {
+            let value = if op == Aggregation::Sum && value == OwnedValue::Null {
+                UiValue::F64(0.0)
+            } else {
+                source.ui_value(value.as_cell_value())
+            };
+            (key.clone(), value)
+        })
         .collect()
-}
-
-#[derive(Default)]
-struct AggregateState<'a> {
-    count: u64,
-    total: f64,
-    extent: Option<[&'a UiValue; 2]>,
-}
-
-impl<'a> AggregateState<'a> {
-    fn add(&mut self, op: Aggregation, value: Option<&'a UiValue>) {
-        if op == Aggregation::Count {
-            self.count += 1;
-            return;
-        }
-        let Some((value, numeric)) = value.and_then(|value| Some((value, number(value)?))) else {
-            return;
-        };
-        self.count += 1;
-        match op {
-            Aggregation::Sum => self.total += numeric,
-            Aggregation::Avg => {
-                let count = self.count as f64;
-                self.total = if self.total.is_sign_negative() == numeric.is_sign_negative() {
-                    self.total + (numeric - self.total) / count
-                } else {
-                    self.total * ((count - 1.0) / count) + numeric / count
-                };
-            }
-            Aggregation::Min | Aggregation::Max => include(&mut self.extent, value),
-            Aggregation::Count => {}
-        }
-    }
-
-    fn finish(self, op: Aggregation) -> UiValue {
-        match op {
-            Aggregation::Count => UiValue::U64(self.count),
-            Aggregation::Sum => UiValue::F64(self.total),
-            Aggregation::Avg if self.count > 0 => UiValue::F64(self.total),
-            Aggregation::Min => self.extent.map_or(UiValue::Null, |[min, _]| min.clone()),
-            Aggregation::Max => self.extent.map_or(UiValue::Null, |[_, max]| max.clone()),
-            Aggregation::Avg => UiValue::Null,
-        }
-    }
-}
-
-fn number(value: &UiValue) -> Option<f64> {
-    match *value {
-        UiValue::I64(value) => Some(value as f64),
-        UiValue::U64(value) => Some(value as f64),
-        UiValue::F64(value) if value.is_finite() => Some(value),
-        _ => None,
-    }
-}
-
-fn include<'a>(extent: &mut Option<[&'a UiValue; 2]>, value: &'a UiValue) {
-    let [min, max] = extent.get_or_insert([value; 2]);
-    if compare_cells(value, min) == Ordering::Less {
-        *min = value;
-    }
-    if compare_cells(value, max) == Ordering::Greater {
-        *max = value;
-    }
 }

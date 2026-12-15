@@ -48,7 +48,7 @@ fn a_same_frame_scroll_uses_new_sizes_and_a_shrunk_anchor_stays_in_its_row() {
     assert_eq!(first.rows[0].row.key, TableRowKey::Data("b".into()));
     assert!(table.resize_row("b", Some(10.0)));
     let shrunk = table.window(request);
-    assert_eq!(shrunk.scroll[1], 30.0_f64.next_down());
+    assert_eq!(shrunk.scroll[1], 30.0 - 1.0 / 64.0);
     assert_eq!(shrunk.rows[0].row.key, first.rows[0].row.key);
 
     assert!(table.resize_row("a", Some(40.0)));
@@ -663,7 +663,7 @@ fn keyed_row_updates_match_a_naive_prefix_sum_at_10k_and_100k() {
 
         assert!(table.resize_row(&(anchor - 1).to_string(), Some(9.0)));
         naive[anchor_index].1 = 9.0;
-        let shrunk = prefix(&naive, anchor_index + 1).next_down();
+        let shrunk = prefix(&naive, anchor_index + 1) - 1.0 / 64.0;
         let window = table.window(request);
         assert_naive_window(&window, &naive, shrunk, None);
         assert_eq!(
@@ -1122,6 +1122,77 @@ fn composable_filters_feed_facets_and_collapsed_group_and_footer_aggregates() {
 }
 
 #[test]
+fn facets_keep_first_occurrence_without_preparing_the_pending_query() {
+    use fret_table::gridloom_core::{FilterExpandPolicy, GridEngine, PinDemotionPolicy};
+
+    let mut table = Table::new(vec![ColumnDef::new("value", 40.0)]).unwrap();
+    table
+        .set_rows(vec![
+            record("first", &[("value", text("z")), ("keep", true.into())]),
+            record("second", &[("value", text("a")), ("keep", true.into())]),
+            record("third", &[("value", text("z")), ("keep", true.into())]),
+            record("excluded", &[("value", text("b")), ("keep", false.into())]),
+        ])
+        .unwrap();
+    let engine: &GridEngine = table.engine();
+    assert_eq!(engine.pin_demotion_policy(), PinDemotionPolicy::Never);
+    assert_eq!(
+        engine.filter_expand_policy(),
+        FilterExpandPolicy::PreserveExpansion
+    );
+    let token = engine.current_token();
+    table.set_filters(vec![
+        Filter::Equals {
+            column: "value".into(),
+            value: text("a"),
+        },
+        Filter::Equals {
+            column: "keep".into(),
+            value: true.into(),
+        },
+    ]);
+    let facets = table.column_facets("value").unwrap();
+    assert_eq!(facets.unique_counts, [(text("z"), 2), (text("a"), 1)]);
+    assert_eq!(table.engine().current_token(), token);
+    assert_eq!(table.row_order().len(), 1);
+    assert_eq!(table.engine().prepared().unwrap().row_count(), 1);
+}
+
+#[test]
+fn clipboard_exports_prepare_and_use_the_current_row_and_pane_order() {
+    use fret_table::gridloom_core::{BoundedStringSink, CellRange, TsvDialect};
+
+    let mut table = Table::new(vec![
+        ColumnDef::new("label", 64.0),
+        ColumnDef::new("rank", 40.0),
+    ])
+    .unwrap();
+    table
+        .set_rows(vec![
+            record("second", &[("label", text("b")), ("rank", UiValue::I64(2))]),
+            record(
+                "first",
+                &[("label", text("a,a")), ("rank", UiValue::I64(1))],
+            ),
+        ])
+        .unwrap();
+    assert!(table.set_column_pin("rank", ColumnPin::Left));
+    table.set_sort(vec![SortColumn {
+        column: "rank".into(),
+        direction: SortDirection::Ascending,
+    }]);
+    let range = CellRange::from_corners(0, 0, 1, 1);
+    let mut tsv = BoundedStringSink::new(64);
+    table
+        .export_tsv(range, TsvDialect::Plain, &mut tsv)
+        .unwrap();
+    assert_eq!(tsv.as_str(), "1\ta,a\n2\tb");
+    let mut csv = BoundedStringSink::new(64);
+    table.export_csv(range, true, &mut csv).unwrap();
+    assert_eq!(csv.as_str(), "1,\"a,a\"\r\n2,b\r\n");
+}
+
+#[test]
 fn marquee_respects_the_pinned_gutter_and_retracts_only_its_own_contribution() {
     let mut table = Table::new(
         ["left", "a", "b", "right"]
@@ -1185,4 +1256,140 @@ fn marquee_respects_the_pinned_gutter_and_retracts_only_its_own_contribution() {
         table.selected_cells().collect::<HashSet<_>>(),
         HashSet::from([("0", "a"), ("0", "b")])
     );
+}
+
+#[test]
+fn audit_regressions_anchor_tail_horizontal_bounds_filtered_leaves_and_ties() {
+    // P2-1: FollowTail respects the CURRENT request's row_anchor on both Start->End and End->Start.
+    let mut table = Table::default();
+    assert!(table.set_row_height(10.0));
+    table
+        .set_rows((0..10).map(|i| Row::new(i.to_string())).collect())
+        .unwrap();
+    let start_req = WindowRequest {
+        viewport: [100.0, 20.0],
+        scroll: [0.0, 80.0],
+        overscan: [0, 0],
+        row_anchor: ScrollAnchor::Start,
+        sticky_groups: false,
+        pinned_rows: &[],
+    };
+    let w1 = table.window(start_req);
+    assert_eq!(w1.scroll[1], 80.0);
+    table
+        .set_rows((0..11).map(|i| Row::new(i.to_string())).collect())
+        .unwrap();
+    let w2 = table.window(WindowRequest {
+        row_anchor: ScrollAnchor::End,
+        ..start_req
+    });
+    assert_eq!(w2.scroll[1], 90.0);
+    table
+        .set_rows((0..12).map(|i| Row::new(i.to_string())).collect())
+        .unwrap();
+    let w3 = table.window(WindowRequest {
+        scroll: w2.scroll,
+        row_anchor: ScrollAnchor::Start,
+        ..start_req
+    });
+    assert_eq!(w3.scroll[1], 90.0);
+
+    // P2-2: Resizing a center column left of viewport preserves horizontal reading anchor.
+    let mut cols = Table::new(["a", "b", "c"].map(|k| ColumnDef::new(k, 50.0)).into()).unwrap();
+    let w = cols.window(WindowRequest {
+        viewport: [50.0, 40.0],
+        scroll: [50.0, 0.0],
+        overscan: [0, 0],
+        row_anchor: ScrollAnchor::Start,
+        sticky_groups: false,
+        pinned_rows: &[],
+    });
+    assert_eq!(w.scroll[0], 50.0);
+    assert!(cols.set_column_size("a", 80.0));
+    let w_after = cols.window(WindowRequest {
+        viewport: [50.0, 40.0],
+        scroll: [50.0, 0.0],
+        overscan: [0, 0],
+        row_anchor: ScrollAnchor::Start,
+        sticky_groups: false,
+        pinned_rows: &[],
+    });
+    assert_eq!(w_after.scroll[0], 80.0);
+
+    // P2-3: Deleting an anchored row on IdentityFlat reanchors to nearest surviving neighbor (d).
+    let mut flat = Table::default();
+    assert!(flat.set_row_height(10.0));
+    flat.set_rows(["a", "b", "c", "d", "e"].map(Row::new).into())
+        .unwrap();
+    let flat_req = WindowRequest {
+        viewport: [100.0, 10.0],
+        scroll: [0.0, 20.0],
+        overscan: [0, 0],
+        row_anchor: ScrollAnchor::Start,
+        sticky_groups: false,
+        pinned_rows: &[],
+    };
+    let before = flat.window(flat_req);
+    assert_eq!(before.rows[0].row.key, TableRowKey::Data("c".into()));
+    flat.set_rows(["a", "d", "e"].map(Row::new).into()).unwrap();
+    let after = flat.window(flat_req);
+    assert_eq!(after.rows[0].row.key, TableRowKey::Data("d".into()));
+    assert_eq!(after.scroll[1], 10.0);
+
+    // P2-4: Filtered parent with zero matching children reports has_children=false, expanded=false,
+    // while preserving base expansion intent once the filter clears.
+    let mut tree = Table::default();
+    let parent = record("p", &[("tag", text("match"))]);
+    let mut child = record("c", &[("tag", text("miss"))]);
+    child.parent = Some("p".into());
+    tree.set_rows(vec![parent, child]).unwrap();
+    assert!(tree.set_expanded(TableRowKey::Data("p".into()), true));
+    tree.set_filters(vec![Filter::Equals {
+        column: "tag".into(),
+        value: text("match"),
+    }]);
+    assert_eq!(tree.row_order().len(), 1);
+    assert!(!tree.row_order()[0].has_children);
+    assert!(!tree.row_order()[0].expanded);
+    tree.set_filters(Vec::new());
+    assert_eq!(tree.row_order().len(), 2);
+    assert!(tree.row_order()[0].has_children && tree.row_order()[0].expanded);
+
+    // P2-5: Inward SubPx quantization guarantees min_size <= size <= max_size and rejects empty ranges.
+    let mut tight = ColumnDef::new("tight", 32.005);
+    tight.min_size = 32.005;
+    tight.max_size = 100.0;
+    let bounded = Table::new(vec![tight]).unwrap();
+    let actual = bounded.column("tight").unwrap().size;
+    assert!((32.005..=100.0).contains(&actual));
+    let mut impossible = ColumnDef::new("impossible", 32.008);
+    impossible.min_size = 32.005;
+    impossible.max_size = 32.01;
+    assert_eq!(
+        Table::new(vec![impossible]).unwrap_err(),
+        TableError::InvalidColumnSize("impossible".into())
+    );
+
+    // P2-7: Materialized footer Min/Max breaks equal-value ties in current source order, matching facets.
+    let mut ties = Table::new(vec![ColumnDef::new("n", 40.0)]).unwrap();
+    ties.set_rows(vec![
+        record("a", &[("n", UiValue::I64(1))]),
+        record("b", &[("n", UiValue::U64(1))]),
+    ])
+    .unwrap();
+    ties.set_rows(vec![
+        record("b", &[("n", UiValue::U64(1))]),
+        record("a", &[("n", UiValue::I64(1))]),
+    ])
+    .unwrap();
+    ties.set_filters(vec![Filter::NumberRange {
+        column: "n".into(),
+        min: Some(0.0),
+        max: Some(2.0),
+    }]);
+    let specs = std::collections::BTreeMap::from([("n".into(), Aggregation::Min)]);
+    let footer = ties.footer_aggregates(&specs);
+    let facets = ties.column_facets("n").unwrap();
+    assert_eq!(footer["n"], UiValue::U64(1));
+    assert_eq!(facets.min_max, Some([UiValue::U64(1), UiValue::U64(1)]));
 }

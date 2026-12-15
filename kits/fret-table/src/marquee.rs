@@ -7,7 +7,9 @@ use fret_core::{
 };
 
 use crate::{
-    CellKey, CellSelection, RowKey, Table, TableRowKey, TableWindow, columns::overlapping_bands,
+    CellKey, CellSelection, RowKey, Table, TableWindow,
+    rows::{data_keys, row_topology},
+    viewport::overlapping_rows,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,21 +166,16 @@ impl Table {
             return false;
         }
         self.prepare_rows();
-        self.update_row_axis();
-        let rows = overlapping_bands(
-            self.row_axis.as_ref().expect("initialized row axis"),
-            interval(marquee, 1),
-            0,
-        );
-        let keys = self.order.rows[rows]
-            .iter()
-            .filter_map(|row| match &row.key {
-                TableRowKey::Data(key) => Some(key),
-                TableRowKey::Group { .. } => None,
-            });
+        let rows = overlapping_rows(self.engine.row_axis(), interval(marquee, 1));
+        let keys = data_keys(&self.projected_rows[rows]);
         match marquee.target {
             MarqueeTarget::Rows => {
-                let topology = self.order.selection(&self.raw, row_eligible);
+                let topology = row_topology(
+                    &self.projected_rows,
+                    &self.raw,
+                    self.engine.prepared(),
+                    row_eligible,
+                );
                 self.selected_rows.apply_range_contribution(
                     seat,
                     keys,
@@ -188,14 +185,13 @@ impl Table {
                 self.row_selection_delta.clear();
             }
             MarqueeTarget::Cells => {
-                let columns = self
-                    .columns
-                    .overlapping(interval(marquee, 0), self.direction);
+                let columns = self.columns.view(self.engine.solved_columns());
+                let ranges = columns.overlapping(interval(marquee, 0), self.direction);
                 self.cell_selection_keys.extend(keys.flat_map(|row| {
-                    columns
+                    ranges
                         .clone()
                         .into_iter()
-                        .flat_map(|range| self.columns.keys(range))
+                        .flat_map(|range| columns.keys(range))
                         .map(move |column| CellKey {
                             row: row.clone(),
                             column: column.clone(),

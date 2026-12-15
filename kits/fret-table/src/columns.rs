@@ -1,11 +1,17 @@
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
-use fret_base::{ScrollAlign, ScrollAnchor, SegmentTree, SizeModel, VirtualAxis};
+use fret_core::{TransactionId, input::DropZone, layout::Direction};
+use gridloom_core::{ColId, ColumnFlags, PinZone, SolvedColumns, WidthPolicy};
 use serde::{Deserialize, Serialize};
 
-use crate::headers::{HeaderSpan, group_paths, header_spans, retain_leaves};
-use crate::{ColumnGroup, ColumnKey, HeaderCell, HeaderRow, TableError, finite};
-use fret_core::{TransactionId, input::DropZone, layout::Direction};
+use crate::{
+    ColumnKey, Table, TableError,
+    source::Fields,
+    viewport::{layout_direction, px, reveal_band, size_subpx, subpx_ceil, subpx_floor},
+};
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -14,6 +20,26 @@ pub enum ColumnPin {
     #[default]
     None,
     Right,
+}
+
+impl From<ColumnPin> for PinZone {
+    fn from(pin: ColumnPin) -> Self {
+        match pin {
+            ColumnPin::Left => Self::Left,
+            ColumnPin::None => Self::Center,
+            ColumnPin::Right => Self::Right,
+        }
+    }
+}
+
+impl From<PinZone> for ColumnPin {
+    fn from(pin: PinZone) -> Self {
+        match pin {
+            PinZone::Left => Self::Left,
+            PinZone::Center => Self::None,
+            PinZone::Right => Self::Right,
+        }
+    }
 }
 
 /// A single keyed column drop, committed within the source pin region.
@@ -79,55 +105,37 @@ pub struct VisibleColumn {
     pub visible: bool,
 }
 
-pub(crate) fn variable_axis(sizes: Vec<f64>) -> VirtualAxis {
-    let count = sizes.len();
-    let sizes = SegmentTree::new(sizes).expect("validated positive finite f32 sizes");
-    VirtualAxis::new(count, 1, SizeModel::Variable(sizes)).expect("one size per band")
-}
-
-#[derive(Debug)]
-pub(crate) struct Columns {
+/// Borrowed API definitions and Fret resize leases; geometry is read from `SolvedColumns`.
+#[derive(Debug, Default)]
+pub(crate) struct ColumnBindings {
     defs: Vec<ColumnDef>,
-    revisions: Vec<TransactionId>,
     indices: HashMap<ColumnKey, usize>,
-    order: Vec<usize>,
-    ranks: Vec<Option<usize>>,
-    left_count: usize,
-    center_end: usize,
-    left: VirtualAxis,
-    right: VirtualAxis,
-    groups: Vec<ColumnGroup>,
-    headers: Vec<Vec<HeaderSpan>>,
-    center: VirtualAxis,
-    pending_sizes: HashMap<usize, f64>,
-    scroll: Option<f64>,
+    revisions: Vec<TransactionId>,
 }
 
-impl Default for Columns {
-    fn default() -> Self {
-        Self {
-            defs: Vec::new(),
-            revisions: Vec::new(),
-            indices: HashMap::new(),
-            order: Vec::new(),
-            ranks: Vec::new(),
-            left_count: 0,
-            center_end: 0,
-            left: variable_axis(Vec::new()),
-            right: variable_axis(Vec::new()),
-            groups: Vec::new(),
-            headers: Vec::new(),
-            center: variable_axis(Vec::new()),
-            pending_sizes: HashMap::new(),
-            scroll: None,
-        }
+fn min_size_subpx(value: f64) -> Option<u32> {
+    let scaled = (value * f64::from(gridloom_core::SUBPX_PER_PX)).ceil();
+    if !(scaled.is_finite() && scaled >= 1.0 && scaled <= f64::from(u32::MAX)) {
+        return None;
     }
+    Some(scaled as u32)
 }
 
-impl Columns {
-    pub fn new(mut defs: Vec<ColumnDef>) -> Result<Self, TableError> {
+fn max_size_subpx(value: f64) -> Option<u32> {
+    let scaled = (value * f64::from(gridloom_core::SUBPX_PER_PX)).floor();
+    if !scaled.is_finite() || scaled < 1.0 {
+        return None;
+    }
+    Some(scaled.min(f64::from(u32::MAX)) as u32)
+}
+
+impl ColumnBindings {
+    fn new(
+        mut defs: Vec<ColumnDef>,
+        fields: &mut Fields,
+    ) -> Result<(Self, Vec<gridloom_core::ColumnDef>), TableError> {
         let mut indices = HashMap::with_capacity(defs.len());
-        for (index, column) in defs.iter_mut().enumerate() {
+        for (index, column) in defs.iter().enumerate() {
             if indices.insert(column.key.clone(), index).is_some() {
                 return Err(TableError::DuplicateColumn(column.key.clone()));
             }
@@ -139,252 +147,252 @@ impl Columns {
             {
                 return Err(TableError::InvalidColumnSize(column.key.clone()));
             }
-            column.size = column.size.clamp(column.min_size, column.max_size);
         }
-        let mut this = Self {
-            revisions: vec![TransactionId::allocate(); defs.len()],
-            defs,
-            indices,
-            ..Self::default()
-        };
-        this.rebuild_order();
-        Ok(this)
-    }
-
-    pub fn definitions(&self) -> &[ColumnDef] {
-        &self.defs
+        let mut schema = Vec::with_capacity(defs.len());
+        for column in &mut defs {
+            let (Some(min_subpx), Some(max_subpx)) = (
+                min_size_subpx(f64::from(column.min_size)),
+                max_size_subpx(f64::from(column.max_size)),
+            ) else {
+                return Err(TableError::InvalidColumnSize(column.key.clone()));
+            };
+            if min_subpx > max_subpx {
+                return Err(TableError::InvalidColumnSize(column.key.clone()));
+            }
+            let field = fields.intern(&column.key);
+            let width = size_subpx(f64::from(
+                column.size.clamp(column.min_size, column.max_size),
+            ))
+            .clamp(min_subpx, max_subpx);
+            column.size = px(u64::from(width)) as f32;
+            schema.push(gridloom_core::ColumnDef {
+                id: ColId(field.0),
+                field,
+                width: WidthPolicy::Fixed(width),
+                min_subpx,
+                max_subpx,
+                pin: column.pin.into(),
+                visible: column.visible,
+                pin_priority: 0,
+                flags: ColumnFlags::RESIZABLE | ColumnFlags::SORTABLE,
+                format_id: 0,
+                compare_id: crate::source::FRET_COMPARATOR,
+                editor_id: None,
+            });
+        }
+        let revisions = vec![TransactionId::allocate(); defs.len()];
+        Ok((
+            Self {
+                defs,
+                indices,
+                revisions,
+            },
+            schema,
+        ))
     }
 
     pub fn get(&self, key: &str) -> Option<&ColumnDef> {
-        self.indices.get(key).map(|&i| &self.defs[i])
+        Some(&self.defs[*self.indices.get(key)?])
     }
 
     pub fn revision(&self, key: &str) -> Option<TransactionId> {
-        self.indices.get(key).map(|&i| self.revisions[i])
+        Some(self.revisions[*self.indices.get(key)?])
     }
 
-    pub fn revise(&mut self, key: &str) {
-        if let Some(&i) = self.indices.get(key) {
-            self.revisions[i] = TransactionId::allocate();
+    pub fn view<'a>(&'a self, solved: &'a SolvedColumns) -> ColumnView<'a> {
+        ColumnView {
+            bindings: self,
+            solved,
         }
     }
+}
 
-    pub fn set_groups(&mut self, groups: Vec<ColumnGroup>) -> Result<(), TableError> {
-        let paths = group_paths(&groups, |key| self.indices.contains_key(key))?;
-        self.headers = header_spans(
-            self.order.iter().map(|&index| {
-                let column = &self.defs[index];
-                (&column.key, column.pin)
-            }),
-            &paths,
-        );
-        self.groups = groups;
+impl Table {
+    pub fn new(columns: Vec<ColumnDef>) -> Result<Self, TableError> {
+        let mut table = Self::default();
+        table.set_columns(columns)?;
+        Ok(table)
+    }
+
+    /// Replaces columns and removes selections for deleted columns.
+    pub fn set_columns(&mut self, columns: Vec<ColumnDef>) -> Result<(), TableError> {
+        let (columns, schema) = ColumnBindings::new(columns, &mut self.fields)?;
+        self.prepare_rows();
+        let previous = self.selected_cell_candidates();
+        self.engine
+            .set_columns(schema)
+            .expect("validated fixed column schema");
+        self.columns = columns;
+        self.last_scroll_x = None;
+        self.retain_selected_cells(&previous);
+        self.invalidate_row_measurements();
+        self.geometry_changed(true);
         Ok(())
     }
 
-    pub fn retain_groups_from(&mut self, previous: &Self) {
-        let mut groups = previous.groups.clone();
-        retain_leaves(&mut groups, &|key| self.indices.contains_key(key));
-        self.set_groups(groups)
-            .expect("pruning preserves valid group paths");
+    pub fn columns(&self) -> &[ColumnDef] {
+        &self.columns.defs
     }
 
-    pub fn rank(&self, key: &str) -> Option<usize> {
-        self.ranks[*self.indices.get(key)?]
+    pub fn column(&self, key: &str) -> Option<&ColumnDef> {
+        self.columns.get(key)
     }
 
-    pub fn keys(&self, range: Range<usize>) -> impl Iterator<Item = &ColumnKey> {
-        self.order[range].iter().map(|&i| &self.defs[i].key)
-    }
-
-    pub fn navigation_candidates(
-        &self,
-        rank: usize,
-        forward: bool,
-        direction: Direction,
-    ) -> impl DoubleEndedIterator<Item = &ColumnKey> + Clone {
-        let physical_rank = move |rank| {
-            if direction.is_rtl() && (self.left_count..self.center_end).contains(&rank) {
-                self.left_count + (self.center_end - 1 - rank)
-            } else {
-                rank
-            }
-        };
-        let rank = physical_rank(rank);
-        let candidates = if forward {
-            rank + 1..self.order.len()
-        } else {
-            0..rank
-        };
-        candidates.map(move |rank| &self.defs[self.order[physical_rank(rank)]].key)
-    }
-
-    pub fn can_reveal(&self, key: &str, viewport: f64) -> bool {
-        let Some(rank) = self.rank(key) else {
+    pub fn set_column_visible(&mut self, key: &str, visible: bool) -> bool {
+        let Some(&index) = self.columns.indices.get(key) else {
             return false;
         };
-        let clip = self.center_clip(viewport);
-        if rank < self.left_count {
-            self.left.prefix(rank) < clip.start
-        } else if rank < self.center_end {
-            !clip.is_empty()
-        } else {
-            let band = rank - self.center_end;
-            clip.end < viewport
-                && viewport - self.right.total_size() + self.right.prefix(band + 1) > clip.end
-        }
-    }
-
-    pub fn reveal(&mut self, key: &str, scroll: f64, viewport: f64) -> f64 {
-        let Some(rank) = self
-            .rank(key)
-            .filter(|&rank| (self.left_count..self.center_end).contains(&rank))
-        else {
-            return scroll;
-        };
-        self.apply_pending_sizes();
-        let clip = self.center_clip(viewport);
-        let visible = (clip.end - clip.start).max(0.0);
-        if visible == 0.0 {
-            return scroll;
-        }
-        self.center
-            .scroll_to_band_with_insets(
-                rank - self.left_count,
-                ScrollAlign::Nearest,
-                scroll,
-                visible,
-                0.0,
-                0.0,
-            )
-            .unwrap_or(scroll)
-    }
-
-    pub fn set_visible(&mut self, key: &str, visible: bool) -> bool {
-        let Some(&i) = self.indices.get(key) else {
-            return false;
-        };
-        if self.defs[i].visible == visible {
+        if self.columns.defs[index].visible == visible {
             return false;
         }
-        self.defs[i].visible = visible;
-        self.rebuild_order();
+        let id = self.engine.columns()[index].id;
+        self.engine
+            .set_column_visible(id, visible)
+            .expect("known fixed column");
+        self.columns.defs[index].visible = self.engine.columns()[index].visible;
+        self.last_scroll_x = None;
+        self.invalidate_row_measurements();
+        self.geometry_changed(true);
         true
     }
 
-    pub fn set_pin(&mut self, key: &str, pin: ColumnPin) -> bool {
-        let Some(&i) = self.indices.get(key) else {
+    pub fn set_column_pin(&mut self, key: &str, pin: ColumnPin) -> bool {
+        let Some(&index) = self.columns.indices.get(key) else {
             return false;
         };
-        if self.defs[i].pin == pin {
+        if self.columns.defs[index].pin == pin {
             return false;
         }
-        self.defs[i].pin = pin;
-        self.rebuild_order();
+        let id = self.engine.columns()[index].id;
+        self.engine
+            .set_column_pin(id, pin.into())
+            .expect("known fixed column");
+        self.columns.defs[index].pin = self.engine.columns()[index].pin.into();
+        self.last_scroll_x = None;
+        self.geometry_changed(true);
         true
     }
 
-    pub fn set_size(&mut self, key: &str, size: f64) -> bool {
-        let Some(&i) = self.indices.get(key).filter(|_| size.is_finite()) else {
+    /// Sets an authoritative column width, clamped to its bounds. Returns whether the width changed.
+    pub fn set_column_size(&mut self, key: &str, size: f64) -> bool {
+        if size.is_finite()
+            && let Some(&index) = self.columns.indices.get(key)
+        {
+            self.columns.revisions[index] = TransactionId::allocate();
+        }
+        self.resize_column(key, size)
+    }
+
+    pub(crate) fn resize_column(&mut self, key: &str, size: f64) -> bool {
+        let Some(&index) = self.columns.indices.get(key).filter(|_| size.is_finite()) else {
             return false;
         };
-        let col = &mut self.defs[i];
-        let size = size.clamp(f64::from(col.min_size), f64::from(col.max_size)) as f32;
-        if size == col.size {
+        let column = &self.engine.columns()[index];
+        let id = column.id;
+        let pin = column.pin;
+        let width = size_subpx(size).clamp(column.min_subpx, column.max_subpx);
+        let WidthPolicy::Fixed(authored) = column.width else {
+            unreachable!("Fret column width policy")
+        };
+        if width == self.engine.manual_width(id).unwrap_or(authored) {
             return false;
         }
-        col.size = size;
-        if let Some(rank) = self.ranks[i] {
-            match col.pin {
-                ColumnPin::Left | ColumnPin::Right => self.update_pin_sizes(),
-                ColumnPin::None => {
-                    self.pending_sizes
-                        .insert(rank - self.left_count, f64::from(size));
+        let horizontal_anchor = (pin == PinZone::Center && self.last_scroll_x.is_some())
+            .then(|| {
+                let solved = self.engine.solved_columns();
+                let center_len = solved.center_end - solved.left_count;
+                if center_len == 0 {
+                    return None;
                 }
+                let scroll_x = self.engine.viewport().scroll_x.0;
+                let center_offset = solved.left_width.0.saturating_add(scroll_x);
+                let center_edges = &solved.edges[solved.left_count..=solved.center_end];
+                let band = center_edges[1..].partition_point(|&edge| edge <= center_offset);
+                (band < center_len).then(|| {
+                    let col_idx = solved.left_count + band;
+                    (
+                        solved.cols[col_idx].col_id,
+                        center_offset - solved.edges[col_idx],
+                    )
+                })
+            })
+            .flatten();
+        self.engine
+            .set_column_width(id, width)
+            .expect("known fixed column");
+        if let Some((anchor_col, intra)) = horizontal_anchor {
+            let solved = self.engine.solved_columns();
+            if let Some(col_idx) = solved.col_index_by_id(anchor_col)
+                && solved.cols[col_idx].effective_pin == PinZone::Center
+            {
+                let new_start = solved.edges[col_idx] - solved.left_width.0;
+                let col_w = u64::from(solved.cols[col_idx].width_subpx);
+                let clamped_intra = intra.min(col_w.saturating_sub(1));
+                let scroll_y = self.engine.viewport().scroll_y;
+                let mode = self.engine.anchor_mode();
+                self.engine.scroll_to(
+                    gridloom_core::SubPx(new_start.saturating_add(clamped_intra)),
+                    scroll_y,
+                    mode,
+                );
             }
         }
+        self.columns.defs[index].size =
+            px(u64::from(self.engine.manual_width(id).unwrap_or(authored))) as f32;
+        self.invalidate_row_measurements();
+        self.geometry_changed(true);
         true
     }
 
-    fn rebuild_order(&mut self) {
-        self.order.clear();
-        self.ranks.clear();
-        self.ranks.resize(self.defs.len(), None);
-        for pin in [ColumnPin::Left, ColumnPin::None, ColumnPin::Right] {
-            for (index, column) in self.defs.iter().enumerate() {
-                if column.visible && column.pin == pin {
-                    self.ranks[index] = Some(self.order.len());
-                    self.order.push(index);
-                }
-            }
-            match pin {
-                ColumnPin::Left => self.left_count = self.order.len(),
-                ColumnPin::None => self.center_end = self.order.len(),
-                ColumnPin::Right => (),
-            }
-        }
-        self.update_pin_sizes();
-        self.rebuild_center();
-        let paths = group_paths(&self.groups, |key| self.indices.contains_key(key))
-            .expect("validated group tree");
-        self.headers = header_spans(
-            self.order.iter().map(|&index| {
-                let column = &self.defs[index];
-                (&column.key, column.pin)
-            }),
-            &paths,
-        );
-    }
-
-    fn update_pin_sizes(&mut self) {
-        let axis = |indices: &[usize]| {
-            variable_axis(
-                indices
-                    .iter()
-                    .map(|&i| f64::from(self.defs[i].size))
-                    .collect(),
-            )
-        };
-        self.left = axis(&self.order[..self.left_count]);
-        self.right = axis(&self.order[self.center_end..]);
-    }
-
-    fn rebuild_center(&mut self) {
-        self.pending_sizes.clear();
-        self.scroll = None;
-        self.center = variable_axis(
-            self.order[self.left_count..self.center_end]
-                .iter()
-                .map(|&i| f64::from(self.defs[i].size))
-                .collect(),
-        );
-    }
-
+    /// Moves a column in author order, independent of its pinned region.
     pub fn move_column(&mut self, key: &str, index: usize) -> bool {
-        let Some(&previous) = self.indices.get(key) else {
+        let Some(&from) = self.columns.indices.get(key) else {
             return false;
         };
-        if previous == index || index >= self.defs.len() {
+        if from == index || index >= self.columns.defs.len() {
             return false;
         }
-        let column = self.defs.remove(previous);
-        self.defs.insert(index, column);
-        let revision = self.revisions.remove(previous);
-        self.revisions.insert(index, revision);
-        for slot in previous.min(index)..=previous.max(index) {
-            self.indices.insert(self.defs[slot].key.clone(), slot);
+        let id = self.engine.columns()[from].id;
+        self.engine
+            .reorder_column(id, index)
+            .expect("known column and valid schema index");
+        let bindings = &mut self.columns;
+        let column = bindings.defs.remove(from);
+        bindings.defs.insert(index, column);
+        let revision = bindings.revisions.remove(from);
+        bindings.revisions.insert(index, revision);
+        for slot in from.min(index)..=from.max(index) {
+            bindings
+                .indices
+                .insert(bindings.defs[slot].key.clone(), slot);
         }
-        self.rebuild_order();
+        self.last_scroll_x = None;
+        self.geometry_changed(true);
         true
     }
 
-    pub fn relative_move_indices(&self, movement: &TableColumnMove) -> Option<(usize, usize)> {
-        let &source = self.indices.get(&movement.source)?;
-        let &target = self.indices.get(&movement.target)?;
+    /// Applies a keyed drop within a pin region and reports the committed author-order change.
+    pub fn apply_column_move(&mut self, movement: &TableColumnMove) -> Option<ColumnOrderChange> {
+        let (from, to) = self.relative_move_indices(movement)?;
+        self.move_column(&movement.source, to)
+            .then(|| ColumnOrderChange {
+                column: movement.source.clone(),
+                from,
+                to,
+            })
+    }
+
+    pub(crate) fn relative_move_indices(
+        &self,
+        movement: &TableColumnMove,
+    ) -> Option<(usize, usize)> {
+        let &source = self.columns.indices.get(&movement.source)?;
+        let &target = self.columns.indices.get(&movement.target)?;
+        let schema = self.engine.columns();
         if source == target
-            || !self.defs[source].visible
-            || !self.defs[target].visible
-            || self.defs[source].pin != self.defs[target].pin
+            || !schema[source].visible
+            || !schema[target].visible
+            || schema[source].pin != schema[target].pin
             || !matches!(movement.zone, DropZone::Before | DropZone::After)
         {
             return None;
@@ -394,221 +402,222 @@ impl Columns {
         (source != to).then_some((source, to))
     }
 
-    fn center_clip(&self, width: f64) -> Range<f64> {
-        let left_end = self.left.total_size().min(width);
-        // Left columns take precedence if the pinned regions fill the viewport.
-        left_end..(width - self.right.total_size()).max(left_end)
-    }
-
-    fn apply_pending_sizes(&mut self) {
-        for (index, size) in self.pending_sizes.drain() {
-            self.center.resize(index, size);
-        }
-    }
-
-    pub fn window(
-        &mut self,
-        width: f64,
-        scroll: f64,
-        overscan: usize,
-        direction: Direction,
-    ) -> ColumnWindow {
-        let clip = self.center_clip(width);
-        let mut columns = Vec::new();
-        self.pinned(&mut columns, 0..self.left_count, 0.0, 0.0..clip.start);
-        let scroll = finite(scroll);
-        let viewport = clip.end - clip.start;
-        let anchor = (self.scroll == Some(scroll)).then(|| {
-            self.center
-                .begin_frame(scroll, viewport, ScrollAnchor::Start)
-        });
-        self.apply_pending_sizes();
-        let frame = anchor.unwrap_or_else(|| {
-            self.center
-                .begin_frame(scroll, viewport, ScrollAnchor::Start)
-        });
-        let plan = self.center.plan(&frame, overscan, &[], &[]);
-        let scroll = plan.scroll_offset;
-        self.scroll = Some(scroll);
-        let mut x = clip.start + self.center.prefix(plan.window.start) - scroll;
-        for band in plan.window {
-            let index = self.left_count + band;
-            let column = &self.defs[self.order[index]];
-            let width = f64::from(column.size);
-            columns.push(VisibleColumn {
-                key: column.key.clone(),
-                index,
-                pin: column.pin,
-                x: center_x(&clip, direction, x, width),
-                width,
-                visible: viewport > 0.0 && plan.visible.contains(&band),
-            });
-            x += width;
-        }
-        self.pinned(
-            &mut columns,
-            self.center_end..self.order.len(),
-            width - self.right.total_size(),
-            clip.end..width,
-        );
-        let header_groups = self.build_header_groups(&columns, width, scroll, &clip, direction);
-        ColumnWindow {
-            columns,
-            header_groups,
-            center_content: self.left.total_size()
-                ..self.left.total_size() + self.center.total_size(),
-            clip,
-            scroll,
-            total: self.left.total_size() + self.center.total_size() + self.right.total_size(),
-            count: self.order.len(),
-        }
-    }
-
-    fn build_header_groups(
-        &self,
-        columns: &[VisibleColumn],
-        width: f64,
-        scroll: f64,
-        clip: &Range<f64>,
-        direction: Direction,
-    ) -> Vec<HeaderRow> {
-        let center_columns =
-            &columns[self.left_count..columns.len() - (self.order.len() - self.center_end)];
-        let center = center_columns
-            .first()
-            .zip(center_columns.last())
-            .map_or(self.left_count..self.left_count, |(first, last)| {
-                first.index..last.index + 1
-            });
-        let regions = [
-            (0..self.left_count, 0.0, 0.0..clip.start, &self.left, 0),
-            (
-                center,
-                clip.start - scroll,
-                clip.clone(),
-                &self.center,
-                self.left_count,
-            ),
-            (
-                self.center_end..self.order.len(),
-                width - self.right.total_size(),
-                clip.end..width,
-                &self.right,
-                self.center_end,
-            ),
-        ];
-        self.headers
+    pub fn column_state(&self) -> Vec<ColumnState> {
+        self.columns()
             .iter()
-            .enumerate()
-            .map(|(depth, spans)| {
-                let mut cells = Vec::new();
-                for (range, origin, region, axis, first) in &regions {
-                    if range.is_empty() {
-                        continue;
-                    }
-                    let start = spans.partition_point(|span| span.columns.end <= range.start);
-                    for span in spans[start..]
-                        .iter()
-                        .take_while(|span| span.columns.start < range.end)
-                    {
-                        let left = axis.prefix(span.columns.start - first);
-                        let right = axis.prefix(span.columns.end - first);
-                        let width = right - left;
-                        let x = if span.pin == ColumnPin::None {
-                            center_x(clip, direction, origin + left, width)
-                        } else {
-                            origin + left
-                        };
-                        cells.push(HeaderCell {
-                            kind: span.kind.clone(),
-                            pin: span.pin,
-                            first_column: span.columns.start,
-                            col_span: span.columns.len(),
-                            row_span: span.row_span,
-                            x,
-                            width,
-                            visible: region.start < region.end
-                                && x < region.end
-                                && x + width > region.start,
-                        });
-                    }
-                }
-                HeaderRow { depth, cells }
+            .map(|column| ColumnState {
+                key: column.key.to_string(),
+                size: column.size,
+                visible: column.visible,
+                pin: column.pin,
             })
             .collect()
     }
 
-    /// Converts a physical content interval into intersecting logical ranks in each pin region.
-    pub fn overlapping(&mut self, range: Range<f64>, direction: Direction) -> [Range<usize>; 3] {
-        self.apply_pending_sizes();
-        let left = self.left.total_size();
-        let center = self.center.total_size();
-        let center_start = range.start - left;
-        let center_end = range.end - left;
-        let center_range = if direction.is_rtl() {
-            center - center_end..center - center_start
-        } else {
-            center_start..center_end
-        };
+    /// Restores known columns atomically. Newly defined columns follow the saved order.
+    pub fn restore_column_state(&mut self, state: &[ColumnState]) -> Result<(), TableError> {
+        let mut restored = HashSet::with_capacity(state.len());
+        let mut columns = Vec::with_capacity(self.columns().len());
+        for saved in state {
+            if let Some(mut column) = self.column(&saved.key).cloned() {
+                if !restored.insert(saved.key.as_str()) {
+                    return Err(TableError::DuplicateColumn(column.key));
+                }
+                column.size = saved.size;
+                column.visible = saved.visible;
+                column.pin = saved.pin;
+                columns.push(column);
+            }
+        }
+        columns.extend(
+            self.columns()
+                .iter()
+                .filter(|column| !restored.contains(column.key.as_str()))
+                .cloned(),
+        );
+        self.set_columns(columns)
+    }
+
+    pub(crate) fn column_view(&self) -> ColumnView<'_> {
+        self.columns.view(self.engine.solved_columns())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ColumnView<'a> {
+    bindings: &'a ColumnBindings,
+    pub solved: &'a SolvedColumns,
+}
+
+impl<'a> ColumnView<'a> {
+    pub fn rank(self, key: &str) -> Option<usize> {
+        let &index = self.bindings.indices.get(key)?;
+        let range = self.ranges()[match self.bindings.defs[index].pin {
+            ColumnPin::Left => 0,
+            ColumnPin::None => 1,
+            ColumnPin::Right => 2,
+        }]
+        .clone();
+        self.solved.cols[range.clone()]
+            .binary_search_by_key(&index, |column| column.schema_index)
+            .ok()
+            .map(|offset| range.start + offset)
+    }
+
+    pub fn key(self, index: usize) -> &'a ColumnKey {
+        &self.bindings.defs[self.solved.cols[index].schema_index].key
+    }
+
+    pub fn keys(
+        self,
+        range: Range<usize>,
+    ) -> impl DoubleEndedIterator<Item = &'a ColumnKey> + Clone {
+        range.map(move |index| self.key(index))
+    }
+
+    pub fn ranges(self) -> [Range<usize>; 3] {
         [
-            overlapping_bands(&self.left, range.clone(), 0),
-            overlapping_bands(&self.center, center_range, self.left_count),
-            overlapping_bands(
-                &self.right,
-                range.start - left - center..range.end - left - center,
-                self.center_end,
-            ),
+            0..self.solved.left_count,
+            self.solved.left_count..self.solved.center_end,
+            self.solved.center_end..self.solved.cols.len(),
         ]
     }
 
+    pub fn navigation_candidates(
+        self,
+        rank: usize,
+        forward: bool,
+        direction: Direction,
+    ) -> impl DoubleEndedIterator<Item = &'a ColumnKey> + Clone {
+        let direction = layout_direction(direction);
+        let rank = self
+            .solved
+            .display_to_visual(rank, direction)
+            .expect("visible column rank");
+        let candidates = if forward {
+            rank + 1..self.solved.cols.len()
+        } else {
+            0..rank
+        };
+        candidates.map(move |rank| {
+            self.key(
+                self.solved
+                    .visual_to_display(rank, direction)
+                    .expect("visible column rank"),
+            )
+        })
+    }
+
+    pub fn center_clip(self, viewport: f64) -> Range<f64> {
+        let left = self.solved.left_width.to_logical_f64().min(viewport);
+        left..(viewport - self.solved.right_width.to_logical_f64()).max(left)
+    }
+
+    pub fn center_content(self) -> Range<f64> {
+        px(self.solved.edges[self.solved.left_count])..px(self.solved.edges[self.solved.center_end])
+    }
+
+    pub fn can_reveal(self, key: &str, viewport: f64) -> bool {
+        let Some(rank) = self.rank(key) else {
+            return false;
+        };
+        let clip = self.center_clip(viewport);
+        let pane = match self.solved.cols[rank].effective_pin {
+            PinZone::Left => 0.0..clip.start,
+            PinZone::Center => return !clip.is_empty(),
+            PinZone::Right => clip.end..viewport,
+        };
+        let band = self.local_span(rank..rank + 1, &clip, viewport, 0.0, Direction::Ltr);
+        intersects(&pane, &band)
+    }
+
+    pub fn reveal(self, key: &str, scroll: f64, viewport: f64) -> f64 {
+        let center = self.ranges()[1].clone();
+        let Some(rank) = self.rank(key).filter(|rank| center.contains(rank)) else {
+            return scroll;
+        };
+        let width = self.center_clip(viewport);
+        let origin = self.solved.edges[center.start];
+        reveal_band(
+            px(self.solved.edges[rank] - origin)..px(self.solved.edges[rank + 1] - origin),
+            self.solved.center_width.to_logical_f64(),
+            scroll,
+            width.end - width.start,
+            0.0,
+        )
+    }
+
+    pub fn local_span(
+        self,
+        range: Range<usize>,
+        clip: &Range<f64>,
+        viewport: f64,
+        scroll: f64,
+        direction: Direction,
+    ) -> Range<f64> {
+        let start = self.solved.edges[range.start];
+        let end = self.solved.edges[range.end];
+        let width = px(end - start);
+        let x = match self.solved.cols[range.start].effective_pin {
+            PinZone::Left => px(start),
+            PinZone::Right => viewport - px(self.solved.total_width.0 - start),
+            PinZone::Center => center_x(
+                clip,
+                direction,
+                clip.start + px(start - self.solved.left_width.0) - scroll,
+                width,
+            ),
+        };
+        x..x + width
+    }
+
     pub fn offscreen_column(
-        &self,
+        self,
         key: &str,
         clip: &Range<f64>,
         scroll: f64,
         direction: Direction,
     ) -> Option<VisibleColumn> {
         let index = self.rank(key)?;
-        let band = index.checked_sub(self.left_count)?;
-        let column = self
-            .get(key)
-            .filter(|column| column.pin == ColumnPin::None)?;
-        let width = f64::from(column.size);
-        Some(VisibleColumn {
-            key: column.key.clone(),
-            index,
-            pin: column.pin,
-            x: center_x(
-                clip,
-                direction,
-                clip.start + self.center.prefix(band) - scroll,
-                width,
-            ),
-            width,
-            visible: false,
+        (self.solved.cols[index].effective_pin == PinZone::Center).then(|| {
+            let span = self.local_span(index..index + 1, clip, clip.end, scroll, direction);
+            self.visible_column(index, span.start, false)
         })
     }
 
-    fn pinned(
-        &self,
-        out: &mut Vec<VisibleColumn>,
-        indices: Range<usize>,
-        mut x: f64,
-        clip: Range<f64>,
-    ) {
-        for index in indices {
-            let col = &self.defs[self.order[index]];
-            let width = f64::from(col.size);
-            out.push(VisibleColumn {
-                key: col.key.clone(),
-                index,
-                pin: col.pin,
-                x,
-                width,
-                visible: clip.start < clip.end && x < clip.end && x + width > clip.start,
-            });
-            x += width;
+    pub fn visible_column(self, index: usize, x: f64, visible: bool) -> VisibleColumn {
+        let column = self.solved.cols[index];
+        VisibleColumn {
+            key: self.key(index).clone(),
+            index,
+            pin: column.effective_pin.into(),
+            x,
+            width: px(u64::from(column.width_subpx)),
+            visible,
         }
+    }
+
+    /// Intersects the marquee with the solved edges of each pane, in logical rank order.
+    pub fn overlapping(self, range: Range<f64>, direction: Direction) -> [Range<usize>; 3] {
+        self.ranges().map(|pane| {
+            let edges = &self.solved.edges[pane.start..=pane.end];
+            let interval = if direction.is_rtl()
+                && pane.start == self.solved.left_count
+                && pane.end == self.solved.center_end
+            {
+                let sum = px(edges[0]) + px(edges[pane.len()]);
+                sum - range.end..sum - range.start
+            } else {
+                range.clone()
+            };
+            if interval.is_empty() || pane.is_empty() {
+                return pane.start..pane.start;
+            }
+            let start = subpx_floor(interval.start);
+            let end = subpx_ceil(interval.end);
+            pane.start + edges[1..].partition_point(|&edge| edge <= start)
+                ..pane.start + edges[..pane.len()].partition_point(|&edge| edge < end)
+        })
     }
 }
 
@@ -620,29 +629,6 @@ pub(crate) fn center_x(clip: &Range<f64>, direction: Direction, x: f64, width: f
     }
 }
 
-pub(crate) fn overlapping_bands(
-    axis: &VirtualAxis,
-    range: Range<f64>,
-    first: usize,
-) -> Range<usize> {
-    let start = range.start.clamp(0.0, axis.total_size());
-    let end = range.end.clamp(0.0, axis.total_size());
-    if end <= start {
-        return first..first;
-    }
-    let start_band = axis.lookup(start);
-    let end_band = axis.lookup(end);
-    first + start_band
-        ..first + (end_band + usize::from(axis.prefix(end_band) < end)).min(axis.band_count())
-}
-
-#[derive(Debug)]
-pub(crate) struct ColumnWindow {
-    pub columns: Vec<VisibleColumn>,
-    pub header_groups: Vec<HeaderRow>,
-    pub center_content: Range<f64>,
-    pub clip: Range<f64>,
-    pub scroll: f64,
-    pub total: f64,
-    pub count: usize,
+pub(crate) fn intersects(clip: &Range<f64>, span: &Range<f64>) -> bool {
+    !clip.is_empty() && span.start < clip.end && span.end > clip.start
 }

@@ -1,0 +1,414 @@
+use std::collections::{HashMap, HashSet};
+
+use fret_core::{UiValue, input::DropZone};
+use gridloom_core::{
+    DisplayKey, FilterExpr, FilterId, MissingOrder, NullOrder, OccurrenceId, SortKeySpec, SortSpec,
+    TextCollation,
+};
+
+use crate::{
+    ColumnKey, Filter, GroupValue, Row, SortColumn, SortDirection, Table, TableError, TableRow,
+    TableRowKey, TableRowMove,
+    rows::{bind_rows, data_index, group_key, row_topology},
+    source::{FRET_COMPARATOR, RawRows, RowSource},
+};
+
+impl Table {
+    /// Replaces the dataset atomically. Expansion follows application keys, and selection
+    /// retains keys still present in the dataset.
+    pub fn set_rows(&mut self, rows: Vec<Row>) -> Result<(), TableError> {
+        let raw = self.raw.replacement(rows)?;
+        self.prepare_rows();
+        let is_identity_flat = self
+            .engine
+            .prepared()
+            .is_some_and(gridloom_core::PreparedView::is_identity_flat);
+        if self.last_scroll_y.is_some() && is_identity_flat {
+            self.prepare_engine();
+        }
+        let previous_cells = self.selected_cell_candidates();
+        let previous_rows = std::mem::take(&mut self.projected_rows);
+        let identity_neighbor = (self.last_scroll_y.is_some() && is_identity_flat)
+            .then(|| {
+                let (rank, intra) = self
+                    .engine
+                    .row_axis()
+                    .locate(self.engine.viewport().scroll_y)?;
+                let rank = rank as usize;
+                let TableRowKey::Data(anchored_key) = &previous_rows.get(rank)?.key else {
+                    return None;
+                };
+                if raw.get(anchored_key).is_some() {
+                    return None;
+                }
+                for distance in 1..=previous_rows.len() {
+                    for candidate in [rank.checked_add(distance), rank.checked_sub(distance)]
+                        .into_iter()
+                        .flatten()
+                    {
+                        if let Some(TableRowKey::Data(key)) =
+                            previous_rows.get(candidate).map(|row| &row.key)
+                            && raw.get(key).is_some()
+                        {
+                            return Some((key.clone(), intra));
+                        }
+                    }
+                }
+                None
+            })
+            .flatten();
+        self.retire_row_heights(&raw);
+        self.retain_expansion(&raw);
+        self.raw = raw;
+        self.binding_revision = self.binding_revision.wrapping_add(1);
+        self.invalidate_focus_requests();
+        self.invalidate_projection();
+        self.prepare_rows();
+        if let Some((neighbor_key, intra)) = identity_neighbor
+            && let Some(new_rank) = self.data_index(&neighbor_key)
+        {
+            let axis = self.engine.row_axis();
+            if let (Some(start), Some(height)) = (
+                axis.prefix(new_rank as u64),
+                axis.height_at(new_rank as u64),
+            ) {
+                let clamped_intra = intra.0.min(u64::from(height.saturating_sub(1)));
+                let scroll_x = self.engine.viewport().scroll_x;
+                let mode = self.engine.anchor_mode();
+                self.engine.scroll_to(
+                    scroll_x,
+                    gridloom_core::SubPx(start.0.saturating_add(clamped_intra)),
+                    mode,
+                );
+            }
+        }
+        self.selected_rows.retain_with_topology(
+            &row_topology(&previous_rows, &self.raw, None, |_| true),
+            &row_topology(
+                &self.projected_rows,
+                &self.raw,
+                self.engine.prepared(),
+                |_| true,
+            ),
+            &mut self.row_selection_delta,
+            |_, _| true,
+        );
+        self.row_selection_delta.clear();
+        self.retain_selected_cells(&previous_cells);
+        Ok(())
+    }
+
+    /// Matching descendants retain their ancestor path. Expansion still controls disclosure.
+    pub fn set_filters(&mut self, filters: Vec<Filter>) {
+        if self.filters != filters {
+            self.invalidate_focus_requests();
+            let expression = (!filters.is_empty()).then(|| {
+                (
+                    FilterId(self.focus_revision),
+                    FilterExpr::And(
+                        filters
+                            .iter()
+                            .enumerate()
+                            .map(|(index, filter)| filter.expression(index, &mut self.fields))
+                            .collect(),
+                    ),
+                )
+            });
+            self.filters = filters;
+            self.engine.set_filter(expression);
+            self.invalidate_projection();
+        }
+    }
+
+    /// Sorts booleans, numbers, and strings in that type order. Missing or other values sort last.
+    pub fn set_sort(&mut self, sort: Vec<SortColumn>) {
+        if self.sort != sort {
+            let keys = sort
+                .iter()
+                .map(|entry| SortKeySpec {
+                    field: self.fields.intern(&entry.column),
+                    direction: grid_direction(entry.direction),
+                    nulls: NullOrder::Last,
+                    missing: MissingOrder::Last,
+                    collation: TextCollation::Binary,
+                    compare_id: FRET_COMPARATOR,
+                })
+                .collect();
+            self.engine.set_sort(SortSpec { keys });
+            self.sort = sort;
+            self.invalidate_projection();
+        }
+    }
+
+    /// Sorting priority in primary-to-secondary order.
+    pub fn sort_spec(&self) -> &[SortColumn] {
+        &self.sort
+    }
+
+    pub(crate) fn toggle_sort_column(&mut self, column: &ColumnKey, append: bool) -> bool {
+        if !self.column(column).is_some_and(|def| def.visible) {
+            return false;
+        }
+        let mut sort = self.sort.clone();
+        if append {
+            if let Some(entry) = sort.iter_mut().find(|entry| entry.column == *column) {
+                entry.direction = reverse(entry.direction);
+            } else {
+                sort.push(SortColumn {
+                    column: column.clone(),
+                    direction: SortDirection::Ascending,
+                });
+            }
+        } else {
+            let direction = sort
+                .first()
+                .filter(|entry| entry.column == *column)
+                .map_or(SortDirection::Ascending, |entry| reverse(entry.direction));
+            sort.clear();
+            sort.push(SortColumn {
+                column: column.clone(),
+                direction,
+            });
+        }
+        self.set_sort(sort);
+        true
+    }
+
+    /// Groups sorted roots by a column. Each root keeps its own subtree in the group.
+    pub fn set_group_by(&mut self, column: Option<ColumnKey>) {
+        let fields: Vec<_> = column
+            .iter()
+            .map(|key| self.fields.group_field(key))
+            .collect();
+        if self.engine.query().group_by != fields {
+            self.engine
+                .set_group_by(fields)
+                .expect("one grouping field");
+            self.invalidate_focus_requests();
+            self.invalidate_projection();
+        }
+    }
+
+    pub(crate) fn group_column(&self) -> Option<&ColumnKey> {
+        self.fields.key(*self.engine.query().group_by.first()?)
+    }
+
+    /// Groups start open and data branches start closed. Overrides survive reordering.
+    pub fn set_expanded(&mut self, key: TableRowKey, expanded: bool) -> bool {
+        let changed = match &key {
+            TableRowKey::Data(row) => self.raw.id(row).map(|id| {
+                let id = OccurrenceId::from_flat_row(id);
+                let changed = self.engine.tree_expansion().base_expanded(id, 0) != expanded;
+                if changed {
+                    self.engine.set_expanded(id, expanded);
+                }
+                changed
+            }),
+            TableRowKey::Group { .. } => self.group_ids.get(&key).map(|&id| {
+                let changed = self.engine.group_expansion().is_expanded(id) != expanded;
+                if changed {
+                    self.engine.set_group_expanded(id, expanded);
+                }
+                changed
+            }),
+        }
+        .unwrap_or_else(|| {
+            if expanded == matches!(key, TableRowKey::Group { .. }) {
+                self.pending_expansion.remove(&key)
+            } else {
+                self.pending_expansion.insert(key)
+            }
+        });
+        if changed {
+            self.invalidate_projection();
+            if !expanded {
+                self.invalidate_focus_requests();
+            }
+        }
+        changed
+    }
+
+    pub fn row_order(&mut self) -> &[TableRow] {
+        self.prepare_rows();
+        &self.projected_rows
+    }
+
+    pub(crate) fn row_index(&self, key: &TableRowKey) -> Option<usize> {
+        match key {
+            TableRowKey::Data(key) => self.data_index(key),
+            TableRowKey::Group { .. } => self
+                .engine
+                .prepared()?
+                .locate_display_key(DisplayKey::Group(*self.group_ids.get(key)?))
+                .map(|rank| rank.0 as usize),
+        }
+    }
+
+    pub(crate) fn data_index(&self, key: &str) -> Option<usize> {
+        data_index(&self.raw, self.engine.prepared(), key)
+    }
+
+    fn invalidate_projection(&mut self) {
+        self.rows_dirty = true;
+        self.geometry_changed(true);
+    }
+
+    pub(crate) fn prepare_rows(&mut self) {
+        if !std::mem::take(&mut self.rows_dirty) {
+            return;
+        }
+        let old_epoch = self
+            .engine
+            .prepared()
+            .map(gridloom_core::PreparedView::view_epoch);
+        self.engine.set_group_budget(
+            gridloom_core::DEFAULT_GROUP_BUDGET
+                .max(self.raw.len().saturating_add(self.group_ids.len())),
+        );
+        self.prepare_engine();
+        let view = self.engine.prepared().expect("prepared local table");
+        if Some(view.view_epoch()) == old_epoch {
+            return;
+        }
+        self.group_ids
+            .retain(|_, id| !self.engine.group_expansion().is_expanded(*id));
+        if let Some(spans) = view.group_spans() {
+            let source = RowSource::new(&self.raw, &self.fields, &self.filters);
+            for span in spans.spans_by_depth().iter().flatten() {
+                self.group_ids
+                    .insert(group_key(&source, view, span.id), span.id);
+            }
+        }
+        let mut changed = false;
+        self.pending_expansion.retain(|key| {
+            if let Some(&id) = self.group_ids.get(key) {
+                changed |= self.engine.set_group_expanded(id, false);
+                false
+            } else {
+                true
+            }
+        });
+        if changed {
+            self.prepare_engine();
+        }
+        let source = RowSource::new(&self.raw, &self.fields, &self.filters);
+        bind_rows(
+            &mut self.projected_rows,
+            &source,
+            self.engine.prepared().expect("prepared local table"),
+        );
+        if self.revalidate_measurement_shapes() {
+            self.prepare_engine();
+        }
+    }
+
+    fn prepare_engine(&mut self) {
+        let source = RowSource::new(&self.raw, &self.fields, &self.filters);
+        self.engine
+            .prepare(&source, &mut self.effects)
+            .expect("validated complete local table source");
+    }
+
+    fn retain_expansion(&mut self, raw: &RawRows) {
+        for id in self.raw.ids() {
+            if raw.by_id(id).is_none() {
+                self.engine
+                    .clear_tree_expansion_override(OccurrenceId::from_flat_row(id));
+            }
+        }
+        let mut groups = HashMap::<ColumnKey, HashSet<GroupValue>>::new();
+        let mut group_exists = |key: &TableRowKey| {
+            let TableRowKey::Group { column, value } = key else {
+                return false;
+            };
+            groups
+                .entry(column.clone())
+                .or_insert_with(|| {
+                    raw.iter()
+                        .filter(|row| row.parent.is_none())
+                        .map(|row| GroupValue::of(row.cell(column).unwrap_or(&UiValue::Null)))
+                        .collect()
+                })
+                .contains(value)
+        };
+        self.group_ids.retain(|key, id| {
+            if !self.engine.group_expansion().is_expanded(*id) && !group_exists(key) {
+                self.engine.clear_override(*id);
+                false
+            } else {
+                true
+            }
+        });
+        self.pending_expansion.retain(|key| match key {
+            TableRowKey::Data(key) => {
+                if let Some(id) = raw.id(key) {
+                    self.engine
+                        .set_expanded(OccurrenceId::from_flat_row(id), true);
+                }
+                false
+            }
+            TableRowKey::Group { .. } => group_exists(key),
+        });
+    }
+
+    /// Reorders projected siblings in source order. A configured sort, a cross-group move,
+    /// or a move into another row is not a manual reorder.
+    pub fn can_move_row(&mut self, movement: &TableRowMove) -> bool {
+        self.prepare_rows();
+        let (Some(source), Some(target)) = (self.row(&movement.source), self.row(&movement.target))
+        else {
+            return false;
+        };
+        self.engine.query().sort.is_empty()
+            && source.key != target.key
+            && source.parent == target.parent
+            && matches!(movement.zone, DropZone::Before | DropZone::After)
+            && self.data_index(&source.key).is_some()
+            && self.data_index(&target.key).is_some()
+            && (source.parent.is_some()
+                || self.engine.query().group_by.first().is_none_or(|&field| {
+                    let column = self.fields.key(field).expect("registered group field");
+                    let group =
+                        |row: &Row| GroupValue::of(row.cell(column).unwrap_or(&UiValue::Null));
+                    group(source) == group(target)
+                }))
+    }
+
+    /// Applies the same rule used to prepare keyboard, gamepad, or pointer drop intents.
+    pub fn apply_row_move(&mut self, movement: &TableRowMove) -> bool {
+        if !self.can_move_row(movement) {
+            return false;
+        }
+        if self.last_scroll_y.is_some()
+            && self
+                .engine
+                .prepared()
+                .is_some_and(gridloom_core::PreparedView::is_identity_flat)
+        {
+            self.prepare_engine();
+        }
+        if !self.raw.move_relative(
+            &movement.source,
+            &movement.target,
+            movement.zone == DropZone::After,
+        ) {
+            return false;
+        }
+        self.invalidate_projection();
+        true
+    }
+}
+
+fn grid_direction(direction: SortDirection) -> gridloom_core::SortDirection {
+    match direction {
+        SortDirection::Ascending => gridloom_core::SortDirection::Ascending,
+        SortDirection::Descending => gridloom_core::SortDirection::Descending,
+    }
+}
+
+fn reverse(direction: SortDirection) -> SortDirection {
+    match direction {
+        SortDirection::Ascending => SortDirection::Descending,
+        SortDirection::Descending => SortDirection::Ascending,
+    }
+}

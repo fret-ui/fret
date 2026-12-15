@@ -1,9 +1,8 @@
-use std::{
-    collections::{HashMap, HashSet},
-    ops::Range,
-};
+use std::collections::HashMap;
 
-use crate::{ColumnKey, ColumnPin, RowKey, TableError};
+use gridloom_core::{ColId, GridError, HeaderId, TopologyError};
+
+use crate::{ColumnKey, ColumnPin, RowKey, Table, TableError};
 
 /// A tree of header labels over the table's keyed leaf columns. Presentation order,
 /// visibility, and pinning remain properties of the leaf columns.
@@ -51,109 +50,83 @@ pub struct HeaderRow {
     pub cells: Vec<HeaderCell>,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct HeaderSpan {
-    pub kind: HeaderKind,
-    pub pin: ColumnPin,
-    pub columns: Range<usize>,
-    pub row_span: usize,
-}
-
-pub(crate) fn group_paths(
-    groups: &[ColumnGroup],
-    exists: impl Fn(&str) -> bool,
-) -> Result<HashMap<&str, Vec<&ColumnGroup>>, TableError> {
-    fn visit<'a>(
-        group: &'a ColumnGroup,
-        exists: &impl Fn(&str) -> bool,
-        group_keys: &mut HashSet<&'a str>,
-        paths: &mut HashMap<&'a str, Vec<&'a ColumnGroup>>,
-        path: &mut Vec<&'a ColumnGroup>,
-    ) -> Result<(), TableError> {
-        if !group_keys.insert(group.key.as_str()) {
-            return Err(TableError::DuplicateColumnGroup(group.key.clone()));
-        }
-        path.push(group);
-        for child in &group.children {
-            match child {
-                ColumnGroupChild::Leaf(key) => {
-                    if !exists(key) {
-                        return Err(TableError::UnknownGroupLeaf(key.clone()));
-                    }
-                    if paths.insert(key.as_str(), path.clone()).is_some() {
-                        return Err(TableError::RepeatedGroupLeaf(key.clone()));
-                    }
-                }
-                ColumnGroupChild::Group(child) => visit(child, exists, group_keys, paths, path)?,
+impl Table {
+    /// Sets the header tree atomically. Columns outside the tree are top-level leaves.
+    pub fn set_column_groups(&mut self, groups: Vec<ColumnGroup>) -> Result<(), TableError> {
+        let mut labels = Vec::new();
+        let mut ids = HashMap::new();
+        let mut encode = |key: &ColumnKey| {
+            self.column(key)
+                .and_then(|_| self.fields.id(key))
+                .map(|field| ColId(field.0))
+                .ok_or_else(|| TableError::UnknownGroupLeaf(key.clone()))
+        };
+        let encoded = groups
+            .iter()
+            .map(|group| encode_group(group, &mut labels, &mut ids, &mut encode))
+            .collect::<Result<_, _>>()?;
+        match self.engine.set_header_groups(encoded) {
+            Ok(()) => (),
+            Err(GridError::Topology(TopologyError::DuplicateHeaderGroup(id))) => {
+                return Err(TableError::DuplicateColumnGroup(
+                    labels[id.0 as usize].0.clone(),
+                ));
             }
+            Err(GridError::Topology(TopologyError::RepeatedGroupLeaf(id))) => {
+                return Err(TableError::RepeatedGroupLeaf(self.column_key(id).clone()));
+            }
+            Err(GridError::Topology(TopologyError::InvalidColumnSize(id))) => {
+                return Err(TableError::InvalidColumnSize(self.column_key(id).clone()));
+            }
+            Err(error) => panic!("invalid local header schema: {error}"),
         }
-        path.pop();
+        self.header_labels = labels;
+        self.geometry_changed(true);
         Ok(())
     }
-    let mut paths = HashMap::new();
-    let mut keys = HashSet::new();
-    let mut path = Vec::new();
-    for group in groups {
-        visit(group, &exists, &mut keys, &mut paths, &mut path)?;
-    }
-    Ok(paths)
-}
 
-pub(crate) fn retain_leaves(groups: &mut Vec<ColumnGroup>, exists: &impl Fn(&str) -> bool) {
-    groups.retain_mut(|group| retain_group(group, exists));
-}
-
-fn retain_group(group: &mut ColumnGroup, exists: &impl Fn(&str) -> bool) -> bool {
-    group.children.retain_mut(|child| match child {
-        ColumnGroupChild::Leaf(key) => exists(key),
-        ColumnGroupChild::Group(group) => retain_group(group, exists),
-    });
-    !group.children.is_empty()
-}
-
-/// Rebuilt on topology changes only. A group spanning disjoint runs or pin regions
-/// gets one span per run. Shallow leaves span all remaining header rows.
-pub(crate) fn header_spans<'a>(
-    leaves: impl Iterator<Item = (&'a ColumnKey, ColumnPin)> + Clone,
-    paths: &HashMap<&str, Vec<&ColumnGroup>>,
-) -> Vec<Vec<HeaderSpan>> {
-    let depth = leaves
-        .clone()
-        .map(|(key, _)| paths.get(key.as_str()).map_or(1, |path| path.len() + 1))
-        .max()
-        .unwrap_or(0);
-    let mut rows = vec![Vec::<HeaderSpan>::new(); depth];
-    for (index, (key, pin)) in leaves.enumerate() {
-        let path = paths.get(key.as_str()).map_or(&[][..], Vec::as_slice);
-        for (level, spans) in rows.iter_mut().enumerate() {
-            let (kind, row_span) = if let Some(group) = path.get(level) {
-                (
-                    HeaderKind::Group {
-                        key: group.key.clone(),
-                        label: group.label.clone(),
-                    },
-                    1,
-                )
-            } else if level == path.len() {
-                (HeaderKind::Leaf(key.clone()), depth - level)
-            } else {
-                (HeaderKind::Placeholder(key.clone()), 0)
-            };
-            if let Some(last) = spans.last_mut()
-                && last.pin == pin
-                && last.kind == kind
-                && matches!(&kind, HeaderKind::Group { .. })
-            {
-                last.columns.end += 1;
-            } else {
-                spans.push(HeaderSpan {
-                    kind,
-                    pin,
-                    columns: index..index + 1,
-                    row_span,
-                });
+    pub(crate) fn header_kind(&self, kind: gridloom_core::HeaderKind) -> HeaderKind {
+        match kind {
+            gridloom_core::HeaderKind::Group(id) => {
+                let (key, label) = &self.header_labels[id.0 as usize];
+                HeaderKind::Group {
+                    key: key.clone(),
+                    label: label.clone(),
+                }
+            }
+            gridloom_core::HeaderKind::Leaf(id) => HeaderKind::Leaf(self.column_key(id).clone()),
+            gridloom_core::HeaderKind::Placeholder(id) => {
+                HeaderKind::Placeholder(self.column_key(id).clone())
             }
         }
     }
-    rows
+
+    fn column_key(&self, id: ColId) -> &ColumnKey {
+        self.fields
+            .key(gridloom_core::FieldId(id.0))
+            .expect("registered column field")
+    }
+}
+
+fn encode_group<'a>(
+    group: &'a ColumnGroup,
+    labels: &mut Vec<(RowKey, RowKey)>,
+    ids: &mut HashMap<&'a str, HeaderId>,
+    leaf_id: &mut impl FnMut(&ColumnKey) -> Result<ColId, TableError>,
+) -> Result<gridloom_core::ColumnGroup, TableError> {
+    let id = *ids.entry(group.key.as_str()).or_insert_with(|| {
+        let id = HeaderId(labels.len() as u32);
+        labels.push((group.key.clone(), group.label.clone()));
+        id
+    });
+    let mut children = Vec::with_capacity(group.children.len());
+    for child in &group.children {
+        children.push(match child {
+            ColumnGroupChild::Leaf(key) => gridloom_core::ColumnGroupChild::Leaf(leaf_id(key)?),
+            ColumnGroupChild::Group(child) => {
+                gridloom_core::ColumnGroupChild::Group(encode_group(child, labels, ids, leaf_id)?)
+            }
+        });
+    }
+    Ok(gridloom_core::ColumnGroup { id, children })
 }

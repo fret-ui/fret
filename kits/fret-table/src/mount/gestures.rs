@@ -135,13 +135,7 @@ impl MountedTable {
             .slots()
             .filter(|(key, _)| key.column == *column)
             .collect();
-        resident.sort_by_key(|(key, _)| {
-            self.table
-                .order
-                .positions
-                .get(&key.row)
-                .map(|&(index, _)| index)
-        });
+        resident.sort_by_key(|(key, _)| self.table.data_index(&key.row));
         for (key, node) in resident {
             if let Some(occupant) = self.cells.slot_token(key).map(NodeSlotToken::occupant)
                 && occupant.is_live_in(tree)
@@ -161,15 +155,36 @@ impl MountedTable {
             .or_else(|| probes.first().cloned())
             .unwrap_or_else(|| crate::auto_fit::FitProbe::fallback(tree, divider));
         self.table.prepare_rows();
-        let rows = &self.table.order.selectable;
-        let count = rows.len().min(AUTO_FIT_SAMPLE_LIMIT);
+        let rows = self.table.projected_rows.as_slice();
+        let spans = self
+            .table
+            .engine
+            .prepared()
+            .and_then(gridloom_core::PreparedView::group_spans)
+            .and_then(|groups| groups.spans_by_depth().first())
+            .map_or(&[][..], Vec::as_slice);
+        let data_count = rows.len() - spans.len();
+        let count = data_count.min(AUTO_FIT_SAMPLE_LIMIT);
         for sample in 0..count {
             let index = if count == 1 {
                 0
             } else {
-                sample * (rows.len() - 1) / (count - 1)
+                sample * (data_count - 1) / (count - 1)
             };
-            let key = &rows[index];
+            // Find the number of group headers preceding this data-only ordinal.
+            let mut before = 0;
+            let mut end = spans.len();
+            while before < end {
+                let middle = before + (end - before) / 2;
+                if spans[middle].start_rank.0 as usize - middle <= index {
+                    before = middle + 1;
+                } else {
+                    end = middle;
+                }
+            }
+            let TableRowKey::Data(key) = &rows[index + before].key else {
+                unreachable!("data ordinal")
+            };
             if !seen.contains(key)
                 && let Some(value) = self.table.row(key).and_then(|row| row.cell(column))
             {
@@ -493,7 +508,7 @@ impl MountedTable {
             target: target.key.clone(),
             zone,
         };
-        self.table.columns.relative_move_indices(&movement)?;
+        self.table.relative_move_indices(&movement)?;
         Some(ColumnDropSlot {
             movement,
             pin,

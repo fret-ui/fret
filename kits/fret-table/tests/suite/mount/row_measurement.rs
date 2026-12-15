@@ -219,3 +219,33 @@ fn mounted_navigation_and_same_offset_user_scroll_precede_height_compensation() 
     layout_and_settle(&mut ui.tree, table);
     assert_eq!(table.take_scroll_offsets_in(&ui.tree), None);
 }
+
+#[test]
+fn fractional_viewport_width_preserves_mounted_row_measurements_across_frames() {
+    let mut ui = Fixture::new();
+    let table = ui.tables.get_mut(ui.id).unwrap();
+    table.table.set_row_height(20.0);
+    table.table.set_measure_row_heights(true);
+    table
+        .table
+        .set_rows(["a", "b"].map(Row::new).into())
+        .unwrap();
+    let request = WindowRequest {
+        viewport: [100.1, 60.0],
+        scroll: [0.0, 0.0],
+        overscan: [0, 0],
+        ..Default::default()
+    };
+    let first = table.window(&ui.tree, request);
+    reconcile(&mut ui.tree, table, &first);
+    layout_and_settle(&mut ui.tree, table);
+    let token = table.row_measurement_token(&row("a")).unwrap();
+    assert!(table.report_row_height(&ui.tree, token.clone(), 45.0));
+
+    // Repeated frames at the same fractional width (100.1) must keep the measured 45px height!
+    let second = table.window(&ui.tree, request);
+    assert_eq!(second.content_size[1], 65.0);
+    let third = table.window(&ui.tree, request);
+    assert_eq!(third.content_size[1], 65.0);
+    assert_eq!(table.row_measurement_token(&row("a")), Some(token));
+}

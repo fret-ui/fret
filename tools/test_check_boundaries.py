@@ -708,6 +708,27 @@ class BoundaryReportTests(unittest.TestCase):
         self.assertIn("disallowed internal dependencies ['fret-base']", stderr)
         self.assertIn("forbidden external dependencies ['winit']", stderr)
 
+    def test_gridloom_core_is_allowed_only_with_no_runtime_features(self):
+        for options, expected_status in (
+            ({"uses_default_features": False, "features": []}, 0),
+            ({}, 1),
+            ({"uses_default_features": True}, 1),
+            ({"uses_default_features": False, "features": ["std"]}, 1),
+        ):
+            with self.subTest(options=options):
+                edge = {"name": "gridloom-core", "rename": "grid", "target": "cfg(windows)", **options}
+                status, _, stderr, _ = self.report(dependencies={"fret-table": [edge]})
+                self.assertEqual(status, expected_status, stderr)
+                self.assertEqual(
+                    "fret-table: gridloom-core must use its feature-free headless build" in stderr,
+                    expected_status == 1,
+                )
+
+    def test_fret_table_rejects_the_gridloom_facade(self):
+        status, _, stderr, _ = self.report(dependencies={"fret-table": [{"name": "gridloom"}]})
+        self.assertEqual(status, 1)
+        self.assertIn("fret-table: forbidden external dependencies ['gridloom']", stderr)
+
     def test_aliased_target_dockspace_edges_are_restricted_for_every_kind(self):
         for kind in (None, "build", "dev"):
             with self.subTest(kind=kind):

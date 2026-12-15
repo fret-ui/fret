@@ -18,7 +18,7 @@ use std::{
     time::Duration,
 };
 
-use fret_base::{NodePool, NodeSlotToken, PoolChange, ScrollAlign, Typeahead, VirtualFocus};
+use fret_base::{NodePool, NodeSlotToken, PoolChange, Typeahead, VirtualFocus};
 use fret_core::{
     InputDeviceId, InputEvent, InputResponse, Modifiers, NodeId, NodeKind, NodeStyle, OccupantId,
     PointerButton, PointerFilter, PointerId, PseudoState, SeatId, SeatStamp, TransactionId,
@@ -43,7 +43,7 @@ use fret_data::{
 use crate::{
     CellKey, ColumnKey, ColumnPin, DEFAULT_ROW_HEIGHT, RowKey, SelectionOp, SortDirection, Table,
     TableRowKey, TableRowMove, TableWindow, VisibleColumn, VisibleRow, WindowRequest,
-    columns::center_x, finite, row_geometry::leading_group_height, seed_anchor, selection_op,
+    columns::center_x, finite, rows::data_keys, seed_anchor, selection_op,
 };
 
 const ROW_HEIGHT_PROP: &str = "row_height";
@@ -113,7 +113,7 @@ impl Tables {
                 table.last_resize_click = None;
                 table.auto_fit = None;
                 table.resident_measurements = None;
-                table.table.rebuild_axis |= table.table.row_measurements.invalidate_content();
+                table.table.invalidate_row_measurements();
                 table.table.geometry_changed(true);
                 let divider = table
                     .rollback_resize()
@@ -492,11 +492,7 @@ impl MountedTable {
     /// takes precedence over reading-anchor compensation. Feed `TableWindow::scroll`
     /// back to the table's scroll owner and reconcile the returned window.
     pub fn window(&mut self, tree: &UiTree, request: WindowRequest<'_>) -> TableWindow {
-        let explicit = self
-            .table
-            .row_reading
-            .as_ref()
-            .is_some_and(|reading| !reading.matches_scroll(finite(request.scroll[1])));
+        let explicit = self.table.scroll_was_requested(finite(request.scroll[1]));
         self.plan_window(tree, request, explicit)
     }
 
@@ -513,7 +509,9 @@ impl MountedTable {
         explicit: bool,
     ) -> TableWindow {
         self.sync_direction(tree);
-        let size = request.viewport.map(|size| finite(size).max(0.0));
+        let size = request
+            .viewport
+            .map(|size| crate::viewport::normalize_viewport_extent(size).1);
         self.table.update_measurement_width(size[0]);
         self.measure_resident_rows(tree);
         if explicit {
@@ -880,7 +878,7 @@ impl MountedTable {
         }
         self.disabled_rows.retain(|key| match key {
             TableRowKey::Data(key) => self.table.raw.get(key).is_some(),
-            TableRowKey::Group { column, .. } => self.table.group_by.as_ref() == Some(column),
+            TableRowKey::Group { column, .. } => self.table.group_column() == Some(column),
         });
         self.disabled_cells.retain(|key| {
             self.table.raw.get(&key.row).is_some() && self.table.columns.get(&key.column).is_some()
@@ -901,7 +899,7 @@ impl MountedTable {
         self.validate_focus_requests(tree);
         self.focus.cancel(seat);
         self.focus_ready.remove(&seat);
-        if self.table.order.index(&key).is_none() {
+        if self.table.row_index(&key).is_none() {
             return false;
         }
         if !self.row_eligible(tree, surface, seat, &key, Interaction::Activate) {
@@ -964,11 +962,11 @@ impl MountedTable {
                 }
                 let target = self.focused_item(tree, seat)?;
                 if let FocusTarget::Cell(key) = &target
-                    && self.table.columns.rank(&key.column).is_none()
+                    && self.table.column_view().rank(&key.column).is_none()
                 {
                     return None;
                 }
-                self.table.order.index(&target.row())?;
+                self.table.row_index(&target.row())?;
                 self.focus_rect(window, &target).is_none().then_some((
                     seat,
                     target,
@@ -989,10 +987,10 @@ impl MountedTable {
             self.focus_revision = self.table.focus_revision;
         }
         self.focus.retain(|request| {
-            self.table.order.index(&request.key.target.row()).is_some()
+            self.table.row_index(&request.key.target.row()).is_some()
                 && match &request.key.target {
                     FocusTarget::Row(_) => true,
-                    FocusTarget::Cell(key) => self.table.columns.rank(&key.column).is_some(),
+                    FocusTarget::Cell(key) => self.table.column_view().rank(&key.column).is_some(),
                 }
         });
     }
@@ -1105,7 +1103,7 @@ impl MountedTable {
 
     fn focus_rect(&self, window: &TableWindow, target: &FocusTarget) -> Option<[f64; 4]> {
         let key = target.row();
-        let index = self.table.order.index(&key)?;
+        let index = self.table.row_index(&key)?;
         let slot = window
             .rows
             .binary_search_by_key(&index, |row| row.index)
@@ -1122,7 +1120,7 @@ impl MountedTable {
         let (x, width) = match target {
             FocusTarget::Row(_) => (0.0, window.viewport[0]),
             FocusTarget::Cell(key) => {
-                let rank = self.table.columns.rank(&key.column)?;
+                let rank = self.table.column_view().rank(&key.column)?;
                 let slot = window
                     .columns
                     .binary_search_by_key(&rank, |column| column.index)
@@ -1346,7 +1344,7 @@ impl MountedTable {
         {
             return false;
         }
-        let Some(current) = self.table.order.index(&key) else {
+        let Some(current) = self.table.row_index(&key) else {
             return false;
         };
         if let Some(text) = Typeahead::input_text(event, false)
@@ -1363,7 +1361,7 @@ impl MountedTable {
                 let table = &self.table;
                 let slots = &self.rows;
                 let disabled_rows = &self.disabled_rows;
-                let rows = &table.order.rows;
+                let rows = &table.projected_rows;
                 let access = TableInteraction {
                     tree,
                     root: self.root,
@@ -1421,7 +1419,7 @@ impl MountedTable {
         if modifiers.alt || modifiers.shortcut() && !primary {
             return false;
         }
-        let last = self.table.order.rows.len() - 1;
+        let last = self.table.projected_rows.len() - 1;
         let (start, forward) = match code {
             KeyCode::Arrow(NavDirection::Up) => (current.saturating_sub(1), false),
             KeyCode::Arrow(NavDirection::Down) => ((current + 1).min(last), true),
@@ -1445,7 +1443,7 @@ impl MountedTable {
                         selection_op(modifiers.shift, primary),
                     ),
                     TableRowKey::Group { .. } => {
-                        let expanded = self.table.order.rows[current].expanded;
+                        let expanded = self.table.projected_rows[current].expanded;
                         self.table.set_expanded(key, !expanded)
                     }
                 };
@@ -1458,7 +1456,7 @@ impl MountedTable {
         } else {
             NavDirection::Up
         };
-        let rows = &self.table.order.rows;
+        let rows = &self.table.projected_rows;
         let candidates = if forward {
             &rows[start..]
         } else {
@@ -1538,10 +1536,10 @@ impl MountedTable {
         }
         match direction {
             NavDirection::Left | NavDirection::Right => {
-                let Some(rank) = self.table.columns.rank(&key.column) else {
+                let Some(rank) = self.table.column_view().rank(&key.column) else {
                     return false;
                 };
-                let columns = &self.table.columns;
+                let columns = self.table.column_view();
                 let candidates = columns.navigation_candidates(
                     rank,
                     direction == NavDirection::Right,
@@ -1568,8 +1566,7 @@ impl MountedTable {
                 key.column = column;
             }
             NavDirection::Up | NavDirection::Down => {
-                let Some(&(projected_index, data_index)) = self.table.order.positions.get(&key.row)
-                else {
+                let Some(projected_index) = self.table.data_index(&key.row) else {
                     return false;
                 };
                 let forward = direction == NavDirection::Down;
@@ -1597,7 +1594,7 @@ impl MountedTable {
                     ) else {
                         return false;
                     };
-                    let rows = &self.table.order.rows;
+                    let rows = &self.table.projected_rows;
                     let Some(last) = rows.len().checked_sub(1) else {
                         return false;
                     };
@@ -1607,22 +1604,15 @@ impl MountedTable {
                     } else {
                         &rows[..=next]
                     };
-                    navigate_indexed(
-                        candidates.iter().filter_map(|row| match &row.key {
-                            TableRowKey::Data(key) => Some(key),
-                            TableRowKey::Group { .. } => None,
-                        }),
-                        eligible,
-                        direction,
-                    )
+                    navigate_indexed(data_keys(candidates), eligible, direction)
                 } else {
-                    let rows = &self.table.order.selectable;
+                    let rows = &self.table.projected_rows;
                     let candidates = if forward {
-                        &rows[data_index + 1..]
+                        &rows[projected_index + 1..]
                     } else {
-                        &rows[..data_index]
+                        &rows[..projected_index]
                     };
-                    navigate_indexed(candidates.iter(), eligible, direction)
+                    navigate_indexed(data_keys(candidates), eligible, direction)
                 };
                 if let Some(row) = next {
                     key.row = row;
@@ -1634,7 +1624,7 @@ impl MountedTable {
         }
         if !self
             .table
-            .columns
+            .column_view()
             .can_reveal(&key.column, window.viewport[0])
             || !access.allows(
                 &self.cells,
@@ -1666,7 +1656,7 @@ impl MountedTable {
             return false;
         };
         let key = TableRowKey::Data(source.clone());
-        let Some(index) = self.table.order.index(&key) else {
+        let Some(index) = self.table.row_index(&key) else {
             return false;
         };
         if !self.row_eligible(tree, surface, seat, &key, Interaction::Edit)
@@ -1680,7 +1670,7 @@ impl MountedTable {
             DropZone::Before
         };
         let source_parent = self.table.row(&source).and_then(|row| row.parent.as_ref());
-        let rows = &self.table.order.rows;
+        let rows = &self.table.projected_rows;
         let sibling = |row: &crate::TableRow| match &row.key {
             TableRowKey::Data(key)
                 if self
@@ -1748,49 +1738,36 @@ impl MountedTable {
         if self.scroll_requests.is_empty() {
             return None;
         }
-        self.table.update_row_axis();
-        let axis = self.table.row_axis.as_ref()?;
         while let Some((seat, _)) = self.scroll_requests.pop() {
             let request = self.focus.get(seat)?;
             let key = request.key.target.row();
-            let index = self.table.order.index(&key)?;
-            // Data rows reveal relative to the sticky header's trailing edge, even
-            // when the currently visible header is being pushed out by the next one.
-            let inset = if sticky_groups && matches!(key, TableRowKey::Data(_)) {
-                leading_group_height(axis, &self.table.order, index).min(viewport[1])
-            } else {
-                0.0
-            };
-            let reveal = |offset, viewport, insets| match tree {
-                Some(tree) => {
-                    request.reveal_with_insets(tree, axis, index, offset, viewport, insets)
-                }
-                None => axis.scroll_to_index_with_insets(
-                    index,
-                    ScrollAlign::Nearest,
-                    offset,
-                    viewport,
-                    insets,
-                ),
-            };
-            if (viewport[1] - inset).max(0.0) == 0.0 {
-                continue;
-            }
-            let Some(y) = reveal(scroll[1], viewport[1], [inset, 0.0]) else {
+            let index = self.table.row_index(&key)?;
+            let Some(y) = self.table.reveal_row(
+                index,
+                scroll[1],
+                viewport[1],
+                sticky_groups && matches!(key, TableRowKey::Data(_)),
+            ) else {
                 continue;
             };
             let x = match &request.key.target {
                 FocusTarget::Row(_) => scroll[0],
                 FocusTarget::Cell(key) => {
-                    if !self.table.columns.can_reveal(&key.column, viewport[0]) {
+                    if !self
+                        .table
+                        .column_view()
+                        .can_reveal(&key.column, viewport[0])
+                    {
                         continue;
                     }
                     self.table
-                        .columns
+                        .column_view()
                         .reveal(&key.column, scroll[0], viewport[0])
                 }
             };
-            self.table.row_reading = None;
+            self.table.last_scroll_x = None;
+            self.table.last_scroll_y = None;
+            self.table.last_at_tail = false;
             return Some([x, y]);
         }
         None
@@ -1856,7 +1833,7 @@ impl MountedTable {
             return false;
         };
         self.table.prepare_rows();
-        if !within(tree, request.target, self.root) || self.table.order.index(&key).is_none() {
+        if !within(tree, request.target, self.root) || self.table.row_index(&key).is_none() {
             return false;
         }
         match (request.action, key) {
@@ -2096,7 +2073,8 @@ impl MountedTable {
                 .and_then(|key| self.table.column(key))
                 .map(|definition| definition.key.clone());
             let rank = if keyed {
-                key.as_ref().and_then(|key| self.table.columns.rank(key))
+                key.as_ref()
+                    .and_then(|key| self.table.column_view().rank(key))
             } else {
                 Some(index)
             };
@@ -2262,14 +2240,14 @@ impl MountedTable {
             else {
                 continue;
             };
-            let Some(&(index, _)) = self.table.order.positions.get(&key.row) else {
+            let Some(index) = self.table.data_index(&key.row) else {
                 continue;
             };
             let natural_row = window
                 .rows
                 .binary_search_by_key(&index, |row| row.index)
                 .ok();
-            let Some(rank) = self.table.columns.rank(&key.column) else {
+            let Some(rank) = self.table.column_view().rank(&key.column) else {
                 continue;
             };
             let natural_column = columns.binary_search_by_key(&rank, |col| col.index).ok();
@@ -2282,7 +2260,7 @@ impl MountedTable {
             let column = natural_column
                 .map(|index| columns[index].clone())
                 .or_else(|| {
-                    self.table.columns.offscreen_column(
+                    self.table.column_view().offscreen_column(
                         &key.column,
                         &window.center_clip,
                         window.scroll[0],

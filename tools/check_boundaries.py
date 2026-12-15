@@ -225,9 +225,12 @@ ALLOWED_EXTERNAL_DEPS = {
     "fret-driver": {"pollster", "raw-window-handle", "thiserror", "web-time", "wgpu"},
     "fret-graph": {"jellyflow", "rustc-hash", "smallvec", "smol_str", "thiserror"},
     "fret-lsp": {"dunce", "serde_json", "tempfile", "tokio", "tower-lsp-server"},
+    "fret-table": {"gridloom-core", "serde", "thiserror"},
     "fret-tooling": {"serde", "serde_json", "sha2", "thiserror", "toml"},
     "fret-wgpu": {"bytemuck", "etagere", "rustc-hash", "swash", "thiserror", "vello_gpu", "wgpu"},
 }
+
+FEATURE_FREE_HEADLESS_DEPS = {"fret-graph": "jellyflow", "fret-table": "gridloom-core"}
 
 DOCKSPACE_OWNERS = {Path("crates/fret-host/Cargo.toml"), Path("kits/fret-dockspace/Cargo.toml")}
 BANNED_PACKAGES = {"chrono", "fret-dock"}
@@ -992,11 +995,12 @@ def check_workspace(cargo: CargoQueries, manifest: str, allowed: dict[str, set[s
             errors.append(
                 f"{name}: forbidden external dependencies {sorted(disallowed_external)}"
             )
-        if name == "fret-graph" and any(
-            dep["name"] == "jellyflow" and (dep.get("uses_default_features", True) or dep.get("features"))
+        headless_dep = FEATURE_FREE_HEADLESS_DEPS.get(name)
+        if headless_dep is not None and any(
+            dep["name"] == headless_dep and (dep.get("uses_default_features", True) or dep.get("features"))
             for dep in pkg["dependencies"] if dep.get("kind") != "dev"
         ):
-            errors.append("fret-graph: jellyflow must use its feature-free headless build")
+            errors.append(f"{name}: {headless_dep} must use its feature-free headless build")
         if name == "fret-driver":
             chain = resolved_dependency_chain(
                 meta, name, set(), DRIVER_FORBIDDEN_FAMILIES, include_root_dev=True,

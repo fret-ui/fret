@@ -4,7 +4,7 @@ use fret_core::UiTree;
 use super::MountedTable;
 use crate::{
     TableRowKey, TableWindow,
-    row_geometry::{MeasurementRevision, MeasurementSource},
+    measurements::{MeasurementRevision, MeasurementSource},
 };
 
 /// Identity and layout inputs captured for a deferred natural row-height report.

@@ -481,6 +481,7 @@ dependencies = [
  "fret-base",
  "fret-core",
  "fret-data",
+ "gridloom-core",
  "serde",
  "thiserror",
 ]
@@ -572,6 +573,12 @@ dependencies = [
  "libc",
  "r-efi",
 ]
+
+[[package]]
+name = "gridloom-core"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0093d365bd7364a8be7e45d5a16140c22187f07f28f45ccb5bd2c47b55981ec2"
 
 [[package]]
 name = "harfrust"
