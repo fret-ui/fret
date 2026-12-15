@@ -3,7 +3,7 @@ use dockspace::{
     ExternalKey, ItemId, ItemKeyMap, RootId, SolvedFloating, SurfaceId, UnknownKeyPolicy,
 };
 use fret_dockspace::SolvedSurface;
-use fret_host::{SurfaceId as PaneId, session::HostSession};
+use fret_host::{AppHost, SurfaceId as PaneId};
 
 use super::{CONSOLE, PREVIEW, Result, SCENE};
 
@@ -34,10 +34,10 @@ impl PaneItems {
     }
 }
 
-pub(super) fn install_workspace(
-    host: &mut HostSession,
+pub(super) fn with_workspace(
+    host: AppHost,
     snapshot: Option<&[u8]>,
-) -> Result<PaneItems> {
+) -> Result<(AppHost, PaneItems)> {
     let (mut keys, restored) = if let Some(json) = snapshot {
         let (dock, keys) = read_document(json)?;
         let scene = keys
@@ -62,17 +62,18 @@ pub(super) fn install_workspace(
             ),
         )])?,
     };
-    host.set_dockspace_document(
-        layout,
-        keys,
-        [
-            (items.scene, SCENE),
-            (items.console, CONSOLE),
-            (items.preview, PREVIEW),
-        ],
-    )?;
-    host.set_dock_chrome(None, Default::default())?;
-    Ok(items)
+    let host = host
+        .with_dockspace_document(
+            layout,
+            keys,
+            [
+                (items.scene, SCENE),
+                (items.console, CONSOLE),
+                (items.preview, PREVIEW),
+            ],
+        )
+        .with_dock_chrome(None, Default::default());
+    Ok((host, items))
 }
 
 pub(super) fn read_document(json: &[u8]) -> Result<(Dockspace, ItemKeyMap)> {

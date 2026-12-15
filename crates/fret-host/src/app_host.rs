@@ -1,11 +1,13 @@
 use std::fmt;
 
+use dockspace::{DockLayout, ItemId, ItemKeyMap};
+use fret_core::text::TextLayoutCache;
 use fret_data::frame::PublishedAction;
 
-use crate::session::HostedSurface;
+use crate::session::{DockChromeTheme, DockMetrics, HostedSurface};
 use crate::{
-    FontPolicy, HostApp, HostCommand, HostConfig, HostError, HostSession, PresentGear, SurfaceId,
-    TextureUploads,
+    ClipboardService, FontPolicy, HostApp, HostCommand, HostConfig, HostError, HostSession,
+    PresentGear, SurfaceId, TextureUploadError, TextureUploads,
 };
 #[cfg(feature = "backend-wgpu")]
 use crate::{RenderSlotContext, RenderSlots};
@@ -14,8 +16,10 @@ use crate::{RenderSlotContext, RenderSlots};
 pub struct ActionContext<'a> {
     pub surface: SurfaceId,
     pub ui: &'a mut HostedSurface,
-    pub(crate) textures: &'a mut TextureUploads,
-    pub(crate) commands: &'a mut Vec<HostCommand>,
+    textures: &'a mut TextureUploads,
+    clipboard: &'a mut ClipboardService,
+    text: &'a mut TextLayoutCache,
+    commands: &'a mut Vec<HostCommand>,
 }
 
 impl fmt::Debug for ActionContext<'_> {
@@ -26,10 +30,38 @@ impl fmt::Debug for ActionContext<'_> {
     }
 }
 
-impl ActionContext<'_> {
+impl<'a> ActionContext<'a> {
+    pub(crate) fn new(
+        surface: SurfaceId,
+        ui: &'a mut HostedSurface,
+        textures: &'a mut TextureUploads,
+        clipboard: &'a mut ClipboardService,
+        text: &'a mut TextLayoutCache,
+        commands: &'a mut Vec<HostCommand>,
+    ) -> Self {
+        Self {
+            surface,
+            ui,
+            textures,
+            clipboard,
+            text,
+            commands,
+        }
+    }
+
     /// Updates shared pixel resources before the next presentation.
     pub fn textures(&mut self) -> &mut TextureUploads {
         self.textures
+    }
+
+    /// Borrows the session clipboard used for input routing and native copy/paste.
+    pub fn clipboard(&mut self) -> &mut ClipboardService {
+        self.clipboard
+    }
+
+    /// Borrows the session text cache shared by all panes.
+    pub fn text(&mut self) -> &mut TextLayoutCache {
+        self.text
     }
 
     pub fn command(&mut self, command: HostCommand) {
@@ -38,6 +70,16 @@ impl ActionContext<'_> {
 }
 
 pub(crate) type ActionHandler = Box<dyn FnMut(&mut ActionContext<'_>, &PublishedAction)>;
+type TextureSetup = Box<dyn FnOnce(&mut TextureUploads) -> Result<(), TextureUploadError>>;
+
+enum DockSetup {
+    Layout(DockLayout),
+    Document {
+        layout: DockLayout,
+        keys: ItemKeyMap,
+        panes: Vec<(ItemId, SurfaceId)>,
+    },
+}
 
 /// Entry point for a standalone Fret application.
 ///
@@ -63,13 +105,16 @@ pub struct AppHost {
     primary: Box<HostedSurface>,
     #[cfg(feature = "backend-wgpu")]
     gpu: Option<crate::session::SharedGpuConfig>,
-    dock: Option<dockspace::DockLayout>,
+    dock: Option<DockSetup>,
+    dock_chrome: Option<(Option<DockChromeTheme>, DockMetrics)>,
     tabs: Vec<(
         SurfaceId,
         Box<HostedSurface>,
         fret_core::behaviors::KeepLifecycle,
     )>,
     fonts: FontPolicy,
+    text: Option<Box<TextLayoutCache>>,
+    texture_setup: Option<TextureSetup>,
     driver: crate::HostSessionDriver,
     on_action: Option<ActionHandler>,
     #[cfg(feature = "backend-wgpu")]
@@ -94,8 +139,11 @@ impl AppHost {
             #[cfg(feature = "backend-wgpu")]
             gpu: None,
             dock: None,
+            dock_chrome: None,
             tabs: Vec::new(),
             fonts: FontPolicy::default(),
+            text: None,
+            texture_setup: None,
             driver: Default::default(),
             on_action: None,
             #[cfg(feature = "backend-wgpu")]
@@ -109,8 +157,34 @@ impl AppHost {
         self
     }
 
-    pub fn with_dockspace(mut self, layout: dockspace::DockLayout) -> Self {
-        self.dock = Some(layout);
+    pub fn with_dockspace(mut self, layout: DockLayout) -> Self {
+        self.dock = Some(DockSetup::Layout(layout));
+        self
+    }
+
+    /// Installs a dockspace with stable external pane keys for workspace snapshots.
+    /// Bindings may refer to panes registered with [`Self::with_tab`].
+    pub fn with_dockspace_document(
+        mut self,
+        layout: DockLayout,
+        keys: ItemKeyMap,
+        panes: impl IntoIterator<Item = (ItemId, SurfaceId)>,
+    ) -> Self {
+        self.dock = Some(DockSetup::Document {
+            layout,
+            keys,
+            panes: panes.into_iter().collect(),
+        });
+        self
+    }
+
+    /// Configures metrics and an optional palette for the dockspace. `None` uses the native theme.
+    pub fn with_dock_chrome(
+        mut self,
+        theme: Option<DockChromeTheme>,
+        metrics: DockMetrics,
+    ) -> Self {
+        self.dock_chrome = Some((theme, metrics));
         self
     }
 
@@ -126,6 +200,22 @@ impl AppHost {
 
     pub fn with_fonts(mut self, policy: FontPolicy) -> Self {
         self.fonts = policy;
+        self
+    }
+
+    /// Installs the text cache already used to mount or lay out the application's surfaces.
+    /// The supplied cache sets the initial fonts in place of [`Self::with_fonts`].
+    pub fn with_text_cache(mut self, text: impl Into<Box<TextLayoutCache>>) -> Self {
+        self.text = Some(text.into());
+        self
+    }
+
+    /// Initializes the session's retained textures before the first frame.
+    pub fn with_textures(
+        mut self,
+        setup: impl FnOnce(&mut TextureUploads) -> Result<(), TextureUploadError> + 'static,
+    ) -> Self {
+        self.texture_setup = Some(Box::new(setup));
         self
     }
 
@@ -178,28 +268,55 @@ impl AppHost {
     }
 
     pub fn into_session(self) -> Result<HostSession, HostError> {
-        #[cfg(feature = "backend-wgpu")]
-        let mut shell = match self.gpu {
-            Some(gpu) => {
-                HostSession::with_gpu_and_fonts(self.config, self.primary, gpu, self.fonts)?
-            }
-            None => HostSession::new_with_fonts(self.config, self.primary, self.fonts),
-        };
-        #[cfg(not(feature = "backend-wgpu"))]
-        let mut shell = HostSession::new_with_fonts(self.config, self.primary, self.fonts);
-        for (id, ui, lifecycle) in self.tabs {
+        let Self {
+            config,
+            primary,
+            dock,
+            dock_chrome,
+            tabs,
+            fonts,
+            text,
+            texture_setup,
+            driver,
+            on_action,
+            #[cfg(feature = "backend-wgpu")]
+            gpu,
+            #[cfg(feature = "backend-wgpu")]
+            slots,
+        } = self;
+        let mut shell = HostSession::from_app(
+            config,
+            primary,
+            fonts,
+            text,
+            #[cfg(feature = "backend-wgpu")]
+            gpu,
+        )?;
+        for (id, ui, lifecycle) in tabs {
             if !shell.add_tab(id, ui, lifecycle) {
                 return Err(HostError::Dock);
             }
         }
-        if let Some(layout) = self.dock {
-            shell.set_dockspace(layout)?;
+        match dock {
+            Some(DockSetup::Layout(layout)) => shell.set_dockspace(layout)?,
+            Some(DockSetup::Document {
+                layout,
+                keys,
+                panes,
+            }) => shell.set_dockspace_document(layout, keys, panes)?,
+            None => {}
+        };
+        if let Some((theme, metrics)) = dock_chrome {
+            shell.set_dock_chrome(theme, metrics)?;
+        }
+        if let Some(setup) = texture_setup {
+            setup(shell.textures())?;
         }
         shell.install_app_hooks(
-            self.driver,
-            self.on_action,
+            driver,
+            on_action,
             #[cfg(feature = "backend-wgpu")]
-            self.slots,
+            slots,
         );
         Ok(shell)
     }
@@ -250,5 +367,50 @@ mod tests {
             });
             assert!(host.render_slots().has_active(&list));
         }
+    }
+
+    #[test]
+    fn workbench_builder_keeps_pane_keys_prepared_text_and_initial_uploads() {
+        let pane = || {
+            let mut tree = UiTree::new();
+            let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+            Box::new(HostedSurface::new(
+                tree,
+                Default::default(),
+                Default::default(),
+                root,
+            ))
+        };
+        let mut config = HostConfig::new("Workbench", 960, 600);
+        config.backend = crate::HostBackend::Cpu;
+        let console = SurfaceId(2);
+        let mut keys = ItemKeyMap::new();
+        let scene_item = keys.ensure_item("scene");
+        let console_item = keys.ensure_item("console");
+        let layout = DockLayout::single(dockspace::DockNode::tabs([scene_item, console_item]));
+        let text = TextLayoutCache::new();
+        let font_scope = text.font_scope();
+
+        let mut host = AppHost::new(config, pane())
+            .with_dockspace_document(
+                layout,
+                keys,
+                [(scene_item, SurfaceId::ROOT), (console_item, console)],
+            )
+            .with_dock_chrome(None, DockMetrics::default())
+            .with_tab(console, pane(), fret_core::behaviors::KeepLifecycle::Keep)
+            .with_text_cache(text)
+            .with_textures(|textures| {
+                textures.upload_rgba8(fret_render::TextureId(1), 1, 1, &[255; 4])?;
+                Ok(())
+            })
+            .into_session()
+            .unwrap();
+
+        assert!(host.surface_mut(console).is_some());
+        let snapshot = String::from_utf8(host.snapshot_workspace().unwrap()).unwrap();
+        assert!(snapshot.contains("\"scene\"") && snapshot.contains("\"console\""));
+        assert_eq!(host.text_cache_mut().font_scope(), font_scope);
+        assert_eq!(host.textures().revision(), 1);
     }
 }

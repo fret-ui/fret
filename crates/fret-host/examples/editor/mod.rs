@@ -20,7 +20,8 @@ use std::{
     collections::VecDeque,
     path::PathBuf,
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, mpsc},
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -44,10 +45,12 @@ use fret_data::patch::{CompiledModule, MountOptions, MountedBlueprint};
 use fret_data::{BlueprintError, DataStore, UiBlueprint};
 use fret_dockspace::SolvedSurface;
 use fret_host::session::{
-    ClipboardService, HostApp, HostCommand, HostConfig, HostEvent, HostEventProxy, HostSession,
-    HostedSurface, NativePopup, SharedGpuContext,
+    ClipboardService, HostApp, HostCommand, HostConfig, HostEvent, HostEventProxy, HostedSurface,
+    NativePopup, SharedGpuContext,
 };
-use fret_host::{CloseDecision, ClosePlan, CloseReason, HostWindowId, SurfaceId, SurfaceRole};
+use fret_host::{
+    AppHost, CloseDecision, ClosePlan, CloseReason, HostWindowId, SurfaceId, SurfaceRole,
+};
 use fret_inspector::MergeMode;
 use fret_inspector::TargetId;
 use fret_render::{Color, DrawList, Rect, UiSurface};
@@ -64,18 +67,6 @@ use studio::{Preview, Studio};
 use vector::CanvasEditors;
 
 pub(super) type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-
-fn with_workbench_stack(run: impl FnOnce() -> Result<()> + Send + 'static) -> Result<()> {
-    // Debug builds of the nested workbench blueprints need more than the default stack.
-    let thread = std::thread::Builder::new()
-        .name("editor-workbench".into())
-        .stack_size(8 * 1024 * 1024)
-        .spawn(move || run().map_err(|error| error.to_string()))?;
-    match thread.join() {
-        Ok(result) => Ok(result?),
-        Err(panic) => std::panic::resume_unwind(panic),
-    }
-}
 
 #[cfg(test)]
 fn ignored_escape_presses() -> [InputEvent; 2] {
@@ -261,6 +252,79 @@ struct Workspace {
 }
 
 impl Workspace {
+    // Finish mounting the main pane before the console and preview take their own setup frames.
+    #[inline(never)]
+    fn mount(
+        blueprint: UiBlueprint,
+        outliner: Arc<CompiledModule>,
+        inspector: UiBlueprint,
+        text: &mut TextLayoutCache,
+    ) -> Result<(Box<Self>, Box<HostedSurface>)> {
+        let document = Document::default();
+        let selected = vec![TargetId(0)];
+        let mut store = DataStore::new();
+        let command_icons = Studio::seed(&mut store, &blueprint)?;
+        palette::seed(&mut store);
+        AssetBrowser::seed(&mut store);
+        set_value(&mut store, "editor.devtools_open", false.into());
+        set_label(&mut store, "editor.selection_label", "1 selected");
+        let (mut primary, mut mount) = mount_surface(blueprint, "EditorWorkspace", store, text)?;
+        let viewport = find(&primary, "viewport")?;
+        primary.tree.set_texture_resource(
+            viewport,
+            TextureResource {
+                resolution: Some(TextureResolution::Ready(scene::TEXTURE)),
+                ..Default::default()
+            },
+        )?;
+        let outliner_parent = find(&primary, "outliner_mount")?;
+        let hierarchy = Hierarchy::mount(
+            &mut primary,
+            outliner_parent,
+            outliner,
+            &document.targets.objects,
+        )?;
+        let fields = find(&primary, "inspector_fields")?;
+        let inspector =
+            WorkbenchInspector::new(&mut primary, fields, inspector, &document, &selected)?;
+        let studio = Studio::new(&mut primary, &document, command_icons)?;
+        palette::register(&mut primary);
+        let diagnostics = Diagnostics::new(find(&primary, "devtools_mount")?);
+        let canvas = CanvasEditors::new(
+            find(&primary, "curve-plot")?,
+            find(&primary, "gradient-ramp")?,
+        );
+        let assets = AssetBrowser::new(
+            find(&primary, "assets-scroll")?,
+            find(&primary, "assets-listbox")?,
+            primary.root,
+        )?;
+        primary.flush_with_mount_deltas(text, [&mut mount], |_, _, _, _| {})?;
+        primary.layout(screen(SIZE), text)?;
+        let workspace = Box::new(Self {
+            mount,
+            hierarchy,
+            inspector,
+            document,
+            selected,
+            outliner_selection: None,
+            active: 0,
+            pending_rename: None,
+            close_decision: None,
+            preview_replays: VecDeque::new(),
+            refresh_after_preview_replay: false,
+            studio,
+            viewport,
+            camera: Camera::default(),
+            scene_dirty: true,
+            gpu: None,
+            diagnostics,
+            canvas,
+            assets,
+        });
+        Ok((workspace, primary))
+    }
+
     fn actions(
         &mut self,
         ui: &mut HostedSurface,
@@ -805,6 +869,48 @@ struct SmokeRun {
     saw_drag_preview: bool,
 }
 
+struct SmokeTimer {
+    cancel: mpsc::Sender<()>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl SmokeTimer {
+    fn start(delay: Duration, on_timeout: impl FnOnce() + Send + 'static) -> std::io::Result<Self> {
+        let (cancel, wait) = mpsc::channel();
+        let thread = thread::Builder::new()
+            .name("editor-smoke-timer".into())
+            .spawn(move || {
+                if wait.recv_timeout(delay) == Err(mpsc::RecvTimeoutError::Timeout) {
+                    on_timeout();
+                }
+            })?;
+        Ok(Self {
+            cancel,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for SmokeTimer {
+    fn drop(&mut self) {
+        let _ = self.cancel.send(());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[test]
+fn dropping_smoke_timer_cancels_and_joins_it() -> Result<()> {
+    let (expired, events) = mpsc::channel();
+    let timer = SmokeTimer::start(Duration::from_secs(90), move || {
+        let _ = expired.send(());
+    })?;
+    drop(timer);
+    assert_eq!(events.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    Ok(())
+}
+
 impl SmokeRun {
     fn new(mode: SmokeMode, console_root: NodeId, popup_fallback: Option<NodeId>) -> Self {
         Self {
@@ -846,7 +952,7 @@ fn smoke_popup_content(tree: &mut UiTree) -> NodeId {
 
 struct Editor {
     dock_metrics: fret_host::session::DockMetrics,
-    workspace: Workspace,
+    workspace: Box<Workspace>,
     console: Console,
     console_mount: MountedBlueprint,
     preview: Preview,
@@ -861,6 +967,7 @@ struct Editor {
     #[cfg(test)]
     close_events: Vec<HostEvent>,
     smoke: Option<SmokeRun>,
+    smoke_timer: Option<SmokeTimer>,
     popup_in_owner: bool,
     frame_started: Option<Instant>,
     frames: u64,
@@ -881,69 +988,8 @@ impl Editor {
             inspector,
             preview,
         } = load_editor_sources()?;
-        let document = Document::default();
-        let selected = vec![TargetId(0)];
-        let mut store = DataStore::new();
-        let command_icons = Studio::seed(&mut store, &blueprint)?;
-        palette::seed(&mut store);
-        AssetBrowser::seed(&mut store);
-        set_value(&mut store, "editor.devtools_open", false.into());
-        set_label(&mut store, "editor.selection_label", "1 selected");
-        let (mut primary, mut mount) =
-            mount_surface(blueprint.clone(), "EditorWorkspace", store, text)?;
-        let viewport = find(&primary, "viewport")?;
-        primary.tree.set_texture_resource(
-            viewport,
-            TextureResource {
-                resolution: Some(TextureResolution::Ready(scene::TEXTURE)),
-                ..Default::default()
-            },
-        )?;
-        let outliner_parent = find(&primary, "outliner_mount")?;
-        let hierarchy = Hierarchy::mount(
-            &mut primary,
-            outliner_parent,
-            outliner,
-            &document.targets.objects,
-        )?;
-        let fields = find(&primary, "inspector_fields")?;
-        let inspector =
-            WorkbenchInspector::new(&mut primary, fields, inspector, &document, &selected)?;
-        let studio = Studio::new(&mut primary, &document, command_icons)?;
-        palette::register(&mut primary);
-        let diagnostics = Diagnostics::new(find(&primary, "devtools_mount")?);
-        let canvas = CanvasEditors::new(
-            find(&primary, "curve-plot")?,
-            find(&primary, "gradient-ramp")?,
-        );
-        let assets = AssetBrowser::new(
-            find(&primary, "assets-scroll")?,
-            find(&primary, "assets-listbox")?,
-            primary.root,
-        )?;
-        primary.flush_with_mount_deltas(text, [&mut mount], |_, _, _, _| {})?;
-        primary.layout(screen(SIZE), text)?;
-        let workspace = Workspace {
-            mount,
-            hierarchy,
-            inspector,
-            document,
-            selected,
-            outliner_selection: None,
-            active: 0,
-            pending_rename: None,
-            close_decision: None,
-            preview_replays: VecDeque::new(),
-            refresh_after_preview_replay: false,
-            studio,
-            viewport,
-            camera: Camera::default(),
-            scene_dirty: true,
-            gpu: None,
-            diagnostics,
-            canvas,
-            assets,
-        };
+        let (workspace, mut primary) =
+            Workspace::mount(blueprint.clone(), outliner, inspector, text)?;
 
         let mut store = DataStore::new();
         Console::seed(&mut store);
@@ -988,6 +1034,7 @@ impl Editor {
             #[cfg(test)]
             close_events: Vec::new(),
             smoke: None,
+            smoke_timer: None,
             popup_in_owner: false,
             frame_started: None,
             frames: 0,
@@ -1256,7 +1303,7 @@ impl HostApp for Editor {
                     assets,
                     document,
                     ..
-                } = &mut self.workspace;
+                } = self.workspace.as_mut();
                 inspector.retire_closed_color(runtime.frame.tree, runtime.frame.store);
                 if !runtime.is_layout_feedback() {
                     report(assets.sync(
@@ -1300,10 +1347,10 @@ impl HostApp for Editor {
             } else {
                 20
             };
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_secs(seconds));
+            drop(self.smoke_timer.take());
+            self.smoke_timer = report(SmokeTimer::start(Duration::from_secs(seconds), move || {
                 let _ = proxy.send_event(HostEvent::Commands(vec![HostCommand::Exit]));
-            });
+            }));
         }
     }
 
@@ -1999,26 +2046,23 @@ pub(super) fn run() -> Result<()> {
         return Err(USAGE.into());
     }
     if let Some(dir) = reel_dir {
-        return with_workbench_stack(move || headless::capture_reel(&dir));
+        return headless::capture_reel(&dir);
     }
     if headless {
-        return with_workbench_stack(move || headless::run(enforce, dump_dir));
+        return headless::run(enforce, dump_dir);
     }
     let mut text = editor_fonts(true);
     let (mut editor, primary, mut console, preview) = Editor::new(&mut text)?;
     let popup_fallback =
         (mode == Some(SmokeMode::Commands)).then(|| smoke_popup_content(&mut console.tree));
     let console_root = console.root;
-    let mut host = HostSession::new(config("Fret Editor", SIZE), *primary);
-    *host.text_cache_mut() = text;
-    if !host.add_tab(CONSOLE, *console, KeepLifecycle::Keep) {
-        return Err("could not register the Console tab".into());
-    }
-    if !host.add_tab(PREVIEW, *preview, KeepLifecycle::Keep) {
-        return Err("could not register the Preview tab".into());
-    }
+    let host = AppHost::new(config("Fret Editor", SIZE), primary)
+        .with_text_cache(text)
+        .with_tab(CONSOLE, console, KeepLifecycle::Keep)
+        .with_tab(PREVIEW, preview, KeepLifecycle::Keep);
     let snapshot = workspace.map(std::fs::read).transpose()?;
-    editor.dock_items = Some(docking::install_workspace(&mut host, snapshot.as_deref())?);
+    let (host, items) = docking::with_workspace(host, snapshot.as_deref())?;
+    editor.dock_items = Some(items);
     let smoke = mode.map(|mode| SmokeRun::new(mode, console_root, popup_fallback));
     editor.smoke = smoke.clone();
     host.run(*editor)?;

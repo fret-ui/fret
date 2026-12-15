@@ -1,0 +1,659 @@
+use fret_core::input::{PointerLease, PointerRoute};
+use fret_data::frame::PublishedAction;
+
+use super::*;
+use crate::{
+    ColorEditTarget, DocumentEdit, EditHistory, HistorySink, InspectorSession, InspectorTargets,
+    ReflectedSink,
+};
+
+/// The nodes and open-state binding of an authored color popover.
+#[derive(Debug, Clone, Copy)]
+pub struct ColorPickerPopover {
+    trigger: NodeId,
+    panel: NodeId,
+    controls: NodeId,
+    open: PathId,
+}
+
+impl ColorPickerPopover {
+    pub fn new(trigger: NodeId, panel: NodeId, controls: NodeId, open: PathId) -> Self {
+        Self {
+            trigger,
+            panel,
+            controls,
+            open,
+        }
+    }
+
+    /// Finds the enclosing Studio popover and its mount-local open binding from its trigger.
+    pub fn studio(tree: &UiTree, mount: &MountedBlueprint, trigger: NodeId) -> Option<Self> {
+        let scope = successors(Some(trigger), |&node| tree.parent(node))
+            .find(|&node| tree.key(node) == Some("color-picker"))?;
+        let panel = tree.find_by_key(scope, "color-picker-panel")?;
+        let controls = tree.find_by_key(panel, "color-picker-controls")?;
+        let open = mount.write_binding(scope, "open")?.path;
+        Some(Self::new(trigger, panel, controls, open))
+    }
+
+    pub fn trigger(&self) -> NodeId {
+        self.trigger
+    }
+
+    pub fn panel(&self) -> NodeId {
+        self.panel
+    }
+}
+
+/// A color popover session for a store value (`PathId`) or a reflected inspector (`ColorEditTarget`).
+/// Retains palette preferences across openings and owns the outside press for host pixel sampling.
+#[derive(Debug)]
+pub struct ColorPickerSession<T = PathId> {
+    active: Option<OpenPicker<T>>,
+    previous: Option<ColorPicker>,
+    saved_swatches: Vec<Color>,
+    sampling: Option<(PointerLease, EyedropperRequest)>,
+}
+
+#[derive(Debug)]
+struct OpenPicker<T> {
+    controller: ColorPickerController,
+    popover: ColorPickerPopover,
+    trigger: OccupantId,
+    panel: OccupantId,
+    target: T,
+}
+
+impl<T> OpenPicker<T> {
+    fn belongs_to(&self, tree: &UiTree, store: &DataStore) -> bool {
+        self.controller.parts.tree == tree.id() && self.controller.parts.store == store.id()
+    }
+
+    fn is_current(&self, tree: &UiTree, store: &DataStore) -> bool {
+        self.controller.parts.live(tree, store)
+            && self.trigger.is_live_in(tree)
+            && self.panel.is_live_in(tree)
+            && tree.layers().contains(self.panel.node)
+            && !tree
+                .pseudo_state(self.panel.node)
+                .contains(PseudoState::EXITING)
+            && store.get(self.popover.open) == Some(&UiValue::Bool(true))
+    }
+}
+
+impl<T> Default for ColorPickerSession<T> {
+    fn default() -> Self {
+        Self {
+            active: None,
+            previous: None,
+            saved_swatches: Vec::new(),
+            sampling: None,
+        }
+    }
+}
+
+impl<T> ColorPickerSession<T> {
+    /// Seeds the palette on the first opening. Later openings reuse the user's palette.
+    pub fn with_saved_swatches(mut self, swatches: impl IntoIterator<Item = Color>) -> Self {
+        self.saved_swatches = swatches.into_iter().collect();
+        self
+    }
+
+    pub fn popover(&self) -> Option<&ColorPickerPopover> {
+        self.active.as_ref().map(|active| &active.popover)
+    }
+
+    pub fn controller(&self) -> Option<&ColorPickerController> {
+        self.active.as_ref().map(|active| &active.controller)
+    }
+
+    pub fn sampling_contact(&self) -> Option<(InputDeviceId, PointerId)> {
+        self.sampling.map(|(press, _)| press.contact())
+    }
+
+    fn attach(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &MountedBlueprint,
+        popover: ColorPickerPopover,
+        initial: (T, Color),
+    ) -> Result<(), ColorSkinError> {
+        if self.active.is_some() {
+            return Err(ColorSkinError::Attachment);
+        }
+        let (target, color) = initial;
+        let trigger = tree
+            .occupant_id(popover.trigger)
+            .ok_or(ColorSkinError::Attachment)?;
+        let panel = tree
+            .occupant_id(popover.panel)
+            .ok_or(ColorSkinError::Attachment)?;
+        let parts = ColorPickerParts::resolve(tree, store, mount, popover.controls)?;
+        validate_color(color)?;
+        let picker = if let Some(mut previous) = self.previous.take() {
+            if previous.linear() != color {
+                previous.replace_color(color)?;
+            }
+            previous
+        } else {
+            let mut picker = ColorPicker::new(color)?;
+            picker.set_saved_swatches(self.saved_swatches.iter().copied())?;
+            picker
+        };
+        let controller = ColorPickerController::bind_parts(tree, store, mount, parts, picker);
+        if let Err(error) = controller.publish_attachment(tree, store) {
+            self.previous = Some(controller.detach(tree));
+            return Err(error);
+        }
+        self.active = Some(OpenPicker {
+            controller,
+            popover,
+            trigger,
+            panel,
+            target,
+        });
+        Ok(())
+    }
+
+    fn take_active(&mut self, tree: &mut UiTree, store: &DataStore) -> Option<OpenPicker<T>> {
+        if !self.active.as_ref()?.belongs_to(tree, store) {
+            return None;
+        }
+        if let Some((press, _)) = self.sampling.take() {
+            press.release(tree);
+        }
+        self.active.take()
+    }
+
+    /// Claims a primary press outside the picker before Core's light-dismiss routing.
+    /// Returns true when a second press from the sampling contact must be consumed.
+    pub fn pre_dispatch(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &MountedBlueprint,
+        surface: NodeId,
+        device: InputDeviceId,
+        event: &InputEvent,
+    ) -> Result<bool, ColorSkinError> {
+        if self
+            .active
+            .as_ref()
+            .is_none_or(|active| !active.belongs_to(tree, store))
+        {
+            return Ok(false);
+        }
+        self.release_retired_sampling(tree);
+        if let Some((press, _)) = self.sampling {
+            if press.is_pointer_live(tree) && press.has_capture(tree) {
+                return Ok(
+                    matches!(*event, InputEvent::PointerDown { id, button: PointerButton::Primary, .. }
+                    if press.contact() == (device, id)),
+                );
+            }
+            self.finish_sampling(tree, store, None)?;
+        }
+        let Some(active) = self
+            .active
+            .as_ref()
+            .filter(|active| active.is_current(tree, store))
+        else {
+            return Ok(false);
+        };
+        let controller = &active.controller;
+        if let InputEvent::PointerDown {
+            id,
+            button: PointerButton::Primary,
+            point,
+        } = *event
+            && let Some(request) = controller.eyedropper_request()
+            && !tree.inspect_hit_test(surface, point).is_some_and(|hit| {
+                successors(Some(hit), |&node| tree.parent(node))
+                    .any(|node| node == controller.parts.root)
+            })
+            && tree
+                .controller_capture_token_for_device(device, id)
+                .is_none()
+            && let Some(target) = self.part(tree, mount, "close")
+        {
+            let route = PointerRoute::new(surface, tree.pointer_device_seat(device), device, event);
+            if let Some(mut press) =
+                PointerLease::new_pointer_with_button(tree, route, target, PointerButton::Primary)
+                && press.claim_pointer(tree, true)
+            {
+                self.sampling = Some((press, request));
+            }
+        }
+        Ok(false)
+    }
+
+    /// Routes the release to the host sampler, or forwards the input to the picker controls.
+    /// The sampler receives the surface point and picker root. It can decline unsupported hits.
+    pub fn handle_input(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        surface: NodeId,
+        event: &InputEvent,
+        response: &mut InputResponse,
+        sample: impl FnOnce(&UiTree, NodeId, [f32; 2]) -> Option<Color>,
+    ) -> Result<(), ColorSkinError> {
+        if self
+            .active
+            .as_ref()
+            .is_none_or(|active| !active.belongs_to(tree, store))
+        {
+            return Ok(());
+        }
+        if let Some((press, _)) = self.sampling {
+            let route = PointerRoute::new(surface, response.seat, response.pointer_device, event)
+                .with_composing(
+                    response.ime_owned
+                        || response.suppressed
+                        || matches!(event, InputEvent::KeyDown { repeat: true, .. }),
+                );
+            if let InputEvent::PointerUp {
+                id,
+                button: PointerButton::Primary,
+                point,
+            } = *event
+                && press.contact() == (response.pointer_device, id)
+            {
+                let color = self.controller().and_then(|controller| {
+                    (press.is_pointer_live(tree)
+                        && !response.suppressed
+                        && response.target == Some(press.owner().node)
+                        && tree
+                            .pointer_capture_for_device(press.device(), press.pointer())
+                            .is_none())
+                    .then(|| sample(tree, controller.parts.root, point))
+                    .flatten()
+                });
+                self.finish_sampling(tree, store, color)?;
+                response.consumed = true;
+                return Ok(());
+            }
+            if (!matches!(event, InputEvent::PointerLeave { .. }) && press.matches_cancel(route))
+                || !press.is_pointer_live(tree)
+                || !press.has_capture(tree)
+            {
+                self.finish_sampling(tree, store, None)?;
+            } else if event
+                .pointer_id()
+                .is_some_and(|id| press.contact() == (response.pointer_device, id))
+            {
+                response.consumed = true;
+                return Ok(());
+            }
+        }
+        if let Some(active) = &mut self.active {
+            active
+                .controller
+                .handle_input(tree, store, surface, event, response)?;
+        }
+        Ok(())
+    }
+
+    fn finish_sampling(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        color: Option<Color>,
+    ) -> Result<(), ColorSkinError> {
+        if let Some((press, request)) = self.sampling.take() {
+            press.release(tree);
+            if let Some(active) = &mut self.active {
+                active
+                    .controller
+                    .resolve_eyedropper(tree, store, request, color)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn release_retired_sampling(&mut self, tree: &mut UiTree) {
+        if let Some((press, request)) = self.sampling
+            && self
+                .controller()
+                .and_then(ColorPickerController::eyedropper_request)
+                != Some(request)
+        {
+            self.sampling = None;
+            press.release(tree);
+        }
+    }
+
+    /// Finds a part within the current picker. Only used on discrete operations such as sampling.
+    pub fn part(&self, tree: &UiTree, mount: &MountedBlueprint, name: &str) -> Option<NodeId> {
+        let root = self.controller()?.parts.root;
+        mount.live_nodes().find(|&node| {
+            mount.part(node) == Some(name)
+                && successors(Some(node), |&node| tree.parent(node)).any(|node| node == root)
+        })
+    }
+
+    pub fn dispatch_semantic(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        surface: NodeId,
+        request: SemanticActionRequest,
+    ) -> Result<bool, ColorSkinError> {
+        match &mut self.active {
+            Some(active) => active
+                .controller
+                .dispatch_semantic(tree, store, surface, request),
+            None => Ok(false),
+        }
+    }
+
+    pub fn capture_text_commits(&mut self, tree: &UiTree, store: &DataStore) {
+        if let Some(active) = &mut self.active {
+            active.controller.capture_text_commits(tree, store);
+        }
+    }
+
+    pub fn settle_text_commits(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &MountedBlueprint,
+    ) -> Result<bool, ColorSkinError> {
+        match &mut self.active {
+            Some(active) => active.controller.settle_text_commits(tree, store, mount),
+            None => Ok(false),
+        }
+    }
+
+    /// Routes local picker actions and Studio channel actions with numeric or named channels.
+    pub fn handle_action(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &MountedBlueprint,
+        published: &PublishedAction,
+        channel_action: &str,
+    ) -> Result<bool, ColorSkinError> {
+        if !published.is_deliverable_in(tree) {
+            return Ok(false);
+        }
+        let Some(active) = &mut self.active else {
+            return Ok(false);
+        };
+        let controller = &mut active.controller;
+        if let UiAction::Trigger {
+            action, payload, ..
+        } = &published.action
+            && store.action_interner().resolve(*action) == Some(channel_action)
+        {
+            if let Some(channel) = payload
+                .as_ref()
+                .and_then(UiValue::as_object)
+                .and_then(|args| args.get("channel"))
+                .and_then(UiValue::as_str)
+            {
+                let field = match channel {
+                    "hue" => ColorNumber::Hue,
+                    "saturation" => ColorNumber::Saturation,
+                    "tone" => ColorNumber::Tone,
+                    "red" => ColorNumber::Red,
+                    "green" => ColorNumber::Green,
+                    "blue" => ColorNumber::Blue,
+                    "alpha" => ColorNumber::Alpha,
+                    "exposure" => ColorNumber::Exposure,
+                    _ => return Err(ColorSkinError::Channel(channel.to_owned())),
+                };
+                controller.handle_channel_edit(tree, store, mount, published, field)?;
+            } else {
+                controller.handle_studio_channel(tree, store, mount, published)?;
+            }
+            return Ok(true);
+        }
+        controller.handle_action(tree, store, mount, &published.action)
+    }
+}
+
+impl ColorPickerSession<ColorEditTarget> {
+    pub fn is_current(
+        &self,
+        tree: &UiTree,
+        store: &DataStore,
+        inspector: &InspectorSession,
+    ) -> bool {
+        self.active.as_ref().is_some_and(|active| {
+            active.is_current(tree, store)
+                && inspector.controller().color_target_is_current(
+                    &active.target,
+                    tree,
+                    inspector.mount(),
+                )
+        })
+    }
+
+    /// Attaches a picker to a reflected target and requests that its popover open on flush.
+    pub fn open_inspector(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        inspector: &mut InspectorSession,
+        popover: ColorPickerPopover,
+        target: ColorEditTarget,
+    ) -> Result<(), ColorSkinError> {
+        if inspector
+            .controller()
+            .color_target_is_current(&target, tree, inspector.mount())
+            && let Some(color) = inspector.controller().selected_color(target.path())
+        {
+            self.close_inspector(tree, store, inspector);
+            if let Some(previous) = &mut self.previous {
+                previous.replace_color(color)?;
+            }
+            self.attach(tree, store, inspector.mount(), popover, (target, color))?;
+            if !store.set(popover.open, true.into())
+                && store.get(popover.open) != Some(&UiValue::Bool(true))
+            {
+                self.close_inspector(tree, store, inspector);
+                return Err(ColorSkinError::Port("open"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Cancels the draft and sampling lease, including when the popup has already unmounted.
+    pub fn close_inspector(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        inspector: &mut InspectorSession,
+    ) -> bool {
+        let Some(mut active) = self.take_active(tree, store) else {
+            return false;
+        };
+        inspector
+            .controller_mut()
+            .retire_color_target(active.target);
+        let _ = active.controller.close(tree, store);
+        if active.trigger.is_live_in(tree) {
+            let _ = store.set(active.popover.open, false.into());
+        }
+        self.previous = Some(active.controller.detach(tree));
+        true
+    }
+
+    pub fn retire_closed_inspector(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        inspector: &mut InspectorSession,
+    ) -> bool {
+        if self.active.is_some() && !self.is_current(tree, store, inspector) {
+            return self.close_inspector(tree, store, inspector);
+        }
+        false
+    }
+
+    /// Updates the accepted color after an external document change while retaining active drafts.
+    pub fn sync_inspector(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        inspector: &InspectorSession,
+    ) -> Result<(), ColorSkinError> {
+        if self.is_current(tree, store, inspector)
+            && let Some(active) = &mut self.active
+            && let Some(color) = inspector.controller().selected_color(active.target.path())
+        {
+            active.controller.sync_confirmed_color(tree, store, color)?;
+        }
+        Ok(())
+    }
+
+    /// Applies the picker events to reflected targets and records accepted changes in document history.
+    /// Capture and settle text commits before invoking this method.
+    pub fn settle_inspector<T: From<DocumentEdit>>(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        inspector: &mut InspectorSession,
+        targets: &mut dyn InspectorTargets,
+        history: &mut EditHistory<T>,
+    ) -> Result<ColorSettlement, ColorSkinError> {
+        if self.retire_closed_inspector(tree, store, inspector) {
+            return Ok(ColorSettlement {
+                closed: true,
+                ..Default::default()
+            });
+        }
+        let Some(active) = &mut self.active else {
+            return Ok(ColorSettlement::default());
+        };
+        if !active.belongs_to(tree, store) || !active.controller.has_pending_events() {
+            return Ok(ColorSettlement::default());
+        }
+        let (controller, mount) = inspector.controller_and_mount();
+        controller.refresh(targets);
+        let result = active.controller.settle_inspector_edits(
+            tree,
+            store,
+            mount,
+            controller,
+            &active.target,
+            &mut HistorySink::new(history, &mut ReflectedSink(targets)),
+        );
+        self.release_retired_sampling(tree);
+        result
+    }
+}
+
+impl ColorPickerSession<PathId> {
+    /// Attaches to an authored popover whose open state is owned by its component.
+    pub fn open_value(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &MountedBlueprint,
+        popover: ColorPickerPopover,
+        path: PathId,
+        color: Color,
+    ) -> Result<(), ColorSkinError> {
+        self.retire_value(tree, store)?;
+        self.attach(tree, store, mount, popover, (path, color))
+    }
+
+    /// Cancels previews and detaches from the authored popover, preserving the palette.
+    pub fn retire_value(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+    ) -> Result<(), ColorSkinError> {
+        if let Some(mut active) = self.take_active(tree, store) {
+            let closed = if active.controller.parts.live(tree, store) {
+                active.controller.close(tree, store)
+            } else {
+                active.controller.retire_input(tree);
+                Ok(())
+            };
+            let settled = apply_value_events(tree, store, &mut active);
+            self.previous = Some(active.controller.detach(tree));
+            closed.and(settled)?;
+        }
+        Ok(())
+    }
+
+    /// Publishes live edits and restores the baseline on cancellation. Only a commit records a recent swatch.
+    pub fn apply_value_edits(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+    ) -> Result<(), ColorSkinError> {
+        if let Some(active) = &mut self.active
+            && active.belongs_to(tree, store)
+        {
+            let result = apply_value_events(tree, store, active);
+            self.release_retired_sampling(tree);
+            return result;
+        }
+        Ok(())
+    }
+
+    pub fn settle_value(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &MountedBlueprint,
+    ) -> Result<(), ColorSkinError> {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|active| !active.is_current(tree, store))
+        {
+            return self.retire_value(tree, store);
+        }
+        self.settle_text_commits(tree, store, mount)?;
+        self.apply_value_edits(tree, store)?;
+        if let Some(controller) = self.controller() {
+            controller.sync_semantics(tree);
+        }
+        Ok(())
+    }
+
+    pub fn save_value(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+    ) -> Result<(), ColorSkinError> {
+        self.apply_value_edits(tree, store)?;
+        if let Some(active) = &mut self.active {
+            active.controller.require_live(tree, store)?;
+            active.controller.picker.save_current();
+            active.controller.publish_swatches(store)?;
+        }
+        Ok(())
+    }
+}
+
+fn apply_value_events(
+    tree: &mut UiTree,
+    store: &mut DataStore,
+    active: &mut OpenPicker<PathId>,
+) -> Result<(), ColorSkinError> {
+    let controller = &mut active.controller;
+    let mut events = std::mem::take(&mut controller.events);
+    let result = events.drain(..).try_for_each(|event| {
+        if let ColorPickerEvent::Edit(edit) = event {
+            let color = if edit.phase == EditPhase::Cancel {
+                edit.before
+            } else {
+                edit.after
+            };
+            let _ = store.set(active.target, color.into());
+            if edit.phase == EditPhase::Commit {
+                controller.accept_edit(tree, store, edit.tx, color)?;
+            }
+        }
+        Ok(())
+    });
+    controller.events = events;
+    result
+}

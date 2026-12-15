@@ -4,11 +4,10 @@ use fret_data::{
     reflect::{KeyframeAddress, SmolStr, map_entry_path},
 };
 use fret_inspector::{
-    DocumentEdit as PropertyEdit, DocumentEditSink, DocumentId, EditReceipt, EditValue,
-    InspectorTargets, ReflectedSink, SectionFolds, TargetEdit, TargetId, TargetRef,
-    TransactionSink, WriteRejection,
+    DocumentEdit as PropertyEdit, DocumentEditSink, DocumentId, EditHistory, EditValue,
+    HistorySink, InspectorTargets, ReflectedSink, SectionFolds, TargetEdit, TargetId, TargetRef,
+    TransactionSink,
 };
-use fret_inspector::{EditHistory, MergeMode};
 use fret_render::Color;
 
 use super::lists::TreeReparent;
@@ -57,6 +56,12 @@ pub(super) enum DocumentEdit {
     },
 }
 
+impl From<PropertyEdit> for DocumentEdit {
+    fn from(edit: PropertyEdit) -> Self {
+        Self::Property(edit)
+    }
+}
+
 pub(super) struct Document {
     pub targets: Targets,
     pub history: EditHistory<DocumentEdit>,
@@ -78,10 +83,10 @@ impl Default for Document {
 
 impl Document {
     pub fn edit<T>(&mut self, apply: impl FnOnce(&mut DocumentEditSink<'_>) -> T) -> T {
-        apply(&mut RecordingSink {
-            targets: ReflectedSink(&mut self.targets),
-            history: &mut self.history,
-        })
+        apply(&mut HistorySink::new(
+            &mut self.history,
+            &mut ReflectedSink(&mut self.targets),
+        ))
     }
 
     pub fn toggle_visibility(&mut self, index: usize) -> Result<bool> {
@@ -180,29 +185,6 @@ impl Document {
             HistoryDirection::Undo => history.try_undo(apply),
             HistoryDirection::Redo => history.try_redo(apply),
         }
-    }
-}
-
-struct RecordingSink<'a> {
-    targets: ReflectedSink<'a>,
-    history: &'a mut EditHistory<DocumentEdit>,
-}
-
-impl TransactionSink<PropertyEdit> for RecordingSink<'_> {
-    type Receipt = EditReceipt;
-    type Rejection = WriteRejection;
-
-    fn apply(&mut self, edit: PropertyEdit) -> std::result::Result<EditReceipt, WriteRejection> {
-        let receipt = self.targets.apply(edit)?;
-        if !receipt.applied.changes.is_empty() {
-            self.history.push_with(
-                receipt.applied.label.clone(),
-                [DocumentEdit::Property(receipt.applied.clone())],
-                MergeMode::Disable,
-                true,
-            );
-        }
-        Ok(receipt)
     }
 }
 

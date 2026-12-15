@@ -44,6 +44,7 @@ fn hardware_preference_applies_to_owned_gpu_in_auto_mode() {
         config.clone(),
         primary(),
         FontPolicy::BundledOnly,
+        None,
         GpuOwnership::Owned(Default::default()),
     );
     assert_eq!(owned.prefers_hardware_gpu(), cfg!(feature = "backend-cpu"));
@@ -52,6 +53,7 @@ fn hardware_preference_applies_to_owned_gpu_in_auto_mode() {
         config,
         primary(),
         FontPolicy::BundledOnly,
+        None,
         GpuOwnership::External {
             requirements: Default::default(),
             startup: None,
