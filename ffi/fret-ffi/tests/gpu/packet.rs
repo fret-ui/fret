@@ -38,6 +38,16 @@ fn draw_list_parity_matrix_matches_cpu_on_both_gpu_paths() {
                 .entry(format)
                 .or_insert_with(|| pipeline(device, &module, format));
             let emitted = render_packet(device, queue, pipe, &scene, &mut packet, format);
+            if case.is_oklch() {
+                assert_eq!(emitted.len(), native.len());
+                for (byte, (&ffi, &wgpu)) in emitted.iter().zip(&native).enumerate() {
+                    assert!(
+                        ffi.abs_diff(wgpu) <= 1,
+                        "{} at byte {byte}: packet {ffi}, native {wgpu}",
+                        case.name()
+                    );
+                }
+            }
             for (backend, pixels) in [("ffi-packet", emitted), ("native-wgpu", native)] {
                 parity::assert_pixels(
                     backend,

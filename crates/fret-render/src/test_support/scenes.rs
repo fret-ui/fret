@@ -218,7 +218,14 @@ pub(super) fn build(case: Case) -> Scene {
     };
     let (draw_list, texture, instance_count) = match case {
         Case::IndexedPaints => (indexed_paints(), Some(base_image()), 6),
-        Case::Gradient(space) => (gradient(space), None, 1),
+        Case::Gradient(space) => (gradient(case, space), None, 1),
+        Case::OklchNearWhite
+        | Case::OklchBelowCutoff
+        | Case::OklchAboveCutoff
+        | Case::OklchGray
+        | Case::OklchNeutrals
+        | Case::OklchTransparent
+        | Case::OklchWrap => (gradient(case, IndexedGradientInterpolation::Oklch), None, 1),
         Case::OklabOverColor => (oklab_over_color(), None, 3),
         Case::MinifiedBackground => (
             minified_background(),
@@ -262,20 +269,28 @@ pub(super) fn build(case: Case) -> Scene {
     }
 }
 
-fn gradient(interpolation: IndexedGradientInterpolation) -> DrawList {
+fn gradient(case: Case, interpolation: IndexedGradientInterpolation) -> DrawList {
     let mut list = DrawList::new();
-    let colors = if interpolation == IndexedGradientInterpolation::Oklch {
-        // The shorter arc crosses zero degrees. A Lab mix reduces the midpoint chroma.
-        [350_f64, 30.0].map(|angle| {
+    let red = Color::from_linear(1.0, 0.0, 0.0, 1.0);
+    let gray = Color::from_linear(0.125, 0.125, 0.125, 1.0);
+    let near_white = |bits| Color::from_linear(f32::from_bits(bits), 1.0, 1.0, 1.0);
+    let polar = |chroma: f64, angles: [f64; 2]| {
+        angles.map(|angle| {
             let (sin, cos) = angle.to_radians().sin_cos();
-            let [r, g, b] = oklab_to_linear_srgb([0.65, 0.16 * cos, 0.16 * sin]);
+            let [r, g, b] = oklab_to_linear_srgb([0.65, chroma * cos, chroma * sin]);
             Color::from_linear(r as f32, g as f32, b as f32, 1.0)
         })
-    } else {
-        [
-            Color::from_linear(1.0, 0.0, 0.0, 1.0),
-            Color::from_linear(0.0, 0.0, 1.0, 1.0),
-        ]
+    };
+    let colors = match case {
+        Case::OklchNearWhite => [near_white(0x3f7fff80), red],
+        Case::OklchBelowCutoff => [near_white(0x3f7fc8d7), red],
+        Case::OklchAboveCutoff => [near_white(0x3f7fc8d6), red],
+        Case::OklchGray => [gray, red],
+        Case::OklchNeutrals => [gray, Color::WHITE],
+        Case::OklchTransparent => [Color::from_linear(0.0, 0.0, 1.0, 0.0), red],
+        Case::OklchWrap => polar(0.1, [170.0, -170.0]),
+        Case::Gradient(IndexedGradientInterpolation::Oklch) => polar(0.16, [350.0, 30.0]),
+        _ => [red, Color::from_linear(0.0, 0.0, 1.0, 1.0)],
     };
     let mut gradient = GpuGradientPayload {
         header_packed: 2 << 8 | u32::from(interpolation as u16) << 16,

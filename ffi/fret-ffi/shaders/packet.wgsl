@@ -194,13 +194,14 @@ fn oklab_to_linear(lab: vec3<f32>) -> vec3<f32> {
 }
 
 fn mix_oklch_lab(left: vec4<f32>, right: vec4<f32>, weight: f32) -> vec4<f32> {
+    // fret_render::oklch_gradient_stop has already zeroed achromatic axes.
     let chroma = vec2<f32>(length(left.yz), length(right.yz));
     var h0 = 0.0;
     var h1 = 0.0;
-    if chroma.x > 1e-6 * left.a { h0 = atan2(left.z, left.y); }
-    if chroma.y > 1e-6 * right.a { h1 = atan2(right.z, right.y); }
-    if chroma.x <= 1e-6 * left.a { h0 = h1; }
-    if chroma.y <= 1e-6 * right.a { h1 = h0; }
+    if chroma.x > 0.0 { h0 = atan2(left.z, left.y); }
+    if chroma.y > 0.0 { h1 = atan2(right.z, right.y); }
+    if chroma.x <= 0.0 { h0 = h1; }
+    if chroma.y <= 0.0 { h1 = h0; }
     let hue = h0 + (fract((h1 - h0) / TAU + 0.5) - 0.5) * TAU * weight;
     let c = mix(chroma.x, chroma.y, weight);
     return vec4<f32>(mix(left.x, right.x, weight), c * cos(hue), c * sin(hue), mix(left.a, right.a, weight));

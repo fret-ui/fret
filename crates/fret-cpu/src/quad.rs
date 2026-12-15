@@ -949,9 +949,8 @@ fn gradient_color(color: Color, space: IndexedGradientInterpolation) -> Pixel {
     let [r, g, b] = match space {
         IndexedGradientInterpolation::Linear => rgb,
         IndexedGradientInterpolation::Srgb => rgb.map(linear_to_srgb),
-        IndexedGradientInterpolation::Oklab | IndexedGradientInterpolation::Oklch => {
-            linear_to_oklab(rgb)
-        }
+        IndexedGradientInterpolation::Oklab => linear_to_oklab(rgb),
+        IndexedGradientInterpolation::Oklch => fret_render::oklch_gradient_stop(rgb),
     };
     [r * alpha, g * alpha, b * alpha, alpha]
 }
@@ -961,10 +960,10 @@ fn lerp_oklch(from: Pixel, to: Pixel, weight: f32) -> Pixel {
     let mut hue_from = from[2].atan2(from[1]);
     let mut hue_to = to[2].atan2(to[1]);
     // An achromatic or transparent stop borrows the other stop's hue.
-    if chroma_from <= 1e-6 * from[3] {
+    if chroma_from == 0.0 {
         hue_from = hue_to;
     }
-    if chroma_to <= 1e-6 * to[3] {
+    if chroma_to == 0.0 {
         hue_to = hue_from;
     }
     let delta = (hue_to - hue_from + PI).rem_euclid(TAU) - PI;

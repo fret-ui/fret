@@ -162,7 +162,8 @@ impl PacketBuilder {
                 let [r, g, b, a] = rgba(stop.color)?;
                 let rgb = match space {
                     1 => [r, g, b].map(encode_srgb),
-                    2 | 3 => linear_srgb_to_oklab([r, g, b].map(f64::from)).map(|v| v as f32),
+                    3 => fret_render::oklch_gradient_stop([r, g, b]),
+                    2 => linear_srgb_to_oklab([r, g, b].map(f64::from)).map(|v| v as f32),
                     _ => [r, g, b],
                 };
                 self.add_aux(&[

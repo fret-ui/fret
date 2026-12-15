@@ -301,12 +301,46 @@ include_str!("../../../shared-document.md");
 }
 ''')
         self.write("crates/host/src/module.rs", '''mod inline {
+    #[path = "../../src/local.rs"] mod local;
+}
+''')
+        self.write("crates/host/src/ordinary.rs", '''mod inline {
     #[path = "../../../src/local.rs"] mod local;
 }
 ''')
         errors = []
         check_boundaries.check_module_path_boundaries(errors)
         self.assertEqual(errors, [])
+
+    def test_explicit_rs_module_also_checks_inline_paths_beside_the_file(self):
+        self.write("crates/host/Cargo.toml", '[package]\nname = "host"\n')
+        self.write("crates/host/src/lib.rs", '#[path = "module.rs"] mod sibling;\n')
+        self.write("crates/host/src/module.rs", '''mod inline {
+    #[path = "../../../src/local.rs"] mod local;
+}
+''')
+        errors = []
+        check_boundaries.check_module_path_boundaries(errors)
+        self.assertEqual(errors, [
+            "crates/host/src/module.rs:2: #[path] '../../../src/local.rs' escapes the Cargo package root",
+        ])
+
+    def test_recursive_non_rs_modules_deduplicate_aliases_and_cycles(self):
+        self.write("crates/host/Cargo.toml", '[package]\nname = "host"\n')
+        self.write("crates/host/src/lib.rs", '''#[path = "helper.inc"] mod helper;
+#[path = "./helper.inc"] mod alias;
+''')
+        self.write("crates/host/src/helper.inc", '#[path = "nested"] mod nested;\n')
+        self.write("crates/host/src/nested", '''#[path = "helper.inc"] mod cycle;
+#[path = "../../outside.rs"] mod bad;
+mod inline { #[path = "../../../outside.rs"] mod nested_bad; }
+''')
+        errors = []
+        check_boundaries.check_module_path_boundaries(errors)
+        self.assertEqual(errors, [
+            "crates/host/src/nested:2: #[path] '../../outside.rs' escapes the Cargo package root",
+            "crates/host/src/nested:3: #[path] '../../../outside.rs' escapes the Cargo package root",
+        ])
 
     def test_cross_package_paths_fail_in_each_source_family(self):
         families = ("crates", "kits", "bridges", "ffi", "examples", "fuzz")

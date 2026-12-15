@@ -8,14 +8,13 @@ use std::{
     iter::successors,
 };
 
-use fret_core::input::CaptureRequest;
 use fret_core::{
     ChangeReason, ChangeSource, CommitPolicy, EditMode, EditPhase, EventKind, FocusMode,
-    InputDeviceId, InputEvent, InputResponse, InputRoutingVerdict, KeyCode, NavDirection, NodeId,
-    OccupantId, PointerButton, PointerId, PseudoState, SeatId, SeatStamp, SurfaceOrigin,
-    TransactionId, TreeId, UiAction, UiTree, ValueEdit, WriterAuthority,
+    InputEvent, InputResponse, InputRoutingVerdict, KeyCode, NavDirection, NodeId, OccupantId,
+    PseudoState, SeatId, SeatStamp, SurfaceOrigin, TransactionId, TreeId, UiAction, UiTree,
+    ValueEdit, WriterAuthority,
     behaviors::Interaction,
-    input::{AuthoredActionStamp, AuthoredEventInput, ControlKeys, PointerCapture},
+    input::{AuthoredActionStamp, AuthoredEventInput, ControlKeys, PointerLease, PointerRoute},
     layout::Length,
     semantics::{
         ControlSemantics, Orientation, SemanticActionRequest, SemanticsActions as A,
@@ -527,12 +526,7 @@ impl SamplingSession {
 
 #[derive(Debug, Clone, Copy)]
 struct Gesture {
-    device: InputDeviceId,
-    seat: fret_core::SeatStamp,
-    occupant: OccupantId,
-    pointer: PointerId,
-    surface: NodeId,
-    node: NodeId,
+    press: PointerLease,
     track: Track,
     tx: TransactionId,
     before: WorkingColor,
@@ -546,19 +540,26 @@ struct ChannelGesture {
     before: WorkingColor,
 }
 
+fn cancel_seat(event: &InputEvent, response: &InputResponse) -> Option<SeatId> {
+    if response.ime_owned || response.suppressed {
+        return None;
+    }
+    match event {
+        InputEvent::KeyDown {
+            stroke,
+            repeat: false,
+        } if stroke.key == KeyCode::Escape && !stroke.modifiers.shortcut() => Some(response.seat),
+        InputEvent::Cancel { seat, .. } => Some(*seat),
+        _ => None,
+    }
+}
+
 impl Gesture {
     fn eligible(self, tree: &UiTree, root: NodeId) -> bool {
-        self.occupant.is_live_in(tree)
-            && tree.is_seat_stamp_live(self.seat)
+        self.press.is_live(tree)
             && !tree
                 .semantic_flags(root)
                 .intersects(SemanticsFlags::READ_ONLY | SemanticsFlags::DISABLED)
-            && tree.can_interact_for_seat(
-                self.surface,
-                self.seat.seat,
-                self.node,
-                Interaction::Edit,
-            )
     }
 
     fn edit_kind(self, picker: &ColorPicker) -> ColorEditKind {
@@ -1591,40 +1592,29 @@ impl ColorPickerController {
         if !self.open || !self.parts.live(tree, store) {
             return Ok(());
         }
-        let cancel_seat = match event {
-            InputEvent::KeyDown {
-                stroke,
-                repeat: false,
-            } if stroke.key == KeyCode::Escape
-                && !stroke.modifiers.shortcut()
-                && !response.ime_owned
-                && !response.suppressed =>
-            {
-                Some(response.seat)
+        let cancel_seat = cancel_seat(event, response);
+        let route = PointerRoute::from_response(surface, event, response);
+        if let Some(gesture) = self
+            .gesture
+            .filter(|gesture| gesture.press.surface() == surface)
+        {
+            let press = gesture.press;
+            let escape = cancel_seat == Some(press.seat());
+            if press.is_stale_termination(tree, route) {
+                return Ok(());
             }
-            InputEvent::Cancel { seat, .. } => Some(*seat),
-            _ => None,
-        };
-        if let Some(gesture) = self.gesture.filter(|gesture| gesture.surface == surface) {
-            let escape = cancel_seat == Some(gesture.seat.seat);
             if !gesture.eligible(tree, self.parts.root) {
                 self.cancel_gesture(tree);
                 return self.publish(tree, store);
             }
-            let same_device = response.pointer_device == gesture.device;
-            let captured = tree
-                .pointer_capture_for_device(gesture.device, gesture.pointer)
-                .is_some_and(|capture| capture.target == gesture.node);
-            if let InputEvent::PointerUp {
-                id,
-                button: PointerButton::Primary,
-                point,
-            } = *event
-                && same_device
-                && id == gesture.pointer
-                && response.target == Some(gesture.node)
+            if let InputEvent::PointerUp { point, .. } = *event
+                && press.accepts_release(
+                    route,
+                    response.released_pointer_capture(),
+                    press.owner().node,
+                )
             {
-                if let Some([x, y]) = track_position(tree, gesture.node, point) {
+                if let Some([x, y]) = track_position(tree, gesture.press.owner().node, point) {
                     let _ = gesture.track.apply_point(&mut self.picker, x, y);
                 }
                 self.gesture = None;
@@ -1637,16 +1627,17 @@ impl ColorPickerController {
                 response.consumed = true;
                 return self.publish(tree, store);
             }
-            if !captured || escape || matches!(event, InputEvent::WindowFocus(false)) {
+            if !press.has_capture(tree) || escape || matches!(event, InputEvent::WindowFocus(false))
+            {
                 self.cancel_gesture(tree);
                 response.consumed |= escape
-                    || same_device
-                        && matches!(event, InputEvent::PointerCancel { id } if *id == gesture.pointer);
+                    || press.matches_input(route)
+                        && matches!(event, InputEvent::PointerCancel { .. });
                 return self.publish(tree, store);
             }
-            if let InputEvent::PointerMove { id, point, .. } = *event
-                && same_device
-                && id == gesture.pointer
+            if let InputEvent::PointerMove { point, .. } = *event
+                && !route.is_cleanup_only()
+                && press.matches_input(route)
             {
                 self.preview(tree, store, gesture, point)?;
                 response.consumed = true;
@@ -1673,11 +1664,7 @@ impl ColorPickerController {
         } else if was_sampling != self.sample.is_some() {
             self.publish(tree, store)?;
         }
-        if let InputEvent::PointerDown {
-            id,
-            button: PointerButton::Primary,
-            point,
-        } = *event
+        if let InputEvent::PointerDown { point, .. } = *event
             && let Some((track, node)) = self
                 .parts
                 .tracks
@@ -1688,27 +1675,12 @@ impl ColorPickerController {
             && !tree
                 .semantic_flags(self.parts.root)
                 .intersects(SemanticsFlags::READ_ONLY | SemanticsFlags::DISABLED)
-            && tree.can_interact_for_seat(surface, response.seat, node, Interaction::Edit)
-            && let Some(occupant) = tree.occupant_id(node)
-            && tree.capture_pointer(
-                CaptureRequest::controller_edit(PointerCapture {
-                    id,
-                    button: PointerButton::Primary,
-                    target: node,
-                    pointer_lock: false,
-                    cancel_on_escape: true,
-                })
-                .with_device(response.pointer_device),
-            )
+            && let Some(mut press) = PointerLease::new(tree, route, node)
+            && press.claim(tree, None)
         {
             self.cancel_sample();
             let gesture = Gesture {
-                device: response.pointer_device,
-                seat: tree.seat_stamp(response.seat),
-                occupant,
-                pointer: id,
-                surface,
-                node,
+                press,
                 track,
                 tx: TransactionId::allocate(),
                 before: self.picker.working,
@@ -1940,7 +1912,7 @@ impl ColorPickerController {
         point: [f32; 2],
     ) -> Result<(), ColorSkinError> {
         let before = self.picker.working;
-        if let Some([x, y]) = track_position(tree, gesture.node, point)
+        if let Some([x, y]) = track_position(tree, gesture.press.owner().node, point)
             && gesture.track.apply_point(&mut self.picker, x, y).is_ok()
             && self.color_changed(
                 before,
@@ -1979,11 +1951,7 @@ impl ColorPickerController {
     fn cancel_gesture(&mut self, tree: &mut UiTree) {
         self.cancel_channel();
         if let Some(gesture) = self.gesture.take() {
-            let _ = tree.release_pointer_capture_for_device(
-                gesture.device,
-                gesture.pointer,
-                gesture.node,
-            );
+            gesture.press.release(tree);
             self.picker.working = gesture.before;
             self.edit(
                 gesture.edit_kind(&self.picker),

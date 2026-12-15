@@ -1,6 +1,9 @@
 //! Per-surface GPU residency for the indexed paint tables.
 
-use fret_render::{GpuBgImagePayload, GpuGradientPayload, PaintPayloadBuffer};
+use fret_render::{
+    GpuBgImagePayload, GpuGradientPayload, IndexedGradientInterpolation, PaintPayloadBuffer,
+    oklch_gradient_stop,
+};
 
 use super::{RenderError, TextureSamplerDesc, WgpuUiRenderer, resources::storage_buffer};
 
@@ -171,6 +174,36 @@ struct PaintBuffer {
 }
 
 impl PaintBuffer {
+    // Reuse the shadow as staging space only on a cache miss. The cache itself always
+    // compares original DrawList bytes, independent of the private shader encoding.
+    fn stage_gradients<'a>(shadow: &'a mut Vec<u8>, bytes: &'a [u8]) -> &'a [u8] {
+        let rows: &[GpuGradientPayload] = bytemuck::cast_slice(bytes);
+        let mut copied = 0;
+        shadow.clear();
+        for (index, row) in rows.iter().enumerate() {
+            if row.interpolation() != Some(IndexedGradientInterpolation::Oklch) {
+                continue;
+            }
+            shadow.extend_from_slice(bytemuck::cast_slice(&rows[copied..index]));
+            let mut row = *row;
+            let count = usize::from(row.header_packed.to_le_bytes()[1]);
+            for stop in row.stop_colors.iter_mut().take(count) {
+                let [r, g, b, alpha] = *stop;
+                if alpha > 0.0 {
+                    let [l, a, b] = oklch_gradient_stop([r / alpha, g / alpha, b / alpha]);
+                    *stop = [l * alpha, a * alpha, b * alpha, alpha];
+                }
+            }
+            shadow.extend_from_slice(bytemuck::bytes_of(&row));
+            copied = index + 1;
+        }
+        if copied == 0 {
+            return bytes;
+        }
+        shadow.extend_from_slice(bytemuck::cast_slice(&rows[copied..]));
+        shadow
+    }
+
     fn has_rows(&mut self, stamp: RowStamp, bytes: &[u8]) -> bool {
         if self.uploaded.iter().flatten().any(|old| old.covers(stamp)) {
             return true;
@@ -323,7 +356,11 @@ impl WgpuUiRenderer {
             // Publish the new keys after every write succeeds and a staging encoder is submitted.
             buffer.owner = Some(stamp.id);
             buffer.uploaded = [None; 2];
-            upload(&buffer.buffer, 0, bytes)?;
+            let staged = match kind {
+                IndexedPaint::Gradient => PaintBuffer::stage_gradients(&mut buffer.shadow, bytes),
+                IndexedPaint::BgImage => bytes,
+            };
+            upload(&buffer.buffer, 0, staged)?;
             buffer.shadow.clear();
             buffer.shadow.extend_from_slice(bytes);
             uploads.pending[index] = Some(stamp);

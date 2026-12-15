@@ -708,6 +708,23 @@ impl InspectorController {
             }
             _ => return Ok(None),
         };
+        if let Ok(Some(_)) = &result {
+            // A picker owns one retryable edit across the whole color and its alpha channel.
+            let peer = if address.1.is_none() {
+                Some(VectorChannel::W)
+            } else {
+                None
+            };
+            let peer_key = (key.0.clone(), peer);
+            if self.drafts.get(&peer_key).is_some_and(|draft| {
+                draft.draft.issue.is_some()
+                    && draft.origin.is_some_and(|previous| {
+                        previous.source == source && previous.surface == owner.surface
+                    })
+            }) {
+                self.drafts.remove(&peer_key);
+            }
+        }
         if let Err(issue) = &result {
             if matches!(
                 issue.code.as_str(),

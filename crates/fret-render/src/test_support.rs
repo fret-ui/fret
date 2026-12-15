@@ -18,6 +18,20 @@ pub enum Case {
     IndexedPaints,
     /// Indexed interpolation between two well-defined colors.
     Gradient(IndexedGradientInterpolation),
+    /// The original near-white f32 cube-root regression.
+    OklchNearWhite,
+    /// The nearest red component below the powerless-hue chroma cutoff.
+    OklchBelowCutoff,
+    /// One f32 step across the cutoff, retaining the cyan hue.
+    OklchAboveCutoff,
+    /// Neutral gray borrows red hue.
+    OklchGray,
+    /// Two neutral stops have no hue.
+    OklchNeutrals,
+    /// Transparent blue to opaque red.
+    OklchTransparent,
+    /// The shorter arc crosses the signed atan2 discontinuity.
+    OklchWrap,
     /// Out-of-gamut Oklab over a backdrop, with an equivalent decoration gradient.
     OklabOverColor,
     /// `bg_image` minified across poison mip levels and a repeat seam.
@@ -41,6 +55,13 @@ pub const CASES: &[Case] = &[
     Case::Gradient(IndexedGradientInterpolation::Srgb),
     Case::Gradient(IndexedGradientInterpolation::Oklab),
     Case::Gradient(IndexedGradientInterpolation::Oklch),
+    Case::OklchNearWhite,
+    Case::OklchBelowCutoff,
+    Case::OklchAboveCutoff,
+    Case::OklchGray,
+    Case::OklchNeutrals,
+    Case::OklchTransparent,
+    Case::OklchWrap,
     Case::OklabOverColor,
     Case::MinifiedBackground,
     Case::TransformedBackground,
@@ -60,6 +81,13 @@ impl Case {
             Self::Gradient(Srgb) => "gradient-srgb",
             Self::Gradient(Oklab) => "gradient-oklab",
             Self::Gradient(Oklch) => "gradient-oklch",
+            Self::OklchNearWhite => "oklch-near-white",
+            Self::OklchBelowCutoff => "oklch-below-cutoff",
+            Self::OklchAboveCutoff => "oklch-above-cutoff",
+            Self::OklchGray => "oklch-gray",
+            Self::OklchNeutrals => "oklch-neutrals",
+            Self::OklchTransparent => "oklch-transparent",
+            Self::OklchWrap => "oklch-wrap",
             Self::OklabOverColor => "oklab-over-color",
             Self::MinifiedBackground => "minified-bg-image",
             Self::TransformedBackground => "transformed-bg-image",
@@ -68,6 +96,21 @@ impl Case {
             Self::RoundedComposite => "rounded-composite",
             Self::HdrTones => "hdr-tones",
         }
+    }
+
+    /// Polar interpolation has a one-code-point parity budget on SDR attachments.
+    pub const fn is_oklch(self) -> bool {
+        matches!(
+            self,
+            Self::Gradient(IndexedGradientInterpolation::Oklch)
+                | Self::OklchNearWhite
+                | Self::OklchBelowCutoff
+                | Self::OklchAboveCutoff
+                | Self::OklchGray
+                | Self::OklchNeutrals
+                | Self::OklchTransparent
+                | Self::OklchWrap
+        )
     }
 
     /// Constructs the list and caller-owned resources for the case.
@@ -112,6 +155,13 @@ impl Case {
                 };
                 near(24, 12, midpoint, 1);
             }
+            Self::OklchNearWhite => near(24, 12, [255, 161, 145, 255], 1),
+            Self::OklchBelowCutoff => near(24, 12, [255, 161, 145, 255], 1),
+            Self::OklchAboveCutoff => near(24, 12, [194, 203, 99, 255], 1),
+            Self::OklchGray => near(24, 12, [181, 84, 71, 255], 1),
+            Self::OklchNeutrals => near(24, 12, [174, 174, 174, 255], 1),
+            Self::OklchTransparent => near(24, 12, [255, 0, 0, 128], 1),
+            Self::OklchWrap => near(24, 12, [56, 163, 145, 255], 1),
             Self::OklabOverColor => {
                 let indexed = pixel(24, 9);
                 let decoration = pixel(24, 27);

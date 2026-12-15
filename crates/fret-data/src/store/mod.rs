@@ -650,6 +650,54 @@ impl DataStore {
         };
     }
 
+    /// Supplies named public host inputs to a fallible mount operation. On failure, restore
+    /// their previous values, including uninitialized slots and previously absent names.
+    /// The operation must unwind its own mounts before returning an error. Other writes
+    /// and change notifications are independent of this value rollback.
+    pub fn with_mount_inputs<T, E, const N: usize>(
+        &mut self,
+        names: [&str; N],
+        mount: impl FnOnce(&mut Self) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let previous = names.map(|name| {
+            self.find_path(name).map(|path| {
+                (
+                    path,
+                    self.is_initialized(path),
+                    self.public_value(path).cloned(),
+                )
+            })
+        });
+        let result = mount(self);
+        if result.is_err() {
+            for (name, prior) in names.into_iter().zip(previous) {
+                match prior {
+                    Some((path, initialized, Some(value))) if self.origin(path) == Some(Host) => {
+                        if initialized {
+                            let _ = self.set(path, value);
+                        } else if self.is_initialized(path) {
+                            self.reset_source(path);
+                        }
+                    }
+                    None => {
+                        if let Some(path) = self.find_path(name)
+                            && self.slot(path).is_some_and(|slot| {
+                                slot.origin == Host
+                                    && slot.extern_refs.is_none()
+                                    && slot.computed.is_none()
+                                    && slot.secret.is_none()
+                            })
+                        {
+                            self.remove_path_slot(path);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        result
+    }
+
     pub(crate) fn can_bind_bundle_extern(
         &self,
         path: PathId,
