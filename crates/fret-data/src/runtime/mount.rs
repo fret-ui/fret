@@ -28,6 +28,7 @@ mod retirement_tests;
 mod rom;
 pub(crate) mod row_pool;
 mod style;
+mod tables;
 mod token_readback;
 mod typography;
 mod virtual_window;
@@ -986,6 +987,18 @@ struct ModLayer {
     active: bool,
 }
 
+struct CandidateImage {
+    rom: Arc<Templates>,
+    pools: Arc<Pools>,
+    virtual_sources: Arc<BTreeMap<u16, build::VirtualSource>>,
+    record_fields: Arc<BTreeMap<u16, Vec<SmolStr>>>,
+    bus: HostBus,
+    sandbox: Option<Sandbox>,
+    root: NodeId,
+    end: PoolRelocationBase,
+    schema_count: u16,
+}
+
 struct EntryInputs {
     name: SmolStr,
     parameters: Vec<(SmolStr, UiValue)>,
@@ -1007,7 +1020,7 @@ pub struct MountedBundle {
     lifetime: Arc<()>,
     bus: HostBus,
     nodes: Vec<Retained>,
-    drag: FxHashMap<NodeId, crate::patch::configuration::DragConfig>,
+    tables: tables::MountNodeTables,
     row_exits: Vec<reload::RowExit>,
     exit_removals: Vec<NodeId>,
     closing_layers: SmallVec<[NodeId; 4]>,
@@ -1015,17 +1028,9 @@ pub struct MountedBundle {
     computed_readbacks_dirty: SmallVec<[u16; 4]>,
     computed_faults: FxHashMap<u16, vm::VmFault>,
     token_readbacks: token_readback::Readbacks,
-    frozen_bindings: FxHashSet<NodeId>,
     capture_properties: bool,
-    properties: FxHashMap<NodeId, Vec<inspection::PropertySample>>,
     property_scratch: Vec<inspection::PropertySample>,
-    computed_styles: style::ComputedStyles,
-    scroll_reveals: FxHashMap<NodeId, overlay::ScrollReveal>,
-    control_properties: FxHashMap<NodeId, Vec<inspection::ControlProperty>>,
-    preview_properties: FxHashMap<NodeId, Vec<inspection::PropertySample>>,
     preview_paint: Vec<fret_core::MotionSampleLease>,
-    inspected_node: Option<fret_core::OccupantId>,
-    pseudo_previews: FxHashMap<NodeId, (fret_core::OccupantId, fret_core::PseudoState)>,
     control_changes: controls::ControlChanges,
     invalidation: Option<dirty::Invalidation>,
     presentation_sites: presentation_reload::Sites,
@@ -1033,6 +1038,7 @@ pub struct MountedBundle {
     focus_policy_sites: Vec<u32>,
     last_flush_nodes: usize,
     motion_faults: [usize; 2],
+    // The patch layer drains these publication queues by field.
     pub(crate) changed_properties: FxHashSet<NodeId>,
     pub(crate) reset_sessions: BTreeSet<NodeId>,
     pub(crate) changed_parts: BTreeSet<NodeId>,
@@ -1061,8 +1067,6 @@ pub struct MountedBundle {
     virtual_sources: Arc<BTreeMap<u16, build::VirtualSource>>,
     virtual_revisions: BTreeMap<SmolStr, Option<VirtualRevision>>,
     virtual_windows: BTreeMap<SmolStr, SmallVec<[build::VirtualWindow; 1]>>,
-    virtual_placements: FxHashMap<NodeId, virtual_window::Placement>,
-    virtual_scrolls: FxHashMap<NodeId, virtual_window::ScrollGeometry>,
     structural_virtual_rows: BTreeSet<usize>,
     virtual_budgets: BTreeMap<usize, BTreeMap<SmolStr, crate::patch::WindowBudget>>,
     virtual_row_roots: BTreeMap<usize, build::VirtualRowRoot>,
@@ -1086,22 +1090,17 @@ pub struct MountedBundle {
     presentation_seat: fret_core::SeatId,
     presentation_seat_generation: u64,
     seat_generations: BTreeMap<fret_core::SeatId, u64>,
-    focus_observations: FxHashMap<NodeId, UiValue>,
     decorator_sites: Vec<usize>,
     decorators: Vec<crate::patch::DecoratorAttachment>,
     portal_sites: Vec<usize>,
-    portal_bindings: FxHashMap<NodeId, portal_binding::PortalBinding>,
     queries: queries::Queries,
     textures: BTreeMap<[u8; 16], fret_render::TextureId>,
-    published_textures: FxHashMap<NodeId, resources::NodeTextures>,
     texture_inputs: Option<Arc<resources::TextureInputs>>,
     icons: BTreeMap<[u8; 16], fret_render::Icon>,
     cursors: BTreeMap<[u8; 16], fret_core::CursorIcon>,
-    node_cursors: FxHashMap<NodeId, [u8; 16]>,
     package: Option<[u8; 16]>,
     mods: Vec<ModLayer>,
     motion_generation: u64,
-    transition_values: FxHashMap<NodeId, motion::TransitionValues>,
     choreography: Vec<choreography::Declaration>,
     caller_styles: FxHashMap<usize, Vec<build::CallerStyle>>,
     mod_frame_usage: Vec<ModFrameUsage>,
@@ -1267,7 +1266,7 @@ impl FretBundle {
         mount.bind_invalidation(tree, store);
         reload::MountCommitPipeline::finish(&mut mount, tree, store);
         mount.presence_changes.clear();
-        Ok(mount)
+        Ok(*mount)
     }
 
     fn mount_candidate(
@@ -1277,7 +1276,7 @@ impl FretBundle {
         store: &mut DataStore,
         options: BundleMountOptions<'_>,
         previous: Option<(&MountedBundle, BundleReconcile<'_>)>,
-    ) -> Result<MountedBundle, BundleError> {
+    ) -> Result<Box<MountedBundle>, BundleError> {
         self.mount_candidate_with_state(entry, (tree, store), options, previous, None, None)
     }
 
@@ -1289,7 +1288,7 @@ impl FretBundle {
         prior: Option<(&MountedBundle, BundleReconcile<'_>)>,
         row_seed: Option<&mut row_pool::RowSeed<'_>>,
         initial: Option<InitialSurface>,
-    ) -> Result<MountedBundle, BundleError> {
+    ) -> Result<Box<MountedBundle>, BundleError> {
         self.check_app_header(options)?;
         let previous = prior.map(|(mount, _)| mount);
         let sandbox = Sandbox::for_bundle(
@@ -1365,169 +1364,29 @@ impl FretBundle {
         };
         let staging_surface = initial.filter(|_| sandbox.is_some() && store.has_gpu_limits());
         let anchor = options.parent.unwrap_or_default();
-        let mut staging = staging_surface.as_ref().map(|_| {
-            let mut staging = UiTree::new();
-            reload::MountCommitPipeline::stage_for_root(tree, store, anchor, &mut staging);
-            staging
-        });
-        let root = spawn_root(staging.as_mut().unwrap_or(tree));
+        let mut staging = staging_surface
+            .as_ref()
+            .map(|_| reload::MountCommitPipeline::new_staging(tree, store, anchor));
+        let root = spawn_root(staging.as_deref_mut().unwrap_or(tree));
         let mut live_root = staging.is_none().then_some(root);
-        let mut mounted = MountedBundle {
-            prior_indices: None,
-            bundle: self.clone(),
-            rom,
-            pools,
-            root,
-            tree: tree.id(),
-            store: store.id(),
-            lifetime: Arc::new(()),
-            bus,
-            nodes: Vec::new(),
-            drag: FxHashMap::default(),
-            row_exits: Vec::new(),
-            exit_removals: Vec::new(),
-            closing_layers: SmallVec::new(),
-            presence_changes: SmallVec::new(),
-            computed_readbacks_dirty: SmallVec::new(),
-            computed_faults: FxHashMap::default(),
-            token_readbacks: token_readback::Readbacks::default(),
-            frozen_bindings: FxHashSet::default(),
-            capture_properties: options.capture_properties,
-            properties: FxHashMap::default(),
-            property_scratch: Vec::new(),
-            computed_styles: Default::default(),
-            scroll_reveals: FxHashMap::default(),
-            control_properties: FxHashMap::default(),
-            preview_properties: FxHashMap::default(),
-            preview_paint: Vec::new(),
-            inspected_node: None,
-            pseudo_previews: FxHashMap::default(),
-            control_changes: controls::ControlChanges::default(),
-            invalidation: None,
-            presentation_sites: Default::default(),
-            focus_sites: Vec::new(),
-            focus_policy_sites: Vec::new(),
-            last_flush_nodes: 0,
-            motion_faults: [0; 2],
-            changed_properties: FxHashSet::default(),
-            reset_sessions: BTreeSet::new(),
-            changed_parts: BTreeSet::new(),
-            instances: Vec::new(),
-            port_schedule: ports::Schedule::default(),
-            event_sites: Vec::new(),
-            event_scope: None,
-            direct_binding_exprs: Default::default(),
-            binding_mount: None,
-            structural_reads: BTreeSet::new(),
-            structural_theme_schemas: [0; 4],
-            structural_paths: BTreeSet::new(),
-            has_structure: false,
-            branches: Vec::new(),
-            scopes: Vec::new(),
-            scoped_tree: None,
-            dormant_children: prior.map_or_else(FxHashSet::default, |(mount, options)| {
-                options.dormant_children.cloned().unwrap_or_else(|| {
-                    if options.replacement || options.reset {
-                        FxHashSet::default()
-                    } else {
-                        mount.dormant_children.clone()
-                    }
-                })
-            }),
-            branch_probe: ports::BranchProbe::default(),
-            loop_reads: BTreeSet::new(),
-            loop_revisions: BTreeMap::new(),
-            loop_dags: Vec::new(),
-            structure_environment: options.environment,
-            structure_direction: tree.root_direction(),
-            row_projection: None,
-            virtual_adapters: options.virtual_adapters.cloned().unwrap_or_default(),
-            virtual_revisions: virtual_sources
-                .values()
-                .map(|source| {
-                    let revision = options
-                        .virtual_adapters
-                        .and_then(|adapters| adapters.get(&source.name))
-                        .map(adapter_revision);
-                    (source.name.clone(), revision)
-                })
-                .collect(),
-            virtual_sources,
-            virtual_windows: BTreeMap::new(),
-            virtual_placements: FxHashMap::default(),
-            virtual_scrolls: FxHashMap::default(),
-            structural_virtual_rows: BTreeSet::new(),
-            virtual_budgets: BTreeMap::new(),
-            virtual_row_roots: BTreeMap::new(),
-            structure_generation: 0,
-            entry: EntryInputs {
-                name: SmolStr::new(entry),
-                allow_incomplete_parameters: options.allow_incomplete_parameters,
-                parameters: options
-                    .parameters
-                    .iter()
-                    .map(|(name, value)| (SmolStr::new(name), value.clone()))
-                    .collect(),
-                schema_names: options.schema_names.iter().map(SmolStr::new).collect(),
-                package_name: options.package.map(SmolStr::new),
+        let mut mounted = self.new_candidate(
+            tree,
+            store,
+            entry,
+            options,
+            prior,
+            CandidateImage {
+                rom,
+                pools,
+                virtual_sources,
+                record_fields,
+                bus,
+                sandbox,
+                root,
+                end,
+                schema_count,
             },
-            inherited_row_themes: SmallVec::from_slice(options.inherited_row_themes),
-            globals: FxHashMap::default(),
-            record_fields,
-            tags: options.tags.to_vec(),
-            profile: options.profile,
-            sandbox,
-            sandbox_surface: None,
-            sandbox_gpu: GpuAdmissionBudget::default(),
-            sandbox_retained_gpu: GpuAdmissionBudget::default(),
-            sandbox_gpu_lease: None,
-            environment: options.environment,
-            host_environment: options.environment,
-            host_schema_pin: previous
-                .and_then(|prior| prior.host_schema_pin)
-                .or(options.host_schema_hash),
-            input_roles: options.input_roles.to_vec(),
-            role_generations: options
-                .input_roles
-                .iter()
-                .map(|(name, seat)| (name.clone(), tree.input_seat_generation(*seat)))
-                .collect(),
-            presentation_seat: options.presentation_seat,
-            presentation_seat_generation: tree.input_seat_generation(options.presentation_seat),
-            seat_generations: std::iter::once(options.presentation_seat)
-                .chain(options.input_roles.iter().map(|(_, seat)| *seat))
-                .map(|seat| (seat, tree.input_seat_generation(seat)))
-                .collect(),
-            focus_observations: FxHashMap::default(),
-            decorator_sites: Vec::new(),
-            decorators: Vec::new(),
-            portal_sites: Vec::new(),
-            portal_bindings: FxHashMap::default(),
-            queries: Default::default(),
-            package: options
-                .package
-                .map(|name| blake3_128_domain(DOMAIN_PKGID, name.as_bytes(), &[])),
-            textures: options.textures.iter().copied().collect(),
-            published_textures: FxHashMap::default(),
-            texture_inputs: None,
-            icons: options
-                .icons
-                .iter()
-                .map(|(digest, icon)| (*digest, icon.clone()))
-                .collect(),
-            cursors: options.cursors.iter().copied().collect(),
-            node_cursors: FxHashMap::default(),
-            mods: Vec::new(),
-            motion_generation: 0,
-            transition_values: FxHashMap::default(),
-            choreography: Vec::new(),
-            caller_styles: FxHashMap::default(),
-            mod_frame_usage: Vec::new(),
-            mod_removals: None,
-            end,
-            usage: StaticAdmissionSummary::default(),
-            schema_count,
-        };
+        );
         let result = (|| {
             if let Some(parent) = options.parent.filter(|_| mounted.sandbox.is_none()) {
                 tree.append_child(parent, root).map_err(tree_error)?;
@@ -1541,11 +1400,11 @@ impl FretBundle {
                             options.parent.unwrap_or(root),
                         )
                     },
-                    UiTree::root_direction,
+                    |staging| staging.root_direction(),
                 );
             }
             mounted.instantiate(
-                (staging.as_mut().unwrap_or(tree), store),
+                (staging.as_deref_mut().unwrap_or(tree), store),
                 id,
                 options.parameters,
                 options.input_roles,
@@ -1614,6 +1473,174 @@ impl FretBundle {
             return Err(error);
         }
         Ok(mounted)
+    }
+
+    // Keep the large value constructed by Box::new in a frame that has returned
+    // by the time the candidate starts instantiating its templates.
+    #[inline(never)]
+    fn new_candidate(
+        &self,
+        tree: &UiTree,
+        store: &DataStore,
+        entry: &str,
+        options: BundleMountOptions<'_>,
+        prior: Option<(&MountedBundle, BundleReconcile<'_>)>,
+        image: CandidateImage,
+    ) -> Box<MountedBundle> {
+        let CandidateImage {
+            rom,
+            pools,
+            virtual_sources,
+            record_fields,
+            bus,
+            sandbox,
+            root,
+            end,
+            schema_count,
+        } = image;
+        let previous = prior.map(|(mount, _)| mount);
+        let dormant_children = prior.map_or_else(FxHashSet::default, |(mount, options)| {
+            options.dormant_children.cloned().unwrap_or_else(|| {
+                if options.replacement || options.reset {
+                    FxHashSet::default()
+                } else {
+                    mount.dormant_children.clone()
+                }
+            })
+        });
+        Box::new(MountedBundle {
+            prior_indices: None,
+            bundle: self.clone(),
+            rom,
+            pools,
+            root,
+            tree: tree.id(),
+            store: store.id(),
+            lifetime: Arc::new(()),
+            bus,
+            nodes: Vec::new(),
+            tables: Default::default(),
+            row_exits: Vec::new(),
+            exit_removals: Vec::new(),
+            closing_layers: SmallVec::new(),
+            presence_changes: SmallVec::new(),
+            computed_readbacks_dirty: SmallVec::new(),
+            computed_faults: FxHashMap::default(),
+            token_readbacks: token_readback::Readbacks::default(),
+            capture_properties: options.capture_properties,
+            property_scratch: Vec::new(),
+            preview_paint: Vec::new(),
+            control_changes: controls::ControlChanges::default(),
+            invalidation: None,
+            presentation_sites: Default::default(),
+            focus_sites: Vec::new(),
+            focus_policy_sites: Vec::new(),
+            last_flush_nodes: 0,
+            motion_faults: [0; 2],
+            changed_properties: FxHashSet::default(),
+            reset_sessions: BTreeSet::new(),
+            changed_parts: BTreeSet::new(),
+            instances: Vec::new(),
+            port_schedule: ports::Schedule::default(),
+            event_sites: Vec::new(),
+            event_scope: None,
+            direct_binding_exprs: Default::default(),
+            binding_mount: None,
+            structural_reads: BTreeSet::new(),
+            structural_theme_schemas: [0; 4],
+            structural_paths: BTreeSet::new(),
+            has_structure: false,
+            branches: Vec::new(),
+            scopes: Vec::new(),
+            scoped_tree: None,
+            dormant_children,
+            branch_probe: ports::BranchProbe::default(),
+            loop_reads: BTreeSet::new(),
+            loop_revisions: BTreeMap::new(),
+            loop_dags: Vec::new(),
+            structure_environment: options.environment,
+            structure_direction: tree.root_direction(),
+            row_projection: None,
+            virtual_adapters: options.virtual_adapters.cloned().unwrap_or_default(),
+            virtual_revisions: virtual_sources
+                .values()
+                .map(|source| {
+                    let revision = options
+                        .virtual_adapters
+                        .and_then(|adapters| adapters.get(&source.name))
+                        .map(adapter_revision);
+                    (source.name.clone(), revision)
+                })
+                .collect(),
+            virtual_sources,
+            virtual_windows: BTreeMap::new(),
+            structural_virtual_rows: BTreeSet::new(),
+            virtual_budgets: BTreeMap::new(),
+            virtual_row_roots: BTreeMap::new(),
+            structure_generation: 0,
+            entry: EntryInputs {
+                name: SmolStr::new(entry),
+                allow_incomplete_parameters: options.allow_incomplete_parameters,
+                parameters: options
+                    .parameters
+                    .iter()
+                    .map(|(name, value)| (SmolStr::new(name), value.clone()))
+                    .collect(),
+                schema_names: options.schema_names.iter().map(SmolStr::new).collect(),
+                package_name: options.package.map(SmolStr::new),
+            },
+            inherited_row_themes: SmallVec::from_slice(options.inherited_row_themes),
+            globals: FxHashMap::default(),
+            record_fields,
+            tags: options.tags.to_vec(),
+            profile: options.profile,
+            sandbox,
+            sandbox_surface: None,
+            sandbox_gpu: GpuAdmissionBudget::default(),
+            sandbox_retained_gpu: GpuAdmissionBudget::default(),
+            sandbox_gpu_lease: None,
+            environment: options.environment,
+            host_environment: options.environment,
+            host_schema_pin: previous
+                .and_then(|prior| prior.host_schema_pin)
+                .or(options.host_schema_hash),
+            input_roles: options.input_roles.to_vec(),
+            role_generations: options
+                .input_roles
+                .iter()
+                .map(|(name, seat)| (name.clone(), tree.input_seat_generation(*seat)))
+                .collect(),
+            presentation_seat: options.presentation_seat,
+            presentation_seat_generation: tree.input_seat_generation(options.presentation_seat),
+            seat_generations: std::iter::once(options.presentation_seat)
+                .chain(options.input_roles.iter().map(|(_, seat)| *seat))
+                .map(|seat| (seat, tree.input_seat_generation(seat)))
+                .collect(),
+            decorator_sites: Vec::new(),
+            decorators: Vec::new(),
+            portal_sites: Vec::new(),
+            queries: Default::default(),
+            package: options
+                .package
+                .map(|name| blake3_128_domain(DOMAIN_PKGID, name.as_bytes(), &[])),
+            textures: options.textures.iter().copied().collect(),
+            texture_inputs: None,
+            icons: options
+                .icons
+                .iter()
+                .map(|(digest, icon)| (*digest, icon.clone()))
+                .collect(),
+            cursors: options.cursors.iter().copied().collect(),
+            mods: Vec::new(),
+            motion_generation: 0,
+            choreography: Vec::new(),
+            caller_styles: FxHashMap::default(),
+            mod_frame_usage: Vec::new(),
+            mod_removals: None,
+            end,
+            usage: StaticAdmissionSummary::default(),
+            schema_count,
+        })
     }
 }
 
@@ -1980,7 +2007,7 @@ impl MountedBundle {
         if !self.nodes[index].visible {
             return None;
         }
-        self.node_cursors.get(&id).copied()
+        self.tables.node_cursors.get(&id).copied()
     }
 
     /// Looks up a visible host slot by its public key.
@@ -2342,7 +2369,7 @@ impl MountedBundle {
             .chain(self.input_roles.iter().map(|(_, seat)| *seat))
             .map(|seat| (seat, tree.input_seat_generation(seat)))
             .collect();
-        self.focus_observations.clear();
+        self.tables.focus_observations.clear();
         if let Some(mut invalidation) = self.invalidation.take() {
             invalidation.input_seats_changed(self, tree);
             self.invalidation = Some(invalidation);
@@ -2454,7 +2481,7 @@ impl MountedBundle {
         }
         if self.row_exits.is_empty()
             && self.exit_removals.is_empty()
-            && self.frozen_bindings.is_empty()
+            && self.tables.frozen_bindings.is_empty()
             && !self.has_portal_exit(tree)
         {
             self.sandbox_retained_gpu = GpuAdmissionBudget::default();
@@ -2527,7 +2554,8 @@ impl MountedBundle {
     }
 
     pub(crate) fn has_resumed_exit_bindings(&self, tree: &UiTree) -> bool {
-        self.frozen_bindings
+        self.tables
+            .frozen_bindings
             .iter()
             .any(|&node| !tree.is_exiting_snapshot(node))
             || self
@@ -2784,21 +2812,9 @@ impl MountedBundle {
         self.invalidation = None;
         self.release_preview_paint(tree);
         self.queries = queries::Queries::default();
-        self.properties = FxHashMap::default();
+        self.retain_node_tables(tree, |_| false, |_| false);
+        self.tables = Default::default();
         self.property_scratch = Vec::new();
-        self.computed_styles = style::ComputedStyles::default();
-        self.control_properties = FxHashMap::default();
-        self.preview_properties.clear();
-        self.inspected_node = None;
-        self.pseudo_previews.clear();
-        for (node, config) in std::mem::take(&mut self.drag) {
-            crate::patch::configuration::DragConfig::default().apply(
-                tree,
-                node,
-                &config,
-                Arc::downgrade(&self.lifetime),
-            );
-        }
         for layer in self.mods.drain(..) {
             tree.rollback_mod_runtime(layer.id);
         }
@@ -2807,15 +2823,12 @@ impl MountedBundle {
         self.nodes.clear();
         self.instances.clear();
         self.bus = HostBus::default();
-        self.published_textures.clear();
         self.texture_inputs = None;
-        self.node_cursors.clear();
         self.decorator_sites.clear();
         self.decorators.clear();
         self.presence_changes.clear();
         self.row_exits.clear();
         self.exit_removals.clear();
-        self.portal_bindings.clear();
         Ok(())
     }
 

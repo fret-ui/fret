@@ -80,10 +80,11 @@ impl MountedBundle {
         key: Option<SmolStr>,
     ) {
         let Some((key, occupant)) = key.zip(tree.occupant_id(node)) else {
-            self.scroll_reveals.remove(&node);
+            self.tables.scroll_reveals.remove(&node);
             return;
         };
         if self
+            .tables
             .scroll_reveals
             .get(&node)
             .is_some_and(|old| old.key == key && old.occupant == occupant)
@@ -91,10 +92,10 @@ impl MountedBundle {
             return;
         }
         let Some(decoded) = reveal_key(&key) else {
-            self.scroll_reveals.remove(&node);
+            self.tables.scroll_reveals.remove(&node);
             return;
         };
-        self.scroll_reveals.insert(
+        self.tables.scroll_reveals.insert(
             node,
             ScrollReveal {
                 key,
@@ -107,7 +108,7 @@ impl MountedBundle {
     }
 
     pub(super) fn refresh_scroll_reveals(&mut self, tree: &mut UiTree, store: &DataStore) {
-        let mut requests = std::mem::take(&mut self.scroll_reveals);
+        let mut requests = std::mem::take(&mut self.tables.scroll_reveals);
         let revision = (tree.settled_layout_revision(), store.value_revision());
         requests.retain(|&node, request| {
             if !request.occupant.is_live_in(tree) {
@@ -211,7 +212,7 @@ impl MountedBundle {
             };
             true
         });
-        self.scroll_reveals = requests;
+        self.tables.scroll_reveals = requests;
     }
 
     fn scroll_reveal_target(
@@ -367,7 +368,10 @@ impl MountedBundle {
                 store.cancel_focus_request(tree.id(), node.node);
                 continue;
             };
-            let previous = self.focus_observations.insert(node.node, next.clone());
+            let previous = self
+                .tables
+                .focus_observations
+                .insert(node.node, next.clone());
             let seat = node
                 .input_role
                 .as_ref()

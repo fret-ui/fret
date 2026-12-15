@@ -438,6 +438,7 @@ struct PendingAnchor {
 }
 
 #[derive(Clone, PartialEq)]
+#[cfg_attr(all(test, feature = "source"), derive(Default))]
 pub(super) struct Placement {
     origin: [f32; 2],
     size: [Option<Length>; 2],
@@ -1214,11 +1215,11 @@ impl MountedBundle {
     }
 
     pub(super) fn rebind_virtual_geometry(&mut self, live: impl Fn(NodeId) -> NodeId) {
-        self.virtual_placements = std::mem::take(&mut self.virtual_placements)
+        self.tables.virtual_placements = std::mem::take(&mut self.tables.virtual_placements)
             .into_iter()
             .map(|(node, placement)| (live(node), placement))
             .collect();
-        self.virtual_scrolls = std::mem::take(&mut self.virtual_scrolls)
+        self.tables.virtual_scrolls = std::mem::take(&mut self.tables.virtual_scrolls)
             .into_iter()
             .map(|(node, extent)| (live(node), extent))
             .collect();
@@ -1231,7 +1232,7 @@ impl MountedBundle {
         retained_viewport: impl Fn(usize) -> Option<(&'a UiTree, NodeId)>,
     ) -> Result<bool, BundleError> {
         let mut released = false;
-        for scroll in self.virtual_scrolls.values_mut() {
+        for scroll in self.tables.virtual_scrolls.values_mut() {
             *scroll = ScrollGeometry::default();
         }
         let mut resolved_estimates = smallvec::SmallVec::<[Option<[Option<f32>; 2]>; 4]>::new();
@@ -1320,7 +1321,7 @@ impl MountedBundle {
                 };
                 let revision = super::adapter_revision(snapshot);
                 if geometry.revision != Some(revision) {
-                    if let Some(reveal) = self.scroll_reveals.get_mut(&parent) {
+                    if let Some(reveal) = self.tables.scroll_reveals.get_mut(&parent) {
                         reveal.adapter_changed();
                     }
                     geometry.revision = Some(revision);
@@ -1350,6 +1351,7 @@ impl MountedBundle {
                 // A retained viewport applies scroll compensation after the next
                 // live layout. Sampling its geometry here leaves its scroll state intact.
                 if self
+                    .tables
                     .scroll_reveals
                     .get(&parent)
                     .is_some_and(|reveal| reveal.owns_scroll(viewport))
@@ -1464,7 +1466,7 @@ impl MountedBundle {
                     geometry.reading = geometry.sample_reading(tracks, view, true)?;
                     geometry.reading_scroll = Some(view.scroll);
                     if axes != [None; 2]
-                        && let Entry::Vacant(entry) = self.virtual_scrolls.entry(parent)
+                        && let Entry::Vacant(entry) = self.tables.virtual_scrolls.entry(parent)
                     {
                         tree.node_mut(parent)
                             .map_err(tree_error)?
@@ -1475,7 +1477,7 @@ impl MountedBundle {
                     window.geometry.scroll_extent = WindowProjection {
                         snapshot,
                         nodes: &self.nodes,
-                        placements: &mut self.virtual_placements,
+                        placements: &mut self.tables.virtual_placements,
                         sample,
                         tree,
                     }
@@ -1487,7 +1489,7 @@ impl MountedBundle {
                     })?;
                     window.geometry.sample = Some(sample);
                 }
-                if let Some(scroll) = self.virtual_scrolls.get_mut(&parent) {
+                if let Some(scroll) = self.tables.virtual_scrolls.get_mut(&parent) {
                     if sample.origin != [0.0; 2] {
                         scroll.origin = sample.origin;
                     }
@@ -1503,7 +1505,7 @@ impl MountedBundle {
     }
 
     pub(super) fn publish_virtual_extents(&self, tree: &mut UiTree) -> Result<(), BundleError> {
-        for (&parent, scroll) in &self.virtual_scrolls {
+        for (&parent, scroll) in &self.tables.virtual_scrolls {
             tree.set_scroll_scene_origin(parent, scroll.origin);
             tree.node_mut(parent)
                 .map_err(tree_error)?

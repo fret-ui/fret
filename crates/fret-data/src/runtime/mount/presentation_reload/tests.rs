@@ -526,7 +526,11 @@ fn global_values_and_edit_routes_require_matching_provenance() {
             slot: *m.rom.global_owners.keys().next().unwrap(),
         };
         assert_eq!(
-            mount.same_write_target(target(&mount), &next, target(&next)),
+            super::super::reload::PriorOwnershipSnapshot::new(&mount).same_write_target(
+                target(&mount),
+                &next,
+                target(&next)
+            ),
             retain
         );
         mount

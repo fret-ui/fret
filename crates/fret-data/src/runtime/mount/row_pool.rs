@@ -24,7 +24,6 @@ pub(crate) struct RetainedRowLayout<'a> {
 }
 
 struct RowState {
-    owner: u16,
     ty: u16,
     initializer: Option<u32>,
 }
@@ -118,8 +117,8 @@ impl<'a> RowSeed<'a> {
 }
 
 pub(crate) struct PreparedRowMount {
-    mount: MountedBundle,
-    staging: UiTree,
+    mount: Box<MountedBundle>,
+    staging: Box<UiTree>,
     events: Option<events::PreparedEvents>,
     defaults: SmallVec<[(WriteTarget, UiValue); 4]>,
 }
@@ -170,8 +169,7 @@ impl FretBundle {
         direction: Direction,
         seed: &mut RowSeed<'_>,
     ) -> Result<PreparedRowMount, BundleError> {
-        let mut staging = UiTree::new();
-        staging.set_root_language(direction, tree.root_locale().map(SmolStr::new));
+        let mut staging = super::reload::MountCommitPipeline::new_row_staging(tree, direction);
         let mut mount = self.mount_candidate_with_state(
             entry,
             (&mut staging, store),
@@ -271,12 +269,14 @@ impl PreparedRowMount {
             if active {
                 mount.update_choreography(tree, store, None)?;
             }
+            super::reload::MountCommitPipeline::begin(&mut mount, tree, store);
             mount.activate_events(tree, store, events, None, false, None);
             mount.bind_invalidation(tree, store);
             if active {
-                mount.observe_focus_requests(tree, store);
+                super::reload::MountCommitPipeline::finish(&mut mount, tree, store);
+            } else {
+                mount.publish_motion_faults(store);
             }
-            mount.publish_motion_faults(store);
             let mut fields = Vec::with_capacity(defaults.len());
             let mut reset = mount.bind_row_scope(tree, store, token).into_vec();
             for (target, default) in defaults {
@@ -293,7 +293,7 @@ impl PreparedRowMount {
         })();
         match result {
             Ok((fields, defaults)) => Ok(PublishedRowMount {
-                mount,
+                mount: *mount,
                 fields,
                 defaults,
             }),
@@ -419,12 +419,7 @@ impl MountedBundle {
                 *id = *ids.get(id).ok_or(rom::INVALID)?;
             }
         }
-        self.drag.clear();
-        self.properties.clear();
-        self.computed_styles.clear();
-        self.node_cursors.clear();
-        self.control_properties.clear();
-        self.portal_bindings.clear();
+        self.clear_staged_node_tables();
         self.queries.clear_staged_extents();
         self.clear_control_nodes();
         self.reindex_nodes();
@@ -576,7 +571,6 @@ impl MountedBundle {
                         let slot = binding.slot?;
                         if values.contains_key(&slot) {
                             let state = RowState {
-                                owner,
                                 ty: template.state_type(&self.bundle, record, binding)?,
                                 initializer: Some(binding.dag),
                             };
@@ -616,7 +610,6 @@ impl MountedBundle {
                 states.insert(
                     target,
                     RowState {
-                        owner: instance.owner,
                         ty: self.bundle.dag(default?.dag)?.result_ty,
                         // The caller's argument can participate in initialization.
                         initializer: None,
@@ -658,24 +651,10 @@ impl MountedBundle {
         let mut migrated = BTreeMap::new();
         let mut used = FxHashSet::default();
         for (target, state) in new_layout {
-            let old_target = match target {
-                WriteTarget::State {
-                    instance: usize::MAX,
-                    slot,
-                } => WriteTarget::State {
-                    instance: usize::MAX,
-                    slot: prior.global_slot(next, state.owner, slot)?,
-                },
-                WriteTarget::State { instance, slot } => {
-                    let (instance, slot) = prior.component_slot(next, instance, slot)?;
-                    WriteTarget::State { instance, slot }
-                }
-                WriteTarget::Backing { instance, slot } => {
-                    let (instance, slot) = prior.backing_slot(next, instance, slot)?;
-                    WriteTarget::Backing { instance, slot }
-                }
-                WriteTarget::Extern(_) => return None,
-            };
+            if matches!(target, WriteTarget::Extern(_)) {
+                return None;
+            }
+            let old_target = prior.target(next, target)?;
             let before = old_layout.get(&old_target)?;
             if !same_initializers
                 && !same_literal_initializer(
@@ -760,14 +739,14 @@ impl MountedBundle {
         for &index in &self.portal_sites {
             let _ = tree.close_layer(self.nodes[index].node);
         }
-        self.focus_observations.clear();
-        self.portal_bindings.clear();
+        self.tables.focus_observations.clear();
+        self.tables.portal_bindings.clear();
         self.forget_choreography(store);
     }
 
     pub(crate) fn rebase_row_effects(&mut self, tree: &mut UiTree) {
         let owner = std::sync::Arc::downgrade(&self.lifetime);
-        for (&node, config) in &self.drag {
+        for (&node, config) in &self.tables.drag {
             config.renew_source(tree, node, owner.clone());
         }
     }

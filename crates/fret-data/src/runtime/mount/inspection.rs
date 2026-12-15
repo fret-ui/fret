@@ -170,7 +170,7 @@ impl MountedBundle {
         };
         match next {
             Some(next) => {
-                let values = self.transition_values.entry(node).or_default();
+                let values = self.tables.transition_values.entry(node).or_default();
                 if let Some(current) = values.iter_mut().find(|(key, _, _)| *key == prop) {
                     if *current == next {
                         return false;
@@ -182,7 +182,7 @@ impl MountedBundle {
             }
             None => {
                 use std::collections::hash_map::Entry;
-                let Entry::Occupied(mut entry) = self.transition_values.entry(node) else {
+                let Entry::Occupied(mut entry) = self.tables.transition_values.entry(node) else {
                     return false;
                 };
                 let values = entry.get_mut();
@@ -242,6 +242,7 @@ impl MountedBundle {
                 register(style::property_key(&node.tag, name), reads);
             }
             for property in self
+                .tables
                 .control_properties
                 .get(&node.node)
                 .into_iter()
@@ -274,8 +275,9 @@ impl MountedBundle {
     }
 
     pub(crate) fn control_property_names(&self, id: NodeId) -> impl Iterator<Item = &str> + '_ {
-        let captured = self.properties.get(&id);
+        let captured = self.tables.properties.get(&id);
         let control = self
+            .tables
             .control_properties
             .get(&id)
             .filter(|_| captured.is_none());
@@ -402,14 +404,14 @@ impl MountedBundle {
         let occupant = node
             .filter(|&id| self.tag(id).is_some())
             .and_then(|id| tree.occupant_id(id));
-        if self.inspected_node == occupant {
+        if self.tables.inspected_node == occupant {
             return Ok(());
         }
-        let previous = std::mem::replace(&mut self.inspected_node, occupant);
+        let previous = std::mem::replace(&mut self.tables.inspected_node, occupant);
         if !self.capture_properties
             && let Some(previous) = previous
         {
-            self.properties.remove(&previous.node);
+            self.tables.properties.remove(&previous.node);
         }
         if let Some(occupant) = occupant {
             self.capture_inspected_node(tree, store, occupant.node)?;
@@ -461,7 +463,8 @@ impl MountedBundle {
 
     fn active_sample(&self, id: NodeId, name: &str) -> Option<&PublishedValue> {
         let tag = self.tag(id)?;
-        self.properties
+        self.tables
+            .properties
             .get(&id)
             .and_then(|samples| {
                 samples
@@ -470,7 +473,8 @@ impl MountedBundle {
             })
             .map(|sample| &sample.published)
             .or_else(|| {
-                self.control_properties
+                self.tables
+                    .control_properties
                     .get(&id)?
                     .iter()
                     .find(|property| {
@@ -485,15 +489,19 @@ impl MountedBundle {
         let Some(tag) = self.tag(id) else {
             return false;
         };
-        self.properties.get(&id).is_some_and(|samples| {
+        self.tables.properties.get(&id).is_some_and(|samples| {
             samples
                 .iter()
                 .any(|sample| style::property_matches(tag, name, &sample.key))
-        }) || self.control_properties.get(&id).is_some_and(|properties| {
-            properties.iter().any(|property| {
-                property.active && style::property_matches(tag, name, &property.key)
+        }) || self
+            .tables
+            .control_properties
+            .get(&id)
+            .is_some_and(|properties| {
+                properties.iter().any(|property| {
+                    property.active && style::property_matches(tag, name, &property.key)
+                })
             })
-        })
     }
 
     /// Returns the last evaluated property name, value, origin and reactive reads.
@@ -512,9 +520,10 @@ impl MountedBundle {
             return None;
         }
         let samples = self
+            .tables
             .preview_properties
             .get(&node)
-            .or_else(|| self.properties.get(&node))?;
+            .or_else(|| self.tables.properties.get(&node))?;
         Some(samples.iter().map(|sample| {
             let (known, dependencies) = self.property_reads(&sample.published.reads);
             let value = sample.published.public(store, known, &dependencies);
@@ -772,14 +781,16 @@ impl MountedBundle {
         let next = mask
             .filter(|mask| !mask.is_empty())
             .map(|mask| (occupant, mask));
-        let previous = self.pseudo_previews.remove(&node);
-        self.pseudo_previews
+        let previous = self.tables.pseudo_previews.remove(&node);
+        self.tables
+            .pseudo_previews
             .extend(next.map(|preview| (node, preview)));
         if previous != next
             && let Err(error) = self.refresh_pseudo_preview(tree, store)
         {
-            self.pseudo_previews.remove(&node);
-            self.pseudo_previews
+            self.tables.pseudo_previews.remove(&node);
+            self.tables
+                .pseudo_previews
                 .extend(previous.map(|preview| (node, preview)));
             return Err(error);
         }
@@ -787,7 +798,8 @@ impl MountedBundle {
     }
 
     pub(super) fn preview_pseudo(&self, tree: &UiTree, node: NodeId) -> PseudoState {
-        self.pseudo_previews
+        self.tables
+            .pseudo_previews
             .get(&node)
             .filter(|(occupant, _)| occupant.is_live_in(tree))
             .map_or_else(PseudoState::empty, |(_, mask)| *mask)

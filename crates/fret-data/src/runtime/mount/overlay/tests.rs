@@ -136,7 +136,7 @@ export component Main() {
 fn user_scroll_cancels_search_before_a_delayed_key_arrives() {
     let (mut tree, mut store, mut mount, list) = text_reveal(true);
     assert!(matches!(
-        mount.scroll_reveals[&list].stage,
+        mount.tables.scroll_reveals[&list].stage,
         RevealStage::Search(Some(_))
     ));
     assert!(tree.set_scroll_offset(list, [0.0, 20.0]));
@@ -153,7 +153,7 @@ fn user_scroll_cancels_search_before_a_delayed_key_arrives() {
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(tree.scroll_offset_f64(list), [0.0, 0.0]);
     assert!(matches!(
-        mount.scroll_reveals[&list].stage,
+        mount.tables.scroll_reveals[&list].stage,
         RevealStage::Done
     ));
 }
@@ -162,20 +162,20 @@ fn user_scroll_cancels_search_before_a_delayed_key_arrives() {
 fn steady_text_key_wait_allocates_nothing_and_releases_scroll_without_provider_progress() {
     let (mut tree, store, mut mount, list) = text_reveal(false);
     assert_eq!(tree.scroll_offset_f64(list), [0.0, 1580.0]);
-    assert!(mount.scroll_reveals[&list].owns_scroll(&tree));
+    assert!(mount.tables.scroll_reveals[&list].owns_scroll(&tree));
     let allocations = allocation_counter::measure(|| {
         for _ in 1..REVEAL_WAIT_REFRESHES {
             mount.refresh_scroll_reveals(&mut tree, &store);
-            assert!(mount.scroll_reveals[&list].owns_scroll(&tree));
+            assert!(mount.tables.scroll_reveals[&list].owns_scroll(&tree));
         }
         mount.refresh_scroll_reveals(&mut tree, &store);
     });
     assert_eq!(allocations.count_total, 0);
     assert!(matches!(
-        mount.scroll_reveals[&list].stage,
+        mount.tables.scroll_reveals[&list].stage,
         RevealStage::Done
     ));
-    assert!(!mount.scroll_reveals[&list].owns_scroll(&tree));
+    assert!(!mount.tables.scroll_reveals[&list].owns_scroll(&tree));
     assert!(tree.compensate_prepend(list, [0.0, -20.0]));
     assert_eq!(tree.scroll_offset_f64(list), [0.0, 1560.0]);
 }
@@ -221,7 +221,7 @@ export component Main() {
             mount.flush(&mut tree, &mut store).unwrap();
             assert_eq!(tree.scroll_offset_f64(list), [0.0, 1580.0]);
             assert!(matches!(
-                mount.scroll_reveals[&list].stage,
+                mount.tables.scroll_reveals[&list].stage,
                 RevealStage::Waiting { remaining: 1, .. }
             ));
         }
@@ -257,7 +257,7 @@ export component Main() {
         );
         if interruption == Some("request") {
             assert!(matches!(
-                mount.scroll_reveals[&list].stage,
+                mount.tables.scroll_reveals[&list].stage,
                 RevealStage::Waiting { remaining: 0, .. }
             ));
             mount
@@ -267,7 +267,7 @@ export component Main() {
             mount.flush(&mut tree, &mut store).unwrap();
         }
         assert!(matches!(
-            mount.scroll_reveals[&list].stage,
+            mount.tables.scroll_reveals[&list].stage,
             RevealStage::Done
         ));
         if interruption.is_none() {

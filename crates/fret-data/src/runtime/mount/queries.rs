@@ -1335,6 +1335,6 @@ export component Main() {
     assert!(mount.queries.subscribers.is_empty());
     assert!(mount.queries.staged_extents.is_empty());
     assert!(!mount.has_pending_container_feedback(&tree, root));
-    assert!(mount.properties.is_empty());
-    assert!(mount.inspected_node.is_none());
+    assert!(mount.tables.properties.is_empty());
+    assert!(mount.tables.inspected_node.is_none());
 }

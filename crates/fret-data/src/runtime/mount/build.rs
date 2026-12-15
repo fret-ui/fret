@@ -487,13 +487,7 @@ impl MountedBundle {
             return self.instantiate_scopes((tree, store), current, reconcile, scopes);
         }
         let prior_state = previous.map(|(mount, reconcile)| {
-            let mut prior = super::reload::PriorState::new(mount);
-            prior.forget_revoked_rows(&self.virtual_adapters);
-            prior.retained_output = reconcile.retained_output;
-            {
-                prior.controller_outputs = reconcile.controller_outputs;
-            }
-            prior
+            super::reload::PriorState::capture(mount, reconcile, &self.virtual_adapters)
         });
         self.prior_indices = prior_state.as_ref().map(|prior| Arc::clone(&prior.indices));
         let reset = previous.is_some_and(|(_, reconcile)| reconcile.reset);
@@ -580,6 +574,7 @@ impl MountedBundle {
         build.finish()
     }
 
+    #[inline(never)]
     fn instantiate_scopes(
         &mut self,
         (tree, store): (&mut UiTree, &DataStore),
@@ -631,13 +626,8 @@ impl MountedBundle {
             self.instances.push(entry);
         }
         self.refresh_values(tree, store)?;
-        let mut prior = super::reload::PriorState::for_scopes(current, scopes.indices);
-        prior.forget_revoked_rows(&self.virtual_adapters);
+        let prior = super::reload::PriorState::capture(current, reconcile, &self.virtual_adapters);
         self.prior_indices = Some(Arc::clone(&prior.indices));
-        prior.retained_output = reconcile.retained_output;
-        {
-            prior.controller_outputs = reconcile.controller_outputs;
-        }
         let settled_branches = current
             .invalidation
             .as_ref()
@@ -813,6 +803,7 @@ impl Build<'_> {
                 return Err(rom::INVALID.into());
             }
         }
+        self.mount.clear_staged_node_tables();
         self.mount.nodes.clear();
         self.mount.queries.clear_staged_extents();
         self.mount.instances.clear();
@@ -1275,7 +1266,7 @@ impl Build<'_> {
             }
             rom::FOR => {
                 if let Some(frame) = self.enter_loop(index, site)? {
-                    stack.push(Step::Loop(Box::new(frame)));
+                    stack.push(Step::Loop(frame));
                 }
             }
             rom::SLOT => {
@@ -2664,7 +2655,11 @@ impl Build<'_> {
     }
 
     #[inline(never)]
-    fn enter_loop(&mut self, index: usize, site: Site) -> Result<Option<LoopFrame>, BundleError> {
+    fn enter_loop(
+        &mut self,
+        index: usize,
+        site: Site,
+    ) -> Result<Option<Box<LoopFrame>>, BundleError> {
         let owner = self.owner(&site)?;
         let record = owner.records.get(index).ok_or(rom::INVALID)?;
         let &[source, key, body, item_slot, index_slot, lo, hi] = owner.payload(record) else {
@@ -2723,21 +2718,13 @@ impl Build<'_> {
             || site.parent_identity.unwrap_or(outer.identity),
             |parent| self.mount.nodes[parent].identity,
         );
-        let header = u64::from(lo) | u64::from(hi) << 32;
-        let mut identity = fret_loader::Blake3Hasher::new();
-        identity.update(&outer.identity.to_le_bytes());
-        identity.update(&parent.to_le_bytes());
-        identity.update(&header.to_le_bytes());
-        if let Some(projection) = site.projection {
-            identity.update(&projection.identity.to_le_bytes());
-        }
-        if owner.repeated_loop_headers.contains(&header) {
-            identity.update(&outer.owner.to_le_bytes());
-            identity.update(&(index as u64).to_le_bytes());
-        }
-        let [byte0, byte1, byte2, byte3, byte4, byte5, byte6, byte7, ..] = identity.finalize();
-        let loop_identity =
-            u64::from_le_bytes([byte0, byte1, byte2, byte3, byte4, byte5, byte6, byte7]);
+        let loop_identity = super::reload::loop_identity(
+            u64::from(lo) | u64::from(hi) << 32,
+            outer.identity,
+            parent,
+            site.projection.map(|projection| projection.identity),
+            record.repeated_loop_header.then_some((outer.owner, index)),
+        );
         let (items, window) = if virtualized {
             let Some((
                 adapter,
@@ -2804,7 +2791,7 @@ impl Build<'_> {
         if count > MAX_MOUNT_NODES.saturating_sub(self.mount.nodes.len()) {
             return Err(QUOTA.into());
         }
-        Ok(Some(LoopFrame {
+        Ok(Some(Box::new(LoopFrame {
             site,
             source,
             key,
@@ -2819,7 +2806,7 @@ impl Build<'_> {
             ordinal: 0,
             duplicates: BTreeMap::new(),
             active_row: None,
-        }))
+        })))
     }
 
     #[inline(never)]

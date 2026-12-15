@@ -29,7 +29,7 @@ use super::{
     material, motion, pools, rom, typography, vm,
 };
 
-pub(super) use computed::{ComputedStyles, PixelUnits};
+pub(super) use computed::{ComputedStyle, PixelUnits};
 pub(super) use pass::PreparedNode;
 pub(super) use props::{
     container_layout, enum_value, is_query_layout, node_key, number, primitive, property_key,

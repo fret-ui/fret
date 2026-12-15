@@ -148,6 +148,7 @@ impl MountedBundle {
         let mut reads = PropertyReads::new();
         let capture = self.capture_properties
             || self
+                .tables
                 .inspected_node
                 .is_some_and(|id| id.node == node.node && id.is_live_in(tree));
         let mut projection = Projection::new(
@@ -256,7 +257,7 @@ impl MountedBundle {
                         .map_err(tree_error)?;
                     node.host_slot_style = Some(Box::new(resolved));
                 }
-                self.computed_styles.remove(&id);
+                self.tables.computed_styles.remove(&id);
             } else {
                 let authored_display = style.display_mode;
                 let current_display = tree.layout_display(id);
@@ -266,7 +267,7 @@ impl MountedBundle {
                     node.authored_display,
                     current_display,
                     &mut tree.node_mut(id).map_err(tree_error)?,
-                    &mut self.computed_styles,
+                    &mut self.tables.computed_styles,
                 )?;
                 node.authored_display = Some(authored_display);
             }
@@ -331,9 +332,9 @@ impl MountedBundle {
                 None => 0,
             };
             if let Some(digest) = cursor_asset {
-                self.node_cursors.insert(id, digest);
+                self.tables.node_cursors.insert(id, digest);
             } else {
-                self.node_cursors.remove(&id);
+                self.tables.node_cursors.remove(&id);
             }
             if let Some(motion) = motion {
                 let empty = Effects::default();
@@ -348,15 +349,15 @@ impl MountedBundle {
                     .play_animations(tree, id, Some(old), deferred, origin);
                 settle_motion(node, motion, &mut self.motion_faults);
             }
-            if !properties.is_empty() || self.properties.contains_key(&id) {
-                let previous = self.properties.remove(&id).unwrap_or_default();
+            if !properties.is_empty() || self.tables.properties.contains_key(&id) {
+                let previous = self.tables.properties.remove(&id).unwrap_or_default();
                 if self.capture_properties
                     && !PropertySample::active_values_match(&previous, &properties)
                 {
                     self.changed_properties.insert(id);
                 }
                 if !properties.is_empty() {
-                    self.properties.insert(id, properties);
+                    self.tables.properties.insert(id, properties);
                 }
             }
             self.publish_texture_sample(index, tree, store, textures);
@@ -466,7 +467,7 @@ impl MountedBundle {
         index: usize,
     ) -> Result<(), BundleError> {
         let mut usage = std::mem::take(&mut self.mod_frame_usage);
-        let mut computed = std::mem::take(&mut self.computed_styles);
+        let mut computed = std::mem::take(&mut self.tables.computed_styles);
         let result = self.refresh_one_node(
             index,
             tree,
@@ -475,7 +476,7 @@ impl MountedBundle {
             Refresh::Bindings,
         );
         self.mod_frame_usage = usage;
-        self.computed_styles = computed;
+        self.tables.computed_styles = computed;
         result
     }
 
@@ -497,7 +498,7 @@ impl MountedBundle {
             return Ok(());
         };
         let nodes = &self.control_changes;
-        self.frozen_bindings.retain(|&node| {
+        self.tables.frozen_bindings.retain(|&node| {
             if tree.is_exiting_snapshot(node) {
                 true
             } else {
@@ -558,14 +559,14 @@ impl MountedBundle {
         refresh: Refresh,
     ) -> Result<(), BundleError> {
         let mut usage = std::mem::take(&mut self.mod_frame_usage);
-        let mut computed = std::mem::take(&mut self.computed_styles);
+        let mut computed = std::mem::take(&mut self.tables.computed_styles);
         let result = self.refresh_nodes(tree, store, &mut usage, &mut computed, dirty, refresh);
         self.closing_layers.clear();
         self.mod_frame_usage = usage;
-        self.computed_styles = computed;
+        self.tables.computed_styles = computed;
         result?;
         self.refresh_scroll_reveals(tree, store);
-        if !self.pseudo_previews.is_empty() {
+        if !self.tables.pseudo_previews.is_empty() {
             self.refresh_pseudo_preview(tree, store)?;
         }
         Ok(())
@@ -708,7 +709,7 @@ impl MountedBundle {
         if tree.kind(node).is_none() {
             self.publish_mod_node_usage(node, usage);
             self.publish_texture_sample(index, tree, store, Default::default());
-            self.node_cursors.remove(&node);
+            self.tables.node_cursors.remove(&node);
             self.record_control_node(node, index, false);
             return Ok(());
         }
@@ -720,8 +721,8 @@ impl MountedBundle {
             || (self.tree == tree.id()
                 && crate::store::in_closing_layer(tree, node, store.closing_layers()))
         {
-            self.node_cursors.remove(&node);
-            self.frozen_bindings.insert(node);
+            self.tables.node_cursors.remove(&node);
+            self.tables.frozen_bindings.insert(node);
             if std::iter::successors(self.nodes[index].parent, |&parent| {
                 self.nodes[parent].parent
             })
@@ -742,7 +743,7 @@ impl MountedBundle {
                 self.publish_mod_node_usage(node, usage);
             }
             self.nodes[index].visible = false;
-            self.node_cursors.remove(&node);
+            self.tables.node_cursors.remove(&node);
             self.record_control_node(node, index, true);
             return Ok(());
         }
@@ -774,7 +775,7 @@ impl MountedBundle {
             retained.visible = false;
             if tree.start_branch_exit(node) {
                 retained.exiting = true;
-                self.node_cursors.remove(&node);
+                self.tables.node_cursors.remove(&node);
                 self.record_control_node(node, index, false);
                 return Ok(());
             }
@@ -786,10 +787,11 @@ impl MountedBundle {
         let retained = &self.nodes[index];
         let control = (retained.host_container && retained.host_slot.is_none())
             || retained.part_name.is_some();
-        let mut controller_properties =
-            control.then(|| std::mem::take(self.control_properties.entry(node).or_default()));
+        let mut controller_properties = control
+            .then(|| std::mem::take(self.tables.control_properties.entry(node).or_default()));
         let capture = self.capture_properties
             || self
+                .tables
                 .inspected_node
                 .is_some_and(|id| id.node == node && id.is_live_in(tree));
         let samples = capture.then(|| std::mem::take(&mut self.property_scratch));
@@ -812,7 +814,11 @@ impl MountedBundle {
             }) {
                 self.changed_properties.insert(node);
             }
-            *self.control_properties.get_mut(&node).ok_or(rom::INVALID)? = properties;
+            *self
+                .tables
+                .control_properties
+                .get_mut(&node)
+                .ok_or(rom::INVALID)? = properties;
         }
         let Published {
             visible,
@@ -835,19 +841,23 @@ impl MountedBundle {
         } = result?;
         self.publish_mod_node_usage(node, usage);
         self.publish_texture_sample(index, tree, store, textures);
-        if ensure_visible.is_some() || self.scroll_reveals.contains_key(&node) {
+        if ensure_visible.is_some() || self.tables.scroll_reveals.contains_key(&node) {
             self.update_scroll_reveal(tree, node, ensure_visible);
         }
         if let Some(digest) = cursor_asset.filter(|_| visible) {
-            self.node_cursors.insert(node, digest);
+            self.tables.node_cursors.insert(node, digest);
         } else {
-            self.node_cursors.remove(&node);
+            self.tables.node_cursors.remove(&node);
         }
         if capture {
-            let mut previous = self.properties.insert(node, properties).unwrap_or_default();
+            let mut previous = self
+                .tables
+                .properties
+                .insert(node, properties)
+                .unwrap_or_default();
             // Read references use frame ordinals, which can change when keyed rows move.
             if self.capture_properties
-                && !PropertySample::active_values_match(&previous, &self.properties[&node])
+                && !PropertySample::active_values_match(&previous, &self.tables.properties[&node])
             {
                 self.changed_properties.insert(node);
             }
@@ -864,8 +874,8 @@ impl MountedBundle {
                 self.freeze_closing_layers(tree, index);
             }
         }
-        if drag != DragConfig::default() || self.drag.contains_key(&node) {
-            let previous = self.drag.remove(&node).unwrap_or_default();
+        if drag != DragConfig::default() || self.tables.drag.contains_key(&node) {
+            let previous = self.tables.drag.remove(&node).unwrap_or_default();
             drag.apply(
                 tree,
                 node,
@@ -873,7 +883,7 @@ impl MountedBundle {
                 std::sync::Arc::downgrade(&self.lifetime),
             );
             if drag != DragConfig::default() {
-                self.drag.insert(node, drag);
+                self.tables.drag.insert(node, drag);
             }
         }
         let node = &mut self.nodes[index];
@@ -1187,7 +1197,7 @@ impl MountedBundle {
             }
         }
         if !projection.inspect_only
-            && let Some(values) = self.transition_values.get(&node.node)
+            && let Some(values) = self.tables.transition_values.get(&node.node)
         {
             for (prop, ty, value) in values {
                 let builtin = BuiltinProp::from_name(prop.as_str()).ok_or(rom::INVALID)?;
@@ -1205,10 +1215,10 @@ impl MountedBundle {
             projection.motion = motion::Projection::default();
             projection.material = None;
         }
-        if let Some(placement) = self.virtual_placements.get(&node.node) {
+        if let Some(placement) = self.tables.virtual_placements.get(&node.node) {
             placement.apply(&mut projection.style);
         }
-        if self.virtual_scrolls.contains_key(&node.node) {
+        if self.tables.virtual_scrolls.contains_key(&node.node) {
             projection.style.overflow_anchor = fret_core::layout::OverflowAnchor::None;
         }
         Ok(visible)
@@ -1311,7 +1321,7 @@ impl MountedBundle {
     ) -> Result<(), BundleError> {
         if let Some(index) = self.node_index(node) {
             let samples = self.sample_node(index, tree, store, false)?;
-            self.properties.insert(node, samples);
+            self.tables.properties.insert(node, samples);
         }
         Ok(())
     }
@@ -1426,7 +1436,7 @@ impl MountedBundle {
     ) -> Result<(), BundleError> {
         let mut samples = rustc_hash::FxHashMap::default();
         let mut paint = Vec::new();
-        if !self.pseudo_previews.is_empty() {
+        if !self.tables.pseudo_previews.is_empty() {
             for (index, node) in self.nodes.iter().enumerate() {
                 if tree.kind(node.node).is_none() || tree.is_exiting_snapshot(node.node) {
                     continue;
@@ -1480,7 +1490,7 @@ impl MountedBundle {
                 }
             }
         }
-        self.preview_properties = samples;
+        self.tables.preview_properties = samples;
         Ok(())
     }
 
