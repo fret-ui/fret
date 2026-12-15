@@ -8,7 +8,7 @@ use fret_core::{
 use smol_str::SmolStr;
 
 use crate::{
-    CalendarKeyAction, CalendarSelection, CalendarSelectionMode, CalendarState, Date,
+    CalendarKeyAction, CalendarSelection, CalendarSelectionMode, CalendarState, CalendarView, Date,
     DateFormatSpec, DateValidationError, PickerEditKey, PickerUpdate, edit::PickerSession,
 };
 
@@ -259,6 +259,12 @@ impl DatePickerState {
         self.open = true;
     }
 
+    /// Collapses the calendar without accepting or canceling the editor draft.
+    pub fn close_popup(&mut self) -> PickerUpdate<CalendarSelection> {
+        self.close_calendar();
+        PickerUpdate::handled()
+    }
+
     fn close_calendar(&mut self) {
         if self.open && self.open_binding.is_some() {
             self.request_open(false, false);
@@ -315,7 +321,7 @@ impl DatePickerState {
         if !self.open || self.is_composing() {
             return PickerUpdate::ignored();
         }
-        if *key == KeyCode::Escape {
+        if *key == KeyCode::Escape && self.calendar.view() == CalendarView::Day {
             return self.handle_key(key, modifiers);
         }
         self.apply_calendar(|calendar| calendar.handle_key(key, modifiers, rtl))

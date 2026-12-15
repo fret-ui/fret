@@ -129,7 +129,13 @@ impl DateFieldState {
     }
 
     pub fn validation(&self) -> Option<DateValidationError> {
+        // Keep invalid drafts out of live edits, but announce bounds only after entry ends.
         self.validation
+            .filter(|error| *error != DateValidationError::OutOfRange || !self.has_pending_digits())
+    }
+
+    pub(crate) fn has_pending_digits(&self) -> bool {
+        self.digits.is_some()
     }
 
     pub fn segments(&self) -> &'static [DateSegment; 3] {
@@ -167,7 +173,7 @@ impl DateFieldState {
         &mut self,
         key: &KeyCode,
         modifiers: Modifiers,
-        rtl: bool,
+        _rtl: bool,
     ) -> PickerUpdate<Option<Date>> {
         use KeyCode::{Arrow, Backspace, Character, End, Enter, Escape, Home, NumpadEnter};
         use NavDirection::{Down, Left, Right, Up};
@@ -176,7 +182,8 @@ impl DateFieldState {
         }
         match key {
             Arrow(Left | Right) => {
-                self.move_segment((*key == Arrow(Right)) != rtl);
+                // The formatted date is a physical LTR island in either layout direction.
+                self.move_segment(*key == Arrow(Right));
                 PickerUpdate::handled()
             }
             Arrow(Up | Down) => self.step_segment(self.active, *key == Arrow(Up), false),
@@ -184,7 +191,8 @@ impl DateFieldState {
                 let (min, max) = self.limits(self.active);
                 self.set_segment_value(self.active, if *key == Home { min } else { max })
             }
-            Backspace => self.clear_segment(),
+            Backspace => self.backspace(),
+            KeyCode::Delete => self.clear_segment(),
             Enter | NumpadEnter => self.commit(),
             Escape => self.revert(),
             Character(text) if self.active == DateSegment::Year && text == "-" => {
@@ -297,6 +305,24 @@ impl DateFieldState {
     pub fn clear_segment(&mut self) -> PickerUpdate<Option<Date>> {
         self.reset_digits();
         self.apply_segment(self.active, None, None, false)
+    }
+
+    fn backspace(&mut self) -> PickerUpdate<Option<Date>> {
+        let Some(mut digits) = self.digits.take() else {
+            return self.clear_segment();
+        };
+        if digits.count <= 1 {
+            return self.apply_segment(self.active, None, digits.original_day, false);
+        }
+        digits.count -= 1;
+        digits.magnitude /= 10;
+        self.digits = Some(digits);
+        let value = if digits.negative {
+            -digits.magnitude
+        } else {
+            digits.magnitude
+        };
+        self.apply_segment(self.active, Some(value), digits.original_day, false)
     }
 
     pub fn commit(&mut self) -> PickerUpdate<Option<Date>> {

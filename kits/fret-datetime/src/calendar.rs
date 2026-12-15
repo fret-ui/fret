@@ -204,6 +204,11 @@ impl DateConstraint {
     fn in_bounds(&self, date: Date) -> bool {
         self.min_date.is_none_or(|min| date >= min) && self.max_date.is_none_or(|max| date <= max)
     }
+
+    fn bound_date(&self, date: Date) -> Date {
+        date.max(self.min_date.unwrap_or(Date::MIN))
+            .min(self.max_date.unwrap_or(Date::MAX))
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -359,6 +364,7 @@ impl CalendarState {
     /// Starts on the supplied day when enabled. Otherwise searches the month forward, then backward.
     pub fn new(date: Date, mut options: CalendarOptions) -> Self {
         options.number_of_months = options.number_of_months.clamp(1, MAX_VISIBLE_MONTHS);
+        let date = options.constraint.bound_date(date);
         let mut state = Self {
             options,
             month: date.first_of_month(),
@@ -370,7 +376,10 @@ impl CalendarState {
             clear_range: None,
         };
         state.month = state.clamp_viewport(state.month);
-        state.focused = state.enabled_in_month(date, 1).unwrap_or(date);
+        state.focused = state
+            .enabled_in_month(date, 1)
+            .or_else(|| state.enabled_on_day_page(state.month, 1))
+            .unwrap_or(date);
         state
     }
 
@@ -684,7 +693,7 @@ impl CalendarState {
         self.move_focus(date, self.viewport_for(date))
     }
 
-    /// Moves the day viewport by an exact number of civil months.
+    /// Moves the day viewport by civil months, stopping at the first or last allowed page.
     pub fn navigate_months(&mut self, months: i32) -> CalendarKeyAction {
         if self.view != CalendarView::Day || months == 0 {
             return CalendarKeyAction::Unchanged;
@@ -692,21 +701,28 @@ impl CalendarState {
         let Some(month) = self.shifted_viewport(months) else {
             return CalendarKeyAction::Unchanged;
         };
-        let offset = month_number(self.focus_month()) - month_number(self.month);
-        let date = add_months(month, self.focused.day(), offset).unwrap_or(month);
+        // Shift the day before clamping the viewport so a year jump past a bound
+        // lands on the bound itself, even when its month has earlier valid days.
+        let date = add_months(self.focus_month(), self.focused.day(), months)
+            .unwrap_or(if months < 0 { Date::MIN } else { Date::MAX });
         let direction = months.signum();
+        if matches!(self.selection, CalendarSelection::RangePending(_))
+            && !self.options.constraint.in_bounds(date)
+            && self.date_on_page(self.focused, month)
+            && self.allows_endpoint(self.focused)
+        {
+            return self.move_focus(self.focused, month);
+        }
+        let date = self.options.constraint.bound_date(date);
         let target = self.enabled_in_month(date, direction).or_else(|| {
-            if self.options.number_of_months == 1
-                || !matches!(self.selection, CalendarSelection::RangePending(_))
-            {
-                return None;
-            }
             if self.date_on_page(self.focused, month) && self.allows_endpoint(self.focused) {
                 return Some(self.focused);
             }
             self.enabled_on_day_page(month, direction)
         });
-        self.move_focus(target.unwrap_or(date), month)
+        target.map_or(CalendarKeyAction::Unchanged, |target| {
+            self.move_focus(target, month)
+        })
     }
 
     fn enabled_on_day_page(&self, month: Date, direction: i32) -> Option<Date> {
@@ -721,12 +737,24 @@ impl CalendarState {
     }
 
     fn shifted_viewport(&self, months: i32) -> Option<Date> {
-        let edge = if months < 0 {
-            Date::MIN
+        let constraint = &self.options.constraint;
+        let first = constraint.min_date.unwrap_or(Date::MIN).first_of_month();
+        let last = constraint.max_date.unwrap_or(Date::MAX).first_of_month();
+        if (months < 0 && self.month <= first) || (months > 0 && self.last_month() >= last) {
+            return None;
+        }
+        let target = if months < 0 {
+            let target = add_months(self.month, 1, months).unwrap_or(Date::MIN);
+            // Keep aligned multi-month pages when the final partial page still intersects.
+            if self.last_month_from(target) < first {
+                first
+            } else {
+                target
+            }
         } else {
-            Date::MAX.first_of_month()
+            add_months(self.month, 1, months).unwrap_or(last).min(last)
         };
-        let month = self.clamp_viewport(add_months(self.month, 1, months).unwrap_or(edge));
+        let month = self.clamp_viewport(target);
         (month != self.month).then_some(month)
     }
 
@@ -845,10 +873,10 @@ impl CalendarState {
         let Some(target) = self.period_page_target(step) else {
             return CalendarKeyAction::Unchanged;
         };
-        self.move_focus(
-            self.enabled_on_period_page(target).unwrap_or(target),
-            self.month,
-        )
+        self.enabled_on_period_page(target)
+            .map_or(CalendarKeyAction::Unchanged, |date| {
+                self.move_focus(date, self.month)
+            })
     }
 
     pub fn can_navigate_page(&self, forward: bool, larger: bool) -> bool {
@@ -863,6 +891,7 @@ impl CalendarState {
     fn period_page_target(&self, step: i32) -> Option<Date> {
         let edge = if step > 0 { Date::MAX } else { Date::MIN };
         let target = add_months(self.focused, self.focused.day(), step).unwrap_or(edge);
+        let target = self.options.constraint.bound_date(target);
         let page = |date: Date| {
             if self.view == CalendarView::Year {
                 date.year().div_euclid(10)
@@ -909,6 +938,18 @@ impl CalendarState {
         let period = add_months(self.focused, 1, offset).map(|date| self.period_start(date));
         let next = successors(period, |&date| add_months(date, 1, step))
             .take(limit)
+            .take_while(|&date| {
+                let edge = if step > 0 {
+                    self.options.constraint.max_date.unwrap_or(Date::MAX)
+                } else {
+                    self.options.constraint.min_date.unwrap_or(Date::MIN)
+                };
+                if step > 0 {
+                    date <= edge
+                } else {
+                    date >= self.period_start(edge)
+                }
+            })
             .find_map(|date| self.enabled_in_period(date));
         next.map_or(CalendarKeyAction::Unchanged, |date| {
             self.move_focus(date, self.month)
@@ -925,6 +966,13 @@ impl CalendarState {
         };
         let columns = self.view.columns() as i32;
         let step = match key {
+            KeyCode::Escape => {
+                return self.set_view(if self.view == CalendarView::Year {
+                    CalendarView::Month
+                } else {
+                    CalendarView::Day
+                });
+            }
             Arrow(Left) => -horizontal,
             Arrow(Right) => horizontal,
             Arrow(Up) => -columns,
@@ -1015,6 +1063,9 @@ impl CalendarState {
 
     fn next_arrow_date(&self, date: Date, step: i32) -> Option<Date> {
         let next = add_days(date, step)?;
+        if !self.options.constraint.in_bounds(next) {
+            return None;
+        }
         let (CalendarSelection::RangePending(anchor), Some(min_span)) =
             (self.selection, self.options.constraint.min_span)
         else {
@@ -1032,6 +1083,7 @@ impl CalendarState {
             .unsigned_abs()
             .next_multiple_of(u64::from(step.unsigned_abs()));
         add_days(next, i32::try_from(skip).ok()? * direction)
+            .filter(|&date| self.options.constraint.in_bounds(date))
     }
 
     fn activate_focused(&mut self) -> CalendarKeyAction {

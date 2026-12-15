@@ -7,7 +7,8 @@ use fret_base::{
     ProjectionSpec, WriteOutcome,
 };
 use fret_core::{
-    FocusMode, KeyStroke, NodeId, OccupantId, PseudoState, SeatId, TransactionId, UiTree,
+    FocusMode, KeyStroke, NodeId, OccupantId, OpeningId, PseudoState, SeatId, TransactionId,
+    UiTree,
     behaviors::{DismissAttempt, DismissReason, Interaction},
     input::{ControlKeys, KeyCode, NavDirection},
     semantics::{
@@ -83,9 +84,10 @@ const TIME_KEYS: ControlKeys = ControlKeys::HORIZONTAL
     .union(ControlKeys::VERTICAL)
     .union(ControlKeys::EDGES)
     .union(ControlKeys::ENTER)
-    .union(ControlKeys::TYPEAHEAD);
+    .union(ControlKeys::TYPEAHEAD)
+    .union(ControlKeys::DELETE)
+    .union(ControlKeys::EDITING);
 
-const DATE_KEYS: ControlKeys = TIME_KEYS.union(ControlKeys::EDITING);
 const CALENDAR_RULES: [ProjectionSpec; 8] = [
     rule(Some(GRID), SemanticsRole::Grid, PseudoState::empty(), &[]),
     rule(Some(ROW), SemanticsRole::Row, PseudoState::empty(), &[]),
@@ -131,7 +133,7 @@ const DATE_RULES: &[ProjectionSpec] = &[
     ),
 ];
 const TIME_RULES: &[ProjectionSpec] = &[
-    rule(None, SemanticsRole::Group, PseudoState::empty(), &[]),
+    GROUP_RULE,
     segment_rule(HOUR),
     segment_rule(MINUTE),
     segment_rule(SECOND),
@@ -463,7 +465,13 @@ pub fn publish_date_time_picker(
                     }),
                 ),
             ),
-            ("time", time_picker_value(state.time_picker())),
+            (
+                "time",
+                time_picker_value(
+                    state.time_picker(),
+                    validation == Some(DateTimePickerError::TimeOutOfRange),
+                ),
+            ),
             ("calendar", calendar_value(state.calendar(), labels)),
             ("invalid", UiValue::Bool(validation.is_some())),
             (
@@ -496,10 +504,10 @@ pub fn publish_date_picker(store: &mut DataStore, path: PathId, state: &DatePick
 }
 
 pub fn publish_time_picker(store: &mut DataStore, path: PathId, state: &TimePickerState) -> bool {
-    store.set(path, time_picker_value(state))
+    store.set(path, time_picker_value(state, false))
 }
 
-fn time_picker_value(state: &TimePickerState) -> UiValue {
+fn time_picker_value(state: &TimePickerState, invalid: bool) -> UiValue {
     let segments = list(state.segments().iter().filter_map(|&segment| {
         let value = state.segment_value(segment)?;
         Some(object([
@@ -530,6 +538,7 @@ fn time_picker_value(state: &TimePickerState) -> UiValue {
         ),
         ("segments", segments),
         ("slots", slots),
+        ("invalid", UiValue::Bool(invalid)),
     ])
 }
 
@@ -638,6 +647,15 @@ impl CalendarTarget {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum DialogFocus {
+    Layer(OpeningId),
+    Inline {
+        dialog: OccupantId,
+        invoker: OccupantId,
+    },
+}
+
 /// A skin's retained parts. The host owns the controller and routes input to it after Core dispatch.
 #[derive(Debug)]
 pub struct DateTimeMount {
@@ -648,6 +666,7 @@ pub struct DateTimeMount {
     edit_binding: TransactionId,
     edit_parts: EditParts,
     hidden_dialog: Mutex<Option<OccupantId>>,
+    dialog_focus: Mutex<Option<DialogFocus>>,
     hidden_time_parts: Mutex<[Option<OccupantId>; TIME_PARTS.len()]>,
     calendar_reveal: Mutex<Option<TransactionId>>,
 }
@@ -672,6 +691,7 @@ impl DateTimeMount {
             edit_binding: TransactionId::allocate(),
             edit_parts: edit_parts(tree, &parts),
             hidden_dialog: Mutex::new(None),
+            dialog_focus: Mutex::new(None),
             hidden_time_parts: Mutex::new([None; TIME_PARTS.len()]),
             calendar_reveal: Mutex::new(None),
             parts,
@@ -1146,22 +1166,12 @@ impl DateTimeMount {
         let dialog = self.date_dialog(tree);
         let open = state.is_open();
         let status = if open { "open" } else { "closed" };
-        self.project_dialog_visibility(tree, dialog, open);
-        let opening = if open && state.open_binding().is_some() {
-            dialog.and_then(|dialog| {
-                let surface = tree.layer_surface(dialog.node)?;
-                let layer = tree
-                    .layers()
-                    .paint_order()
-                    .find(|layer| layer.root == dialog.node)?;
-                Some((surface, layer))
-            })
-        } else {
-            None
-        };
-        if let Some((surface, mut layer)) = opening {
-            layer.managed_dismissal = true;
-            let _ = tree.update_open_layer(surface, layer);
+        if open {
+            self.project_dialog_visibility(tree, dialog, true);
+        }
+        self.sync_dialog_focus(tree, input, dialog.filter(|_| open), state);
+        if !open {
+            self.project_dialog_visibility(tree, dialog, false);
         }
         let dialog = dialog.map(|dialog| dialog.node);
         if let Some(dialog) = dialog {
@@ -1381,7 +1391,7 @@ impl DateTimeMount {
                 node,
                 part,
                 semantics,
-                DATE_KEYS,
+                TIME_KEYS,
                 state.active_segment() == segment,
             );
         }
@@ -1391,7 +1401,7 @@ impl DateTimeMount {
         if !self.live_binding(tree, TIME_PICKER_TAG) {
             return false;
         }
-        self.project(tree, self.parts.root(), None, ControlSemantics::default());
+        self.project_group(tree, "Time", false);
         self.project_time_segments(tree, state, false, None);
         true
     }
@@ -1492,7 +1502,7 @@ impl DateTimeMount {
     /// Routes a key stroke to the focused date segment of this live field.
     pub fn date_field_key(
         &self,
-        tree: &UiTree,
+        tree: &mut UiTree,
         state: &mut DateFieldState,
         node: NodeId,
         stroke: &KeyStroke,
@@ -1504,7 +1514,7 @@ impl DateTimeMount {
     /// Routes a key stroke to the date segment focused by the dispatching seat.
     pub fn date_field_key_for_seat(
         &self,
-        tree: &UiTree,
+        tree: &mut UiTree,
         state: &mut DateFieldState,
         node: NodeId,
         stroke: &KeyStroke,
@@ -1516,7 +1526,14 @@ impl DateTimeMount {
             && let Some(segment) = self.date_segment(tree, node)
         {
             state.set_active_segment(segment);
-            return state.handle_key(&stroke.key, stroke.modifiers, rtl);
+            let update = state.handle_key(&stroke.key, stroke.modifiers, rtl);
+            self.focus_segment(
+                tree,
+                node,
+                seat,
+                self.date_segment_node(state.active_segment()),
+            );
+            return update;
         }
         PickerUpdate::ignored()
     }
@@ -1524,7 +1541,7 @@ impl DateTimeMount {
     /// Routes a key stroke to the focused time segment of this live picker.
     pub fn time_picker_key(
         &self,
-        tree: &UiTree,
+        tree: &mut UiTree,
         state: &mut TimePickerState,
         node: NodeId,
         stroke: &KeyStroke,
@@ -1536,7 +1553,7 @@ impl DateTimeMount {
     /// Routes a key stroke to the time segment focused by the dispatching seat.
     pub fn time_picker_key_for_seat(
         &self,
-        tree: &UiTree,
+        tree: &mut UiTree,
         state: &mut TimePickerState,
         node: NodeId,
         stroke: &KeyStroke,
@@ -1548,7 +1565,16 @@ impl DateTimeMount {
             && let Some(segment) = self.time_segment(tree, node)
             && state.set_active_segment(segment)
         {
-            return state.handle_key(&stroke.key, stroke.modifiers, rtl);
+            // A numeric child resolves LTR even when its surrounding clock is RTL.
+            let rtl = rtl || tree.resolved_layout_direction(self.parts.root()).is_rtl();
+            let update = state.handle_key(&stroke.key, stroke.modifiers, rtl);
+            self.focus_segment(
+                tree,
+                node,
+                seat,
+                self.time_segment_node(state.active_segment()),
+            );
+            return update;
         }
         PickerUpdate::ignored()
     }
@@ -1556,7 +1582,7 @@ impl DateTimeMount {
     /// Routes a segment key stroke through the composite's single edit session.
     pub fn date_time_picker_key(
         &self,
-        tree: &UiTree,
+        tree: &mut UiTree,
         state: &mut DateTimePickerState,
         node: NodeId,
         stroke: &KeyStroke,
@@ -1568,7 +1594,7 @@ impl DateTimeMount {
     /// Routes a key stroke through the composite edit session of the dispatching seat.
     pub fn date_time_picker_key_for_seat(
         &self,
-        tree: &UiTree,
+        tree: &mut UiTree,
         state: &mut DateTimePickerState,
         node: NodeId,
         stroke: &KeyStroke,
@@ -1580,16 +1606,57 @@ impl DateTimeMount {
         {
             return PickerUpdate::ignored();
         }
-        if let Some(segment) = self.date_segment(tree, node) {
+        let rtl = rtl || tree.resolved_layout_direction(self.parts.root()).is_rtl();
+        let (toward_time, toward_date) = if rtl {
+            (NavDirection::Left, NavDirection::Right)
+        } else {
+            (NavDirection::Right, NavDirection::Left)
+        };
+        let (update, next) = if let Some(segment) = self.date_segment(tree, node) {
             state.set_active_date_segment(segment);
-            return state.handle_date_key(&stroke.key, stroke.modifiers, rtl);
-        }
-        if let Some(segment) = self.time_segment(tree, node)
+            let update = state.handle_date_key(&stroke.key, stroke.modifiers, rtl);
+            let active = state.date_field().active_segment();
+            let next =
+                if update.handled && active == segment && stroke.key == KeyCode::Arrow(toward_time)
+                {
+                    let edge = if rtl {
+                        state.time_picker().last_digit_segment()
+                    } else {
+                        TimeSegment::Hour
+                    };
+                    state.set_active_time_segment(edge);
+                    self.time_segment_node(edge)
+                } else {
+                    self.date_segment_node(active)
+                };
+            (update, next)
+        } else if let Some(segment) = self.time_segment(tree, node)
             && state.set_active_time_segment(segment)
         {
-            return state.handle_time_key(&stroke.key, stroke.modifiers, rtl);
+            let update = state.handle_time_key(&stroke.key, stroke.modifiers, rtl);
+            let active = state.time_picker().active_segment();
+            let next =
+                if update.handled && active == segment && stroke.key == KeyCode::Arrow(toward_date)
+                {
+                    let edge = state.date_field().segments()[if rtl { 0 } else { 2 }];
+                    state.set_active_date_segment(edge);
+                    self.date_segment_node(edge)
+                } else {
+                    self.time_segment_node(active)
+                };
+            (update, next)
+        } else {
+            return PickerUpdate::ignored();
+        };
+        self.focus_segment(tree, node, seat, next);
+        update
+    }
+
+    fn focus_segment(&self, tree: &mut UiTree, node: NodeId, seat: SeatId, next: Option<NodeId>) {
+        if let Some(next) = next.filter(|&next| next != node && self.parts.owns(tree, next)) {
+            let surface = tree.interaction_root(node);
+            let _ = tree.set_focus_for_seat(surface, seat, next);
         }
-        PickerUpdate::ignored()
     }
 
     fn segment_key_allowed(
@@ -1624,7 +1691,7 @@ impl DateTimeMount {
         }
         if self.parts.part(TRIGGER) == Some(request.target) && request.action == A::ACTIVATE {
             return if state.is_open() {
-                state.revert()
+                state.close_popup()
             } else {
                 state.open_calendar()
             };
@@ -1643,7 +1710,7 @@ impl DateTimeMount {
                     }
                 }),
             A::EXPAND => state.open_calendar(),
-            A::COLLAPSE => state.revert(),
+            A::COLLAPSE => state.close_popup(),
             _ => PickerUpdate::ignored(),
         }
     }
@@ -1787,6 +1854,74 @@ impl DateTimeMount {
         Self::set_part_hidden(tree, &mut hidden, next);
     }
 
+    fn sync_dialog_focus(
+        &self,
+        tree: &mut UiTree,
+        input: NodeId,
+        dialog: Option<OccupantId>,
+        state: &DatePickerState,
+    ) {
+        let mut focus = self
+            .dialog_focus
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(dialog) = dialog
+            && let Some(opening) = tree.opening_id(dialog.node)
+            && let Some(mut layer) = tree.presentation_layer(opening)
+            && let Some(surface) = tree.layer_surface(dialog.node)
+        {
+            let previous = layer;
+            layer.managed_dismissal |= state.open_binding().is_some();
+            layer.dismiss_on_escape = state.calendar().view() == CalendarView::Day;
+            layer.auto_focus = true;
+            let opened = !matches!(*focus, Some(DialogFocus::Layer(id)) if id == opening);
+            if opened && layer.initial_focus.is_none() {
+                layer.initial_focus = dialog_grid(tree, dialog.node);
+            }
+            if previous != layer {
+                let _ = tree.update_open_layer(surface, layer);
+            }
+            if opened {
+                tree.settle_popover_autofocus(dialog.node);
+                *focus = Some(DialogFocus::Layer(opening));
+            }
+            return;
+        }
+        // Inline skins do not have a layer to remember the invoker or run autofocus.
+        if let Some(DialogFocus::Inline {
+            dialog: previous,
+            invoker,
+        }) = *focus
+        {
+            if Some(previous) == dialog {
+                return;
+            }
+            if invoker.is_live_in(tree)
+                && tree.focused().is_none_or(|node| {
+                    std::iter::successors(Some(node), |&node| tree.parent(node))
+                        .any(|node| node == previous.node)
+                })
+            {
+                let _ = tree.set_focus_in(tree.interaction_root(input), invoker.node);
+            }
+        }
+        *focus = None;
+        if let Some(dialog) = dialog.filter(|dialog| !tree.layers().is_layer_root(dialog.node))
+            && let Some(grid) = dialog_grid(tree, dialog.node)
+        {
+            let target = self
+                .parts
+                .part(TRIGGER)
+                .filter(|&trigger| tree.focused() == Some(trigger))
+                .unwrap_or(input);
+            if let Some(invoker) = tree.occupant_id(target)
+                && tree.set_focus_in(tree.interaction_root(input), grid)
+            {
+                *focus = Some(DialogFocus::Inline { dialog, invoker });
+            }
+        }
+    }
+
     fn set_part_hidden(
         tree: &mut UiTree,
         hidden: &mut Option<OccupantId>,
@@ -1871,6 +2006,21 @@ impl DateTimeMount {
 }
 
 type EditParts = [Option<OccupantId>; 12];
+
+fn dialog_grid(tree: &UiTree, node: NodeId) -> Option<NodeId> {
+    if tree
+        .control_semantics(node)
+        .is_some_and(|semantics| semantics.role == SemanticsRole::Grid)
+        || tree
+            .authored_semantics(node)
+            .is_some_and(|semantics| semantics.role == SemanticsRole::Grid)
+    {
+        return Some(node);
+    }
+    tree.children(node)
+        .iter()
+        .find_map(|&child| dialog_grid(tree, child))
+}
 
 fn edit_parts(tree: &UiTree, parts: &MountedParts) -> EditParts {
     [

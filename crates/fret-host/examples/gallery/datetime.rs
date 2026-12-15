@@ -345,14 +345,14 @@ impl ScheduleMount {
     ) -> bool {
         let next = if self
             .field
-            .date_field_key_for_seat(&ui.tree, &mut self.state.field, node, stroke, rtl, seat)
+            .date_field_key_for_seat(&mut ui.tree, &mut self.state.field, node, stroke, rtl, seat)
             .handled
         {
             self.field
                 .date_segment_node(self.state.field.active_segment())
         } else if self
             .time
-            .time_picker_key_for_seat(&ui.tree, &mut self.state.time, node, stroke, rtl, seat)
+            .time_picker_key_for_seat(&mut ui.tree, &mut self.state.time, node, stroke, rtl, seat)
             .handled
         {
             self.time
@@ -360,7 +360,7 @@ impl ScheduleMount {
         } else if self
             .composite
             .date_time_picker_key_for_seat(
-                &ui.tree,
+                &mut ui.tree,
                 &mut self.state.composite,
                 node,
                 stroke,

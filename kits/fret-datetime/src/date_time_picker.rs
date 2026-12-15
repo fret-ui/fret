@@ -74,7 +74,10 @@ impl DateTimePickerState {
     }
 
     pub fn validation(&self) -> Option<DateTimePickerError> {
-        self.validation
+        self.validation.filter(|error| {
+            *error != DateTimePickerError::Date(DateValidationError::OutOfRange)
+                || !self.date.has_pending_digits()
+        })
     }
 
     pub fn edit_session(&self) -> &EditSession<DateTime, DateTime> {
@@ -98,11 +101,16 @@ impl DateTimePickerState {
     }
 
     pub fn set_active_date_segment(&mut self, segment: DateSegment) {
+        self.time.reset_digits();
         self.date.set_active_segment(segment);
     }
 
     pub fn set_active_time_segment(&mut self, segment: TimeSegment) -> bool {
-        self.time.set_active_segment(segment)
+        if !self.time.set_active_segment(segment) {
+            return false;
+        }
+        self.date.reset_digits();
+        true
     }
 
     pub fn handle_date_key(
@@ -114,6 +122,7 @@ impl DateTimePickerState {
         if let Some(update) = self.terminal_key(key, modifiers) {
             return update;
         }
+        self.time.reset_digits();
         self.apply_date_segment(|date| date.handle_key(key, modifiers, rtl), false)
     }
 
@@ -126,6 +135,7 @@ impl DateTimePickerState {
         if let Some(update) = self.terminal_key(key, modifiers) {
             return update;
         }
+        self.date.reset_digits();
         self.apply_time_segment(|time| time.handle_key(key, modifiers, rtl), false)
     }
 
@@ -135,7 +145,8 @@ impl DateTimePickerState {
         modifiers: Modifiers,
         rtl: bool,
     ) -> PickerUpdate<DateTime> {
-        if *key == KeyCode::Escape && plain(modifiers) {
+        if *key == KeyCode::Escape && plain(modifiers) && self.calendar.view() == CalendarView::Day
+        {
             return self.revert();
         }
         self.apply_calendar(|calendar| calendar.handle_key(key, modifiers, rtl), false)
@@ -166,7 +177,9 @@ impl DateTimePickerState {
 
     pub fn revert(&mut self) -> PickerUpdate<DateTime> {
         let mut update = PickerUpdate::ignored();
-        update.handled = self.edit.cancel(&mut update);
+        update.handled = self.edit.cancel(&mut update)
+            || self.date.has_pending_digits()
+            || self.time.has_pending_digits();
         self.restore();
         update
     }
@@ -307,13 +320,13 @@ impl DateTimePickerState {
         }
         if commit {
             self.finish(&mut update);
-        } else {
-            if let Some(value) = self.displayed() {
-                self.validation = self.validate(value).err();
-                if self.validation.is_none() {
-                    self.edit.live(value, &mut update);
-                }
+        } else if let Some(value) = self.displayed() {
+            self.validation = self.validate(value).err();
+            if self.validation.is_none() {
+                self.edit.live(value, &mut update);
             }
+        } else if changed {
+            self.validation = None;
         }
         update
     }
@@ -323,7 +336,14 @@ impl DateTimePickerState {
         self.time.reset_digits();
         let candidate = self
             .displayed()
-            .ok_or(DateValidationError::InvalidFormat(DateTimeParseError::Empty).into())
+            .ok_or_else(|| {
+                let error = if self.date.draft_segments() == [None; 3] {
+                    DateTimeParseError::Empty
+                } else {
+                    DateTimeParseError::InvalidDate
+                };
+                DateTimePickerError::Date(DateValidationError::InvalidFormat(error))
+            })
             .and_then(|value| self.validate(value).map(|()| value));
         match candidate {
             Ok(value) => {
