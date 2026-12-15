@@ -1,4 +1,5 @@
 use core::fmt::{self, Write};
+use std::sync::Arc;
 
 use fret_core::{
     UiTree,
@@ -68,6 +69,7 @@ impl ResolveText for Scratch<'_> {
 #[derive(Clone, Copy)]
 pub(in crate::runtime) enum Text<'a> {
     Borrowed(&'a str),
+    Shared(&'a Arc<str>),
     Ref(StrRef),
 }
 
@@ -81,6 +83,7 @@ impl<'a> Text<'a> {
     pub(super) fn len(self) -> usize {
         match self {
             Self::Borrowed(text) => text.len(),
+            Self::Shared(text) => text.len(),
             Self::Ref(text) => text.len as usize,
         }
     }
@@ -95,6 +98,7 @@ impl<'a> Text<'a> {
     {
         match self {
             Self::Borrowed(text) => Some(text),
+            Self::Shared(text) => Some(text),
             Self::Ref(reference) => text.resolve_str(rom, reference),
         }
     }
@@ -193,6 +197,7 @@ impl<'a, 'tree> TextScratch<'a, 'tree> {
         self.spend(text.len())?;
         let result = match text {
             Text::Borrowed(text) => self.tree.push_str(text),
+            Text::Shared(text) => self.tree.push_str(text),
             Text::Ref(text) if !text.is_scratch() => {
                 let start = text.byte_offset();
                 start

@@ -475,8 +475,10 @@ impl MountedBundle {
         }
         candidate.tables.inherit_reload(
             &mut self.tables,
+            tree,
             self.bundle.same_image(&candidate.bundle),
             window_nodes.is_some(),
+            candidate.capture_properties,
         );
         candidate.property_scratch = std::mem::take(&mut self.property_scratch);
         let exiting_portals: FxHashSet<_> = candidate

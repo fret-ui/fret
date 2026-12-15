@@ -2205,9 +2205,7 @@ impl MountedBundle {
 
     pub(crate) fn refresh_source_metadata(&mut self, bundle: &FretBundle) {
         self.bundle.refresh_source_metadata(bundle);
-        if let Some(scope) = &self.event_scope {
-            scope.refresh_emit_spans(bundle);
-        }
+        self.refresh_event_source_metadata();
     }
 
     /// Resolves a uniquely named public module-level state or computed readback in the image.
@@ -2354,9 +2352,10 @@ impl MountedBundle {
             .iter()
             .map(|(name, _, generation)| (name.clone(), *generation))
             .collect();
-        if self.presentation_seat == presentation.0
+        let bindings_changed =
+            self.presentation_seat != presentation.0 || self.input_roles != next_roles;
+        if !bindings_changed
             && self.presentation_seat_generation == presentation.1
-            && self.input_roles == next_roles
             && self.role_generations == next_role_gens
         {
             return;
@@ -2365,6 +2364,9 @@ impl MountedBundle {
         self.presentation_seat_generation = presentation.1;
         self.input_roles = next_roles;
         self.role_generations = next_role_gens;
+        if bindings_changed {
+            self.refresh_event_input_seats();
+        }
         self.seat_generations = std::iter::once(self.presentation_seat)
             .chain(self.input_roles.iter().map(|(_, seat)| *seat))
             .map(|seat| (seat, tree.input_seat_generation(seat)))

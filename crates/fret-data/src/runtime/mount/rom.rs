@@ -9,6 +9,7 @@ use fret_loader::{
     RomRecordTag, RomTree, SafeBytes, SectionKind, TAINT_PUBLIC, blake3_64,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 use smol_str::SmolStr;
 
 use crate::runtime::{FretBundle, bundle::ConstantValue};
@@ -114,7 +115,7 @@ pub(super) struct Record {
     pub(super) handle: u32,
     pub(super) flags: u16,
     pub(super) site_ordinal: u32,
-    pub(super) repeated_loop_header: bool,
+    pub(super) loop_ordinal: u32,
     refs: Range<usize>,
     payload: Range<usize>,
 }
@@ -157,7 +158,14 @@ impl Owner {
         let mut words = Vec::new();
         let mut outputs = BTreeMap::new();
         let mut site_ordinal = 0;
-        for _ in 0..tree.record_count() {
+        let mut row_sites = SmallVec::<[(usize, u32); 4]>::new();
+        for index in 0..tree.record_count() {
+            while let Some(&(end, outer_ordinal)) = row_sites.last()
+                && index >= end
+            {
+                site_ordinal = outer_ordinal;
+                row_sites.pop();
+            }
             let record = tree.read_record()?;
             for string in [record.symbol, record.handle] {
                 if string != NO_REF && bundle.string(string).is_none() {
@@ -192,12 +200,19 @@ impl Owner {
                 handle: record.handle,
                 flags: record.flags,
                 site_ordinal,
-                repeated_loop_header: false,
+                loop_ordinal: 0,
                 refs: start..payload_start,
                 payload: payload_start..words.len(),
             });
             if matches!(record.tag, RomRecordTag::Node | RomRecordTag::Slot) {
                 site_ordinal += 1;
+            }
+            // A loop body mounts in a separate row instance. Its sites must
+            // keep their positions when sites outside the loop change, and
+            // must not shift the enclosing instance's site ordinals.
+            if record.tag == RomRecordTag::ForNode {
+                row_sites.push((record.end, site_ordinal));
+                site_ordinal = 0;
             }
         }
         let record_bytes = before_records - reader.0.len();
@@ -247,10 +262,15 @@ impl Owner {
             frames: Vec::new(),
             words,
         };
-        let mut loop_headers = FxHashMap::default();
+        let mut loop_counts = FxHashMap::<_, u32>::default();
+        let mut scopes = SmallVec::<[(usize, usize); 8]>::new();
         for index in 0..owner.records.len() {
+            while scopes.last().is_some_and(|&(_, end)| end <= index) {
+                scopes.pop();
+            }
             let record = &owner.records[index];
-            match record.tag {
+            let (tag, end) = (record.tag, record.end);
+            match tag {
                 RomRecordTag::State => {
                     for binding in owner.refs(record) {
                         owner.state_type(bundle, record, binding).ok_or(INVALID)?;
@@ -261,12 +281,18 @@ impl Owner {
                         return Err(INVALID);
                     };
                     let header = u64::from(lo) | u64::from(hi) << 32;
-                    if let Some(previous) = loop_headers.insert(header, index) {
-                        owner.records[previous].repeated_loop_header = true;
-                        owner.records[index].repeated_loop_header = true;
-                    }
+                    let scope = scopes.last().map(|&(scope, _)| scope);
+                    let ordinal = loop_counts.entry((scope, header)).or_default();
+                    owner.records[index].loop_ordinal = *ordinal;
+                    *ordinal += 1;
                 }
                 _ => {}
+            }
+            // Nodes establish a parent or slot caller, loops establish a row frame,
+            // and fills establish a projection. Branches and slot fallbacks are
+            // transparent. Count inactive branches so scoped rebuilds keep ordinals.
+            if matches!(tag, NODE | FOR | FILL) && end > index + 1 {
+                scopes.push((index, end));
             }
         }
         Ok(owner)

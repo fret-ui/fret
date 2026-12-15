@@ -1,5 +1,63 @@
 use fret_core::{NodeKind, NodeStyle, UiTree};
-use fret_data::{DataStore, VirtualRowPool};
+use fret_data::{DataStore, VirtualRowPool, VirtualRowPoolError};
+
+#[test]
+fn authoritative_fields_that_change_a_node_key_reject_the_entire_window() {
+    let program = fret_data::parse_blueprint(
+        r#"@fret(1)
+export component Row() {
+    state label: String = ""
+    state identity: String = ""
+    text(label, key: identity)
+}
+"#,
+    )
+    .unwrap()
+    .compile(&[])
+    .unwrap();
+    let mut pool = VirtualRowPool::new(program, "Row", 2, ["label", "identity"]);
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let container = tree.spawn(NodeKind::Box, NodeStyle::default());
+    pool.reconcile_authoritative(
+        &mut tree,
+        &mut store,
+        container,
+        [
+            (1, &["first".into(), "one".into()][..]),
+            (2, &["second".into(), "two".into()][..]),
+        ],
+    )
+    .unwrap();
+    let first = pool.slot_token(&1).unwrap();
+    let second = pool.slot_token(&2).unwrap();
+    let first_text = tree.children(first.occupant().node)[0];
+    let second_text = tree.children(second.occupant().node)[0];
+    assert!(matches!(
+        pool.reconcile_authoritative(
+            &mut tree,
+            &mut store,
+            container,
+            [
+                (1, &["updated".into(), "one".into()][..]),
+                (2, &["updated".into(), "changed-key".into()][..])
+            ],
+        ),
+        Err(VirtualRowPoolError::IncompatibleTemplate)
+    ));
+    assert_eq!(pool.slot_token(&1), Some(first));
+    assert_eq!(pool.slot_token(&2), Some(second));
+    assert_eq!(tree.text_content(first_text).unwrap().as_str(), "first");
+    assert_eq!(tree.key(second_text), Some("two"));
+    assert_eq!(
+        store.get(pool.row_path(&1, "label").unwrap()),
+        Some(&"first".into())
+    );
+    assert_eq!(
+        store.get(pool.row_path(&2, "identity").unwrap()),
+        Some(&"two".into())
+    );
+}
 
 #[test]
 fn a_recycled_row_reinstalls_unchanged_focus_policies_for_the_new_occupant() {

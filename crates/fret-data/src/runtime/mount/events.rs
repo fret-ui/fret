@@ -170,6 +170,13 @@ struct EventInputs {
     presentation_seat: SeatId,
 }
 
+impl EventInputs {
+    fn refresh_input_seats(&mut self, mount: &MountedBundle) {
+        self.input_roles.clone_from(&mount.input_roles);
+        self.presentation_seat = mount.presentation_seat;
+    }
+}
+
 #[derive(Debug)]
 struct Image {
     bundle: FretBundle,
@@ -1621,9 +1628,22 @@ impl MountedBundle {
                 }
                 refresh_slots(&mut snapshot.globals, &self.globals);
                 snapshot.environment = self.environment;
-                snapshot.input_roles.clone_from(&self.input_roles);
-                snapshot.presentation_seat = self.presentation_seat;
+                snapshot.refresh_input_seats(self);
             });
+        }
+    }
+
+    pub(super) fn refresh_event_input_seats(&self) {
+        if let Some(scope) = self.event_scope.as_ref().filter(|scope| scope.has_handlers) {
+            scope
+                .image
+                .update_snapshot(|snapshot| snapshot.refresh_input_seats(self));
+        }
+    }
+
+    pub(super) fn refresh_event_source_metadata(&self) {
+        if let Some(scope) = &self.event_scope {
+            scope.refresh_emit_spans(&self.bundle);
         }
     }
 

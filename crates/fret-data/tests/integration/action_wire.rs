@@ -1,5 +1,7 @@
 #![cfg(feature = "source")]
 
+use std::sync::{Arc, Mutex};
+
 use fret_core::{
     ChangeSource, CommandDescriptor, EventKind, FocusMode, FrameDiagnosticRecord,
     FrameDiagnosticSink, FrameStage, InputEvent, KeyCode, KeyStroke, Modifiers, TreeId, UiAction,
@@ -181,30 +183,28 @@ fn action_payloads(
         .collect()
 }
 
+#[derive(Default)]
+struct Faults(Mutex<Vec<FrameDiagnosticRecord>>);
+
+impl FrameDiagnosticSink for Faults {
+    fn on_stage_boundary(
+        &self,
+        _: TreeId,
+        _: u64,
+        _: FrameStage,
+        records: &[FrameDiagnosticRecord],
+    ) {
+        self.0.lock().unwrap().extend(
+            records
+                .iter()
+                .copied()
+                .filter(|record| matches!(record, FrameDiagnosticRecord::Fault { .. })),
+        );
+    }
+}
+
 #[test]
 fn live_bundle_nested_size_without_record_fields() {
-    use std::sync::{Arc, Mutex};
-
-    #[derive(Default)]
-    struct Faults(Mutex<Vec<FrameDiagnosticRecord>>);
-
-    impl FrameDiagnosticSink for Faults {
-        fn on_stage_boundary(
-            &self,
-            _: TreeId,
-            _: u64,
-            _: FrameStage,
-            records: &[FrameDiagnosticRecord],
-        ) {
-            self.0.lock().unwrap().extend(
-                records
-                    .iter()
-                    .copied()
-                    .filter(|record| matches!(record, FrameDiagnosticRecord::Fault { .. })),
-            );
-        }
-    }
-
     let source = r#"@fret(1)
 struct Bounds { width: Size, offset: Length }
 enum Resize { Track(Bounds), Named(bounds: Bounds, height: Size?) }
@@ -314,6 +314,71 @@ export component Main() {
             );
         }
     }
+}
+
+#[test]
+fn direct_presentation_reload_updates_emit_fault_source_offsets() {
+    let source = r#"@fret(1)
+action resize(Size)
+export component Main() {
+    state width: Size = .fit
+    frame &paint(opacity: 0.5)
+    button &send { on click => emit resize(width) }
+}
+"#;
+    let revised = source.replace(
+        "    frame &paint(opacity: 0.5)",
+        "    // Shift the emit span.\n    frame &paint(opacity: 0.25)",
+    );
+    let bundle = FretBundle::compile_single_module(source).unwrap();
+    let next = FretBundle::compile_single_module(&revised).unwrap();
+    let options = BundleMountOptions::default().with_actions(&["resize"]);
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let faults = Arc::new(Faults::default());
+    tree.set_diagnostic_sink(Some(faults.clone()));
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, options)
+        .unwrap();
+    let send = mount.named_node("send").unwrap();
+    let paint = mount.named_node("paint").unwrap();
+    let generation = mount.structure_generation();
+    let check_fault = |source: &str,
+                       frame,
+                       tree: &mut UiTree,
+                       store: &mut DataStore,
+                       mount: &mut MountedBundle| {
+        assert!(tree.trigger(send, &EventKind::Click, ChangeSource::Programmatic));
+        assert!(action_payloads(tree, store, mount).is_empty());
+        tree.flush_diagnostics(frame, FrameStage::Publication);
+        let records = std::mem::take(&mut *faults.0.lock().unwrap());
+        let [
+            FrameDiagnosticRecord::Fault {
+                node,
+                span: Some(span),
+                message,
+                ..
+            },
+        ] = records.as_slice()
+        else {
+            panic!("expected an emit fault with a source span: {records:?}");
+        };
+        assert_eq!(*node, send);
+        assert_eq!(*message, "expression value has an incompatible type");
+        assert_eq!(span.file_id, 0);
+        assert_eq!(
+            span.start,
+            source.find("emit resize(width)").unwrap() + "emit resize(".len()
+        );
+        assert_eq!(&source[span.start..span.start + span.len], "width");
+    };
+    check_fault(source, 1, &mut tree, &mut store, &mut mount);
+    mount
+        .reload(&next, "Main", &mut tree, &mut store, options)
+        .unwrap();
+    assert_eq!(mount.structure_generation(), generation);
+    assert_eq!(mount.named_node("send"), Some(send));
+    assert_eq!(tree.style(paint).unwrap().opacity, 0.25);
+    check_fault(&revised, 2, &mut tree, &mut store, &mut mount);
 }
 
 #[test]

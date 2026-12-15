@@ -58,7 +58,7 @@ pub(in crate::runtime::mount) fn loop_identity(
     instance: u64,
     parent: u64,
     projection: Option<u64>,
-    repeated_site: Option<(u16, usize)>,
+    ordinal: u32,
 ) -> u64 {
     let mut identity = fret_loader::Blake3Hasher::new();
     identity.update(&instance.to_le_bytes());
@@ -67,9 +67,8 @@ pub(in crate::runtime::mount) fn loop_identity(
     if let Some(projection) = projection {
         identity.update(&projection.to_le_bytes());
     }
-    if let Some((owner, record)) = repeated_site {
-        identity.update(&owner.to_le_bytes());
-        identity.update(&(record as u64).to_le_bytes());
+    if ordinal != 0 {
+        identity.update(&ordinal.to_le_bytes());
     }
     let [a, b, c, d, e, f, g, h, ..] = identity.finalize();
     u64::from_le_bytes([a, b, c, d, e, f, g, h])

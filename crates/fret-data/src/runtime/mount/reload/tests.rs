@@ -580,9 +580,10 @@ export component Main() {{ col &panel {{ {} {} }} }}"#,
             mount.rom.owners[&mount.instances[0].owner]
                 .records
                 .iter()
-                .filter(|record| record.repeated_loop_header)
-                .count(),
-            4
+                .filter(|record| record.tag == rom::FOR)
+                .map(|record| record.loop_ordinal)
+                .collect::<Vec<_>>(),
+            [0, 0, 1, 0]
         );
         let panel = mount.named_node("panel").unwrap();
         let editors = |tree: &UiTree| {

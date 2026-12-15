@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use fret_core::{
     ActiveInputDevice, ChangeReason, ChangeSource, CommitPolicy, CoreEditProposal, EditMode,
@@ -11,8 +11,8 @@ use fret_data::expr::VectorChannel;
 use fret_data::frame::SettlementOutcome;
 use fret_data::i18n::{InputPrompt, L10nRequest, Localizer};
 use fret_data::patch::{
-    CompiledModule, MountOptions, VirtualAdapterSnapshot, VirtualAdapters, VirtualRowSize,
-    patch_blueprint,
+    CompiledModule, MountOptions, MountedBlueprint, VirtualAdapterSnapshot, VirtualAdapters,
+    VirtualRowSize, patch_blueprint,
 };
 use fret_data::runtime::{BundleMountOptions, FretBundle};
 use fret_data::{DataStore, PathOrigin, SurfaceEnvironment, UiValue, ValueKey, parse_blueprint};
@@ -906,7 +906,8 @@ export component Main() {
 }
 "#;
 
-struct Prompts;
+#[derive(Default)]
+struct Prompts(Option<Arc<Mutex<Vec<String>>>>);
 
 impl Localizer for Prompts {
     fn revision(&self) -> u64 {
@@ -927,6 +928,9 @@ impl Localizer for Prompts {
 
     fn input_prompt(&self, action: &str, family: &str, _: bool) -> Option<InputPrompt> {
         assert_eq!(action, "save");
+        if let Some(seen) = &self.0 {
+            seen.lock().unwrap().push(family.into());
+        }
         Some(InputPrompt {
             width: 16.0,
             height: 16.0,
@@ -940,7 +944,7 @@ fn event_provenance_uses_the_originating_seat_while_presentation_roles_remain_sc
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
     let seat = SeatId(1);
-    store.set_localizer(Some(Box::new(Prompts)));
+    store.set_localizer(Some(Box::new(Prompts::default())));
     let program = compiled(INPUT_SEATS);
     let mut mount = program
         .mount(
@@ -1009,6 +1013,77 @@ fn event_provenance_uses_the_originating_seat_while_presentation_roles_remain_sc
     assert_eq!(label(&tree, primary_prompt).as_str(), "kbm");
     assert_eq!(label(&tree, player_prompt).as_str(), "kbm");
     assert!(store.find_path("$input.device").is_none());
+}
+
+#[test]
+fn event_input_prompts_follow_rebound_seats_after_incremental_flush() {
+    let program = compiled(
+        r#"@fret(1)
+action save()
+export component Main() {
+    button &probe {
+        on click => {
+            let player = input_prompt(save, seat: .player)
+            let presentation = input_prompt(save)
+        }
+    }
+}
+"#,
+    );
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let gamepad = SeatId(1);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    store.set_localizer(Some(Box::new(Prompts(Some(Arc::clone(&seen))))));
+    let mut mount = program
+        .mount(
+            &mut tree,
+            &mut store,
+            "Main",
+            MountOptions {
+                input_roles: vec![("player".into(), gamepad)],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let button = mount.named_node("probe").unwrap();
+    let _ = tree.dispatch(
+        mount.root(),
+        InputEvent::Confirm {
+            seat: gamepad,
+            device: ActiveInputDevice::Gamepad,
+        },
+        Default::default(),
+    );
+    tree.set_controller_glyph_family_for_seat(gamepad, ControllerGlyphFamily::Xbox);
+    mount.flush(&mut tree, &mut store).unwrap();
+    let generation = mount.mounted_bundle().unwrap().structure_generation();
+
+    let click = |tree: &mut UiTree, store: &mut DataStore, mount: &mut MountedBlueprint| {
+        assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Programmatic));
+        store.publish_frame(tree, [mount]).unwrap();
+        std::mem::take(&mut *seen.lock().unwrap())
+    };
+    assert_eq!(click(&mut tree, &mut store, &mut mount), ["xbox", "kbm"]);
+    mount
+        .set_input_role(&tree, &mut store, "player", SeatId::PRIMARY)
+        .unwrap();
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(
+        mount.mounted_bundle().unwrap().structure_generation(),
+        generation
+    );
+    assert_eq!(click(&mut tree, &mut store, &mut mount), ["kbm", "kbm"]);
+
+    mount
+        .set_presentation_seat(&tree, &mut store, gamepad)
+        .unwrap();
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(
+        mount.mounted_bundle().unwrap().structure_generation(),
+        generation
+    );
+    assert_eq!(click(&mut tree, &mut store, &mut mount), ["kbm", "xbox"]);
 }
 
 #[test]
@@ -1087,7 +1162,7 @@ export component Main() {
 fn queued_input_events_are_invalidated_by_role_rebind_and_seat_reuse() {
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
-    store.set_localizer(Some(Box::new(Prompts)));
+    store.set_localizer(Some(Box::new(Prompts::default())));
     let (first, second) = (SeatId(1), SeatId(2));
     let mut mount = compiled(INPUT_SEATS)
         .mount(

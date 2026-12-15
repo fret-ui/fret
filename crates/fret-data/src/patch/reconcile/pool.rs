@@ -20,6 +20,13 @@ pub(in crate::patch) struct PreparedPoolSlot {
     environment: Option<crate::SurfaceEnvironment>,
 }
 
+pub(in crate::patch) enum PoolSlotUpdate {
+    Refresh,
+    FieldsChanged,
+    Rebind,
+    Reload,
+}
+
 impl std::fmt::Debug for PreparedPoolSlot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PreparedPoolSlot").finish_non_exhaustive()
@@ -263,13 +270,13 @@ impl MountedBlueprint {
         &self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        admit_projection: bool,
+        update: PoolSlotUpdate,
     ) -> Result<PreparedPoolSlot, VirtualRowPoolError> {
         self.prepare_bundle_pool_update(
             (tree, store),
             &self.program,
             &self.row_themes,
-            admit_projection.then_some(ReconcileAdmission::RowWindow),
+            update,
             None,
         )
     }
@@ -284,7 +291,7 @@ impl MountedBlueprint {
             (tree, store),
             &self.program,
             overrides,
-            Some(ReconcileAdmission::Standalone),
+            PoolSlotUpdate::Reload,
             None,
         )
         .map(Some)
@@ -320,7 +327,7 @@ impl MountedBlueprint {
             (tree, store),
             program,
             overrides,
-            Some(ReconcileAdmission::Standalone),
+            PoolSlotUpdate::Reload,
             Some((layout, same_initializers, contract)),
         )
     }
@@ -330,7 +337,7 @@ impl MountedBlueprint {
         (tree, store): (&mut UiTree, &mut DataStore),
         program: &CompiledModule,
         overrides: impl IntoIterator<Item = impl AsRef<str>>,
-        admission: Option<ReconcileAdmission>,
+        update: PoolSlotUpdate,
         retained: Option<(RetainedRowLayout<'_>, bool, &PoolMountContract)>,
     ) -> Result<PreparedPoolSlot, VirtualRowPoolError> {
         let mount = self
@@ -338,11 +345,18 @@ impl MountedBlueprint {
             .as_ref()
             .ok_or(VirtualRowPoolError::Detached)?;
         let environment = store.surface_environment(self.tree, self.surface);
-        let admission = admission.or_else(|| {
-            mount
+        let admission = match update {
+            PoolSlotUpdate::Reload => Some(ReconcileAdmission::Standalone),
+            PoolSlotUpdate::Rebind => Some(ReconcileAdmission::RowWindow),
+            PoolSlotUpdate::FieldsChanged
+                if mount.row_fields_need_admission(tree, store, environment) =>
+            {
+                Some(ReconcileAdmission::RowWindow)
+            }
+            PoolSlotUpdate::FieldsChanged | PoolSlotUpdate::Refresh => mount
                 .row_needs_portal_admission(tree, store, environment)
-                .then_some(ReconcileAdmission::RowWindow)
-        });
+                .then_some(ReconcileAdmission::RowWindow),
+        };
         let prepared = if let Some(admission) = admission {
             let bundle = program
                 .bundle()
