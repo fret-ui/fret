@@ -60,10 +60,10 @@ impl Lints<'_, '_> {
     pub(super) fn live_region(&mut self, node: &ast::Node) {
         const RULE: &str = "live_region_label_masks_body";
         if self.enabled(RULE)
-            && let Some(label) = inline_property(node, &["a11y_label"])
+            && let Some(label) = inline_property(node, &["a11y_label", "aria_label"])
             && !skins::null(&label)
             && !decorative(node)
-            && (inline_property(node, &["role"])
+            && (inline_property(node, &["role", "a11y_role"])
                 .is_some_and(|role| has_case(role, &["alert", "status"]))
                 || inline_property(node, &["aria_live", "a11y_live"])
                     .is_some_and(|live| has_case(live, &["polite", "assertive"])))
@@ -71,7 +71,7 @@ impl Lints<'_, '_> {
                 .body()
                 .is_some_and(|body| body_count(body.syntax()) > 1)
         {
-            self.emit(RULE, label.syntax(), "a11y_label can mask the live region body. Use labelled_by for the title and described_by for the description");
+            self.emit(RULE, label.syntax(), "An explicit label can mask the live region body. Use labelled_by for the title and described_by for the description");
         }
     }
 

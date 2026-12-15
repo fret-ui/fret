@@ -45,6 +45,22 @@ pub(super) enum VisualControl {
 }
 
 impl VisualControl {
+    // Mirror the targets that can own a Space press in the native controllers.
+    fn keyboard_press(self, part: Option<&str>) -> bool {
+        use Controller::*;
+        match self {
+            Self::Native(controller) => matches!(
+                (controller, part),
+                (Button | Toggle | Checkbox | Switch, None | Some("trigger"))
+                    | (CheckboxGroup, Some("trigger"))
+                    | (CheckboxGroup | ToggleGroup | RadioGroup, Some("item"))
+                    | (Typewriter, None | Some("advance"))
+            ),
+            // Host controls may implement their own activation routes.
+            Self::Catalog(_) | Self::Host => true,
+        }
+    }
+
     fn projections(self, lints: &Lints<'_, '_>, part: Option<&str>) -> u16 {
         match self {
             Self::Native(controller) => mask(control_projection::states(controller, part)),
@@ -160,13 +176,31 @@ struct Missing {
 }
 
 impl Missing {
-    fn new(local: u16, context: VisualContext<'_>) -> Self {
-        let blocked = if context.hit_blocked {
-            mask(&["hover", "pressed"])
+    fn new(
+        local: u16,
+        context: VisualContext<'_>,
+        node: &ast::Node,
+        control: Option<VisualControl>,
+    ) -> Self {
+        // Space presses are owned by the focused control, independently of pointer hits.
+        let keyboard_press = control.is_some_and(|control| control.keyboard_press(None))
+            || context.ancestor_control.is_some_and(|control| {
+                part_keys(node).any(|part| control.keyboard_press(Some(&part)))
+            })
+            || local & mask(&["focus_visible"]) == 0 && super::interactive_role(node);
+        let pointer_only = if keyboard_press {
+            mask(&["hover"])
         } else {
-            0
+            mask(&["hover", "pressed"])
         };
-        Self { local, blocked }
+        Self {
+            local: if keyboard_press {
+                local & !mask(&["pressed"])
+            } else {
+                local
+            },
+            blocked: if context.hit_blocked { pointer_only } else { 0 },
+        }
     }
 }
 
@@ -561,16 +595,17 @@ impl Lints<'_, '_> {
             callee.as_ref().map(|(origin, callee)| (*origin, callee)),
             context,
         );
-        let mut unavailable = self.unavailable(target, &tag, callee.is_some(), control, context);
+        let local = self.unavailable(target, &tag, callee.is_some(), control, context);
+        let mut missing = Missing::new(local, context, target, control);
         // @visual_from also sees focus within the referenced subtree.
         if target.body().is_some_and(|body| {
             body.syntax()
                 .descendants()
                 .any(|item| item.kind() == K::Node || item.kind() == K::Slot)
         }) {
-            unavailable &= !mask(&["focus_visible"]);
+            missing.local &= !mask(&["focus_visible"]);
         }
-        Missing::new(unavailable, context)
+        missing
     }
 
     fn redirected(
@@ -615,7 +650,8 @@ impl Lints<'_, '_> {
         let control = self.node_control(tag, callee, context);
         let rules = VisualRules::for_node(self.source, node);
         let local = self.unavailable(node, tag, callee.is_some(), control, context);
-        let (missing, routed) = self.redirected(node, context, Missing::new(local, context));
+        let (missing, routed) =
+            self.redirected(node, context, Missing::new(local, context, node, control));
         let unavailable = missing.local;
         if interactive && routed & mask(&["hover", "focus_visible", "pressed"]) != 0 {
             self.emit(
