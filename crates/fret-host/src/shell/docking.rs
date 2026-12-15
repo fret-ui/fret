@@ -209,6 +209,7 @@ impl DockMetrics {
             ..Self::default()
         }
     }
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     pub(super) fn factor(self) -> f32 {
         (self.root_font_size / 16. * self.font_scale).clamp(0.5, 8.)
     }
@@ -240,6 +241,7 @@ type ChromeHit = (
 #[derive(Default)]
 pub(super) struct DockTitles {
     pub(super) nodes: TabTextNodes,
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
     pub(super) metrics: DockMetrics,
     pub(super) hover: Option<ChromeHit>,
     pub(super) pressed: Option<ChromeHit>,

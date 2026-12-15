@@ -13,6 +13,7 @@ pub(in crate::session) use dock_router::DockScroll;
 pub(in crate::session) use file_drop::FileDropTarget;
 #[cfg(test)]
 pub(super) use surface_dispatch::dispatch_stamped_input;
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 pub(super) use surface_dispatch::{apply_input_lock, failed_lock_acquisition};
 
 use std::time::Instant;
