@@ -1,6 +1,8 @@
 @fret(1)
 import {
     GameTokens,
+    PromptDevice,
+    prompt_glyph,
     GameViewportTokens,
     HudActionSurfaceSkin,
     HudLabel,
@@ -137,12 +139,13 @@ export component CrossHotbar(
     right: CrossHotbarSet? = null,
     active: CrossTrigger? = null,
     label: String = "Cross hotbar",
-    left_label: String = "LT",
-    right_label: String = "RT",
-    north_glyph: String = "Y",
-    west_glyph: String = "X",
-    east_glyph: String = "B",
-    south_glyph: String = "A",
+    device: PromptDevice = .Xbox,
+    left_label: String = prompt_glyph(device, "Q", "LT"),
+    right_label: String = prompt_glyph(device, "E", "RT"),
+    north_glyph: String = prompt_glyph(device, "W", "Y"),
+    west_glyph: String = prompt_glyph(device, "A", "X"),
+    east_glyph: String = prompt_glyph(device, "D", "B"),
+    south_glyph: String = prompt_glyph(device, "S", "A"),
     cooldown_label: String = "Cooldown",
     empty_label: String = "Empty",
     allow_cooldown_queue: Bool = false,
@@ -170,7 +173,7 @@ export component CrossHotbar(
             let title = lhs ? left_label : right_label
             let current = trigger == active
             col(
-                w: clamp(190dp, .fit, .unbounded),
+                w: clamp(190dp * $GameViewportTokens.scale, .fit, .unbounded),
                 pad: $GameTokens.space_sm,
                 gap: $GameTokens.space_xs,
                 bg: current ? $GameTokens.local_row : $GameTokens.panel,

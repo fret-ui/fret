@@ -236,6 +236,20 @@ fn slot_transfer_pointer_preview_preserves_unsigned_keys_and_deduplicates_hover(
             })
             .consumed
     );
+    assert_eq!(
+        scene.base.slot_transfer_picked_row_key(control(&scene)),
+        None
+    );
+    assert!(publish(&mut scene).is_empty());
+    assert!(
+        scene
+            .send(InputEvent::PointerMove {
+                id: PointerId::Mouse,
+                point: [text[0] - 16., text[1]],
+                delta: [-16., 0.]
+            })
+            .consumed
+    );
     assert_trigger(&mut scene, "picked", seat, "7".into());
     assert!(scene.tree.pointer_capture(PointerId::Mouse).is_some());
     assert!(
@@ -301,6 +315,16 @@ fn slot_transfer_releases_drag_capture_and_projection_on_escape_and_rekey() {
                 .pointer_capture(PointerId::Mouse)
                 .map(|capture| capture.target),
             Some(source)
+        );
+        let [x, y] = scene.center("source");
+        assert!(
+            scene
+                .send(InputEvent::PointerMove {
+                    id: PointerId::Mouse,
+                    point: [x + 16., y],
+                    delta: [16., 0.]
+                })
+                .consumed
         );
         assert_trigger(&mut scene, "picked", SeatId::PRIMARY, 7_i64.into());
         scene.pointer("text", PointerPhase::Move([80.0, 0.0]));
@@ -575,4 +599,95 @@ fn slot_transfer_blur_clears_accessible_pickup_state() {
         announcements.pull(&scene.tree).last().unwrap().text,
         "Transfer cancelled"
     );
+}
+
+#[test]
+fn tap_picks_once_after_release_and_a_second_tap_drops() {
+    let mut scene = inventory(UiValue::I64(7), false);
+    let mut messages = scene.tree.subscribe_a11y_announcements(scene.mount.root());
+    let [x, y] = scene.center("source");
+    let jitter = scene.tree.gesture_slop(PointerId::Mouse) * 0.5;
+    scene.pointer("source", PointerPhase::Down(PointerButton::Primary));
+    assert!(
+        scene
+            .send(InputEvent::PointerMove {
+                id: PointerId::Mouse,
+                point: [x + jitter, y],
+                delta: [jitter, 0.]
+            })
+            .consumed
+    );
+    assert!(publish(&mut scene).is_empty());
+    assert!(messages.pull(&scene.tree).is_empty());
+    assert!(
+        !scene
+            .tree
+            .pseudo_state(scene.node("source"))
+            .contains(PseudoState::DRAGGING)
+    );
+    scene.pointer("source", PointerPhase::Up(PointerButton::Primary));
+    assert_trigger(&mut scene, "picked", SeatId::PRIMARY, 7_i64.into());
+    assert_eq!(
+        messages
+            .pull(&scene.tree)
+            .iter()
+            .map(|m| m.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Item picked up"]
+    );
+    scene.pointer("text", PointerPhase::Down(PointerButton::Primary));
+    scene.pointer("text", PointerPhase::Up(PointerButton::Primary));
+    assert_trigger(
+        &mut scene,
+        "moved",
+        SeatId::PRIMARY,
+        transfer(7_i64.into(), "7".into()),
+    );
+    assert_eq!(
+        scene.base.slot_transfer_picked_row_key(control(&scene)),
+        None
+    );
+}
+
+#[test]
+fn vertical_navigation_preserves_column_across_rows_and_wraps() {
+    let mut scene = Scene::new(
+        r#"@fret(1)
+export component Main() {
+    slot_transfer(key: "inventory") {
+        col {
+            row {
+                frame(key: "a", item_key: "a", w: 64px, h: 48px) as part slot
+                frame(key: "b", item_key: "b", w: 64px, h: 48px) as part slot
+            }
+            row {
+                frame(key: "c", item_key: "c", w: 64px, h: 48px) as part slot
+                frame(key: "d", item_key: "d", w: 64px, h: 48px) as part slot
+            }
+        }
+    }
+}"#,
+        &[],
+    );
+    let b = scene.node("b");
+    let d = scene.node("d");
+    focus(&mut scene, SeatId::PRIMARY, b);
+    assert!(scene.key(KeyCode::Arrow(NavDirection::Down)).consumed);
+    assert_eq!(scene.tree.focused(), Some(d));
+    for (direction, target) in [
+        (NavDirection::Up, b),
+        (NavDirection::Up, d),
+        (NavDirection::Down, b),
+    ] {
+        assert!(
+            scene
+                .send(InputEvent::Navigate {
+                    direction,
+                    seat: SeatId::PRIMARY,
+                    device: ActiveInputDevice::Gamepad
+                })
+                .consumed
+        );
+        assert_eq!(scene.tree.focused(), Some(target));
+    }
 }

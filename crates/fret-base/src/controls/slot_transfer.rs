@@ -61,8 +61,13 @@ pub(crate) const SPEC: ControlSpec = ControlSpec {
         PropSpec::new("drop-rejected", PropType::Bool),
     ],
     projections: &[
-        project(None, R::Group, P::INVALID, ROOT_OUTPUTS),
-        project(Some(SLOT), R::Button, P::INVALID, SLOT_OUTPUTS),
+        project(None, R::ListBox, P::INVALID, ROOT_OUTPUTS),
+        project(
+            Some(SLOT),
+            R::Option,
+            P::INVALID.union(P::SELECTED),
+            SLOT_OUTPUTS,
+        ),
     ],
     visual_outputs: ROOT_OUTPUTS,
     metadata: crate::spec::TagMetadata::RESETTABLE,
@@ -105,6 +110,8 @@ struct ActivePick {
     source: SlotOccupant,
     drag: Option<PointerLease>,
     hovered: Option<SlotOccupant>,
+    pending: Option<[f32; 2]>,
+    tapped: bool,
 }
 
 impl ActivePick {
@@ -156,7 +163,9 @@ impl ActivePick {
     }
 
     fn emit_cancel(self, tree: &mut UiTree, control: &ControlState, source: ChangeSource) {
-        self.emit_refusal(tree, control, source, "Transfer cancelled");
+        if self.pending.is_none() {
+            self.emit_refusal(tree, control, source, "Transfer cancelled");
+        }
     }
     fn emit_refusal(
         self,
@@ -291,10 +300,9 @@ impl SlotTransfer {
         tree: &mut UiTree,
         control: &ControlState,
     ) {
-        let active = self
-            .active
-            .as_ref()
-            .filter(|pick| self.enabled && pick.is_live(tree, &self.keys, control.root));
+        let active = self.active.as_ref().filter(|pick| {
+            pick.pending.is_none() && self.enabled && pick.is_live(tree, &self.keys, control.root)
+        });
         let drop_target = active
             .and_then(|pick| pick.hovered.as_ref())
             .filter(|slot| slot.is_current(tree, &self.keys, control.root))
@@ -321,6 +329,7 @@ impl SlotTransfer {
             tree.set_pseudo_state(node, P::DRAG_OVER, targeted);
             let mut slot_proj = Projection::default();
             slot_proj.semantics.pressed = Some(picked);
+            slot_proj.pseudo.set(P::SELECTED, picked);
             if picked {
                 slot_proj.semantics.description = Some(
                     if self.drop_allowed() {
@@ -445,20 +454,47 @@ impl SlotTransfer {
         id: ControlId,
         slot: SlotOccupant,
         origin: EditOrigin,
-        drag: Option<PointerLease>,
+        pointer: Option<(PointerLease, [f32; 2])>,
     ) {
         let Behavior::SlotTransfer(st) = &mut runtime.controls[id].behavior else {
             return;
         };
-        let payload = slot.key.to_value();
+
         st.active = Some(ActivePick {
             surface: origin.surface,
             seat_stamp: tree.seat_stamp(origin.seat),
             source: slot,
-            drag,
+            drag: pointer.map(|p| p.0),
+            pending: pointer.map(|p| p.1),
+            tapped: false,
             hovered: None,
         });
         runtime.picked_transfers.insert(id);
+        if pointer.is_none() {
+            Self::activate_pick(runtime, tree, id, origin.source);
+        }
+    }
+
+    fn activate_pick(
+        runtime: &mut BaseRuntime,
+        tree: &mut UiTree,
+        id: ControlId,
+        source: ChangeSource,
+    ) {
+        let Behavior::SlotTransfer(st) = &mut runtime.controls[id].behavior else {
+            return;
+        };
+        let Some(pick) = st.active.as_mut() else {
+            return;
+        };
+        pick.pending = None;
+        let origin = EditOrigin {
+            target: pick.source.node(),
+            surface: pick.surface,
+            seat: pick.seat(),
+            source,
+        };
+        let payload = pick.source.key.to_value();
         tree.announce(
             origin.surface,
             "Item picked up",
@@ -480,7 +516,8 @@ impl SlotTransfer {
         };
         let keys = &st.keys;
         let Some(pick) = st.active.as_mut().filter(|pick| {
-            pick.surface == input.surface
+            pick.pending.is_none()
+                && pick.surface == input.surface
                 && pick.seat() == input.seat
                 && (pick.drag.is_none() || pick.owns_pointer(input))
         }) else {
@@ -617,7 +654,7 @@ impl SlotTransfer {
             InputEvent::PointerDown {
                 id: pointer,
                 button: PointerButton::Primary,
-                ..
+                point,
             } => {
                 let Some(hit) = input.target else {
                     return false;
@@ -661,13 +698,19 @@ impl SlotTransfer {
                 }) else {
                     return false;
                 };
-                if replacing {
-                    Self::cancel_active(runtime, input.tree, id, pointer.source());
-                }
                 if !drag.claim_press(input.tree) {
                     return false;
                 }
                 let _ = input.tree.set_focus_for_seat(surface, seat, slot_node);
+                if replacing {
+                    if let Behavior::SlotTransfer(st) = &mut runtime.controls[id].behavior
+                        && let Some(pick) = st.active.as_mut().filter(|p| p.tapped)
+                    {
+                        pick.drag = Some(drag);
+                        return true;
+                    }
+                    Self::cancel_active(runtime, input.tree, id, pointer.source());
+                }
                 Self::begin_pick(
                     runtime,
                     input.tree,
@@ -679,11 +722,13 @@ impl SlotTransfer {
                         seat,
                         source: pointer.source(),
                     },
-                    Some(drag),
+                    Some((drag, *point)),
                 );
                 true
             }
-            InputEvent::PointerMove { point, .. } => {
+            InputEvent::PointerMove {
+                point, id: pointer, ..
+            } => {
                 let control = &runtime.controls[id];
                 let matching_pointer = matches!(
                     &control.behavior,
@@ -693,6 +738,15 @@ impl SlotTransfer {
                 );
                 if !matching_pointer {
                     return false;
+                }
+                if let Behavior::SlotTransfer(st) = &control.behavior
+                    && let Some([x, y]) = st.active.as_ref().and_then(|p| p.pending)
+                {
+                    let distance = (point[0] - x).hypot(point[1] - y);
+                    if !distance.is_finite() || distance <= input.tree.gesture_slop(*pointer) {
+                        return true;
+                    }
+                    Self::activate_pick(runtime, input.tree, id, pointer.source());
                 }
                 let hovered = input
                     .hit_at(*point)
@@ -735,7 +789,39 @@ impl SlotTransfer {
                                 )
                             })
                     });
-                Self::finish_pick(runtime, input.tree, id, pick, dest, pointer.source());
+                if let Some([x, y]) = pick.pending {
+                    let mut pick = pick;
+                    let tap =
+                        (point[0] - x).hypot(point[1] - y) <= input.tree.gesture_slop(*pointer);
+                    if dest.is_none() || (tap && dest.as_ref() != Some(&pick.source)) {
+                        runtime.picked_transfers.remove(&id);
+                        pick.retire(input.tree);
+                        return true;
+                    }
+                    if tap {
+                        if let Some(drag) = pick.drag.take() {
+                            drag.release(input.tree);
+                        }
+                        pick.tapped = true;
+                    }
+                    let Behavior::SlotTransfer(st) = &mut runtime.controls[id].behavior else {
+                        return false;
+                    };
+                    st.active = Some(pick);
+                    Self::activate_pick(runtime, input.tree, id, pointer.source());
+                    if tap {
+                        return true;
+                    }
+                    let Behavior::SlotTransfer(st) = &mut runtime.controls[id].behavior else {
+                        return false;
+                    };
+                    let Some(pick) = st.active.take() else {
+                        return true;
+                    };
+                    Self::finish_pick(runtime, input.tree, id, pick, dest, pointer.source());
+                } else {
+                    Self::finish_pick(runtime, input.tree, id, pick, dest, pointer.source());
+                }
                 true
             }
             InputEvent::Confirm { device, .. } => {
@@ -777,9 +863,12 @@ impl SlotTransfer {
                     ChangeSource::Keyboard,
                 )
             }
-            InputEvent::Navigate { direction, .. } => {
-                Self::step_focus(runtime, id, input, *direction)
-            }
+            InputEvent::Navigate { direction, .. }
+            | InputEvent::GamepadButton {
+                button: KeyCode::Arrow(direction),
+                pressed: true,
+                ..
+            } => Self::step_focus(runtime, id, input, *direction),
             InputEvent::KeyDown { stroke, .. } => match stroke.key {
                 KeyCode::Arrow(direction) => Self::step_focus(runtime, id, input, direction),
                 _ => false,
@@ -902,31 +991,52 @@ impl SlotTransfer {
         let Some(index) = current else {
             return false;
         };
-        let step = match direction {
-            NavDirection::Down => Some(1),
-            NavDirection::Up => Some(-1),
-            _ => inline_step(direction, is_rtl(tree, control.root)),
+        let next_node = if matches!(direction, NavDirection::Down | NavDirection::Up) {
+            let Some(origin) = tree.bounds(slots[index]) else {
+                return false;
+            };
+            let down = direction == NavDirection::Down;
+            // Use actual row bands so wrapping, uneven heights and partial final rows work in RTL too.
+            slots
+                .iter()
+                .copied()
+                .filter_map(|node| {
+                    let rect = tree.bounds(node)?;
+                    if rect.y < origin.y + origin.height && rect.y + rect.height > origin.y
+                        || node == slots[index]
+                        || !tree.can_interact_for_seat(surface, seat, node, Interaction::Focus)
+                    {
+                        return None;
+                    }
+                    let dy = if down {
+                        rect.y - origin.y
+                    } else {
+                        origin.y - rect.y
+                    };
+                    if dy <= 0.0 && !st.wrap {
+                        return None;
+                    }
+                    let dx = (rect.x + rect.width * 0.5 - origin.x - origin.width * 0.5).abs();
+                    Some((node, dy <= 0.0, dy, dx))
+                })
+                .min_by(|a, b| {
+                    a.1.cmp(&b.1)
+                        .then(a.2.total_cmp(&b.2))
+                        .then(a.3.total_cmp(&b.3))
+                })
+                .map(|p| p.0)
+        } else {
+            let Some(step) = inline_step(direction, is_rtl(tree, control.root)).map(isize::from)
+            else {
+                return false;
+            };
+            let len = slots.len() as isize;
+            (1..len)
+                .map(|n| index as isize + n * step)
+                .take_while(|i| st.wrap || (0..len).contains(i))
+                .map(|i| slots[i.rem_euclid(len) as usize])
+                .find(|&node| tree.can_interact_for_seat(surface, seat, node, Interaction::Focus))
         };
-        let Some(step) = step.map(isize::from) else {
-            return false;
-        };
-        let len = slots.len() as isize;
-        let mut cursor = index as isize;
-        let mut next_node = None;
-        for _ in 0..slots.len().saturating_sub(1) {
-            cursor += step;
-            if cursor < 0 || cursor >= len {
-                if !st.wrap {
-                    break;
-                }
-                cursor = cursor.rem_euclid(len);
-            }
-            let candidate = slots[cursor as usize];
-            if tree.can_interact_for_seat(surface, seat, candidate, Interaction::Focus) {
-                next_node = Some(candidate);
-                break;
-            }
-        }
         let Some(next_node) = next_node else {
             return false;
         };
@@ -971,7 +1081,11 @@ impl BaseRuntime {
     /// Returns the typed key captured when a `slot_transfer` control picked its source slot.
     pub fn slot_transfer_picked_row_key(&self, id: ControlId) -> Option<&RowKey> {
         match &self.controls.get(id)?.behavior {
-            Behavior::SlotTransfer(st) => st.active.as_ref().map(|pick| &pick.source.key),
+            Behavior::SlotTransfer(st) => st
+                .active
+                .as_ref()
+                .filter(|p| p.pending.is_none())
+                .map(|pick| &pick.source.key),
             _ => None,
         }
     }

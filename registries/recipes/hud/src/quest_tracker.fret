@@ -2,6 +2,7 @@
 import {
     GameTokens,
     GameViewportTokens,
+    HudActionSkin,
     HudButton,
     HudLabel,
     HudPanelSkin,
@@ -25,11 +26,25 @@ export struct Quest {
     objectives: List<QuestObjective> = []
 }
 
+component QuestToggle(quest: Quest, label: String, cue: HudCueProfile?) wraps headless::Toggle {
+    event toggle()
+    row(
+        skin: HudActionSkin(high_contrast: $env.prefers_high_contrast),
+        value: quest.tracked,
+        selected: quest.tracked,
+        a11y_label: f"{label}: {quest.label}",
+        color: cue == HudCueProfile::Click && quest.tracked ? $HudCueTokens.click : $GameTokens.ink,
+    ) as export part trigger: Skin<Paint, Typography, Motion> {
+        on change => emit self::toggle()
+        text(label, selectable: false, a11y: .decorative)
+    }
+}
+
 export component QuestTracker(
     quests: List<Quest> = [],
     label: String = "Quests",
     track_label: String = "Track",
-    tracked_label: String = "Tracked",
+    tracked_label: String = "Untrack",
     show_track: Bool = false,
     completion_announcement: String = "",
     cue: HudCueProfile? = null,
@@ -58,7 +73,7 @@ export component QuestTracker(
             label: label,
             heading: true,
             color: $GameTokens.accent,
-            font_size: 0.8125rem,
+            font_size: 0.8125rem * $GameViewportTokens.scale,
             role: .heading,
         ) as export part heading: Skin<Paint, Typography>
         for quest in quests key quest.id {
@@ -90,15 +105,24 @@ export component QuestTracker(
                         }
                     }
                     if show_track {
-                        HudButton(
-                            label: quest.tracked ? tracked_label : track_label,
-                            selected: quest.tracked,
-                            accessible_label: f"{track_label}: {quest.label}",
-                            cue_asset: feedback?.asset,
-                            cue_haptic: feedback?.haptic ?? "light",
-                            color: cue == HudCueProfile::Click && quest.tracked ? $HudCueTokens.click : $GameTokens.ink,
-                        ) as export part track = trigger: Skin<Paint, Typography, Motion> {
-                            on press => emit self::track(quest.id)
+                        if let sound = feedback {
+                            HudButton(
+                                label: quest.tracked ? tracked_label : track_label,
+                                selected: quest.tracked,
+                                accessible_label: f"{quest.tracked ? tracked_label : track_label}: {quest.label}",
+                                cue_asset: sound.asset,
+                                cue_haptic: sound.haptic,
+                            ) as export part track = trigger: Skin<Paint, Typography, Motion> {
+                                on press => emit self::track(quest.id)
+                            }
+                        } else {
+                            QuestToggle(
+                                quest: quest,
+                                label: quest.tracked ? tracked_label : track_label,
+                                cue: cue,
+                            ) as export part track = trigger: Skin<Paint, Typography, Motion> {
+                                on toggle => emit self::track(quest.id)
+                            }
                         }
                     }
                 }
@@ -119,7 +143,7 @@ export component QuestTracker(
                                 ) {
                                     text(
                                         objective.label,
-                                        font_size: 0.8125rem,
+                                        font_size: 0.8125rem * $GameViewportTokens.scale,
                                         overflow_wrap: .anywhere,
                                         selectable: false,
                                     )

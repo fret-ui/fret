@@ -9,7 +9,7 @@ use fret_data::DataStore;
 use fret_render::{Color, Rect};
 use fret_test::{
     Finder, FretTester,
-    golden::{Capture, GoldenTolerance, contrast_ratio},
+    golden::{Capture, GoldenTolerance, RgbaImage, contrast_ratio},
 };
 
 use crate::{
@@ -191,7 +191,7 @@ fn assert_text_contrast(ui: &mut FretTester, capture: &Capture, case: &HudCase) 
     }
 }
 
-fn check_fullscreen_hud(case: &HudCase) {
+fn check_fullscreen_hud(case: &HudCase) -> Capture {
     let mut ui = mount(case);
     let (safe, widgets) = assert_safe_layout(&ui, case);
     if case.high_contrast {
@@ -254,23 +254,16 @@ fn check_fullscreen_hud(case: &HudCase) {
         }
     }
     assert_eq!(painted, [true; 8], "{}: a HUD region lacks ink", case.name);
+    crate::craft_harness::save_fixture_capture(
+        &capture.image,
+        &format!("game-hud-{}.png", case.name),
+    );
     capture
-        .assert_golden(
-            &path(&format!(
-                "../fret-test/tests/goldens/game-hud-{}.png",
-                case.name
-            )),
-            GoldenTolerance {
-                max_channel_delta: 3,
-                max_differing_pixels: 64,
-            },
-        )
-        .unwrap();
 }
 
 #[test]
 fn game_hud_fullscreen_gpu_goldens_respect_safe_frame_direction_and_contrast() {
-    for case in [
+    let cases = [
         DESKTOP,
         HudCase {
             name: "tv",
@@ -303,7 +296,51 @@ fn game_hud_fullscreen_gpu_goldens_respect_safe_frame_direction_and_contrast() {
             direction: Direction::Rtl,
             ..DESKTOP
         },
-    ] {
-        check_fullscreen_hud(&case);
+    ];
+    for case in &cases {
+        let capture = check_fullscreen_hud(case);
+        let name = format!("game-hud-{}.png", case.name);
+        let expected = hud_reference(&name, &capture.image);
+        capture
+            .assert_pixels(
+                &name,
+                &expected,
+                GoldenTolerance {
+                    max_channel_delta: 3,
+                    max_differing_pixels: 64,
+                },
+            )
+            .unwrap();
     }
+}
+
+// Store only the changed HUD ink (party vitals and disabled actions) against the
+// shared full-screen fixtures. Reconstruct every reference pixel before comparison.
+fn hud_reference(name: &str, actual: &RgbaImage) -> RgbaImage {
+    let base = RgbaImage::read_png(&path(&format!("../fret-test/tests/goldens/{name}"))).unwrap();
+    let overlay = path(&format!("tests/goldens/hud/{name}"));
+    assert_eq!(actual.size(), base.size());
+    if std::env::var_os("FRET_UPDATE_GOLDENS").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        let mut ink = actual.bytes().to_vec();
+        for (pixel, original) in ink.chunks_exact_mut(4).zip(base.bytes().chunks_exact(4)) {
+            assert_eq!(pixel[3], 255);
+            if pixel == original {
+                pixel.fill(0);
+            }
+        }
+        RgbaImage::from_rgba8(actual.size(), ink)
+            .unwrap()
+            .save_png(&overlay)
+            .unwrap();
+    }
+    let ink = RgbaImage::read_png(&overlay).unwrap();
+    assert_eq!(ink.size(), base.size());
+    let mut bytes = base.bytes().to_vec();
+    for (pixel, replacement) in bytes.chunks_exact_mut(4).zip(ink.bytes().chunks_exact(4)) {
+        if replacement[3] != 0 {
+            assert_eq!(replacement[3], 255);
+            pixel.copy_from_slice(replacement);
+        }
+    }
+    RgbaImage::from_rgba8(base.size(), bytes).unwrap()
 }

@@ -351,6 +351,10 @@ fn vacant_combat_feed_slots_leave_accesskit_without_losing_layout_or_occupancy()
                 .is_some()
         );
         assert_eq!(text(&ui, text_node), label);
+        assert_eq!(
+            ui.tree.semantic_node(carrier).unwrap().label.as_deref(),
+            Some(label)
+        );
         feed.tick(0.25);
         assert!(mount.project_combat_feed(&mut ui.tree, &feed, lane, format));
         for update in bridge.update(&ui.tree, root, &mut layout, graft) {
@@ -912,4 +916,201 @@ fn empty_hud_accepts_only_the_store_for_its_mount() {
         assert!(hud.project_damage(tree, &DamageNumberPool::new(0)));
     })
     .unwrap();
+}
+
+fn live_recipe(entry: &str) -> FretTester {
+    let mut assets = MemoryAssetProvider::default();
+    for (path, source) in [
+        (
+            "tokens.fret",
+            include_str!("../../../registries/fret-ui-game/src/tokens.fret"),
+        ),
+        (
+            "themes/desktop.fret",
+            include_str!("../../../registries/fret-ui-game/src/themes/desktop.fret"),
+        ),
+        (
+            "components/primitives.fret",
+            include_str!("../../../registries/fret-ui-game/src/components/primitives.fret"),
+        ),
+        (
+            "components/combat_vitals.fret",
+            include_str!("../../../registries/fret-ui-game/src/components/combat_vitals.fret"),
+        ),
+        (
+            "game.fret",
+            "@fret(1)\nexport import \"./tokens.fret\"\nexport import \"./themes/desktop.fret\"\nexport import \"./components/primitives.fret\"\nexport import \"./components/combat_vitals.fret\"\n",
+        ),
+    ] {
+        assets
+            .insert(path, AssetBytes::Static(source.as_bytes()))
+            .unwrap();
+    }
+    let source = match entry {
+        "ResourceBar" => include_str!("../../../registries/recipes/hud/src/resource_bar.fret"),
+        "WorldMarkerPool" => include_str!("../../../registries/recipes/hud/src/world_markers.fret"),
+        _ => unreachable!(),
+    }
+    .replace("@fret_ui/game/themes", "./game.fret")
+    .replace("@fret_ui/game", "./game.fret");
+    assets
+        .insert(
+            "recipe.fret",
+            AssetBytes::Shared(source.into_bytes().into()),
+        )
+        .unwrap();
+    let uri = assets.package_roots().resolve("recipe.fret").unwrap();
+    let LoadOutcome::Ready(blueprint) = AssetLoader::new(&mut assets, &mut Default::default())
+        .with_custom_tags(GAME_TAGS)
+        .load(&uri)
+        .unwrap()
+    else {
+        panic!("recipe unavailable")
+    };
+    let mut ui = FretTester::mount_with_options(
+        blueprint,
+        entry,
+        SIZE,
+        GAME_TAGS,
+        DataStore::new(),
+        MountOptions {
+            track_changes: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    ui
+}
+
+fn recipe_mount(ui: &mut FretTester, key: &str) -> GameHudMount {
+    let root = ui.tree.find_by_key(ui.root(), key).unwrap();
+    ui.with_mount(|tree, store, _, mount| GameHudMount::attach(tree, store, mount, root))
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn marker_pool_rotates_about_each_edge_center_and_recycles_the_onscreen_diamond() {
+    use fret_game::spatial::{WorldMarker, WorldMarkerPlacement, WorldMarkerProjection};
+    use fret_render::Rect;
+    let mut ui = live_recipe("WorldMarkerPool");
+    let mut mount = recipe_mount(&mut ui, "hud-world-markers");
+    let pin = ui.tree.find_by_key(ui.root(), "hud-marker-0").unwrap();
+    let glyph = ui.tree.children(pin)[0];
+    assert!(!ui.tree.eligibility(pin).is_a11y_projected());
+    let matrix = [
+        [1., 0., 0., 0.],
+        [0., 1., 0., 0.],
+        [0., 0., 1., 0.],
+        [0., 0., 0., 1.],
+    ];
+    let viewport = Rect::new(0., 0., SIZE.0, SIZE.1);
+    let safe = Rect::new(14., 14., SIZE.0 - 28., SIZE.1 - 28.);
+    for [dx, dy] in [[0., -1.], [0., 1.], [1., 0.], [-1., 0.]] {
+        let sample = WorldMarker {
+            id: 1,
+            position: [dx * 2., -dy * 2., 0.5],
+        }
+        .project(&matrix, viewport, safe, None)
+        .unwrap();
+        let WorldMarkerPlacement::Offscreen(edge) = sample.placement else {
+            panic!("expected offscreen edge")
+        };
+        assert!(
+            (edge.angle_rad.cos() - dx).abs() < 1e-5 && (edge.angle_rad.sin() - dy).abs() < 1e-5
+        );
+        assert!(mount.project_world_markers(&mut ui.tree, &[Some(sample)]));
+        ui.pump(Duration::ZERO).unwrap();
+        assert_eq!(text(&ui, glyph), "→");
+        let draw = ui.draw_list();
+        assert!(
+            draw.commands().iter().any(|command| {
+                let fret_render::DrawCmd::PushTransform(id) = *command else {
+                    return false;
+                };
+                let matrix = draw.transform(id).unwrap();
+                (matrix[0][0] - dx).abs() < 1e-5
+                    && (matrix[0][1] - dy).abs() < 1e-5
+                    && (matrix[3][0] + 14. * (dx - dy) - edge.position[0]).abs() < 0.01
+                    && (matrix[3][1] + 14. * (dx + dy) - edge.position[1]).abs() < 0.01
+            }),
+            "the rendered glyph's positive X axis must point outward"
+        );
+        let bounds = ui.tree.paint_bounds(pin).unwrap();
+        assert!(
+            (bounds.x + 14. - edge.position[0]).abs() < 0.01
+                && (bounds.y + 14. - edge.position[1]).abs() < 0.01,
+            "{bounds:?} {edge:?}"
+        );
+        let ink = ui.tree.paint_bounds(glyph).unwrap();
+        assert!(
+            bounds.contains(ink.x, ink.y) && bounds.contains(ink.x + ink.width, ink.y + ink.height)
+        );
+        assert!(ui.tree.eligibility(pin).is_a11y_projected());
+    }
+    let onscreen = WorldMarkerProjection {
+        id: 1,
+        placement: WorldMarkerPlacement::Onscreen([200., 120.]),
+        occluded: true,
+    };
+    assert!(mount.project_world_markers(&mut ui.tree, &[Some(onscreen)]));
+    assert_eq!(text(&ui, glyph), "◆");
+    assert_eq!(ui.tree.style(pin).unwrap().opacity, 0.35);
+    let mut environment = SurfaceEnvironment::new(ViewportMetrics::new(SIZE.into()), 1.0, 1.0);
+    environment.high_contrast = true;
+    let root = ui.root();
+    ui.store
+        .set_surface_environment(&ui.tree, root, environment);
+    ui.pump(Duration::ZERO).unwrap();
+    ui.sync_mount(|tree, store, mounted, delta| mount.sync(tree, store, mounted, &delta))
+        .unwrap()
+        .unwrap();
+    assert!(mount.project_world_markers(&mut ui.tree, &[Some(onscreen)]));
+    assert_eq!(ui.tree.style(pin).unwrap().opacity, 1.0);
+    assert!(mount.project_world_markers(&mut ui.tree, &[]));
+    assert!(!ui.tree.eligibility(pin).is_a11y_projected());
+}
+
+#[test]
+fn resource_recipe_hides_unsampled_overlays_and_projects_from_the_right() {
+    let mut ui = live_recipe("ResourceBar");
+    ui.tree.set_root_language(Direction::Rtl, None);
+    ui.pump(Duration::ZERO).unwrap();
+    let mount = recipe_mount(&mut ui, "hud-resource");
+    let [current, preview, shield] = ["current", "preview", "shield"].map(|key| {
+        let mount = ui.mounted().unwrap();
+        mount
+            .live_nodes()
+            .find(|&node| mount.part(node) == Some(key))
+            .unwrap()
+    });
+    for node in [preview, shield] {
+        assert_eq!(ui.tree.style(node).unwrap().opacity, 0.0);
+    }
+    let mut bar = ResourceBar::new(
+        0.5,
+        1.,
+        TrailDecay::Linear {
+            units_per_second: 1.,
+        },
+    );
+    bar.set_preview_delta(-0.25);
+    bar.set_shield(0.125);
+    assert!(mount.project_resource(&mut ui.tree, bar.project()));
+    ui.pump(Duration::ZERO).unwrap();
+    for (node, start, width) in [
+        (current, 0.5, 0.5),
+        (preview, 0.5, 0.25),
+        (shield, 0.875, 0.125),
+    ] {
+        let track = ui.tree.bounds(node).unwrap();
+        let painted = ui.tree.paint_bounds(node).unwrap();
+        assert!(ui.tree.style(node).unwrap().opacity > 0.);
+        assert!(
+            (painted.x - track.x - start * track.width).abs() <= 0.5
+                && (painted.width - width * track.width).abs() <= 0.5,
+            "{painted:?} {track:?}"
+        );
+    }
 }

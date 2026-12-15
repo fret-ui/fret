@@ -6,6 +6,7 @@ use fret_core::{
     input::PointerPhase, semantics::SemanticsRole,
 };
 use fret_data::{DataStore, SurfaceEnvironment};
+use fret_game::mount::HoldProgressMount;
 use fret_inspector::ModelInspectorParts;
 use fret_test::{Finder, FretTester};
 
@@ -401,6 +402,8 @@ fn default_hold_action_shows_progress_and_only_confirms_on_press() {
     let trigger = labelled(&ui, "Hold to Confirm");
     let track = part(&ui, "progress");
     let fill = ui.tree.children(track)[0];
+    let hold = ui.tree.parent(trigger).unwrap();
+    let projection = HoldProgressMount::attach(&ui.tree, ui.mounted().unwrap(), hold).unwrap();
     let caption = ui
         .tree
         .node_ids()
@@ -416,6 +419,10 @@ fn default_hold_action_shows_progress_and_only_confirms_on_press() {
             / ui.tree.bounds(track).unwrap().width
     };
     let confirmation = |ui: &FretTester| ui.tree.style(caption).unwrap().opacity;
+    let mut a11y = A11y::new(&ui);
+    let mut changes = LiveChanges::default();
+    let status = unique(&ui, Finder::Role(SemanticsRole::Status));
+    assert_eq!(a11y.node(status).live(), accesskit::Live::Polite);
     assert_eq!(fraction(&ui), 0.0);
     assert_eq!(confirmation(&ui), 0.0);
     let point = point(&ui, trigger);
@@ -424,31 +431,103 @@ fn default_hold_action_shows_progress_and_only_confirms_on_press() {
     ui.dispatch(start.clone());
     for _ in 0..4 {
         ui.pump(Duration::from_millis(32)).unwrap();
+        assert!(projection.project(&mut ui.tree));
     }
     assert!((0.3..0.8).contains(&fraction(&ui)), "{}", fraction(&ui));
     assert_eq!(confirmation(&ui), 0.0);
     ui.dispatch(release.clone());
+    ui.pump(Duration::from_millis(16)).unwrap();
+    assert!(projection.project(&mut ui.tree));
+    let decaying = ui
+        .tree
+        .state_attr(trigger, "data-progress")
+        .unwrap()
+        .parse::<f32>()
+        .unwrap();
+    assert!(decaying > 0.0 && decaying < 0.8);
+    assert!(
+        (fraction(&ui) - decaying).abs() < 0.01,
+        "fill {} vs {decaying}",
+        fraction(&ui)
+    );
     for _ in 0..8 {
         ui.pump(Duration::from_millis(32)).unwrap();
+        assert!(projection.project(&mut ui.tree));
         assert_eq!(confirmation(&ui), 0.0);
     }
     assert_eq!(fraction(&ui), 0.0);
     assert!(triggers(&mut ui).is_empty());
 
-    ui.dispatch(start);
+    a11y.update_with(&ui, &mut changes);
+    assert!(changes.0.is_empty());
+    ui.dispatch(start.clone());
     for _ in 0..8 {
         ui.pump(Duration::from_millis(32)).unwrap();
+        assert!(projection.project(&mut ui.tree));
     }
     assert_eq!(fraction(&ui), 1.0);
     assert_eq!(confirmation(&ui), 1.0);
-    ui.dispatch(release);
+    a11y.update_with(&ui, &mut changes);
+    assert_eq!(changes.0, ["Hold to Confirm. Confirmed"]);
+    ui.dispatch(release.clone());
     assert_eq!(
         triggers(&mut ui),
         [("browse".into(), None, SeatId::PRIMARY)]
     );
     ui.pump_until_settled().unwrap();
+    assert!(projection.project(&mut ui.tree));
     assert_eq!(fraction(&ui), 0.0);
     assert_eq!(confirmation(&ui), 0.0);
+    changes.0.clear();
+    ui.dispatch(start);
+    for _ in 0..8 {
+        ui.pump(Duration::from_millis(32)).unwrap();
+        assert!(projection.project(&mut ui.tree));
+        a11y.update_with(&ui, &mut changes);
+    }
+    assert_eq!(changes.0, ["Hold to Confirm. Confirmed 2 times"]);
+    ui.dispatch(release);
+}
+
+#[test]
+fn hold_action_mirrors_progress_and_retires_the_binding_when_controlled() {
+    let mut ui = mount(
+        &format!("{HUD_IMPORTS}\nextern readonly controlled: Bool"),
+        r#"hud::HoldAction(direction: .rtl, hold_ms: 200, progress: controlled ? 0.75 : null) {
+            on press => emit browse()
+        }"#,
+        store([("controlled", false.into())]),
+        (280.0, 150.0),
+    );
+    let trigger = labelled(&ui, "Hold to Confirm");
+    let hold = ui.tree.parent(trigger).unwrap();
+    let bind = |ui: &FretTester| HoldProgressMount::attach(&ui.tree, ui.mounted().unwrap(), hold);
+    let projection = bind(&ui).unwrap();
+    let down = PointerPhase::Down(PointerButton::Primary);
+    ui.dispatch(down.at(PointerId::Mouse, point(&ui, trigger)));
+    ui.pump(Duration::from_millis(50)).unwrap();
+    assert!(projection.project(&mut ui.tree));
+    let check = |ui: &FretTester, fraction: f32| {
+        let track = part(ui, "progress");
+        let bounds = ui.tree.bounds(track).unwrap();
+        let fill = ui.tree.visual_bounds(ui.tree.children(track)[0]).unwrap();
+        assert!(
+            (fill.width / bounds.width - fraction).abs() < 0.001,
+            "{fill:?}"
+        );
+        assert!((fill.x + fill.width - bounds.x - bounds.width).abs() < 0.01);
+    };
+    check(&ui, 0.25);
+    let controlled = ui.store.path("controlled");
+    assert!(ui.store.set(controlled, true.into()));
+    ui.pump(Duration::ZERO).unwrap();
+    assert!(!projection.project(&mut ui.tree));
+    assert!(bind(&ui).is_none());
+    check(&ui, 0.75);
+    assert!(ui.store.set(controlled, false.into()));
+    ui.pump(Duration::ZERO).unwrap();
+    assert!(bind(&ui).unwrap().project(&mut ui.tree));
+    check(&ui, 0.25);
 }
 
 #[test]
@@ -472,6 +551,8 @@ fn reduced_motion_hold_waits_for_a_second_discrete_confirmation() {
     let trigger = labelled(&ui, "Hold to Confirm");
     let track = part(&ui, "progress");
     let fill = ui.tree.children(track)[0];
+    let hold = ui.tree.parent(trigger).unwrap();
+    let projection = HoldProgressMount::attach(&ui.tree, ui.mounted().unwrap(), hold).unwrap();
     let caption = ui
         .tree
         .node_ids()
@@ -490,11 +571,13 @@ fn reduced_motion_hold_waits_for_a_second_discrete_confirmation() {
     };
     ui.dispatch(confirm.clone());
     ui.pump(Duration::from_millis(32)).unwrap();
+    assert!(projection.project(&mut ui.tree));
     let active_width = ui.tree.visual_bounds(fill).unwrap().width;
     assert_eq!(active_width, ui.tree.bounds(track).unwrap().width);
     assert_eq!(opacity(&ui), 0.0);
     for _ in 0..8 {
         ui.pump(Duration::from_millis(32)).unwrap();
+        assert!(projection.project(&mut ui.tree));
         assert_eq!(opacity(&ui), 0.0);
         assert_eq!(ui.tree.visual_bounds(fill).unwrap().width, active_width);
     }

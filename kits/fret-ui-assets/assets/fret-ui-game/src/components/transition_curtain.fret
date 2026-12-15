@@ -12,7 +12,7 @@ export component TransitionCurtain(
     loading_text: String? = null,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
-    stack &curtain(w: .fill, h: .fill, hit: .none, ...root)
+    stack &curtain(w: .fill, h: .fill, ...root, hit: covered ? .opaque : .none)
         @portal_host(space: .local, clip: .surface, modal: .surface)
         as export part root: Skin<Paint, Typography, Motion> {
         if covered {
@@ -25,12 +25,19 @@ export component TransitionCurtain(
                 align_x: .center,
                 align_y: .center,
                 bg: $GameTokens.curtain,
-                hit: .none,
+                hit: .opaque,
+                layer: .modal,
+                open: true,
+                focusable: true,
+                autofocus: true,
+                dismiss_on_escape: false,
+                dismiss_on_backdrop: false,
                 role: .group,
                 a11y_label: label,
                 aria_busy: true,
             )
                 @portal(to: &curtain)
+                @focus(remember: true)
                 @animation(frames: hud_fade_in, track: "cover", duration: 180ms, phase: .enter)
                 @animation(
                     frames: hud_fade_out,

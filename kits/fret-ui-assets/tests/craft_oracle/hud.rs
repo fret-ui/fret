@@ -79,6 +79,18 @@ fn radial_wheel_chips_and_hub_fit(count: usize, explicit_size: Option<u32>) {
             write!(items, ", {{ id: \"{index}\", label: \"Action {index}\" }}").unwrap();
         }
     }
+    let short_labels = (0..count)
+        .map(|index| {
+            if index == 0 {
+                "\"Go\"".to_string()
+            } else if index == count - 1 {
+                "\"Map\"".to_string()
+            } else {
+                format!("\"A{index}\"")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",");
     let size_arg = explicit_size.map_or_else(String::new, |dp| format!(", size: {dp}"));
     let source = format!(
         r#"@fret(1)
@@ -87,7 +99,7 @@ extern readonly angle: Int
 
 export component Scene() {{
     col(w: 100%, h: 100%, pad: 12dp) {{
-        RadialWheel(items: [{items}], start_angle: angle{size_arg})
+        RadialWheel(items: [{items}], short_labels: [{short_labels}], start_angle: angle{size_arg})
     }}
 }}
 "#
@@ -148,8 +160,10 @@ export component Scene() {{
                     );
                     let caption = if disabled {
                         "Map".into()
+                    } else if index == 0 {
+                        "Go".into()
                     } else {
-                        (index + 1).to_string()
+                        format!("A{index}")
                     };
                     assert_eq!(ui.tree.text_content(chip).unwrap().as_str(), caption);
                     let metrics = text.full_text_metrics(&ui.tree, chip).unwrap();
@@ -209,6 +223,11 @@ export component Scene() {{
                 Some(sectors[0])
             );
             ui.pump(Duration::ZERO).unwrap();
+            assert_eq!(
+                required_bounds(&ui, sectors[0]),
+                rects[0],
+                "{fixture}: selecting a wedge must preserve its geometry"
+            );
             let hub = ui.tree.find_by_key(sectors[0], "radial-hub").unwrap();
             let [caption]: [_; 1] = ui.tree.children(hub).try_into().unwrap();
             assert_eq!(ui.tree.text_content(caption).unwrap().as_str(), hub_caption);
@@ -678,4 +697,235 @@ export component Scene() {
     assert_eq!(release.target, None);
     ui.pump(Duration::ZERO).unwrap();
     assert!(ui.take_output().actions.is_empty());
+}
+
+#[test]
+fn curtain_blocks_underlying_press_enter_and_south_then_returns_focus() {
+    use fret_core::{PointerButton, input::PointerPhase};
+    let source = r#"@fret(1)
+import { HudButton, TransitionCurtain } from "@fret_ui/game"
+extern readonly covered: Bool
+action activated()
+export component Scene() {
+    stack(size: .fill) {
+        HudButton(label: "Resume", w: 160dp, h: 48dp) { on press => emit activated() }
+        TransitionCurtain(covered: covered)
+    }
+}"#;
+    let mut store = DataStore::new();
+    let covered = store.path("covered");
+    assert!(store.set(covered, false.into()));
+    let mut ui = SceneBuilder::new(source, [480, 320]).store(store).mount();
+    let button = only(
+        &ui,
+        Finder::Label("Resume").and(Finder::Role(SemanticsRole::Button)),
+    );
+    let rect = required_bounds(&ui, button);
+    let center = [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5];
+    assert!(ui.tree.set_focus_in(ui.root(), button));
+    for active in [true, false] {
+        assert!(ui.store.set(covered, active.into()));
+        ui.pump_until_settled().unwrap();
+        assert_eq!(ui.tree.focused() == Some(button), !active);
+        for event in [
+            PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, center),
+            PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, center),
+            InputEvent::KeyDown {
+                stroke: KeyStroke::logical(KeyCode::Enter, Modifiers::default()),
+                repeat: false,
+            },
+            InputEvent::GamepadButton {
+                seat: SeatId::PRIMARY,
+                button: KeyCode::GamepadSouth,
+                pressed: true,
+                repeat: false,
+            },
+        ] {
+            ui.dispatch(event);
+            ui.pump(Duration::ZERO).unwrap();
+        }
+        let output = ui.take_output();
+        assert_eq!(
+            output.actions.len(),
+            if active { 0 } else { 3 },
+            "{:?}",
+            output.actions
+        );
+    }
+}
+
+#[test]
+fn typewriter_south_skips_then_advances_with_the_live_button_label() {
+    let source = r#"@fret(1)
+import { TypewriterDialog } from "@fret_ui/hud_recipes"
+action skipped()
+action advanced()
+export component Scene() {
+    TypewriterDialog(line: "Return to the observatory.", speed: 1.0) {
+        on complete => emit skipped()
+        on advance => emit advanced()
+    }
+}"#;
+    let mut ui = SceneBuilder::new(source, [480, 320])
+        .reduced_motion(false)
+        .mount();
+    let button = only(&ui, Finder::Role(SemanticsRole::Button));
+    assert!(ui.tree.set_focus_in(ui.root(), button));
+    for (caption, action) in [("Skip", "skipped"), ("Continue", "advanced")] {
+        assert_eq!(
+            ui.tree.semantic_node(button).unwrap().label.as_deref(),
+            Some(caption)
+        );
+        ui.dispatch(InputEvent::GamepadButton {
+            seat: SeatId::PRIMARY,
+            button: KeyCode::GamepadSouth,
+            pressed: true,
+            repeat: false,
+        });
+        ui.pump(Duration::ZERO).unwrap();
+        assert_action(&mut ui, action, None);
+    }
+}
+
+#[test]
+fn game_modal_resume_uses_the_layer_dismiss_policy_for_keys_and_buttons() {
+    for (package, shell) in [("game", "PauseMenuShell"), ("hud_recipes", "SeatModalHost")] {
+        for allow in [true, false] {
+            let source = format!(
+                r#"@fret(1)
+import {{ {shell} }} from "@fret_ui/{package}"
+action resume()
+export component Scene() {{
+    {shell}(open: true, dismiss_on_escape: {allow}) {{ on dismiss => emit resume() }}
+}}"#
+            );
+            for button in [KeyCode::Escape, KeyCode::GamepadStart, KeyCode::GamepadEast] {
+                let mut ui = SceneBuilder::new(&source, [480, 320]).mount();
+                if button == KeyCode::Escape {
+                    key_down(&mut ui, button);
+                } else {
+                    ui.dispatch(fret_game::stack::modal_input(InputEvent::GamepadButton {
+                        seat: SeatId::PRIMARY,
+                        button,
+                        pressed: true,
+                        repeat: false,
+                    }));
+                    ui.pump(Duration::ZERO).unwrap();
+                }
+                let attempts = ui.tree.drain_dismiss_attempts().collect::<Vec<_>>();
+                assert_eq!(attempts.len(), usize::from(allow), "{shell}");
+                if allow {
+                    assert_eq!(
+                        attempts[0].reason,
+                        fret_core::behaviors::DismissReason::Escape
+                    );
+                    assert!(ui.tree.resolve_dismiss_attempt(attempts[0], true));
+                    ui.pump(Duration::ZERO).unwrap();
+                    assert_action(&mut ui, "resume", None);
+                } else {
+                    assert!(ui.take_output().actions.is_empty());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn game_tv_wheel_and_cast_ticks_fit_at_double_text_scale_in_both_directions() {
+    let source = r#"@fret(1)
+import { CastBar } from "@fret_ui/game"
+import { tv } from "@fret_ui/game/themes"
+import { RadialWheel } from "@fret_ui/hud_recipes"
+export component Scene() {
+    col(size: .fill, gap: 16dp) @theme(apply: [tv]) {
+        CastBar(spell: "Ward", channel_ticks: [{id: 1u64, fraction: 0.25}, {id: 2u64, fraction: 0.75}])
+        RadialWheel(short_labels: ["Go", "Run", "Map", "Dig", "Eat", "Bag"], items: [
+            {id: "a", label: "Go home"}, {id: "b", label: "Run"},
+            {id: "c", label: "Map", disabled: true}, {id: "d", label: "Dig"},
+            {id: "e", label: "Eat"}, {id: "f", label: "Bag"},
+        ])
+    }
+}"#;
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let mut ui = SceneBuilder::new(source, [640, 820])
+            .font_scale(2.0)
+            .direction(direction)
+            .mount();
+        let cast = only(&ui, Finder::Role(SemanticsRole::ProgressIndicator));
+        let track = ui.tree.children(cast)[1];
+        let bounds = required_bounds(&ui, track);
+        let ticks = &ui.tree.children(track)[1..];
+        assert_eq!(ticks.len(), 2);
+        for (&tick, fraction) in ticks.iter().zip([0.25, 0.75]) {
+            let rect = required_bounds(&ui, tick);
+            let fraction = if direction == Direction::Rtl {
+                1.0 - fraction
+            } else {
+                fraction
+            };
+            assert!(
+                (rect.x - bounds.x - fraction * (bounds.width - rect.width)).abs() < 1.0,
+                "{direction:?} {bounds:?} {rect:?}"
+            );
+        }
+        let wheel = only(&ui, Finder::Role(SemanticsRole::Menu));
+        assert_eq!(required_bounds(&ui, wheel).width, 504.0);
+        let sectors = Finder::Role(SemanticsRole::MenuItem).find(&ui.snapshot());
+        assert_eq!(sectors.len(), 6);
+        for sector in sectors {
+            let chip = ui.tree.find_by_key(sector, "radial-chip").unwrap();
+            let rect = required_bounds(&ui, sector);
+            let text = required_bounds(&ui, chip);
+            assert!(text.y >= rect.y && text.y + text.height <= rect.y + rect.height);
+        }
+        capture_fixture(&mut ui, &format!("game-tv-wheel-{direction:?}.png"));
+    }
+}
+
+#[test]
+fn hud_chat_focus_escape_and_quest_tracking_are_accessible() {
+    let source = r#"@fret(1)
+import { ChatOverlay, QuestTracker } from "@fret_ui/hud_recipes"
+action close_chat()
+export component Scene() {
+    state draft: String = ""
+    col(size: .fill) {
+        ChatOverlay(key: "chat", open: true, draft <=> draft) { on close => emit close_chat() }
+        QuestTracker(show_track: true, quests: [
+            {id: 1u64, label: "Relay", tracked: true},
+            {id: 2u64, label: "Beacon"},
+        ])
+    }
+}"#;
+    let mut ui = SceneBuilder::new(source, [640, 480]).mount();
+    use fret_game::{
+        chat::{ChatOverlay, ChatTiming},
+        stack::{ActivatableStack, InputRoutePolicy},
+    };
+    let root = ui.root();
+    let chat_root = keyed(&ui, "chat");
+    let mut stack =
+        ActivatableStack::new(&mut ui.tree, root, InputRoutePolicy::GAME_AND_UI).unwrap();
+    let mut chat = ChatOverlay::new(
+        &mut ui.tree,
+        &stack,
+        chat_root,
+        ChatTiming {
+            hold_seconds: 1.,
+            fade_in_seconds: 0.,
+            fade_out_seconds: 0.,
+        },
+    )
+    .unwrap();
+    assert!(chat.set_open(&mut ui.tree, &mut stack, true).unwrap());
+    assert_eq!(ui.tree.focused(), Some(keyed(&ui, "hud-chat-input")));
+    for (name, tracked) in [("Untrack: Relay", true), ("Track: Beacon", false)] {
+        let button = only(&ui, Finder::Label(name));
+        assert_eq!(
+            ui.tree.semantic_node(button).unwrap().pressed,
+            Some(tracked)
+        );
+    }
+    key_down(&mut ui, KeyCode::Escape);
+    assert_action(&mut ui, "close_chat", None);
 }

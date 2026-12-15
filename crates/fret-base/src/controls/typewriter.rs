@@ -30,7 +30,11 @@ use crate::{
 
 const TEXT: PartId = PartId("text");
 const ADVANCE: PartId = PartId("advance");
-const PARTS: [ControlPartSpec; 2] = [
+const SKIP_LABEL: PartId = PartId("skip_label");
+const CONTINUE_LABEL: PartId = PartId("continue_label");
+const PARTS: [ControlPartSpec; 4] = [
+    ControlPartSpec::new(SKIP_LABEL.0, PartCardinality::ZeroOrOne),
+    ControlPartSpec::new(CONTINUE_LABEL.0, PartCardinality::ZeroOrOne),
     ControlPartSpec::new(TEXT.0, PartCardinality::ZeroOrOne),
     ControlPartSpec::new(ADVANCE.0, PartCardinality::ZeroOrOne),
 ];
@@ -263,6 +267,14 @@ impl Typewriter {
                 state: Some(state),
                 ..Projection::default()
             };
+            for (part, visible) in [(SKIP_LABEL, !complete), (CONTINUE_LABEL, complete)] {
+                if let Some(node) = control.part(part) {
+                    tree.set_control_hidden(node, !visible);
+                    if visible && let Some(TextContent::Plain(text)) = tree.text_content(node) {
+                        adv_proj.semantics.label = Some(text.into());
+                    }
+                }
+            }
             adv_proj.semantics.actions = crate::projector::activatable(interactive);
             projector.project(tree, &SPEC, advance, Some(ADVANCE), adv_proj);
         }
@@ -309,7 +321,13 @@ impl Typewriter {
                 .or(Some(control.root))
         };
         let target = match input.event {
-            InputEvent::Confirm { .. } => focused(),
+            InputEvent::Confirm { .. }
+            | InputEvent::GamepadButton {
+                button: KeyCode::GamepadSouth,
+                pressed: true,
+                repeat: false,
+                ..
+            } => focused(),
             InputEvent::KeyDown { stroke, repeat } if stroke.key == KeyCode::Space => {
                 return !input.composing
                     && !stroke.modifiers.shortcut()
@@ -354,6 +372,7 @@ impl Typewriter {
         let seat = input.seat;
         let source = match input.event {
             InputEvent::Confirm { device, .. } => device.source(),
+            InputEvent::GamepadButton { .. } => ChangeSource::Gamepad,
             InputEvent::PointerUp { id, .. } => id.source(),
             _ => ChangeSource::Keyboard,
         };

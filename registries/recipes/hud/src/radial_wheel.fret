@@ -1,5 +1,12 @@
 @fret(1)
-import { GameTokens, HudButton, HudFocusSkin, hud_fade_in, hud_fade_out } from "@fret_ui/game"
+import {
+    GameTokens,
+    GameViewportTokens,
+    HudButton,
+    HudFocusSkin,
+    hud_fade_in,
+    hud_fade_out,
+} from "@fret_ui/game"
 
 export import { HudCueProfile, HudCueTokens, HudFeedback, accessible } from "./cue_profiles.fret"
 
@@ -9,7 +16,7 @@ export struct RadialItem {
     disabled: Bool = false
 }
 
-skin RadialWedgeSkin(cue: HudCueProfile? = null) {
+skin RadialWedgeSkin(high_contrast: Bool, cue: HudCueProfile? = null) {
     bg: $GameTokens.band
     border: { width: $GameTokens.outline_width, color: $GameTokens.outline }
     radius: $GameTokens.radius / 2
@@ -19,15 +26,17 @@ skin RadialWedgeSkin(cue: HudCueProfile? = null) {
         border_color: cue == HudCueProfile::Radial ? $HudCueTokens.radial : $GameTokens.accent
         color: $GameTokens.curtain
     }
+    when high_contrast || $GameTokens.high_contrast { when .disabled { border_style: .dashed } }
     when .disabled {
         bg: $GameTokens.track
         border_color: $GameTokens.muted
-        border_style: .dashed
         color: $GameTokens.muted
     }
 }
 
-component RadialMenuSurface(
+component RadialMenuView(
+    items: List<RadialItem>,
+    short_labels: List<String>,
     value: String?,
     label: String,
     size: Int,
@@ -35,17 +44,27 @@ component RadialMenuSurface(
     start_angle: Int,
     drag_through: Bool,
     confirm_radius: Number?,
+    cue: HudCueProfile?,
     feedback: HudFeedback?,
-) {
+) wraps headless::RadialMenu {
     event change(String?)
+    event cancel()
+    let count = max(2, len(items))
+    let dense = count > 4
+    let diameter = size * $GameViewportTokens.scale
+    let radius = diameter * (dense ? 0.355 : 0.35)
+    let chord = 2.0 * radius * sin(0.5turn / count)
+    // Bound the chip diagonal by both the adjacent-center chord and the wheel rim.
+    let chip_span = max(0.0, min(chord - 1.0, diameter - 2.0 * radius - 4.0))
+    let hub_span = max(0.0, 2.0 * radius - chip_span - 4.0)
 
     stack &wheel(
-        w: size * 1dp,
-        h: size * 1dp,
+        w: size * 1dp * $GameViewportTokens.scale,
+        h: size * 1dp * $GameViewportTokens.scale,
         skin: HudFocusSkin,
         bg: $GameTokens.panel,
         border: { width: $GameTokens.outline_width, color: $GameTokens.outline },
-        radius: 999dp,
+        radius: $GameTokens.radius == 0dp ? 0dp : 999dp,
         overflow: .clip,
         hit: .opaque,
         role: .menu,
@@ -67,68 +86,34 @@ component RadialMenuSurface(
             phase: .exit,
         )
         as export part wheel: Skin<Paint, Typography, Motion> {
-        slot {}
-    }
-}
-
-component RadialMenuView(
-    items: List<RadialItem>,
-    value: String?,
-    label: String,
-    size: Int,
-    deadzone: Int,
-    start_angle: Int,
-    drag_through: Bool,
-    confirm_radius: Number?,
-    cue: HudCueProfile?,
-    feedback: HudFeedback?,
-) wraps headless::RadialMenu {
-    event change(String?)
-    let count = max(2, len(items))
-    let dense = count > 4
-    let radius = size * (dense ? 0.355 : 0.35)
-    let chord = 2.0 * radius * sin(0.5turn / count)
-    // Bound the chip diagonal by both the adjacent-center chord and the wheel rim.
-    let chip_span = max(0.0, min(chord - 1.0, size - 2.0 * radius - 4.0))
-    let hub_span = max(0.0, 2.0 * radius - chip_span - 4.0)
-
-    RadialMenuSurface(
-        value: value,
-        label: label,
-        size: size,
-        deadzone: deadzone,
-        start_angle: start_angle,
-        drag_through: drag_through,
-        confirm_radius: confirm_radius,
-        feedback: feedback,
-    ) as export part wheel = wheel: Skin<Paint, Typography, Motion> {
         on change(id) => emit self::change(id)
-        fill {
-            stack(w: .fill, h: .fill, hit: .passthrough, direction: .ltr) {
-                for item, index in items key item.id {
-                    let angle = start_angle * 1deg + 1turn * (1.0 * index / max(1, len(items)))
-                    let x = cos(angle) * radius * 1dp
-                    let y = sin(angle) * radius * 1dp
-                    stack &sector(
-                        skin: RadialWedgeSkin(cue: cue),
-                        w: chip_span * 0.916dp,
-                        h: clamp(0dp, 1.75rem, chip_span * 0.40dp),
-                        anchor: .center,
-                        offset_x: x,
-                        offset_y: y,
-                        item_key: item.id,
-                        disabled: item.disabled,
-                        a11y_label: item.label,
-                        role: .menu_item,
-                        hit: .none,
-                    ) as export part item: Skin<Paint, Typography, Motion> {
+        on cancel => emit self::cancel()
+        stack(w: .fill, h: .fill, hit: .passthrough, direction: .ltr) {
+            for item, index in items key item.id {
+                let angle = start_angle * 1deg + 1turn * (1.0 * index / max(1, len(items)))
+                let x = cos(angle) * radius * 1dp
+                let y = sin(angle) * radius * 1dp
+                stack &sector(
+                    skin: RadialWedgeSkin(high_contrast: $env.prefers_high_contrast, cue: cue),
+                    w: chip_span * 0.916dp,
+                    h: clamp(chip_span * 0.40dp, .fit, .unbounded),
+                    anchor: .center,
+                    offset_x: x,
+                    offset_y: y,
+                    item_key: item.id,
+                    disabled: item.disabled,
+                    a11y_label: item.label,
+                    role: .menu_item,
+                    hit: .none,
+                ) as export part item: Skin<Paint, Typography, Motion> {
+                    slot chip(item: item, dense: dense) {
                         text(
-                            dense ? (item.disabled ? item.label : f"{index + 1}") : item.label,
+                            dense && index < len(short_labels) ? short_labels[index] : item.label,
                             key: "radial-chip",
                             w: 100%,
                             h: .fit,
                             anchor: .center,
-                            font_size: size <= 180 ? 0.5rem : 0.6875rem,
+                            font_size: (size <= 180 ? 0.5rem : 0.6875rem) * $GameViewportTokens.scale,
                             line_height: 1.15x,
                             max_lines: 1,
                             truncate: true,
@@ -136,6 +121,9 @@ component RadialMenuView(
                             selectable: false,
                             a11y: .decorative,
                         )
+                    }
+                    // The hub follows selection without participating in the wedge's intrinsic height.
+                    stack(size: 0dp, anchor: .center, hit: .none, a11y: .decorative) {
                         stack(
                             key: "radial-hub",
                             w: hub_span * (size <= 180 ? 0.707dp : 0.80dp),
@@ -155,7 +143,7 @@ component RadialMenuView(
                                 w: 100%,
                                 h: .fit,
                                 anchor: .center,
-                                font_size: size <= 180 ? 0.6875rem : 0.75rem,
+                                font_size: (size <= 180 ? 0.6875rem : 0.75rem) * $GameViewportTokens.scale,
                                 line_height: size <= 180 ? 1.1x : 1.2x,
                                 max_lines: 2,
                                 overflow_wrap: .anywhere,
@@ -174,6 +162,7 @@ component RadialMenuView(
 /// Each wheel owns one confirmation transaction. Mount one wheel per player seat.
 export component RadialWheel(
     items: List<RadialItem> = [],
+    short_labels: List<String> = [],
     value: String? = null,
     label: String = "Action wheel",
     cancel_label: String = "Cancel",
@@ -192,9 +181,9 @@ export component RadialWheel(
 
     col &radial(w: .fit, gap: $GameTokens.space_sm, align_x: .center, ...root)
         as export part root: Skin<Paint, Typography, Motion> {
-        on cancel => emit self::cancel()
         RadialMenuView(
             items: items,
+            short_labels: short_labels,
             value: value,
             label: label,
             size: size,
@@ -205,10 +194,14 @@ export component RadialWheel(
             cue: cue,
             feedback: feedback,
         ) as export part wheel = wheel: Skin<Paint, Typography, Motion> {
+            on cancel => emit self::cancel()
             on change(id) => {
                 if let selected = id {
                     emit self::select(selected)
                 }
+            }
+            fill chip(item: item, dense: dense, relay: true) {
+                slot chip(item: item, dense: dense)
             }
             export part item = item: Skin<Paint, Typography, Motion>
         }

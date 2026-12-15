@@ -74,6 +74,7 @@ fn inventory_keyboard_and_gamepad_move_and_rotate_a_multicell_item() {
         assert_eq!(grid.cursor(), expected);
     }
     let seat = SeatId(4);
+    assert!(grid.set_cursor_for_seat(seat, grid.cursor()));
     let confirm = InputEvent::Confirm {
         device: ActiveInputDevice::Gamepad,
         seat,
@@ -82,8 +83,7 @@ fn inventory_keyboard_and_gamepad_move_and_rotate_a_multicell_item() {
     assert_eq!(grid.cursor(), from.anchor);
     assert_eq!(grid.preview().unwrap().placement, from);
     assert!(
-        !grid
-            .handle_input(&gamepad(NavDirection::DownRight, SeatId(8)), &mut host)
+        grid.handle_input(&gamepad(NavDirection::DownRight, SeatId(8)), &mut host)
             .unwrap()
     );
     assert!(
@@ -112,6 +112,9 @@ fn inventory_keyboard_and_gamepad_move_and_rotate_a_multicell_item() {
     assert_eq!(grid.occupant(cell(2, 0)), None);
     assert_eq!(grid.occupant(cell(3, 1)), Some(11));
 
+    assert_eq!(grid.cursor_for_seat(SeatId(8)), cell(1, 1));
+    assert_eq!(grid.cursor_for_seat(SeatId::PRIMARY), cell(2, 0));
+    assert!(grid.set_cursor_for_seat(SeatId::PRIMARY, cell(2, 1)));
     assert!(grid.handle_input(&key(KeyCode::Enter), &mut host).unwrap());
     assert!(
         grid.handle_input(&key(KeyCode::Character("R".into())), &mut host)
@@ -141,6 +144,8 @@ fn inventory_keyboard_and_gamepad_move_and_rotate_a_multicell_item() {
             .unwrap()
     );
     assert_eq!(grid.cursor(), cell(3, 2));
+    assert_eq!(grid.cursor_for_seat(seat), cell(2, 1));
+    assert!(grid.set_cursor_for_seat(seat, cell(3, 2)));
     assert!(
         !grid
             .handle_input(&gamepad(NavDirection::Down, seat), &mut host)
@@ -199,7 +204,7 @@ fn inventory_input_discards_a_grab_when_its_seat_is_reused() {
     let from = InventoryPlacement::new(cell(0, 0), [2, 1]);
     let begin_cursor = cell(1, 0);
     grid.set_item(13, from).unwrap();
-    assert!(grid.set_cursor(begin_cursor));
+    assert!(grid.set_cursor_for_seat(seat, begin_cursor));
     let mut host = Host::default();
     let confirm = InputEvent::Confirm {
         device: ActiveInputDevice::Gamepad,
@@ -403,7 +408,15 @@ fn inventory_rejects_collisions_and_out_of_bounds_and_can_retry_a_grab() {
     ] {
         assert!(grid.rotate());
         assert_eq!(grid.preview().unwrap().placement.rotation, turn);
-        assert_eq!(grid.cursor(), cell(2, 0));
+        assert_eq!(
+            grid.cursor(),
+            if matches!(turn, InventoryRotation::Deg180 | InventoryRotation::Deg0) {
+                cell(1, 0)
+            } else {
+                cell(2, 0)
+            }
+        );
+        assert_eq!(grid.preview().unwrap().fit, Ok(()));
     }
     assert_eq!(grid.place(&mut host), Ok(None));
     assert_eq!(host.moves.len(), 1);

@@ -17,6 +17,7 @@ export tokens GameTokens as hud {
     radius: Length = 8dp
     halo_blur: Length = 8dp
     focus_width: Length = 2px
+    high_contrast: Bool = false
     disabled_opacity: Ratio = 0.65
     font: String = "Inter, Noto Sans, system-ui, sans-serif"
     label_size: Length = 0.875rem

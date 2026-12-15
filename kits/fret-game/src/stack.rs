@@ -13,6 +13,23 @@ use smallvec::SmallVec;
 use smol_str::SmolStr;
 use thiserror::Error;
 
+/// Normalize raw resume buttons before dispatching to a pause menu or seat modal.
+/// The layer keeps ownership of dismissal, including its `dismiss_on_escape` policy.
+pub fn modal_input(event: InputEvent) -> InputEvent {
+    match event {
+        InputEvent::GamepadButton {
+            seat,
+            button: fret_core::KeyCode::GamepadEast | fret_core::KeyCode::GamepadStart,
+            pressed: true,
+            repeat: false,
+        } => InputEvent::Cancel {
+            seat,
+            device: ActiveInputDevice::Gamepad,
+        },
+        other => other,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputMode {
     GameOnly,

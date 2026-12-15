@@ -384,7 +384,7 @@ pub(crate) const RADIAL_MENU: ControlSpec = ControlSpec {
     sandbox_tag: SandboxTags::BOX,
     parts: &GROUP_PARTS,
     schema_parts: &schema_parts(GROUP_PARTS),
-    ports: &value_ports(RADIAL_VALUE),
+    ports: &[RADIAL_VALUE, action_port("change"), action_port("cancel")],
     focus_owner: None,
     active_descendant_target: Some(ITEM),
     keyed_parts: &[ITEM],

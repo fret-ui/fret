@@ -118,54 +118,57 @@ export component Scoreboard(
     ping_label: String = "Ping (ms)",
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
-    col &board(
+    scroll_view &board(
+        axis: .y,
+        h: clamp(0dp, .fit, 80vh),
         key: "game-scoreboard",
         skin: HudPanelSkin,
         w: clamp(0dp, 100%, $GameTokens.scoreboard_width * $GameViewportTokens.scale),
         pad_y: $GameTokens.space_sm * $GameViewportTokens.scale,
         gap: $GameTokens.space_xs * $GameViewportTokens.scale,
-        line_height: 1.2x,
-        hit: .none,
+        line_height: 1.35x,
         role: .table,
         a11y_label: title,
         ...root,
     ) as export part root: Skin<Paint, Typography, Motion> {
         HudLabel(label: title, heading: true, role: .heading)
             as export part heading: Skin<Paint, Typography>
-        ScoreboardCells(
-            rank: rank_label,
-            callsign: callsign_label,
-            kda: kda_label,
-            ping: ping_label,
-            header: true,
-        )
-        for team in teams key team.id {
-            col(w: .fill, role: .group) {
-                row &team_header(
-                    w: .fill,
-                    bg: $GameTokens.band,
-                    pad_x: $GameTokens.space_sm,
-                    pad_y: $GameTokens.space_xs,
-                    role: .row,
-                ) as export part team: Skin<Paint, Typography> {
-                    HudLabel(
-                        label: f"{team.affiliation} · {team.label}",
-                        w: 1fr,
-                        role: .cell,
-                        color: faction_ink(team.faction),
-                        font_weight: 700,
-                    )
-                }
-                for player in team.players key player.id {
-                    let local = player.id == local_player
-                    ScoreboardCells(
-                        id: player.id,
-                        rank: f"{player.rank}",
-                        callsign: local ? f"{local_label} · {player.callsign}" : player.callsign,
-                        kda: f"{player.kills} / {player.deaths} / {player.assists}",
-                        ping: f"{player.ping_ms}",
-                        local: local,
-                    ) as export part player = row_ink: Skin<Paint, Typography>
+        col(w: .fill, h: .fit, gap: $GameTokens.space_xs) {
+            ScoreboardCells(
+                rank: rank_label,
+                callsign: callsign_label,
+                kda: kda_label,
+                ping: ping_label,
+                header: true,
+            )
+            for team in teams key team.id {
+                col(w: .fill, role: .group) {
+                    row &team_header(
+                        w: .fill,
+                        bg: $GameTokens.band,
+                        pad_x: $GameTokens.space_sm,
+                        pad_y: $GameTokens.space_xs,
+                        role: .row,
+                    ) as export part team: Skin<Paint, Typography> {
+                        HudLabel(
+                            label: f"{team.affiliation} · {team.label}",
+                            w: 1fr,
+                            role: .cell,
+                            color: faction_ink(team.faction),
+                            font_weight: 700,
+                        )
+                    }
+                    for player in team.players key player.id {
+                        let local = player.id == local_player
+                        ScoreboardCells(
+                            id: player.id,
+                            rank: f"{player.rank}",
+                            callsign: local ? f"{local_label} · {player.callsign}" : player.callsign,
+                            kda: f"{player.kills} / {player.deaths} / {player.assists}",
+                            ping: f"{player.ping_ms}",
+                            local: local,
+                        ) as export part player = row_ink: Skin<Paint, Typography>
+                    }
                 }
             }
         }

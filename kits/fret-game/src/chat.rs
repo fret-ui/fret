@@ -96,6 +96,13 @@ impl ChatOverlay {
                 InputRoutePolicy::UI_ONLY,
                 Some(PointerFilter::Pass),
             )?;
+            // Inline composers do not open a Core portal, so honor the recipe's
+            // autofocus request when the seat activates its chat branch.
+            if let Some(input) = tree.find_by_key(self.root.node, "hud-chat-input")
+                && tree.style(input).is_some_and(|style| style.autofocus)
+            {
+                let _ = tree.set_focus_for_seat(tree.interaction_root(self.root.node), seat, input);
+            }
             true
         } else {
             stack.remove_pointer_layer_for_seat(tree, seat, self.root)

@@ -29,10 +29,12 @@ export component NameplatePool(
         role: .list,
         a11y_label: label,
         ...root,
+        direction: .ltr,
     ) as export part root: Skin<Paint> {
         for plate in plates key plate.id {
             let ink = plate.hostile ? $GameTokens.faction.enemy : $GameTokens.faction.friendly
             col &card(
+                direction: $view.is_rtl ? .rtl : .ltr,
                 w: clamp(0dp, 100%, 176dp * $GameViewportTokens.scale),
                 anchor: .top_start,
                 transform: { x: plate.x * 1dp - 88dp * $GameViewportTokens.scale, y: plate.y * 1dp },
@@ -55,6 +57,7 @@ export component NameplatePool(
                     }
                 }
                 VitalBar(
+                    backing: false,
                     label: health_label,
                     current: plate.health,
                     ghost: plate.health,
