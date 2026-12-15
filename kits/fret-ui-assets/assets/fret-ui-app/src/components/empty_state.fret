@@ -20,16 +20,14 @@ export component EmptyState(
         w: 100%,
         pad: compact ? $AppTokens.space.sm : $AppTokens.space.xl,
         align_x: .center,
-        gap: $AppTokens.space.sm,
         skin: AppTextSkin,
         text_style: $AppTokens.font.body,
         ...root,
-        role: .status,
-        a11y_label: title,
     ) as export part root: Skin<Paint, Typography> {
         if let glyph = icon {
             frame(
                 w: 40dp,
+                margin_bottom: $AppTokens.space.sm,
                 h: 40dp,
                 radius: $AppTokens.radius.md,
                 bg: $AppTokens.surface.elevated,
@@ -44,23 +42,34 @@ export component EmptyState(
                 )
             }
         }
-        text(title, font_weight: 600, color: $AppTokens.text.primary, selectable: false)
-            as export part title: Skin<Paint, Typography>
-        if description != "" {
-            text(
-                description,
-                color: $AppTokens.text.secondary,
-                text_align: .center,
-                selectable: true,
-            ) as export part description: Skin<Paint, Typography>
-        }
-        if show_actions {
-            row(gap: $AppTokens.space.sm, align_y: .center) as export part actions: Skin<Paint> {
-                slot actions {
-                    slot
+        flow(
+            dir: .row,
+            w: 100%,
+            wrap: true,
+            gap: $AppTokens.space.sm,
+            align_x: .center,
+            align_y: .center,
+        ) {
+            col(w: 100%, role: .status, align_x: .center, gap: $AppTokens.space.xs) {
+                text(title, font_weight: 600, color: $AppTokens.text.primary, selectable: false)
+                    as export part title: Skin<Paint, Typography>
+                if description != "" {
+                    text(
+                        description,
+                        color: $AppTokens.text.secondary,
+                        text_align: .center,
+                        selectable: true,
+                    ) as export part description: Skin<Paint, Typography>
                 }
-                if let hint = shortcut {
-                    Kbd(label: hint)
+            }
+            if show_actions {
+                row(display: .contents) as export part actions: Skin<Paint> {
+                    slot actions {
+                        slot
+                    }
+                    if let hint = shortcut {
+                        Kbd(label: hint)
+                    }
                 }
             }
         }

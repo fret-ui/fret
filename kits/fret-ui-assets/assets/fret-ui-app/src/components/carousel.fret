@@ -20,12 +20,16 @@ export component Carousel(
     vertical: Bool = false,
     wrap: Bool = false,
     slides_per_page: Int = 1,
+    slides_per_move: Int? = null,
     autoplay: Number = 0.0,
     show_autoplay_toggle: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Carousel {
     let per_page = max(1, slides_per_page)
-    let page_count = ceil(len(slides) * 1.0 / per_page)
+    let per_move = clamp(1, slides_per_move ?? per_page, per_page)
+    let page_count = len(slides) == 0 ? 0.0 : 1.0 + ceil(
+        max(0, len(slides) - per_page) * 1.0 / per_move,
+    )
     col &carousel(
         w: 100%,
         gap: $AppTokens.space.sm,
@@ -36,6 +40,7 @@ export component Carousel(
         orientation: vertical ? "vertical" : "horizontal",
         wrap: wrap,
         slides_per_page: per_page,
+        slides_per_move: per_move,
         autoplay: autoplay,
         a11y_label: label,
         disabled: disabled,
@@ -48,7 +53,13 @@ export component Carousel(
                 a11y_label: autoplay > 0.0 ? "Pause slide rotation" : "Slide rotation unavailable",
             ) as export part autoplay_toggle: Skin<Paint> {
                 when .checked && !.pressed { bg: $AppTokens.accent.selection_subtle }
-                when .checked && .hover && !.pressed && !.disabled { bg: $AppTokens.surface.hover }
+                when .checked && .hover && !.pressed && !.disabled {
+                    bg: mix_color(
+                        $AppTokens.accent.selection_subtle,
+                        $AppTokens.accent.selection,
+                        0.10,
+                    )
+                }
                 when .checked && !.focus_visible { border_color: $AppTokens.accent.selection }
                 when autoplay > 0.0 && .checked { a11y_label: "Start slide rotation" }
                 icon($Icons.pause, size: 14dp, a11y: .decorative)
@@ -72,16 +83,19 @@ export component Carousel(
         flow(
             dir: vertical ? .col : .row,
             wrap: false,
+            align_y: .stretch,
             gap: $AppTokens.space.sm,
             w: 100%,
             overflow: .clip,
         ) {
             for slide in slides key slide.id {
                 col(
-                    w: 1fr,
+                    w: vertical ? 100% : 1fr,
                     pad: $AppTokens.space.md,
                     radius: $AppTokens.radius.md,
                     bg: $AppTokens.surface.elevated,
+                    item_key: f"{slide.id}",
+                    hit: .opaque,
                     a11y_label: slide.label,
                 ) as export part slide: Skin<Paint, Typography> {
                     slot content(slide: slide) {
@@ -90,19 +104,25 @@ export component Carousel(
                 }
             }
         }
-        row(gap: $AppTokens.space.xs, align_y: .center) {
+        flow(dir: .row, wrap: true, gap: $AppTokens.space.xs, align_y: .center, w: 100%) {
             row(
                 skin: AppControl(high_contrast: $env.prefers_high_contrast),
                 hit: .opaque,
                 a11y_label: previous_label,
             ) as export part previous: Skin<Paint> {
+                icon(
+                    vertical ? $Icons.chevron_up : $Icons.chevron_left,
+                    size: 14dp,
+                    mirror_rtl: !vertical,
+                    a11y: .decorative,
+                )
                 text(previous_label, selectable: false)
             }
             text(
                 f"{clamp(min(1.0, page_count), (&carousel.page ?? page) * 1.0, page_count):.0} / {page_count:.0}",
                 color: $AppTokens.text.secondary,
                 role: .status,
-                aria_live: .polite,
+                font_numeric: .tabular,
                 direction: .ltr,
                 selectable: false,
             ) as export part status: Skin<Paint, Typography>
@@ -112,10 +132,16 @@ export component Carousel(
                 a11y_label: next_label,
             ) as export part next: Skin<Paint> {
                 text(next_label, selectable: false)
+                icon(
+                    vertical ? $Icons.chevron_down : $Icons.chevron_right,
+                    size: 14dp,
+                    mirror_rtl: !vertical,
+                    a11y: .decorative,
+                )
             }
             for slide, index in slides key slide.id {
-                if index % per_page == 0 {
-                    let dot_page = floor(index * 1.0 / per_page) + 1.0
+                if index % per_move == 0 && index * 1.0 / per_move < page_count {
+                    let dot_page = floor(index * 1.0 / per_move) + 1.0
                     let current = clamp(
                         min(1.0, page_count),
                         (&carousel.page ?? page) * 1.0,
@@ -123,10 +149,13 @@ export component Carousel(
                     ) == dot_page
                     frame(
                         skin: AppControl(high_contrast: $env.prefers_high_contrast),
+                        item_key: f"{slide.id}",
                         a11y_label: f"Page {dot_page:.0}",
                     ) as export part dot: Skin<Paint> {
-                        when current { bg: $AppTokens.accent.selection_subtle }
-                        when current && !.focus_visible {
+                        when current && !.pressed && !.disabled {
+                            bg: $AppTokens.accent.selection_subtle
+                        }
+                        when current && !.focus_visible && !.disabled {
                             border_color: $AppTokens.accent.selection
                         }
                         text(f"{dot_page:.0}", selectable: false)

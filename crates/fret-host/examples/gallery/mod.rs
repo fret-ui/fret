@@ -176,7 +176,7 @@ fn seed_gallery_store() -> DataStore {
         [
             menu_item(1, "Duplicate", [("shortcut", text("D"))]),
             menu_item(2, "", [("separator", true.into())]),
-            menu_item(3, "Include grid", [("kind", text("checkbox"))]),
+            menu_item(3, "Include grid", [("kind", 1u64.into())]),
             menu_item(
                 4,
                 "Export",
@@ -203,12 +203,12 @@ fn menu_item(
             ("label", text(label)),
             ("shortcut", UiValue::Null),
             ("icon", UiValue::Null),
-            ("variant", text("default")),
+            ("variant", 0u64.into()),
             ("disabled", false.into()),
             ("checked", UiValue::Null),
             ("default_checked", false.into()),
             ("group", UiValue::Null),
-            ("kind", text("item")),
+            ("kind", 0u64.into()),
             ("separator", false.into()),
             ("close_on_select", UiValue::Null),
             ("items", UiValue::List(Default::default())),

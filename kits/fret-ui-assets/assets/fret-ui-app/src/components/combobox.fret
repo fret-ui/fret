@@ -5,13 +5,13 @@ import { AppDensityTokens } from "../themes/comfortable.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
-import { AppControl } from "./button.fret"
+import { AppControl, AppTextSkin } from "./button.fret"
 
 import { EditorInk, FieldSkin } from "./field.fret"
 
 import { ChoiceItem, ChoiceRow, SelectOption } from "./select.fret"
 
-import { OverlaySurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
+import { ElevatedSurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
 
 skin ChipCloseSkin(high_contrast: Bool = false) {
     ...AppControl(high_contrast: high_contrast)
@@ -41,6 +41,8 @@ export component Combobox(
     col(
         w: 100%,
         gap: $AppTokens.space.xs,
+        skin: AppTextSkin,
+        text_style: $AppTokens.font.body,
         ...root,
         value <=>? value,
         open <=>? open,
@@ -68,13 +70,15 @@ export component Combobox(
         }
         col(
             w: clamp(0dp, 272dp, 100vw),
-            skin: [OverlaySurfaceSkin, PopupMotionSkin],
+            skin: [ElevatedSurfaceSkin, PopupMotionSkin],
             pad: $AppTokens.space.xs,
+            gap: $AppTokens.space.xs,
         ) as export part content: Skin<Paint> {
             on dismiss => emit self::dismiss()
             text_input(
                 w: 100%,
                 skin: FieldSkin(high_contrast: $env.prefers_high_contrast),
+                radius: max(0dp, $AppTokens.radius.md - $AppTokens.space.xs),
                 a11y_label: search_label,
                 placeholder: search_label,
             ) as export part input: Skin<Paint, Typography>
@@ -126,7 +130,7 @@ export component Combobox(
 }
 
 skin TagInputPopupSkin {
-    ...OverlaySurfaceSkin
+    ...ElevatedSurfaceSkin
     ...PopupMotionSkin
 }
 
@@ -147,11 +151,13 @@ export component TagInput(
     col &host(
         w: 100%,
         gap: $AppTokens.space.xs,
+        skin: AppTextSkin,
+        text_style: $AppTokens.font.body,
         ...root,
         multiple: true,
         value <=>? value,
         open <=>? open,
-        placement_gap: 0,
+        placement_gap: 4,
         disabled: disabled,
         aria_invalid: error != "",
         a11y_label: label,
@@ -281,6 +287,8 @@ export component Autocomplete<T>(
     col &host(
         w: 100%,
         gap: $AppTokens.space.xs,
+        skin: AppTextSkin,
+        text_style: $AppTokens.font.body,
         ...root,
         value <=> value,
         open <=>? open,
@@ -298,7 +306,7 @@ export component Autocomplete<T>(
         ) as export part input: Skin<Paint, Typography>
         col(
             w: clamp(0dp, 272dp, 100vw),
-            skin: [OverlaySurfaceSkin, PopupMotionSkin],
+            skin: [ElevatedSurfaceSkin, PopupMotionSkin],
             pad: $AppTokens.space.xs,
         )
             as export part content: Skin<Paint>

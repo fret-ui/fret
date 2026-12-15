@@ -15,18 +15,18 @@ fn slide(id: u64, label: &str) -> UiValue {
     record([("id", id.into()), ("label", label.into())])
 }
 
-fn submenu_item(id: u64, label: &str, kind: &str, disabled: bool, items: UiValue) -> UiValue {
+fn submenu_item(id: u64, label: &str, kind: u64, disabled: bool, items: UiValue) -> UiValue {
     record([
         ("id", id.into()),
         ("label", label.into()),
         ("shortcut", UiValue::Null),
         ("icon", UiValue::Null),
-        ("variant", "default".into()),
+        ("variant", 0u64.into()),
         ("disabled", disabled.into()),
         ("checked", UiValue::Null),
         (
             "default_checked",
-            (kind == "checkbox")
+            (kind == 1)
                 .then_some(false)
                 .map_or(UiValue::Null, UiValue::from),
         ),
@@ -419,7 +419,7 @@ menu() {
     }
 }
 "#;
-    let branch = |id, label, items| submenu_item(id, label, "item", false, rows(items));
+    let branch = |id, label, items| submenu_item(id, label, 0, false, rows(items));
     let items = rows([branch(
         1,
         "More",
@@ -427,8 +427,8 @@ menu() {
             2,
             "Tools",
             vec![
-                submenu_item(3, "Blocked", "item", true, rows([])),
-                submenu_item(4, "Snap", "checkbox", false, rows([])),
+                submenu_item(3, "Blocked", 0, true, rows([])),
+                submenu_item(4, "Snap", 1, false, rows([])),
             ],
         )],
     )]);
@@ -541,22 +541,17 @@ import { light } from "@fret_ui/app/themes"
 
 extern readonly items: List<MenuItem>
 "#;
-    let branch = |id, label, items| submenu_item(id, label, "item", false, rows(items));
+    let branch = |id, label, items| submenu_item(id, label, 0, false, rows(items));
     let mut leaves = vec![branch(
         4,
         "Unsupported branch",
-        vec![submenu_item(5, "Hidden command", "item", false, rows([]))],
+        vec![submenu_item(5, "Hidden command", 0, false, rows([]))],
     )];
-    leaves.extend((0..20).map(|index| {
-        submenu_item(
-            10 + index,
-            &format!("Command {index}"),
-            "item",
-            false,
-            rows([]),
-        )
-    }));
-    leaves.push(submenu_item(30, "Last command", "item", false, rows([])));
+    leaves
+        .extend((0..20).map(|index| {
+            submenu_item(10 + index, &format!("Command {index}"), 0, false, rows([]))
+        }));
+    leaves.push(submenu_item(30, "Last command", 0, false, rows([])));
     let items = rows([branch(
         1,
         "More",

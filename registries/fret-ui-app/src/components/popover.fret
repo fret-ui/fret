@@ -4,7 +4,7 @@ import { AppTokens } from "../themes/light.fret"
 import { AppTextSkin, AppControl } from "./button.fret"
 
 import {
-    OverlaySurfaceSkin,
+    ElevatedSurfaceSkin,
     OverlayTitleSkin,
     OverlayDescriptionSkin,
     PopupMotionSkin,
@@ -55,19 +55,26 @@ export component Popover(
         }
         col(
             w: clamp(0dp, 272dp, 100vw),
-            skin: [OverlaySurfaceSkin, PopupMotionSkin],
+            skin: [ElevatedSurfaceSkin, PopupMotionSkin],
+            gap: $AppTokens.space.sm,
             labelled_by: &popover_title,
             described_by: &popover_description,
         ) as export part content: Skin<Paint, Typography> {
             on dismiss => emit self::dismiss()
-            scroll_view(w: 100%, h: clamp(0dp, .fit, 320dp), axis: .y, overscroll: .contain) {
-                when 100vh < 440dp { h: clamp(0dp, .fit, max(0px, 100vh - 120dp)) }
-                text &popover_title(
-                    title,
-                    skin: OverlayTitleSkin,
-                    font_size: $AppTokens.font.size_md,
-                    selectable: false,
-                )
+            text &popover_title(
+                title,
+                skin: OverlayTitleSkin,
+                font_size: $AppTokens.font.size_md,
+                selectable: false,
+            )
+            scroll_view(
+                w: 100%,
+                h: clamp(0dp, .fit, 320dp),
+                gap: $AppTokens.space.sm,
+                axis: .y,
+                overscroll: .contain,
+            ) {
+                when 100vh < 480dp { h: clamp(0dp, .fit, max(0px, 100vh - 10rem)) }
                 if description != "" && description != title {
                     text &popover_description(
                         description,

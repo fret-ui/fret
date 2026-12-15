@@ -11,7 +11,7 @@ import {
 } from "./button.fret"
 
 import {
-    OverlaySurfaceSkin,
+    ElevatedSurfaceSkin,
     OverlayTitleSkin,
     OverlayDescriptionSkin,
     ModalMotionSkin,
@@ -82,7 +82,8 @@ export component ConfirmDialog(
             key: "dialog_panel",
             w: clamp(0dp, 416dp, max(0px, 100vw - 2 * $AppTokens.space.sm)),
             h: clamp(0dp, .fit, max(0px, 100vh - 2 * $AppTokens.space.sm)),
-            skin: [OverlaySurfaceSkin, ModalMotionSkin],
+            skin: [ElevatedSurfaceSkin(elevation: .Modal), ModalMotionSkin],
+            gap: $AppTokens.space.md,
             pad: $AppTokens.space.xl,
             anchor: .center,
             labelled_by: &confirm_title,
@@ -95,8 +96,13 @@ export component ConfirmDialog(
                 skin: OverlayTitleSkin,
                 selectable: false,
             )
-            scroll_view(w: 100%, h: clamp(0dp, .fit, 400dp), axis: .y, overscroll: .contain)
-                as export part body: Skin<Paint> {
+            scroll_view(
+                w: 100%,
+                h: clamp(0dp, .fit, 400dp),
+                gap: $AppTokens.space.md,
+                axis: .y,
+                overscroll: .contain,
+            ) as export part body: Skin<Paint> {
                 when 100vh < 400dp + 11rem { h: clamp(0dp, .fit, max(0px, 100vh - 11rem)) }
                 if description != "" && description != title {
                     text &confirm_description(

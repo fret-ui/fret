@@ -41,7 +41,7 @@ export component Story() {
         app::AlertDialog(open <=> alert_open, title: "Remove draft?")
         app::CommandPalette(
             open: true,
-            presentation: "embedded",
+            presentation: .Embedded,
             show_trigger: false,
             items: commands,
             results_height: 160,
@@ -54,7 +54,7 @@ export component Story() {
                 { id: 2u64, label: "Save draft" },
                 { id: 3u64, label: "Export" },
                 { id: 4u64, label: "View", items: [{ id: 5u64, label: "Zoom" }] },
-                { id: 6u64, label: "Remove draft", variant: "destructive" },
+                { id: 6u64, label: "Remove draft", variant: .Destructive },
             ],
         ) {
             fill {

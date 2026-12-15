@@ -47,7 +47,12 @@ const PAGE: ControlPortSpec = ControlPortSpec {
     default_prop: Some("default-page"),
     ..ControlPortSpec::value(PortKind::Value)
 };
-const ROOT_ATTRS: &[&str] = &["data-orientation", "data-autoplay", "aria-roledescription"];
+const ROOT_ATTRS: &[&str] = &[
+    "data-orientation",
+    "data-autoplay",
+    "data-dragging",
+    "aria-roledescription",
+];
 const SLIDE_ATTRS: &[&str] = &["data-active", "aria-roledescription"];
 const BUTTON_ATTRS: &[&str] = &["data-active", "data-disabled"];
 
@@ -64,12 +69,13 @@ pub(crate) const SPEC: ControlSpec = ControlSpec {
         PropSpec::new("wrap", PropType::Bool),
         PropSpec::new("loop", PropType::Bool),
         PropSpec::new("slides-per-page", PropType::Scalar),
+        PropSpec::new("slides-per-move", PropType::Scalar),
         PropSpec::new("autoplay", PropType::Scalar),
         PropSpec::new("swipe-threshold", PropType::Scalar),
         PropSpec::new("swipe", PropType::Bool),
     ],
     projections: &[
-        project(None, Role::Group, P::empty(), ROOT_ATTRS),
+        project(None, Role::Group, P::DRAGGING, ROOT_ATTRS),
         project(Some(SLIDE), Role::Group, P::empty(), SLIDE_ATTRS),
         project(Some(PREVIOUS), Role::Button, P::DISABLED, BUTTON_ATTRS),
         project(Some(NEXT), Role::Button, P::DISABLED, BUTTON_ATTRS),
@@ -94,6 +100,34 @@ enum Move {
     Last,
 }
 
+struct Snaps {
+    page: usize,
+    pages: usize,
+    visible: std::ops::Range<usize>,
+    writable: bool,
+    looping: bool,
+}
+
+impl Snaps {
+    fn destination(&self, movement: Move) -> Option<usize> {
+        let page = self.page;
+        let last = self.pages;
+        if last == 0 || !self.writable {
+            return None;
+        }
+        let next = match movement {
+            Move::Previous if page > 1 => page - 1,
+            Move::Previous if self.looping => last,
+            Move::Next if page < last => page + 1,
+            Move::Next if self.looping => 1,
+            Move::Last => last,
+            Move::Page(next) if (1..=last).contains(&next) => next,
+            _ => return None,
+        };
+        (next != page).then_some(next)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Swipe {
     lease: PointerLease,
@@ -104,9 +138,37 @@ struct Swipe {
     orientation: Orientation,
     direction: Direction,
     origin: [f32; 2],
+    sampled_at: Duration,
+    last_delta: f32,
+    velocity: f32,
 }
 
 impl Swipe {
+    fn sample(&mut self, tree: &UiTree, point: [f32; 2], now: Duration) -> Option<f32> {
+        let root = self.lease.owner().node;
+        let axis = usize::from(self.orientation == Orientation::Vertical);
+        let delta =
+            tree.layout_point(root, point)?[axis] - tree.layout_point(root, self.origin)?[axis];
+        if !delta.is_finite() {
+            return None;
+        }
+        let elapsed = now.saturating_sub(self.sampled_at);
+        // A stationary up normally repeats the last move. Don't discard that sample,
+        // but don't let a flick survive a hold or a clock discontinuity either.
+        if now < self.sampled_at || elapsed > Duration::from_millis(170) {
+            self.velocity = 0.0;
+        } else if delta != self.last_delta && !elapsed.is_zero() {
+            self.velocity = (delta - self.last_delta) / (elapsed.as_secs_f32() * 1000.0);
+        } else if (delta - self.last_delta) * self.velocity < 0.0 {
+            self.velocity = 0.0;
+        }
+        if delta != self.last_delta {
+            self.last_delta = delta;
+            self.sampled_at = now;
+        }
+        Some(delta)
+    }
+
     fn has_capture(self, tree: &UiTree) -> bool {
         let owner = if self.lease.capture_token().is_some() {
             self.lease.owner()
@@ -129,15 +191,24 @@ impl Swipe {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CarouselPhase {
+    Idle,
+    Dragging,
+    Autoplay { deadline: Duration },
+    Paused { remaining: Option<Duration> },
+}
+
 #[derive(Debug)]
 pub(crate) struct Carousel {
     orientation: Orientation,
     per_page: usize,
+    per_move: Option<usize>,
     looping: bool,
     autoplay: Duration,
     autoplay_paused: bool,
-    threshold: f32,
-    deadline: Option<Duration>,
+    threshold: Option<f32>,
+    phase: CarouselPhase,
     swipe_enabled: bool,
     swipe: Option<Swipe>,
     last_page: Option<PageTransition>,
@@ -155,11 +226,12 @@ impl Default for Carousel {
         Self {
             orientation: Orientation::Horizontal,
             per_page: 1,
+            per_move: None,
             looping: false,
             autoplay: Duration::ZERO,
             autoplay_paused: false,
-            threshold: 36.0,
-            deadline: None,
+            threshold: None,
+            phase: CarouselPhase::Idle,
             swipe_enabled: true,
             swipe: None,
             last_page: None,
@@ -169,27 +241,31 @@ impl Default for Carousel {
 
 impl Carousel {
     fn live_status(&self) -> bool {
-        self.autoplay_paused
-            || self.autoplay.is_zero() && self.last_page.is_none_or(|page| page.manual)
+        match self.phase {
+            CarouselPhase::Autoplay { .. } => false,
+            CarouselPhase::Paused { .. } | CarouselPhase::Dragging => true,
+            // Reaching the end of a non-looping rotation must not announce its last step.
+            CarouselPhase::Idle => self.last_page.is_none_or(|page| page.manual),
+        }
     }
 
     pub(crate) fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
         self.orientation = prop.orientation("orientation", Orientation::Horizontal);
         self.per_page = positive(&prop.raw("slides-per-page"));
+        self.per_move = prop
+            .finite_f64("slides-per-move")
+            .map(|step| (step as usize).clamp(1, self.per_page));
         self.looping = prop
             .opt_bool("wrap")
             .or_else(|| prop.opt_bool("loop"))
             .unwrap_or(false);
         let autoplay = prop.clamped_duration_ms("autoplay", 0, Duration::MAX);
         if autoplay != self.autoplay {
-            self.deadline = None;
+            self.phase = CarouselPhase::Idle;
             self.autoplay = autoplay;
         }
         self.swipe_enabled = prop.bool("swipe", true);
-        self.threshold = prop
-            .pixels("swipe-threshold")
-            .filter(|value| *value > 0.0)
-            .unwrap_or(36.0);
+        self.threshold = prop.pixels("swipe-threshold").filter(|value| *value > 0.0);
     }
 
     pub(crate) fn default_value(&self) -> UiValue {
@@ -200,35 +276,64 @@ impl Carousel {
         *value == UiValue::Null || value.as_i64().is_some()
     }
 
-    fn pages(&self, control: &ControlState) -> usize {
+    fn slides(control: &ControlState) -> usize {
         control
             .parts
             .iter()
             .filter(|part| part.owner.part == SLIDE)
             .count()
-            .div_ceil(self.per_page)
     }
 
-    fn page(&self, control: &ControlState) -> usize {
-        positive(control.accepted_value()).min(self.pages(control))
-    }
-
-    fn destination(&self, control: &ControlState, movement: Move) -> Option<usize> {
-        let page = self.page(control);
-        let last = self.pages(control);
-        if last == 0 || !control.writable() {
-            return None;
+    // A keyed indicator names the first slide of its snap. This also lets
+    // skins declare overlapping snaps on v1 targets with a closed prop set.
+    fn stride(&self, control: &ControlState) -> usize {
+        if let Some(step) = self.per_move {
+            return step;
         }
-        let next = match movement {
-            Move::Previous if page > 1 => page - 1,
-            Move::Previous if self.looping => last,
-            Move::Next if page < last => page + 1,
-            Move::Next if self.looping => 1,
-            Move::Last => last,
-            Move::Page(next) if (1..=last).contains(&next) => next,
-            _ => return None,
+        if self.per_page == 1 {
+            return 1;
+        }
+        let mut dots = control
+            .parts
+            .iter()
+            .filter(|p| p.owner.part == DOT)
+            .map(|p| control.part_key(p.node));
+        let (Some(Some(first)), Some(Some(second))) = (dots.next(), dots.next()) else {
+            return self.per_page;
         };
-        (next != page).then_some(next)
+        let mut slides = control
+            .parts
+            .iter()
+            .filter(|p| p.owner.part == SLIDE)
+            .map(|p| control.part_key(p.node));
+        if slides.next() != Some(Some(first)) {
+            return self.per_page;
+        }
+        slides
+            .take(self.per_page - 1)
+            .position(|key| key == Some(second))
+            .map_or(self.per_page, |index| index + 1)
+    }
+
+    fn snaps(&self, control: &ControlState) -> Snaps {
+        let slides = Self::slides(control);
+        let step = self.stride(control);
+        let tail = slides.saturating_sub(self.per_page);
+        let pages = usize::from(slides > 0) + tail.div_ceil(step);
+        let page = positive(control.accepted_value()).min(pages);
+        let mut start = page.saturating_sub(1) * step;
+        // Grouped pages keep a partial tail. Overlapping pages align the final
+        // window to the end, including when the stride doesn't divide the tail.
+        if step < self.per_page {
+            start = start.min(tail);
+        }
+        Snaps {
+            page,
+            pages,
+            visible: start..start.saturating_add(self.per_page).min(slides),
+            writable: control.writable(),
+            looping: self.looping,
+        }
     }
 
     fn activation(&self, control: &ControlState, target: NodeId) -> Option<Move> {
@@ -256,16 +361,19 @@ impl Carousel {
         tree: &mut UiTree,
         control: &ControlState,
     ) {
-        let page = self.page(control);
-        let pages = self.pages(control);
-        let rotating = self.deadline.is_some();
+        let snaps = self.snaps(control);
+        let page = snaps.page;
+        let rotating = matches!(self.phase, CarouselPhase::Autoplay { .. });
+        let dragging = self.phase == CarouselPhase::Dragging;
         let mut root = Projection::default();
         root.attr("aria-roledescription", "carousel");
         root.attr("data-autoplay", if rotating { "running" } else { "paused" });
+        root.attr("data-dragging", if dragging { "true" } else { "false" });
+        root.pseudo.set(P::DRAGGING, dragging);
         root.semantics.orientation = Some(self.orientation);
         projector.project(tree, &SPEC, control.root, None, root);
         let keys = if control.writable() {
-            roving_keys(self.orientation)
+            roving_keys(self.orientation) | fret_core::input::ControlKeys::PAGE
         } else {
             fret_core::input::ControlKeys::empty()
         };
@@ -284,7 +392,7 @@ impl Carousel {
             let mut projection = Projection::default();
             match part {
                 SLIDE => {
-                    let active = slide / self.per_page + 1 == page;
+                    let active = snaps.visible.contains(&slide);
                     slide += 1;
                     if !active {
                         for (seat, focused) in tree.focused_seats() {
@@ -317,9 +425,9 @@ impl Carousel {
                         }
                     };
                     let current = part == DOT && page == dot;
-                    let enabled = current && control.writable()
-                        || self.destination(control, movement).is_some();
-                    let hidden = part == DOT && dot > pages;
+                    let enabled =
+                        current && control.writable() || snaps.destination(movement).is_some();
+                    let hidden = part == DOT && dot > snaps.pages;
                     if hidden {
                         for (seat, focused) in tree.focused_seats() {
                             if crate::runtime::within(tree, focused, node)
@@ -408,6 +516,8 @@ impl Carousel {
 
     fn key(&self, tree: &UiTree, node: NodeId, key: KeyCode) -> Option<Move> {
         match key {
+            KeyCode::PageUp => Some(Move::Previous),
+            KeyCode::PageDown => Some(Move::Next),
             KeyCode::Home => Some(Move::Page(1)),
             KeyCode::End => Some(Move::Last),
             KeyCode::Arrow(direction) => {
@@ -489,9 +599,11 @@ impl Carousel {
         let Behavior::Carousel(carousel) = &runtime.controls[id].behavior else {
             return None;
         };
-        let next = carousel.destination(&runtime.controls[id], movement)?;
+        let next = carousel
+            .snaps(&runtime.controls[id])
+            .destination(movement)?;
         if let Behavior::Carousel(carousel) = &mut runtime.controls[id].behavior {
-            carousel.deadline = None;
+            carousel.phase = CarouselPhase::Idle;
         }
         runtime.handle_with_reason(
             tree,
@@ -558,7 +670,8 @@ impl Carousel {
             let Behavior::Carousel(carousel) = &mut runtime.controls[id].behavior else {
                 return false;
             };
-            let (movement, consumed) = carousel.route_swipe(input, swipe, live);
+            let (movement, consumed) =
+                carousel.route_swipe(input, swipe, live, runtime.timed.now(input.tree));
             (movement, ChangeReason::Drag, consumed)
         } else {
             if let Some(swipe) = Self::begin_swipe(runtime, input, id)
@@ -618,15 +731,14 @@ impl Carousel {
         let target = input.target?;
         let tree = &*input.tree;
         let root = control.root;
-        let page = carousel.page(control);
+        let snaps = carousel.snaps(control);
+        let page = snaps.page;
         let slide = control
             .parts
             .iter()
             .filter(|part| part.owner.part == SLIDE)
             .enumerate()
-            .find(|(index, part)| {
-                index / carousel.per_page + 1 == page && within(tree, target, part.node)
-            })?
+            .find(|(index, part)| snaps.visible.contains(index) && within(tree, target, part.node))?
             .1
             .node;
         if std::iter::successors(Some(target), |&node| tree.parent(node))
@@ -659,8 +771,8 @@ impl Carousel {
         if !within(tree, pressed.node, slide.node) || !lease.has_capture_at(tree, pressed) {
             return None;
         }
-        let next = carousel.destination(control, Move::Next).is_some();
-        let previous = carousel.destination(control, Move::Previous).is_some();
+        let next = snaps.destination(Move::Next).is_some();
+        let previous = snaps.destination(Move::Previous).is_some();
         if !next && !previous {
             return None;
         }
@@ -697,15 +809,19 @@ impl Carousel {
             orientation: carousel.orientation,
             direction,
             origin: point,
+            sampled_at: runtime.timed.now(input.tree),
+            last_delta: 0.0,
+            velocity: 0.0,
         })
     }
 
     fn swipe_is_current(&self, tree: &UiTree, control: &ControlState, swipe: Swipe) -> bool {
+        let snaps = self.snaps(control);
         self.swipe_enabled
             && control.writable()
             && !control.waiting_for_receipt()
             && self.orientation == swipe.orientation
-            && self.page(control) == swipe.page
+            && snaps.page == swipe.page
             && swipe.lease.is_live(tree)
             && swipe.pressed.is_live_in(tree)
             && swipe.slide.is_live_in(tree)
@@ -721,7 +837,7 @@ impl Carousel {
                 .iter()
                 .filter(|part| part.owner.part == SLIDE)
                 .position(|part| part.node == swipe.slide.node)
-                .is_some_and(|index| index / self.per_page + 1 == swipe.page)
+                .is_some_and(|index| snaps.visible.contains(&index))
     }
 
     fn route_swipe(
@@ -729,6 +845,7 @@ impl Carousel {
         input: &mut RoutedInput<'_>,
         mut swipe: Swipe,
         live: bool,
+        now: Duration,
     ) -> (Option<Move>, bool) {
         let lease = swipe.lease;
         let route = input.pointer_route();
@@ -753,14 +870,26 @@ impl Carousel {
                 && lease.accepts_release(input.pointer_route(), input.capture_before, root)
                 && lease.ended_as_winner(input.tree, swipe.candidate);
             let horizontal = self.orientation == Orientation::Horizontal;
-            let axis = usize::from(!horizontal);
-            let delta = input
-                .tree
-                .layout_point(root, swipe.origin)
-                .zip(input.tree.layout_point(root, point))
-                .map(|(from, to)| to[axis] - from[axis]);
-            let movement = delta
-                .filter(|delta| held && delta.is_finite() && delta.abs() >= self.threshold)
+            let threshold = self.threshold.unwrap_or_else(|| {
+                input
+                    .tree
+                    .content_bounds(root)
+                    .map(|bounds| {
+                        if horizontal {
+                            bounds.width
+                        } else {
+                            bounds.height
+                        }
+                    })
+                    .filter(|extent| *extent > 0.0)
+                    .map_or(36.0, |extent| 36.0_f32.min(0.2 * extent))
+            });
+            let movement = swipe
+                .sample(input.tree, point, now)
+                .filter(|delta| {
+                    held && (delta.abs() >= threshold
+                        || delta.abs() >= 12.0 && swipe.velocity * delta.signum() >= 0.35)
+                })
                 .map(|delta| {
                     if delta * drag_sign(swipe.orientation, swipe.direction.is_rtl()) < 0.0 {
                         Move::Next
@@ -776,9 +905,13 @@ impl Carousel {
         }
         if !input.cleanup_only
             && matching
-            && matches!(input.event, InputEvent::PointerMove { .. })
-            && lease.candidate_state(input.tree, swipe.candidate) == Some(CandidateState::Claimed)
+            && let InputEvent::PointerMove { point, .. } = *input.event
         {
+            swipe.sample(input.tree, point, now);
+            if lease.candidate_state(input.tree, swipe.candidate) != Some(CandidateState::Claimed) {
+                self.swipe = Some(swipe);
+                return (None, false);
+            }
             if lease.capture_token().is_some()
                 || swipe.lease.claim(input.tree, Some(swipe.candidate))
             {
@@ -812,6 +945,46 @@ impl Carousel {
         }
     }
 
+    fn next_phase(
+        &self,
+        now: Duration,
+        changed: bool,
+        eligible: bool,
+        interrupted: bool,
+    ) -> CarouselPhase {
+        let countdown = if changed {
+            CarouselPhase::Idle
+        } else {
+            self.phase
+        };
+        if self
+            .swipe
+            .is_some_and(|s| s.lease.capture_token().is_some())
+        {
+            CarouselPhase::Dragging
+        } else if self.autoplay_paused {
+            CarouselPhase::Paused { remaining: None }
+        } else if !eligible {
+            CarouselPhase::Idle
+        } else if interrupted || self.swipe.is_some() {
+            let remaining = match countdown {
+                CarouselPhase::Autoplay { deadline } => Some(deadline.saturating_sub(now)),
+                CarouselPhase::Paused { remaining } => remaining,
+                _ => None,
+            };
+            CarouselPhase::Paused { remaining }
+        } else {
+            let deadline = match countdown {
+                CarouselPhase::Autoplay { deadline } => deadline,
+                CarouselPhase::Paused {
+                    remaining: Some(time),
+                } => now.saturating_add(time),
+                _ => now.saturating_add(self.autoplay),
+            };
+            CarouselPhase::Autoplay { deadline }
+        }
+    }
+
     pub(super) fn sync_timer(runtime: &mut BaseRuntime, tree: &mut UiTree, id: ControlId) -> bool {
         let control = &runtime.controls[id];
         let root = control.root;
@@ -822,25 +995,27 @@ impl Carousel {
         let stale_swipe = carousel.swipe.is_some_and(|swipe| {
             !carousel.swipe_is_current(tree, control, swipe) || !swipe.has_capture(tree)
         });
-        let pages = carousel.pages(control);
+        let snaps = carousel.snaps(control);
+        let pages = snaps.pages;
         let accepted = positive(control.accepted_value());
-        let page = accepted.min(pages);
+        let page = snaps.page;
         let manual = matches!(
             control.value_state.reason,
             ChangeReason::StepKey | ChangeReason::Drag | ChangeReason::TriggerToggle
         );
-        let has_status = control.part(STATUS).is_some();
-        let running = !carousel.autoplay.is_zero()
-            && !carousel.autoplay_paused
+        let has_status = control.part(STATUS).is_some_and(|node| {
+            !matches!(tree.text_content(node), Some(fret_core::text::TextContent::Plain(text)) if text.is_empty())
+        });
+        let waiting = control.waiting_for_receipt();
+        let eligible = !carousel.autoplay.is_zero()
             && !tree.reduced_motion()
-            && (carousel.swipe.is_none() || stale_swipe)
-            && !control.waiting_for_receipt()
-            && tree.window_has_focus(surface)
-            && !tree
-                .pseudo_state(root)
-                .intersects(P::HOVERED | P::FOCUS_WITHIN)
+            && !waiting
             && tree.can_interact_for_seat(surface, SeatId::PRIMARY, root, Interaction::Edit)
-            && carousel.destination(control, Move::Next).is_some();
+            && snaps.destination(Move::Next).is_some();
+        let interrupted = !tree.window_has_focus(surface)
+            || tree
+                .pseudo_state(root)
+                .intersects(P::HOVERED | P::FOCUS_WITHIN);
         let now = runtime.timed.now(tree);
         let Behavior::Carousel(carousel) = &mut runtime.controls[id].behavior else {
             return false;
@@ -852,15 +1027,30 @@ impl Carousel {
         let changed = previous.is_some_and(|old| old.visible != page);
         let manually_changed =
             changed && manual && previous.is_some_and(|old| old.accepted != accepted);
+        // A controlled rotation stops the timer while its write is in flight.
+        // Keep the old page silent until the host publishes the new one.
+        let rotating_write = !carousel.autoplay.is_zero() && waiting && !manual;
         carousel.last_page = Some(PageTransition {
             accepted,
             visible: page,
             manual: if changed {
                 manually_changed
             } else {
-                previous.is_none_or(|old| old.manual)
+                !rotating_write && previous.is_none_or(|old| old.manual)
             },
         });
+        let before = carousel.phase;
+        carousel.phase = carousel.next_phase(now, changed, eligible, interrupted);
+        if let CarouselPhase::Autoplay { deadline } = carousel.phase {
+            if !runtime
+                .timed
+                .schedule_deadline(tree, id, root, WakeReason::Controller, deadline)
+            {
+                carousel.phase = CarouselPhase::Idle;
+            }
+        } else {
+            runtime.timed.remove(&id);
+        }
         if manually_changed && page > 0 && !(has_status && carousel.live_status()) {
             tree.announce(
                 surface,
@@ -868,22 +1058,7 @@ impl Carousel {
                 LiveRegion::Polite,
             );
         }
-        let before = carousel.deadline.is_some();
-        if running {
-            let deadline = *carousel
-                .deadline
-                .get_or_insert_with(|| now.saturating_add(carousel.autoplay));
-            if !runtime
-                .timed
-                .schedule_deadline(tree, id, root, WakeReason::Controller, deadline)
-            {
-                carousel.deadline = None;
-            }
-        } else {
-            carousel.deadline = None;
-            runtime.timed.remove(&id);
-        }
-        before != carousel.deadline.is_some()
+        before != carousel.phase
     }
 
     pub(super) fn refresh_timers(runtime: &mut BaseRuntime, tree: &mut UiTree) {
@@ -905,9 +1080,12 @@ impl Carousel {
     }
 
     pub(super) fn rebase_deadlines(&mut self, old: Duration, now: Duration) {
-        self.deadline = self
-            .deadline
-            .map(|deadline| now.saturating_add(deadline.saturating_sub(old)));
+        if let CarouselPhase::Autoplay { deadline } = &mut self.phase {
+            *deadline = now.saturating_add(deadline.saturating_sub(old));
+        }
+        if let Some(swipe) = &mut self.swipe {
+            swipe.sampled_at = now.saturating_sub(old.saturating_sub(swipe.sampled_at));
+        }
     }
 
     pub(crate) fn advance(
@@ -920,9 +1098,7 @@ impl Carousel {
         let Behavior::Carousel(carousel) = &control.behavior else {
             return;
         };
-        if !carousel
-            .deadline
-            .is_some_and(|deadline| deadline <= runtime.timed.now(tree))
+        if !matches!(carousel.phase, CarouselPhase::Autoplay { deadline } if deadline <= runtime.timed.now(tree))
         {
             return;
         }
@@ -977,6 +1153,7 @@ impl BaseRuntime {
             return false;
         }
         carousel.autoplay_paused = paused;
+        carousel.phase = CarouselPhase::Idle;
         self.project(tree, id);
         true
     }
@@ -994,4 +1171,27 @@ fn positive(value: &UiValue) -> usize {
         })
         .unwrap_or(1)
         .max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_slide_stride_is_bounded_and_unset_uses_grouping() {
+        let mut carousel = Carousel::default();
+        for (step, expected) in [
+            (Some(1), Some(1)),
+            (Some(2), Some(2)),
+            (Some(4), Some(3)),
+            (None, None),
+        ] {
+            carousel.configure(TypedProps::new(|key: &str| match key {
+                "slides-per-page" => UiValue::I64(3),
+                "slides-per-move" => step.map_or(UiValue::Null, UiValue::I64),
+                _ => UiValue::Null,
+            }));
+            assert_eq!(carousel.per_move, expected);
+        }
+    }
 }

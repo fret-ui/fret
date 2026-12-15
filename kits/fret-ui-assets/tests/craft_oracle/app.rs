@@ -63,7 +63,7 @@ export component Scene() {
     let anchor = ui.tree.visual_bounds(frame).unwrap();
     assert!((popup.x - anchor.x).abs() <= 1.0, "{popup:?}, {anchor:?}");
     assert!(
-        (popup.y - (anchor.y + anchor.height)).abs() <= 1.0,
+        (popup.y - (anchor.y + anchor.height + 4.0)).abs() < 0.01,
         "{popup:?}, {anchor:?}"
     );
 }

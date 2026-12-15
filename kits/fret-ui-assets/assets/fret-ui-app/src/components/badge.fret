@@ -64,12 +64,12 @@ export component Badge(
     tone: StatusTone = .Info,
     dot: Bool = false,
     pill: Bool = false,
-    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y, Hit>,
 ) {
     row(
         w: .fit,
         pad_x: $AppTokens.space.sm,
-        pad_y: 2px,
+        pad_y: 2dp,
         gap: $AppTokens.space.xs,
         align_y: .center,
         bg: status_tint(tone),
@@ -79,12 +79,18 @@ export component Badge(
         font_size: $AppTokens.font.size_xs,
         font_weight: 500,
         line_height: $AppTokens.font.line_height,
-        ...root,
         hit: .none,
+        ...root,
     ) as export part root: Skin<Paint, Typography> {
         slot prefix {
             if dot {
-                frame(w: 6dp, h: 6dp, radius: 3dp, bg: status_ink(tone), a11y: .decorative)
+                frame(
+                    w: 6dp,
+                    h: 6dp,
+                    radius: $AppTokens.radius.md == 0dp ? 0dp : 3dp,
+                    bg: status_ink(tone),
+                    a11y: .decorative,
+                )
             } else if match tone { .Info | .Success | .Warning | .Danger => true, _ => false } {
                 StatusIcon(tone: tone, size: 12dp) as export part icon = icon
             }

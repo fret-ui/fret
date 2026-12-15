@@ -23,20 +23,21 @@ export component Alert(
         a11y_live: tone == .Danger ? .assertive : .polite,
         ...root,
         role: match tone { .Danger => .alert, _ => .status },
-        a11y_label: title,
+        labelled_by: &title,
+        described_by: &description,
     ) as export part root: Skin<Paint, Typography> {
         StatusIcon(tone: tone, margin_top: 2px) as export part icon = icon
         col(w: 1fr, gap: $AppTokens.space.xs) as export part body: Skin<Paint, Typography> {
-            text(title, font_weight: 600, selectable: false)
+            text &title(title, font_weight: 600, selectable: false)
                 as export part title: Skin<Paint, Typography>
             if description != "" {
-                text(description, overflow_wrap: .anywhere, selectable: true)
+                text &description(description, overflow_wrap: .anywhere, selectable: true)
                     as export part description: Skin<Paint, Typography>
             }
             slot
         }
         if show_actions {
-            row(gap: $AppTokens.space.xs, align_y: .center) as export part actions: Skin<Paint> {
+            row(display: .contents) as export part actions: Skin<Paint> {
                 slot actions
             }
         }

@@ -1,22 +1,39 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
+import { LayoutOrientation } from "./separator.fret"
+
+// Slot fills retain the caller's theme. Apply this to each attached button
+// so adjacent 1px borders share a single edge, including in RTL layouts.
+export skin JoinedButtonSkin(orientation: LayoutOrientation = .Horizontal) {
+    radius: 0dp
+    margin_start: orientation == .Horizontal ? -1px : 0px
+    margin_top: orientation == .Vertical ? -1px : 0px
+}
+
 export component ButtonGroup(
     label: String = "Actions",
-    orientation: String = "horizontal",
+    orientation: LayoutOrientation = .Horizontal,
+    attached: Bool = false,
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
+    let vertical = orientation == .Vertical
     flow(
-        dir: orientation == "vertical" ? .col : .row,
+        dir: vertical ? .col : .row,
         wrap: false,
-        gap: $AppTokens.space.xs,
-        cross_stretch: true,
+        align_x: vertical ? .center : .start,
+        align_y: vertical ? .start : .center,
+        gap: attached ? 0px : $AppTokens.space.xs,
         ...root,
         role: .group,
         a11y_label: label,
         disabled: disabled,
     ) as export part root: Skin<Layout, Paint> {
+        when attached {
+            pad_start: vertical ? 0px : 1px
+            pad_top: vertical ? 1px : 0px
+        }
         slot
     }
 }

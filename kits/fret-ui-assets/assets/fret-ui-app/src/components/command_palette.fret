@@ -7,9 +7,11 @@ import { AppTextSkin, AppControl } from "./button.fret"
 
 import { FieldSkin } from "./field.fret"
 
+import { DialogPresentation } from "./dialog.fret"
+
 import { OptionSkin } from "./select.fret"
 
-import { OverlaySurfaceSkin, OverlayTitleSkin, ModalMotionSkin } from "./overlay_motion.fret"
+import { ElevatedSurfaceSkin, OverlayTitleSkin, ModalMotionSkin } from "./overlay_motion.fret"
 
 export struct CommandItem {
     id: RowKey,
@@ -33,7 +35,7 @@ component CommandRow(item: CommandItem, ...root: Props<Layout, Paint, Typography
         item_key: item.id,
         disabled: item.disabled,
         a11y_label: item.label,
-    ) as export part option: Skin<Paint, Typography> {
+    ) as export part option: Skin<Paint, Typography> @container(axis: .inline) {
         on click => {
             if !item.disabled {
                 emit self::select(item.id)
@@ -65,11 +67,18 @@ component CommandRow(item: CommandItem, ...root: Props<Layout, Paint, Typography
         if let hint = item.shortcut {
             text(
                 hint,
+                pad_x: $AppTokens.space.xs,
+                pad_y: 2dp,
+                border: { width: 1px, color: $AppTokens.border.default },
+                bg: $AppTokens.surface.elevated,
+                radius: $AppTokens.radius.xs,
+                text_style: $AppTokens.font.code,
                 color: $AppTokens.text.secondary,
                 direction: .ltr,
                 font_size: $AppTokens.font.size_xs,
                 selectable: false,
             ) as export part shortcut: Skin<Paint, Typography> @visual_from(&option, .disabled) {
+                when container.w < 360dp { display: .none }
                 when .disabled { color: $AppTokens.text.disabled }
             }
         }
@@ -78,7 +87,8 @@ component CommandRow(item: CommandItem, ...root: Props<Layout, Paint, Typography
 
 component RegisteredCommandRow() {
     row(w: 100%, skin: OptionSkin, align_y: .center, gap: $AppTokens.space.sm)
-        as export part option: Skin<Paint, Typography> {
+        as export part option: Skin<Paint, Typography>
+        @container(axis: .inline) {
         text("", w: 1fr, truncate: true, selectable: false)
             as export part option_label: Skin<Paint, Typography> {
             when .disabled { color: $AppTokens.text.disabled }
@@ -90,13 +100,14 @@ component RegisteredCommandRow() {
             font_size: $AppTokens.font.size_xs,
             selectable: false,
         ) as export part shortcut: Skin<Paint, Typography> {
+            when container.w < 360dp { display: .none }
             when .disabled { color: $AppTokens.text.disabled }
         }
     }
 }
 
 skin CommandPaletteModalSkin {
-    ...OverlaySurfaceSkin
+    ...ElevatedSurfaceSkin(elevation: .Modal)
     ...ModalMotionSkin
 }
 
@@ -111,8 +122,13 @@ component CommandPaletteSurface(
         as export part root: Skin<Paint> {
         slot trigger
         if embedded {
-            col(key: "command_palette_panel", w: 100%, skin: OverlaySurfaceSkin, a11y_label: title)
-                as export part content: Skin<Paint, Typography> {
+            col(
+                key: "command_palette_panel",
+                w: 100%,
+                skin: ElevatedSurfaceSkin(elevation: .Modal),
+                gap: $AppTokens.space.sm,
+                a11y_label: title,
+            ) as export part content: Skin<Paint, Typography> {
                 on dismiss => emit self::dismiss()
                 slot panel
             }
@@ -121,6 +137,7 @@ component CommandPaletteSurface(
                 key: "command_palette_panel",
                 w: clamp(0dp, 416dp, 100vw),
                 skin: CommandPaletteModalSkin,
+                gap: $AppTokens.space.sm,
                 a11y_label: title,
                 anchor: .center,
             ) as export part content: Skin<Paint, Typography> {
@@ -175,8 +192,8 @@ component CommandPalettePanel(
         overscroll: .contain,
         focusable: false,
     ) as export part results: Skin<Paint> {
-        when (results_height * 1dp) < 480dp {
-            h: clamp(0dp, .fit, max(command_row_extent, results_height * 1dp))
+        when (results_height * 1dp) < 480dp || 50vh < 480dp {
+            h: clamp(0dp, .fit, min(50vh, max(0dp, results_height * 1dp)))
         }
         text(empty_label, role: .status, color: $AppTokens.text.muted, selectable: false)
             as export part empty: Skin<Paint, Typography>
@@ -211,7 +228,7 @@ export component CommandPalette(
     virtualized: Bool = false,
     adapter: VirtualAdapter<CommandItem>? = null,
     inout open: Bool = false,
-    presentation: String = "modal",
+    presentation: DialogPresentation = .Modal,
     show_trigger: Bool = true,
     title: String = "Command palette",
     trigger_label: String = "Open command palette",
@@ -231,13 +248,13 @@ export component CommandPalette(
     let rows = items ?? empty_items
     let result_matches = matches ?? (query == "" ? rows : empty_items)
     CommandPaletteSurface(
-        embedded: presentation == "embedded",
+        embedded: presentation == .Embedded,
         title: title,
         backdrop_blur: $env.prefers_high_contrast ? 0px : $AppTokens.overlay.blur,
         ...root,
         open <=>? open,
         query: query,
-        presentation: presentation,
+        presentation: presentation == .Embedded ? "embedded" : "modal",
         authored_results: virtualized || items != null || matches != null,
         scrim_color: $AppTokens.scrim.modal,
     ) as export part root = root: Skin<Paint> {

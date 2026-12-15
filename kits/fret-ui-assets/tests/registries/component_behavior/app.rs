@@ -593,7 +593,7 @@ import "@fret_ui/app/core"
 extern query: String = "host.query"
 extern readonly matches: List<CommandItem> = "host.matches"
 "#,
-        r#"CommandPalette(presentation: "embedded", open: true, query <=> query, matches: matches)"#,
+        r#"CommandPalette(presentation: .Embedded, open: true, query <=> query, matches: matches)"#,
         store,
     );
     tester.pump(Duration::ZERO).unwrap();

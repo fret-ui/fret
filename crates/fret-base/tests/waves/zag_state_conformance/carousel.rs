@@ -236,3 +236,159 @@ fn carousel_clickable_card_taps_and_horizontal_drags_are_exclusive() {
         matches!(scene.actions().as_slice(), [fret_core::UiAction::Trigger { action, payload: Some(value), .. }] if scene.store.action_interner().resolve(*action) == Some("page_request") && value.as_i64() == Some(2))
     );
 }
+
+#[test]
+fn overlapping_snaps_cover_the_tail_and_page_keys_follow_the_stride() {
+    let source = r#"@fret(1)
+export component Main() {
+    carousel(key: "carousel", slides_per_page: 3) {
+        row(key: "a") as part slide
+        row(key: "b") as part slide
+        row(key: "c") as part slide
+        row(key: "d") as part slide
+        row(key: "e") as part slide
+        row(key: "f") as part slide
+        button(key: "first", item_key: "a") as part dot
+        button(key: "second", item_key: "target") as part dot
+        button(key: "third") as part dot
+        button(key: "fourth") as part dot
+    }
+}"#;
+    let active = |scene: &Scene| {
+        ["a", "b", "c", "d", "e", "f"]
+            .into_iter()
+            .filter(|key| scene.tree.state_attr(scene.node(key), "data-active") == Some("true"))
+            .collect::<Vec<_>>()
+    };
+    for (target, second, last, tail) in [
+        ("b", ["b", "c", "d"], 4, vec!["d", "e", "f"]),
+        ("c", ["c", "d", "e"], 3, vec!["d", "e", "f"]),
+        ("d", ["d", "e", "f"], 2, vec!["d", "e", "f"]),
+    ] {
+        let mut scene = Scene::new(&source.replace("target", target), &[]);
+        scene.focus("first");
+        assert_eq!(active(&scene), ["a", "b", "c"]);
+        assert!(scene.key(KeyCode::PageDown).consumed);
+        assert_eq!(active(&scene), second);
+        assert!(scene.key(KeyCode::PageUp).consumed);
+        assert_eq!(active(&scene), ["a", "b", "c"]);
+        scene.key(KeyCode::End);
+        assert_eq!(
+            scene.state("carousel").accepted_value().as_i64(),
+            Some(last)
+        );
+        assert_eq!(active(&scene), tail);
+    }
+}
+
+#[test]
+fn hover_resumes_remaining_time_and_overrides_authored_polite_during_rotation() {
+    use fret_core::semantics::LiveRegion;
+    let source = SOURCE.replace(
+        "button(key: \"autoplay\"",
+        r#"text("Page", key: "status", aria_live: .polite) as part status
+        button(key: "autoplay""#,
+    );
+    let mut scene = Scene::new(&source, &[("current", 1.into())]);
+    let live = |scene: &Scene| scene.tree.semantic_node(scene.node("status")).unwrap().live;
+    at(&mut scene, 0);
+    assert_eq!(live(&scene), Some(LiveRegion::Off));
+    scene.sample_time(65);
+    hover(&mut scene, "autoplay");
+    assert_eq!(live(&scene), Some(LiveRegion::Polite));
+    at(&mut scene, 400);
+    assert_eq!(wake(&scene, 400), WakeDemand::Parked);
+    hover(&mut scene, "outside");
+    assert_eq!(live(&scene), Some(LiveRegion::Off));
+    assert_eq!(
+        wake(&scene, 400),
+        WakeDemand::OneShotDeadline {
+            deadline_ns: 435_000_000
+        }
+    );
+    at(&mut scene, 434);
+    assert!(scene.state("carousel").edit_key().is_none());
+    at(&mut scene, 435);
+    assert!(scene.state("carousel").edit_key().is_some());
+}
+
+#[test]
+fn window_blur_and_focus_within_share_one_countdown() {
+    let mut scene = Scene::new(SOURCE, &[("current", 1.into())]);
+    at(&mut scene, 0);
+    scene.sample_time(40);
+    scene.send(InputEvent::WindowFocus(false));
+    at(&mut scene, 200);
+    assert_eq!(wake(&scene, 200), WakeDemand::Parked);
+    scene.send(InputEvent::WindowFocus(true));
+    assert_eq!(
+        wake(&scene, 200),
+        WakeDemand::OneShotDeadline {
+            deadline_ns: 260_000_000
+        }
+    );
+    scene.focus("autoplay");
+    at(&mut scene, 220);
+    assert_eq!(wake(&scene, 220), WakeDemand::Parked);
+    at(&mut scene, 400);
+    scene.focus("outside");
+    at(&mut scene, 410);
+    assert_eq!(
+        wake(&scene, 410),
+        WakeDemand::OneShotDeadline {
+            deadline_ns: 450_000_000
+        }
+    );
+}
+
+#[test]
+fn claimed_swipes_use_distance_or_recent_directional_velocity() {
+    for (threshold, distance, elapsed, hold, expected) in [
+        ("", 20.0, 100, 0, 2),
+        (", swipe_threshold: 30", 20.0, 100, 0, 1),
+        ("", 14.0, 40, 0, 2),
+        ("", 14.0, 41, 0, 1),
+        ("", 14.0, 20, 200, 1),
+        ("", 11.0, 10, 0, 1),
+    ] {
+        let mut scene = Scene::new(
+            &format!(
+                r#"@fret(1)
+export component Main() {{
+    carousel(key: "carousel", w: 100px{threshold}) {{
+        row(key: "first", w: 100px, h: 40px, hit: .opaque) as part slide
+        row(w: 100px, h: 40px) as part slide
+    }}
+}}"#
+            ),
+            &[],
+        );
+        let dragging = |scene: &Scene| {
+            scene
+                .tree
+                .state_attr(scene.node("carousel"), "data-dragging")
+                == Some("true")
+        };
+        at(&mut scene, 0);
+        let start = scene.center("first");
+        let end = [start[0] - distance, start[1]];
+        scene.send(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, start));
+        assert!(!dragging(&scene));
+        scene.sample_time(elapsed);
+        scene.send(PointerPhase::Move([-distance, 0.0]).at(PointerId::Mouse, end));
+        assert!(dragging(&scene));
+        scene.sample_time(elapsed + hold);
+        scene.send(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, end));
+        assert_eq!(
+            scene
+                .tree
+                .state_attr(scene.node("carousel"), "data-dragging"),
+            Some("false")
+        );
+        assert_eq!(
+            scene.state("carousel").accepted_value().as_i64(),
+            Some(expected),
+            "{distance} in {elapsed}ms, held {hold}ms"
+        );
+    }
+}

@@ -5,7 +5,7 @@ import { Icons } from "@fret_ui/icons"
 
 import { ChoiceItem } from "./select.fret"
 
-import { ButtonSizeSkin, ButtonSurfaceSkin, NeutralFocusSkin } from "./button.fret"
+import { AppTextSkin, ButtonSizeSkin, ButtonSurfaceSkin, NeutralFocusSkin } from "./button.fret"
 
 component BreadcrumbLink(label: String, disabled: Bool) wraps headless::Button {
     event activate()
@@ -34,55 +34,63 @@ export component Breadcrumb(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event select(RowKey)
-    flow(
-        dir: .row,
-        wrap: wrap,
+    col(
         w: 100%,
-        gap: $AppTokens.space.xs,
-        align_y: .center,
+        skin: AppTextSkin,
+        text_style: $AppTokens.font.body,
         ...root,
         role: .navigation,
         a11y_label: label,
     ) as export part root: Skin<Paint, Typography> {
-        for item, index in items key item.id {
-            row(
-                w: clamp(0dp, .fit, 100%),
-                align_y: .center,
-                gap: $AppTokens.space.xs,
-                overflow: .clip,
-            ) {
-                if index > 0 {
-                    icon(
-                        $Icons.chevron_right,
-                        size: 14dp,
-                        color: $AppTokens.text.muted,
-                        mirror_rtl: true,
-                        a11y: .decorative,
-                    )
-                }
-                if index + 1 == len(items) {
-                    text(
-                        item.label,
-                        color: $AppTokens.text.primary,
-                        font_weight: 600,
-                        aria_current: .page,
-                        w: flex_fit(0),
-                        truncate: true,
-                        selectable: false,
-                    ) as export part current: Skin<Paint, Typography>
-                } else if interactive {
-                    BreadcrumbLink(label: item.label, disabled: item.disabled)
-                        as export part segment = trigger {
-                        on activate => emit self::select(item.id)
+        flow(
+            dir: .row,
+            wrap: wrap,
+            w: 100%,
+            gap: $AppTokens.space.xs,
+            align_y: .center,
+            role: .list,
+        ) {
+            for item, index in items key item.id {
+                row(
+                    role: .listitem,
+                    w: clamp(0dp, .fit, 100%),
+                    align_y: .center,
+                    gap: $AppTokens.space.xs,
+                    overflow: .clip,
+                ) {
+                    if index > 0 {
+                        icon(
+                            $Icons.chevron_right,
+                            size: 14dp,
+                            color: $AppTokens.text.muted,
+                            mirror_rtl: true,
+                            a11y: .decorative,
+                        )
                     }
-                } else {
-                    text(
-                        item.label,
-                        color: $AppTokens.text.secondary,
-                        selectable: false,
-                        w: flex_fit(0),
-                        truncate: true,
-                    ) as export part segment: Skin<Paint, Typography>
+                    if index + 1 == len(items) {
+                        text(
+                            item.label,
+                            color: $AppTokens.text.primary,
+                            font_weight: 600,
+                            aria_current: .page,
+                            w: flex_fit(0),
+                            truncate: true,
+                            selectable: false,
+                        ) as export part current: Skin<Paint, Typography>
+                    } else if interactive {
+                        BreadcrumbLink(label: item.label, disabled: item.disabled)
+                            as export part segment = trigger {
+                            on activate => emit self::select(item.id)
+                        }
+                    } else {
+                        text(
+                            item.label,
+                            color: $AppTokens.text.secondary,
+                            selectable: false,
+                            w: flex_fit(0),
+                            truncate: true,
+                        ) as export part segment: Skin<Paint, Typography>
+                    }
                 }
             }
         }

@@ -48,8 +48,8 @@ const CUSTOM: &str = r#"fill trigger {
 }"#;
 
 const CHECKABLES: &str = r#"[
-    { id: 1u64, label: "Remember", kind: "checkbox", default_checked: false },
-    { id: 2u64, label: "Compact", kind: "radio", default_checked: false, group: "view" }
+    { id: 1u64, label: "Remember", kind: .Checkbox, default_checked: false },
+    { id: 2u64, label: "Compact", kind: .Radio, default_checked: false, group: "view" }
 ]"#;
 
 pub(super) fn collect_files(workspace: &Path, dir: &str, files: &mut Vec<(String, Vec<u8>)>) {
@@ -70,7 +70,7 @@ pub(super) fn collect_files(workspace: &Path, dir: &str, files: &mut Vec<(String
     }
 }
 
-fn app_menu(source: String) -> UiBlueprint {
+fn app_blueprint(source: String) -> UiBlueprint {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = vec![
         ("test/fret.toml".into(), MANIFEST.as_bytes().to_vec()),
@@ -93,7 +93,11 @@ struct Scene {
 
 impl Scene {
     fn new(trigger: &str, items: &str) -> Self {
-        let blueprint = app_menu(MAIN.replace("TRIGGER", trigger).replace("ITEMS", items));
+        Self::from_source(MAIN.replace("TRIGGER", trigger).replace("ITEMS", items))
+    }
+
+    fn from_source(source: String) -> Self {
+        let blueprint = app_blueprint(source);
         let mut base = BaseRuntime::default();
         let mut tree = UiTree::new();
         let mut store = DataStore::new();
@@ -230,6 +234,39 @@ impl Scene {
 
     fn actions(&mut self) -> Vec<UiAction> {
         std::mem::take(&mut self.actions)
+    }
+}
+
+#[test]
+fn app_carousel_dots_match_the_controller_for_overlapping_and_grouped_slides() {
+    let source = r#"@fret(1)
+import { Carousel } from "@fret_ui/app/core"
+export component Main() {
+    state page: Int = 1
+    Carousel(key: "gallery", page <=> page, slides_per_page: 2, STEP slides: [
+        { id: 19u64, label: "Atlas" }, { id: 7u64, label: "Orion" },
+        { id: 31u64, label: "Nova" }, { id: 4u64, label: "Horizon" },
+    ])
+}"#;
+    for (step, last, expected) in [
+        ("slides_per_move: 1,", 3, ["Orion", "Nova"]),
+        ("", 2, ["Nova", "Horizon"]),
+    ] {
+        let mut scene = Scene::from_source(source.replace("STEP", step));
+        let id = scene.base.control(scene.node("gallery")).unwrap();
+        let last_dot = scene.labelled(&format!("Page {last}"));
+        scene.click(scene.labelled("Next slide"));
+        for label in expected {
+            assert_eq!(
+                scene.tree.state_attr(scene.labelled(label), "data-active"),
+                Some("true")
+            );
+        }
+        scene.click(last_dot);
+        assert_eq!(
+            scene.base.state(id).unwrap().accepted_value().as_i64(),
+            Some(last)
+        );
     }
 }
 
