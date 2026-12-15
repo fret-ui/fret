@@ -224,7 +224,12 @@ export(package) skin ButtonValidationSkin(variant: ButtonVariant = .Solid) {
 
 export skin ButtonSkin(variant: ButtonVariant = .Solid) {
     ...ButtonSurfaceSkin(variant: variant)
-    when .selected && !.disabled && !.focus_visible { border_color: $AppTokens.accent.selection }
+    when .selected && !.hover && !.pressed && !.disabled && !.focus_visible {
+        border_color: $AppTokens.accent.selection
+    }
+    when .selected && .hover && !.pressed && !.disabled && !.focus_visible {
+        border_color: $AppTokens.accent.hover
+    }
     ...ButtonValidationSkin(variant: variant)
 }
 

@@ -6,9 +6,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::{CompilerDiagnostic, ResolvedLintConfig, SlotCardinality, SlotContract};
 
+pub(crate) const VERSION: u32 = 2;
+const INCOMPLETE: &str = "library_snapshot_incomplete: missing or unsupported declaration graph. Regenerate the baseline from its original revision.";
+
 /// A checked library's public source API, indexed by manifest export path and visible name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LibraryApiSnapshot {
+    /// Declaration graph and default fingerprint format version.
+    pub schema_version: u32,
+    /// Diagnostic source names keyed by snapshot-local declaration ID.
+    pub provenance: BTreeMap<String, String>,
     /// Importable package name.
     pub package: String,
     /// Public facade paths and their symbols, including re-exported aliases.
@@ -22,9 +29,20 @@ pub struct LibraryApiSnapshot {
 impl LibraryApiSnapshot {
     /// Reads a JSON baseline and rejects duplicate keys at every depth.
     pub fn from_json(source: &str) -> Result<Self, String> {
-        crate::json::parse(source)
-            .and_then(Self::deserialize)
-            .map_err(|error| error.to_string())
+        let value = crate::json::parse(source).map_err(|error| error.to_string())?;
+        if let crate::json::JsonValue::Object(fields) = &value
+            && fields.contains_key("exports")
+            && (!fields.contains_key("schema_version")
+                || !fields.contains_key("provenance")
+                || !fields.contains_key("nominal_types"))
+        {
+            return Err(INCOMPLETE.into());
+        }
+        let snapshot = Self::deserialize(value).map_err(|error| error.to_string())?;
+        if snapshot.schema_version != VERSION {
+            return Err(INCOMPLETE.into());
+        }
+        Ok(snapshot)
     }
 }
 
@@ -32,6 +50,11 @@ impl LibraryApiSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LibrarySymbol {
+    /// A binding to a struct, enum, or token declaration in the graph.
+    Nominal {
+        /// Snapshot-local ID shared with type labels.
+        id: String,
+    },
     /// An exported namespace, with public bindings stored in the snapshot's module table.
     Namespace {
         /// Package and package-relative module identity.
@@ -188,10 +211,17 @@ pub fn diff_library_api(
         lints,
         manifest_path,
         diagnostics: Vec::new(),
-        old_namespaces: &old.namespaces,
-        new_namespaces: &new.namespaces,
+        old,
+        new,
+        forward: BTreeMap::new(),
+        reverse: BTreeMap::new(),
+        pending: Vec::new(),
         compared_namespaces: BTreeSet::new(),
     };
+    if old.schema_version != VERSION || new.schema_version != VERSION {
+        diff.emit("library_breaking_signature", INCOMPLETE.into());
+        return diff.diagnostics;
+    }
     if old.package != new.package {
         diff.emit(
             "library_breaking_export",
@@ -208,10 +238,20 @@ pub fn diff_library_api(
         };
         diff.exports(&format!("`{path}` export"), symbols, current);
     }
-    for (identity, previous) in &old.nominal_types {
-        if let Some(current) = new.nominal_types.get(identity) {
-            diff.symbol(&format!("reachable type `{identity}`"), previous, current);
-        }
+    while let Some((left, right, usage)) = diff.pending.pop() {
+        let (Some(previous), Some(current), Some(origin)) = (
+            old.nominal_types.get(&left),
+            new.nominal_types.get(&right),
+            old.provenance.get(&left),
+        ) else {
+            diff.emit("library_breaking_signature", INCOMPLETE.into());
+            continue;
+        };
+        diff.symbol(
+            &format!("{usage} reachable type `{origin}`"),
+            previous,
+            current,
+        );
     }
     diff.diagnostics
 }
@@ -220,12 +260,71 @@ struct Diff<'a> {
     lints: &'a ResolvedLintConfig,
     manifest_path: &'a str,
     diagnostics: Vec<CompilerDiagnostic>,
-    old_namespaces: &'a BTreeMap<String, BTreeMap<String, LibrarySymbol>>,
-    new_namespaces: &'a BTreeMap<String, BTreeMap<String, LibrarySymbol>>,
+    old: &'a LibraryApiSnapshot,
+    new: &'a LibraryApiSnapshot,
+    forward: BTreeMap<String, (String, String)>,
+    reverse: BTreeMap<String, (String, String)>,
+    pending: Vec<(String, String, String)>,
     compared_namespaces: BTreeSet<(String, String)>,
 }
 
 impl Diff<'_> {
+    // A bijection on surviving uses doubles as the visited-pair guard. Queue
+    // declaration bodies so recursive or very deep graphs never recurse here.
+    fn correlate(&mut self, subject: &str, old: &str, new: &str) {
+        if let Some((target, previous)) = self.forward.get(old) {
+            if target != new {
+                self.emit(
+                    "library_breaking_signature",
+                    format!("nominal type split between {previous} and {subject}"),
+                );
+            }
+        } else if let Some((source, previous)) = self.reverse.get(new) {
+            if source != old {
+                self.emit(
+                    "library_breaking_signature",
+                    format!("nominal types merged between {previous} and {subject}"),
+                );
+            }
+        } else {
+            self.forward
+                .insert(old.into(), (new.into(), subject.into()));
+            self.reverse
+                .insert(new.into(), (old.into(), subject.into()));
+            self.pending.push((old.into(), new.into(), subject.into()));
+        }
+    }
+
+    fn same_type(&mut self, subject: &str, old: &str, new: &str) -> bool {
+        // '@' is reserved for nominal atoms in the canonical type grammar.
+        fn parts(label: &str) -> (&str, &str) {
+            label.split_at(
+                label
+                    .find(|ch: char| !ch.is_ascii_digit() && ch != '_')
+                    .unwrap_or(label.len()),
+            )
+        }
+        let mut old = old.split('@');
+        let mut new = new.split('@');
+        if old.next() != new.next() {
+            return false;
+        }
+        loop {
+            match (old.next(), new.next()) {
+                (None, None) => return true,
+                (Some(left), Some(right)) => {
+                    let (a, rest) = parts(left);
+                    let (b, tail) = parts(right);
+                    if rest != tail {
+                        return false;
+                    }
+                    self.correlate(subject, &format!("@{a}"), &format!("@{b}"));
+                }
+                _ => return false,
+            }
+        }
+    }
+
     fn emit(&mut self, rule: &str, message: String) {
         self.diagnostics.extend(CompilerDiagnostic::from_lint(
             self.lints,
@@ -257,11 +356,34 @@ impl Diff<'_> {
 
     fn symbol(&mut self, subject: &str, old: &LibrarySymbol, new: &LibrarySymbol) {
         use LibrarySymbol::*;
+        let (old_symbol, new_symbol) = (old, new);
         match (old, new) {
+            (Nominal { id: old }, Nominal { id: new }) => self.correlate(subject, old, new),
+            (Theme { schema: old }, Theme { schema: new }) => self.correlate(subject, old, new),
+            (Constant { ty: old }, Constant { ty: new })
+            | (TypeAlias { ty: old, .. }, TypeAlias { ty: new, .. }) => {
+                if let (
+                    TypeAlias {
+                        type_parameters: a, ..
+                    },
+                    TypeAlias {
+                        type_parameters: b, ..
+                    },
+                ) = (old_symbol, new_symbol)
+                {
+                    self.type_arity(subject, *a, *b);
+                }
+                if !self.same_type(subject, old, new) {
+                    self.emit(
+                        "library_breaking_type",
+                        format!("{subject} changed its type"),
+                    );
+                }
+            }
             (Namespace { module: old }, Namespace { module: new }) => {
                 if self.compared_namespaces.insert((old.clone(), new.clone()))
                     && let (Some(old), Some(new)) =
-                        (self.old_namespaces.get(old), self.new_namespaces.get(new))
+                        (self.old.namespaces.get(old), self.new.namespaces.get(new))
                 {
                     self.exports(&format!("{subject} namespace member"), old, new);
                 }
@@ -407,7 +529,7 @@ impl Diff<'_> {
             ) => {
                 self.type_arity(subject, *type_parameters, *arity);
                 self.ordered_parameters(subject, "function parameter", parameters, current);
-                if returns != result {
+                if !self.same_type(subject, returns, result) {
                     self.emit(
                         "library_breaking_signature",
                         format!("{subject} changed its return type"),
@@ -441,7 +563,7 @@ impl Diff<'_> {
         }
     }
 
-    fn members<T: PartialEq>(
+    fn members<T: Member>(
         &mut self,
         subject: &str,
         kind: &str,
@@ -452,7 +574,11 @@ impl Diff<'_> {
         for (name, previous) in old {
             let change = match new.get(name) {
                 None => "removed",
-                Some(current) if previous != current => "changed the type of",
+                Some(current)
+                    if !previous.matches(current, self, &format!("{subject} {kind} `{name}`")) =>
+                {
+                    "changed the type of"
+                }
                 Some(_) => continue,
             };
             self.emit(rule, format!("{subject} {change} {kind} `{name}`"));
@@ -507,8 +633,13 @@ impl Diff<'_> {
             && old.direction == In
             && new.direction == In
             && !old.ty.ends_with('?')
-            && new.ty.strip_suffix('?') == Some(&old.ty);
-        let change = if old.ty != new.ty && !widened {
+            && new.ty.ends_with('?');
+        let candidate = if widened {
+            new.ty.trim_end_matches('?')
+        } else {
+            &new.ty
+        };
+        let change = if !self.same_type(&format!("{subject} {parameter}"), &old.ty, candidate) {
             "changed type"
         } else if matches!(
             (old.direction, new.direction),
@@ -632,7 +763,11 @@ impl Diff<'_> {
             for (&name, &ty) in &old_fields {
                 let change = match new_fields.get(name) {
                     None => "was removed or renamed",
-                    Some(&current) if ty != current => "changed type",
+                    Some(&current)
+                        if !self.same_type(&format!("{slot} field `{name}`"), ty, current) =>
+                    {
+                        "changed type"
+                    }
                     Some(_) => continue,
                 };
                 self.emit(rule, format!("{slot} field `{name}` {change}"));
@@ -640,18 +775,21 @@ impl Diff<'_> {
             let before: Vec<_> = previous
                 .fields
                 .iter()
-                .filter(|field| new_fields.get(&field.name) == Some(&&field.ty))
+                .filter(|field| new_fields.contains_key(&field.name))
                 .collect();
             let after: Vec<_> = current
                 .fields
                 .iter()
-                .filter(|field| old_fields.get(&field.name) == Some(&&field.ty))
+                .filter(|field| old_fields.contains_key(&field.name))
                 .collect();
-            if before != after {
-                let same_types = before
+            if !before
+                .iter()
+                .map(|f| &f.name)
+                .eq(after.iter().map(|f| &f.name))
+            {
+                let same_types = before.iter().map(|field| &field.ty).eq(after
                     .iter()
-                    .map(|field| &field.ty)
-                    .eq(after.iter().map(|field| &field.ty));
+                    .filter_map(|field| old_fields.get(&field.name).copied()));
                 self.emit(
                     if same_types { "library_slot_field_reordered" } else { rule },
                     format!("{slot} reordered existing fields; use named fill binders to keep field identity"),
@@ -663,5 +801,30 @@ impl Diff<'_> {
                 self.emit(rule, format!("{subject} added required slot `{name}`"));
             }
         }
+    }
+}
+
+trait Member {
+    fn matches(&self, new: &Self, diff: &mut Diff<'_>, subject: &str) -> bool;
+}
+impl Member for String {
+    fn matches(&self, new: &Self, diff: &mut Diff<'_>, subject: &str) -> bool {
+        diff.same_type(subject, self, new)
+    }
+}
+impl Member for Option<String> {
+    fn matches(&self, new: &Self, diff: &mut Diff<'_>, subject: &str) -> bool {
+        match (self, new) {
+            (Some(a), Some(b)) => diff.same_type(subject, a, b),
+            _ => self == new,
+        }
+    }
+}
+impl Member for Vec<EventField> {
+    fn matches(&self, new: &Self, diff: &mut Diff<'_>, subject: &str) -> bool {
+        self.len() == new.len()
+            && self.iter().zip(new).enumerate().all(|(i, (a, b))| {
+                a.name == b.name && diff.same_type(&format!("{subject} payload {i}"), &a.ty, &b.ty)
+            })
     }
 }

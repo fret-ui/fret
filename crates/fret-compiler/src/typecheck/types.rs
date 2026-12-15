@@ -367,18 +367,16 @@ impl Types {
 
     pub(super) fn api_type_label(
         &self,
-        program: &LinkedProgram,
         ty: Ty,
         declarations: &mut BTreeSet<(usize, u32)>,
     ) -> String {
         let mut label = String::new();
-        self.write_api_type(program, ty, declarations, &mut label, 0);
+        self.write_api_type(ty, declarations, &mut label, 0);
         label
     }
 
     fn write_api_type(
         &self,
-        program: &LinkedProgram,
         ty: Ty,
         declarations: &mut BTreeSet<(usize, u32)>,
         label: &mut String,
@@ -395,15 +393,12 @@ impl Types {
         } else if let Some(nominal) = self.get(ty) {
             let (prefix, suffix, arguments) = if let Some(origin) = nominal.origin {
                 declarations.insert(origin);
-                if let Some((package, path)) = program.module_identity(origin.0) {
-                    let name = nominal.name.rsplit("::").next().unwrap_or(&nominal.name);
-                    let _ = write!(label, "{package}/{path}::{name}");
-                }
+                label.push_str(&super::library_api::node_id(origin));
                 ("<", ">", true)
             } else if nominal.adapter {
                 label.push_str("VirtualAdapter<");
                 if let Some(item) = self.list_elem(ty) {
-                    self.write_api_type(program, item, declarations, label, depth + 1);
+                    self.write_api_type(item, declarations, label, depth + 1);
                 }
                 label.push('>');
                 ("", "", true)
@@ -432,7 +427,7 @@ impl Types {
                         label.push_str(name);
                         label.push_str(": ");
                     }
-                    self.write_api_type(program, ty, declarations, label, depth + 1);
+                    self.write_api_type(ty, declarations, label, depth + 1);
                 }
                 label.push_str(suffix);
             }

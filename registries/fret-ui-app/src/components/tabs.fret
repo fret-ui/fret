@@ -80,8 +80,8 @@ export component Tabs(
         }
         scroll_view(
             key: "tabs_list",
-            w: vertical ? 160dp : 100%,
-            h: vertical ? 240dp : clamp(0dp, .fit, 80dp),
+            w: vertical ? clamp(0dp, .fit, 50%) : 100%,
+            h: vertical ? clamp(0dp, .fit, 50vh) : clamp(0dp, .fit, 5rem),
             axis: vertical ? .y : .x,
             pad: $AppTokens.space.xs,
             bg: $AppTokens.surface.elevated,
@@ -115,6 +115,7 @@ export component Tabs(
                             if tab.closable {
                                 frame(
                                     key: "tab_close",
+                                    disabled: tab.disabled,
                                     w: 24dp,
                                     h: 24dp,
                                     skin: NeutralFocusSkin,

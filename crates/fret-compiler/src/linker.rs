@@ -1412,7 +1412,7 @@ fn check_skin_motion(
     }
 }
 
-fn constant_expression(program: &LinkedProgram, module: usize, expr: ast::Expr) -> bool {
+pub(crate) fn constant_expression(program: &LinkedProgram, module: usize, expr: ast::Expr) -> bool {
     let mut pending = vec![(module, expr)];
     let mut checked = FxHashSet::default();
     while let Some((module, expr)) = pending.pop() {

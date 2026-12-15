@@ -1363,7 +1363,7 @@ export component App(value: String, label: String, inout accepted: String = "") 
             count,
         );
     }
-    for event in ["change", "input", "select"] {
+    for event in ["change", "input", "select", "complete", "submit"] {
         for (payload, binder, forwarded, count) in [
             ("(String)", "(next)", "old_prop", 1),
             ("(value: String)", "", "old_prop", 1),
@@ -2228,6 +2228,109 @@ component Group() wraps headless::{controller} {{
             assert_lint_count(
                 &format!("{definitions}\nexport component App() {{ {content} }}"),
                 "nested_interactive_control",
+                count,
+            );
+        }
+    }
+}
+
+#[test]
+fn final_paint_winner_must_cover_the_intersection_on_the_same_property() {
+    for (rule, first, second) in [
+        ("hover_overrides_selection_state", "selected", "hover"),
+        ("hover_overrides_selection_state", "hover", "selected"),
+        ("pressed_shadowed_by_selection", "pressed", "selected"),
+    ] {
+        for inline in [true, false] {
+            for (last, expected) in [
+                ("", true),
+                ("bg: #888", false),
+                ("border_color: #888", true),
+            ] {
+                let a = format!("when .{first} {{ bg: #fff }}");
+                let b = format!(
+                    "when .{second} {{ bg: #000 }} when .{first} && .{second} {{ {last} }}"
+                );
+                let source = if inline {
+                    format!(
+                        "skin Base {{ {a} }}\nexport component App() {{ frame(skin: Base) {{ {b} }} }}"
+                    )
+                } else {
+                    format!(
+                        "skin Base {{ {a} {b} }}\nexport component App() {{ frame(skin: Base) }}"
+                    )
+                };
+                let output = check(&source, &format!("{rule} = 'warn'"));
+                assert!(output.fretb.is_some(), "{:?}", output.diagnostics);
+                assert_eq!(
+                    lint(&output, rule).is_some(),
+                    expected,
+                    "{source}: {:?}",
+                    output.diagnostics
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn unbounded_dialog_and_dead_event_are_reported_at_the_owner() {
+    let source = "export component App() { event close()\n frame(role: .dialog, w: 360dp) }";
+    let levels = "unbounded_popup_width='warn'\nunemitted_component_event='warn'";
+    let output = check(source, levels);
+    for rule in ["unbounded_popup_width", "unemitted_component_event"] {
+        assert_eq!(
+            lint(&output, rule),
+            Some(Severity::Warning),
+            "{:?}",
+            output.diagnostics
+        );
+    }
+    let fixed = check(
+        &source.replace(
+            "360dp)",
+            "clamp(0dp, 360dp, 100vw)) { on click => emit self::close() }",
+        ),
+        levels,
+    );
+    assert!(fixed.diagnostics.is_empty(), "{:?}", fixed.diagnostics);
+}
+
+#[test]
+fn attached_skin_pseudos_share_scope_and_cover_each_border_edge() {
+    let rule = "hover_overrides_selection_state";
+    let source = r#"
+skin First { when .hover { border_color: #000 } }
+skin Last {
+    when .selected && !.focus_visible { border_color: #fff }
+    when .selected && .hover && !.focus_visible { border_color: #888 }
+}
+export component App() { frame(skin: [First, Last]) }
+"#;
+    for (edge, expected) in [("border_color", false), ("border_top_color", true)] {
+        let output = check(
+            &source.replace("border_color: #888", &format!("{edge}: #888")),
+            &format!("{rule}='warn'"),
+        );
+        assert!(output.fretb.is_some(), "{:?}", output.diagnostics);
+        assert_eq!(
+            lint(&output, rule).is_some(),
+            expected,
+            "{:?}",
+            output.diagnostics
+        );
+    }
+}
+
+#[test]
+fn interactive_nodes_retain_their_own_pointer_and_keyboard_feedback() {
+    for (tag, count) in [("button", 1), ("text_input", 1), ("frame", 0)] {
+        for pseudo in ["hover", "pressed", "focus_visible"] {
+            assert_lint_count(
+                &format!(
+                    "export component App() {{ col {{ button &source; {tag} @visual_from(&source, .{pseudo}) }} }}"
+                ),
+                "visual_from_shadows_interactive_pseudo",
                 count,
             );
         }

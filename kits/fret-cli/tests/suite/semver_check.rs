@@ -713,3 +713,33 @@ fn semver_check_rejects_duplicate_snapshot_contract_keys() {
         assert!(str::from_utf8(&output.stdout).unwrap().contains(path));
     }
 }
+
+#[test]
+fn losing_an_entry_default_fails_without_strict_host_schema_hashes() {
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("old");
+    let new = temp.path().join("new");
+    write_app(
+        &old,
+        "@fret(1)\nexport component Main(title: String = \"Inspector\") { text(title) }\n",
+        "",
+    );
+    write_app(
+        &new,
+        "@fret(1)\nexport component Main(title: String) { text(title) }\n",
+        "",
+    );
+    let result = fret()
+        .args([&old, &new])
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(
+        json_output(&result, false)
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "app_breaking_entry_param_required")
+    );
+}

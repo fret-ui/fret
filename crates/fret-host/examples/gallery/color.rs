@@ -57,6 +57,51 @@ impl GalleryTint {
         Ok(())
     }
 
+    pub(super) fn update(
+        &mut self,
+        ui: &mut HostedSurface,
+        edit: Option<&fret_data::UiValue>,
+    ) -> Result<()> {
+        use fret_inspector::color::ColorNumber;
+        let Some(controller) = self.controller.as_mut() else {
+            return Ok(());
+        };
+        let current = controller.picker();
+        let Some(edit) = edit else {
+            let mut saved = current.saved_swatches().to_vec();
+            if !saved.contains(&current.linear()) {
+                saved.push(current.linear());
+                controller.set_saved_swatches(&ui.tree, &mut ui.store, saved)?;
+            }
+            return Ok(());
+        };
+        let fields = edit.as_object().ok_or("Missing tint edit")?;
+        let channel = match fields.get("channel").and_then(|v| v.as_str()) {
+            Some("hue") => ColorNumber::Hue,
+            Some("saturation") => ColorNumber::Saturation,
+            Some("tone") => ColorNumber::Tone,
+            Some("red") => ColorNumber::Red,
+            Some("green") => ColorNumber::Green,
+            Some("blue") => ColorNumber::Blue,
+            Some("alpha") => ColorNumber::Alpha,
+            Some("exposure") => ColorNumber::Exposure,
+            _ => return Err("Unknown tint channel".into()),
+        };
+        let value = fields
+            .get("value")
+            .and_then(|v| v.as_f64())
+            .ok_or("Missing channel value")?;
+        let mut picker = ColorPicker::new(current.linear())?;
+        picker.set_plane(current.plane());
+        picker.set_readout(current.readout());
+        picker.set_number(channel, value)?;
+        let color = picker.linear();
+        controller.replace_color(&mut ui.tree, &mut ui.store, color)?;
+        let path = ui.store.path("studio.gallery.tint");
+        let _ = ui.store.set(path, color.into());
+        Ok(())
+    }
+
     pub(super) fn capture(&mut self, tree: &UiTree, store: &DataStore) {
         if let Some(controller) = &mut self.controller {
             controller.capture_text_commits(tree, store);

@@ -476,3 +476,23 @@ fn semver_check_respects_manifest_lint_levels() {
         }
     }
 }
+
+#[test]
+fn a_frozen_host_can_omit_only_defaulted_parameters() {
+    let before = compile_app(
+        "@fret(1)\nexport component Main(title: String = \"Inspector\") { text(title) }\n",
+    );
+    let after = compile_app("@fret(1)\nexport component Main(title: String) { text(title) }\n");
+    assert!(
+        diff(&before, &after)
+            .iter()
+            .any(|d| d.severity == Severity::Error
+                && d.code == "app_breaking_entry_param_required"
+                && d.message.contains("title"))
+    );
+    assert!(
+        diff(&after, &before)
+            .iter()
+            .all(|d| d.severity != Severity::Error)
+    );
+}

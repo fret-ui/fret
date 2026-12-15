@@ -1,7 +1,7 @@
 use std::{
     error::Error,
     io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, OnceLock},
 };
 
@@ -78,10 +78,11 @@ impl HostApp for SettingsApp {
         runtime: &mut UiSurfaceRuntime<'_>,
     ) -> Result<(), BlueprintError> {
         let changes = self.assets.poll_changes();
+        let rescan = !changes.errors.is_empty() || !changes.directories.is_empty();
         for error in changes.errors {
             eprintln!("Asset watcher error: {error}");
         }
-        if changes.changed.iter().any(|uri| self.live.watches(uri)) {
+        if rescan || changes.changed.iter().any(|uri| self.live.watches(uri)) {
             let root = self.mount.root();
             let controls = &mut *runtime.controls;
             if let Err(error) = self.live.reload_with(
@@ -174,8 +175,19 @@ fn apply_settings_actions(
     }
 }
 
+fn ui_directory() -> PathBuf {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
+    if source.join("settings.fret").is_file() {
+        return source;
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|file| file.parent().map(|dir| dir.join("ui")))
+        .unwrap_or(source)
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
-    let (app, surface) = SettingsApp::load(Path::new("ui"))?;
+    let (app, surface) = SettingsApp::load(&ui_directory())?;
     let mut config = HostConfig::new("Fret Settings", 420, 260);
     config.min_size = Some([320, 200]);
     config.backend = if cfg!(feature = "backend-wgpu") {
@@ -225,45 +237,65 @@ mod tests {
                     let label = node("details-label");
                     let page = mount.named_node("settings_page").unwrap();
 
-                    for checked in [false, true] {
-                        let _ = ui.store.set_typed(show_details, checked);
-                        ui.step(input, &mut text, [&mut mount]).unwrap();
-                        let bounds = |node| ui.tree.bounds(node).unwrap();
-                        let page = ui.tree.layout_box_model(page).unwrap().content;
-                        let heading = bounds(heading);
-                        let trigger = bounds(toggle);
-                        let status = bounds(status);
-                        let label_box = ui.tree.layout_box_model(toggle).unwrap().content;
-                        for (inner, outer) in [
-                            (heading, page),
-                            (trigger, page),
-                            (status, page),
-                            (bounds(track), label_box),
-                            (bounds(label), label_box),
-                        ] {
-                            assert!(
-                                inner.width > 0.0
-                                    && inner.height > 0.0
-                                    && inner.x >= outer.x
-                                    && inner.y >= outer.y
-                                    && inner.x + inner.width <= outer.x + outer.width + 0.01
-                                    && inner.y + inner.height <= outer.y + outer.height + 0.01,
-                                "{inner:?} outside {outer:?} at {size:?}, dpi {dpi}, text {font_scale}, checked {checked}"
+                    let thumb = ui.tree.children(track)[0];
+                    for (locale, direction) in [
+                        ("en", fret_core::Direction::Ltr),
+                        ("ar", fret_core::Direction::Rtl),
+                    ] {
+                        ui.store.set_system_locale(Some(locale), direction);
+                        for checked in [false, true] {
+                            let _ = ui.store.set_typed(show_details, checked);
+                            ui.step(input, &mut text, [&mut mount]).unwrap();
+                            let bounds = |node| ui.tree.bounds(node).unwrap();
+                            let page = ui.tree.layout_box_model(page).unwrap().content;
+                            let heading = bounds(heading);
+                            let trigger = bounds(toggle);
+                            let status = bounds(status);
+                            let label_box = ui.tree.layout_box_model(toggle).unwrap().content;
+                            for (inner, outer) in [
+                                (heading, page),
+                                (trigger, page),
+                                (status, page),
+                                (bounds(track), label_box),
+                                (bounds(thumb), bounds(track)),
+                                (bounds(label), label_box),
+                            ] {
+                                assert!(
+                                    inner.width > 0.0
+                                        && inner.height > 0.0
+                                        && inner.x >= outer.x
+                                        && inner.y >= outer.y
+                                        && inner.x + inner.width <= outer.x + outer.width + 0.01
+                                        && inner.y + inner.height <= outer.y + outer.height + 0.01,
+                                    "{inner:?} outside {outer:?} at {size:?}, dpi {dpi}, text {font_scale}, checked {checked}"
+                                );
+                            }
+                            assert_eq!(ui.tree.root_direction(), direction);
+                            let track_bounds = bounds(track);
+                            let thumb_bounds = bounds(thumb);
+                            assert_eq!(
+                                thumb_bounds.x + thumb_bounds.width * 0.5
+                                    > track_bounds.x + track_bounds.width * 0.5,
+                                checked
                             );
-                        }
-                        assert!(heading.y + heading.height <= trigger.y);
-                        assert!(trigger.y + trigger.height <= status.y);
-                        assert!(trigger.height >= 44.0 && trigger.width >= 44.0);
-                        let x = trigger.x + trigger.width * 0.5;
-                        let y = trigger.y + trigger.height * 0.5;
-                        for point in [
-                            [x, y],
-                            [trigger.x + 1.0, y],
-                            [trigger.x + trigger.width - 1.0, y],
-                            [x, trigger.y + 1.0],
-                            [x, trigger.y + trigger.height - 1.0],
-                        ] {
-                            assert_eq!(ui.tree.hit_test(ui.root, point), Some(toggle), "{point:?}");
+                            assert!(heading.y + heading.height <= trigger.y);
+                            assert!(trigger.y + trigger.height <= status.y);
+                            assert!(trigger.height >= 44.0 && trigger.width >= 44.0);
+                            let x = trigger.x + trigger.width * 0.5;
+                            let y = trigger.y + trigger.height * 0.5;
+                            for point in [
+                                [x, y],
+                                [trigger.x + 1.0, y],
+                                [trigger.x + trigger.width - 1.0, y],
+                                [x, trigger.y + 1.0],
+                                [x, trigger.y + trigger.height - 1.0],
+                            ] {
+                                assert_eq!(
+                                    ui.tree.hit_test(ui.root, point),
+                                    Some(toggle),
+                                    "{point:?}"
+                                );
+                            }
                         }
                     }
                 }

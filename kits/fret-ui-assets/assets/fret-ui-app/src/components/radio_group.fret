@@ -76,7 +76,9 @@ export component RadioGroup(
                             as export part indicator: Skin<Paint>
                             @visual_from(&option, .checked, .invalid, .hover, .pressed, .disabled) {
                             @transition(prop: .border_color, duration: 80ms, curve: .ease_out)
-                            when .hover && !.disabled { border_color: $AppTokens.border.focus }
+                            when .hover && !.checked && !.disabled {
+                                border_color: $AppTokens.border.focus
+                            }
                             when .pressed && !.disabled {
                                 border_color: $AppTokens.accent.selection
                                 @transition(prop: .border_color, duration: 0ms, curve: .linear)

@@ -24,7 +24,9 @@ use fret_core::{
 };
 use fret_data::{
     BlueprintError, DataStore, SurfaceEnvironment, UiBlueprint,
-    frame::{ConfirmationRequest, PublishedBatch, SurfaceFrame, SurfaceFrameInput},
+    frame::{
+        ConfirmationRequest, FrameEnvironment, PublishedBatch, SurfaceFrame, SurfaceFrameInput,
+    },
     patch::{
         CompiledModule, CustomTagSpec, EnvironmentScope, MountDelta, MountOptions, MountedBlueprint,
     },
@@ -191,8 +193,8 @@ pub struct FretTester {
     pub store: DataStore,
     pub base: BaseRuntime,
     root: NodeId,
-    viewport: ViewportMetrics,
-    scale_factor: f32,
+    environment: SurfaceEnvironment,
+    explicit_environment: bool,
     screen_overlay: bool,
     elapsed: Duration,
     input_time_origin: f64,
@@ -253,8 +255,8 @@ impl FretTester {
             store,
             base: BaseRuntime::default(),
             root,
-            viewport,
-            scale_factor: 1.0,
+            environment: SurfaceEnvironment::new(viewport, 1.0, 1.0),
+            explicit_environment: false,
             screen_overlay: false,
             elapsed: Duration::ZERO,
             input_time_origin,
@@ -359,14 +361,36 @@ impl FretTester {
     ) -> Result<Self, TestError> {
         let viewport = ViewportMetrics::new(size.into());
         let mut tree = UiTree::new();
+        let environment = options.mount.environment;
         if options.mount.environment == EnvironmentScope::Surface {
             options.mount.environment =
                 EnvironmentScope::Initial(SurfaceEnvironment::new(viewport, 1.0, 1.0));
+        }
+        if matches!(environment, EnvironmentScope::Initial(_)) {
+            // Resolve a locale set before the mount, before FrameEnvironment samples it.
+            store.path("$locale.tag");
+            store.flush(&mut tree);
         }
         let track_changes = options.mount.track_changes;
         options.mount.track_changes = true;
         let mounted = module.mount_with_admission(&mut tree, &mut store, template, options)?;
         let mut tester = Self::from_parts(tree, store, mounted.root(), viewport);
+        if let EnvironmentScope::Initial(surface) = environment {
+            let locale = tester.store.path("$locale.tag");
+            if tester
+                .store
+                .get(locale)
+                .and_then(fret_data::UiValue::as_str)
+                .is_none()
+                && let Some(tag) = tester.tree.root_locale()
+            {
+                let _ = tester
+                    .store
+                    .set(locale, fret_data::UiValue::Str(tag.into()));
+            }
+            tester.environment = surface;
+            tester.explicit_environment = true;
+        }
         tester
             .base
             .attach(&mut tester.tree, &mut tester.store, &mounted)?;
@@ -480,9 +504,9 @@ impl FretTester {
     pub fn layout(&mut self) {
         self.anomaly_text.sync_fonts(&mut self.text);
         self.tree.layout(
-            LayoutPass::new(self.viewport)
+            LayoutPass::new(self.environment.viewport)
                 .for_surface(self.surface())
-                .with_text(&mut self.text, self.scale_factor),
+                .with_text(&mut self.text, self.environment.scale),
         );
     }
 
@@ -495,22 +519,29 @@ impl FretTester {
         self.force_extract = true;
         (&self.tree, &mut self.text)
     }
+    /// Overrides the initial geometry, safe area and root font size while preserving host preferences.
     /// Updates the logical viewport and its `$env` dimensions, insets, and breakpoint.
     pub fn set_viewport(&mut self, viewport: ViewportMetrics) {
-        if self.viewport != viewport {
-            self.viewport = viewport;
+        if self.environment.viewport != viewport {
+            self.environment.viewport = viewport;
             self.sync_surface_metrics();
             self.force_extract = true;
         }
     }
 
+    /// Replaces the simulated host preferences and geometry together.
+    pub fn set_environment(&mut self, environment: SurfaceEnvironment) {
+        self.environment = environment;
+        self.explicit_environment = true;
+        self.store
+            .set_surface_environment(&self.tree, self.root, environment);
+    }
     pub fn scale_factor(&self) -> f32 {
-        self.scale_factor
+        self.environment.scale
     }
 
-    #[cfg(any(feature = "stateful", all(test, feature = "surface-audit")))]
-    pub(crate) fn viewport(&self) -> ViewportMetrics {
-        self.viewport
+    pub fn viewport(&self) -> ViewportMetrics {
+        self.environment.viewport
     }
 
     /// Presents the next frame as a screen overlay, enabling pixel snapping and screen glass.
@@ -523,8 +554,8 @@ impl FretTester {
     fn surface(&self) -> fret_render::UiSurface {
         use fret_render::UiSurface;
 
-        let [width, height] = self.viewport.size;
-        let scale_factor = self.scale_factor;
+        let [width, height] = self.environment.viewport.size;
+        let scale_factor = self.environment.scale;
         if self.screen_overlay {
             UiSurface::ScreenOverlay {
                 width,
@@ -545,8 +576,9 @@ impl FretTester {
         if !scale_factor.is_finite() || scale_factor <= 0.0 {
             return Err(TestError::ScaleFactor(scale_factor));
         }
-        if self.scale_factor != scale_factor {
-            self.scale_factor = scale_factor;
+        if self.environment.scale != scale_factor {
+            self.environment.scale = scale_factor;
+            self.environment.dpi = scale_factor;
             self.sync_surface_metrics();
             self.force_extract = true;
         }
@@ -554,11 +586,8 @@ impl FretTester {
     }
 
     fn sync_surface_metrics(&mut self) {
-        self.store.set_surface_metrics(
-            &self.tree,
-            self.root,
-            SurfaceEnvironment::new(self.viewport, self.scale_factor, self.scale_factor),
-        );
+        self.store
+            .set_surface_metrics(&self.tree, self.root, self.environment);
     }
 
     pub fn snapshot(&self) -> UiSnapshot {
@@ -796,8 +825,12 @@ impl FretTester {
         let snapshot = self.snapshot();
         let matches = finder.find_all(&snapshot);
         let [target] = matches.as_slice() else {
-            let visible =
-                semantics::visible_paths(&snapshot, &self.tree, self.viewport.size, &matches);
+            let visible = semantics::visible_paths(
+                &snapshot,
+                &self.tree,
+                self.environment.viewport.size,
+                &matches,
+            );
             return Err(TestError::Ambiguous {
                 finder: format!("{visible}\n{finder:?}"),
                 matches: matches.len(),
@@ -846,7 +879,7 @@ impl FretTester {
             });
         }
         if check {
-            let [width, height] = self.viewport.size;
+            let [width, height] = self.environment.viewport.size;
             let hit = ((0.0..width).contains(&x) && (0.0..height).contains(&y))
                 .then(|| self.tree.hit_test(self.root, [x, y]))
                 .flatten();
@@ -916,15 +949,38 @@ impl FretTester {
         };
         let mut input = SurfaceFrameInput::new(
             self.root,
-            self.viewport,
-            self.scale_factor,
+            self.environment.viewport,
+            self.environment.scale,
             dt.as_secs_f32(),
         )
         .for_surface(self.surface())
         .with_clock(clock);
         input.force_extract = self.force_extract;
+        let surface = self.explicit_environment.then_some(self.environment);
+        let locale = surface.and_then(|_| {
+            let path = self.store.path("$locale.tag");
+            self.store
+                .get(path)
+                .filter(|value| value.as_str().is_some())
+                .cloned()
+                .or_else(|| {
+                    self.tree
+                        .root_locale()
+                        .map(|tag| fret_data::UiValue::from(tag.to_owned()))
+                })
+        });
         let (mut runtime, mounted, pending) = self.surface_runtime();
         runtime.set_frame_metrics(input);
+        if let Some(surface) = surface {
+            runtime.set_frame_environment(FrameEnvironment {
+                root: input.root,
+                surface,
+                system_locale: locale
+                    .as_ref()
+                    .and_then(fret_data::UiValue::as_str)
+                    .filter(|tag| *tag != "und"),
+            });
+        }
         runtime.advance(dt);
         let batch = Self::publish_runtime(&mut runtime, mounted, pending, receive)?;
         let result = runtime.finish(input, |input, tree, text| {
@@ -1054,7 +1110,7 @@ impl FretTester {
             self.root,
             &mut self.text,
             &mut self.paint_cache,
-            self.scale_factor,
+            self.environment.scale,
             &mut fresh,
         );
         (fresh.fingerprint() == self.list.fingerprint())

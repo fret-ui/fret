@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::{AstNode, Expr, K, SyntaxNode, ast, dot, literal, skins, ungroup};
 
+pub(super) const PRESSED: u8 = 1 << 6;
 pub(super) const HOVER: u8 = 1 << 0;
 pub(super) const SELECTED: u8 = 1 << 1;
 pub(super) const CHECKED: u8 = 1 << 2;
@@ -249,6 +250,7 @@ impl Guard {
         }
         let mut clause = Clause::default();
         let bit = match dot(&value).as_deref() {
+            Some("pressed") => PRESSED,
             Some("hover") => HOVER,
             Some("selected") => SELECTED,
             Some("checked") => CHECKED,
@@ -263,6 +265,8 @@ impl Guard {
             _ => 0,
         };
         if bit == 0 {
+            // Pseudo-states belong to the styled node. Only lexical bindings are skin-local.
+            let scope = if dot(&value).is_some() { 0 } else { scope };
             clause
                 .local
                 .insert((scope, canonical_expr(value.syntax())), !invert);

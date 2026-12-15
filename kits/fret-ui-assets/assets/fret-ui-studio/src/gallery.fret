@@ -16,6 +16,7 @@ import { AssetGrid, AssetItem } from "./components/asset_grid.fret"
 import { Breadcrumb, BreadcrumbItem } from "./components/breadcrumb.fret"
 
 import {
+    ColorChannel,
     ColorPickerPopover,
     ColorPickerView,
     ColorPickerSwatches,
@@ -69,6 +70,28 @@ action open_tint(Color) = "studio.gallery.tint.open"
 
 action close_tint() = "studio.gallery.tint.close"
 
+action save_tint() = "studio.gallery.tint.save"
+
+struct TintEdit {
+    channel: String
+    value: Number
+}
+
+action edit_tint(TintEdit) = "studio.gallery.tint.channel"
+
+fn channel_name(channel: ColorChannel) -> String {
+    match channel {
+        .Hue => "hue",
+        .Saturation => "saturation",
+        .Tone => "tone",
+        .Red => "red",
+        .Green => "green",
+        .Blue => "blue",
+        .Alpha => "alpha",
+        .Exposure => "exposure",
+    }
+}
+
 extern readonly preview_matches: List<AssetPickerItem>? = "studio.gallery.preview.matches"
 
 action search_preview(String) = "studio.gallery.preview.search"
@@ -109,7 +132,7 @@ const scene_path: List<BreadcrumbItem> = [
 const scene_objects: List<OutlinerItem> = [
     { id: 1u64, label: "Observatory", branch: true, expanded: true, glyph: $Icons.scene },
     { id: 2u64, label: "Camera", indent: 12dp, glyph: $Icons.camera },
-    { id: 3u64, label: "Telescope", indent: 12dp, glyph: $Icons.mesh, selected: true },
+    { id: 3u64, label: "Telescope", indent: 12dp, glyph: $Icons.mesh },
     { id: 4u64, label: "Key light", indent: 12dp, glyph: $Icons.light },
 ]
 
@@ -197,6 +220,10 @@ export component GalleryTint() {
             set tint_open = false
             emit close_tint()
         }
+        on save_swatch => emit save_tint()
+        on channel_change(channel, value) => emit edit_tint(
+            { channel: channel_name(channel), value: value },
+        )
         on saved_swatch(color) => set tint = color
         on recent_swatch(color) => set tint = color
         fill trigger {
@@ -221,6 +248,7 @@ export component Gallery(
     state inspector_split: Number = 0.72
     state outliner_split: Number = 0.26
     state active_view: RowKey? = 1u64
+    state selected_objects: List<RowKey> = [3u64]
     state active_tool: RowKey? = 1u64
     state commands_open: Bool = false
     state position: Vec3 = { x: 1.12, y: 0.0, z: -2.48 }
@@ -321,7 +349,11 @@ export component Gallery(
                     label: "Resize outliner",
                 ) {
                     fill first {
-                        WorkbenchOutliner(items: scene_objects, h: 1fr)
+                        WorkbenchOutliner(
+                            items: scene_objects,
+                            selection <=> selected_objects,
+                            h: 1fr,
+                        )
                     }
                     fill second {
                         col(w: 1fr, h: 1fr, gap: $StudioTokens.space.xs) {
@@ -338,6 +370,7 @@ export component Gallery(
                                         ToolStrip(
                                             tools: viewport_tools,
                                             active_key: active_tool,
+                                            exclusive: true,
                                             pad_x: $StudioTokens.space.sm,
                                         ) {
                                             on activate(key) => set active_tool = key
@@ -412,6 +445,7 @@ export component Gallery(
                                 }
                                 PreviewInspector(
                                     inventory: preview_inventory,
+                                    windowed: preview_matches != null,
                                     open <=> preview_open,
                                     query <=> preview_query,
                                 ) {

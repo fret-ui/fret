@@ -120,10 +120,10 @@ impl StaticInk {
 pub(super) struct Pools {
     inks: Vec<[u32; 4]>,
     ink_ids: BTreeMap<[u32; 4], u32>,
-    gradients: Vec<[u8; GRADIENT_TEMPLATE_LEN]>,
-    images: Vec<[u8; BG_IMAGE_TEMPLATE_LEN]>,
-    clamps: Vec<[u64; 3]>,
-    calcs: Vec<CalcTerms>,
+    gradients: InternPool<[u8; GRADIENT_TEMPLATE_LEN]>,
+    images: InternPool<[u8; BG_IMAGE_TEMPLATE_LEN]>,
+    clamps: InternPool<[u64; 3]>,
+    calcs: InternPool<CalcTerms>,
     metrics: Vec<Metrics>,
     metrics_ids: BTreeMap<Metrics, u32>,
 }
@@ -447,16 +447,16 @@ impl Pools {
 
     pub(super) fn finish(self) -> Result<Vec<Section>, LoadError> {
         let mut sizing = Vec::new();
-        sizing.extend_from_slice(&count(self.clamps.len())?.to_le_bytes());
-        sizing.extend_from_slice(&count(self.calcs.len())?.to_le_bytes());
+        sizing.extend_from_slice(&count(self.clamps.values.len())?.to_le_bytes());
+        sizing.extend_from_slice(&count(self.calcs.values.len())?.to_le_bytes());
         sizing.extend_from_slice(&[0; 8]);
-        let size_count = count(self.clamps.len() + self.calcs.len())?;
-        for clamp in self.clamps {
+        let size_count = count(self.clamps.values.len() + self.calcs.values.len())?;
+        for clamp in self.clamps.values {
             for length in clamp {
                 sizing.extend_from_slice(&length.to_le_bytes());
             }
         }
-        for calc in self.calcs {
+        for calc in self.calcs.values {
             let (percent, viewport) = calc_flags(&calc);
             sizing.extend_from_slice(&[
                 u8::try_from(calc.len()).map_err(|_| INVALID)?,
@@ -472,22 +472,23 @@ impl Pools {
         let mut ink = Vec::new();
         for count in [
             count(self.inks.len())?,
-            count(self.gradients.len())?,
-            count(self.images.len())?,
+            count(self.gradients.values.len())?,
+            count(self.images.values.len())?,
             0,
         ] {
             ink.extend_from_slice(&count.to_le_bytes());
         }
-        let ink_count = count(self.inks.len() + self.gradients.len() + self.images.len())?;
+        let ink_count =
+            count(self.inks.len() + self.gradients.values.len() + self.images.values.len())?;
         for rgba in self.inks {
             for value in rgba {
                 ink.extend_from_slice(&value.to_le_bytes());
             }
         }
-        for gradient in self.gradients {
+        for gradient in self.gradients.values {
             ink.extend(gradient);
         }
-        for image in self.images {
+        for image in self.images.values {
             ink.extend(image);
         }
         let mut metrics = Vec::new();
@@ -558,15 +559,44 @@ fn style_binding_sites(
     Ok(sites)
 }
 
-fn intern<T: PartialEq>(entries: &mut Vec<T>, value: T, max: u32) -> Result<u32, LoadError> {
-    if let Some(index) = entries.iter().position(|entry| *entry == value) {
-        return count(index);
+/// Only the vector determines wire order. HashMap checks equality on collisions.
+#[derive(Debug)]
+struct InternPool<T> {
+    values: Vec<T>,
+    indices: std::collections::HashMap<T, u32>,
+}
+
+impl<T> Default for InternPool<T> {
+    fn default() -> Self {
+        Self {
+            values: Vec::new(),
+            indices: Default::default(),
+        }
     }
-    let index = count(entries.len())?;
+}
+
+impl<T: Eq + std::hash::Hash> InternPool<T> {
+    fn truncate(&mut self, len: usize) {
+        for item in self.values.drain(len..) {
+            self.indices.remove(&item);
+        }
+    }
+}
+
+fn intern<T: Clone + Eq + std::hash::Hash>(
+    entries: &mut InternPool<T>,
+    value: T,
+    max: u32,
+) -> Result<u32, LoadError> {
+    if let Some(index) = entries.indices.get(&value) {
+        return Ok(*index);
+    }
+    let index = count(entries.values.len())?;
     if index > max {
         return Err(CAPACITY);
     }
-    entries.push(value);
+    entries.indices.insert(value.clone(), index);
+    entries.values.push(value);
     Ok(index)
 }
 
@@ -1057,7 +1087,7 @@ impl Pools {
                 }
             }
         } else {
-            let prev_calcs = self.calcs.len();
+            let prev_calcs = self.calcs.values.len();
             let Some(record) = self.style_record(
                 context.checked,
                 package,
@@ -1231,11 +1261,11 @@ impl Pools {
         TextStyleTokenSlots::decode_verify_and_relocate(
             slots,
             count(checked.resources.fonts.len())?,
-            count(self.calcs.len())?,
+            count(self.calcs.values.len())?,
             &PoolRelocationBase::default(),
             role,
             |id| (usize::from(id) < checked.resources.locales.len()).then_some(id),
-            |id| self.calcs.get(id as usize).map(calc_flags),
+            |id| self.calcs.values.get(id as usize).map(calc_flags),
         )?;
         Ok(())
     }
@@ -1418,4 +1448,24 @@ fn write_slots(bytes: &mut Vec<u8>, slots: &[[u32; 4]]) {
             bytes.extend_from_slice(&field.to_le_bytes());
         }
     }
+}
+
+#[test]
+fn intern_preserves_first_seen_ids_across_collisions_and_rollback() -> Result<(), LoadError> {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct Collision(u32);
+    impl std::hash::Hash for Collision {
+        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+            state.write_u8(0);
+        }
+    }
+    let mut pool = InternPool::default();
+    for (value, id) in [(9, 0), (2, 1), (9, 0), (7, 2), (2, 1)] {
+        assert_eq!(intern(&mut pool, Collision(value), 2)?, id);
+    }
+    assert!(intern(&mut pool, Collision(4), 2).is_err());
+    pool.truncate(1);
+    assert_eq!(intern(&mut pool, Collision(7), 2)?, 1);
+    assert_eq!(pool.values, [Collision(9), Collision(7)]);
+    Ok(())
 }

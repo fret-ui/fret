@@ -67,7 +67,9 @@ skin MenuTriggerSkin {
 
 skin MenuRowSkin(destructive: Bool = false) {
     ...StudioSelectionSkin
-    when destructive && .hover && !.pressed && !.disabled { bg: $StudioTokens.status.danger_tint }
+    when destructive && .hover && !.selected && !.checked && !.pressed && !.disabled {
+        bg: $StudioTokens.status.danger_tint
+    }
 }
 
 skin MenuCheckSkin {

@@ -476,8 +476,7 @@ fn pause_and_seat_modal_keep_local_focus_during_live_preferences_and_tail_scroll
     let before = ui.tree.style(scroller).unwrap().background;
     preferences.high_contrast = true;
     preferences.reduced_motion = Some(true);
-    ui.store
-        .set_surface_environment(&ui.tree, root, preferences);
+    ui.set_environment(preferences);
     ui.store.set_system_locale(Some("ar"), Direction::Rtl);
     ui.tree.set_reduced_motion(true);
     present(&mut ui);

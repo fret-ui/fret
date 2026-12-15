@@ -3,17 +3,17 @@ use std::time::{Duration, Instant};
 use fret_core::{InputEvent, KeyCode, NavDirection, SeatId, input::GamepadAxis};
 
 #[derive(Default)]
-pub(super) struct Gamepads {
+pub(super) struct NativeGamepadSource {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     source: Option<gilrs::Gilrs>,
     #[cfg(target_os = "linux")]
     source: Option<std::fs::File>,
     #[cfg(target_os = "linux")]
     retry: Option<Instant>,
-    reset: Option<std::array::IntoIter<InputEvent, 3>>,
+    reset: Option<std::array::IntoIter<InputEvent, 8>>,
 }
 
-impl Gamepads {
+impl NativeGamepadSource {
     pub(super) fn new() -> Self {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         return Self {
@@ -40,6 +40,11 @@ impl Gamepads {
                 direction(NavDirection::Up, false),
                 axis(GamepadAxis::LeftStickX, 0.0),
                 axis(GamepadAxis::LeftStickY, 0.0),
+                axis(GamepadAxis::RightStickX, 0.0),
+                axis(GamepadAxis::RightStickY, 0.0),
+                button_event(KeyCode::GamepadSouth, false),
+                button_event(KeyCode::GamepadEast, false),
+                button_event(KeyCode::GamepadStart, false),
             ]
             .into_iter(),
         );
@@ -68,6 +73,12 @@ impl Gamepads {
                         _ => continue,
                     };
                     button_event(code, pressed)
+                }
+                EventType::AxisChanged(Axis::RightStickX, value, _) => {
+                    axis(GamepadAxis::RightStickX, value)
+                }
+                EventType::AxisChanged(Axis::RightStickY, value, _) => {
+                    axis(GamepadAxis::RightStickY, -value)
                 }
                 EventType::Disconnected => return self.reset_navigation(),
                 EventType::AxisChanged(Axis::LeftStickX, value, _) => {
@@ -131,6 +142,8 @@ impl Gamepads {
                 (1, 7) => button_event(KeyCode::GamepadStart, value != 0),
                 (2, 0) => axis(GamepadAxis::LeftStickX, normalized),
                 (2, 1) => axis(GamepadAxis::LeftStickY, normalized),
+                (2, 3) => axis(GamepadAxis::RightStickX, normalized),
+                (2, 4) => axis(GamepadAxis::RightStickY, normalized),
                 (2, 6) => direction(
                     if value < 0 {
                         NavDirection::Left

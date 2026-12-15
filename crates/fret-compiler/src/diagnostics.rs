@@ -153,7 +153,7 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         name: "positional_slot_fill_cross_package",
         group: LintGroup::Manifest,
         default_level: LintLevel::Warn,
-        summary: "a multi-field slot from another package is filled with positional binders",
+        summary: "a slot from another package is filled with positional binders",
     },
     LintRuleSpec {
         name: "unused_dependency",
@@ -370,10 +370,34 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
     },
     // Accessibility group
     LintRuleSpec {
+        name: "visual_from_shadows_interactive_pseudo",
+        group: LintGroup::A11y,
+        default_level: LintLevel::Warn,
+        summary: "a projected pseudo-state replaces local control feedback",
+    },
+    LintRuleSpec {
+        name: "pressed_shadowed_by_selection",
+        group: LintGroup::A11y,
+        default_level: LintLevel::Warn,
+        summary: "a selection rule masks pressed paint without intersection feedback",
+    },
+    LintRuleSpec {
+        name: "unbounded_popup_width",
+        group: LintGroup::Layout,
+        default_level: LintLevel::Allow,
+        summary: "a fixed popup width has no viewport bound",
+    },
+    LintRuleSpec {
+        name: "unemitted_component_event",
+        group: LintGroup::A11y,
+        default_level: LintLevel::Allow,
+        summary: "a component declares an event but never emits it",
+    },
+    LintRuleSpec {
         name: "hover_overrides_selection_state",
         group: LintGroup::A11y,
         default_level: LintLevel::Warn,
-        summary: "a later hover rule overwrites paint on a selected or checked node",
+        summary: "hover and selection compete for paint without intersection feedback",
     },
     LintRuleSpec {
         name: "non_hc_disabled_dashed_border",
@@ -459,6 +483,12 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         group: LintGroup::ModCompat,
         default_level: LintLevel::Deny,
         summary: "removing or retyping an exported token or DiscreteEnum triggers E612 rollback on existing Mods",
+    },
+    LintRuleSpec {
+        name: "app_breaking_entry_param_required",
+        group: LintGroup::ModCompat,
+        default_level: LintLevel::Deny,
+        summary: "requiring a formerly optional App entry input breaks hosts omitting it",
     },
     LintRuleSpec {
         name: "app_breaking_entry_removed",

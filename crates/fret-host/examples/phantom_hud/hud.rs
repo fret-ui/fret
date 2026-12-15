@@ -439,7 +439,20 @@ impl Hud {
         let seat = self
             .tree
             .seat_for_input(&event, fret_core::InputDeviceId::DEFAULT);
+        let starting_hold = matches!(
+            event,
+            InputEvent::GamepadNavigationHold {
+                direction: Some(_),
+                ..
+            }
+        );
         let key = match &event {
+            InputEvent::GamepadButton {
+                button,
+                pressed: true,
+                repeat: false,
+                ..
+            } => Some(button.clone()),
             InputEvent::KeyDown {
                 stroke,
                 repeat: false,
@@ -544,6 +557,13 @@ impl Hud {
             self.base
                 .dispatch(&mut self.tree, &mut self.store, root, event, options)
         };
+        if starting_hold && !response.suppressed {
+            let (controls, store) = (&mut self.base, &mut self.store);
+            self.tree.route_gamepad_navigation_before_motion(
+                std::time::Duration::ZERO,
+                |tree, root, event| controls.dispatch(tree, store, root, event, Default::default()),
+            );
+        }
         if !self.paused
             && let Some((id, dx)) = drag
         {

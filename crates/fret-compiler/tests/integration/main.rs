@@ -2,6 +2,7 @@ mod admission;
 mod assets;
 mod compiler_ratchets;
 mod exemplars;
+mod facade_cases;
 mod fill_subset;
 mod format;
 mod foundation;

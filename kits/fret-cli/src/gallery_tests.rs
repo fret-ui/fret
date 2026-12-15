@@ -38,6 +38,8 @@ fn builtin_studio_workspace_emits_its_reachable_actions() {
             "fret-ui-studio.tools.activate",
             "studio.gallery.tint.open",
             "studio.gallery.tint.close",
+            "studio.gallery.tint.channel",
+            "studio.gallery.tint.save",
         ],
     );
 }

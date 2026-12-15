@@ -20,7 +20,7 @@ export component Story() {
         color: $AppTokens.text.primary,
         text_style: $AppTokens.font.body,
     ) {
-        col(test_id: "sample-code", gap: $AppTokens.space.xs) {
+        col(test_id: "sample-code", w: 100%, gap: $AppTokens.space.xs) {
             PinInput(value <=> sample, separator_at: 3) {
                 on complete => set completed = true
             }

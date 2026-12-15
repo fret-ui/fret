@@ -51,7 +51,10 @@ skin CalendarDaySkin {
     color: $AppTokens.text.primary
     when .hover && !.selected && !.disabled { bg: $AppTokens.surface.hover }
     when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
-    when .selected { bg: $AppTokens.accent.selection; color: $AppTokens.text.on_selection }
+    when .selected && !.pressed {
+        bg: $AppTokens.accent.selection;
+        color: $AppTokens.text.on_selection
+    }
     when .disabled { color: $AppTokens.text.disabled }
 }
 
@@ -89,6 +92,7 @@ export component Calendar(
         }
         CalendarBody(
             view: view,
+            embedded: embedded,
             previous_year_label: previous_year_label,
             previous_month_label: previous_month_label,
             next_month_label: next_month_label,
@@ -111,6 +115,7 @@ export component Calendar(
 }
 
 export component CalendarBody(
+    embedded: Bool = false,
     view: CalendarView,
     previous_year_label: String = "Previous year",
     previous_month_label: String = "Previous month",
@@ -182,7 +187,7 @@ export component CalendarBody(
             w: 100%,
             h: clamp(0dp, .fit, 288dp),
             axis: .y,
-            overscroll: .contain,
+            overscroll: embedded ? .propagate : .contain,
             focusable: false,
         ) {
             col(w: 100%, h: .fit, gap: 2px, skin: FocusSkin, a11y_label: view.month)

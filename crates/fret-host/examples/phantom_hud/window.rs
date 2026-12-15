@@ -10,7 +10,7 @@ use fret_host::session::{NativeKey, SurfaceCoordinates};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
-    event::{ButtonSource, Modifiers, MouseButton, PointerKind, PointerSource, WindowEvent},
+    event::{ButtonSource, MouseButton, PointerKind, PointerSource, WindowEvent},
     event_loop::run_on_demand::EventLoopExtRunOnDemand,
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     raw_window_handle::HasWindowHandle,
@@ -310,6 +310,11 @@ impl ApplicationHandler for App {
     }
 
     fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
+        if let Some(window) = &self.window
+            && window.graphics.errors.needs_recovery()
+        {
+            window.window.request_redraw();
+        }
         while let Ok(event) = self.events.try_recv() {
             self.accessibility_event(event_loop, event);
         }
@@ -319,32 +324,44 @@ impl ApplicationHandler for App {
         let Some(window) = &mut self.window else {
             return;
         };
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
-        if let Err(error) = window.poll_gamepad() {
-            self.stop(event_loop, error);
-            return;
+        for _ in 0..32 {
+            let Some(event) = window.overlay.gamepads.next_input() else {
+                break;
+            };
+            if window.window.has_focus()
+                && let Err(error) = window.hud.dispatch(event)
+            {
+                self.stop(event_loop, error);
+                return;
+            }
         }
-        window.window.request_redraw();
-        event_loop.set_control_flow(ControlFlow::WaitUntil(
-            Instant::now() + Duration::from_millis(16),
-        ));
+        let now = Instant::now();
+        let frame = window
+            .overlay
+            .drawable(window.window.as_ref())
+            .then(|| window.clock + Duration::from_millis(16));
+        if frame.is_some_and(|time| time <= now) {
+            window.window.request_redraw();
+        }
+        let deadline = frame
+            .filter(|t| *t > now)
+            .into_iter()
+            .chain(window.overlay.gamepads.poll_deadline(now))
+            .min();
+        event_loop.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
 
 struct ArenaWindow {
     adapter: Adapter,
     window: Arc<dyn Window>,
-    surface: wgpu::Surface<'static>,
-    config: wgpu::SurfaceConfiguration,
-    gpu: Gpu,
+    graphics: OverlayGpu,
+    proxy: winit::event_loop::EventLoopProxy,
     hud: Hud,
     a11y: Accessibility,
     clock: Instant,
-    cursor: PointerAnchor,
-    modifiers: Modifiers,
+    overlay: OverlayWindowAdapter<PointerAnchor>,
     trace_cues: bool,
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    gamepads: Option<gilrs::Gilrs>,
 }
 
 impl ArenaWindow {
@@ -360,48 +377,28 @@ impl ArenaWindow {
         );
         let mut adapter = Adapter::with_combined_handler(window.window_handle()?.as_raw(), access);
         adapter.set_focus(window.has_focus());
-        let instance = wgpu::Instance::default();
-        let surface = instance.create_surface(Arc::clone(&window))?;
-        let device = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            compatible_surface: Some(&surface),
-            ..Default::default()
-        }))?;
-        let size = window.surface_size();
-        let mut config = surface
-            .get_default_config(&device, size.width.max(1), size.height.max(1))
-            .ok_or("no compatible Vault surface")?;
-        if let Some(format) = surface
-            .get_capabilities(&device)
-            .formats
-            .into_iter()
-            .find(wgpu::TextureFormat::is_srgb)
-        {
-            config.format = format;
-        }
         let hud = Hud::new()?;
-        let gpu = Gpu::new(&device, config.format, &hud)?;
-        surface.configure(&gpu.device, &config);
+        let proxy = event_loop.create_proxy();
+        let graphics = OverlayGpu::create(&window, proxy.clone(), |adapter, format| {
+            Gpu::new(adapter, format, &hud)
+        })?;
         window.set_visible(true);
         Ok(Self {
             window,
-            surface,
-            config,
-            gpu,
+            graphics,
+            proxy,
             hud,
             adapter,
             a11y: Accessibility::default(),
             clock: Instant::now(),
-            cursor: PointerAnchor::default(),
-            modifiers: Modifiers::default(),
+            overlay: OverlayWindowAdapter::new(),
             trace_cues: std::env::var_os("FRET_PHANTOM_HUD_CUES").is_some(),
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
-            gamepads: gilrs::Gilrs::new().ok(),
         })
     }
 
     fn coordinates(&self) -> SurfaceCoordinates {
         SurfaceCoordinates::new(
-            [self.config.width, self.config.height],
+            [self.graphics.config.width, self.graphics.config.height],
             self.window.scale_factor(),
             1.0,
         )
@@ -410,26 +407,28 @@ impl ArenaWindow {
     fn resize(&mut self) {
         let size = self.window.surface_size();
         if size.width > 0 && size.height > 0 {
-            let limit = self.gpu.device.limits().max_texture_dimension_2d;
-            self.config.width = size.width.min(limit);
-            self.config.height = size.height.min(limit);
-            self.surface.configure(&self.gpu.device, &self.config);
+            let limit = self.graphics.gpu.device.limits().max_texture_dimension_2d;
+            self.graphics.config.width = size.width.min(limit);
+            self.graphics.config.height = size.height.min(limit);
+            self.graphics
+                .surface
+                .configure(&self.graphics.gpu.device, &self.graphics.config);
         }
     }
 
     fn event(&mut self, event: WindowEvent) -> Result<()> {
         match event {
+            WindowEvent::Occluded(value) => self.overlay.visibility.set_occluded(value),
             WindowEvent::SurfaceResized(_) => self.resize(),
             WindowEvent::ScaleFactorChanged { .. } => {
-                self.cursor.reset();
+                self.overlay.input.cursor.reset();
                 self.resize();
             }
             WindowEvent::RedrawRequested => self.redraw()?,
-            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers,
+            WindowEvent::ModifiersChanged(modifiers) => self.overlay.input.modifiers = modifiers,
             WindowEvent::Focused(focused) => {
-                if !focused {
-                    self.cursor.reset();
-                }
+                self.overlay.input.focus(focused);
+
                 self.hud.dispatch(InputEvent::WindowFocus(focused))?;
             }
             WindowEvent::PointerMoved {
@@ -438,13 +437,13 @@ impl ArenaWindow {
                 ..
             } => {
                 let point = self.coordinates().logical([position.x, position.y]);
-                self.hud.dispatch(self.cursor.moved(point))?;
+                self.hud.dispatch(self.overlay.input.cursor.moved(point))?;
             }
             WindowEvent::PointerLeft {
                 kind: PointerKind::Mouse,
                 ..
             } => {
-                self.cursor.reset();
+                self.overlay.input.cursor.reset();
                 self.hud.dispatch(InputEvent::PointerLeave {
                     id: PointerId::Mouse,
                 })?;
@@ -457,7 +456,7 @@ impl ArenaWindow {
             } => {
                 let point = self.coordinates().logical([position.x, position.y]);
                 self.hud
-                    .dispatch(self.cursor.button(point, state.is_pressed()))?;
+                    .dispatch(self.overlay.input.cursor.button(point, state.is_pressed()))?;
             }
             WindowEvent::KeyboardInput {
                 event,
@@ -465,15 +464,15 @@ impl ArenaWindow {
                 ..
             } => {
                 let mut error = None;
-                NativeKey::from_winit(&event, self.modifiers, is_synthetic).dispatch(|event| {
-                    match self.hud.dispatch(event) {
+                NativeKey::from_winit(&event, self.overlay.input.modifiers, is_synthetic).dispatch(
+                    |event| match self.hud.dispatch(event) {
                         Ok(response) => response,
                         Err(failure) => {
                             error = Some(failure);
                             InputResponse::default()
                         }
-                    }
-                });
+                    },
+                );
                 if let Some(error) = error {
                     return Err(error);
                 }
@@ -484,18 +483,32 @@ impl ArenaWindow {
     }
 
     fn redraw(&mut self) -> Result<()> {
+        if !self.overlay.drawable(self.window.as_ref()) {
+            return Ok(());
+        }
+        if self.graphics.errors.needs_recovery() {
+            self.graphics =
+                OverlayGpu::create(&self.window, self.proxy.clone(), |adapter, format| {
+                    Gpu::new(adapter, format, &self.hud)
+                })?;
+        }
         let size = self.window.surface_size();
         if size.width == 0 || size.height == 0 {
             return Ok(());
         }
-        let (frame, suboptimal) = match self.surface.get_current_texture() {
+        let (frame, suboptimal) = match self.graphics.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 self.resize();
                 return Ok(());
             }
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+            wgpu::CurrentSurfaceTexture::Timeout => {
+                self.clock = Instant::now();
+                return Ok(());
+            }
+            wgpu::CurrentSurfaceTexture::Occluded => {
+                self.overlay.visibility.set_occluded(true);
                 return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Validation => return Err("invalid Vault surface".into()),
@@ -506,7 +519,7 @@ impl ArenaWindow {
             .min(Duration::from_millis(50));
         let surface = self.coordinates().surface();
         self.hud.advance(surface, dt)?;
-        self.gpu.draw(
+        self.graphics.gpu.draw(
             &mut self.hud,
             &frame.texture.create_view(&Default::default()),
             surface,
@@ -527,75 +540,19 @@ impl ArenaWindow {
             }
         }
         self.window.pre_present_notify();
-        self.gpu.queue.present(frame);
+        self.graphics.gpu.queue.present(frame);
         if suboptimal {
             self.resize();
         }
         Ok(())
     }
-
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    fn poll_gamepad(&mut self) -> Result<()> {
-        use fret_core::{
-            ActiveInputDevice, KeyCode, KeyStroke, NavDirection, SeatId, input::GamepadAxis,
-        };
-        use gilrs::{Axis, Button, EventType};
-        while let Some(event) = self.gamepads.as_mut().and_then(gilrs::Gilrs::next_event) {
-            if !self.window.has_focus() {
-                continue;
-            }
-            let input = match event.event {
-                EventType::AxisChanged(axis, value, _) => {
-                    let (axis, value) = match axis {
-                        Axis::LeftStickX => (GamepadAxis::LeftStickX, value),
-                        Axis::LeftStickY => (GamepadAxis::LeftStickY, -value),
-                        Axis::RightStickX => (GamepadAxis::RightStickX, value),
-                        Axis::RightStickY => (GamepadAxis::RightStickY, -value),
-                        _ => continue,
-                    };
-                    InputEvent::GamepadAxis {
-                        seat: SeatId::PRIMARY,
-                        axis,
-                        value,
-                    }
-                }
-                EventType::ButtonPressed(button, _) => {
-                    let direction = match button {
-                        Button::DPadUp => NavDirection::Up,
-                        Button::DPadDown => NavDirection::Down,
-                        Button::DPadLeft => NavDirection::Left,
-                        Button::DPadRight => NavDirection::Right,
-                        Button::South | Button::East | Button::Start => {
-                            let key = match button {
-                                Button::South => KeyCode::GamepadSouth,
-                                Button::East => KeyCode::GamepadEast,
-                                _ => KeyCode::GamepadStart,
-                            };
-                            self.hud.dispatch(InputEvent::KeyDown {
-                                stroke: KeyStroke::logical(key, Default::default()),
-                                repeat: false,
-                            })?;
-                            continue;
-                        }
-                        _ => continue,
-                    };
-                    InputEvent::Navigate {
-                        seat: SeatId::PRIMARY,
-                        direction,
-                        device: ActiveInputDevice::Gamepad,
-                    }
-                }
-                EventType::ButtonReleased(Button::South, _) => InputEvent::KeyUp {
-                    stroke: KeyStroke::logical(KeyCode::GamepadSouth, Default::default()),
-                },
-                EventType::Disconnected => {
-                    self.hud.dispatch(InputEvent::WindowFocus(false))?;
-                    InputEvent::WindowFocus(true)
-                }
-                _ => continue,
-            };
-            self.hud.dispatch(input)?;
-        }
-        Ok(())
-    }
 }
+
+#[path = "../support/native_gamepad.rs"]
+mod native_gamepad;
+#[path = "../support/overlay_window.rs"]
+mod overlay_window;
+use overlay_window::OverlayWindowAdapter;
+#[path = "../support/overlay_gpu.rs"]
+mod overlay_gpu;
+use overlay_gpu::OverlayGpu;

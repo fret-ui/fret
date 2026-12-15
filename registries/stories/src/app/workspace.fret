@@ -58,9 +58,13 @@ const recent_exports: List<WorkspaceExport> = [
 skin RenderQualityOptionSkin {
     ...ButtonSurfaceSkin(variant: .Outline)
     ...app::ButtonSizeSkin(size: .Sm)
-    when .checked {
+    when .checked && !.pressed {
         bg: $app::AppTokens.accent.selection_subtle
         border_color: $app::AppTokens.accent.selection
+    }
+    when .checked && .hover && !.pressed && !.disabled {
+        bg: $app::AppTokens.surface.hover
+        border_color: $app::AppTokens.accent.hover
     }
     when .invalid && !.disabled { border_color: $app::AppTokens.status.danger }
     when .focus_visible {
@@ -140,7 +144,7 @@ export component WorkspacePage(
                                 required: true,
                                 required_message: "Enter a project name.",
                             ) {
-                                fill(invalid) {
+                                fill(invalid: invalid) {
                                     text_input &workspace_name(
                                         key: "workspace_name",
                                         skin: app::FieldSkin(

@@ -232,3 +232,49 @@ fn api_check_rejects_duplicate_keys_in_a_saved_baseline() {
         "{message}"
     );
 }
+
+#[test]
+fn facade_relocation_and_alias_retargeting_match_the_saved_graph() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    for (package, file, alias) in [
+        ("old", "row", "Data"),
+        ("moved", "renamed", "Data"),
+        ("split", "row", "Other"),
+    ] {
+        let dir = root.join(package);
+        library(&dir, BASE_FIELDS, "");
+        fs::write(
+            dir.join("src/index.fret"),
+            format!("@fret(1)\nexport {{ {alias} as ViewData, Panel }} from \"./{file}.fret\"\n"),
+        )
+        .unwrap();
+        fs::write(dir.join(format!("src/{file}.fret")),"@fret(1)\nexport struct Data { count: Int }\nexport struct Other { count: Int }\nexport component Panel(data: Data) { frame }\n").unwrap();
+    }
+    let mut baseline = json_output(
+        fret("api-check", root)
+            .args(["old", "--emit-snapshot"])
+            .output()
+            .unwrap(),
+        true,
+    );
+    let path = root.join("api.json");
+    fs::write(&path, baseline.to_string()).unwrap();
+    let compare = |pkg| {
+        fret("api-check", root)
+            .args([pkg, "--baseline", "api.json", "--format", "json"])
+            .output()
+            .unwrap()
+    };
+    assert_eq!(json_output(compare("moved"), true), json!([]));
+    let split = json_output(compare("split"), false);
+    assert_eq!(split[0]["code"], "library_breaking_signature");
+    for usage in ["ViewData", "Panel"] {
+        assert!(split[0]["message"].as_str().unwrap().contains(usage));
+    }
+    baseline.as_object_mut().unwrap().remove("schema_version");
+    fs::write(path, baseline.to_string()).unwrap();
+    let failure = compare("moved");
+    assert!(!failure.status.success());
+    assert!(String::from_utf8_lossy(&failure.stdout).contains("library_snapshot_incomplete"));
+}

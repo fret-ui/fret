@@ -55,8 +55,7 @@ pub fn surface_environment(size: [f32; 2]) -> SurfaceEnvironment {
 }
 
 pub fn publish_environment(ui: &mut FretTester, environment: SurfaceEnvironment) {
-    ui.store
-        .set_surface_environment(&ui.tree, ui.root(), environment);
+    ui.set_environment(environment);
 }
 
 pub fn key_down(ui: &mut FretTester, code: KeyCode) {

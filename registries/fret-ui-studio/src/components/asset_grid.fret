@@ -18,7 +18,7 @@ skin AssetTileSkin(lifting: Bool = false, drop_rejected: Bool = false) {
     border: { width: 1px, color: $StudioTokens.border.default }
     radius: $StudioTokens.radius.sm
     @transition(prop: .bg, duration: 90ms, curve: .ease_out)
-    when .hover && !.disabled && !.drop_target { bg: $StudioTokens.surface.hover }
+    when .hover && !.selected && !.disabled && !.drop_target { bg: $StudioTokens.surface.hover }
     when .selected && !.drop_target {
         bg: $StudioTokens.accent.subtle
         border_color: $StudioTokens.accent.text

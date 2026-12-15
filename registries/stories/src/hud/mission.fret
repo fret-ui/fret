@@ -28,6 +28,8 @@ action confirm_hold() = "mission.confirm_hold"
 action rebind_key(String) = "mission.rebind_key"
 
 export component Story() {
+    state inventory: List<hud::TransferSlotItem> = transfer_slots
+    state status: String = "Select an item to move"
     col(w: 100%, h: clamp(100vh, .fit, .unbounded), pad: 24dp, gap: 16dp, bg: #131c2b) {
         hud::Hotbar(slots: loadout, current: 1u64) {
             on activate(key) => emit activate(key)
@@ -51,7 +53,20 @@ export component Story() {
         hud::HoldAction(label: "Hold to Extract") {
             on press => emit confirm_hold()
         }
-        hud::InventoryTransfer(slots: transfer_slots, label: "Field Pack")
+        hud::InventoryTransfer(slots: inventory, label: "Field Pack") {
+            on pickup(key) => set status = f"Picked up slot {key}"
+            on cancel(key) => set status = "Transfer cancelled"
+            on transfer(move) => {
+                if move.from != move.to {
+                    set inventory = [
+                        { id: 3u64, label: inventory[1].label },
+                        { id: 4u64, label: inventory[0].label },
+                    ]
+                    set status = f"Swapped slots {move.from} and {move.to}"
+                }
+            }
+        }
+        text(status, role: .status, color: #fff, selectable: false)
         hud::KeybindCapture(action_label: "Interact", binding: "Key(E)") {
             on change(next) => emit rebind_key(next)
         }

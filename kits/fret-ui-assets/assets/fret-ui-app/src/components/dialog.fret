@@ -237,7 +237,6 @@ component DialogPanel(
 ) {
     event close()
     event dismiss()
-    event confirm()
     col(
         key: "dialog_panel",
         pad: $AppTokens.space.xl,

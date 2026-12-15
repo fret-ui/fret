@@ -77,12 +77,35 @@ pub struct StageUniforms {
 #[derive(Clone, Copy)]
 struct EquipEntry {
     name: &'static str,
-    meta: &'static str,
     desc: &'static str,
     icon: TextureId,
-    str_bonus: i32,
-    leadership_bonus: i32,
-    agi_bonus: i32,
+    // Strength, leadership, intelligence, speed and charisma in panel order.
+    bonuses: [i32; 5],
+    sp_discount: i32,
+}
+
+impl EquipEntry {
+    fn description(self) -> String {
+        let mut parts: Vec<_> = ["武力", "统帅", "智力", "速度", "魅力"]
+            .into_iter()
+            .zip(self.bonuses)
+            .filter(|(_, value)| *value != 0)
+            .map(|(stat, value)| format!("{stat} {value:+}"))
+            .collect();
+        if self.sp_discount != 0 {
+            parts.push(format!("SP 消耗 -{}%", self.sp_discount));
+        }
+        parts.join(" · ")
+    }
+
+    fn cost(self, skill: SkillEntry) -> i32 {
+        // Round the discounted cost to the nearest whole point.
+        (skill.sp_cost * (100 - self.sp_discount) + 50) / 100
+    }
+
+    fn skill_label(self, skill: SkillEntry) -> String {
+        format!("SP {} · {}", self.cost(skill), skill.meta)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -130,14 +153,7 @@ struct HeroProfile {
 const MAX_STAT: i32 = 130;
 
 fn effective_stats(hero: &HeroProfile, equipment: &EquipEntry) -> [i32; 5] {
-    let [strength, leadership, intelligence, speed, charisma] = hero.base_stats;
-    [
-        (strength + equipment.str_bonus).min(MAX_STAT),
-        (leadership + equipment.leadership_bonus).min(MAX_STAT),
-        intelligence,
-        (speed + equipment.agi_bonus).min(MAX_STAT),
-        charisma,
-    ]
+    std::array::from_fn(|i| (hero.base_stats[i] + equipment.bonuses[i]).min(MAX_STAT))
 }
 
 fn default_roster() -> [HeroProfile; 4] {
@@ -169,66 +185,58 @@ fn default_roster() -> [HeroProfile; 4] {
             equips: [
                 EquipEntry {
                     name: "龙胆亮银枪",
-                    meta: "武力 +26 · 暴击 +18%",
                     desc: "百炼玄银枪锋，贯甲破阵如电光掣影。",
                     icon: art::TEX_FX_PIERCE,
-                    str_bonus: 26,
-                    leadership_bonus: 0,
-                    agi_bonus: 8,
+                    bonuses: [26, 0, 0, 8, 0],
+                    sp_discount: 0,
                 },
                 EquipEntry {
                     name: "涯角青釭枪",
-                    meta: "武力 +22 · 破甲 +30%",
                     desc: "削铁如泥的破阵利器，无视重甲格挡。",
                     icon: art::TEX_FX_THUNDER,
-                    str_bonus: 22,
-                    leadership_bonus: 0,
-                    agi_bonus: 12,
+                    bonuses: [22, 0, 0, 12, 0],
+                    sp_discount: 0,
                 },
                 EquipEntry {
                     name: "百鸟朝凤枪",
-                    meta: "武力 +20 · 速度 +16",
                     desc: "童渊所传枪道宗师兵刃，出手快绝无影。",
                     icon: art::TEX_FX_SWIFT,
-                    str_bonus: 20,
-                    leadership_bonus: 0,
-                    agi_bonus: 16,
+                    bonuses: [20, 0, 0, 16, 0],
+                    sp_discount: 0,
                 },
                 EquipEntry {
                     name: "常山银龙甲",
-                    meta: "统帅 +14",
                     desc: "山文龙鳞银甲，枪阵突击中稳若磐石。",
                     icon: art::TEX_FX_GUARD,
-                    str_bonus: 0,
-                    leadership_bonus: 14,
-                    agi_bonus: 0,
+                    bonuses: [0, 14, 0, 0, 0],
+                    sp_discount: 0,
                 },
             ],
             skills: [
                 SkillEntry {
                     name: "七探盘蛇枪",
-                    meta: "SP 32 · 极破甲",
+                    meta: "极破甲",
                     desc: "七连疾刺直取敌阵中枢，造成巨额贯通伤害。",
                     icon: art::TEX_FX_PIERCE,
                     sp_cost: 32,
                 },
                 SkillEntry {
                     name: "银龙破长坂",
-                    meta: "SP 48 · 全体突击",
+                    meta: "全体突击",
                     desc: "枪意化作银龙冲锋，击碎防线并提升自身速度。",
                     icon: art::TEX_FX_SWIFT,
                     sp_cost: 48,
                 },
                 SkillEntry {
                     name: "浑身是胆",
-                    meta: "SP 24 · 刚体反击",
+                    meta: "刚体反击",
                     desc: "三回合内大幅提升闪避与格挡反击率。",
                     icon: art::TEX_FX_GUARD,
                     sp_cost: 24,
                 },
                 SkillEntry {
                     name: "雷霆回马枪",
-                    meta: "SP 36 · 雷属性",
+                    meta: "雷属性",
                     desc: "引动苍穹惊雷随枪锋倾泻，概率触发麻痹。",
                     icon: art::TEX_FX_THUNDER,
                     sp_cost: 36,
@@ -262,66 +270,58 @@ fn default_roster() -> [HeroProfile; 4] {
             equips: [
                 EquipEntry {
                     name: "无双方天画戟",
-                    meta: "武力 +34 · 暴击 +22%",
                     desc: "双月赤金画戟，一挥可裂山海。",
                     icon: art::TEX_FX_FIRE,
-                    str_bonus: 34,
-                    leadership_bonus: 0,
-                    agi_bonus: 4,
+                    bonuses: [34, 0, 0, 4, 0],
+                    sp_discount: 0,
                 },
                 EquipEntry {
                     name: "鬼神赤焰戟",
-                    meta: "武力 +30 · 灼烧 +25%",
                     desc: "缠绕修罗烈焰的重戟，横扫之处焦土千里。",
                     icon: art::TEX_FX_FIRE,
-                    str_bonus: 30,
-                    leadership_bonus: 0,
-                    agi_bonus: 2,
+                    bonuses: [30, 0, 0, 2, 0],
+                    sp_discount: 0,
                 },
                 EquipEntry {
                     name: "辕门射戟弓",
-                    meta: "武力 +24 · 速度 +14",
                     desc: "百步穿杨的神射宝弓，精准瓦解敌军士气。",
                     icon: art::TEX_FX_PIERCE,
-                    str_bonus: 24,
-                    leadership_bonus: 0,
-                    agi_bonus: 14,
+                    bonuses: [24, 0, 0, 14, 0],
+                    sp_discount: 0,
                 },
                 EquipEntry {
                     name: "吞天兽面玄甲",
-                    meta: "统帅 +18 · 霸体",
                     desc: "赤金兽面玄铁重甲，免疫击退与打断。",
                     icon: art::TEX_FX_GUARD,
-                    str_bonus: 14,
-                    leadership_bonus: 0,
-                    agi_bonus: -2,
+                    bonuses: [14, 18, 0, -2, 0],
+                    sp_discount: 0,
                 },
             ],
             skills: [
                 SkillEntry {
                     name: "天下无双",
-                    meta: "SP 54 · 鬼神斩",
+                    meta: "鬼神斩",
                     desc: "方天画戟纵横横扫，对敌方全军造成毁灭打击。",
                     icon: art::TEX_FX_FIRE,
                     sp_cost: 54,
                 },
                 SkillEntry {
                     name: "修罗烈焰斩",
-                    meta: "SP 36 · 火属性",
+                    meta: "火属性",
                     desc: "引燃戟锋猛劈，附加持续灼烧效果。",
                     icon: art::TEX_FX_FIRE,
                     sp_cost: 36,
                 },
                 SkillEntry {
                     name: "赤兔踏阵",
-                    meta: "SP 28 · 先手突袭",
+                    meta: "先手突袭",
                     desc: "人马合一疾驰破阵，大幅提升下回合暴击率。",
                     icon: art::TEX_FX_SWIFT,
                     sp_cost: 28,
                 },
                 SkillEntry {
                     name: "鬼神降临",
-                    meta: "SP 30 · 狂气强化",
+                    meta: "狂气强化",
                     desc: "大幅强化武力与贯通，震慑周围敌将。",
                     icon: art::TEX_FX_THUNDER,
                     sp_cost: 30,
@@ -355,66 +355,58 @@ fn default_roster() -> [HeroProfile; 4] {
             equips: [
                 EquipEntry {
                     name: "朱雀白羽扇",
-                    meta: "智力 +32 · 雷火 +25%",
                     desc: "轻摇即可引动风雷奇门的传世羽扇。",
                     icon: art::TEX_FX_THUNDER,
-                    str_bonus: 6,
-                    leadership_bonus: 0,
-                    agi_bonus: 10,
+                    bonuses: [6, 0, 32, 10, 0],
+                    sp_discount: 0,
                 },
                 EquipEntry {
                     name: "八阵玄玉令",
-                    meta: "统帅 +24 · SP 消耗 -15%",
                     desc: "刻有天地风云四阵的玄玉军令。",
                     icon: art::TEX_FX_GUARD,
-                    str_bonus: 4,
-                    leadership_bonus: 0,
-                    agi_bonus: 8,
+                    bonuses: [4, 24, 0, 8, 0],
+                    sp_discount: 15,
                 },
                 EquipEntry {
                     name: "七星续命灯",
-                    meta: "智力 +28 · 治疗 +30%",
                     desc: "映照星宿轨迹的秘宝，维系全军生机。",
                     icon: art::TEX_FX_HEAL,
-                    str_bonus: 2,
-                    leadership_bonus: 0,
-                    agi_bonus: 6,
+                    bonuses: [2, 0, 28, 6, 0],
+                    sp_discount: 0,
                 },
                 EquipEntry {
                     name: "卧龙仙鹤氅",
-                    meta: "魅力 +20 · 策防 +28%",
                     desc: "水墨鹤纹法袍，免疫敌方奇谋干扰。",
                     icon: art::TEX_FX_SWIFT,
-                    str_bonus: 0,
-                    leadership_bonus: 0,
-                    agi_bonus: 14,
+                    bonuses: [0, 0, 0, 14, 20],
+                    sp_discount: 0,
                 },
             ],
             skills: [
                 SkillEntry {
                     name: "借东风 · 火烧赤壁",
-                    meta: "SP 56 · 全体火计",
+                    meta: "全体火计",
                     desc: "召唤东南狂风席卷火海，焚尽敌阵。",
                     icon: art::TEX_FX_FIRE,
                     sp_cost: 56,
                 },
                 SkillEntry {
                     name: "九天惊雷阵",
-                    meta: "SP 46 · 全体雷计",
+                    meta: "全体雷计",
                     desc: "八卦阵眼引落九霄天雷，破除一切护盾。",
                     icon: art::TEX_FX_THUNDER,
                     sp_cost: 46,
                 },
                 SkillEntry {
                     name: "八阵图 · 固守",
-                    meta: "SP 34 · 全军护壁",
+                    meta: "全军护壁",
                     desc: "展开奇门石阵，为全体附加高额减伤屏障。",
                     icon: art::TEX_FX_GUARD,
                     sp_cost: 34,
                 },
                 SkillEntry {
                     name: "青囊回春策",
-                    meta: "SP 30 · 全体治愈",
+                    meta: "全体治愈",
                     desc: "调和阴阳五行，恢复全体武将气血并净化异常。",
                     icon: art::TEX_FX_HEAL,
                     sp_cost: 30,
@@ -448,66 +440,58 @@ fn default_roster() -> [HeroProfile; 4] {
             equips: [
                 EquipEntry {
                     name: "寒银双月刃",
-                    meta: "速度 +28 · 连击 +24%",
                     desc: "新月弧锋轻刃，随舞步连斩不绝。",
                     icon: art::TEX_FX_SWIFT,
-                    str_bonus: 18,
-                    leadership_bonus: 0,
-                    agi_bonus: 28,
+                    bonuses: [18, 0, 0, 28, 0],
+                    sp_discount: 0,
                 },
                 EquipEntry {
                     name: "绯红凤纹披帛",
-                    meta: "魅力 +24 · 闪避 +20%",
                     desc: "丝绸中织入天蚕银丝，刚柔并济。",
                     icon: art::TEX_FX_HEAL,
-                    str_bonus: 12,
-                    leadership_bonus: 0,
-                    agi_bonus: 22,
+                    bonuses: [12, 0, 0, 22, 24],
+                    sp_discount: 0,
                 },
                 EquipEntry {
                     name: "闭月金步摇",
-                    meta: "智力 +20 · 魅惑 +30%",
                     desc: "流苏微晃间动摇敌将心神。",
                     icon: art::TEX_FX_THUNDER,
-                    str_bonus: 8,
-                    leadership_bonus: 0,
-                    agi_bonus: 16,
+                    bonuses: [8, 0, 20, 16, 0],
+                    sp_discount: 0,
                 },
                 EquipEntry {
                     name: "惊鸿暗影匕",
-                    meta: "武力 +22 · 必杀 +25%",
                     desc: "藏于霓裳袖底的破甲短刃。",
                     icon: art::TEX_FX_PIERCE,
-                    str_bonus: 22,
-                    leadership_bonus: 0,
-                    agi_bonus: 20,
+                    bonuses: [22, 0, 0, 20, 0],
+                    sp_discount: 0,
                 },
             ],
             skills: [
                 SkillEntry {
                     name: "闭月连环舞",
-                    meta: "SP 42 · 全体加速",
+                    meta: "全体加速",
                     desc: "红绸翻飞鼓舞全军，大幅提升全队行动速度与暴击。",
                     icon: art::TEX_FX_SWIFT,
                     sp_cost: 42,
                 },
                 SkillEntry {
                     name: "弦月双影斩",
-                    meta: "SP 32 · 高频连斩",
+                    meta: "高频连斩",
                     desc: "疾步绕后施展双月四连斩，无视部分防御。",
                     icon: art::TEX_FX_PIERCE,
                     sp_cost: 32,
                 },
                 SkillEntry {
                     name: "芳华回春曲",
-                    meta: "SP 28 · 群体疗愈",
+                    meta: "群体疗愈",
                     desc: "清歌曼舞安抚军心，恢复全体大量气血。",
                     icon: art::TEX_FX_HEAL,
                     sp_cost: 28,
                 },
                 SkillEntry {
                     name: "倾城火凤袭",
-                    meta: "SP 44 · 绯焰爆发",
+                    meta: "绯焰爆发",
                     desc: "以披帛卷起炽热凤焰，灼伤并削弱敌方攻击。",
                     icon: art::TEX_FX_FIRE,
                     sp_cost: 44,
@@ -952,6 +936,10 @@ impl Showcase {
     }
 
     pub fn start_opening(&mut self) {
+        if self.tree.reduced_motion() {
+            self.enter_main_menu_settled();
+            return;
+        }
         self.projection_dirty = true;
         self.screen = Screen::Opening;
         self.opening_t = 0.0;
@@ -1062,17 +1050,18 @@ impl Showcase {
                 let hero = &mut self.roster[self.hero_idx];
                 hero.equipped_idx = self.sub_row_idx.min(3);
                 let eq = hero.equips[hero.equipped_idx];
-                self.sub_notice_text = format!("已装备【{}】（{}）！", eq.name, eq.meta);
+                self.sub_notice_text = format!("已装备【{}】（{}）！", eq.name, eq.description());
             }
             Screen::SubMenu(1) => {
                 let hero = &mut self.roster[self.hero_idx];
                 let sk = hero.skills[self.sub_row_idx.min(3)];
-                if hero.sp >= sk.sp_cost {
-                    hero.sp -= sk.sp_cost;
+                let cost = hero.equips[hero.equipped_idx].cost(sk);
+                if hero.sp >= cost {
+                    hero.sp -= cost;
                     self.skill_burst_t = 0.55;
                     self.sub_notice_text = format!(
                         "演武发动【{}】！消耗 SP {}（剩余 {}）",
-                        sk.name, sk.sp_cost, hero.sp
+                        sk.name, cost, hero.sp
                     );
                 } else {
                     self.skill_burst_t = 0.35;
@@ -1560,11 +1549,16 @@ impl Showcase {
                 let d_leadership = preview[1] - equipped_stats[1];
                 let d_agi = preview[3] - equipped_stats[3];
                 let hint = if self.sub_row_idx == hero.equipped_idx {
-                    format!("当前已装备：{}（{}）", sel_eq.name, sel_eq.meta)
+                    format!("当前已装备：{}（{}）", sel_eq.name, sel_eq.description())
                 } else {
                     format!(
-                        "换装预览：{}  |  武力 {:+}  ·  统帅 {:+}  ·  速度 {:+}",
-                        sel_eq.name, d_str, d_leadership, d_agi
+                        "换装预览：{}  |  武力 {:+}  ·  统帅 {:+}  ·  速度 {:+}  ·  智力 {:+}  ·  魅力 {:+}",
+                        sel_eq.name,
+                        d_str,
+                        d_leadership,
+                        d_agi,
+                        preview[2] - equipped_stats[2],
+                        preview[4] - equipped_stats[4]
                     )
                 };
                 let _ = self
@@ -1573,7 +1567,9 @@ impl Showcase {
                 for i in 0..4 {
                     let e = hero.equips[i];
                     let _ = self.store.set(self.paths.row_name[i], e.name.into());
-                    let _ = self.store.set(self.paths.row_meta[i], e.meta.into());
+                    let _ = self
+                        .store
+                        .set(self.paths.row_meta[i], e.description().as_str().into());
                     let _ = self.store.set(self.paths.row_desc[i], e.desc.into());
                     let _ = self
                         .store
@@ -1590,14 +1586,24 @@ impl Showcase {
             }
             1 => {
                 let sk = hero.skills[self.sub_row_idx.min(3)];
-                let hint = format!("战法预览：{}（{}）", sk.name, sk.meta);
+                let hint = format!(
+                    "战法预览：{}（{}）",
+                    sk.name,
+                    hero.equips[hero.equipped_idx].skill_label(sk)
+                );
                 let _ = self
                     .store
                     .set(self.paths.stat_delta_hint, hint.as_str().into());
                 for i in 0..4 {
                     let s = hero.skills[i];
                     let _ = self.store.set(self.paths.row_name[i], s.name.into());
-                    let _ = self.store.set(self.paths.row_meta[i], s.meta.into());
+                    let _ = self.store.set(
+                        self.paths.row_meta[i],
+                        hero.equips[hero.equipped_idx]
+                            .skill_label(s)
+                            .as_str()
+                            .into(),
+                    );
                     let _ = self.store.set(self.paths.row_desc[i], s.desc.into());
                     let _ = self
                         .store
@@ -2098,6 +2104,37 @@ mod tests {
     }
 
     #[test]
+    fn reduced_motion_reopens_settled_and_equipment_discount_matches_the_debit() -> Result<()> {
+        let mut app = Showcase::new()?;
+        app.tree.set_reduced_motion(true);
+        for _ in 0..2 {
+            app.enter_overworld();
+            app.start_opening();
+            assert!(app.screen == Screen::MainMenu);
+        }
+        app.select_hero(2);
+        app.open_subscreen(0);
+        app.select_sub_row(1);
+        app.confirm_subscreen();
+        app.open_subscreen(1);
+        app.select_sub_row(0);
+        let hero = &app.roster[2];
+        let equipment = hero.equips[hero.equipped_idx];
+        let skill = hero.skills[0];
+        let cost = (skill.sp_cost * 85 + 50) / 100;
+        assert!(equipment.description().contains("15%"));
+        assert!(
+            equipment
+                .skill_label(skill)
+                .starts_with(&format!("SP {cost} ·"))
+        );
+        let before = hero.sp;
+        app.confirm_subscreen();
+        assert_eq!(app.roster[2].sp, before - cost);
+        Ok(())
+    }
+
+    #[test]
     fn equipment_preview_matches_the_applied_stats() -> Result<()> {
         let mut showcase = Showcase::new()?;
         showcase.open_subscreen(0);
@@ -2171,7 +2208,11 @@ mod tests {
                     let skill = hero.skills[1];
                     (
                         [hero.skills[0].name, skill.name],
-                        format!("战法预览：{}（{}）", skill.name, skill.meta),
+                        format!(
+                            "战法预览：{}（{}）",
+                            skill.name,
+                            hero.equips[hero.equipped_idx].skill_label(skill)
+                        ),
                         initial_sp - skill.sp_cost,
                         [2; 4],
                     )

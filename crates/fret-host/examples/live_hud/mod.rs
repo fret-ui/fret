@@ -1,6 +1,7 @@
 mod acceptance;
 mod gpu;
 mod hud;
+mod reload;
 mod sources;
 mod window;
 
@@ -100,17 +101,16 @@ fn initial_blueprint(
 }
 
 struct Live {
-    hud: Hud,
+    hud: Box<Hud>,
     gpu: Gpu,
-    assets: FsAssetProvider,
-    sources: BlueprintSources,
-    atlas_bytes: AssetBytes,
-    pending: Changes,
+    worker: reload::Worker,
 }
 
 impl Live {
     fn new(mut gpu: Gpu, root: &Path, wake: impl Fn() + Send + 'static) -> Result<Self> {
-        let mut assets = FsAssetProvider::with_atomic_save_wakeup(root, wake)?;
+        let (signal, requests) = reload::Signal::new();
+        let notifier = signal.clone();
+        let mut assets = FsAssetProvider::with_atomic_save_wakeup(root, move || notifier.notify())?;
         let text = hud::fonts(&mut assets)?;
         let (sprite, page) = hud::atlas(&mut assets)?;
         let atlas_bytes = hud::read_asset(&mut assets, page.image.as_str())?;
@@ -119,109 +119,21 @@ impl Live {
         let view = gpu.prepare_page(page, atlas_bytes.clone(), sprite.frame)?;
         let (material, glow) = gpu.install_shader(shader);
         gpu.install_page(sprite.texture, view)?;
-        let mut hud = Hud::new(blueprint, text, material, sprite)?;
+        let mut hud = Box::new(Hud::new(blueprint, text, material, sprite)?);
         hud.set_material(material, glow);
-        Ok(Self {
-            hud,
-            gpu,
+        let source = reload::Source {
             assets,
             sources,
             atlas_bytes,
             pending: Changes::default(),
-        })
+            limit: gpu.device.limits().max_texture_dimension_2d,
+        };
+        let worker = reload::Worker::spawn(source, signal, requests, wake)?;
+        Ok(Self { hud, gpu, worker })
     }
 
     fn reload(&mut self) -> Result<Option<Reload>> {
-        let start = Instant::now();
-        let changes = self.assets.poll_changes();
-        for error in changes.errors {
-            eprintln!("Asset watcher: {error}");
-        }
-        if changes.changed.is_empty() {
-            return Ok(None);
-        }
-        for uri in changes.changed {
-            let blueprint = self.sources.contains(&uri);
-            self.pending.blueprint |= blueprint;
-            match uri.as_str() {
-                SHADER => self.pending.shader = true,
-                name if FONT_FILES.contains(&name) => self.pending.fonts = true,
-                name if name.starts_with(RESOURCE_DIR) => self.pending.atlas = true,
-                _ => {}
-            }
-        }
-
-        if !(self.pending.blueprint
-            || self.pending.shader
-            || self.pending.fonts
-            || self.pending.atlas)
-        {
-            return Ok(None);
-        }
-
-        let atlas = if self.pending.atlas {
-            let (sprite, page) = hud::atlas(&mut self.assets)?;
-            let bytes = hud::read_asset(&mut self.assets, page.image.as_str())?;
-            let view = self.gpu.prepare_page(page, bytes.clone(), sprite.frame)?;
-            Some((sprite, view, bytes))
-        } else {
-            None
-        };
-        let source_start = Instant::now();
-        let blueprint = if self.pending.blueprint {
-            let atlas_bytes = atlas
-                .as_ref()
-                .map_or(&self.atlas_bytes, |(_, _, bytes)| bytes);
-            let Some(blueprint) = self
-                .sources
-                .load(&mut HudAssets(&mut self.assets), Some(atlas_bytes))?
-            else {
-                return Ok(None);
-            };
-            Some(blueprint)
-        } else {
-            None
-        };
-        let source_time = source_start.elapsed();
-        let shader = self
-            .pending
-            .shader
-            .then(|| self.gpu.prepare_shader(&mut self.assets))
-            .transpose()?;
-        let fonts = self
-            .pending
-            .fonts
-            .then(|| hud::fonts(&mut self.assets))
-            .transpose()?;
-
-        // Patch validates before touching the tree. Publish prepared resources only after it succeeds.
-        let mount_start = Instant::now();
-        if let Some(blueprint) = blueprint {
-            self.hud.patch(blueprint, mount_start)?;
-            self.sources.commit(&mut self.assets);
-        }
-        let mount_time = mount_start.elapsed();
-        let shader = shader.map(|shader| {
-            let change = shader.change();
-            let (material, glow) = self.gpu.install_shader(shader);
-            self.hud.set_material(material, glow);
-            change
-        });
-        if let Some(fonts) = fonts {
-            self.hud.set_fonts(fonts);
-        }
-        if let Some((sprite, view, bytes)) = atlas {
-            self.gpu.install_page(sprite.texture, view)?;
-            self.hud.set_sprite(sprite);
-            self.atlas_bytes = bytes;
-        }
-        self.pending = Changes::default();
-        Ok(Some(Reload {
-            elapsed: start.elapsed(),
-            source_time,
-            mount_time,
-            shader,
-        }))
+        self.worker.publish(&mut self.hud, &mut self.gpu)
     }
 }
 

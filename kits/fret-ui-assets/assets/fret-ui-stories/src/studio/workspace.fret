@@ -92,6 +92,7 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
     let tile_height = max(72dp, 48dp + 1.4rem + 12dp)
     state position: studio::Vec3 = { x: 1.25, y: 0.0, z: -4.5 }
     state studio_exposure: Number? = default_exposure
+    state preview_query: String = ""
     state preview_open: Bool = false
     state preview_mesh: String = ""
     let preview_inventory: PreviewInventory = {
@@ -304,7 +305,12 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
                     }
                 }
                 if preview_open {
-                    PreviewInspector(inventory: preview_inventory, open <=> preview_open) {
+                    PreviewInspector(
+                        inventory: preview_inventory,
+                        windowed: preview_matches != null,
+                        open <=> preview_open,
+                        query <=> preview_query,
+                    ) {
                         on open => set preview_open = true
                         on dismiss => set preview_open = false
                         on search(query) => emit search_preview(query)

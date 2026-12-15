@@ -209,3 +209,52 @@ fn zero_binding_preserves_required_fills_cardinality_and_part_capabilities() {
         );
     }
 }
+
+#[test]
+fn one_positional_binder_already_depends_on_the_arity_of_an_external_slot() {
+    let rule = "positional_slot_fill_cross_package";
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text("library/fret.toml", "[package]\nname='fields'\nversion='1.0.0'\nrole='library'\n[exports]\n'.'='src/index.fret'\n");
+    fs.insert_text(
+        "library/src/index.fret",
+        "@fret(1)\nexport component Field() { row { slot editor(label: \"Active\") } }\n",
+    );
+    for (body, level, expected) in [
+        (
+            "(caption) { text(caption) }",
+            "warn",
+            Some(Severity::Warning),
+        ),
+        ("(caption) { text(caption) }", "deny", Some(Severity::Error)),
+        ("(caption) { text(caption) }", "allow", None),
+        ("(label: caption) { text(caption) }", "deny", None),
+        (
+            "(label: caption, relay: true) { text(caption) }",
+            "deny",
+            None,
+        ),
+        (" { frame }", "deny", None),
+    ] {
+        fs.insert_text("client/fret.toml", format!("[package]\nname='client'\nversion='1.0.0'\nrole='app'\nentry='main.fret'\n[dependencies]\nfields={{path='../library'}}\n[lints]\n{rule}='{level}'\n"));
+        fs.insert_text("client/main.fret", format!("@fret(1)\nimport {{ Field }} from \"fields\"\nexport component Main() {{ Field() {{ fill editor{body} }} }}\n"));
+        let out = compile_package(&fs, "client", None, &Default::default());
+        let lint = out.diagnostics.iter().find(|d| d.code == rule);
+        assert_eq!(
+            lint.map(|d| d.severity),
+            expected,
+            "{body}: {:?}",
+            out.diagnostics
+        );
+        assert_eq!(
+            out.fretb.is_none(),
+            expected == Some(Severity::Error),
+            "{body}: {:?}",
+            out.diagnostics
+        );
+    }
+    let local = compile(
+        "label: \"Active\"",
+        "Field() { fill editor(caption) { text(caption) } }",
+    );
+    assert!(local.diagnostics.is_empty(), "{:?}", local.diagnostics);
+}

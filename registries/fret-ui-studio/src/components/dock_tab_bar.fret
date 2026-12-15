@@ -139,25 +139,25 @@ export component DockTabBar(
                                             }
                                         }
                                         if tab.closable {
-                                            frame(
-                                                size: .fill,
-                                                key: "close",
-                                                align_x: .center,
-                                                align_y: .center,
-                                                skin: DockCloseSkin,
-                                                display: tab.dirty ? .none : .auto,
-                                                item_key: tab.id,
-                                                disabled: tab.disabled,
-                                                a11y_label: tab.close_label ?? f"Close {tab.label}",
-                                            )
-                                                as export part close: Skin<Paint>
+                                            frame(size: .fill, display: tab.dirty ? .none : .auto)
                                                 @visual_from(&dock_tab, .hover, .focused) {
                                                 when .hover || .focused { display: .auto }
-                                                Icon(
-                                                    glyph: $Icons.dock_close,
-                                                    size: 14dp,
-                                                    a11y: .decorative,
-                                                )
+                                                frame(
+                                                    size: .fill,
+                                                    key: "close",
+                                                    align_x: .center,
+                                                    align_y: .center,
+                                                    skin: DockCloseSkin,
+                                                    item_key: tab.id,
+                                                    disabled: tab.disabled,
+                                                    a11y_label: tab.close_label ?? f"Close {tab.label}",
+                                                ) as export part close: Skin<Paint> {
+                                                    Icon(
+                                                        glyph: $Icons.dock_close,
+                                                        size: 14dp,
+                                                        a11y: .decorative,
+                                                    )
+                                                }
                                             }
                                         }
                                     }

@@ -168,7 +168,7 @@ impl DeviceErrorState {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn install(self: &Arc<Self>, device: &wgpu::Device) {
+    pub fn install(self: &Arc<Self>, device: &wgpu::Device) {
         let uncaptured = Arc::clone(self);
         device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
             uncaptured.report_error(error.to_string());

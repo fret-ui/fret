@@ -49,7 +49,7 @@ export skin HudActionSurfaceSkin(high_contrast: Bool = false) {
     cursor: .default
     @transition(prop: .bg, duration: 80ms, curve: .ease_out)
     @transition(prop: .border_color, duration: 80ms, curve: .ease_out)
-    when .hover && !.disabled { border_color: $GameTokens.ink }
+    when .hover && !.selected && !.disabled { border_color: $GameTokens.ink }
     when .pressed && !.disabled {
         bg: $GameTokens.track
         @transition(prop: .bg, duration: 0ms, curve: .linear)

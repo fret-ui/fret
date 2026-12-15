@@ -119,6 +119,8 @@ fn set_str(store: &mut DataStore, name: &str, value: &str) {
 }
 
 fn seed_showcase_chrome(store: &mut DataStore) {
+    publish_preview_matches(store, STUDIO_PREVIEW_MATCHES, STUDIO_ASSETS, "");
+    publish_preview_matches(store, WORKSPACE_PREVIEW_MATCHES, WORKSPACE_ASSETS, "");
     let open = store.path(PALETTE_OPEN_PATH);
     let _ = store.set(open, UiValue::Bool(false));
     set_list(store, PALETTE_RESULTS_PATH, []);
@@ -127,6 +129,15 @@ fn seed_showcase_chrome(store: &mut DataStore) {
         store,
         "showcase.status",
         "Interactive showcase - click any control or switch view/theme/RTL",
+    );
+    set_str(
+        store,
+        "showcase.undo_shortcut",
+        if cfg!(target_os = "macos") {
+            "⌘Z"
+        } else {
+            "Ctrl+Z"
+        },
     );
     set_str(
         store,
@@ -406,11 +417,32 @@ impl GalleryTheme {
 const STUDIO_PREVIEW_MATCHES: &str = "studio.gallery.preview.matches";
 const WORKSPACE_PREVIEW_MATCHES: &str = "studio.workspace.preview.matches";
 
-fn preview_inventory(tree: &UiTree, root: NodeId) -> (&'static str, [(u64, &'static str); 2]) {
+type PreviewAssets = [(u64, &'static str); 2];
+const STUDIO_ASSETS: PreviewAssets = [(1, "Telescope"), (2, "Camera")];
+const WORKSPACE_ASSETS: PreviewAssets = [(1, "Stage"), (2, "Camera rig")];
+
+fn publish_preview_matches(store: &mut DataStore, path: &str, assets: PreviewAssets, query: &str) {
+    set_list(
+        store,
+        path,
+        assets
+            .into_iter()
+            .filter(|(_, label)| label.to_lowercase().contains(query))
+            .map(|(id, label)| {
+                record([
+                    ("id", id.into()),
+                    ("label", text(label)),
+                    ("disabled", false.into()),
+                ])
+            }),
+    );
+}
+
+fn preview_inventory(tree: &UiTree, root: NodeId) -> (&'static str, PreviewAssets) {
     if find_node_by_key(tree, root, "workspace-preview").is_some() {
-        (WORKSPACE_PREVIEW_MATCHES, [(1, "Stage"), (2, "Camera rig")])
+        (WORKSPACE_PREVIEW_MATCHES, WORKSPACE_ASSETS)
     } else {
-        (STUDIO_PREVIEW_MATCHES, [(1, "Telescope"), (2, "Camera")])
+        (STUDIO_PREVIEW_MATCHES, STUDIO_ASSETS)
     }
 }
 
@@ -458,6 +490,21 @@ fn sync_preview_results(
             .flatten()
             .map(|(id, label)| fret_base::TreeRow::new_typed(fret_base::RowKey::Uint(id), label)),
     )?;
+    // A parked template has no result to announce until the next projection.
+    if let Some(view) = controls.tree_view(control) {
+        for (key, row) in view.row_slots() {
+            if key.is_none() {
+                for item in row.live_nodes() {
+                    if tree
+                        .control_semantics(item)
+                        .is_some_and(|entry| entry.role == SemanticsRole::TreeItem)
+                    {
+                        tree.set_control_semantics(item, None);
+                    }
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -785,7 +832,7 @@ impl HostApp for GalleryApp {
             return true;
         }
         if matches!(event, InputEvent::KeyDown { stroke, .. }
-            if stroke.key == fret_core::KeyCode::Arrow(fret_core::NavDirection::Down) && !stroke.modifiers.shortcut())
+            if matches!(stroke.key, fret_core::KeyCode::Arrow(fret_core::NavDirection::Down | fret_core::NavDirection::Up) | fret_core::KeyCode::Home | fret_core::KeyCode::End | fret_core::KeyCode::Enter) && !stroke.modifiers.shortcut())
             && let Some(focused) = ui
                 .tree
                 .focused_for_seat(event.explicit_seat().unwrap_or(fret_core::SeatId::PRIMARY))
@@ -957,6 +1004,13 @@ impl HostApp for GalleryApp {
                 continue;
             }
             match name.as_str() {
+                "studio.gallery.tint.save" | "studio.gallery.tint.channel" => {
+                    if let Some(tint) = self.gallery_tints.get_mut(&id)
+                        && let Err(error) = tint.update(ui, payload.as_ref())
+                    {
+                        self.status = error.to_string();
+                    }
+                }
                 "studio.gallery.tint.open" => {
                     let mut open = || -> Result<()> {
                         let tint = self
@@ -986,20 +1040,7 @@ impl HostApp for GalleryApp {
                 "studio.gallery.preview.search" | "studio.workspace.preview.search" => {
                     let query = arg.trim().to_lowercase();
                     let (path, assets) = preview_inventory(&ui.tree, ui.root);
-                    set_list(
-                        &mut ui.store,
-                        path,
-                        assets
-                            .into_iter()
-                            .filter(|(_, label)| label.to_lowercase().contains(&query))
-                            .map(|(id, label)| {
-                                record([
-                                    ("id", id.into()),
-                                    ("label", text(label)),
-                                    ("disabled", false.into()),
-                                ])
-                            }),
-                    );
+                    publish_preview_matches(&mut ui.store, path, assets, &query);
                 }
                 story if story.starts_with(OPEN_STORY) => {
                     if let Some(&target) = self.story_surfaces.get(story) {
@@ -1422,7 +1463,6 @@ fn story_surface(story: &stories::Story) -> Result<Box<HostedSurface>> {
     story.seed(&mut store)?;
     if story.header.id == "studio.gallery" {
         store.path("studio.gallery.tint");
-        store.path(STUDIO_PREVIEW_MATCHES);
     }
     Ok(new_gallery_surface(store))
 }
@@ -1606,6 +1646,8 @@ import {{ AppTokens, dark as app_dark, light as app_light, high_contrast as app_
 import {{ GalleryCommandPalette }} from "@fret_ui/stories/app/_command_palette.fret"
 import {{ ShowcaseBar, current_theme }} from "./chrome.fret"
 
+extern readonly catalog_shortcut: String? = "showcase.palette_shortcut"
+
 action open_story(String) = "showcase.open_story"
 
 skin StoryCardSkin {{
@@ -1656,7 +1698,7 @@ export component CatalogShowcase() {{
                         selectable: false,
                     )
                     text(
-                        "Browse every App, Studio, and Game HUD story directly, or press Ctrl+K anywhere for the command palette.",
+                        f"Browse every App, Studio, and Game HUD story directly, or press {{catalog_shortcut ?? "Ctrl+Shift+P"}} anywhere for the command palette.",
                         color: $AppTokens.text.secondary,
                         selectable: false,
                     )
@@ -2755,6 +2797,18 @@ mod tests {
                 .contains(SemanticsFlags::INVALID)
         );
         use fret_core::semantics::{SemanticActionRequest, SemanticsActions};
+        let saved_count = |gallery: &HeadlessGallery| {
+            let mount = &gallery.app.mounts[&id];
+            mount
+                .live_nodes()
+                .filter(|&node| mount.part(node) == Some("saved_swatch"))
+                .count()
+        };
+        let before = saved_count(&gallery);
+        let save = by_label(&ui, "Save swatch")?;
+        click_node(&mut gallery, id, &mut ui, save, SCREEN)?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        assert_eq!(saved_count(&gallery), before + 1, "{}", gallery.app.status);
         let saturation = verification::by_role_label(&ui, SemanticsRole::SpinButton, "Saturation")?;
         let request = SemanticActionRequest::new(
             &ui.tree,
@@ -2823,6 +2877,35 @@ mod tests {
         step_headless(&mut gallery, id, &mut ui, SCREEN)?;
         verification::descendant_with_label(&ui, panel, "Telescope")?;
         verification::descendant_with_label(&ui, panel, "Camera")?;
+        let results = verification::required(&ui, "asset_picker_results")?;
+        for (key, label) in [
+            (KeyCode::Home, "Telescope"),
+            (KeyCode::Arrow(fret_core::NavDirection::Down), "Camera"),
+            (KeyCode::Arrow(fret_core::NavDirection::Up), "Telescope"),
+            (KeyCode::End, "Camera"),
+        ] {
+            assert!(press_key(&mut gallery, id, &mut ui, key).consumed);
+            step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+            let current = ui
+                .tree
+                .semantic_node(results)
+                .and_then(|node| node.active_descendant)
+                .ok_or("no active preview result")?;
+            assert_eq!(
+                ui.tree
+                    .semantic_node(current)
+                    .as_ref()
+                    .and_then(|node| node.label.as_deref()),
+                Some(label)
+            );
+        }
+        assert!(press_key(&mut gallery, id, &mut ui, KeyCode::Escape).consumed);
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        assert!(!ui.tree.eligibility(panel).is_painted());
+        click_node(&mut gallery, id, &mut ui, choose, SCREEN)?;
+        step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+        let search = verification::by_role_label(&ui, SemanticsRole::TextInput, "Search assets")?;
+        assert!(ui.tree.set_focus_in(ui.root, search));
         replace_text(&mut gallery, id, &mut ui, search, "cam")?;
         step_headless(&mut gallery, id, &mut ui, SCREEN)?;
         assert!(

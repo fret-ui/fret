@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod driver_core;
+pub mod native;
 pub mod surface;
 
 pub use driver_core::{

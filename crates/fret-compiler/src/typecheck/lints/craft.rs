@@ -18,7 +18,7 @@ use super::{
     AstNode, Expr, K, Lints, Source, SyntaxNode, ast, dot, is_true, key, literal, name,
     sizing::inline_property, skins, ungroup,
 };
-use guards::{CHECKED, CONTRAST, DISABLED, Guard, HOVER, RTL, SELECTED};
+use guards::{CHECKED, CONTRAST, DISABLED, Guard, HOVER, PRESSED, RTL, SELECTED};
 
 fn constant_loop_key(expr: &Expr) -> bool {
     let Some(expr) = ungroup(expr.clone()) else {
@@ -250,6 +250,7 @@ struct Rule {
     key: String,
     value: Expr,
     guard: Guard,
+    scope: usize,
 }
 
 impl Rule {
@@ -314,6 +315,7 @@ fn rules(
                     key,
                     value,
                     guard: guard.clone(),
+                    scope,
                 });
             }
         },
@@ -362,6 +364,35 @@ fn fixed_extent(value: &Expr, accepts_number: bool) -> bool {
 
 impl Lints<'_, '_> {
     pub(super) fn semantic_props(&mut self, component: &ast::Component) {
+        // Wrapped controllers can publish their declared ports without an authored emit.
+        if component.wraps().is_none()
+            && self
+                .manifest
+                .lints
+                .effective_level("unemitted_component_event")
+                != Some(LintLevel::Allow)
+        {
+            let emitted: BTreeSet<_> = component
+                .syntax()
+                .descendants()
+                .filter_map(ast::EmitOp::cast)
+                .filter_map(|op| op.action().map(name))
+                .map(|action| action.strip_prefix("self::").unwrap_or(&action).to_owned())
+                .collect();
+            for event in component
+                .items()
+                .filter_map(|item| ast::Event::cast(item.syntax().clone()))
+            {
+                let event_name = crate::typecheck::decl_name(event.syntax());
+                if !emitted.contains(&event_name) {
+                    self.emit(
+                        "unemitted_component_event",
+                        event.syntax(),
+                        format!("`{event_name}` is never emitted by this component"),
+                    );
+                }
+            }
+        }
         const RULE: &str = "string_semantic_prop";
         if self.manifest.lints.effective_level(RULE) == Some(LintLevel::Allow)
             || component
@@ -688,6 +719,29 @@ impl Lints<'_, '_> {
 
     fn craft_node(&mut self, node: &ast::Node) {
         let tag = node.name().map(name);
+        let popup = super::has_directive(node, fret_syntax::BuiltinDirective::AnchorTo)
+            || matches!(
+                tag.as_deref(),
+                Some("popup" | "popover" | "dialog" | "Popup" | "Popover" | "Dialog")
+            )
+            || inline_property(node, &["role", "layer"])
+                .and_then(|value| dot(&value))
+                .is_some_and(|role| {
+                    matches!(
+                        role.as_str(),
+                        "dialog" | "alertdialog" | "popover" | "popup"
+                    )
+                });
+        if popup
+            && let Some(width) = inline_property(node, &["w"])
+            && fixed_extent(&width, false)
+        {
+            self.emit(
+                "unbounded_popup_width",
+                width.syntax(),
+                "bound the popup with w: clamp(0dp, preferred, 100vw)",
+            );
+        }
         if tag.as_deref() == Some("tree_view")
             && let Some(value) =
                 inline_property(node, &["row_height"]).filter(|value| fixed_extent(value, true))
@@ -744,7 +798,12 @@ impl Lints<'_, '_> {
             .manifest
             .lints
             .effective_level("hover_overrides_selection_state")
-            != Some(LintLevel::Allow);
+            != Some(LintLevel::Allow)
+            || self
+                .manifest
+                .lints
+                .effective_level("pressed_shadowed_by_selection")
+                != Some(LintLevel::Allow);
         let mut flips = false;
         if check_icon {
             for rule in inline.iter().filter(|rule| rule.icon_flip()) {
@@ -756,7 +815,13 @@ impl Lints<'_, '_> {
                 flips = true;
             }
         }
-        if !check_icon && (!check_hover || !inline.iter().any(|rule| rule.guard.requires(HOVER))) {
+        if !check_icon
+            && (!check_hover
+                || !inline
+                    .iter()
+                    .any(|rule| rule.guard.requires(HOVER | SELECTED | CHECKED))
+                    && inline_property(node, &["skin"]).is_none())
+        {
             return;
         }
         let variants = super::sizing::inline_property(node, &["skin"]).map_or_else(
@@ -795,36 +860,74 @@ impl Lints<'_, '_> {
     }
 
     fn hover_rules(&mut self, rules: &[Rule], skin: &[Rule], reported: &mut BTreeSet<u32>) {
-        let mut earlier: Vec<_> = skin
-            .iter()
-            .filter(|rule| rule.selection())
-            .flat_map(|rule| {
-                rule.paint()
-                    .into_iter()
-                    .map(|(target, value)| (&rule.guard, target, value))
-            })
-            .collect();
-        for rule in rules {
-            if rule.guard.requires(HOVER) {
-                let overridden = rule.paint().iter().find_map(|(target, value)| {
-                    earlier.iter().find_map(|(guard, previous, prior_value)| {
-                        (previous.overlaps(target)
-                            && prior_value.syntax().text().trim() != value.syntax().text().trim())
-                        .then(|| guard.overridden_selection(&rule.guard))
-                        .flatten()
-                    })
-                });
-                if let Some(state) = overridden
-                    && reported.insert(rule.site.range().start)
-                {
-                    self.emit("hover_overrides_selection_state", &rule.site, format!("hover overwrites `{}` on .{state}; add `!.{state}` or write a specific hover rule for the selected state", rule.key));
+        let ordered: Vec<_> = skin.iter().chain(rules).collect();
+        for (i, rule) in ordered.iter().enumerate() {
+            let hover = rule.guard.requires(HOVER);
+            let selection = rule.selection() && !rule.guard.requires(PRESSED);
+            if !hover && !selection {
+                continue;
+            }
+            for earlier in ordered.iter().take(i) {
+                if i < skin.len() && earlier.scope == rule.scope {
+                    continue;
                 }
-            } else if rule.selection() {
-                earlier.extend(
-                    rule.paint()
-                        .into_iter()
-                        .map(|(target, value)| (&rule.guard, target, value)),
-                );
+                let hover_last = hover
+                    && earlier.selection()
+                    && earlier.guard.overridden_selection(&rule.guard).is_some();
+                let selection_last = selection
+                    && earlier.guard.requires(HOVER)
+                    && !earlier.guard.requires(SELECTED | CHECKED | PRESSED);
+                let code = if hover_last || selection_last {
+                    "hover_overrides_selection_state"
+                } else if selection && earlier.guard.requires(PRESSED) {
+                    "pressed_shadowed_by_selection"
+                } else {
+                    continue;
+                };
+                let Some(overlap) = earlier.guard.and(&rule.guard) else {
+                    continue;
+                };
+                if overlap.is_empty() {
+                    continue;
+                }
+                for (target, value) in rule.paint() {
+                    for (previous, prior) in earlier.paint() {
+                        if !previous.overlaps(&target)
+                            || prior.syntax().text().trim() == value.syntax().text().trim()
+                        {
+                            continue;
+                        }
+                        // Every affected physical edge must have a winning intersection rule.
+                        let affected = match (&target, &previous) {
+                            (Paint::BorderColor(a), Paint::BorderColor(b)) => a & b,
+                            _ => 1,
+                        };
+                        let missing = (0..8).any(|bit| {
+                            let mask = 1 << bit;
+                            if affected & mask == 0 {
+                                return false;
+                            }
+                            let covering: Vec<_> = ordered
+                                .iter()
+                                .skip(i + 1)
+                                .filter(|later| {
+                                    later.paint().iter().any(|(paint, _)| match paint {
+                                        Paint::BorderColor(edges) => {
+                                            matches!(target, Paint::BorderColor(_))
+                                                && edges & mask != 0
+                                        }
+                                        _ => paint == &target,
+                                    })
+                                })
+                                .map(|later| later.guard.clone())
+                                .collect();
+                            !overlap.is_covered_by(&covering)
+                        });
+                        if missing && reported.insert(rule.site.range().start) {
+                            self.emit(code,&rule.site, format!("`{}` masks earlier feedback. Add an intersection rule after both states or exclude the overlapping state",rule.key));
+                        }
+                    }
+                }
             }
         }
     }
