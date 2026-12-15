@@ -729,6 +729,7 @@ impl GraphController {
 
     /// Publishes an authoritative snapshot after topology edits or external document changes.
     /// A live gesture is retired before the new geometry becomes visible.
+    /// Use [`Self::replace_snapshot_with_tree`] when routing through a `UiTree`.
     pub fn replace_snapshot<S: TransactionSink<GraphTransaction> + ?Sized>(
         &mut self,
         snapshot: GraphSnapshot,
@@ -750,7 +751,8 @@ impl GraphController {
 
     /// Delivers phased intents to the same sink throughout a captured gesture.
     /// A successful move keeps its proposed layout. The host publishes assigned edge keys,
-    /// canonical values, and topology changes with [`Self::replace_snapshot`].
+    /// canonical values, and topology changes with [`Self::replace_snapshot`] or
+    /// [`Self::replace_snapshot_with_tree`].
     pub fn handle_input<S: TransactionSink<GraphTransaction> + ?Sized>(
         &mut self,
         input: GraphInput,
@@ -794,7 +796,24 @@ impl GraphController {
             } => default_slop.touch,
             _ => default_slop.mouse,
         };
-        self.handle_input_with_slop(KeyboardOwner { device, seat }, input, slop, validator, sink)
+        let starts_pointer = matches!(
+            input,
+            GraphInput::Press { .. } | GraphInput::Reconnect { .. }
+        );
+        let result = self.handle_input_with_slop(
+            KeyboardOwner { device, seat },
+            input,
+            slop,
+            validator,
+            sink,
+        );
+        if starts_pointer
+            && matches!(result, Ok(true))
+            && let Some(capture) = &mut self.routed_capture
+        {
+            capture.retired = true;
+        }
+        result
     }
 
     fn handle_input_with_slop<S: TransactionSink<GraphTransaction> + ?Sized>(

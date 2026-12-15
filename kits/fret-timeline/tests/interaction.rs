@@ -1,14 +1,17 @@
 use fret_canvas::{BezierCurve, CurveKeyId, TangentMode, TangentSide};
 use fret_core::{
-    EditPhase, KeyCode, Modifiers, NavDirection, SeatId, TransactionId, TransactionSink,
+    EditPhase, InputDeviceId, InputEvent, KeyCode, Modifiers, NavDirection, NodeId, NodeKind,
+    NodeStyle, PointerButton, PointerId, SeatId, TransactionId, TransactionSink, UiTree,
+    input::{PointerPhase, PointerRoute},
+    layout::{LayoutPass, Length, ViewportMetrics},
 };
 use fret_render::Rect;
 use fret_timeline::{
     CurveSegment, CurveTangentMode, EventKey, FrameRate, KeyId, ScaleHandle, TimeAxisTransform,
     TimeSnapMode, TimelineCancel, TimelineCommandError, TimelineController, TimelineDirection,
     TimelineEdit, TimelineError, TimelineKeyInput, TimelineKeyOutcome, TimelineMode, TimelinePane,
-    TimelineSelectId, TimelineSnapshot, TimelineTrack, TimelineTransaction, TrackId,
-    ValueAxisTransform, ValueSnapMode,
+    TimelinePointerOutcome, TimelineSelectId, TimelineSnapshot, TimelineTrack, TimelineTransaction,
+    TrackId, ValueAxisTransform, ValueSnapMode,
 };
 
 const PANE: Rect = Rect::new(0.0, 0.0, 800.0, 120.0);
@@ -107,15 +110,7 @@ fn position(model: &TimelineSnapshot, track: TrackId, key: impl Into<KeyId>) -> 
         .unwrap()
 }
 
-#[test]
-fn routed_scrub_checks_the_pointer_lease_before_moving_or_finishing() {
-    use fret_core::{
-        InputDeviceId, NodeKind, NodeStyle, PointerButton, PointerId, UiTree,
-        input::{PointerPhase, PointerRoute},
-        layout::{LayoutPass, Length, ViewportMetrics},
-    };
-    use fret_timeline::TimelinePointerOutcome;
-
+fn routed_pane() -> (UiTree, NodeId) {
     let mut tree = UiTree::new();
     let pane = tree.spawn(
         NodeKind::Box,
@@ -128,14 +123,19 @@ fn routed_scrub_checks_the_pointer_lease_before_moving_or_finishing() {
         PANE.width,
         PANE.height,
     ])));
+    (tree, pane)
+}
+
+#[test]
+fn routed_scrub_checks_the_pointer_lease_before_moving_or_finishing() {
+    let (mut tree, pane) = routed_pane();
     let mut timeline = TimelineController::new(snapshot().0);
     let mouse = PointerId::Mouse;
     let button = PointerButton::Primary;
     let down = PointerPhase::Down(button).at(mouse, [100.0, 20.0]);
     let response = tree.dispatch(pane, down.clone(), Default::default());
     assert_eq!(response.target, Some(pane));
-    let press = PointerRoute::new(pane, response.seat, response.pointer_device, &down)
-        .with_target(response.target);
+    let press = PointerRoute::from_response(pane, &down, &response);
     let begin = timeline
         .begin_pointer_gesture(&mut tree, pane, press, |timeline, seat| {
             timeline.begin_scrub_for_seat(seat, 100.0)
@@ -149,8 +149,7 @@ fn routed_scrub_checks_the_pointer_lease_before_moving_or_finishing() {
         TimelinePointerOutcome::Ignored
     );
     let response = tree.dispatch(pane, movement.clone(), Default::default());
-    let route = PointerRoute::new(pane, response.seat, response.pointer_device, &movement)
-        .with_target(response.target);
+    let route = PointerRoute::from_response(pane, &movement, &response);
     let TimelinePointerOutcome::Move { id, point } =
         timeline.handle_pointer_route(&mut tree, route, None)
     else {
@@ -165,19 +164,198 @@ fn routed_scrub_checks_the_pointer_lease_before_moving_or_finishing() {
         2.5
     );
 
-    let capture = tree.pointer_capture(mouse);
-    let token = tree.controller_capture_token_for_device(InputDeviceId::DEFAULT, mouse);
     let up = PointerPhase::Up(button).at(mouse, [250.0, 20.0]);
     let response = tree.dispatch(pane, up.clone(), Default::default());
-    let route = PointerRoute::new(pane, response.seat, response.pointer_device, &up)
-        .with_target(response.target)
-        .with_capture_before(token, None);
+    let route = PointerRoute::from_response(pane, &up, &response);
     assert_eq!(
-        timeline.handle_pointer_route(&mut tree, route, capture),
+        timeline.handle_pointer_route(&mut tree, route, response.released_pointer_capture()),
         TimelinePointerOutcome::Release { id, point }
     );
     assert_eq!(timeline.commit_scrub(id).unwrap().phase, EditPhase::Commit);
     assert!(tree.pointer_capture(mouse).is_none());
+}
+
+#[test]
+fn routed_scrub_ignores_stale_terminations_and_continues_outside_the_window() {
+    use fret_core::input::{InputRoutingVerdict, PhysicalSequenceId, PointerSequenceKey};
+
+    let (mut tree, pane) = routed_pane();
+    let mut timeline = TimelineController::new(snapshot().0);
+    let id = PointerId::Mouse;
+    let button = PointerButton::Primary;
+    let [old, live] = [1, 2].map(|serial| PointerSequenceKey {
+        device: InputDeviceId::DEFAULT,
+        pointer: id,
+        button,
+        sequence: PhysicalSequenceId(serial),
+    });
+    let down = PointerPhase::Down(button).at(id, [100.0, 20.0]);
+    let dispatch = |tree: &mut UiTree, event: &InputEvent, sequence| {
+        tree.dispatch_with_pointer_sequence(
+            pane,
+            event.clone(),
+            Default::default(),
+            Default::default(),
+            sequence,
+        )
+    };
+    let route =
+        |tree: &mut UiTree, timeline: &mut TimelineController, event: InputEvent, sequence| {
+            let response = dispatch(tree, &event, sequence);
+            let outcome = timeline.handle_pointer_route(
+                tree,
+                PointerRoute::from_response(pane, &event, &response),
+                response.released_pointer_capture(),
+            );
+            (outcome, response)
+        };
+    let start = |tree: &mut UiTree, timeline: &mut TimelineController, sequence| {
+        let response = dispatch(tree, &down, sequence);
+        timeline
+            .begin_pointer_gesture(
+                tree,
+                pane,
+                PointerRoute::from_response(pane, &down, &response),
+                |timeline, seat| timeline.begin_scrub_for_seat(seat, 100.0),
+            )
+            .unwrap()
+    };
+    let first = start(&mut tree, &mut timeline, old);
+    assert!(
+        matches!(route(&mut tree, &mut timeline, InputEvent::PointerCancel { id }, old).0,
+        TimelinePointerOutcome::Cancelled(TimelineCancel::Scrub(cancel)) if cancel.id == first.id)
+    );
+
+    let second = start(&mut tree, &mut timeline, live);
+    let token = tree.controller_capture_token(id).unwrap();
+    for event in [
+        PointerPhase::Up(button).at(id, [100.0, 20.0]),
+        InputEvent::PointerCancel { id },
+    ] {
+        let (outcome, response) = route(&mut tree, &mut timeline, event, old);
+        assert_eq!(outcome, TimelinePointerOutcome::Ignored);
+        assert!(response.suppressed);
+        assert_eq!(response.verdict, InputRoutingVerdict::CleanupOnly);
+        assert_eq!(tree.controller_capture_token(id), Some(token));
+        assert_eq!(timeline.active_transaction(), Some(second.id));
+    }
+    assert_eq!(
+        route(
+            &mut tree,
+            &mut timeline,
+            InputEvent::PointerLeave { id },
+            live
+        )
+        .0,
+        TimelinePointerOutcome::Ignored
+    );
+    assert_eq!(tree.controller_capture_token(id), Some(token));
+    let outside = [820.0, 20.0];
+    assert_eq!(
+        route(
+            &mut tree,
+            &mut timeline,
+            PointerPhase::Move([720.0, 0.0]).at(id, outside),
+            live
+        )
+        .0,
+        TimelinePointerOutcome::Move {
+            id: second.id,
+            point: outside
+        }
+    );
+    let moved = timeline.scrub_to(second.id, f64::from(outside[0])).unwrap();
+    assert!(moved.time_secs > second.time_secs);
+    assert_eq!(
+        route(
+            &mut tree,
+            &mut timeline,
+            PointerPhase::Up(button).at(id, outside),
+            live
+        )
+        .0,
+        TimelinePointerOutcome::Release {
+            id: second.id,
+            point: outside
+        }
+    );
+    assert_eq!(
+        timeline.commit_scrub(second.id).unwrap().time_secs,
+        moved.time_secs
+    );
+    assert!(tree.pointer_capture(id).is_none());
+}
+
+#[test]
+fn read_only_pointer_key_drag_preserves_selection_and_seat_cursors() {
+    use fret_core::{PseudoState, behaviors::Interaction};
+
+    let (mut tree, pane) = routed_pane();
+    let (snapshot, [first, second, anchor]) = snapshot();
+    let mut timeline = TimelineController::new(snapshot);
+    let [first, second, anchor] =
+        [first, second, anchor].map(|key| TimelineSelectId::Key(NUMERIC, key.into()));
+    let primary = SeatId::PRIMARY;
+    assert!(timeline.select(primary, first, Modifiers::default()));
+    assert!(timeline.select(
+        SECONDARY,
+        second,
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        }
+    ));
+    let cursors =
+        [primary, SECONDARY].map(|seat| timeline.selection().cursor(seat).cloned().unwrap());
+
+    tree.set_pseudo_state(pane, PseudoState::READ_ONLY, true);
+    assert!(tree.can_interact_for_seat(pane, primary, pane, Interaction::Pointer));
+    assert!(!tree.can_interact_for_seat(pane, primary, pane, Interaction::Edit));
+    let id = PointerId::Mouse;
+    let down = PointerPhase::Down(PointerButton::Primary).at(id, [100.0, 20.0]);
+    let response = tree.dispatch(pane, down.clone(), Default::default());
+    assert_eq!(response.target, Some(pane));
+    let press = PointerRoute::from_response(pane, &down, &response);
+    let begin = |timeline: &mut TimelineController, seat| {
+        timeline.begin_key_drag_for_seat(seat, anchor, 100.0)
+    };
+    assert_eq!(
+        timeline.begin_pointer_gesture(&mut tree, pane, press, begin),
+        Err(TimelineError::Uneditable)
+    );
+    assert!(timeline.active_transaction().is_none());
+    assert!(tree.controller_capture_token(id).is_none());
+    assert_eq!(timeline.selection().len(), 2);
+    assert!(timeline.selection().contains(&first));
+    assert!(timeline.selection().contains(&second));
+    for (seat, cursor) in [primary, SECONDARY].into_iter().zip(&cursors) {
+        assert_eq!(timeline.selection().cursor(seat), Some(cursor));
+    }
+
+    let scrub = timeline
+        .begin_pointer_gesture(&mut tree, pane, press, |timeline, seat| {
+            timeline.begin_scrub_for_seat(seat, 100.0)
+        })
+        .unwrap();
+    assert!(
+        matches!(timeline.cancel_pointer_gesture(&mut tree), Some(TimelineCancel::Scrub(cancel)) if cancel.id == scrub.id)
+    );
+    let _ = tree.dispatch(pane, InputEvent::PointerCancel { id }, Default::default());
+
+    tree.set_pseudo_state(pane, PseudoState::READ_ONLY, false);
+    let response = tree.dispatch(pane, down.clone(), Default::default());
+    let press = PointerRoute::from_response(pane, &down, &response);
+    let edit = timeline
+        .begin_pointer_gesture(&mut tree, pane, press, begin)
+        .unwrap();
+    assert_eq!(timeline.active_transaction(), Some(edit));
+    assert_eq!(timeline.selection().len(), 1);
+    assert!(timeline.selection().contains(&anchor));
+    assert!(timeline.drag_keys(edit, [150.0, 20.0]));
+    assert_eq!(
+        timeline.cancel_pointer_gesture(&mut tree),
+        Some(TimelineCancel::Edit(edit))
+    );
 }
 
 #[test]

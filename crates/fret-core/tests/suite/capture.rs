@@ -428,7 +428,6 @@ fn slop_drag_capture_promotes_on_owned_motion_and_releases_on_termination() {
         },
         InputEvent::WindowFocus(false),
         InputEvent::PointerCancel { id: pointer },
-        InputEvent::PointerLeave { id: pointer },
         PointerPhase::Up(button).at(pointer, [30.0, 10.0]),
     ] {
         let mut tree = UiTree::new();
@@ -443,6 +442,8 @@ fn slop_drag_capture_promotes_on_owned_motion_and_releases_on_termination() {
         let _ = tree.dispatch(root, down.clone(), Default::default());
         let lease =
             PointerLease::new(&tree, PointerRoute::new(root, seat, device, &down), target).unwrap();
+        let leave = InputEvent::PointerLeave { id: pointer };
+        assert!(lease.matches_cancel(PointerRoute::new(root, seat, device, &leave)));
         let mut drag = SlopDragLease::new(&tree, lease, anchor);
         assert_eq!(drag.slop(), 12.0);
         let at_threshold = PointerPhase::Move([12.0, 0.0]).at(pointer, [22.0, 10.0]);
@@ -472,6 +473,14 @@ fn slop_drag_capture_promotes_on_owned_motion_and_releases_on_termination() {
         assert!(!drag.update(
             &mut tree,
             PointerRoute::new(root, seat, device, &ime_escape).with_composing(true)
+        ));
+        assert!(drag.is_active());
+        assert_eq!(tree.controller_capture_token(pointer), Some(token));
+
+        let response = tree.dispatch(root, leave.clone(), Default::default());
+        assert!(!drag.update(
+            &mut tree,
+            PointerRoute::from_response(root, &leave, &response)
         ));
         assert!(drag.is_active());
         assert_eq!(tree.controller_capture_token(pointer), Some(token));

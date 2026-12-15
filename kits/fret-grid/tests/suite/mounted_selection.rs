@@ -3,7 +3,7 @@ use fret_core::{
     ActiveInputDevice, EditMode, EditPhase, InputDeviceId, InputEvent, KeyCode, KeyStroke,
     Modifiers, NavDirection, NodeId, PathId, PointerButton, PointerDispatchOptions, PointerId,
     SeatId, UiAction, UiTree, UiValue,
-    input::PointerPhase,
+    input::{PointerPhase, PointerSequenceKey},
     layout::{LayoutPass, ViewportMetrics},
     semantics::{SemanticActionRequest, SemanticsActions, SemanticsFlags},
 };
@@ -106,6 +106,21 @@ export component Main() {{
         fixture
     }
 
+    fn with_bound_marquee() -> Self {
+        let mut fixture = Self::new(
+            "multiple: true,\nselection <=> picked",
+            UiValue::List([UiValue::U64(1)].into()),
+        );
+        let grid = fixture.grids.get_mut(fixture.node).unwrap();
+        grid.set_drag_payload_mapper(|_| None);
+        grid.sync_nodes(&mut fixture.tree, fixture.node, &[], |_, _| {})
+            .unwrap();
+        fixture
+            .tree
+            .layout(LayoutPass::new(ViewportMetrics::new([120.0, 24.0])));
+        fixture
+    }
+
     fn sync(&mut self) {
         let delta = self.mount.take_delta(&mut self.store);
         let errors = self.grids.apply_delta_with_store(
@@ -141,12 +156,31 @@ export component Main() {{
                 ..Default::default()
             },
         );
+        self.route(&event, &mut response)
+    }
+
+    fn send_sequence(
+        &mut self,
+        event: InputEvent,
+        sequence: PointerSequenceKey,
+    ) -> (bool, fret_core::InputResponse) {
+        let mut response = self.tree.dispatch_with_pointer_sequence(
+            self.mount.root(),
+            event.clone(),
+            Default::default(),
+            Default::default(),
+            sequence,
+        );
+        (self.route(&event, &mut response), response)
+    }
+
+    fn route(&mut self, event: &InputEvent, response: &mut fret_core::InputResponse) -> bool {
         self.grids.handle_selection_input(
             &mut self.tree,
             &mut self.store,
             self.node,
-            &event,
-            &mut response,
+            event,
+            response,
         )
     }
 
@@ -898,20 +932,10 @@ fn bound_pointer_marquee_cancels_without_a_host_write() {
 }
 
 #[test]
-fn pointer_marquee_survives_ctrl_escape_and_ime_escape() {
+fn pointer_marquee_survives_non_cancelling_escape_and_ime_cancel() {
     use fret_core::{FocusMode, NodeKind, NodeStyle, PseudoState, text::TextEditConfig};
 
-    let mut fixture = MountedGrid::new(
-        "multiple: true,\nselection <=> picked",
-        UiValue::List([UiValue::U64(1)].into()),
-    );
-    let grid = fixture.grids.get_mut(fixture.node).unwrap();
-    grid.set_drag_payload_mapper(|_| None);
-    grid.sync_nodes(&mut fixture.tree, fixture.node, &[], |_, _| {})
-        .unwrap();
-    fixture
-        .tree
-        .layout(LayoutPass::new(ViewportMetrics::new([120.0, 24.0])));
+    let mut fixture = MountedGrid::with_bound_marquee();
     let target = fixture
         .grids
         .get(fixture.node)
@@ -923,7 +947,7 @@ fn pointer_marquee_survives_ctrl_escape_and_ime_escape() {
     fixture.send(PointerPhase::Down(primary).at(mouse, [42.0, 2.0]));
     assert!(fixture.send(PointerPhase::Move([40.0, 20.0]).at(mouse, [82.0, 22.0])));
     let capture = fixture.tree.pointer_capture(mouse).unwrap();
-    let escape = |ctrl| InputEvent::KeyDown {
+    let escape = |ctrl, repeat| InputEvent::KeyDown {
         stroke: KeyStroke::logical(
             KeyCode::Escape,
             Modifiers {
@@ -931,9 +955,10 @@ fn pointer_marquee_survives_ctrl_escape_and_ime_escape() {
                 ..Modifiers::default()
             },
         ),
-        repeat: false,
+        repeat,
     };
-    assert!(!fixture.send(escape(true)));
+    assert!(!fixture.send(escape(true, false)));
+    assert!(!fixture.send(escape(false, true)));
     assert_eq!(fixture.tree.pointer_capture(mouse), Some(capture));
     assert!(
         fixture
@@ -955,38 +980,41 @@ fn pointer_marquee_survives_ctrl_escape_and_ime_escape() {
         .tree
         .set_text_input(editor, Some(TextEditConfig::default()));
     assert!(fixture.tree.set_focus_in(surface, editor));
-    assert!(
-        fixture
+    for event in [
+        escape(false, false),
+        InputEvent::Cancel {
+            device: ActiveInputDevice::Gamepad,
+            seat: SeatId::PRIMARY,
+        },
+    ] {
+        assert!(
+            fixture
+                .tree
+                .dispatch(
+                    surface,
+                    InputEvent::ImePreedit {
+                        text: "あ".into(),
+                        selection_utf16: None,
+                    },
+                    Default::default(),
+                )
+                .consumed
+        );
+        assert!(fixture.tree.marked_range_utf16(editor).is_some());
+        let mut response = fixture
             .tree
-            .dispatch(
-                surface,
-                InputEvent::ImePreedit {
-                    text: "あ".into(),
-                    selection_utf16: None
-                },
-                Default::default()
-            )
-            .consumed
-    );
-    let event = escape(false);
-    let mut response = fixture
-        .tree
-        .dispatch(surface, event.clone(), Default::default());
-    assert!(response.ime_owned);
-    assert!(!fixture.grids.handle_selection_input(
-        &mut fixture.tree,
-        &mut fixture.store,
-        fixture.node,
-        &event,
-        &mut response
-    ));
-    assert_eq!(fixture.tree.pointer_capture(mouse), Some(capture));
-    assert!(
-        fixture
-            .tree
-            .pseudo_state(target)
-            .contains(PseudoState::SELECTED)
-    );
+            .dispatch(surface, event.clone(), Default::default());
+        assert!(response.ime_owned);
+        assert!(fixture.tree.marked_range_utf16(editor).is_none());
+        assert!(!fixture.route(&event, &mut response));
+        assert_eq!(fixture.tree.pointer_capture(mouse), Some(capture));
+        assert!(
+            fixture
+                .tree
+                .pseudo_state(target)
+                .contains(PseudoState::SELECTED)
+        );
+    }
     assert!(fixture.publish().is_empty());
 
     assert!(fixture.send(PointerPhase::Up(primary).at(mouse, [82.0, 22.0])));
@@ -995,4 +1023,98 @@ fn pointer_marquee_survives_ctrl_escape_and_ime_escape() {
         if matches!(&begin.action, UiAction::SetPath { phase: EditPhase::Begin, .. })
             && matches!(&commit.action, UiAction::SetPath { phase: EditPhase::Commit, .. })));
     assert!(fixture.tree.pointer_capture(mouse).is_none());
+}
+
+#[test]
+fn bound_marquee_does_not_commit_after_a_capture_round_trip() {
+    let mut fixture = MountedGrid::with_bound_marquee();
+    let id = PointerId::Mouse;
+    let button = PointerButton::Primary;
+    let start = [42.0, 2.0];
+    let end = [82.0, 22.0];
+    assert!(!fixture.send(PointerPhase::Down(button).at(id, start)));
+    assert!(fixture.send(PointerPhase::Move([40.0, 20.0]).at(id, end)));
+    let capture = fixture.tree.pointer_capture(id).unwrap();
+    let token = fixture.tree.controller_capture_token(id).unwrap();
+
+    assert!(fixture.tree.transfer_pointer_capture(id, fixture.node));
+    assert!(fixture.tree.transfer_pointer_capture(id, capture.target));
+    assert_ne!(fixture.tree.controller_capture_token(id), Some(token));
+    let event = PointerPhase::Up(button).at(id, end);
+    let mut response =
+        fixture
+            .tree
+            .dispatch(fixture.mount.root(), event.clone(), Default::default());
+    assert_eq!(response.target, Some(capture.target));
+    assert!(fixture.route(&event, &mut response));
+    assert!(fixture.tree.pointer_capture(id).is_none());
+    assert!(fixture.tree.kind(capture.target).is_none());
+    assert!(fixture.publish().is_empty());
+    fixture.assert_selection(&[RowKey::Uint(1)]);
+}
+
+#[test]
+fn bound_marquee_ignores_stale_terminations_and_continues_outside_the_window() {
+    use fret_core::input::{InputRoutingVerdict, PhysicalSequenceId};
+
+    let mut fixture = MountedGrid::with_bound_marquee();
+    let id = PointerId::Mouse;
+    let button = PointerButton::Primary;
+    let [old, live] = [1, 2].map(|serial| PointerSequenceKey {
+        device: InputDeviceId::DEFAULT,
+        pointer: id,
+        button,
+        sequence: PhysicalSequenceId(serial),
+    });
+    let down = PointerPhase::Down(button).at(id, [42.0, 2.0]);
+    assert!(!fixture.send_sequence(down.clone(), old).0);
+    assert!(
+        !fixture
+            .send_sequence(InputEvent::PointerCancel { id }, old)
+            .0
+    );
+    assert!(!fixture.send_sequence(down, live).0);
+    assert!(
+        fixture
+            .send_sequence(PointerPhase::Move([40.0, 20.0]).at(id, [82.0, 22.0]), live)
+            .0,
+    );
+    let capture = fixture.tree.pointer_capture(id).unwrap();
+    let token = fixture.tree.controller_capture_token(id).unwrap();
+    for event in [
+        PointerPhase::Up(button).at(id, [82.0, 22.0]),
+        InputEvent::PointerCancel { id },
+    ] {
+        let (handled, response) = fixture.send_sequence(event, old);
+        assert!(!handled);
+        assert!(response.suppressed);
+        assert_eq!(response.verdict, InputRoutingVerdict::CleanupOnly);
+        assert_eq!(fixture.tree.pointer_capture(id), Some(capture));
+        assert_eq!(fixture.tree.controller_capture_token(id), Some(token));
+        assert!(fixture.publish().is_empty());
+    }
+
+    assert!(
+        !fixture
+            .send_sequence(InputEvent::PointerLeave { id }, live)
+            .0
+    );
+    assert_eq!(fixture.tree.controller_capture_token(id), Some(token));
+    let outside = [150.0, 40.0];
+    assert!(
+        fixture
+            .send_sequence(PointerPhase::Move([68.0, 18.0]).at(id, outside), live)
+            .0,
+    );
+    assert!(
+        fixture
+            .send_sequence(PointerPhase::Up(button).at(id, outside), live)
+            .0
+    );
+    assert!(fixture.tree.pointer_capture(id).is_none());
+    assert!(fixture.tree.kind(capture.target).is_none());
+    let actions = fixture.publish();
+    assert!(matches!(actions.as_slice(), [begin, commit]
+        if matches!(&begin.action, UiAction::SetPath { phase: EditPhase::Begin, .. })
+            && matches!(&commit.action, UiAction::SetPath { phase: EditPhase::Commit, .. })));
 }

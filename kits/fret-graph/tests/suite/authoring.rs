@@ -1,12 +1,16 @@
 use fret_core::{
-    EditPhase, InputDeviceId, KeyCode, Modifiers, NavDirection, PointerButton, PointerId, SeatId,
-    TransactionSink,
+    EditPhase, InputDeviceId, InputEvent, InputResponse, KeyCode, KeyStroke, Modifiers,
+    NavDirection, NodeId, NodeKind, NodeStyle, PointerButton, PointerId, SeatId, TransactionSink,
+    UiTree,
+    input::{PointerPhase, PointerRoute, PointerSequenceKey},
+    layout::{LayoutPass, Length, ViewportMetrics},
 };
 use fret_graph::{
     ConnectionRejectReason, EdgeDraft, EdgeId, GraphConfig, GraphController, GraphEdge, GraphEdit,
-    GraphGroup, GraphInput, GraphNode, GraphNodeId, GraphPoint, GraphSelectId, GraphSnapshot,
-    GraphTransaction, GraphValidator, GroupId, PortDirection, PortId, PortRef, PortSide, PortSlot,
-    PortSpec, ResizeHandle, ResizeTarget, SelectionTool, SnapConfig, geometry::world_to_screen,
+    GraphGroup, GraphInput, GraphNode, GraphNodeId, GraphPoint, GraphPointerOptions, GraphSelectId,
+    GraphSnapshot, GraphTransaction, GraphValidator, GroupId, PortDirection, PortId, PortRef,
+    PortSide, PortSlot, PortSpec, ResizeHandle, ResizeTarget, SelectionTool, SnapConfig,
+    geometry::world_to_screen,
 };
 use fret_render::Rect;
 
@@ -170,17 +174,7 @@ fn assert_phases(host: &Host, phases: &[EditPhase]) {
     );
 }
 
-#[test]
-fn routed_graph_drag_uses_tree_slop_and_commits_through_its_capture() {
-    use fret_core::{
-        InputEvent, KeyStroke, NodeKind, NodeStyle, UiTree,
-        input::{GestureSlop, PointerPhase, PointerRoute},
-        layout::{LayoutPass, Length, ViewportMetrics},
-    };
-    use fret_graph::GraphPointerOptions;
-
-    let mut graph = wiring(false);
-    let mut host = Host::default();
+fn routed_canvas() -> (UiTree, NodeId) {
     let mut tree = UiTree::new();
     let canvas = tree.spawn(
         NodeKind::Box,
@@ -193,6 +187,44 @@ fn routed_graph_drag_uses_tree_slop_and_commits_through_its_capture() {
         PANE.width,
         PANE.height,
     ])));
+    (tree, canvas)
+}
+
+fn send_routed(
+    tree: &mut UiTree,
+    canvas: NodeId,
+    graph: &mut GraphController,
+    host: &mut Host,
+    event: InputEvent,
+    sequence: Option<PointerSequenceKey>,
+) -> (bool, InputResponse) {
+    let response = if let Some(sequence) = sequence {
+        tree.dispatch_with_pointer_sequence(
+            canvas,
+            event.clone(),
+            Default::default(),
+            Default::default(),
+            sequence,
+        )
+    } else {
+        tree.dispatch(canvas, event.clone(), Default::default())
+    };
+    let mut options = GraphPointerOptions::default();
+    options.capture_before = response.released_pointer_capture();
+    let route = PointerRoute::from_response(canvas, &event, &response);
+    let handled = graph
+        .handle_pointer_route(tree, canvas, route, options, &Wires, host)
+        .unwrap();
+    (handled, response)
+}
+
+#[test]
+fn routed_graph_drag_uses_tree_slop_and_commits_through_its_capture() {
+    use fret_core::input::GestureSlop;
+
+    let mut graph = wiring(false);
+    let mut host = Host::default();
+    let (mut tree, canvas) = routed_canvas();
     tree.set_gesture_slop(GestureSlop {
         mouse: 12.0,
         touch: 24.0,
@@ -201,20 +233,12 @@ fn routed_graph_drag_uses_tree_slop_and_commits_through_its_capture() {
     let mouse = PointerId::Mouse;
     let button = PointerButton::Primary;
     let mut send = |graph: &mut GraphController, host: &mut Host, event: InputEvent| {
-        let mut options = GraphPointerOptions::default();
-        options.capture_before = tree.pointer_capture(mouse);
-        let token = tree.controller_capture_token_for_device(InputDeviceId::DEFAULT, mouse);
-        let response = tree.dispatch(canvas, event.clone(), Default::default());
-        if matches!(event, InputEvent::PointerDown { .. }) {
+        let down = matches!(event, InputEvent::PointerDown { .. });
+        let (handled, response) = send_routed(&mut tree, canvas, graph, host, event, None);
+        if down {
             assert_eq!(response.target, Some(canvas));
         }
-        let route = PointerRoute::new(canvas, response.seat, response.pointer_device, &event)
-            .with_target(response.target)
-            .with_capture_before(token, None)
-            .with_composing(response.ime_owned);
-        graph
-            .handle_pointer_route(&mut tree, canvas, route, options, &Wires, host)
-            .unwrap()
+        handled
     };
     assert!(send(
         &mut graph,
@@ -258,6 +282,145 @@ fn routed_graph_drag_uses_tree_slop_and_commits_through_its_capture() {
     );
     assert!(!graph.cancel_routed_gesture(&mut tree, &mut host).unwrap());
     assert!(tree.pointer_capture(mouse).is_none());
+}
+
+#[test]
+fn routed_node_drag_ignores_stale_terminations_and_continues_outside_the_window() {
+    use fret_core::input::{InputRoutingVerdict, PhysicalSequenceId};
+
+    let mut graph = wiring(false);
+    let mut host = Host::default();
+    let (mut tree, canvas) = routed_canvas();
+    let id = PointerId::Mouse;
+    let button = PointerButton::Primary;
+    let [old, live] = [1, 2].map(|serial| PointerSequenceKey {
+        device: InputDeviceId::DEFAULT,
+        pointer: id,
+        button,
+        sequence: PhysicalSequenceId(serial),
+    });
+    let down = PointerPhase::Down(button).at(id, [40.0, 55.0]);
+    let mut send = |event, sequence| {
+        let (handled, response) = send_routed(
+            &mut tree,
+            canvas,
+            &mut graph,
+            &mut host,
+            event,
+            Some(sequence),
+        );
+        (handled, response, tree.controller_capture_token(id))
+    };
+    assert!(send(down.clone(), old).0);
+    assert!(send(InputEvent::PointerCancel { id }, old).0);
+    assert!(send(down, live).0);
+    let (handled, _, token) = send(PointerPhase::Move([20.0, 0.0]).at(id, [60.0, 55.0]), live);
+    assert!(handled && token.is_some());
+    for event in [
+        PointerPhase::Up(button).at(id, [60.0, 55.0]),
+        InputEvent::PointerCancel { id },
+    ] {
+        let (handled, response, captured) = send(event, old);
+        assert!(!handled);
+        assert!(response.suppressed);
+        assert_eq!(response.verdict, InputRoutingVerdict::CleanupOnly);
+        assert_eq!(captured, token);
+    }
+
+    let (handled, _, captured) = send(InputEvent::PointerLeave { id }, live);
+    assert!(!handled);
+    assert_eq!(captured, token);
+    let outside = [420.0, 55.0];
+    assert!(send(PointerPhase::Move([360.0, 0.0]).at(id, outside), live).0);
+    let (handled, _, captured) = send(PointerPhase::Up(button).at(id, outside), live);
+    assert!(handled && captured.is_none());
+    assert_eq!(graph.snapshot().node(A).unwrap().position, [400.0, 40.0]);
+    assert_phases(
+        &host,
+        &[
+            EditPhase::Begin,
+            EditPhase::Live,
+            EditPhase::Live,
+            EditPhase::Commit,
+        ],
+    );
+}
+
+#[test]
+fn replacing_a_routed_snapshot_releases_capture_even_if_cancellation_is_rejected() {
+    for reject in [None, Some(EditPhase::Cancel)] {
+        let mut graph = wiring(false);
+        let mut host = Host {
+            reject,
+            ..Default::default()
+        };
+        let (mut tree, canvas) = routed_canvas();
+        let id = PointerId::Mouse;
+        let button = PointerButton::Primary;
+        for event in [
+            PointerPhase::Down(button).at(id, [40.0, 55.0]),
+            PointerPhase::Move([20.0, 0.0]).at(id, [60.0, 55.0]),
+        ] {
+            assert!(send_routed(&mut tree, canvas, &mut graph, &mut host, event, None).0);
+        }
+        assert_eq!(tree.pointer_capture(id).unwrap().target, canvas);
+        let replacement = GraphSnapshot::new([card(A, [90.0, 60.0])], [], []).unwrap();
+        let result = graph.replace_snapshot_with_tree(&mut tree, replacement, &mut host);
+        assert_eq!(result, reject.map_or(Ok(()), |_| Err("veto")));
+        assert_eq!(graph.snapshot().node(A).unwrap().position, [90.0, 60.0]);
+        assert!(tree.pointer_capture(id).is_none());
+        assert!(!graph.cancel_routed_gesture(&mut tree, &mut host).unwrap());
+        assert_phases(
+            &host,
+            &[EditPhase::Begin, EditPhase::Live, EditPhase::Cancel],
+        );
+    }
+}
+
+#[test]
+fn stale_routed_capture_cleanup_preserves_a_newer_keyboard_edit() {
+    for frame_tick in [false, true] {
+        let mut graph = wiring(false);
+        let mut host = Host::default();
+        let (mut tree, canvas) = routed_canvas();
+        let id = PointerId::Mouse;
+        let button = PointerButton::Primary;
+        for event in [
+            PointerPhase::Down(button).at(id, [40.0, 55.0]),
+            PointerPhase::Move([20.0, 0.0]).at(id, [60.0, 55.0]),
+        ] {
+            assert!(send_routed(&mut tree, canvas, &mut graph, &mut host, event, None).0);
+        }
+        let replacement = GraphSnapshot::new([card(A, [90.0, 60.0])], [], []).unwrap();
+        graph.replace_snapshot(replacement, &mut host).unwrap();
+        assert_phases(
+            &host,
+            &[EditPhase::Begin, EditPhase::Live, EditPhase::Cancel],
+        );
+        assert_eq!(tree.pointer_capture(id).unwrap().target, canvas);
+
+        host.phases.clear();
+        let right = KeyCode::Arrow(NavDirection::Right);
+        send(&mut graph, &mut host, key(right.clone(), false, true));
+        if frame_tick {
+            assert!(
+                !graph
+                    .advance_routed_auto_pan(&mut tree, 0.01, &Wires, &mut host)
+                    .unwrap()
+            );
+        } else {
+            let movement = PointerPhase::Move([10.0, 0.0]).at(id, [70.0, 55.0]);
+            assert!(!send_routed(&mut tree, canvas, &mut graph, &mut host, movement, None).0);
+        }
+        assert!(tree.pointer_capture(id).is_none());
+        assert_phases(&host, &[EditPhase::Begin, EditPhase::Live]);
+        send(&mut graph, &mut host, key(right, false, false));
+        assert_phases(
+            &host,
+            &[EditPhase::Begin, EditPhase::Live, EditPhase::Commit],
+        );
+        assert_eq!(graph.snapshot().node(A).unwrap().position, [100.0, 60.0]);
+    }
 }
 
 #[test]

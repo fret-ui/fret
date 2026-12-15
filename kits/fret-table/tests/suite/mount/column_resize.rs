@@ -59,6 +59,113 @@ fn table_resize_tracks_the_device_even_with_another_mouse_press() {
 }
 
 #[test]
+fn resize_rolls_back_when_capture_returns_with_a_different_token() {
+    let mut ui = Fixture::new();
+    set_columns(ui.tables.get_mut(ui.id).unwrap(), [("name", 40.0)]);
+    layout(&mut ui.tree, [240.0, 120.0]);
+    let bounds = ui.tree.bounds(ui.divider).unwrap();
+    let [x, y] = [bounds.x + 2.0, bounds.y + 2.0];
+    let id = PointerId::Mouse;
+    let button = PointerButton::Primary;
+    assert!(
+        ui.resize_input(PointerPhase::Down(button).at(id, [x, y]), true)
+            .consumed
+    );
+    assert!(
+        ui.resize_input(PointerPhase::Move([20.0, 0.0]).at(id, [x + 20.0, y]), false)
+            .consumed
+    );
+    assert_eq!(ui.column_width("name"), 60.0);
+
+    let token = ui.tree.controller_capture_token(id).unwrap();
+    assert!(ui.tree.transfer_pointer_capture(id, ui.id));
+    assert!(ui.tree.transfer_pointer_capture(id, ui.divider));
+    let rotated = ui.tree.controller_capture_token(id).unwrap();
+    assert_ne!(rotated, token);
+
+    let response = ui.resize_input(PointerPhase::Up(button).at(id, [x + 30.0, y]), false);
+    assert_eq!(response.target, Some(ui.divider));
+    assert_eq!(ui.column_width("name"), 40.0);
+    assert!(ui.tree.pointer_capture(id).is_none());
+}
+
+#[test]
+fn resize_ignores_stale_terminations_and_continues_outside_the_window() {
+    use fret_core::input::{InputRoutingVerdict, PhysicalSequenceId, PointerSequenceKey};
+
+    let mut ui = Fixture::new();
+    set_columns(ui.tables.get_mut(ui.id).unwrap(), [("name", 40.0)]);
+    layout(&mut ui.tree, [240.0, 120.0]);
+    let bounds = ui.tree.bounds(ui.divider).unwrap();
+    let [x, y] = [bounds.x + 2.0, bounds.y + 2.0];
+    let id = PointerId::Mouse;
+    let button = PointerButton::Primary;
+    let [old, live] = [1, 2].map(|serial| PointerSequenceKey {
+        device: InputDeviceId::DEFAULT,
+        pointer: id,
+        button,
+        sequence: PhysicalSequenceId(serial),
+    });
+    let mut send = |event: InputEvent, sequence| {
+        let mut response = ui.tree.dispatch_with_pointer_sequence(
+            ui.mounted.root(),
+            event.clone(),
+            Default::default(),
+            Default::default(),
+            sequence,
+        );
+        let start = matches!(event, InputEvent::PointerDown { .. });
+        let handled = ui.tables.get_mut(ui.id).unwrap().handle_resize_input(
+            &mut ui.tree,
+            start.then_some((ui.divider, "name")),
+            &event,
+            &mut response,
+        );
+        (
+            handled,
+            response,
+            ui.column_width("name"),
+            ui.tree.controller_capture_token(id),
+        )
+    };
+
+    assert!(send(PointerPhase::Down(button).at(id, [x, y]), old).0);
+    assert!(send(InputEvent::PointerCancel { id }, old).0);
+    assert!(send(PointerPhase::Down(button).at(id, [x, y]), live).0);
+    let (handled, _, width, token) =
+        send(PointerPhase::Move([20.0, 0.0]).at(id, [x + 20.0, y]), live);
+    assert!(handled && token.is_some());
+    assert_eq!(width, 60.0);
+
+    for end in [
+        PointerPhase::Up(button).at(id, [x, y]),
+        InputEvent::PointerCancel { id },
+    ] {
+        let (handled, response, width, capture) = send(end, old);
+        assert!(response.suppressed);
+        assert_eq!(response.verdict, InputRoutingVerdict::CleanupOnly);
+        assert!(!handled);
+        assert_eq!(width, 60.0);
+        assert_eq!(capture, token);
+    }
+    let (handled, _, width, capture) = send(InputEvent::PointerLeave { id }, live);
+    assert!(!handled);
+    assert_eq!(width, 60.0);
+    assert_eq!(capture, token);
+    let outside = x + 260.0;
+    let (handled, _, width, capture) =
+        send(PointerPhase::Move([240.0, 0.0]).at(id, [outside, y]), live);
+    assert!(handled);
+    assert_eq!(width, 300.0);
+    assert_eq!(capture, token);
+    let (handled, _, width, capture) =
+        send(PointerPhase::Up(button).at(id, [outside + 10.0, y]), live);
+    assert!(handled);
+    assert_eq!(width, 310.0);
+    assert!(capture.is_none());
+}
+
+#[test]
 fn host_column_updates_retire_a_resize_without_restoring_the_old_width() {
     for update_specification in [true, false] {
         for terminal_release in [true, false] {

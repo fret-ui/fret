@@ -4,8 +4,8 @@ use super::{
     ButtonPress, ButtonState, Capture, CaptureIntercept, CaptureMode, ChangeReason, CueTrigger,
     GestureSlop, HoverKey, HoverTracking, InputDeviceId, InputEvent, InputFilters, InputOrigin,
     InputPath, InputResponse, PhysicalSequenceId, PointerButton, PointerCapture, PointerId,
-    PointerInput, PointerLockCursor, PointerPhase, PointerSequenceKey, Press, RoutingReason,
-    ScrollDecision, ScrollPhase,
+    PointerInput, PointerLockCursor, PointerPhase, PointerSequenceKey, Press,
+    ReleasedPointerCapture, RoutingReason, ScrollDecision, ScrollPhase,
     arena::{
         ArenaCandidateId, CandidateState, GestureDelivery, GestureEvents, GestureId, GestureSpec,
         SequencePhase,
@@ -2216,13 +2216,15 @@ impl UiTree {
             }
         }
         response = response.with_route_policy(policy);
-        let press = releases
-            .then(|| {
-                self.set_capture_for(device, id, None)
-                    .and_then(|capture| capture.press)
-            })
-            .flatten()
-            .or(through_press);
+        let released = releases
+            .then(|| self.set_capture_for(device, id, None))
+            .flatten();
+        response.released_capture = released.map(|capture| ReleasedPointerCapture {
+            spec: capture.spec,
+            token: capture.token,
+            gesture: self.input.arena.active_id(capture.sequence_key()),
+        });
+        let press = released.and_then(|capture| capture.press).or(through_press);
         let touch = matches!(id, PointerId::Touch(_));
         let accepted_candidate = filters.hover == HoverTracking::Candidate && response.consumed;
         if accepted_candidate && !track_position {

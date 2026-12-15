@@ -66,7 +66,9 @@ impl GraphController {
         }
         if pressed && *key == KeyCode::Escape {
             if modifiers.shortcut()
-                || self.routed_capture.is_some()
+                || self
+                    .routed_capture
+                    .is_some_and(|capture| capture.owns_gesture(self))
                 || self
                     .drag
                     .as_ref()

@@ -221,10 +221,11 @@ impl BaseRuntime {
 
     pub(super) fn route_menu_bar_press(&mut self, input: &mut RoutedInput<'_>) -> Option<bool> {
         if !matches!(input.event, InputEvent::PointerUp { .. }) {
+            let route = input.pointer_route();
             self.menus.menu_bar_presses.retain(|_, press| {
-                if !press.lease.matches_cancel(input.pointer_route())
-                    && press.holds_capture(input.tree)
-                {
+                let left = matches!(input.event, InputEvent::PointerLeave { .. })
+                    && press.lease.matches_input(route);
+                if !left && !press.lease.matches_cancel(route) && press.holds_capture(input.tree) {
                     true
                 } else {
                     press.lease.release(input.tree);
