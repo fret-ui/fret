@@ -2882,6 +2882,22 @@ impl UiTree {
         })
     }
 
+    pub(super) fn held_press_sequence(
+        &self,
+        surface: NodeId,
+        device: InputDeviceId,
+        pointer: PointerId,
+        button: PointerButton,
+    ) -> Option<PhysicalSequenceId> {
+        self.input.buttons.iter().find_map(|press| {
+            (press.device == device
+                && press.key == (pointer, button)
+                && press.surface == Some(surface)
+                && press.state != ButtonState::AwaitRelease)
+                .then_some(press.sequence?)
+        })
+    }
+
     pub(super) fn is_dispatched_sequence(&self, sequence: &super::arena::PointerSequence) -> bool {
         let key = sequence.key;
         self.dispatched_press_key(sequence.surface, key.device, key.pointer, key.button)

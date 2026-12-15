@@ -198,7 +198,7 @@ impl BaseRuntime {
                     && held.contains(&contact)
                     && let Some(presentation) = presentation
                 {
-                    if !press.lease.transfer_capture(tree, content) {
+                    if !press.lease.transfer_or_reclaim_pointer(tree, content, true) {
                         press.lease.release(tree);
                         return false;
                     }

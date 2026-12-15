@@ -345,22 +345,12 @@ impl BaseRuntime {
                                 && press.armed
                                 && press.holds_capture(tree)
                         })
-                        && let Some(mut press) = self.menus.menu_bar_presses.remove(&gesture)
                     {
-                        // Move the capture before closing the panel that owns it.
-                        if tree.semantics_id(target.trigger) == target.trigger_identity
-                            && let Some(id) = self.menu_trigger_owner(tree, target.trigger)
-                            && self.menu_trigger_enabled(tree, id, target.trigger)
-                            && press.lease.transfer_capture(tree, target.trigger)
-                        {
-                            press.menu = id;
-                            press.trigger = target.trigger;
-                            press.identity = target.trigger_identity;
-                            press.panel = None;
-                            handoff = Some((contact, press));
-                        } else {
-                            press.lease.release(tree);
-                        }
+                        handoff = self
+                            .menus
+                            .menu_bar_presses
+                            .remove(&gesture)
+                            .map(|press| (contact, press));
                     }
                 }
                 true
@@ -401,8 +391,18 @@ impl BaseRuntime {
                     target: Some(target),
                     ..
                 }) => {
-                    if let Some((contact, press)) = handoff {
-                        if press.holds_capture(tree) {
+                    if let Some((contact, mut press)) = handoff {
+                        if tree.semantics_id(target.trigger) == target.trigger_identity
+                            && let Some(id) = self.menu_trigger_owner(tree, target.trigger)
+                            && self.menu_trigger_enabled(tree, id, target.trigger)
+                            && press
+                                .lease
+                                .transfer_or_reclaim_pointer(tree, target.trigger, true)
+                        {
+                            press.menu = id;
+                            press.trigger = target.trigger;
+                            press.identity = target.trigger_identity;
+                            press.panel = None;
                             self.menus
                                 .menu_bar_presses
                                 .insert((close.surface, contact), press);

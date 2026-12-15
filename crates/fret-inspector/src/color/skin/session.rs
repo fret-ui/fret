@@ -218,10 +218,13 @@ impl<T> ColorPickerSession<T> {
             && let Some(target) = self.part(tree, mount, "close")
         {
             let route = PointerRoute::new(surface, tree.pointer_device_seat(device), device, event);
-            if let Some(mut press) =
-                PointerLease::new_pointer_with_button(tree, route, target, PointerButton::Primary)
-                && press.claim_pointer(tree, true)
-            {
+            if let Some(press) = PointerLease::claim_pre_dispatch_pointer(
+                tree,
+                route,
+                target,
+                PointerButton::Primary,
+                true,
+            ) {
                 self.sampling = Some((press, request));
             }
         }

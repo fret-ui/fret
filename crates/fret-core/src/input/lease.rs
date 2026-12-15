@@ -138,7 +138,7 @@ pub struct PointerLease {
     button: PointerButton,
     owner: OccupantId,
     capture_token: Option<TransactionId>,
-    press_sequence: PhysicalSequenceId,
+    press_sequence: Option<PhysicalSequenceId>,
     gesture: Option<GestureId>,
 }
 
@@ -153,10 +153,67 @@ impl PointerLease {
             button: sequence.key.button,
             owner: tree.occupant_id(target)?,
             capture_token: None,
-            press_sequence: sequence.key.sequence,
+            press_sequence: Some(sequence.key.sequence),
             gesture: Some(gesture),
         };
         (lease.is_pointer_live(tree) && lease.has_capture(tree)).then_some(lease)
+    }
+
+    /// Atomically claims a non-edit pointer capture for a pre-dispatch `PointerDown`
+    /// before `UiTree::dispatch` runs (for example, eyedropper interception).
+    pub fn claim_pre_dispatch_pointer(
+        tree: &mut UiTree,
+        input: PointerRoute<'_>,
+        owner: NodeId,
+        button: PointerButton,
+        cancel_on_escape: bool,
+    ) -> Option<Self> {
+        let InputEvent::PointerDown {
+            id: pointer,
+            button: pressed,
+            ..
+        } = *input.event
+        else {
+            return None;
+        };
+        if input.cleanup_only || pressed != button {
+            return None;
+        }
+        let device = input.device;
+        if tree
+            .controller_capture_token_for_device(device, pointer)
+            .is_some()
+            || tree
+                .dispatched_press_key(input.surface, device, pointer, button)
+                .is_some()
+        {
+            return None;
+        }
+        let mut lease = Self {
+            surface: input.surface,
+            seat_stamp: tree.seat_stamp(input.seat),
+            contact: (device, pointer),
+            button,
+            owner: tree.occupant_id(owner)?,
+            capture_token: None,
+            press_sequence: None,
+            gesture: None,
+        };
+        if !lease.is_pointer_live(tree) {
+            return None;
+        }
+        let spec = PointerCapture {
+            id: pointer,
+            target: lease.owner.node,
+            button,
+            pointer_lock: false,
+            cancel_on_escape,
+        };
+        if !tree.capture_pointer(CaptureRequest::controller_pointer(spec).with_device(device)) {
+            return None;
+        }
+        lease.capture_token = tree.controller_capture_token_for_device(device, pointer);
+        lease.capture_token.is_some().then_some(lease)
     }
 
     /// Creates an edit lease for a dispatched primary-button down.
@@ -212,7 +269,7 @@ impl PointerLease {
             button,
             owner: tree.occupant_id(owner)?,
             capture_token: None,
-            press_sequence: press.sequence,
+            press_sequence: Some(press.sequence),
             gesture: tree.pointer_gesture_for_device(input.surface, device, pointer, button),
         })
     }
@@ -470,11 +527,14 @@ impl PointerLease {
         if self.capture_token.is_some() {
             return self.has_capture(tree);
         }
+        let Some(press_sequence) = self.press_sequence else {
+            return false;
+        };
         tree.controller_capture_token_for_device(self.device(), self.pointer())
             .is_none()
             && tree
                 .dispatched_press_key(self.surface, self.device(), self.pointer(), self.button)
-                .is_some_and(|key| key.sequence == self.press_sequence)
+                .is_some_and(|key| key.sequence == press_sequence)
     }
 
     /// Transfers this lease's claimed capture to a new owner and adopts its rotated token.
@@ -491,6 +551,59 @@ impl PointerLease {
         }
         next.capture_token =
             tree.controller_capture_token_for_device(self.device(), self.pointer());
+        *self = next;
+        true
+    }
+
+    /// Transfers this lease's claimed capture to `target`, or reclaims pointer capture for
+    /// `target` when the previous owner retired synchronously while the same press stays held.
+    pub fn transfer_or_reclaim_pointer(
+        &mut self,
+        tree: &mut UiTree,
+        target: NodeId,
+        cancel_on_escape: bool,
+    ) -> bool {
+        if self.has_capture(tree) {
+            return self.transfer_capture(tree, target);
+        }
+        if self.capture_token.is_none()
+            || tree
+                .pointer_capture_for_device(self.device(), self.pointer())
+                .is_some()
+        {
+            return false;
+        }
+        let Some(press_sequence) = self.press_sequence else {
+            return false;
+        };
+        if tree.held_press_sequence(self.surface, self.device(), self.pointer(), self.button)
+            != Some(press_sequence)
+        {
+            return false;
+        }
+        let Some(mut next) = self.for_owner(tree, target) else {
+            return false;
+        };
+        if !next.is_pointer_live(tree) {
+            return false;
+        }
+        let spec = PointerCapture {
+            id: next.pointer(),
+            target: next.owner.node,
+            button: next.button,
+            pointer_lock: false,
+            cancel_on_escape,
+        };
+        if !tree
+            .capture_pointer(CaptureRequest::controller_pointer(spec).with_device(next.device()))
+        {
+            return false;
+        }
+        next.capture_token =
+            tree.controller_capture_token_for_device(next.device(), next.pointer());
+        if next.capture_token.is_none() {
+            return false;
+        }
         *self = next;
         true
     }
