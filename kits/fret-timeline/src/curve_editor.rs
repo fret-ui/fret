@@ -1,8 +1,8 @@
 //! Shared time projection, an independent value axis, and direct Canvas curve geometry.
 
 use fret_canvas::{
-    CurveKey, CurveKeyId, GridAxis, SelectionMatch, SelectionRect, TangentMode, TangentSide,
-    ViewGrid, ViewPanner,
+    AxisTicks, AxisTransform, CurveKey, CurveKeyId, GridAxis, GridTick, MAX_GRID_LINES,
+    SelectionMatch, SelectionRect, TangentMode, TangentSide, ViewGrid,
 };
 use fret_render::Rect;
 use smallvec::SmallVec;
@@ -11,7 +11,7 @@ use crate::{
     TimeAxisTransform, TimeRange, TimelineController, TimelineSelectId, TimelineTrack, TrackId,
     dopesheet::{bottom, contains, right},
     model::NumericTrack,
-    time_axis::snap_interval,
+    time_axis::{MAX_ZOOM, MIN_ZOOM, snap_interval},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,50 +80,33 @@ impl ValueSnapMode {
 
 /// Value increases upward. The pane's vertical center is independent of the time transform.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ValueAxisTransform {
-    center: f64,
-    pixels_per_value: f64,
-}
+pub struct ValueAxisTransform(AxisTransform);
 
 impl Default for ValueAxisTransform {
     fn default() -> Self {
-        Self {
-            center: 0.0,
-            pixels_per_value: 32.0,
-        }
+        Self(
+            AxisTransform::new(0.0, 32.0, MIN_ZOOM..=MAX_ZOOM)
+                .expect("valid value axis")
+                .reversed(),
+        )
     }
 }
 
 impl ValueAxisTransform {
     pub fn value_to_screen(self, pane: Rect, value: f64) -> f64 {
-        center_y(pane) - (value - self.center) * self.pixels_per_value
+        self.in_pane(pane).domain_to_screen(value)
     }
 
     pub fn screen_to_value(self, pane: Rect, y: f64) -> f64 {
-        self.center + (center_y(pane) - y) / self.pixels_per_value
+        self.in_pane(pane).screen_to_domain(y)
     }
 
     pub fn pan_by(&mut self, pixels: f64) -> bool {
-        let center = self.center + pixels / self.pixels_per_value;
-        if !center.is_finite() {
-            return false;
-        }
-        self.set_center(center);
-        true
+        self.0.pan_by(pixels)
     }
 
     pub fn zoom_at(&mut self, pane: Rect, y: f64, factor: f64) -> bool {
-        let Some(mut panner) = self.panner(pane) else {
-            return false;
-        };
-        if !panner.zoom_at([0.5, y], factor) {
-            return false;
-        }
-        *self = Self {
-            center: -panner.center()[1],
-            pixels_per_value: panner.zoom(),
-        };
-        true
+        (f64::from(pane.y)..bottom(pane)).contains(&y) && self.0.zoom_at(y - center_y(pane), factor)
     }
 
     /// Fits the value range, keeping the current transform if either endpoint stays outside
@@ -142,13 +125,16 @@ impl ValueAxisTransform {
         }
         let visible_y = f64::from(pane.y)..bottom(pane);
         let mut fitted = *self;
-        if span > 0.0 {
+        let zoom = if span > 0.0 {
             // Leave room for key centers to round to f32 inside the half-open clip.
             let rounding = visible_y.start.abs().max(visible_y.end.abs()) * f64::from(f32::EPSILON);
-            let available = available.min(height - 2.0 * rounding);
-            fitted.pixels_per_value = (available / span).clamp(1e-6, 1e9);
+            available.min(height - 2.0 * rounding) / span
+        } else {
+            fitted.0.zoom()
+        };
+        if !fitted.0.set_view(min.midpoint(max), zoom) {
+            return false;
         }
-        fitted.set_center(min.midpoint(max));
         let visible = [min, max].into_iter().all(|value| {
             let y = fitted.value_to_screen(pane, value) as f32;
             visible_y.contains(&f64::from(y))
@@ -160,29 +146,33 @@ impl ValueAxisTransform {
     }
 
     pub fn grid(self, pane: Rect) -> Option<ViewGrid> {
-        let mut grid = self.panner(pane)?.grid();
-        grid.ticks.retain(|tick| tick.axis == GridAxis::Y);
-        for tick in &mut grid.ticks {
-            tick.data = -tick.data + 0.0;
-            if let Some(positive) = tick.label.strip_prefix('-') {
-                tick.label = positive.to_owned();
-            } else if tick.data < 0.0 && tick.major {
-                tick.label.insert(0, '-');
-            }
-        }
-        Some(grid)
+        let ticks = self.ticks(pane)?;
+        let minor_step = ticks.minor_step();
+        Some(ViewGrid {
+            minor_step,
+            major_step: ticks.major_step(),
+            ticks: ticks
+                .map(|tick| GridTick {
+                    axis: GridAxis::Y,
+                    data: tick.domain,
+                    screen: tick.screen,
+                    label: tick.label(minor_step),
+                    major: tick.major,
+                })
+                .collect(),
+        })
     }
 
-    pub(crate) fn panner(self, pane: Rect) -> Option<ViewPanner> {
-        let mut panner = ViewPanner::new(Rect::new(0.0, pane.y, 1.0, pane.height), 1e-6, 1e9)?;
-        panner
-            .set_view([0.0, -self.center], self.pixels_per_value)
-            .then_some(panner)
+    pub(crate) fn ticks(self, pane: Rect) -> Option<AxisTicks> {
+        let screen = f64::from(pane.y)..bottom(pane);
+        (screen.start.is_finite() && screen.end.is_finite() && !screen.is_empty()).then(|| {
+            self.in_pane(pane)
+                .nice_ticks(screen, 24.0, MAX_GRID_LINES / 2)
+        })
     }
 
-    fn set_center(&mut self, center: f64) {
-        let limit = 281_474_976_710_656.0 / self.pixels_per_value;
-        self.center = center.clamp(-limit, limit);
+    fn in_pane(self, pane: Rect) -> AxisTransform {
+        self.0.with_screen_origin(center_y(pane))
     }
 }
 

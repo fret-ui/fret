@@ -18,7 +18,7 @@ pub mod transaction;
 pub use geometry::{GraphGeometry, GraphHit, PortAnchor, WireGeometry};
 pub use interaction::{
     AutoPan, ConnectionPreview, ConnectionTarget, GraphConfig, GraphController, GraphInput,
-    GraphSelection, SelectionOverlay, SelectionTool,
+    GraphPointerOptions, GraphSelection, SelectionOverlay, SelectionTool,
 };
 pub use layout::{GraphLayoutEdge, GraphLayoutNode, GraphLayoutSolver, LayeredLayoutSolver};
 pub use lod::{GraphLodConfig, GraphLodTier};

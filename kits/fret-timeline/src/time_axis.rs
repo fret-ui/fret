@@ -2,12 +2,12 @@
 
 use std::ops::Range;
 
+use fret_canvas::AxisTransform;
 use smol_str::SmolStr;
 
 pub const MAX_RULER_TICKS: usize = 512;
-const MIN_ZOOM: f64 = 1e-6;
+pub(crate) const MIN_ZOOM: f64 = 1e-6;
 pub(crate) const MAX_ZOOM: f64 = 1e9;
-const ORIGIN_PIXEL_LIMIT: f64 = 281_474_976_710_656.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TimeRange {
@@ -142,10 +142,7 @@ impl RulerMark {
 
 /// Both panes use surface-local logical pixels and the same horizontal origin.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TimeAxisTransform {
-    time_at_zero: f64,
-    pixels_per_second: f64,
-}
+pub struct TimeAxisTransform(AxisTransform);
 
 impl Default for TimeAxisTransform {
     fn default() -> Self {
@@ -155,86 +152,49 @@ impl Default for TimeAxisTransform {
 
 impl TimeAxisTransform {
     pub fn new(time_at_zero: f64, pixels_per_second: f64) -> Self {
-        let zoom = if pixels_per_second.is_nan() {
-            100.0
-        } else {
-            pixels_per_second
-        };
-        let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
         let origin = if time_at_zero.is_nan() {
             0.0
         } else {
             time_at_zero
         };
-        Self {
-            time_at_zero: clamp_origin(origin, zoom),
-            pixels_per_second: zoom,
-        }
+        let zoom = if pixels_per_second.is_nan() {
+            100.0
+        } else {
+            pixels_per_second
+        };
+        Self(AxisTransform::new(origin, zoom, MIN_ZOOM..=MAX_ZOOM).expect("valid time axis"))
     }
 
     pub fn pixels_per_second(self) -> f64 {
-        self.pixels_per_second
+        self.0.zoom()
     }
 
     pub fn time_to_screen(self, time_secs: f64) -> f64 {
-        (time_secs - self.time_at_zero) * self.pixels_per_second
+        self.0.domain_to_screen(time_secs)
     }
 
     pub fn screen_to_time(self, screen_x: f64) -> f64 {
-        self.time_at_zero + screen_x / self.pixels_per_second
+        self.0.screen_to_domain(screen_x)
+    }
+
+    pub(crate) fn time_delta(self, pixels: f64) -> f64 {
+        self.0.domain_delta(pixels)
     }
 
     /// Moves content by `pixels`, with positive values moving it to the right.
     pub fn pan_by(&mut self, pixels: f64) -> bool {
-        if !pixels.is_finite() {
-            return false;
-        }
-        let origin = self.time_at_zero - pixels / self.pixels_per_second;
-        self.time_at_zero = clamp_origin(origin, self.pixels_per_second);
-        true
+        self.0.pan_by(pixels)
     }
 
     /// Keeps the time under `pointer_x` fixed up to the numeric pan limit.
     pub fn zoom_at(&mut self, pointer_x: f64, factor: f64) -> bool {
-        if !pointer_x.is_finite() || !factor.is_finite() || factor <= 0.0 {
-            return false;
-        }
-        let zoom = (self.pixels_per_second * factor).clamp(MIN_ZOOM, MAX_ZOOM);
-        if zoom != self.pixels_per_second {
-            let origin =
-                self.time_at_zero + pointer_x * (self.pixels_per_second.recip() - zoom.recip());
-            *self = Self::new(origin, zoom);
-        }
-        true
+        self.0.zoom_at(pointer_x, factor)
     }
 
     /// Fits into the supplied screen interval, respecting the zoom and numeric pan limits.
     /// A zero-duration range prefers the current zoom. Failure leaves the transform unchanged.
     pub fn fit(&mut self, time: TimeRange, screen: Range<f64>) -> bool {
-        let Some(candidate) = fit_candidate(time, &screen, self.pixels_per_second) else {
-            return false;
-        };
-        let fits = |axis: Self| {
-            axis.time_to_screen(time.start) >= screen.start
-                && axis.time_to_screen(time.end) <= screen.end
-        };
-        if fits(candidate) {
-            *self = candidate;
-            return true;
-        }
-        let rounding = (4.0
-            * f64::EPSILON
-            * candidate.pixels_per_second
-            * time.start.abs().max(time.end.abs()))
-        .max(4.0 * f64::EPSILON * screen.start.abs().max(screen.end.abs()));
-        let padded = (screen.start + rounding)..(screen.end - rounding);
-        let Some(candidate) =
-            fit_candidate(time, &padded, self.pixels_per_second).filter(|&axis| fits(axis))
-        else {
-            return false;
-        };
-        *self = candidate;
-        true
+        self.0.fit(time.start..time.end, screen)
     }
 
     pub fn visible_time(self, screen: Range<f64>) -> Option<TimeRange> {
@@ -266,86 +226,17 @@ impl TimeAxisTransform {
         screen: Range<f64>,
         rate: FrameRate,
     ) -> impl Iterator<Item = RulerMark> {
-        let (left, right) = (screen.start, screen.end);
-        let fps = rate.fps();
-        self.visible_time(screen)
-            .filter(|time| time.start < time.end)
-            .and_then(|time| {
-                let desired_pixels = 18.0_f64.max((right - left) / (MAX_RULER_TICKS - 2) as f64);
-                let desired_frames = (desired_pixels / self.pixels_per_second * fps).max(1.0);
-                let decade = 10.0_f64.powi(desired_frames.log10().floor() as i32);
-                let frames_per_tick = [1.0, 2.0, 5.0, 10.0]
-                    .map(|factor| factor * decade)
-                    .into_iter()
-                    .find(|&step| step.is_finite() && step >= desired_frames)?;
-                let first = (time.start / (frames_per_tick / fps)).floor();
-                Some((time.end, first, frames_per_tick))
-            })
-            .into_iter()
-            .flat_map(move |(end, first, step)| {
-                (0..MAX_RULER_TICKS)
-                    .map(move |offset| {
-                        let index = first + offset as f64;
-                        let frame = index * step;
-                        (index, frame, frame / fps + 0.0)
-                    })
-                    .take_while(move |&(index, _, time)| {
-                        time.is_finite() && time <= end && index + 1.0 != index
-                    })
-                    .filter_map(move |(index, frame, time_secs)| {
-                        let screen_x = self.time_to_screen(time_secs);
-                        (frame >= i64::MIN as f64
-                            && frame < i64::MAX as f64
-                            && screen_x >= left
-                            && screen_x <= right)
-                            .then(|| RulerMark {
-                                time_secs,
-                                screen_x,
-                                frame: frame as i64,
-                                major: index.rem_euclid(5.0) == 0.0,
-                            })
+        self.0
+            .nice_ticks_in_units(screen, 18.0, MAX_RULER_TICKS, rate.fps())
+            .filter_map(|tick| {
+                (i64::MIN as f64..i64::MAX as f64)
+                    .contains(&tick.units)
+                    .then_some(RulerMark {
+                        time_secs: tick.domain,
+                        screen_x: tick.screen,
+                        frame: tick.units as i64,
+                        major: tick.major,
                     })
             })
     }
-}
-
-fn fit_candidate(
-    time: TimeRange,
-    screen: &Range<f64>,
-    current_zoom: f64,
-) -> Option<TimeAxisTransform> {
-    let width = screen.end - screen.start;
-    if !width.is_finite() || width <= 0.0 {
-        return None;
-    }
-    let length = time.end - time.start;
-    let mut min = MIN_ZOOM;
-    let mut max = MAX_ZOOM.min(width / length);
-    // Fitting both endpoints requires end - screen.end / zoom <= origin <= start - screen.start / zoom.
-    // Intersect that interval with the allowed origins to bound the zoom.
-    for (time, limit) in [
-        (time.end, ORIGIN_PIXEL_LIMIT + screen.end),
-        (-time.start, ORIGIN_PIXEL_LIMIT - screen.start),
-    ] {
-        if time > 0.0 {
-            max = max.min(limit / time);
-        } else if time < 0.0 {
-            min = min.max(limit / time);
-        } else if limit < 0.0 {
-            return None;
-        }
-    }
-    if min > max {
-        return None;
-    }
-    let preferred = if length == 0.0 { current_zoom } else { max };
-    let zoom = preferred.clamp(min, max);
-    let origin = time.start.midpoint(time.end) - screen.start.midpoint(screen.end) / zoom;
-    Some(TimeAxisTransform::new(origin, zoom))
-}
-
-fn clamp_origin(origin: f64, zoom: f64) -> f64 {
-    // Retain subpixel resolution at the horizontal origin even at maximum zoom.
-    let limit = ORIGIN_PIXEL_LIMIT / zoom;
-    origin.clamp(-limit, limit)
 }

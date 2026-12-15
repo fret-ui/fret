@@ -896,3 +896,103 @@ fn bound_pointer_marquee_cancels_without_a_host_write() {
         fixture.assert_selection(&[RowKey::Uint(1)]);
     }
 }
+
+#[test]
+fn pointer_marquee_survives_ctrl_escape_and_ime_escape() {
+    use fret_core::{FocusMode, NodeKind, NodeStyle, PseudoState, text::TextEditConfig};
+
+    let mut fixture = MountedGrid::new(
+        "multiple: true,\nselection <=> picked",
+        UiValue::List([UiValue::U64(1)].into()),
+    );
+    let grid = fixture.grids.get_mut(fixture.node).unwrap();
+    grid.set_drag_payload_mapper(|_| None);
+    grid.sync_nodes(&mut fixture.tree, fixture.node, &[], |_, _| {})
+        .unwrap();
+    fixture
+        .tree
+        .layout(LayoutPass::new(ViewportMetrics::new([120.0, 24.0])));
+    let target = fixture
+        .grids
+        .get(fixture.node)
+        .unwrap()
+        .node(&GridSlot::Item(RowKey::Uint(4)))
+        .unwrap();
+    let mouse = PointerId::Mouse;
+    let primary = PointerButton::Primary;
+    fixture.send(PointerPhase::Down(primary).at(mouse, [42.0, 2.0]));
+    assert!(fixture.send(PointerPhase::Move([40.0, 20.0]).at(mouse, [82.0, 22.0])));
+    let capture = fixture.tree.pointer_capture(mouse).unwrap();
+    let escape = |ctrl| InputEvent::KeyDown {
+        stroke: KeyStroke::logical(
+            KeyCode::Escape,
+            Modifiers {
+                ctrl,
+                ..Modifiers::default()
+            },
+        ),
+        repeat: false,
+    };
+    assert!(!fixture.send(escape(true)));
+    assert_eq!(fixture.tree.pointer_capture(mouse), Some(capture));
+    assert!(
+        fixture
+            .tree
+            .pseudo_state(target)
+            .contains(PseudoState::SELECTED)
+    );
+
+    let surface = fixture.mount.root();
+    let editor = fixture
+        .tree
+        .spawn_child(
+            surface,
+            NodeKind::Text("".into()),
+            NodeStyle::default().with(|style| style.focus_mode = FocusMode::All),
+        )
+        .unwrap();
+    fixture
+        .tree
+        .set_text_input(editor, Some(TextEditConfig::default()));
+    assert!(fixture.tree.set_focus_in(surface, editor));
+    assert!(
+        fixture
+            .tree
+            .dispatch(
+                surface,
+                InputEvent::ImePreedit {
+                    text: "あ".into(),
+                    selection_utf16: None
+                },
+                Default::default()
+            )
+            .consumed
+    );
+    let event = escape(false);
+    let mut response = fixture
+        .tree
+        .dispatch(surface, event.clone(), Default::default());
+    assert!(response.ime_owned);
+    assert!(!fixture.grids.handle_selection_input(
+        &mut fixture.tree,
+        &mut fixture.store,
+        fixture.node,
+        &event,
+        &mut response
+    ));
+    assert_eq!(fixture.tree.pointer_capture(mouse), Some(capture));
+    assert!(
+        fixture
+            .tree
+            .pseudo_state(target)
+            .contains(PseudoState::SELECTED)
+    );
+    assert!(fixture.publish().is_empty());
+
+    assert!(fixture.send(PointerPhase::Up(primary).at(mouse, [82.0, 22.0])));
+    let actions = fixture.publish();
+    assert!(matches!(actions.as_slice(), [begin, commit]
+        if matches!(&begin.action, UiAction::SetPath { phase: EditPhase::Begin, .. })
+            && matches!(&commit.action, UiAction::SetPath { phase: EditPhase::Commit, .. })));
+    assert!(fixture.tree.pointer_capture(mouse).is_none());
+}

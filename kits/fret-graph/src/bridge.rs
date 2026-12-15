@@ -3,11 +3,9 @@
 use std::{hash::Hash, ops::Range, sync::Mutex};
 
 use fret_canvas::ViewPanner;
+use fret_core::input::edge_scroll::edge_scroll_velocity;
 use fret_render::Rect;
-use jellyflow::{
-    CanvasController, CanvasPoint, CanvasRect, CanvasSize, CanvasView, Graph, GraphId, GraphPolicy,
-    HierarchicalSpatialIndex, ViewPoint, ViewSize,
-};
+use jellyflow::{CanvasPoint, CanvasRect, CanvasSize, HierarchicalSpatialIndex, ViewPoint};
 use rustc_hash::FxHashSet;
 
 use crate::{AutoPan, GraphPoint};
@@ -180,40 +178,19 @@ pub(crate) fn screen_distance(from: GraphPoint, to: GraphPoint) -> f32 {
     ViewPoint::new(from[0], from[1]).distance_to(ViewPoint::new(to[0], to[1]))
 }
 
-/// Runs jellyflow's drag tick in pane pixels at unit zoom to sample velocity for Fret's camera.
-/// A square sampling viewport on the longer axis preserves Fret's per-axis edge bands.
+/// Samples the edge ramp independently for each pane axis in logical pixels per second.
 pub(crate) fn auto_pan_velocity(pane: Rect, position: GraphPoint, config: AutoPan) -> GraphPoint {
-    if config.margin == 0.0 || config.speed == 0.0 {
-        return [0.0; 2];
-    }
-    let local_x = position[0] - pane.x;
-    let local_y = position[1] - pane.y;
-    let sample = |pointer: ViewPoint, size: ViewSize| {
-        let mut controller = CanvasController::default();
-        controller.config.auto_pan_band_px = config.margin;
-        controller.config.auto_pan_speed_px_per_sec = config.speed;
-        let mut view = CanvasView::new();
-        let graph = Graph::<(), (), ()>::with_id(GraphId::from_u64(0));
-        let _ = controller.on_external_drag_enter(&graph, &view, pointer, None);
-        let _ = controller.on_tick(&graph, &mut view, 1.0, size, &GraphPolicy::default(), None);
-        [-view.viewport.pan.x, -view.viewport.pan.y]
+    let [left, top, width, height] = [pane.x, pane.y, pane.width, pane.height].map(f64::from);
+    let velocity = |position, start, extent| {
+        edge_scroll_velocity(
+            f64::from(position) - start,
+            extent,
+            f64::from(config.margin),
+            f64::from(config.speed),
+        ) as f32
     };
-    let mut velocity = sample(
-        ViewPoint::new(local_x, local_y),
-        ViewSize::new(pane.width, pane.height),
-    );
-    let band_x = config.margin.min(pane.width * 0.5);
-    let band_y = config.margin.min(pane.height * 0.5);
-    if band_x > band_y {
-        velocity[0] = sample(
-            ViewPoint::new(local_x, pane.width * 0.5),
-            ViewSize::new(pane.width, pane.width),
-        )[0];
-    } else if band_y > band_x {
-        velocity[1] = sample(
-            ViewPoint::new(pane.height * 0.5, local_y),
-            ViewSize::new(pane.height, pane.height),
-        )[1];
-    }
-    velocity
+    [
+        velocity(position[0], left, width),
+        velocity(position[1], top, height),
+    ]
 }

@@ -55,6 +55,9 @@ impl TimelineController {
         use TimelineKeyOutcome as Outcome;
 
         if input.key == &KeyCode::Escape {
+            if input.modifiers.shortcut() || self.pointer.is_some() {
+                return Ok(Outcome::Ignored);
+            }
             let cancelled = match &self.session {
                 EditSession::Active {
                     tx,

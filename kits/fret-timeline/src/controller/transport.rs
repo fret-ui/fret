@@ -51,7 +51,7 @@ impl TransportDrag {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct TimeGrab {
     x: f64,
-    zoom: f64,
+    axis: TimeAxisTransform,
 }
 
 impl TimelineController {
@@ -486,7 +486,7 @@ impl TimelineController {
         }
         Ok(TimeGrab {
             x,
-            zoom: self.time_axis.pixels_per_second(),
+            axis: self.time_axis,
         })
     }
 
@@ -495,7 +495,7 @@ impl TimelineController {
             anchor
         } else {
             self.snap
-                .snap(anchor + (x - grab.x) / grab.zoom, self.frame_rate)
+                .snap(anchor + grab.axis.time_delta(x - grab.x), self.frame_rate)
         };
         time.is_finite().then_some(time)
     }

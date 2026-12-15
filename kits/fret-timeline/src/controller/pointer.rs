@@ -1,0 +1,154 @@
+use fret_core::{
+    InputEvent, NodeId, PointerButton, SeatId, TransactionId, UiTree,
+    input::{PointerCapture, PointerLease, PointerRoute},
+};
+
+use crate::{TimelineCancel, TimelineError};
+
+use super::{Gesture, TimelineController, transport::TransportDrag};
+
+/// An event accepted by the active timeline gesture's Core pointer lease.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TimelinePointerOutcome {
+    Ignored,
+    Move { id: TransactionId, point: [f32; 2] },
+    Release { id: TransactionId, point: [f32; 2] },
+    Cancelled(TimelineCancel),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PointerGesture {
+    id: TransactionId,
+    lease: PointerLease,
+    edit: bool,
+}
+
+impl TimelineController {
+    /// Begins a timeline gesture on a routed primary press. Use `begin` to pick the domain
+    /// operation, such as [`Self::begin_scrub_for_seat`] or [`Self::begin_key_drag_for_seat`],
+    /// using the supplied seat. An unavailable capture rolls back the gesture.
+    pub fn begin_pointer_gesture<T>(
+        &mut self,
+        tree: &mut UiTree,
+        pane: NodeId,
+        press: PointerRoute<'_>,
+        begin: impl FnOnce(&mut Self, SeatId) -> Result<T, TimelineError>,
+    ) -> Result<T, TimelineError> {
+        self.ensure_idle()?;
+        self.cancel_pointer_gesture(tree);
+        if press.is_cleanup_only()
+            || !matches!(
+                press.event(),
+                InputEvent::PointerDown {
+                    button: PointerButton::Primary,
+                    ..
+                }
+            )
+            || !press.target().is_some_and(|target| {
+                std::iter::successors(Some(target), |&node| tree.parent(node))
+                    .any(|node| node == pane)
+            })
+        {
+            return Err(TimelineError::Uneditable);
+        }
+        let mut lease =
+            PointerLease::new_pointer_with_button(tree, press, pane, PointerButton::Primary)
+                .ok_or(TimelineError::Uneditable)?;
+        if tree
+            .pointer_capture_for_device(lease.device(), lease.pointer())
+            .is_some()
+            && !press
+                .target()
+                .and_then(|target| lease.for_owner(tree, target))
+                .is_some_and(|press| press.has_capture(tree))
+        {
+            return Err(TimelineError::Uneditable);
+        }
+
+        let result = begin(self, lease.seat());
+        let Some(id) = self.active_transaction() else {
+            return result.and(Err(TimelineError::Uneditable));
+        };
+        let Some((seat, gesture)) = self.session.baseline() else {
+            unreachable!("active gesture")
+        };
+        let edit = !matches!(
+            gesture,
+            Gesture::Scrub { .. } | Gesture::Transport(TransportDrag::RangeBar { .. })
+        );
+        let claimed = result.is_ok()
+            && *seat == lease.seat()
+            && if edit {
+                lease.claim(tree, None)
+            } else {
+                lease.claim_pointer(tree, true)
+            };
+        if claimed {
+            self.pointer = Some(PointerGesture { id, lease, edit });
+            result
+        } else {
+            self.cancel(id);
+            result.and(Err(TimelineError::Uneditable))
+        }
+    }
+
+    /// Routes input after Core dispatch. Supply the capture and its token from before dispatch
+    /// to validate a release. Apply accepted motion and release to the domain operation started
+    /// by [`Self::begin_pointer_gesture`]. Cancellation rolls the timeline back immediately.
+    pub fn handle_pointer_route(
+        &mut self,
+        tree: &mut UiTree,
+        route: PointerRoute<'_>,
+        capture_before: Option<PointerCapture>,
+    ) -> TimelinePointerOutcome {
+        let Some(PointerGesture { id, lease, edit }) = self.pointer else {
+            return TimelinePointerOutcome::Ignored;
+        };
+        let live = if edit {
+            lease.is_live(tree)
+        } else {
+            lease.is_pointer_live(tree)
+        };
+        if self.active_transaction() != Some(id) || !live || lease.matches_cancel(route) {
+            return self.cancel_pointer_gesture(tree).map_or(
+                TimelinePointerOutcome::Ignored,
+                TimelinePointerOutcome::Cancelled,
+            );
+        }
+        let matches = lease.matches_input(route);
+        if matches
+            && let InputEvent::PointerUp { button, point, .. } = *route.event()
+            && button == lease.button()
+        {
+            if lease.accepts_release(route, capture_before, lease.owner().node) {
+                self.pointer = None;
+                lease.release(tree);
+                return TimelinePointerOutcome::Release { id, point };
+            }
+            return self.cancel_pointer_gesture(tree).map_or(
+                TimelinePointerOutcome::Ignored,
+                TimelinePointerOutcome::Cancelled,
+            );
+        }
+        if !lease.has_capture(tree) {
+            return self.cancel_pointer_gesture(tree).map_or(
+                TimelinePointerOutcome::Ignored,
+                TimelinePointerOutcome::Cancelled,
+            );
+        }
+        if matches
+            && !route.is_cleanup_only()
+            && let InputEvent::PointerMove { point, .. } = *route.event()
+        {
+            return TimelinePointerOutcome::Move { id, point };
+        }
+        TimelinePointerOutcome::Ignored
+    }
+
+    /// Rolls back the routed gesture and releases its capture during pane retirement.
+    pub fn cancel_pointer_gesture(&mut self, tree: &mut UiTree) -> Option<TimelineCancel> {
+        let PointerGesture { id, lease, .. } = self.pointer.take()?;
+        lease.release(tree);
+        self.cancel(id)
+    }
+}

@@ -171,6 +171,96 @@ fn assert_phases(host: &Host, phases: &[EditPhase]) {
 }
 
 #[test]
+fn routed_graph_drag_uses_tree_slop_and_commits_through_its_capture() {
+    use fret_core::{
+        InputEvent, KeyStroke, NodeKind, NodeStyle, UiTree,
+        input::{GestureSlop, PointerPhase, PointerRoute},
+        layout::{LayoutPass, Length, ViewportMetrics},
+    };
+    use fret_graph::GraphPointerOptions;
+
+    let mut graph = wiring(false);
+    let mut host = Host::default();
+    let mut tree = UiTree::new();
+    let canvas = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|style| {
+            style.width = Length::Px(PANE.width);
+            style.height = Length::Px(PANE.height);
+        }),
+    );
+    tree.layout(LayoutPass::new(ViewportMetrics::new([
+        PANE.width,
+        PANE.height,
+    ])));
+    tree.set_gesture_slop(GestureSlop {
+        mouse: 12.0,
+        touch: 24.0,
+    });
+
+    let mouse = PointerId::Mouse;
+    let button = PointerButton::Primary;
+    let mut send = |graph: &mut GraphController, host: &mut Host, event: InputEvent| {
+        let mut options = GraphPointerOptions::default();
+        options.capture_before = tree.pointer_capture(mouse);
+        let token = tree.controller_capture_token_for_device(InputDeviceId::DEFAULT, mouse);
+        let response = tree.dispatch(canvas, event.clone(), Default::default());
+        if matches!(event, InputEvent::PointerDown { .. }) {
+            assert_eq!(response.target, Some(canvas));
+        }
+        let route = PointerRoute::new(canvas, response.seat, response.pointer_device, &event)
+            .with_target(response.target)
+            .with_capture_before(token, None)
+            .with_composing(response.ime_owned);
+        graph
+            .handle_pointer_route(&mut tree, canvas, route, options, &Wires, host)
+            .unwrap()
+    };
+    assert!(send(
+        &mut graph,
+        &mut host,
+        PointerPhase::Down(button).at(mouse, [40.0, 55.0])
+    ));
+    assert!(send(
+        &mut graph,
+        &mut host,
+        PointerPhase::Move([7.0, 0.0]).at(mouse, [47.0, 55.0])
+    ));
+    assert!(host.phases.is_empty());
+    assert!(send(
+        &mut graph,
+        &mut host,
+        PointerPhase::Move([13.0, 0.0]).at(mouse, [60.0, 55.0])
+    ));
+    assert_phases(&host, &[EditPhase::Begin, EditPhase::Live]);
+    assert!(!send(
+        &mut graph,
+        &mut host,
+        InputEvent::KeyDown {
+            stroke: KeyStroke::logical(
+                KeyCode::Escape,
+                Modifiers {
+                    ctrl: true,
+                    ..Modifiers::default()
+                }
+            ),
+            repeat: false,
+        }
+    ));
+    assert!(send(
+        &mut graph,
+        &mut host,
+        PointerPhase::Up(button).at(mouse, [60.0, 55.0])
+    ));
+    assert_phases(
+        &host,
+        &[EditPhase::Begin, EditPhase::Live, EditPhase::Commit],
+    );
+    assert!(!graph.cancel_routed_gesture(&mut tree, &mut host).unwrap());
+    assert!(tree.pointer_capture(mouse).is_none());
+}
+
+#[test]
 fn keyboard_cycles_nudges_and_submits_one_removal_with_incident_edges() {
     let mut graph = wiring(true);
     let mut host = Host::default();

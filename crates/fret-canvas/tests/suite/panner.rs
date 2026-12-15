@@ -184,3 +184,39 @@ fn focused_f_fits_with_padding_and_handles_empty_and_degenerate_bounds() {
     assert!(!view.fit_to_bounds(bounds, 50.0));
     assert_eq!(view.data_to_screen([5.0, 10.0]), [100.0, 50.0]);
 }
+#[test]
+fn axis_transform_zooms_and_labels_a_reversed_axis_in_screen_order() {
+    use fret_canvas::AxisTransform;
+
+    let mut axis = AxisTransform::new(0.0, 16.0, 1.0..=32.0)
+        .unwrap()
+        .reversed()
+        .with_screen_origin(160.0);
+    let anchor = axis.screen_to_domain(128.0);
+    assert_eq!(anchor, 2.0);
+    assert!(axis.zoom_at(128.0, 8.0));
+    assert_eq!(axis.zoom(), 32.0);
+    assert_eq!(axis.domain_to_screen(anchor), 128.0);
+    assert!(axis.pan_by(32.0));
+    assert_eq!(axis.domain_to_screen(anchor), 160.0);
+    assert!(!axis.pan_by(f64::NAN));
+    let mut single = axis.nice_ticks(150.0..170.0, 24.0, 1);
+    assert_eq!(single.next().unwrap().domain, anchor);
+    assert_eq!(single.next(), None);
+
+    let ticks = axis.nice_ticks(0.0..400.0, 24.0, 32);
+    let step = ticks.minor_step();
+    assert_eq!(step, 1.0);
+    let ticks: Vec<_> = ticks.collect();
+    assert!(
+        ticks
+            .windows(2)
+            .all(|pair| pair[0].screen < pair[1].screen && pair[0].domain > pair[1].domain)
+    );
+    let major: Vec<_> = ticks
+        .into_iter()
+        .filter(|tick| tick.major)
+        .map(|tick| tick.label(step))
+        .collect();
+    assert_eq!(major, ["5", "0", "-5"]);
+}

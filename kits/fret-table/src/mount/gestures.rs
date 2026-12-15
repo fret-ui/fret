@@ -1,10 +1,20 @@
-use super::*;
+use std::iter::successors;
+
+use fret_base::NodeSlotToken;
+use fret_core::{
+    InputDeviceId, InputEvent, InputResponse, NodeId, NodeKind, NodeStyle, OccupantId,
+    PointerButton, PointerFilter, PointerId, TransactionId, UiTree,
+    behaviors::Interaction,
+    input::{DropZone, InputRoutingVerdict, PointerLease, PointerRoute, SlopDragLease},
+};
+
+use super::{MountedTable, headers::resize_from_left, position, within};
 use crate::{
-    ColumnOrderChange, MarqueeTarget, TableColumnMove, TableMarquee,
+    ColumnKey, ColumnOrderChange, ColumnPin, MarqueeTarget, Table, TableColumnMove, TableMarquee,
+    TableRowKey, TableWindow, VisibleColumn,
     auto_fit::{AUTO_FIT_SAMPLE_LIMIT, AutoFitRequest, text_probes},
     marquee::MarqueeViewport,
 };
-use fret_core::input::CaptureRequest;
 
 /// The proposed insertion edge in viewport pixels. The skin may paint this projection.
 #[derive(Debug, Clone, PartialEq)]
@@ -16,14 +26,10 @@ pub struct ColumnDropSlot {
 
 #[derive(Debug)]
 pub(super) struct PointerGesture {
-    device: InputDeviceId,
-    pointer: PointerId,
-    seat: SeatStamp,
-    owner: OccupantId,
-    start: [f32; 2],
+    drag: SlopDragLease,
+    origin: OccupantId,
     point: [f32; 2],
     revision: u64,
-    active: bool,
     kind: GestureKind,
 }
 
@@ -31,36 +37,6 @@ pub(super) struct PointerGesture {
 enum GestureKind {
     Column(ColumnKey),
     Marquee(TableMarquee),
-}
-
-impl PointerGesture {
-    fn capture(&self) -> PointerCapture {
-        edit_capture(self.pointer, self.owner.node)
-    }
-
-    fn captured(&self, tree: &UiTree) -> bool {
-        self.owner.is_live_in(tree)
-            && tree.pointer_capture_for_device(self.device, self.pointer) == Some(self.capture())
-    }
-}
-
-pub(super) fn edit_capture(pointer: PointerId, target: NodeId) -> PointerCapture {
-    PointerCapture {
-        id: pointer,
-        button: PointerButton::Primary,
-        target,
-        pointer_lock: false,
-        cancel_on_escape: true,
-    }
-}
-
-pub(super) fn beyond_slop(
-    tree: &UiTree,
-    pointer: PointerId,
-    start: [f32; 2],
-    point: [f32; 2],
-) -> bool {
-    (point[0] - start[0]).hypot(point[1] - start[1]) > tree.gesture_slop(pointer)
 }
 
 impl MountedTable {
@@ -82,7 +58,10 @@ impl MountedTable {
 
     /// Active content-space marquee for painting by an external skin.
     pub fn marquee(&self) -> Option<TableMarquee> {
-        let gesture = self.gesture.as_ref().filter(|gesture| gesture.active)?;
+        let gesture = self
+            .gesture
+            .as_ref()
+            .filter(|gesture| gesture.drag.is_active())?;
         match gesture.kind {
             GestureKind::Marquee(rect) => Some(rect),
             _ => None,
@@ -102,9 +81,9 @@ impl MountedTable {
             return None;
         }
         let gesture = self.gesture.as_ref().filter(|gesture| {
-            gesture.active
-                && gesture.captured(tree)
-                && gesture.revision == self.table.geometry_revision
+            gesture.drag.is_active()
+                && gesture.drag.pointer_lease().has_capture(tree)
+                && self.gesture_current(tree, gesture)
         })?;
         let GestureKind::Marquee(rect) = gesture.kind else {
             return None;
@@ -216,11 +195,13 @@ impl MountedTable {
             self.gesture_columns.extend_from_slice(columns);
         }
         if let Some(mut gesture) = self.gesture.take() {
-            if !self.gesture_current(tree, &gesture) || (gesture.active && !gesture.captured(tree))
+            let active = gesture.drag.is_active();
+            if !self.gesture_current(tree, &gesture)
+                || active && !gesture.drag.pointer_lease().has_capture(tree)
             {
-                self.end_pointer_gesture(tree, gesture, false);
+                self.end_pointer_gesture(tree, gesture, active, false);
             } else {
-                if changed && gesture.active {
+                if changed && active {
                     self.update_pointer_gesture(tree, &mut gesture);
                 }
                 self.gesture = Some(gesture);
@@ -234,66 +215,47 @@ impl MountedTable {
         event: &InputEvent,
         response: &mut InputResponse,
     ) -> bool {
+        let route = pointer_route(tree.interaction_root(self.root), event, response);
         if let Some(mut gesture) = self.gesture.take() {
-            let owns_seat = response.seat == gesture.seat.seat && !response.suppressed;
-            let owns_pointer = owns_seat && response.pointer_device == gesture.device;
-            let up = owns_pointer
-                && matches!(*event, InputEvent::PointerUp { id, button: PointerButton::Primary, .. } if id == gesture.pointer);
-            let cancelled = (owns_pointer
-                && matches!(*event, InputEvent::PointerCancel { id } if id == gesture.pointer))
-                || owns_seat
-                    && (matches!(event, InputEvent::KeyDown { stroke, .. } if stroke.key == KeyCode::Escape)
-                        || matches!(event, InputEvent::Cancel { .. }))
-                || matches!(event, InputEvent::WindowFocus(false));
+            let lease = gesture.drag.pointer_lease();
+            let active = gesture.drag.is_active();
+            let cancelled = lease.matches_cancel(route);
             if cancelled || !self.gesture_current(tree, &gesture) {
-                let active = gesture.active;
-                self.end_pointer_gesture(tree, gesture, false);
+                self.end_pointer_gesture(tree, gesture, active, false);
                 response.consumed |= active && cancelled;
                 return active;
             }
-            if up {
-                if gesture.active {
-                    let commit = response.target == Some(gesture.owner.node)
-                        && tree
-                            .pointer_capture_for_device(gesture.device, gesture.pointer)
-                            .is_none();
-                    if commit && let InputEvent::PointerUp { point, .. } = *event {
+            if let InputEvent::PointerUp { point, button, .. } = *event
+                && lease.matches_input(route)
+                && button == lease.button()
+            {
+                if active {
+                    let commit = released_to_owner(tree, lease, route);
+                    if commit {
                         gesture.point = point;
                         self.update_pointer_gesture(tree, &mut gesture);
                     }
-                    self.end_pointer_gesture(tree, gesture, commit);
+                    self.end_pointer_gesture(tree, gesture, active, commit);
                     response.consumed = true;
                     return true;
                 }
                 return false;
             }
-            if gesture.active && !gesture.captured(tree) {
-                response.consumed |= owns_pointer
-                    && matches!(*event, InputEvent::PointerMove { id, .. } if id == gesture.pointer);
-                self.end_pointer_gesture(tree, gesture, false);
-                return true;
-            }
-            if let InputEvent::PointerMove { id, point, .. } = *event
-                && owns_pointer
-                && id == gesture.pointer
-            {
-                gesture.point = point;
-                if !gesture.active
-                    && beyond_slop(tree, id, gesture.start, point)
-                    && !self.capture_gesture(tree, &mut gesture)
-                {
-                    return false;
-                }
-                if gesture.active {
-                    self.update_pointer_gesture(tree, &mut gesture);
-                    response.consumed = true;
-                }
-                let active = gesture.active;
-                self.gesture = Some(gesture);
+            let moved = gesture.drag.update(tree, route);
+            if !gesture.drag.is_armed() && !gesture.drag.is_active() {
+                response.consumed |= active
+                    && lease.matches_input(route)
+                    && matches!(event, InputEvent::PointerMove { .. });
+                self.end_pointer_gesture(tree, gesture, active, false);
                 return active;
             }
+            if moved && let InputEvent::PointerMove { point, .. } = *event {
+                gesture.point = point;
+                self.update_pointer_gesture(tree, &mut gesture);
+                response.consumed = true;
+            }
             self.gesture = Some(gesture);
-            return false;
+            return moved;
         }
         let InputEvent::PointerDown {
             id,
@@ -304,7 +266,7 @@ impl MountedTable {
         else {
             return false;
         };
-        if response.suppressed || self.resize.is_some() || matches!(id, PointerId::Touch(_)) {
+        if route.is_cleanup_only() || self.resize.is_some() || matches!(id, PointerId::Touch(_)) {
             return false;
         }
         let Some(node) = response.target else {
@@ -342,98 +304,67 @@ impl MountedTable {
                 }),
             )
         };
-        let Some(owner) = tree.occupant_id(owner) else {
+        let capture_owner = match kind {
+            GestureKind::Column(_) => owner,
+            GestureKind::Marquee(_) => self.root,
+        };
+        let (Some(origin), Some(lease)) = (
+            tree.occupant_id(owner),
+            PointerLease::new(tree, route, capture_owner),
+        ) else {
             return false;
         };
         self.gesture = Some(PointerGesture {
-            device: response.pointer_device,
-            pointer: id,
-            seat: tree.seat_stamp(response.seat),
-            owner,
-            start: point,
+            drag: SlopDragLease::new(tree, lease, point),
+            origin,
             point,
             revision: self.table.geometry_revision,
-            active: false,
             kind,
         });
         false
     }
 
     fn gesture_current(&self, tree: &UiTree, gesture: &PointerGesture) -> bool {
+        let lease = gesture.drag.pointer_lease();
         if gesture.revision != self.table.geometry_revision
-            || !tree.is_seat_stamp_live(gesture.seat)
-            || tree.pointer_device_seat(gesture.device) != gesture.seat.seat
-            || !gesture.owner.is_live_in(tree)
-            || !tree.window_has_focus(tree.interaction_root(gesture.owner.node))
+            || !lease.is_live(tree)
+            || gesture.drag.is_armed() && !gesture.origin.is_live_in(tree)
         {
             return false;
         }
         match &gesture.kind {
             GestureKind::Column(column) => self
                 .header_targets
-                .get(&gesture.owner.node)
+                .get(&lease.owner().node)
                 .is_some_and(|target| target == column),
-            GestureKind::Marquee(_) => within(tree, gesture.owner.node, self.root),
+            GestureKind::Marquee(_) => {
+                gesture.drag.is_active() || within(tree, gesture.origin.node, self.root)
+            }
         }
-    }
-
-    fn capture_gesture(&self, tree: &mut UiTree, gesture: &mut PointerGesture) -> bool {
-        let device = gesture.device;
-        if tree.active_transfer_drags().any(|transfer| {
-            transfer.key.device == device && transfer.key.pointer == gesture.pointer
-        }) || tree
-            .pointer_capture_for_device(device, gesture.pointer)
-            .is_some_and(|capture| {
-                capture.cancel_on_escape
-                    || capture.pointer_lock
-                    || capture.button != PointerButton::Primary
-            })
-        {
-            return false;
-        }
-        let owner = match gesture.kind {
-            GestureKind::Column(_) => gesture.owner.node,
-            GestureKind::Marquee(_) => self.root,
-        };
-        let Some(occupant) = tree.occupant_id(owner) else {
-            return false;
-        };
-        let spec = edit_capture(gesture.pointer, owner);
-        if !tree.capture_pointer(CaptureRequest::edit(spec).with_device(device))
-            && (!tree
-                .pointer_capture_for_device(device, gesture.pointer)
-                .is_some_and(|capture| capture.target == gesture.owner.node)
-                || !tree.transfer_pointer_capture_for_device(device, gesture.pointer, owner)
-                || !tree.capture_pointer(CaptureRequest::edit(spec).with_device(device)))
-        {
-            return false;
-        }
-        gesture.owner = occupant;
-        gesture.active = true;
-        true
     }
 
     fn update_pointer_gesture(&mut self, tree: &mut UiTree, gesture: &mut PointerGesture) {
         let Some(point) = local_point(tree, self.root, gesture.point) else {
             return;
         };
+        let lease = gesture.drag.pointer_lease();
         match &mut gesture.kind {
             GestureKind::Column(column) => {
                 self.drop_slot = self.drop_slot_at(column, point[0]);
-                self.paint_drop_slot(tree, gesture.owner.node);
+                self.paint_drop_slot(tree, lease.owner().node);
             }
             GestureKind::Marquee(rect) => {
                 let Some(viewport) = &self.gesture_viewport else {
                     return;
                 };
                 rect.end = viewport.content_point(point);
-                let seat = gesture.seat.seat;
+                let seat = lease.seat();
                 let access = self.interaction(tree, tree.interaction_root(self.root), seat);
-                let (rows, cells, disabled_rows, disabled_cells) = (
+                let (rows, cells, row_eligibility, cell_eligibility) = (
                     &self.rows,
                     &self.cells,
-                    &self.disabled_rows,
-                    &self.disabled_cells,
+                    &self.row_eligibility,
+                    &self.cell_eligibility,
                 );
                 self.table.preview_marquee_with(
                     seat,
@@ -441,12 +372,12 @@ impl MountedTable {
                     |key| {
                         access.allows(
                             rows,
-                            disabled_rows,
+                            row_eligibility,
                             &TableRowKey::Data(key.clone()),
                             Interaction::Activate,
                         )
                     },
-                    |key| access.allows(cells, disabled_cells, key, Interaction::Activate),
+                    |key| access.allows(cells, cell_eligibility, key, Interaction::Activate),
                 );
             }
         }
@@ -568,8 +499,15 @@ impl MountedTable {
         }
     }
 
-    fn end_pointer_gesture(&mut self, tree: &mut UiTree, gesture: PointerGesture, commit: bool) {
-        if gesture.active {
+    fn end_pointer_gesture(
+        &mut self,
+        tree: &mut UiTree,
+        mut gesture: PointerGesture,
+        active: bool,
+        commit: bool,
+    ) {
+        let seat = gesture.drag.pointer_lease().seat();
+        if active {
             match gesture.kind {
                 GestureKind::Column(_) => {
                     if commit && let Some(slot) = &self.drop_slot {
@@ -578,27 +516,22 @@ impl MountedTable {
                 }
                 GestureKind::Marquee(rect) => {
                     if commit {
-                        self.table.finish_marquee(gesture.seat.seat, rect.target);
+                        self.table.finish_marquee(seat, rect.target);
                     } else {
-                        self.table.cancel_marquee(gesture.seat.seat, rect.target);
+                        self.table.cancel_marquee(seat, rect.target);
                     }
                 }
             }
-            if gesture.captured(tree) {
-                let _ = tree.release_pointer_capture_for_device(
-                    gesture.device,
-                    gesture.pointer,
-                    gesture.owner.node,
-                );
-            }
         }
+        gesture.drag.end(tree);
         self.drop_slot = None;
         self.clear_drop_indicator(tree);
     }
 
     pub(super) fn cancel_pointer_gesture(&mut self, tree: &mut UiTree) {
         if let Some(gesture) = self.gesture.take() {
-            self.end_pointer_gesture(tree, gesture, false);
+            let active = gesture.drag.is_active();
+            self.end_pointer_gesture(tree, gesture, active, false);
         }
     }
 }
@@ -608,4 +541,302 @@ fn local_point(tree: &UiTree, node: NodeId, point: [f32; 2]) -> Option<[f64; 2]>
     let bounds = tree.bounds(node)?;
     let point = [f64::from(x - bounds.x), f64::from(y - bounds.y)];
     point.into_iter().all(f64::is_finite).then_some(point)
+}
+
+#[derive(Debug)]
+pub(super) struct Resize {
+    lease: PointerLease,
+    column: ColumnKey,
+    column_revision: TransactionId,
+    x: f32,
+    width: f32,
+    direction: f64,
+    pin: ColumnPin,
+    point: [f32; 2],
+    slop: f32,
+    dragged: bool,
+    double_click: bool,
+}
+
+#[derive(Debug)]
+pub(super) struct ResizeClick {
+    device: InputDeviceId,
+    pointer: PointerId,
+    occupant: OccupantId,
+    column: ColumnKey,
+    point: [f32; 2],
+    at: f64,
+}
+
+impl Resize {
+    fn column_is_current(&self, table: &Table) -> bool {
+        table.columns.revision(&self.column) == Some(self.column_revision)
+    }
+
+    pub(super) fn captured(&self, tree: &UiTree) -> bool {
+        self.lease.has_capture(tree)
+    }
+
+    pub(super) fn divider(&self) -> NodeId {
+        self.lease.owner().node
+    }
+
+    fn update(&mut self, tree: &UiTree, table: &mut Table, root: NodeId, point: [f32; 2]) {
+        self.dragged |= pointer_distance(self.point, point) > self.slop;
+        if self.dragged
+            && let Some([x, _]) = tree.layout_point(root, point)
+        {
+            self.apply(table, x);
+        }
+    }
+
+    fn apply(&self, table: &mut Table, x: f32) {
+        let size = f64::from(self.width) + (f64::from(x) - f64::from(self.x)) * self.direction;
+        table.resize_column(&self.column, size);
+    }
+}
+
+impl MountedTable {
+    /// Call after dispatch to route sorting, column drags, resizing, and body marquees.
+    /// A double-click queues a request for `take_auto_fit_request`.
+    /// Recompute and reconcile the window after a handled input.
+    pub fn handle_input(
+        &mut self,
+        tree: &mut UiTree,
+        event: &InputEvent,
+        response: &mut InputResponse,
+    ) -> bool {
+        if self.handle_resize_input(tree, None, event, response) {
+            return true;
+        }
+        if self.handle_pointer_gesture(tree, event, response) {
+            return true;
+        }
+        let Some(column) = tree
+            .input_activation()
+            .and_then(|node| self.header_targets.get(&node))
+            .cloned()
+        else {
+            return false;
+        };
+        let surface = tree.interaction_root(self.root);
+        let handled = !response.suppressed
+            && self.sort_header(
+                &column,
+                tree.input_modifiers_for_seat(surface, response.seat).shift,
+            );
+        response.consumed |= handled;
+        handled
+    }
+
+    /// Call after `UiTree::dispatch`. On primary down, supply the skin's divider node and
+    /// its column key, or pass `None` to use the default skin's registered divider.
+    /// Subsequent events use the captured divider, even outside its bounds.
+    /// Right-pinned and RTL center columns resize from their left edge. Primary up commits the gesture.
+    /// Cancellation restores the starting width while its column specification remains current.
+    pub fn handle_resize_input(
+        &mut self,
+        tree: &mut UiTree,
+        divider: Option<(NodeId, &str)>,
+        event: &InputEvent,
+        response: &mut InputResponse,
+    ) -> bool {
+        let route = pointer_route(tree.interaction_root(self.root), event, response);
+        if let Some(mut resize) = self.resize.take() {
+            let lease = resize.lease;
+            let owns_pointer = lease.matches_input(route) && !route.is_cleanup_only();
+            let cancelled = lease.matches_cancel(route);
+            let released = owns_pointer
+                && matches!(event, InputEvent::PointerUp { button, .. } if *button == lease.button());
+            let live_column = self
+                .table
+                .column(&resize.column)
+                .is_some_and(|column| column.visible && column.pin == resize.pin);
+            if cancelled
+                || !lease.is_live(tree)
+                || !live_column
+                || !resize.column_is_current(&self.table)
+                || !self.owns_divider(tree, resize.divider())
+            {
+                self.resize = Some(resize);
+                let rolled_back = self.cancel_resize(tree);
+                response.consumed |= cancelled || rolled_back && released;
+                if cancelled || rolled_back {
+                    return true;
+                }
+            } else if resize.captured(tree) {
+                let movement = owns_pointer && matches!(event, InputEvent::PointerMove { .. });
+                if movement && let InputEvent::PointerMove { point, .. } = *event {
+                    resize.update(tree, &mut self.table, self.root, point);
+                    response.consumed = true;
+                }
+                self.resize = Some(resize);
+                return movement;
+            } else {
+                let commit = released && released_to_owner(tree, lease, route);
+                if commit && let InputEvent::PointerUp { point, .. } = *event {
+                    resize.update(tree, &mut self.table, self.root, point);
+                    if !resize.dragged {
+                        if resize.double_click {
+                            self.queue_auto_fit(tree, &resize.column, resize.divider());
+                        } else {
+                            self.last_resize_click = Some(ResizeClick {
+                                device: lease.device(),
+                                pointer: lease.pointer(),
+                                occupant: lease.owner(),
+                                column: resize.column,
+                                point,
+                                at: tree.input_time(),
+                            });
+                        }
+                    }
+                } else {
+                    self.resize = Some(resize);
+                    let rolled_back = self.cancel_resize(tree);
+                    response.consumed |= rolled_back && released;
+                    return rolled_back;
+                }
+                response.consumed = true;
+                return true;
+            }
+        }
+        let InputEvent::PointerDown {
+            id,
+            button: PointerButton::Primary,
+            point,
+            ..
+        } = *event
+        else {
+            return false;
+        };
+        let previous_click = self.last_resize_click.take();
+        if route.is_cleanup_only() || self.gesture.is_some() {
+            return false;
+        }
+        let Some(target) = response.target else {
+            return false;
+        };
+        let divider = divider.or_else(|| {
+            successors(Some(target), |&node| tree.parent(node))
+                .find_map(|node| Some((node, self.resize_targets.get(&node)?.as_str())))
+        });
+        let Some((divider, column)) = divider else {
+            return false;
+        };
+        let Some(col) = self
+            .table
+            .column(column)
+            .filter(|col| col.visible && col.min_size < col.max_size)
+        else {
+            return false;
+        };
+        let Some([x, _]) = tree
+            .layout_point(self.root, point)
+            .filter(|point| point[0].is_finite())
+        else {
+            return false;
+        };
+        if !within(tree, target, divider) || !self.owns_divider(tree, divider) {
+            return false;
+        }
+        let (Some(mut lease), Some(column_revision)) = (
+            PointerLease::new(tree, route, target)
+                .filter(|lease| lease.has_capture(tree))
+                .and_then(|lease| lease.for_owner(tree, divider)),
+            self.table.columns.revision(column),
+        ) else {
+            return false;
+        };
+        let slop = tree.gesture_slop(id);
+        let double_click = previous_click.is_some_and(|click| {
+            click.device == lease.device()
+                && click.pointer == id
+                && click.occupant == lease.owner()
+                && click.column == col.key
+                && (0.0..=0.5).contains(&(tree.input_time() - click.at))
+                && pointer_distance(click.point, point) <= slop
+        });
+        if !lease.claim(tree, None) {
+            return false;
+        }
+        let resize = Resize {
+            lease,
+            pin: col.pin,
+            point,
+            slop,
+            dragged: false,
+            double_click,
+            column: col.key.clone(),
+            column_revision,
+            x,
+            width: col.size,
+            direction: if resize_from_left(col.pin, tree.resolved_layout_direction(self.root)) {
+                -1.0
+            } else {
+                1.0
+            },
+        };
+        self.auto_fit = None;
+        self.resize = Some(resize);
+        response.consumed = true;
+        true
+    }
+
+    fn owns_divider(&self, tree: &UiTree, divider: NodeId) -> bool {
+        within(tree, divider, self.root)
+            || self.semantic_root.is_some_and(|root| {
+                self.resize_targets.contains_key(&divider) && within(tree, divider, root)
+            })
+    }
+
+    pub(super) fn release_resize(&mut self, tree: &mut UiTree) {
+        if let Some(resize) = self.resize.take() {
+            resize.lease.release(tree);
+        }
+    }
+
+    pub(super) fn cancel_resize(&mut self, tree: &mut UiTree) -> bool {
+        self.last_resize_click = None;
+        self.auto_fit = None;
+        if let Some((resize, changed)) = self.rollback_resize() {
+            resize.lease.release(tree);
+            return changed;
+        }
+        false
+    }
+
+    pub(super) fn rollback_resize(&mut self) -> Option<(Resize, bool)> {
+        let resize = self.resize.take()?;
+        let changed = resize.column_is_current(&self.table)
+            && self
+                .table
+                .resize_column(&resize.column, f64::from(resize.width));
+        Some((resize, changed))
+    }
+}
+
+fn pointer_route<'a>(
+    surface: NodeId,
+    event: &'a InputEvent,
+    response: &InputResponse,
+) -> PointerRoute<'a> {
+    PointerRoute::new(surface, response.seat, response.pointer_device, event)
+        .with_target(response.target)
+        .with_composing(response.ime_owned)
+        .with_cleanup_only(
+            response.suppressed || response.verdict == InputRoutingVerdict::CleanupOnly,
+        )
+}
+
+// The public post-dispatch entry point receives the routed target after Core removes capture.
+fn released_to_owner(tree: &UiTree, lease: PointerLease, route: PointerRoute<'_>) -> bool {
+    !route.is_cleanup_only()
+        && route.target() == Some(lease.owner().node)
+        && tree
+            .pointer_capture_for_device(lease.device(), lease.pointer())
+            .is_none()
+}
+
+fn pointer_distance(start: [f32; 2], point: [f32; 2]) -> f32 {
+    (point[0] - start[0]).hypot(point[1] - start[1])
 }

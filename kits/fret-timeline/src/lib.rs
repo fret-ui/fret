@@ -16,7 +16,7 @@ mod transport;
 
 pub use controller::{
     ScaleHandle, ScrubEvent, TimelineCancel, TimelineController, TimelineKeyInput,
-    TimelineKeyOutcome, TimelineMode, TimelinePane,
+    TimelineKeyOutcome, TimelineMode, TimelinePane, TimelinePointerOutcome,
 };
 pub use curve_editor::{
     CurveEditor, CurveSegment, CurveTangentMode, TangentHandle, ValueAxisTransform, ValueSnapMode,
