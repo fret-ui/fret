@@ -226,7 +226,7 @@ impl Checker<'_> {
                 );
                 return None;
             };
-            let coverage = Pattern::Case(Constructor::Literal(literal.clone()), Vec::new());
+            let coverage = Pattern::Case(Constructor::Literal(literal.runtime_value()), Vec::new());
             return Some((
                 binary(TY_BOOL_ID, OP_EQ_NE_CMP, 0, value.clone(), candidate),
                 coverage,

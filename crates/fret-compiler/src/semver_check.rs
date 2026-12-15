@@ -10,6 +10,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
+    marker::PhantomData,
 };
 
 use fret_loader::SLOT_TYPE_TAG_DISCRETE_ENUM;
@@ -34,7 +35,7 @@ pub struct AbiSnapshot {
     #[serde(with = "pair_entries")]
     pub export_parts: BTreeMap<(String, String), u8>,
     /// ABI descriptors keyed by canonical schema name and slot path.
-    #[serde(deserialize_with = "deserialize_tokens")]
+    #[serde(deserialize_with = "deserialize_unique_map")]
     pub exported_tokens: BTreeMap<String, ExportedTokenAbi>,
     /// Public mountable names. Earlier snapshots did not record the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -47,8 +48,12 @@ pub struct AbiSnapshot {
         deserialize_with = "pair_entries::deserialize_optional"
     )]
     pub entry_parameters: Option<BTreeMap<(String, String), bool>>,
-    /// Requiredness by export path and alias, including names shared across facade paths.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Public aliases by export path, with input requiredness for mountable components.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_entry_facades"
+    )]
     pub entry_facades: Option<EntryFacades>,
     /// Reachable host attachments keyed by `(entry name, attachment key)`.
     #[serde(default, with = "pair_entries")]
@@ -79,16 +84,20 @@ impl AbiSnapshot {
             );
             let mut facades = EntryFacades::new();
             for (path, name, signature) in interface.facade_entries() {
-                if signature.type_parameters == 0 {
-                    facades.entry(path.to_owned()).or_default().insert(
-                        name.to_owned(),
-                        signature
-                            .parameters
-                            .iter()
-                            .map(|(name, parameter)| (name.clone(), parameter.required()))
-                            .collect(),
-                    );
-                }
+                // Generic components can be Mod targets and have no mount input contract.
+                let parameters = if signature.type_parameters == 0 {
+                    signature
+                        .parameters
+                        .iter()
+                        .map(|(name, parameter)| (name.clone(), parameter.required()))
+                        .collect()
+                } else {
+                    BTreeMap::new()
+                };
+                facades
+                    .entry(path.to_owned())
+                    .or_default()
+                    .insert(name.to_owned(), parameters);
             }
             self.entry_facades = Some(facades);
         }
@@ -172,41 +181,71 @@ mod pair_entries {
     }
 }
 
-fn deserialize_tokens<'de, D: serde::Deserializer<'de>>(
+fn deserialize_entry_facades<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<BTreeMap<String, ExportedTokenAbi>, D::Error> {
-    struct Tokens;
+) -> Result<Option<EntryFacades>, D::Error> {
+    type Facades = UniqueMap<UniqueMap<UniqueMap<bool>>>;
+    Ok(
+        Option::<Facades>::deserialize(deserializer)?.map(|facades| {
+            facades
+                .0
+                .into_iter()
+                .map(|(path, entries)| {
+                    let entries = entries
+                        .0
+                        .into_iter()
+                        .map(|(name, parameters)| (name, parameters.0))
+                        .collect();
+                    (path, entries)
+                })
+                .collect()
+        }),
+    )
+}
 
-    impl<'de> serde::de::Visitor<'de> for Tokens {
-        type Value = BTreeMap<String, ExportedTokenAbi>;
+fn deserialize_unique_map<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, T>, D::Error> {
+    UniqueMap::deserialize(deserializer).map(|map| map.0)
+}
 
-        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            formatter.write_str("an object of exported token ABI descriptors")
-        }
+struct UniqueMap<T>(BTreeMap<String, T>);
 
-        fn visit_map<A: serde::de::MapAccess<'de>>(
-            self,
-            mut map: A,
-        ) -> Result<Self::Value, A::Error> {
-            let mut tokens = BTreeMap::new();
-            while let Some((path, token)) = map.next_entry()? {
-                match tokens.entry(path) {
-                    std::collections::btree_map::Entry::Vacant(entry) => {
-                        entry.insert(token);
-                    }
-                    std::collections::btree_map::Entry::Occupied(entry) => {
-                        return Err(serde::de::Error::custom(format_args!(
-                            "duplicate exported token `{}` in ABI snapshot",
-                            entry.key()
-                        )));
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for UniqueMap<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct MapVisitor<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for MapVisitor<T> {
+            type Value = UniqueMap<T>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("an ABI snapshot object with unique keys")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut result = BTreeMap::new();
+                while let Some(key) = map.next_key()? {
+                    match result.entry(key) {
+                        std::collections::btree_map::Entry::Vacant(entry) => {
+                            entry.insert(map.next_value()?);
+                        }
+                        std::collections::btree_map::Entry::Occupied(entry) => {
+                            return Err(serde::de::Error::custom(format_args!(
+                                "duplicate ABI snapshot key `{}`",
+                                entry.key()
+                            )));
+                        }
                     }
                 }
+                Ok(UniqueMap(result))
             }
-            Ok(tokens)
         }
-    }
 
-    deserializer.deserialize_map(Tokens)
+        deserializer.deserialize_map(MapVisitor(PhantomData))
+    }
 }
 
 /// Reports the impact of evolving an App from `old` to `new` using the resolved lint levels.
@@ -223,12 +262,17 @@ pub fn diff_app_abi(
         .entry_parameters
         .as_ref()
         .zip(new.entry_parameters.as_ref());
-    if entry_lists.is_none() || parameters.is_none() {
-        let missing = match (entry_lists.is_none(), parameters.is_none()) {
-            (true, true) => "entry lists and parameter metadata",
-            (true, false) => "entry lists",
-            _ => "entry parameter metadata",
-        };
+    let facades = old.entry_facades.as_ref().zip(new.entry_facades.as_ref());
+    let missing: Vec<_> = [
+        (entry_lists.is_none(), "entry lists"),
+        (parameters.is_none(), "entry parameter metadata"),
+        (facades.is_none(), "entry facade metadata"),
+    ]
+    .into_iter()
+    .filter_map(|(missing, name)| missing.then_some(name))
+    .collect();
+    if !missing.is_empty() {
+        let missing = missing.join(", ");
         diagnostics.extend(CompilerDiagnostic::from_lint(
             lints,
             "app_entry_snapshot_incomplete",
@@ -270,7 +314,7 @@ pub fn diff_app_abi(
             }
         }
     }
-    if let Some((previous, current)) = old.entry_facades.as_ref().zip(new.entry_facades.as_ref()) {
+    if let Some((previous, current)) = facades {
         for (path, entries) in previous {
             for (entry, params) in entries {
                 if let Some(after) = current.get(path).and_then(|entries| entries.get(entry)) {

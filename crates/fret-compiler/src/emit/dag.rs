@@ -7,6 +7,7 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use fret_loader::{
     BundleRole, LoadError, SafeBytes, expr_dag::*, type_table::*, verify_static_rgba_slot,
@@ -87,8 +88,13 @@ impl Expr {
     }
 
     pub(crate) fn visit_mut(&mut self, visit: &mut impl FnMut(&mut Self)) {
-        use ExprKind::*;
         visit(self);
+        self.for_each_child_mut(|child| child.visit_mut(visit));
+    }
+
+    pub(crate) fn for_each_child_mut(&mut self, mut visit: impl FnMut(&mut Self)) {
+        use ExprKind::*;
+
         match &mut self.kind {
             Unary { value, .. }
             | Field {
@@ -96,7 +102,7 @@ impl Expr {
             }
             | VariantPayload { value, .. }
             | Wrap(value)
-            | RichList(value) => value.visit_mut(visit),
+            | RichList(value) => visit(value),
             Binary { left, right, .. }
             | Coalesce { left, right }
             | Index {
@@ -104,24 +110,18 @@ impl Expr {
                 index: right,
                 ..
             } => {
-                left.visit_mut(visit);
-                right.visit_mut(visit);
+                visit(left);
+                visit(right);
             }
             Branch { condition, yes, no } => {
                 for value in [condition, yes, no] {
-                    value.visit_mut(visit);
+                    visit(value);
                 }
             }
-            Composite { slots } => slots
-                .iter_mut()
-                .for_each(|(_, value)| value.visit_mut(visit)),
-            Enum { payload, .. } => payload.iter_mut().for_each(|value| value.visit_mut(visit)),
-            Format(parts) => parts
-                .iter_mut()
-                .for_each(|(value, _)| value.visit_mut(visit)),
-            Apply { args, .. } | Rich(args) => {
-                args.iter_mut().for_each(|value| value.visit_mut(visit))
-            }
+            Composite { slots } => slots.iter_mut().for_each(|(_, value)| visit(value)),
+            Enum { payload, .. } => payload.iter_mut().for_each(|value| visit(value)),
+            Format(parts) => parts.iter_mut().for_each(|(value, _)| visit(value)),
+            Apply { args, .. } | Rich(args) => args.iter_mut().for_each(visit),
             Constant(_) | Load { .. } => {}
         }
     }
@@ -196,6 +196,24 @@ pub(crate) enum Constant {
     Bits(u64),
     String(String),
     Color([u32; 4]),
+    Asset { id: u32, origin: Rc<AssetOrigin> },
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct AssetOrigin {
+    pub(crate) package: usize,
+    pub(crate) kind: u8,
+    /// Normalized package-relative path, including a sprite key for atlas subresources.
+    pub(crate) path: String,
+}
+
+impl Constant {
+    pub(crate) fn runtime_value(&self) -> Self {
+        match self {
+            Self::Asset { id, .. } => Self::Bits(u64::from(*id)),
+            _ => self.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -527,7 +545,7 @@ impl<'a> Builder<'a> {
     fn constant(&mut self, ty: u16, value: &Constant) -> Result<Register, LoadError> {
         let encoded = EncodedConstant {
             ty,
-            value: value.clone(),
+            value: value.runtime_value(),
         };
         let opcode = match value {
             Constant::Color(_) => OP_CONST_COLOR,

@@ -7,6 +7,7 @@ use crate::{
     linker::BindingValue,
     public_interface::{Bindings, InterfaceBinding, Origin, digest_hex},
 };
+use expr::{scalar, text};
 
 #[derive(Default)]
 struct ApiTypes {
@@ -16,8 +17,8 @@ struct ApiTypes {
 
 fn nominal_id(program: &LinkedProgram, origin: Origin, name: &str) -> String {
     let mut hash = Blake3Hasher::new();
-    if let Some((package, path)) = program.module_identity(origin.0) {
-        hash.update(package.as_bytes());
+    if let Some((package, path)) = program.module_location(origin.0) {
+        hash.update(package.instance.as_bytes());
         hash.update(b"/");
         hash.update(path.as_bytes());
     }
@@ -137,8 +138,8 @@ impl InterfaceContracts {
 
 fn module_name(program: &LinkedProgram, module: usize) -> Option<String> {
     program
-        .module_identity(module)
-        .map(|(package, path)| format!("{package}/{path}"))
+        .module_location(module)
+        .map(|(package, path)| format!("{}/{path}", package.instance))
 }
 
 impl Checker<'_> {
@@ -194,16 +195,19 @@ impl Checker<'_> {
                 model.exports.insert(path.clone(), exports);
             }
         }
-        if let Some(entry) = root.entry.filter(|_| !model.exports.contains_key(".")) {
-            let exports = self.api_exports(
+        if self.role == PackageRole::App
+            && let Some(entry) = root.entry.filter(|entry| {
+                Some(*entry) != self.program.exported_module(self.program.root, ".")
+            })
+        {
+            model.app_entry = Some(self.api_exports(
                 entry,
                 &mut model,
                 &mut contracts,
                 &mut symbols,
                 &mut pending,
                 tokens,
-            );
-            model.exports.insert(".".into(), exports);
+            ));
         }
         while let Some(module) = pending.pop_first() {
             if let Some(identity) = module_name(self.program, module)
@@ -778,17 +782,13 @@ impl Checker<'_> {
             return None;
         }
         let source = structure::ungroup(source)?;
-        let mut enums = Vec::new();
-        let digest = value
-            .map(|value| tokens::fold(value.clone()))
-            .and_then(|value| {
-                value_digest(&value, &self.checked.types, self.program, &mut enums)
-                    .or_else(|| parameter_digest(&value, env))
-            });
         Some(DefaultFingerprint {
             syntax: syntax_digest(source.syntax()),
-            digest,
-            enums,
+            checked: value.and_then(|value| {
+                let mut value = value.clone();
+                fold_default(&mut value);
+                expression_digest(&value, self, env)
+            }),
         })
     }
 }
@@ -806,40 +806,93 @@ fn declaration(program: &LinkedProgram, (module, start): Origin) -> Option<Synta
 #[derive(Debug)]
 pub(super) struct DefaultFingerprint {
     syntax: String,
-    digest: Option<String>,
-    enums: Vec<(Origin, String)>,
+    checked: Option<CheckedDigest>,
+}
+
+#[derive(Debug)]
+struct CheckedDigest {
+    value: String,
+    nominals: Vec<(Origin, String)>,
+    symbolic: bool,
 }
 
 impl DefaultFingerprint {
     fn project(&self, api: &mut ApiTypes) -> String {
-        let mut value = format!(
-            "v2:{}:{}",
-            self.syntax,
-            self.digest.as_deref().unwrap_or("expression-only")
-        );
-        for (origin, id) in &self.enums {
+        let Some(checked) = &self.checked else {
+            return format!("v2:{}:expression-only", self.syntax);
+        };
+        let mut value = format!("v2:{}:{}", self.syntax, checked.value);
+        for (origin, id) in &checked.nominals {
             api.declarations
                 .entry(*origin)
                 .or_insert_with(|| id.clone());
             value.push_str(id);
         }
+        if checked.symbolic {
+            value.push_str("-expression-only");
+        }
         value
     }
 }
 
-fn value_digest(
-    value: &Expr,
-    types: &Types,
-    program: &LinkedProgram,
-    enums: &mut Vec<(Origin, String)>,
-) -> Option<String> {
+fn fold_default(value: &mut Expr) {
+    value.for_each_child_mut(fold_default);
+    let folded = match &value.kind {
+        ExprKind::Branch { condition, yes, no } => scalar(condition).map(|condition| {
+            *if condition != 0 {
+                yes.clone()
+            } else {
+                no.clone()
+            }
+        }),
+        ExprKind::Coalesce { left, right } if left.ty == TY_NULL_LITERAL => Some(*right.clone()),
+        ExprKind::Coalesce { left, .. } if scalar(left).is_some() || text(left).is_some() => {
+            Some(*left.clone())
+        }
+        ExprKind::Unary {
+            opcode: OP_PURE_ARITH,
+            mode,
+            value: operand,
+        } => tokens::fold_unary(*mode, operand).map(|bits| constant(value.ty, bits)),
+        ExprKind::Binary {
+            opcode,
+            mode,
+            left,
+            right,
+        } => tokens::fold_binary(value.ty, *opcode, *mode, left, right)
+            .map(|bits| constant(value.ty, bits)),
+        ExprKind::Apply { opcode, mode, args } => {
+            tokens::fold_apply(value.ty, *opcode, *mode, args)
+        }
+        _ => None,
+    };
+    if let Some(folded) = folded {
+        *value = folded;
+    }
+}
+
+fn expression_digest(value: &Expr, checker: &Checker<'_>, env: &Env) -> Option<CheckedDigest> {
+    let types = &checker.checked.types;
+    let program = checker.program;
     let mut hash = Blake3Hasher::new();
-    let mut declarations = Vec::new();
+    let mut nominals = Vec::new();
+    let mut symbolic = false;
     for item in value.preorder() {
+        if let Some(nominal) = types.get(item.ty)
+            && let Some(origin) = nominal.origin
+        {
+            nominals.push((origin, nominal_id(program, origin, &nominal.name)));
+        }
         match &item.kind {
             ExprKind::Constant(Constant::Bits(bits)) => {
                 hash.update(b"bits");
                 hash.update(&bits.to_le_bytes());
+            }
+            ExprKind::Constant(Constant::Asset { origin, .. }) => {
+                hash.update(b"asset");
+                hash.update(&[origin.kind]);
+                hash_text(&mut hash, &program.packages.get(origin.package)?.instance);
+                hash_text(&mut hash, &origin.path);
             }
             ExprKind::Constant(Constant::Color(color)) => {
                 hash.update(b"color");
@@ -849,51 +902,176 @@ fn value_digest(
             }
             ExprKind::Constant(Constant::String(text)) => {
                 hash.update(b"text");
-                hash.update(&(text.len() as u64).to_le_bytes());
-                hash.update(text.as_bytes());
+                hash_text(&mut hash, text);
             }
+            ExprKind::Load { opcode, a, b } => {
+                symbolic = true;
+                hash_load(&mut hash, checker, env, *opcode, *a, *b);
+            }
+            ExprKind::Unary {
+                opcode,
+                mode,
+                value,
+            } => {
+                hash.update(b"unary");
+                hash.update(&[*opcode]);
+                if *opcode == OP_IS_VARIANT {
+                    hash_text(&mut hash, variant_name(types, value.ty, *mode)?);
+                } else {
+                    hash.update(&mode.to_le_bytes());
+                }
+            }
+            ExprKind::Binary { opcode, mode, .. } => {
+                hash.update(b"binary");
+                hash.update(&[*opcode]);
+                hash.update(&mode.to_le_bytes());
+            }
+            ExprKind::Apply { opcode, mode, args } => {
+                hash.update(b"apply");
+                hash.update(&[*opcode]);
+                if *opcode == OP_LOAD_I18N && *mode != resources::INPUT_PROMPT_ID {
+                    symbolic = true;
+                    let message = checker.checked.resources.messages.get(usize::from(*mode));
+                    hash_text(&mut hash, message.map_or("", |message| &message.key));
+                } else {
+                    hash.update(&mode.to_le_bytes());
+                }
+                hash.update(&(args.len() as u64).to_le_bytes());
+            }
+            ExprKind::Field {
+                receiver,
+                index,
+                optional,
+            } => {
+                hash.update(b"field");
+                hash.update(&[u8::from(*optional)]);
+                let receiver_ty = types.secret_inner(receiver.ty).unwrap_or(receiver.ty);
+                if let Some((name, _)) = types
+                    .get(receiver_ty)
+                    .and_then(|ty| ty.members.get(usize::from(*index)))
+                {
+                    hash_text(&mut hash, name);
+                } else {
+                    hash.update(&index.to_le_bytes());
+                }
+            }
+            ExprKind::Index { optional, .. } => {
+                hash.update(b"index");
+                hash.update(&[u8::from(*optional)]);
+            }
+            ExprKind::Coalesce { .. } => hash.update(b"coalesce"),
+            ExprKind::Branch { .. } => hash.update(b"branch"),
             ExprKind::Composite { slots } => {
                 hash.update(b"composite");
                 hash.update(&(slots.len() as u64).to_le_bytes());
+                for (slot, _) in slots {
+                    hash.update(&slot.to_le_bytes());
+                }
             }
             ExprKind::Wrap(_) => hash.update(b"wrap"),
             ExprKind::Enum { variant, payload } => {
-                let nominal = types.get(item.ty)?;
-                let (name, _) = nominal.members.get(usize::from(*variant))?;
-                let origin = nominal.origin?;
-                declarations.push((origin, nominal_id(program, origin, &nominal.name)));
                 hash.update(b"enum");
-                hash.update(&(name.len() as u64).to_le_bytes());
-                hash.update(name.as_bytes());
+                hash_text(&mut hash, variant_name(types, item.ty, *variant)?);
                 hash.update(&[u8::from(payload.is_some())]);
             }
-            _ => return None,
+            ExprKind::VariantPayload {
+                value,
+                variant,
+                index,
+            } => {
+                hash.update(b"variant-payload");
+                hash_text(&mut hash, variant_name(types, value.ty, *variant)?);
+                hash.update(&index.to_le_bytes());
+            }
+            ExprKind::Format(parts) => {
+                hash.update(b"format");
+                hash.update(&(parts.len() as u64).to_le_bytes());
+                for (_, precision) in parts {
+                    hash.update(&[u8::from(precision.is_some()), precision.unwrap_or_default()]);
+                }
+            }
+            ExprKind::Rich(spans) => {
+                hash.update(b"rich");
+                hash.update(&(spans.len() as u64).to_le_bytes());
+            }
+            ExprKind::RichList(_) => hash.update(b"rich-list"),
         }
     }
-    *enums = declarations;
-    Some(digest_hex(hash))
+    Some(CheckedDigest {
+        value: digest_hex(hash),
+        nominals,
+        symbolic,
+    })
 }
 
-fn parameter_digest(value: &Expr, env: &Env) -> Option<String> {
-    let mut hash = None::<Blake3Hasher>;
-    for item in value.preorder() {
-        let ExprKind::Load {
-            opcode: OP_LOAD_PARAM,
-            a,
-            ..
-        } = item.kind
-        else {
-            continue;
-        };
-        let (name, _) = env.locals.iter().find(|(_, local)| {
-            matches!(local.value.kind, ExprKind::Load { opcode: OP_LOAD_PARAM, a: slot, .. } if slot == a)
-        })?;
-        let hash = hash.get_or_insert_with(Blake3Hasher::new);
-        hash.update(b"parameter");
-        hash.update(&(name.len() as u64).to_le_bytes());
-        hash.update(name.as_bytes());
+fn variant_name(types: &Types, ty: Ty, variant: u16) -> Option<&str> {
+    let (name, _) = types.get(ty)?.members.get(usize::from(variant))?;
+    Some(name)
+}
+
+fn hash_load(
+    hash: &mut Blake3Hasher,
+    checker: &Checker<'_>,
+    env: &Env,
+    opcode: u8,
+    a: u16,
+    b: u16,
+) {
+    match opcode {
+        OP_LOAD_PARAM | OP_IS_PROVIDED => {
+            hash.update(if opcode == OP_LOAD_PARAM {
+                b"parameter"
+            } else {
+                b"channel"
+            });
+            let binding = env.locals.iter().find(|(_, local)| {
+                if opcode == OP_IS_PROVIDED {
+                    local.channel == Some(a)
+                } else {
+                    matches!(local.value.kind, ExprKind::Load { opcode: OP_LOAD_PARAM, a: slot, .. } if slot == a)
+                }
+            });
+            hash_text(hash, binding.map_or("", |(name, _)| name));
+        }
+        _ => {
+            hash.update(b"load");
+            hash.update(&[opcode]);
+            // Built-in query operands are fixed by the wire ABI. Other slots
+            // are local to a build, so use their declaration or token names.
+            match (opcode, a) {
+                (OP_LOAD_CONTAINER | OP_LOAD_PSEUDO_STATE, _) | (OP_LOAD_TOKEN, 0 | 1) => {
+                    hash.update(&a.to_le_bytes());
+                    hash.update(&b.to_le_bytes());
+                }
+                (OP_LOAD_TOKEN, _) => {
+                    if let Some((origin, schema)) = checker.checked.tokens.definitions.iter().find(|(_, schema)| schema.id == Some(a))
+                        && let Some((key, _)) = schema.fields.iter().find(|(_, slot)| slot.id == b)
+                        && let Some(module) = module_name(checker.program, origin.0)
+                    {
+                        hash_text(hash, &module);
+                        hash_text(hash, &schema.name);
+                        hash_text(hash, key);
+                    }
+                }
+                (OP_LOAD_EXTERN | OP_LOAD_STATE | OP_LOAD_CONTEXT, _) => {
+                    if let Some((&origin, _)) = checker.globals.iter().find(|(_, value)| {
+                        matches!(value.kind, ExprKind::Load { opcode: op, a: slot, b: aux } if (op, slot, aux) == (opcode, a, b))
+                    }) && let Some(module) = module_name(checker.program, origin.0)
+                        && let Some(node) = declaration(checker.program, origin)
+                    {
+                        hash_text(hash, &module);
+                        hash_text(hash, &decl_name(&node));
+                    }
+                }
+                _ => {}
+            }
+        }
     }
-    hash.map(|hash| format!("{}-expression-only", digest_hex(hash)))
+}
+
+fn hash_text(hash: &mut Blake3Hasher, text: &str) {
+    hash.update(&(text.len() as u64).to_le_bytes());
+    hash.update(text.as_bytes());
 }
 
 fn syntax_digest(node: &SyntaxNode) -> String {

@@ -1,6 +1,7 @@
 //! Checked package and component interfaces shared by source tools and ABI snapshots.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -9,6 +10,7 @@ use fret_loader::EntryPortDesc;
 
 pub(crate) type Origin = (usize, u32);
 pub(crate) type Bindings = BTreeMap<String, InterfaceBinding>;
+type FacadeComponents = BTreeMap<String, BTreeMap<String, Origin>>;
 
 #[derive(Debug)]
 pub(crate) enum InterfaceBinding {
@@ -22,6 +24,7 @@ pub(crate) enum InterfaceBinding {
 pub struct PublicInterfaceModel {
     pub(crate) package: String,
     pub(crate) exports: BTreeMap<String, Bindings>,
+    pub(crate) app_entry: Option<Bindings>,
     pub(crate) namespaces: BTreeMap<String, Bindings>,
     pub(crate) provenance: BTreeMap<String, String>,
     pub(crate) nominal_types: BTreeMap<String, LibrarySymbol>,
@@ -30,6 +33,7 @@ pub struct PublicInterfaceModel {
     pub(crate) modules: BTreeMap<String, usize>,
     pub(crate) mounts: BTreeMap<String, Origin>,
     pub(crate) entry_ports: BTreeMap<(String, String), EntryPortDesc>,
+    facade_components: OnceLock<FacadeComponents>,
 }
 
 impl PublicInterfaceModel {
@@ -58,7 +62,20 @@ impl PublicInterfaceModel {
     }
 
     fn binding(&self, path: &str, name: &str) -> Option<&InterfaceBinding> {
-        let mut bindings = self.exports.get(path)?;
+        self.exports
+            .get(path)
+            .and_then(|bindings| self.qualified_binding(bindings, name))
+            .or_else(|| {
+                let bindings = self.app_entry.as_ref().filter(|_| path == ".")?;
+                self.qualified_binding(bindings, name)
+            })
+    }
+
+    fn qualified_binding<'a>(
+        &'a self,
+        mut bindings: &'a Bindings,
+        name: &str,
+    ) -> Option<&'a InterfaceBinding> {
         let mut segments = name.split("::").peekable();
         while let Some(segment) = segments.next() {
             let binding = bindings.get(segment)?;
@@ -98,16 +115,57 @@ impl PublicInterfaceModel {
             .filter_map(|(name, origin)| Some((name.as_str(), self.components.get(origin)?)))
     }
 
-    /// Iterates the directly exported component bindings, including aliases and subpaths.
+    /// Iterates public component bindings, including qualified aliases and subpaths.
     pub fn facade_entries(&self) -> impl Iterator<Item = (&str, &str, &PublicEntryInterface)> {
-        self.exports.iter().flat_map(|(path, bindings)| {
-            bindings.iter().filter_map(|(name, binding)| match binding {
-                InterfaceBinding::Component(origin) => {
+        self.facade_components
+            .get_or_init(|| self.index_facade_entries())
+            .iter()
+            .flat_map(|(path, entries)| {
+                entries.iter().filter_map(|(name, origin)| {
                     Some((path.as_str(), name.as_str(), self.components.get(origin)?))
-                }
-                InterfaceBinding::Symbol(_) => None,
+                })
             })
-        })
+    }
+
+    fn index_facade_entries(&self) -> FacadeComponents {
+        let mut facades = FacadeComponents::new();
+        for (path, bindings) in &self.exports {
+            self.index_components(bindings, facades.entry(path.clone()).or_default());
+        }
+        if let Some(bindings) = &self.app_entry {
+            self.index_components(bindings, facades.entry(".".into()).or_default());
+        }
+        facades
+    }
+
+    fn index_components(&self, bindings: &Bindings, entries: &mut BTreeMap<String, Origin>) {
+        let mut prefix = String::new();
+        let mut ancestors = BTreeSet::new();
+        let mut stack = vec![(bindings.iter(), None)];
+        while let Some((bindings, _)) = stack.last_mut() {
+            let Some((name, binding)) = bindings.next() else {
+                if let Some((_, Some((module, prefix_len)))) = stack.pop() {
+                    ancestors.remove(module);
+                    prefix.truncate(prefix_len);
+                }
+                continue;
+            };
+            match binding {
+                InterfaceBinding::Component(origin) => {
+                    entries.entry(format!("{prefix}{name}")).or_insert(*origin);
+                }
+                InterfaceBinding::Symbol(LibrarySymbol::Namespace { module })
+                    if let Some(bindings) = self.namespaces.get(module)
+                        && ancestors.insert(module.as_str()) =>
+                {
+                    let prefix_len = prefix.len();
+                    prefix.push_str(name);
+                    prefix.push_str("::");
+                    stack.push((bindings.iter(), Some((module.as_str(), prefix_len))));
+                }
+                InterfaceBinding::Symbol(_) => {}
+            }
+        }
     }
 
     /// Looks up an interface by normalized compiler source path and declaration offset.

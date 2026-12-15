@@ -310,7 +310,7 @@ pub fn diff_library_api(
         );
     }
     for (subject, previous, current) in std::mem::take(&mut diff.defaults) {
-        if !diff.same_enum_default(&previous, &current) {
+        if !diff.same_nominal_default(&previous, &current) {
             diff.emit(
                 "library_default_changed",
                 format!("{subject} changed its default"),
@@ -426,7 +426,15 @@ impl Diff<'_> {
         true
     }
 
-    fn same_enum_default(&self, old: &str, new: &str) -> bool {
+    fn same_nominal_default(&self, old: &str, new: &str) -> bool {
+        let (old, new) = match (
+            old.strip_suffix("-expression-only"),
+            new.strip_suffix("-expression-only"),
+        ) {
+            (Some(old), Some(new)) => (old, new),
+            (None, None) => (old, new),
+            _ => return false,
+        };
         let mut old = old.split('@');
         let mut new = new.split('@');
         let old_value = old.next().and_then(|head| head.rsplit(':').next());
@@ -434,8 +442,8 @@ impl Diff<'_> {
         if old_value != new_value {
             return false;
         }
-        // Enum names are hashed in the value digest. Each following atom identifies
-        // its declaring enum, using the correspondence established by public types.
+        // The value digest records enum variant names. Following atoms identify
+        // nominal declarations under the correspondence established by public uses.
         loop {
             match (old.next(), new.next()) {
                 (None, None) => return true,

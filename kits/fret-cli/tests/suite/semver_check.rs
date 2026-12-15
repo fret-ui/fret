@@ -160,6 +160,106 @@ fn removing_a_zero_port_app_subpath_entry_fails_semver_check() {
 }
 
 #[test]
+fn renaming_app_namespace_exports_breaks_qualified_component_aliases() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    let baseline = temp.path().join("baseline.json");
+    let main = "@fret(1)\nexport component Main() { frame }\n";
+    let row = "@fret(1)\nexport component Row(label: String = \"Row\") { text(label) }\n";
+    for (old_alias, new_alias, path, manifest_tail) in [
+        ("controls::Row", "widgets::Row", ".", ""),
+        (
+            "outer::controls::Row",
+            "outer::widgets::Row",
+            "./panels",
+            "[exports]\n'./panels' = 'src/panels.fret'\n",
+        ),
+        (
+            "controls::Row",
+            "widgets::Row",
+            ".",
+            "[exports]\n'.' = 'src/panels.fret'\n",
+        ),
+    ] {
+        let multi_hop = path != ".";
+        let row = if multi_hop {
+            row.replace("Row(", "Row<T>(data: T, ")
+        } else {
+            row.to_owned()
+        };
+        let contract = if multi_hop {
+            json!({})
+        } else {
+            json!({"label": false})
+        };
+        let binding = |alias| format!("export import \"./row.fret\" as {alias}\n");
+        let write = |alias| {
+            if multi_hop {
+                write_app_entry(&app, "src/main.fret", main, manifest_tail);
+                fs::write(
+                    app.join("src/panels.fret"),
+                    "@fret(1)\nexport import \"./nested.fret\" as outer\n",
+                )
+                .unwrap();
+                fs::write(
+                    app.join("src/nested.fret"),
+                    format!("@fret(1)\n{}{}", binding(alias), binding("shared")),
+                )
+                .unwrap();
+            } else {
+                write_app_entry(
+                    &app,
+                    "src/main.fret",
+                    &format!("{main}{}{}", binding(alias), binding("shared")),
+                    manifest_tail,
+                );
+                fs::write(app.join("src/panels.fret"), "@fret(1)\n").unwrap();
+            }
+            fs::write(app.join("src/row.fret"), &row).unwrap();
+        };
+        write("controls");
+        let saved = json_output(
+            &fret()
+                .arg(&app)
+                .arg("--write-baseline")
+                .arg(&baseline)
+                .arg("--emit-snapshot")
+                .output()
+                .unwrap(),
+            true,
+        );
+        assert_eq!(saved["public_entries"], json!(["Main"]));
+        assert_eq!(saved["entry_facades"][path][old_alias], contract);
+        let shared = if multi_hop {
+            "outer::shared::Row"
+        } else {
+            "shared::Row"
+        };
+        assert_eq!(saved["entry_facades"][path][shared], contract);
+
+        write("widgets");
+        let output = fret()
+            .arg(&app)
+            .arg("--baseline")
+            .arg(&baseline)
+            .args(["--format", "json"])
+            .output()
+            .unwrap();
+        assert_failure(
+            &output,
+            "json",
+            "app_breaking_entry_removed",
+            &format!("`{path}` entry `{old_alias}`"),
+        );
+        let current = json_output(
+            &fret().arg(&app).arg("--emit-snapshot").output().unwrap(),
+            true,
+        );
+        assert_eq!(current["entry_facades"][path][new_alias], contract);
+    }
+}
+
+#[test]
 fn legacy_entry_snapshot_warns_and_reports_a_known_host_slot_break() {
     let temp = tempfile::tempdir().unwrap();
     let old = temp.path().join("old");
@@ -194,6 +294,58 @@ fn legacy_entry_snapshot_warns_and_reports_a_known_host_slot_break() {
     assert_eq!(attachment["severity"], "error");
     write_app(&new, SOURCE, "");
     assert_eq!(json_output(&check(), true), json!([legacy]));
+}
+
+#[test]
+fn omitting_entry_facades_warns_while_recording_an_empty_map_does_not() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    let baseline = temp.path().join("baseline.json");
+    write_app(&app, SOURCE, "");
+    let mut snapshot = json_output(
+        &fret().arg(&app).arg("--emit-snapshot").output().unwrap(),
+        true,
+    );
+    assert!(
+        snapshot
+            .as_object_mut()
+            .unwrap()
+            .remove("entry_facades")
+            .is_some()
+    );
+    let check = |snapshot: &Value, success| {
+        fs::write(&baseline, serde_json::to_vec(snapshot).unwrap()).unwrap();
+        json_output(
+            &fret()
+                .arg(&app)
+                .arg("--baseline")
+                .arg(&baseline)
+                .args(["--format", "json"])
+                .output()
+                .unwrap(),
+            success,
+        )
+    };
+    let report = check(&snapshot, true);
+    let [incomplete] = report.as_array().unwrap().as_slice() else {
+        panic!("{report}");
+    };
+    assert_eq!(incomplete["code"], "app_entry_snapshot_incomplete");
+    assert_eq!(incomplete["severity"], "warning");
+    assert!(incomplete["message"].as_str().unwrap().contains("facade"));
+
+    write_app(&app, &SOURCE.replace("sidebar", "details"), "");
+    let report = check(&snapshot, false);
+    let [warning, breaking] = report.as_array().unwrap().as_slice() else {
+        panic!("{report}");
+    };
+    assert_eq!(warning, incomplete);
+    assert_eq!(breaking["code"], "app_breaking_host_slot_removed");
+    assert_eq!(breaking["severity"], "error");
+
+    write_app(&app, SOURCE, "");
+    snapshot["entry_facades"] = json!({});
+    assert_eq!(check(&snapshot, true), json!([]));
 }
 
 #[test]
@@ -695,6 +847,21 @@ fn semver_check_rejects_duplicate_snapshot_contract_keys() {
             "host_slots",
             r#"[[["App","sidebar"],"unconditional"],[["App","sidebar"],"conditional"]]"#,
             "App.sidebar",
+        ),
+        (
+            "entry_facades",
+            r#"{"./panels":{},"./panels":{}}"#,
+            "./panels",
+        ),
+        (
+            "entry_facades",
+            r#"{".":{"controls::Row":{},"controls::Row":{}}}"#,
+            "controls::Row",
+        ),
+        (
+            "entry_facades",
+            r#"{".":{"App":{"title":true,"title":false}}}"#,
+            "title",
         ),
     ] {
         let mut incomplete = snapshot.clone();

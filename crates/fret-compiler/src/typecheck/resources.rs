@@ -2,12 +2,14 @@
 
 mod atlas;
 
+use std::rc::Rc;
+
 use super::{
     expr::{length_parts, scalar, text},
     i18n::{MAX_MESSAGE_GROUPS, MessageGroup, ParsedMessage, parse_catalog},
     *,
 };
-use crate::{blake3_128, normalize_contained_path};
+use crate::{blake3_128, emit::dag::AssetOrigin, normalize_contained_path};
 
 pub(super) const INPUT_PROMPT_ID: u16 = u16::MAX;
 
@@ -447,7 +449,7 @@ impl Checker<'_> {
         node: &SyntaxNode,
         raw: &str,
         ty: Ty,
-    ) -> Option<u32> {
+    ) -> Option<Expr> {
         let package = self.program.modules.get(site.module)?.package;
         let p = self.program.packages.get(package)?;
         let normalized = match normalize_contained_path(self.fs, &p.root, "", raw) {
@@ -482,7 +484,19 @@ impl Checker<'_> {
                     .cloned(),
             );
         }
-        Some(id)
+        // Byte-identical assets share a runtime ID. Keep the resolved source on
+        // the value so aliases and constant inlining retain the authored target.
+        Some(Expr {
+            ty,
+            kind: ExprKind::Constant(Constant::Asset {
+                id,
+                origin: Rc::new(AssetOrigin {
+                    package,
+                    kind,
+                    path: file,
+                }),
+            }),
+        })
     }
 
     fn insert_asset(

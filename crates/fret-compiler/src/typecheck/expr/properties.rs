@@ -142,8 +142,7 @@ impl Checker<'_> {
                 if let Some(path) = text(&value)
                     && !nodes::builtin_property_keywords(n)?.contains(&path)
                 {
-                    let id = self.asset(site, &node, path, TY_ASSET_CURSOR_ID)?;
-                    constant(TY_ASSET_CURSOR_ID, u64::from(id))
+                    self.asset(site, &node, path, TY_ASSET_CURSOR_ID)?
                 } else {
                     value
                 }

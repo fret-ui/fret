@@ -40,6 +40,8 @@ pub(crate) struct LinkedProgram {
 #[derive(Debug)]
 pub(crate) struct LinkedPackage {
     pub(crate) root: String,
+    /// Package name with a discriminator derived from its first linked dependency path.
+    pub(crate) instance: String,
     pub(crate) manifest: PackageManifest,
     pub(crate) usage: ManifestUsageReport,
     pub(crate) entry: Option<usize>,
@@ -200,13 +202,18 @@ impl LinkedProgram {
     }
 
     pub(crate) fn module_identity(&self, module: usize) -> Option<(&str, &str)> {
+        let (package, path) = self.module_location(module)?;
+        Some((&package.manifest.name, path))
+    }
+
+    pub(crate) fn module_location(&self, module: usize) -> Option<(&LinkedPackage, &str)> {
         let origin = self.modules.get(module)?;
         let package = self.packages.get(origin.package)?;
         let path = origin
             .path
             .strip_prefix(&package.root)?
             .trim_start_matches('/');
-        Some((&package.manifest.name, path))
+        Some((package, path))
     }
 
     /// Resolves a public symbol exposed through the package's `[exports]` modules.
@@ -533,6 +540,8 @@ impl<'a> Linker<'a> {
             return false;
         };
         self.program.root = root;
+        let package = &mut self.program.packages[root];
+        package.instance.clone_from(&package.manifest.name);
         self.load_dependencies();
         true
     }
@@ -548,6 +557,7 @@ impl<'a> Linker<'a> {
             let id = self.program.packages.len();
             self.program.packages.push(LinkedPackage {
                 root: root.to_owned(),
+                instance: String::new(),
                 manifest,
                 usage: ManifestUsageReport::default(),
                 entry: None,
@@ -572,6 +582,7 @@ impl<'a> Linker<'a> {
                     continue;
                 }
                 if let Some(dependency) = self.load_dependency(&root, name, Some(spec), None) {
+                    self.record_instance(package, dependency, name);
                     self.dependencies[package].insert(name.clone(), dependency);
                 }
             }
@@ -583,6 +594,7 @@ impl<'a> Linker<'a> {
                     Some(target.target_version),
                 )
             {
+                self.record_instance(package, host, &target.target);
                 self.program.packages[package].target = Some(host);
                 if declarations.contains_key(&target.target) {
                     self.program.packages[package]
@@ -592,6 +604,16 @@ impl<'a> Linker<'a> {
                 }
             }
             package += 1;
+        }
+    }
+
+    fn record_instance(&mut self, parent: usize, dependency: usize, name: &str) {
+        if self.program.packages[dependency].instance.is_empty() {
+            // Each dependency label resolves to one edge. The path identifies the
+            // linked instance without embedding checkout paths or version numbers.
+            let edge = format!("{}>{name}", self.program.packages[parent].instance);
+            let digest = u128::from_be_bytes(crate::blake3_128(edge.as_bytes()));
+            self.program.packages[dependency].instance = format!("{name}~{digest:032x}");
         }
     }
 
