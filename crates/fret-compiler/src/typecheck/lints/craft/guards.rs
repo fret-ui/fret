@@ -1,14 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::typecheck::expr::PSEUDO_STATES;
+
 use super::super::{AstNode, Expr, K, SyntaxNode, ast, dot, literal, skins, ungroup};
 
-pub(super) const PRESSED: u8 = 1 << 6;
-pub(super) const HOVER: u8 = 1 << 0;
-pub(super) const SELECTED: u8 = 1 << 1;
-pub(super) const CHECKED: u8 = 1 << 2;
-pub(super) const DISABLED: u8 = 1 << 3;
-pub(in crate::typecheck::structure::lints) const RTL: u8 = 1 << 4;
-pub(super) const CONTRAST: u8 = 1 << 5;
+// Use the same bit positions as PSEUDO_STATES and skins::Bindings.
+pub(super) const HOVER: u16 = 1 << 0;
+pub(super) const PRESSED: u16 = 1 << 1;
+pub(super) const DISABLED: u16 = 1 << 4;
+pub(in crate::typecheck::structure::lints) const RTL: u16 = 1 << 6;
+pub(super) const SELECTED: u16 = 1 << 7;
+pub(super) const CHECKED: u16 = 1 << 8;
+pub(super) const CONTRAST: u16 = 1 << PSEUDO_STATES.len();
 
 // Each clause is a conjunction. Separate clauses retain alternatives such as
 // `.selected || .checked`, which both describe a selected visual treatment.
@@ -17,8 +20,9 @@ const MAX_COVER_DEPTH: usize = 8;
 
 #[derive(Clone, Default)]
 struct Clause {
-    on: u8,
-    off: u8,
+    on: u16,
+    off: u16,
+    host_input: bool,
     // Skin parameters and inline bindings of the same name have separate scopes.
     local: BTreeMap<(usize, String), bool>,
     equals: BTreeMap<(usize, String), String>,
@@ -76,6 +80,7 @@ impl Clause {
         let mut clause = self.clone();
         clause.on |= other.on;
         clause.off |= other.off;
+        clause.host_input |= other.host_input;
         clause.local.extend(other.local.clone());
         clause.equals.extend(other.equals.clone());
         for (name, excluded) in &other.not_equals {
@@ -148,7 +153,7 @@ impl Guard {
         })
     }
 
-    pub(in crate::typecheck::structure::lints) fn bit(bit: u8) -> Self {
+    pub(in crate::typecheck::structure::lints) fn bit(bit: u16) -> Self {
         Self(vec![Clause {
             on: bit,
             ..Clause::default()
@@ -250,19 +255,17 @@ impl Guard {
         }
         let mut clause = Clause::default();
         let bit = match dot(&value).as_deref() {
-            Some("pressed") => PRESSED,
-            Some("hover") => HOVER,
-            Some("selected") => SELECTED,
-            Some("checked") => CHECKED,
-            Some("disabled") => DISABLED,
-            Some("rtl") => RTL,
             Some("high_contrast") => CONTRAST,
             _ if matches!(value, Expr::Token(_))
                 && value.syntax().text().trim() == "$env.prefers_high_contrast" =>
             {
                 CONTRAST
             }
-            _ => 0,
+            Some(state) => PSEUDO_STATES
+                .iter()
+                .position(|&name| name == state)
+                .map_or(0, |index| 1 << index),
+            None => 0,
         };
         if bit == 0 {
             // Pseudo-states belong to the styled node. Only lexical bindings are skin-local.
@@ -278,8 +281,18 @@ impl Guard {
         Some(Self(vec![clause]))
     }
 
-    pub(in crate::typecheck::structure::lints) fn requires(&self, any: u8) -> bool {
+    pub(in crate::typecheck::structure::lints) fn requires(&self, any: u16) -> bool {
         !self.0.is_empty() && self.0.iter().all(|clause| clause.on & any != 0)
+    }
+
+    pub(super) fn has_visual_state(&self) -> bool {
+        self.0.iter().any(|clause| clause.on & !CONTRAST != 0)
+    }
+
+    pub(super) fn response(&self) -> bool {
+        self.0
+            .iter()
+            .any(|clause| clause.on | clause.off != 0 || clause.host_input)
     }
 
     pub(in crate::typecheck::structure::lints) fn overlaps(&self, other: &Self) -> bool {
@@ -319,7 +332,7 @@ impl Guard {
 }
 
 fn clause_covered(target: &Clause, covering: &[&Clause], depth: usize) -> bool {
-    let mut split_bit: Option<u8> = None;
+    let mut split_bit: Option<u16> = None;
     let mut split_local: Option<(usize, String)> = None;
     for &clause in covering {
         if !clause.overlaps(target) {
@@ -379,6 +392,26 @@ fn append_tokens(node: &SyntaxNode, output: &mut String) {
     }
 }
 
+fn reads_host_input(value: &Expr) -> bool {
+    value
+        .syntax()
+        .descendants()
+        .filter_map(Expr::cast)
+        .any(|expr| match expr {
+            Expr::Token(query) => query
+                .path()
+                .and_then(|path| path.head().next())
+                .is_some_and(|head| matches!(head.text(), "env" | "view")),
+            Expr::Name(reference) => reference
+                .name()
+                .is_some_and(|name| super::name(name) == "container"),
+            Expr::DotEnum(member) => member
+                .member()
+                .is_some_and(|name| name.text() == "reduced_motion"),
+            _ => false,
+        })
+}
+
 /// Visits present properties in source order, combining nested `when` conditions.
 pub(in crate::typecheck::structure::lints) fn properties(
     entries: impl Iterator<Item = SyntaxNode>,
@@ -389,12 +422,18 @@ pub(in crate::typecheck::structure::lints) fn properties(
 ) {
     for entry in entries {
         if let Some(when) = ast::WhenBlock::cast(entry.clone()) {
-            if let Some(condition) = when
-                .condition()
-                .and_then(|value| Guard::from_condition(value, bindings, scope, false))
-                && let Some(next) = guard.and(&condition)
+            if let Some(value) = when.condition()
+                && let Some(condition) =
+                    Guard::from_condition(value.clone(), bindings, scope, false)
+                && let Some(mut next) = guard.and(&condition)
                 && !next.is_empty()
             {
+                // Host preferences and container queries also run in the response pass.
+                if !next.response() && reads_host_input(&value) {
+                    for clause in &mut next.0 {
+                        clause.host_input = true;
+                    }
+                }
                 properties(when.syntax().children(), &next, bindings, scope, visit);
             }
         } else if let Some(property) = ast::Property::cast(entry) {

@@ -1110,7 +1110,7 @@ fn text_editor(tree: &UiTree, node: NodeId) -> bool {
         .is_some()
 }
 
-fn control_focus_owner(tree: &UiTree, control: &ControlState) -> Option<NodeId> {
+pub(super) fn control_focus_owner(tree: &UiTree, control: &ControlState) -> Option<NodeId> {
     if control.spec.kind == ControlKind::Combobox
         && let Some(trigger) = control.part(TRIGGER)
     {
@@ -3392,6 +3392,9 @@ impl BaseRuntime {
             return false;
         };
         let primary_submit = primary_multiline_submit(tree, editor, input.event);
+        // Enter that confirmed a Field-owned `.enter`/`.session` edit (or another
+        // editor like number, PIN, or collection) commits that field without
+        // simultaneously submitting the whole form.
         let single_line_submit = !input.confirmed_field_edit
             && matches!(input.event, InputEvent::KeyDown { stroke, repeat: false }
                 if matches!(stroke.key, KeyCode::Enter | KeyCode::NumpadEnter) && !stroke.modifiers.shortcut())
@@ -3438,7 +3441,7 @@ impl BaseRuntime {
             seat,
             source,
         };
-        let dependency = primary_submit
+        let dependency = (primary_submit || single_line_submit)
             .then(|| {
                 if let Some(id) = self.text_field_at(tree, editor)
                     && self.controls[id].waiting_for_receipt()

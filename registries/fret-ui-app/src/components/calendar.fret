@@ -42,18 +42,17 @@ export struct CalendarView {
 }
 
 skin CalendarDaySkin {
-    ...FocusSkin
     h: clamp($AppDensityTokens.control.height, .fit, 88dp)
-    pad: 2px
+    pad: 2dp
     align_x: .center
     align_y: .center
     radius: $AppTokens.radius.xs
     color: $AppTokens.text.primary
+    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
     when .hover && !.selected && !.disabled { bg: $AppTokens.surface.hover }
-    when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
-    when .selected && !.pressed {
-        bg: $AppTokens.accent.selection;
-        color: $AppTokens.text.on_selection
+    when .pressed && !.disabled {
+        bg: $AppTokens.surface.pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
     when .disabled { color: $AppTokens.text.disabled }
 }
@@ -62,7 +61,7 @@ skin CalendarNavSkin(high_contrast: Bool) {
     ...AppControl(high_contrast: high_contrast)
     when .disabled {
         opacity: high_contrast ? 1.0 : 0.6
-        border_width: high_contrast ? 1px : 0px
+        border_width: 1px
         color: $AppTokens.text.disabled
         border_color: $AppTokens.border.default
         cursor: .auto
@@ -72,6 +71,8 @@ skin CalendarNavSkin(high_contrast: Bool) {
 export component Calendar(
     view: CalendarView,
     embedded: Bool = false,
+    previous_decade_label: String = "Previous decade",
+    next_decade_label: String = "Next decade",
     previous_year_label: String = "Previous year",
     previous_month_label: String = "Previous month",
     next_month_label: String = "Next month",
@@ -82,7 +83,6 @@ export component Calendar(
     col(
         w: clamp(0dp, 100%, 352dp),
         h: .fit,
-        gap: $AppTokens.space.sm,
         pad: embedded ? 0px : $AppTokens.space.sm,
         ...root,
         a11y_label: view.label,
@@ -93,6 +93,8 @@ export component Calendar(
         CalendarBody(
             view: view,
             embedded: embedded,
+            previous_decade_label: previous_decade_label,
+            next_decade_label: next_decade_label,
             previous_year_label: previous_year_label,
             previous_month_label: previous_month_label,
             next_month_label: next_month_label,
@@ -117,6 +119,8 @@ export component Calendar(
 export component CalendarBody(
     embedded: Bool = false,
     view: CalendarView,
+    previous_decade_label: String = "Previous decade",
+    next_decade_label: String = "Next decade",
     previous_year_label: String = "Previous year",
     previous_month_label: String = "Previous month",
     next_month_label: String = "Next month",
@@ -142,21 +146,21 @@ export component CalendarBody(
             frame(
                 skin: CalendarNavSkin(high_contrast: high_contrast),
                 pad_x: 4dp,
-                a11y_label: years ? "Previous decade" : months ? previous_year_label : previous_month_label,
+                a11y_label: years ? previous_decade_label : months ? previous_year_label : previous_month_label,
             ) as export part previous_month: Skin<Paint> {
                 icon($Icons.chevron_left, size: 14dp, mirror_rtl: true, a11y: .decorative)
             }
             frame(
                 w: 1fr,
                 skin: CalendarNavSkin(high_contrast: high_contrast),
-                a11y_label: drill_up_label,
+                a11y_label: years ? view.label : f"{view.label}, {drill_up_label}",
             ) as export part drill_up: Skin<Paint, Typography> {
                 text(view.label, font_weight: 600, text_align: .center, selectable: false)
             }
             frame(
                 skin: CalendarNavSkin(high_contrast: high_contrast),
                 pad_x: 4dp,
-                a11y_label: years ? "Next decade" : months ? next_year_label : next_month_label,
+                a11y_label: years ? next_decade_label : months ? next_year_label : next_month_label,
             ) as export part next_month: Skin<Paint> {
                 icon($Icons.chevron_right, size: 14dp, mirror_rtl: true, a11y: .decorative)
             }
@@ -169,20 +173,6 @@ export component CalendarBody(
                 icon($Icons.chevron_right, size: 12dp, mirror_rtl: true, a11y: .decorative)
             }
         }
-        if len(view.weekdays) > 0 {
-            grid(w: 100%, cols: [1fr, 1fr, 1fr, 1fr, 1fr, 1fr, 1fr], gap: 2px) {
-                for weekday in view.weekdays key weekday.full {
-                    text(
-                        weekday.short,
-                        text_align: .center,
-                        font_size: $AppTokens.font.size_xs,
-                        color: $AppTokens.text.muted,
-                        a11y_label: weekday.full,
-                        selectable: false,
-                    )
-                }
-            }
-        }
         scroll_view(
             w: 100%,
             h: clamp(0dp, .fit, 288dp),
@@ -190,8 +180,38 @@ export component CalendarBody(
             overscroll: embedded ? .propagate : .contain,
             focusable: false,
         ) {
-            col(w: 100%, h: .fit, gap: 2px, skin: FocusSkin, a11y_label: view.month)
-                as export part grid: Skin<Paint> {
+            col &grid(
+                w: 100%,
+                h: .fit,
+                gap: 2dp,
+                skin: FocusSkin,
+                a11y_label: view.month,
+                described_by: len(view.weekdays) > 0 ? &weekdays : null,
+                autofocus: embedded,
+                focusable: true,
+            ) as export part grid: Skin<Paint> {
+                if len(view.weekdays) > 0 {
+                    grid &weekdays(
+                        w: 100%,
+                        cols: [1fr, 1fr, 1fr, 1fr, 1fr, 1fr, 1fr],
+                        gap: 2dp,
+                        role: .row,
+                    ) {
+                        for weekday in view.weekdays key weekday.full {
+                            text(
+                                weekday.short,
+                                w: 100%,
+                                truncate: true,
+                                text_align: .center,
+                                font_size: $AppTokens.font.size_xs,
+                                color: $AppTokens.text.muted,
+                                role: .columnheader,
+                                a11y_label: weekday.full,
+                                selectable: false,
+                            )
+                        }
+                    }
+                }
                 for week in view.rows key week.key {
                     grid(
                         w: 100%,
@@ -201,10 +221,13 @@ export component CalendarBody(
                             1fr,
                             1fr,
                         ],
-                        gap: 2px,
+                        gap: 2dp,
                         item_key: week.key,
                     ) as export part week: Skin<Paint> {
                         for day in week.cells key day.date {
+                            let solid = day.is_range_start || day.is_range_end || (
+                                day.is_selected && !day.is_in_range
+                            )
                             frame(
                                 w: 100%,
                                 grid_col: day.column + 1,
@@ -216,25 +239,28 @@ export component CalendarBody(
                                 disabled: day.is_disabled,
                                 selected: day.is_selected,
                                 hit: .opaque,
-                            ) as export part day: Skin<Paint, Typography> {
+                            )
+                                as export part day: Skin<Paint, Typography>
+                                @visual_from(&grid, .focus_visible) {
                                 when !day.in_current_month && !.disabled {
                                     color: $AppTokens.text.muted
                                 }
                                 when day.is_today {
                                     border: { width: 1px, color: $AppTokens.accent.selection }
                                 }
-                                when day.is_in_range || day.is_in_preview_range {
+                                when (day.is_in_range || day.is_in_preview_range) && !solid && !.pressed && !.disabled {
                                     bg: $AppTokens.accent.selection_subtle
+                                    color: $AppTokens.text.primary
                                 }
-                                when day.is_range_start || day.is_range_end || day.is_selected {
+                                when solid && !.disabled && !.pressed {
                                     bg: $AppTokens.accent.selection;
                                     color: $AppTokens.text.on_selection
                                 }
-                                when day.is_focused || .focus_visible {
+                                when day.is_focused && .focus_visible && !.disabled {
                                     outline: {
                                         width: 2px,
                                         offset: -2px,
-                                        color: day.is_selected || day.is_range_start || day.is_range_end ? $AppTokens.text.on_selection : $AppTokens.border.focus,
+                                        color: solid ? $AppTokens.text.on_selection : $AppTokens.border.focus,
                                     }
                                 }
                                 text(day.day, selectable: false)

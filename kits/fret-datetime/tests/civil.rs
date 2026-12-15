@@ -220,29 +220,25 @@ fn confirm_uses_the_projected_active_day_and_keeps_the_displayed_month() {
             ..Default::default()
         },
     );
+    assert!(!calendar.can_navigate_page(false, false));
+    assert!(!calendar.can_navigate_page(false, true));
+    assert_eq!(calendar.navigate_months(-1), CalendarKeyAction::Unchanged);
     for key in [KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::Space] {
         assert_eq!(
-            calendar.handle_key(&key, Modifiers::default(), false),
-            CalendarKeyAction::Unchanged
+            calendar.month_grids().next().unwrap().active_date(),
+            Some(march)
         );
-        assert_eq!(calendar.month(), january.first_of_month());
-        assert_eq!(calendar.focused_date(), january);
-        assert_eq!(calendar.selection(), CalendarSelection::Empty);
+        assert_eq!(
+            calendar.handle_key(&key, Modifiers::default(), false),
+            CalendarKeyAction::SelectionChanged(CalendarSelection::Single(march))
+        );
+        assert_eq!(calendar.month(), march.first_of_month());
+        assert_eq!(calendar.focused_date(), march);
+        assert_eq!(calendar.selection(), CalendarSelection::Single(march));
     }
-    calendar.navigate_months(1);
-    assert_eq!(calendar.month(), date(2024, 2, 1));
-    assert_eq!(calendar.month_grids().next().unwrap().active_date(), None);
-    calendar.navigate_months(1);
-    let visible = calendar
-        .month_grids()
-        .next()
-        .unwrap()
-        .active_date()
-        .unwrap();
-    assert_eq!(visible, date(2024, 3, 15));
     assert_eq!(
-        calendar.handle_key(&KeyCode::Enter, Modifiers::default(), false),
-        CalendarKeyAction::SelectionChanged(CalendarSelection::Single(visible))
+        calendar.navigate_months(1),
+        CalendarKeyAction::FocusMoved(date(2024, 4, 1))
     );
 
     let april = date(2024, 4, 30);
@@ -923,4 +919,181 @@ fn span_limits_apply_to_hover_click_and_validated_ranges_across_months() {
         CalendarKeyAction::SelectionChanged(CalendarSelection::Range(range))
     );
     assert_eq!(calendar.month(), anchor.first_of_month());
+}
+
+#[test]
+fn bounded_pages_and_periods_keep_a_live_focus_on_both_edges() {
+    use fret_datetime::CalendarView;
+    let min = date(2029, 12, 28);
+    let max = date(2030, 1, 3);
+    for (seed, edge, forward, key, arrow) in [
+        (Date::MIN, min, false, KeyCode::PageUp, NavDirection::Left),
+        (Date::MAX, max, true, KeyCode::PageDown, NavDirection::Right),
+    ] {
+        let mut calendar = CalendarState::new(
+            seed,
+            CalendarOptions {
+                constraint: DateConstraint {
+                    min_date: Some(min),
+                    max_date: Some(max),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        assert_eq!(calendar.month(), edge.first_of_month());
+        assert_eq!(calendar.focused_date(), edge);
+        assert_eq!(
+            calendar.handle_key(&KeyCode::Arrow(arrow), Modifiers::default(), false),
+            CalendarKeyAction::Unchanged
+        );
+        for view in [CalendarView::Day, CalendarView::Month, CalendarView::Year] {
+            calendar.set_view(view);
+            for larger in [false, true] {
+                assert!(!calendar.can_navigate_page(forward, larger));
+                assert_eq!(
+                    calendar.handle_key(
+                        &key,
+                        Modifiers {
+                            shift: larger,
+                            ..Default::default()
+                        },
+                        false
+                    ),
+                    CalendarKeyAction::Unchanged
+                );
+                assert!(calendar.can_navigate_page(!forward, larger));
+                assert!(matches!(
+                    calendar.navigate_page(!forward, larger),
+                    CalendarKeyAction::FocusMoved(_)
+                ));
+                assert!(!calendar.can_navigate_page(!forward, larger));
+                assert!((min..=max).contains(&calendar.focused_date()));
+                if view == CalendarView::Day {
+                    assert_eq!(
+                        calendar.month_grids().next().unwrap().active_date(),
+                        Some(if forward { min } else { max })
+                    );
+                } else {
+                    assert_eq!(
+                        calendar
+                            .periods()
+                            .filter(|p| p.is_focused && !p.is_disabled)
+                            .count(),
+                        1
+                    );
+                }
+                calendar.navigate_page(forward, larger);
+            }
+        }
+        for next in [CalendarView::Month, CalendarView::Day] {
+            assert_eq!(
+                calendar.handle_key(&KeyCode::Escape, Modifiers::default(), false),
+                CalendarKeyAction::ViewChanged(next)
+            );
+        }
+        assert_eq!(
+            calendar.handle_key(&KeyCode::Escape, Modifiers::default(), false),
+            CalendarKeyAction::Ignored
+        );
+    }
+}
+
+#[test]
+fn page_navigation_skips_unavailable_grids_and_stops_at_bounds() {
+    use fret_datetime::CalendarView;
+    let start = date(2024, 1, 1);
+    let mut calendar = CalendarState::new(
+        start,
+        CalendarOptions {
+            selection_mode: CalendarSelectionMode::Range,
+            constraint: DateConstraint {
+                min_date: Some(start),
+                max_date: Some(date(2024, 4, 30)),
+                min_span: Some(80),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    calendar.click_date(start);
+    assert!(calendar.can_navigate_page(true, false));
+    assert_eq!(
+        calendar.handle_key(&KeyCode::PageDown, Modifiers::default(), false),
+        CalendarKeyAction::FocusMoved(date(2024, 3, 21))
+    );
+    assert_eq!(calendar.month(), date(2024, 3, 1));
+    assert!(!calendar.can_navigate_page(false, false));
+    assert_eq!(
+        calendar.navigate_page(false, false),
+        CalendarKeyAction::Unchanged
+    );
+    assert!(calendar.can_navigate_page(true, false));
+    assert_eq!(
+        calendar.navigate_months(1),
+        CalendarKeyAction::FocusMoved(date(2024, 4, 21))
+    );
+    assert!(!calendar.can_navigate_page(true, false));
+
+    for (view, end) in [
+        (CalendarView::Day, date(2024, 3, 21)),
+        (CalendarView::Month, date(2026, 1, 1)),
+        (CalendarView::Year, date(2044, 1, 1)),
+    ] {
+        let mut calendar = CalendarState::new(
+            start,
+            CalendarOptions {
+                constraint: DateConstraint {
+                    min_date: Some(start),
+                    max_date: Some(end),
+                    filter: Some(DateFilter::Predicate(Arc::new(move |date| {
+                        date != start && date != end
+                    }))),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        calendar.set_view(view);
+        for (forward, target) in [(true, end), (false, start)] {
+            assert!(calendar.can_navigate_page(forward, false));
+            assert_eq!(
+                calendar.navigate_page(forward, false),
+                CalendarKeyAction::FocusMoved(target)
+            );
+            assert!(!calendar.can_navigate_page(forward, false));
+            assert_eq!(
+                calendar.navigate_page(forward, false),
+                CalendarKeyAction::Unchanged
+            );
+        }
+    }
+}
+
+#[test]
+fn page_probes_have_a_finite_budget_even_without_bounds() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let mut calendar = CalendarState::new(
+        date(2024, 1, 1),
+        CalendarOptions {
+            constraint: DateConstraint {
+                filter: Some(DateFilter::Predicate(Arc::new(move |_| {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    true
+                }))),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    calls.store(0, Ordering::Relaxed);
+    assert!(!calendar.can_navigate_page(true, false));
+    let probes = calls.swap(0, Ordering::Relaxed);
+    assert!((1..=24 * (32 + 42)).contains(&probes));
+    assert_eq!(
+        calendar.navigate_page(true, false),
+        CalendarKeyAction::Unchanged
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), probes);
 }

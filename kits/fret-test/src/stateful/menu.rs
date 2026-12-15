@@ -298,7 +298,14 @@ fn context_continuation(ui: &mut FretTester, frames: &mut FrameAudit<'_>) {
     assert_eq!(openings(ui, panels), initial);
     let close = context_request(ui, false, SeatId::PRIMARY);
 
+    // Another seat cannot overwrite PRIMARY's pending close retarget.
     click(ui, PEER, PointerButton::Secondary, latest);
+    frames.present(ui, STORM_STEP, "other seat cannot hijack pending close");
+    assert_eq!(openings(ui, panels), initial);
+    assert_context_point(ui, a, first);
+
+    // The owning seat can retarget its own pending close to the latest point.
+    click(ui, MOUSE, PointerButton::Secondary, latest);
     frames.present(ui, STORM_STEP, "latest context A retargets the close");
     assert_eq!(openings(ui, panels), initial);
     assert_context_point(ui, a, first);
@@ -316,12 +323,12 @@ fn context_continuation(ui: &mut FretTester, frames: &mut FrameAudit<'_>) {
     accept(ui, close, false, 2);
     frames.present(ui, STORM_STEP, "context close receipt requests latest A");
     assert_eq!(openings(ui, panels), [None; 2]);
-    let reopen = context_request(ui, true, SECONDARY);
+    let reopen = context_request(ui, true, SeatId::PRIMARY);
     accept(ui, reopen, true, 3);
     frames.present(
         ui,
         STORM_STEP,
-        "context A reopens for the latest seat and point",
+        "context A reopens for the owning seat and latest point",
     );
     let reopened @ [Some(next), None] = openings(ui, panels) else {
         panic!("the close receipt continued with the wrong context menu");
@@ -329,7 +336,7 @@ fn context_continuation(ui: &mut FretTester, frames: &mut FrameAudit<'_>) {
     assert_ne!(next, generation);
     assert_context_point(ui, a, latest);
     assert_eq!(
-        ui.tree.focused_for_seat(SECONDARY),
+        ui.tree.focused_for_seat(SeatId::PRIMARY),
         Some(node(ui, "item-a"))
     );
 

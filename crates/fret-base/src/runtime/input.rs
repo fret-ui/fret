@@ -1243,6 +1243,40 @@ impl BaseRuntime {
             pointer_device: device,
             cleanup_only: false,
         };
+        if let InputEvent::PointerDown {
+            button: PointerButton::Secondary,
+            point,
+            ..
+        } = event
+            && physical_pointer
+            && capture_before.is_none()
+        {
+            self.stage_popup_context(&mut input, *point);
+        }
+        if !defer_dismissals
+            && matches!(
+                event,
+                InputEvent::PointerDown {
+                    button: PointerButton::Secondary | PointerButton::Middle,
+                    ..
+                }
+            )
+        {
+            let attempts = input.tree.take_matching_dismiss_attempts(|attempt| {
+                attempt.surface == surface
+                    && attempt.seat == seat
+                    && attempt.reason == DismissReason::PointerDownOutside
+                    && self.part_owner(attempt.root).is_some_and(|owner| {
+                        matches!(
+                            self.controls[owner.control].behavior,
+                            Behavior::Layers(_) | Behavior::Collection(_)
+                        )
+                    })
+            });
+            for attempt in attempts {
+                response.consumed |= self.dismiss_attempt(input.tree, input.store, attempt);
+            }
+        }
         response.consumed |= self.route_number_pointer(&mut input);
         let text_edit = self.route_text_field(&mut input, pin_paste);
         input.confirmed_field_edit |= text_edit;
@@ -1528,9 +1562,11 @@ impl BaseRuntime {
         let Some(owner) = self.part_owner(attempt.root) else {
             return false;
         };
-        self.dismiss_menus(tree, store, owner.control, attempt)
+        let handled = self.dismiss_menus(tree, store, owner.control, attempt)
             || self.dismiss_layers(tree, store, owner.control, attempt)
-            || self.resolve_collection_dismissal(tree, store, attempt, true)
+            || self.resolve_collection_dismissal(tree, store, attempt, true);
+        self.resume_popup_contexts(tree, store);
+        handled
     }
 
     /// Routes an accessibility request and returns its edit key, if any.

@@ -1602,3 +1602,38 @@ fn toast_swipe_cancels_when_card_exits_or_deck_collapses_mid_swipe() {
         "dismissing the swiped card mid-swipe must not carry the swipe over to the next toast"
     );
 }
+
+#[test]
+fn meter_reading_uses_value_text() {
+    let ui = Harness::from_source(
+        r#"@fret(1)
+extern level: Int
+export component Main() {
+    meter(key:"gauge", value:level, maximum:100, value_text:"Ten percent") {
+        text("") as part value
+    }
+}"#,
+        "Main",
+    );
+    let id = ui.control("gauge");
+    let gauge = ui.runtime.state(id).unwrap().node();
+    let reading = ui.part(id, "value");
+    assert_eq!(
+        ui.tree.text_content(reading).unwrap().as_str(),
+        "Ten percent"
+    );
+    assert_eq!(
+        ui.tree.state_attr(gauge, "data-readout"),
+        Some("Ten percent")
+    );
+    assert_eq!(
+        ui.tree
+            .semantic_node(gauge)
+            .unwrap()
+            .properties
+            .unwrap()
+            .valuetext
+            .as_deref(),
+        Some("Ten percent")
+    );
+}

@@ -1263,24 +1263,30 @@ impl A11yStream {
         // A failed allocation must leave the announcements unread for a later pull.
         let mut cursor = ui.announcements.clone();
         let messages = cursor.pull(&ui.tree);
-        let size = messages.iter().try_fold(
-            label.as_ref().map_or(0, |label| label.len()),
-            |bytes, msg| bytes.checked_add(msg.text.len()).ok_or(FRET_ERR_CAPACITY),
-        )?;
+        let size = messages
+            .iter()
+            .filter(|msg| msg.priority != LiveRegion::Off)
+            .try_fold(
+                label.as_ref().map_or(0, |label| label.len()),
+                |bytes, msg| bytes.checked_add(msg.text.len()).ok_or(FRET_ERR_CAPACITY),
+            )?;
+        let message_count = messages
+            .iter()
+            .filter(|msg| msg.priority != LiveRegion::Off)
+            .count();
         self.alerts
-            .reserve(messages.len() + usize::from(label.is_some()))?;
+            .reserve(message_count + usize::from(label.is_some()))?;
         self.text.reserve(size)?;
         if let Some(label) = label {
             self.push(FRET_A11Y_FOCUS, &label)?;
         }
         for message in messages {
-            self.push(
-                match message.priority {
-                    LiveRegion::Polite => FRET_A11Y_POLITE,
-                    LiveRegion::Assertive => FRET_A11Y_ASSERTIVE,
-                },
-                &message.text,
-            )?;
+            let kind = match message.priority {
+                LiveRegion::Off => continue,
+                LiveRegion::Polite => FRET_A11Y_POLITE,
+                LiveRegion::Assertive => FRET_A11Y_ASSERTIVE,
+            };
+            self.push(kind, &message.text)?;
         }
         self.focus = focus;
         ui.announcements = cursor;

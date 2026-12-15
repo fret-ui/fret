@@ -863,7 +863,20 @@ impl UiTree {
                     self.input.keymap_claimed = true;
                     return (verdict, InputResponse::routed(target, true));
                 }
+                // A link delegates Space to its scrollport before a button
+                // controller or the generic activation route can claim it.
                 if editing.is_none()
+                    && stroke.key == Space
+                    && !stroke.modifiers.shortcut()
+                    && target.is_some_and(|id| {
+                        self.control_semantics(id)
+                            .map(|sem| sem.role)
+                            .or_else(|| self.authored_semantics(id).map(|sem| sem.role))
+                            == Some(crate::semantics::SemanticsRole::Link)
+                    })
+                {
+                    self.scroll_key::<TRACE>(path, &stroke)
+                } else if editing.is_none()
                     && (target.is_some() && self.claim_control_key(path, &stroke, true, false)
                         || stroke.modifiers.shift
                             && matches!(stroke.key, Arrow(_) | KeyCode::Home | KeyCode::End)

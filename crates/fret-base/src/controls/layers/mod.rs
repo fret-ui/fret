@@ -107,20 +107,27 @@ const MODAL_PARTS: [ControlPartSpec; 3] = [
     ControlPartSpec::new(CONTENT.0, Count::One),
     ControlPartSpec::new(CLOSE.0, Count::ZeroOrMore),
 ];
-const ANCHORED_PARTS: [ControlPartSpec; 3] = [
+const ARROW: PartId = PartId("arrow");
+const ANCHORED_PARTS: [ControlPartSpec; 4] = [
     ControlPartSpec::new(TRIGGER.0, Count::One).with_role(PartRole::Decorator),
     MODAL_PARTS[1],
     MODAL_PARTS[2],
+    ControlPartSpec {
+        placement: fret_data::schema::PartPlacement::DescendantOf(CONTENT.0),
+        ..ControlPartSpec::new(ARROW.0, Count::ZeroOrOne)
+    },
 ];
-const TOOLTIP_PARTS: [ControlPartSpec; 3] = [
+const TOOLTIP_PARTS: [ControlPartSpec; 4] = [
     ANCHORED_PARTS[0],
     ControlPartSpec::new(CONTENT.0, Count::ZeroOrOne),
     ANCHORED_PARTS[2],
+    ANCHORED_PARTS[3],
 ];
-const POPOVER_PARTS: [ControlPartSpec; 3] = [
+const POPOVER_PARTS: [ControlPartSpec; 4] = [
     ANCHORED_PARTS[0].with_routes(&["context"]),
     ANCHORED_PARTS[1],
     ANCHORED_PARTS[2],
+    ANCHORED_PARTS[3],
 ];
 const ALERT_PARTS: [ControlPartSpec; 4] = [
     MODAL_PARTS[0],

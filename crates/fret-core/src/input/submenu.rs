@@ -15,6 +15,7 @@ use std::time::Duration;
 
 const EDGE_PADDING: f32 = 8.0;
 const BRIDGE_TOLERANCE: f32 = 4.0;
+const APEX_BUFFER: f32 = 4.0;
 const JITTER: f32 = 1.0;
 const BACKTRACK: f32 = 4.0;
 const STALL: Duration = Duration::from_millis(300);
@@ -175,7 +176,7 @@ impl SafeCorridor {
             }
         });
         let apex = Rect::new(self.apex[0], self.apex[1], 0.0, 0.0);
-        let bridge = Bridge::between(apex, bounds, side).with_target_padding();
+        let mut bridge = Bridge::between(apex, bounds, side).with_target_padding();
         let axis = bridge.axis;
         let cross = 1 - axis;
         let gap = (bridge.end - bridge.start) * bridge.direction;
@@ -184,10 +185,24 @@ impl SafeCorridor {
         }
         let progress = (point[axis] - bridge.start) * bridge.direction;
         let previous = (from[axis] - bridge.start) * bridge.direction;
-        let in_trough = gap <= BRIDGE_TOLERANCE && bridge.contains(point)
+        // Widen the origin behind the cursor. Keep progress and the stall clock
+        // relative to the actual exit point, including on left/up trajectories.
+        bridge.from = [
+            self.apex[cross] - APEX_BUFFER,
+            self.apex[cross] + APEX_BUFFER,
+        ];
+        // Allow sub-pixel jitter and micro-backtrack inside a small local box
+        // around the actual exit point without flaring the cone laterally at
+        // progress == 0 (which would trap horizontal MenuBar sibling switches).
+        let in_apex_box = (-APEX_BUFFER..=0.0).contains(&progress)
+            && (point[cross] - self.apex[cross]).abs() <= APEX_BUFFER;
+        let in_trough = gap <= BRIDGE_TOLERANCE && (bridge.contains(point) || in_apex_box)
             || anchor.is_some_and(|anchor| Bridge::between(anchor, bounds, side).contains(point));
-        let in_triangle = gap > BRIDGE_TOLERANCE && bridge.contains(point);
-        if progress < 0.0
+        let in_triangle = gap > BRIDGE_TOLERANCE && (bridge.contains(point) || in_apex_box);
+        // Once the cursor has committed to the crossing, leaving behind
+        // the original exit point is a reversal, even in a flush trough.
+        if progress < -APEX_BUFFER
+            || self.best_progress > JITTER && progress < 0.0
             || !(in_trough || in_triangle)
             || progress + BACKTRACK < previous
             || progress + BACKTRACK < self.best_progress

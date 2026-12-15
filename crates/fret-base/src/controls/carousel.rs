@@ -169,8 +169,8 @@ impl Default for Carousel {
 
 impl Carousel {
     fn live_status(&self) -> bool {
-        (self.autoplay.is_zero() || self.autoplay_paused)
-            && self.last_page.is_none_or(|page| page.manual)
+        self.autoplay_paused
+            || self.autoplay.is_zero() && self.last_page.is_none_or(|page| page.manual)
     }
 
     pub(crate) fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
@@ -377,6 +377,7 @@ impl Carousel {
                     projection.semantics.live = Some(LiveRegion::Polite)
                 }
                 STATUS => {
+                    projection.semantics.live = Some(LiveRegion::Off);
                     // A text role also avoids the implicit live region of an ARIA status.
                     const SILENT_STATUS: crate::ProjectionSpec =
                         project(Some(STATUS), Role::Text, P::empty(), &[]);

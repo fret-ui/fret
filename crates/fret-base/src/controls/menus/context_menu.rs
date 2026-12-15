@@ -3,7 +3,8 @@ use fret_core::{
     input::{ArenaCandidateId, CandidateState, GestureCollector, OwnerStamp},
 };
 
-use crate::controls::pointer_lease::PointerLease;
+use crate::{DismissAttempt, DismissReason, controls::pointer_lease::PointerLease};
+use fret_core::behaviors::OpeningId;
 
 use super::*;
 
@@ -28,8 +29,148 @@ impl Menus {
     }
 }
 
+// The host owns the attempt until approval. Collection and layer writes carry
+// that same attempt in PendingDismiss until their authoritative close settles.
+#[derive(Debug)]
+pub(super) struct ContextSwitch {
+    pub(super) attempt: DismissAttempt,
+    opening: OpeningId,
+    pub(super) invocation: ContextInvocation,
+    ready: bool,
+}
+
+impl MenuRuntime {
+    fn queue_context(
+        &mut self,
+        tree: &UiTree,
+        attempt: DismissAttempt,
+        invocation: Option<ContextInvocation>,
+    ) {
+        self.context_switches
+            .retain(|switch| switch.attempt.root != attempt.root);
+        if let Some(invocation) = invocation
+            && let Some(opening) = tree.opening_id(attempt.root)
+        {
+            self.context_switches.push(ContextSwitch {
+                attempt,
+                opening,
+                invocation,
+                ready: false,
+            });
+        }
+    }
+
+    pub(super) fn take_menu_context(
+        &mut self,
+        tree: &UiTree,
+        attempt: DismissAttempt,
+    ) -> Option<ContextInvocation> {
+        let index = self
+            .context_switches
+            .iter()
+            .position(|switch| switch.attempt == attempt)?;
+        let switch = self.context_switches.remove(index);
+        (tree.opening_id(attempt.root) == Some(switch.opening)
+            && switch.invocation.is_current(tree))
+        .then_some(switch.invocation)
+    }
+
+    pub(in crate::runtime) fn popup_dismissed(&mut self, attempt: DismissAttempt) {
+        if let Some(switch) = self
+            .context_switches
+            .iter_mut()
+            .find(|switch| switch.attempt == attempt)
+        {
+            switch.ready = true;
+        }
+    }
+}
+
 impl BaseRuntime {
-    pub(super) fn context_menu_at(&self, tree: &UiTree, target: NodeId) -> Option<ControlId> {
+    pub(in crate::runtime) fn stage_popup_context(
+        &mut self,
+        input: &mut RoutedInput<'_>,
+        point: [f32; 2],
+    ) {
+        let attempt = input.tree.queued_dismiss_attempts().rfind(|attempt| {
+            attempt.surface == input.surface
+                && attempt.seat == input.seat
+                && attempt.reason == DismissReason::PointerDownOutside
+                && self.part_owner(attempt.root).is_some_and(|owner| {
+                    matches!(
+                        self.controls[owner.control].behavior,
+                        Behavior::Layers(_) | Behavior::Collection(_)
+                    )
+                })
+        });
+        let Some(attempt) = attempt else {
+            return;
+        };
+        // Core may swallow the event target. Repeat the pick under the original
+        // filter while the pointer sample and filter are still available.
+        let invocation = input.hit_at(point).and_then(|target| {
+            let menu = self.context_menu_at(input.tree, target)?;
+            ContextInvocation::new(
+                input.tree,
+                menu,
+                EditOrigin {
+                    target,
+                    surface: input.surface,
+                    seat: input.seat,
+                    source: input.source(),
+                },
+                Some(point),
+            )
+        });
+        self.menus.queue_context(input.tree, attempt, invocation);
+        input.target = None;
+    }
+
+    pub(in crate::runtime) fn resume_popup_contexts(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+    ) {
+        let mut ready = SmallVec::<[_; 1]>::new();
+        self.menus.context_switches.retain(|switch| {
+            let attempt = switch.attempt;
+            if switch.ready {
+                if tree.opening_id(attempt.root).is_none()
+                    || (tree.opening_id(attempt.root) == Some(switch.opening)
+                        && tree.pseudo_state(attempt.root).contains(P::EXITING))
+                {
+                    ready.push(switch.invocation);
+                }
+                return false;
+            }
+            tree.opening_id(attempt.root) == Some(switch.opening)
+                && (tree.is_current_dismiss_attempt(attempt)
+                    || self.owners.get(&attempt.root).is_some_and(|owner| {
+                        match &self.controls[owner.control].behavior {
+                            Behavior::Collection(collection) => {
+                                collection.pending_popup_dismissal() == Some(attempt)
+                            }
+                            Behavior::Layers(layers) => {
+                                layers.pending_popup_dismissal() == Some(attempt)
+                            }
+                            _ => false,
+                        }
+                    }))
+        });
+        for invocation in ready {
+            if invocation.is_current(tree)
+                && self.context_menu_at(tree, invocation.origin.target) == Some(invocation.menu)
+            {
+                self.invoke_context_menu(tree, store, invocation.origin, invocation.point);
+            }
+        }
+    }
+
+    pub(in crate::runtime) fn context_menu_at(
+        &self,
+        tree: &UiTree,
+        target: NodeId,
+    ) -> Option<ControlId> {
         std::iter::successors(Some(target), |&node| tree.parent(node)).find_map(|node| {
             if let Some(owner) = self.part_owner(node)
                 && owner.part == TRIGGER
@@ -98,7 +239,10 @@ impl BaseRuntime {
         else {
             return false;
         };
-        if self.controls[previous].spec.kind != ControlKind::ContextMenu {
+        if !matches!(
+            self.controls[previous].spec.kind,
+            ControlKind::Menu | ControlKind::ContextMenu
+        ) {
             return false;
         }
         if tree.surface_layers(surface).any(|layer| {
@@ -140,10 +284,20 @@ impl BaseRuntime {
                     Some(point),
                 )
             });
-        if self.retarget_context_close(surface, previous, next) {
+        if self.retarget_context_close(tree, surface, seat, previous, next) {
             return true;
         }
         if let Some(invocation) = next.filter(|invocation| invocation.menu == previous) {
+            // Reinvoking the same context menu moves its current opening. Retire
+            // only the outside request for this press before repositioning it.
+            for attempt in tree.take_matching_dismiss_attempts(|attempt| {
+                attempt.surface == surface
+                    && attempt.seat == seat
+                    && attempt.root == top.root
+                    && attempt.reason == fret_core::behaviors::DismissReason::PointerDownOutside
+            }) {
+                let _ = tree.resolve_dismiss_attempt(attempt, false);
+            }
             return self.invoke_context_menu(
                 tree,
                 input.store,
@@ -151,25 +305,23 @@ impl BaseRuntime {
                 invocation.point,
             );
         }
-        self.close_menu(
-            tree,
-            input.store,
-            previous,
-            MenuClose {
-                surface,
-                seat,
-                source,
-                reason: ChangeReason::OutsidePress,
-                after: next.map(MenuAfter::Context),
-                ..MenuClose::default()
-            },
-        );
+        let attempt = tree.queued_dismiss_attempts().rfind(|attempt| {
+            attempt.surface == surface
+                && attempt.seat == seat
+                && attempt.root == top.root
+                && attempt.reason == DismissReason::PointerDownOutside
+        });
+        if let Some(attempt) = attempt {
+            self.menus.queue_context(tree, attempt, next);
+        }
         true
     }
 
     fn retarget_context_close(
         &mut self,
+        tree: &UiTree,
         surface: NodeId,
+        seat: SeatId,
         previous: ControlId,
         invocation: Option<ContextInvocation>,
     ) -> bool {
@@ -181,7 +333,10 @@ impl BaseRuntime {
                 && let Some((key, close)) = &mut menu.completion
                 && *key == edit
                 && close.surface == surface
-                && close.steps.last().is_some_and(|step| step.id == previous)
+                && close.seat == seat
+                && close.steps.last().is_some_and(|step| {
+                    step.id == previous && tree.opening_id(step.root) == Some(step.opening)
+                })
                 && (invocation.is_some()
                     || matches!(close.after, Some(MenuAfter::Context(_)))
                     || close.reason == ChangeReason::OutsidePress)
@@ -233,11 +388,11 @@ impl BaseRuntime {
             let Some(invocation) = ContextInvocation::new(tree, id, origin, point) else {
                 return false;
             };
-            if self.retarget_context_close(surface, id, Some(invocation)) {
+            if self.retarget_context_close(tree, surface, seat, id, Some(invocation)) {
                 return true;
             }
             if let Some(child) = self.open_child_menu(tree, surface, id) {
-                if !self.retarget_context_close(surface, child, Some(invocation)) {
+                if !self.retarget_context_close(tree, surface, seat, child, Some(invocation)) {
                     self.close_menu(
                         tree,
                         store,

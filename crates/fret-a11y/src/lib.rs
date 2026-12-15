@@ -923,6 +923,7 @@ impl Accessibility {
             children.extend(announcements.into_iter().map(|announcement| {
                 let id = synthetic_id(&mut self.next_synthetic);
                 let mut message = Node::new(match announcement.priority {
+                    LiveRegion::Off => Role::GenericContainer,
                     LiveRegion::Polite => Role::Status,
                     LiveRegion::Assertive => Role::Alert,
                 });
@@ -1195,7 +1196,7 @@ impl Accessibility {
 
             let scrollable = tree.node_scrolls(id);
             let mut virtual_live = None;
-            if let Some(priority) = semantic.live
+            if let Some(priority) = semantic.live.filter(|live| *live != LiveRegion::Off)
                 && !semantic.flags.contains(F::SECRET)
                 && let Some(item) = pass.windows.item_containing(tree, id)
             {
@@ -2125,6 +2126,7 @@ fn virtual_status_text(
 
 fn live_priority(live: LiveRegion) -> accesskit::Live {
     match live {
+        LiveRegion::Off => accesskit::Live::Off,
         LiveRegion::Polite => accesskit::Live::Polite,
         LiveRegion::Assertive => accesskit::Live::Assertive,
     }

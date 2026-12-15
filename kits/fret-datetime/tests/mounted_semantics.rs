@@ -45,7 +45,7 @@ struct CalendarView { month: String; label: String; weekdays: List<Weekday>; row
 struct DateView { open: Bool; draft: String; invalid: Bool; error: String?; value: String? }
 struct Segment { key: String; text: String; value: Int; min: Int; max: Int; step: Int; active: Bool }
 struct Slot { time: String; label: String }
-struct TimeView { value: String; text: String; segments: List<Segment>; slots: List<Slot> }
+struct TimeView { value: String; text: String; segments: List<Segment>; slots: List<Slot>; invalid: Bool = false }
 
 extern readonly calendar_view: CalendarView = "datetime.calendar"
 extern readonly date_view: DateView = "datetime.date"
@@ -76,7 +76,14 @@ component CalendarFixture(view: CalendarView) wraps headless::Calendar {
         frame(w: 50px, h: 24px) as part next_month {
             text("Next", selectable: false, a11y: .decorative)
         }
-        col as part grid {
+        col(described_by: len(view.weekdays) > 0 ? &weekdays : null) as part grid {
+            if len(view.weekdays) > 0 {
+                row &weekdays(role: .row) {
+                    for weekday in view.weekdays key weekday.full {
+                        text(weekday.short, role: .columnheader, a11y_label: weekday.full, selectable: false)
+                    }
+                }
+            }
             for week in view.rows key week.key {
                 row(item_key: week.key) as part week {
                     for day in week.cells key day.date @bounded(max: 7) {
@@ -455,18 +462,39 @@ fn mounted_parts_publish_and_route_actions_through_a_live_accesskit_tree() {
 
     let combo = lookup(&bridge, &live, input);
     assert_eq!(combo.data().is_expanded(), Some(true));
+    assert_eq!(tester.tree.focused(), Some(grid));
     let popup = lookup(&bridge, &live, dialog);
     assert_eq!(popup.role(), Role::Dialog);
     let dialog_id = popup.locate().0;
     assert_eq!(combo.data().controls(), &[dialog_id]);
     let accessible_grid = lookup(&bridge, &live, grid);
     assert_eq!(accessible_grid.role(), Role::Grid);
-    assert_eq!(accessible_grid.data().row_count(), Some(6));
+    assert_eq!(accessible_grid.data().row_count(), Some(7));
     assert_eq!(accessible_grid.data().column_count(), Some(7));
-    assert_eq!(accessible_grid.children().count(), 6);
-    let row = accessible_grid.children().nth(4).unwrap();
+    assert_eq!(accessible_grid.children().count(), 7);
+    let &[header] = accessible_grid.data().described_by() else {
+        panic!("the date grid must reference its header row");
+    };
+    let header = live
+        .state()
+        .node_by_tree_local_id(header, TreeId::ROOT)
+        .unwrap();
+    assert_eq!(header.role(), Role::Row);
+    assert_eq!(header.parent().unwrap().locate(), accessible_grid.locate());
+    assert_eq!(header.children().count(), 7);
+    assert!(
+        header
+            .children()
+            .all(|cell| cell.role() == Role::ColumnHeader)
+    );
+    assert_eq!(
+        header.children().nth(3).unwrap().label().as_deref(),
+        Some("Thursday")
+    );
+    let row = accessible_grid.children().nth(5).unwrap();
+    assert_eq!(row.parent().unwrap().locate(), accessible_grid.locate());
     assert_eq!(row.role(), Role::Row);
-    assert_eq!(row.data().row_index(), Some(4));
+    assert_eq!(row.data().row_index(), Some(5));
     let selected = row.children().nth(3).unwrap();
     let disabled = row.children().nth(2).unwrap();
     assert_eq!(selected.role(), Role::GridCell);
@@ -548,6 +576,7 @@ fn mounted_parts_publish_and_route_actions_through_a_live_accesskit_tree() {
             .is_none()
     );
 
+    assert_eq!(tester.tree.focused(), Some(input));
     let hour = lookup(&bridge, &live, hour);
     assert_eq!(hour.role(), Role::SpinButton);
     assert_eq!(hour.label().as_deref(), Some("Start hour"));
@@ -668,23 +697,52 @@ fn mounted_parts_publish_and_route_actions_through_a_live_accesskit_tree() {
         CalendarOptions {
             constraint: DateConstraint {
                 min_date: Some(Date::new(2024, 3, 1).unwrap()),
+                max_date: Some(Date::new(2024, 4, 2).unwrap()),
                 ..Default::default()
             },
             ..Default::default()
         },
     );
-    let mut blocked = DatePickerState::new(calendar, DateFormatSpec::ISO);
-    blocked.open_calendar();
-    project(&mut tester, &mut mounts, &blocked, &time);
-    apply(&mut tester, &mut bridge, &mut live);
-    assert_eq!(
-        lookup(&bridge, &live, grid).data().active_descendant(),
-        None
-    );
-    let confirm = blocked.handle_calendar_key(&KeyCode::Enter, Modifiers::default(), false);
+    let mut bounded = DatePickerState::new(calendar, DateFormatSpec::ISO);
+    bounded.open_calendar();
+    let min = Date::new(2024, 3, 1).unwrap();
+    assert!(!bounded.calendar().can_navigate_page(false, false));
+    let max = Date::new(2024, 4, 2).unwrap();
+    for (key, edge, forward) in [
+        (KeyCode::PageUp, min, false),
+        (KeyCode::PageDown, max, true),
+        (KeyCode::PageUp, min, false),
+    ] {
+        let mods = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        assert!(bounded.handle_calendar_key(&key, mods, false).handled);
+        project(&mut tester, &mut mounts, &bounded, &time);
+        apply(&mut tester, &mut bridge, &mut live);
+        assert!(!bounded.calendar().can_navigate_page(forward, false));
+        assert_eq!(bounded.calendar().focused_date(), edge);
+        let active = lookup(&bridge, &live, grid)
+            .data()
+            .active_descendant()
+            .unwrap();
+        let cell = live
+            .state()
+            .node_by_tree_local_id(active, TreeId::ROOT)
+            .unwrap();
+        assert_eq!(
+            cell.label().as_deref(),
+            Some(labels.date_label(edge).as_str())
+        );
+        assert!(!cell.is_disabled());
+    }
+    let confirm = bounded.handle_calendar_key(&KeyCode::Enter, Modifiers::default(), false);
     assert!(confirm.handled);
-    assert_eq!(confirm.edits().count(), 0);
-    assert!(blocked.is_open());
+    assert_eq!(
+        confirm.edits().last().unwrap().value,
+        CalendarSelection::Single(min)
+    );
+    assert!(!bounded.is_open());
 
     let anchor = self::date(27);
     let endpoint = self::date(25);
@@ -1248,7 +1306,7 @@ fn mounted_calendar_reveals_keyboard_focus_once_and_names_each_page_step() {
     let path = store.path("datetime.calendar");
     assert!(publish_calendar(&mut store, path, &calendar, &labels));
     let skin = SKIN.replacen(
-        "col as part grid",
+        "col(described_by: len(view.weekdays) > 0 ? &weekdays : null) as part grid",
         "scroll_view(axis: .y, h: 48px) as part grid",
         1,
     );
@@ -1492,7 +1550,7 @@ fn segment_edge<T: Copy>(
     tester: &mut FretTester,
     segment: NodeId,
     key: KeyCode,
-    edit: impl FnOnce(&fret_core::UiTree, &KeyStroke) -> PickerUpdate<T>,
+    edit: impl FnOnce(&mut fret_core::UiTree, &KeyStroke) -> PickerUpdate<T>,
 ) -> PickerUpdate<T> {
     assert_eq!(tester.tree.focused(), Some(segment));
     let stroke = KeyStroke::logical(key, Modifiers::default());
@@ -1503,7 +1561,7 @@ fn segment_edge<T: Copy>(
     assert_eq!(response.target, Some(segment));
     assert!(response.consumed);
     assert_eq!(tester.tree.input_control_key(), Some(segment));
-    let update = edit(&tester.tree, &stroke);
+    let update = edit(&mut tester.tree, &stroke);
     assert!(update.handled);
     tester.dispatch_raw(InputEvent::KeyUp { stroke });
     assert_eq!(tester.tree.focused(), Some(segment));
@@ -1664,11 +1722,11 @@ export component Clock() wraps headless::TimePicker {
     let stroke = KeyStroke::logical(KeyCode::Arrow(direction), Modifiers::default());
     assert!(
         !mounted
-            .time_picker_key(&ui.tree, &mut state, minute, &stroke, false)
+            .time_picker_key(&mut ui.tree, &mut state, minute, &stroke, false)
             .handled
     );
     let update = mounted.time_picker_key_for_seat(
-        &ui.tree,
+        &mut ui.tree,
         &mut state,
         minute,
         &stroke,
@@ -2081,7 +2139,8 @@ fn mounted_date_segments_and_composite_drilldown_share_live_semantics_and_receip
         repeat: false,
     });
     assert_eq!(response.target, Some(field_day));
-    let update = field_mount.date_field_key(&tester.tree, &mut field, field_day, &stroke, false);
+    let update =
+        field_mount.date_field_key(&mut tester.tree, &mut field, field_day, &stroke, false);
     assert!(!update.handled);
     assert_eq!(update.edits().count(), 0);
     assert_eq!(field.displayed(), accepted);
@@ -2365,7 +2424,7 @@ fn mounted_composite_routes_date_and_time_errors_to_the_focused_subfield() {
             repeat: false,
         });
         assert_eq!(response.target, Some(node));
-        let update = mounted.date_time_picker_key(&tester.tree, state, node, &stroke, false);
+        let update = mounted.date_time_picker_key(&mut tester.tree, state, node, &stroke, false);
         assert!(update.handled);
         tester.dispatch_raw(InputEvent::KeyUp { stroke });
         update
@@ -2381,6 +2440,26 @@ fn mounted_composite_routes_date_and_time_errors_to_the_focused_subfield() {
     };
 
     assert!(tester.tree.set_focus_in(root, day));
+    let hour = mounted.time_segment_node(TimeSegment::Hour).unwrap();
+    for (from, direction, to) in [
+        (day, NavDirection::Right, hour),
+        (hour, NavDirection::Left, day),
+    ] {
+        let update = key(
+            &mut tester,
+            &mounted,
+            &mut state,
+            from,
+            KeyCode::Arrow(direction),
+        );
+        assert_eq!(update.edits().count(), 0);
+        assert_eq!(tester.tree.focused(), Some(to));
+        apply(&mut tester, &mut bridge, &mut live);
+        assert_eq!(
+            live.state().focus().unwrap().locate(),
+            lookup(&bridge, &live, to).locate()
+        );
+    }
     let update = key(&mut tester, &mounted, &mut state, day, KeyCode::Backspace);
     let [begin]: [_; 1] = update.edits().collect::<Vec<_>>().try_into().unwrap();
     assert_eq!((begin.phase, begin.baseline), (EditPhase::Begin, baseline));
@@ -2462,6 +2541,11 @@ fn mounted_composite_routes_date_and_time_errors_to_the_focused_subfield() {
     assert_eq!(state.value(), baseline);
     project(&mut tester, &mut mounted, &state);
     apply(&mut tester, &mut bridge, &mut live);
+    let projected = tester.store.get(path).unwrap().as_object().unwrap();
+    assert_eq!(
+        projected["time"].as_object().unwrap()["invalid"],
+        UiValue::Bool(true)
+    );
     let time_error = lookup(
         &bridge,
         &live,
@@ -2690,7 +2774,8 @@ export component Clock() wraps headless::TimePicker {
                 repeat: false,
             });
             assert_eq!(response.target == Some(minute), retains_focus);
-            let update = mounted.time_picker_key(&tester.tree, &mut state, minute, &stroke, false);
+            let update =
+                mounted.time_picker_key(&mut tester.tree, &mut state, minute, &stroke, false);
             assert!(!update.handled);
             assert_eq!(update.edits().count(), 0);
             tester.dispatch_raw(InputEvent::KeyUp { stroke });
@@ -2698,5 +2783,355 @@ export component Clock() wraps headless::TimePicker {
         assert!(!state.edit_session().is_active());
         assert_eq!(state.displayed(), clock(42));
         tester.tree.set_pseudo_state(node, state_flag, false);
+    }
+}
+
+#[test]
+fn mounted_arrows_and_digit_completion_move_seat_and_accesskit_focus_in_rtl() {
+    let skin = r#"@fret(1)
+component DateInput() wraps headless::DateField {
+    row(direction: .ltr) {
+        frame(w: 48dp, h: 24dp) as part year
+        frame(w: 36dp, h: 24dp) as part month
+        frame(w: 36dp, h: 24dp) as part date_day
+    }
+}
+component Clock() wraps headless::TimePicker {
+    row {
+        row(direction: .ltr) {
+            frame(w: 36dp, h: 24dp) as part hour
+            frame(w: 36dp, h: 24dp) as part minute
+        }
+        frame(w: 36dp, h: 24dp) as part meridiem
+    }
+}
+export component Main() {
+    col(direction: .rtl) {
+        DateInput()
+        Clock()
+    }
+}
+"#;
+    let mut tester = FretTester::mount_with_store(
+        fret_data::blueprint::parse_blueprint_with_tags(skin, DATETIME_TAGS).unwrap(),
+        "Main",
+        (360.0, 180.0),
+        DATETIME_TAGS,
+        DataStore::new(),
+    )
+    .unwrap();
+    let [field, clock] = tester
+        .with_mount(|tree, _, _, mount| {
+            ["date_field", "time_picker"].map(|tag| {
+                let node = mount
+                    .live_nodes()
+                    .find(|&node| mount.tag(node) == Some(tag))
+                    .unwrap();
+                DateTimeMount::bind(tree, mount, node).unwrap()
+            })
+        })
+        .unwrap();
+    let mut date_state =
+        DateFieldState::new(Some(date(14)), date(14), DateFieldOptions::default()).unwrap();
+    let mut time = TimePickerState::new(
+        Time::new(9, 30, 0, 0).unwrap(),
+        TimePickerOptions {
+            format: TimeFormatSpec {
+                hour_cycle: HourCycle::Hour12,
+                show_seconds: false,
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(field.project_date_field(&mut tester.tree, &date_state));
+    assert!(clock.project_time_picker(&mut tester.tree, &time));
+    let mut bridge = Accessibility::default();
+    bridge.set_active(true);
+    let [initial]: [_; 1] = updates(&mut tester, &mut bridge).try_into().unwrap();
+    let mut live = Tree::new(initial, true);
+    let year = field.date_segment_node(DateSegment::Year).unwrap();
+    let month = field.date_segment_node(DateSegment::Month).unwrap();
+    let root = tester.root();
+    assert!(tester.tree.set_focus_in(root, year));
+    for key in [
+        KeyCode::Numpad2,
+        KeyCode::Numpad0,
+        KeyCode::Numpad2,
+        KeyCode::Numpad6,
+        KeyCode::Arrow(NavDirection::Up),
+        KeyCode::Arrow(NavDirection::Left),
+        KeyCode::Arrow(NavDirection::Right),
+    ] {
+        let node = tester.tree.focused().unwrap();
+        let stroke = KeyStroke::logical(key, Modifiers::default());
+        let update = field.date_field_key(&mut tester.tree, &mut date_state, node, &stroke, true);
+        assert!(update.handled);
+        assert!(field.project_date_field(&mut tester.tree, &date_state));
+        if matches!(
+            stroke.key,
+            KeyCode::Numpad6 | KeyCode::Arrow(NavDirection::Right)
+        ) {
+            assert_eq!(tester.tree.focused(), Some(month));
+            assert!(
+                field.bounds(&tester.tree, month).unwrap().x
+                    > field.bounds(&tester.tree, year).unwrap().x
+            );
+            apply(&mut tester, &mut bridge, &mut live);
+            assert_eq!(
+                live.state().focus().unwrap().locate(),
+                lookup(&bridge, &live, month).locate()
+            );
+        }
+    }
+    assert_eq!(
+        date_state.displayed(),
+        Some(Date::new(2026, 3, 14).unwrap())
+    );
+    let seat = SeatId(4);
+    let meridiem = clock.time_segment_node(TimeSegment::Meridiem).unwrap();
+    assert!(tester.tree.set_focus_for_seat(root, seat, meridiem));
+    for segment in [TimeSegment::Hour, TimeSegment::Minute] {
+        let node = tester.tree.focused_for_seat(seat).unwrap();
+        let next = clock.time_segment_node(segment).unwrap();
+        let stroke = KeyStroke::logical(KeyCode::Arrow(NavDirection::Right), Modifiers::default());
+        assert!(
+            clock
+                .time_picker_key_for_seat(&mut tester.tree, &mut time, node, &stroke, true, seat)
+                .handled
+        );
+        assert_eq!(tester.tree.focused_for_seat(seat), Some(next));
+        assert!(
+            clock.bounds(&tester.tree, next).unwrap().x
+                > clock.bounds(&tester.tree, node).unwrap().x
+        );
+        assert_eq!(tester.tree.focused(), Some(month));
+    }
+}
+
+#[test]
+fn date_picker_layer_autofocus_and_non_reverting_close_follow_the_invoker() {
+    let skin = r#"@fret(1)
+extern readonly popup_open: Bool = "datetime.open"
+export component Picker() wraps headless::DatePicker {
+    col &surface @portal_host(space: .local, clip: .surface, modal: .surface) {
+        text_input &input(w: 160dp, h: 32dp) as part input
+        frame(w: 32dp, h: 32dp) as part trigger
+        col(w: 220dp, open: popup_open, layer: .popover, dismiss_on_escape: true) as part dialog
+            @portal(to: &surface) @anchor_to(&input, placement: .bottom_start, gap: 4dp) {
+            frame(w: 200dp, h: 72dp, role: .grid, autofocus: true, focusable: true)
+        }
+    }
+}
+"#;
+    let mut store = DataStore::new();
+    let open = store.path("datetime.open");
+    assert!(store.set(open, false.into()));
+    let mut tester = FretTester::mount_with_store(
+        fret_data::blueprint::parse_blueprint_with_tags(skin, DATETIME_TAGS).unwrap(),
+        "Picker",
+        (360.0, 240.0),
+        DATETIME_TAGS,
+        store,
+    )
+    .unwrap();
+    let mounted = tester
+        .with_mount(|tree, _, _, mount| {
+            let node = mount
+                .live_nodes()
+                .find(|&node| mount.tag(node) == Some("date_picker"))
+                .unwrap();
+            DateTimeMount::bind(tree, mount, node).unwrap()
+        })
+        .unwrap();
+    let mut picker = DatePickerState::new(
+        CalendarState::new(date(14), CalendarOptions::default()),
+        DateFormatSpec::ISO,
+    );
+    let input = mounted.parts().part(PartId("input")).unwrap();
+    let trigger = mounted.parts().part(PartId("trigger")).unwrap();
+    let dialog = mounted.parts().part(PartId("dialog")).unwrap();
+    let project = |tester: &mut FretTester, picker: &DatePickerState| {
+        let _ = tester.store.set(open, picker.is_open().into());
+        tester.pump(Duration::ZERO).unwrap();
+        assert!(mounted.project_date_picker(&mut tester.tree, picker));
+        tester.pump(Duration::ZERO).unwrap();
+    };
+    project(&mut tester, &picker);
+    let mut bridge = Accessibility::default();
+    bridge.set_active(true);
+    let [initial]: [_; 1] = updates(&mut tester, &mut bridge).try_into().unwrap();
+    let mut live = Tree::new(initial, true);
+    picker.input("2024-02-");
+    let tx = picker.edit_session().active_tx().unwrap();
+    for (invoker, action) in [(trigger, Action::Click), (input, Action::Collapse)] {
+        assert!(tester.tree.set_focus_in(tester.root(), invoker));
+        picker.open_calendar();
+        project(&mut tester, &picker);
+        apply(&mut tester, &mut bridge, &mut live);
+        let grid = tester.tree.focused().unwrap();
+        assert_eq!(lookup(&bridge, &live, grid).role(), Role::Grid);
+        assert!(tester.tree.layers().contains(dialog));
+        let target = lookup(&bridge, &live, invoker);
+        assert!(target.data().supports_action(action), "{action:?}");
+        let close = request(target, action, None);
+        let close = widget(bridge.action(&mut tester.tree, close));
+        let update = mounted.date_picker_action(&tester.tree, &mut picker, close);
+        assert!(update.handled);
+        assert_eq!(update.edits().count(), 0);
+        project(&mut tester, &picker);
+        apply(&mut tester, &mut bridge, &mut live);
+        assert!(!picker.is_open());
+        assert_eq!(tester.tree.focused(), Some(invoker));
+        assert_eq!(picker.draft(), "2024-02-");
+        assert_eq!(picker.edit_session().active_tx(), Some(tx));
+    }
+    picker.open_calendar();
+    project(&mut tester, &picker);
+    let grid = tester.tree.focused().unwrap();
+    assert!(tester.tree.set_focus_in(tester.root(), input));
+    project(&mut tester, &picker);
+    assert_eq!(tester.tree.focused(), Some(input));
+    assert!(tester.tree.set_focus_in(tester.root(), grid));
+    picker.click_date(date(18));
+    project(&mut tester, &picker);
+    assert_eq!(tester.tree.focused(), Some(input));
+    assert_eq!(picker.value(), CalendarSelection::Single(date(18)));
+}
+
+#[test]
+fn pending_start_stays_selected_and_active_without_accepting_a_short_end() {
+    for exclude_disabled in [false, true] {
+        let start = date(14);
+        let mut calendar = CalendarState::new(
+            start,
+            CalendarOptions {
+                selection_mode: CalendarSelectionMode::Range,
+                constraint: DateConstraint {
+                    min_span: Some(2),
+                    exclude_disabled,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        calendar.click_date(start);
+        let grid = calendar.month_grids().next().unwrap();
+        let cell = grid
+            .cells()
+            .iter()
+            .flatten()
+            .find(|cell| cell.date == start)
+            .unwrap();
+        assert!(cell.is_range_start && cell.is_selected && cell.is_focused && !cell.is_disabled);
+        assert_eq!(grid.active_date(), Some(start));
+        for day in [start, date(15)] {
+            assert_eq!(
+                calendar.click_date(day),
+                fret_datetime::CalendarKeyAction::Unchanged
+            );
+            assert_eq!(calendar.selection(), CalendarSelection::RangePending(start));
+        }
+        let labels = CalendarLocaleLabels::default();
+        let mut store = DataStore::new();
+        let path = store.path("datetime.calendar");
+        publish_calendar(&mut store, path, &calendar, &labels);
+        let mut tester = FretTester::mount_with_store(
+            fret_data::blueprint::parse_blueprint_with_tags(SKIN, DATETIME_TAGS).unwrap(),
+            "CalendarSkin",
+            (400.0, 320.0),
+            DATETIME_TAGS,
+            store,
+        )
+        .unwrap();
+        let grid = tester
+            .with_mount(|tree, store, _, mount| {
+                let root = mount
+                    .live_nodes()
+                    .find(|&node| mount.tag(node) == Some("calendar"))
+                    .unwrap();
+                let mounted = DateTimeMount::bind(tree, mount, root).unwrap();
+                assert!(mounted.project_calendar(tree, store, mount, &calendar, &labels));
+                mounted.parts().part(PartId("grid")).unwrap()
+            })
+            .unwrap();
+        let active = tester
+            .tree
+            .semantic_node(grid)
+            .unwrap()
+            .active_descendant
+            .unwrap();
+        let cell = tester.tree.semantic_node(active).unwrap();
+        assert_eq!(cell.label, Some(labels.date_label(start)));
+        assert!(
+            !cell
+                .flags
+                .contains(fret_core::semantics::SemanticsFlags::DISABLED)
+        );
+        assert!(
+            cell.flags
+                .contains(fret_core::semantics::SemanticsFlags::SELECTED)
+        );
+    }
+}
+
+#[test]
+fn optional_time_parts_cannot_take_focus_or_discard_completed_minutes() {
+    for second in ["", "frame(w: 40dp, h: 24dp, disabled: true) as part second"] {
+        let skin = r#"@fret(1)
+export component Clock() wraps headless::TimePicker {
+    row {
+        frame(w: 40dp, h: 24dp) as part hour
+        frame(w: 40dp, h: 24dp) as part minute
+        SECOND
+    }
+}
+"#
+        .replace("SECOND", second);
+        let mut tester = FretTester::mount(
+            fret_data::blueprint::parse_blueprint_with_tags(&skin, DATETIME_TAGS).unwrap(),
+            "Clock",
+            (200.0, 80.0),
+            DATETIME_TAGS,
+        )
+        .unwrap();
+        let clock = tester
+            .with_mount(|tree, _, _, mount| {
+                let root = mount
+                    .live_nodes()
+                    .find(|&node| mount.tag(node) == Some("time_picker"))
+                    .unwrap();
+                DateTimeMount::bind(tree, mount, root).unwrap()
+            })
+            .unwrap();
+        let mut state = TimePickerState::new(
+            Time::new(9, 30, 25, 0).unwrap(),
+            TimePickerOptions {
+                format: TimeFormatSpec {
+                    hour_cycle: HourCycle::Hour24,
+                    show_seconds: true,
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(clock.project_time_picker(&mut tester.tree, &state));
+        let minute = clock.time_segment_node(TimeSegment::Minute).unwrap();
+        assert!(tester.tree.set_focus_in(tester.root(), minute));
+        for key in [
+            KeyCode::Arrow(NavDirection::Right),
+            KeyCode::Numpad4,
+            KeyCode::Numpad2,
+        ] {
+            let stroke = KeyStroke::logical(key, Modifiers::default());
+            assert!(
+                clock
+                    .time_picker_key(&mut tester.tree, &mut state, minute, &stroke, false)
+                    .handled
+            );
+            assert_eq!(state.active_segment(), TimeSegment::Minute);
+            assert_eq!(tester.tree.focused(), Some(minute));
+        }
+        assert_eq!(state.displayed(), Time::new(9, 42, 25, 0).unwrap());
     }
 }

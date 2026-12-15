@@ -702,3 +702,57 @@ fn direct_engine_collision_override_clears_legacy_flip_and_shift_but_keeps_fit()
         FloatingEngine::resolve(input, &pipeline(Adjust::empty())).constraints(),
     );
 }
+
+#[test]
+fn collision_defaults_flip_alignment_and_preserve_the_anchor_gap() {
+    use fret_core::behaviors::{CollisionPolicy, PlacementPolicy};
+    let view = Rect::new(0.0, 0.0, 100.0, 100.0);
+    let input = virtual_input(Rect::new(80.0, 40.0, 10.0, 10.0), view, [40.0, 20.0]);
+    for collision in [CollisionPolicy::Flip, CollisionPolicy::FlipShift] {
+        let policy = PlacementPolicy::default().with_collision(collision);
+        let placed = place(input, &policy.pipeline);
+        assert_eq!((placed.side, placed.align), (Below, PlacementAlign::End));
+        assert_eq!(placed.bounds.x, 50.0);
+    }
+    for collision in [CollisionPolicy::Shift, CollisionPolicy::FlipShift] {
+        let input = virtual_input(Rect::new(45.0, 40.0, 10.0, 10.0), view, [90.0, 80.0]);
+        let policy = PlacementPolicy::default().with_collision(collision);
+        let placed = place(input, &policy.pipeline);
+        assert_eq!(placed.bounds, Rect::new(10.0, 50.0, 90.0, 80.0));
+        assert!(placed.overflowed_viewport());
+        assert_eq!(
+            place(input, &policy.with_normal_to_edge(true).pipeline)
+                .bounds
+                .y,
+            20.0
+        );
+    }
+}
+
+#[test]
+fn measured_arrow_caps_padding_and_nudges_an_aligned_popup_once() {
+    let view = Rect::new(0.0, 0.0, 200.0, 100.0);
+    let resolve = |placement, width, padding| {
+        let mut input = virtual_input(Rect::new(80.0, 10.0, 4.0, 10.0), view, [width, 20.0]);
+        input.placement = placement;
+        let plan = FloatingEngine::resolve(input, &pipeline(&[Arrow { padding }]))
+            .with_arrow_size([8.0, 8.0]);
+        FloatingEngine::finish(&plan, input.natural_local)
+            .placed()
+            .unwrap()
+    };
+    for (placement, x, offset) in [
+        (A::BottomStart, 72.0, 10.0),
+        (A::BottomEnd, 52.0, 30.0),
+        (A::Bottom, 62.0, 20.0),
+    ] {
+        let placed = resolve(placement, 40.0, 6.0);
+        assert_eq!(placed.bounds.x, x);
+        assert_eq!(placed.arrow.unwrap().offset, offset);
+        assert_eq!(x + offset, 82.0);
+    }
+    let small = resolve(A::BottomStart, 16.0, 50.0);
+    assert_eq!(small.arrow.unwrap().offset, 7.0);
+    assert_eq!(small.bounds.x, 75.0);
+    assert_eq!(resolve(A::Bottom, 16.0, 50.0).arrow.unwrap().offset, 8.0);
+}

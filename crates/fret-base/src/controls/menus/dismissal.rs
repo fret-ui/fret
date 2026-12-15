@@ -565,6 +565,10 @@ impl BaseRuntime {
             let _ = tree.resolve_dismiss_attempt(attempt, false);
             return false;
         };
+        let after = self
+            .menus
+            .take_menu_context(tree, attempt)
+            .map(MenuAfter::Context);
         let result = self.close_menu(
             tree,
             store,
@@ -575,6 +579,7 @@ impl BaseRuntime {
                 source: attempt.source,
                 reason: intent.reason,
                 dismiss: Some(intent),
+                after,
                 ..MenuClose::default()
             },
         );

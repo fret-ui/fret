@@ -459,6 +459,7 @@ impl Announcements {
         }
         for message in self.cursor.as_mut().unwrap().1.pull(tree) {
             let (lane, interval) = match message.priority {
+                LiveRegion::Off => continue,
                 LiveRegion::Polite => (&mut self.polite, Duration::from_secs(1)),
                 LiveRegion::Assertive => (&mut self.assertive, Duration::from_millis(400)),
             };
@@ -475,6 +476,7 @@ impl Announcements {
 
 fn append_announcement(updates: &mut [TreeUpdate], message: LiveAnnouncement) {
     let (role, live) = match message.priority {
+        LiveRegion::Off => return,
         LiveRegion::Polite => (Role::Status, Live::Polite),
         LiveRegion::Assertive => (Role::Alert, Live::Assertive),
     };

@@ -1860,3 +1860,98 @@ fn invalid_part_cardinality_rejects_the_replacement_skin_without_detaching_live_
     assert_eq!(ui.tree.focused(), Some(editor));
     assert_eq!(ui.node("origin-editor"), editor);
 }
+
+#[test]
+fn toolbar_discovers_button_triggers_and_resolves_wrapped_items() {
+    for (prefix, item) in [
+        ("", ""),
+        ("", " as part item"),
+        ("row as part item { ", " }"),
+    ] {
+        let source = format!(
+            r#"@fret(1)
+action chosen() = "chosen"
+component Button(name: String, ...root: Props<Layout, Paint, A11y>) wraps headless::Button {{
+    col(...root) {{
+        row(key: name, w: 60px, h: 30px, a11y_label: name) as part trigger {{ on press => emit chosen() }}
+    }}
+}}
+export component Main() {{
+    col {{
+        button(key: "before", value: "Before")
+        toolbar(key: "tools") {{ row {{
+            {prefix}Button(name: "one"){item}
+            {prefix}Button(name: "two"){item}
+        }} }}
+        button(key: "after", value: "After")
+    }}
+}}"#
+        );
+        let mut ui = Harness::new(&source, "Main");
+        ui.focus("before");
+        ui.key(KeyCode::Tab);
+        assert_eq!(ui.tree.focused(), Some(ui.node("one")));
+        ui.key(KeyCode::Enter);
+        assert_eq!(ui.action_count("chosen"), 1);
+        ui.key(KeyCode::Arrow(NavDirection::Right));
+        assert_eq!(ui.tree.focused(), Some(ui.node("two")));
+        ui.tap_space();
+        assert_eq!(ui.action_count("chosen"), 1);
+        ui.key(KeyCode::Tab);
+        assert_eq!(ui.tree.focused(), Some(ui.node("after")));
+    }
+}
+
+#[test]
+fn link_button_activates_only_on_enter() {
+    let mut ui = Harness::new(
+        r#"@fret(1)
+action follow() = "follow"
+component Link() wraps headless::Button {
+    row(key:"link", w:100px, h:30px, role:.link, a11y_label:"Docs") as part trigger { on press => emit follow() }
+}
+export component Main() {
+    scroll_view(key:"port",w:120px,h:60px,axis:.y) {
+        col {
+            Link()
+            row(h:240px)
+        }
+    }
+}"#,
+        "Main",
+    );
+    ui.focus("link");
+    assert_eq!(ui.semantics("link").role, SemanticsRole::Link);
+    ui.tap_space();
+    assert_eq!(ui.action_count("follow"), 0);
+    assert!(ui.tree.scroll_offset(ui.node("port"))[1] > 0.0);
+    ui.key(KeyCode::Enter);
+    assert_eq!(ui.action_count("follow"), 1);
+}
+
+#[test]
+fn toolbar_discovery_preserves_pointer_and_accessibility_only_modes() {
+    use fret_core::FocusMode;
+    let mut ui = Harness::new(
+        r#"@fret(1)
+export component Main() {
+    col {
+        button(key:"before", value:"Before")
+        toolbar {
+            row(key:"click", focus_mode:.click, w:30px, h:30px)
+            row(key:"access", focus_mode:.accessibility, w:30px, h:30px)
+            button(key:"go", value:"Go")
+        }
+    }
+}"#,
+        "Main",
+    );
+    assert_eq!(ui.tree.focus_mode(ui.node("click")), FocusMode::Click);
+    assert_eq!(
+        ui.tree.focus_mode(ui.node("access")),
+        FocusMode::Accessibility
+    );
+    ui.focus("before");
+    ui.key(KeyCode::Tab);
+    assert_eq!(ui.tree.focused(), Some(ui.node("go")));
+}

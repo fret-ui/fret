@@ -33,17 +33,17 @@ export component DatePicker(
     col &host(w: clamp(0dp, 100%, 352dp), gap: $AppTokens.space.xs, ...root, disabled: disabled)
         as export part root: Skin<Paint>
         @portal_host(space: .local, clip: .surface, modal: .surface) {
-        text(label, selectable: false)
+        text &field_label(label, font_weight: 500, selectable: false)
         row &anchor(w: 100%, gap: $AppTokens.space.xs, align_y: .center) {
-            text_input(
+            text_input &input(
                 w: 1fr,
-                skin: FieldSkin(high_contrast: $env.prefers_high_contrast),
+                skin: FieldSkin(invalid: view.invalid, high_contrast: $env.prefers_high_contrast),
                 value: view.draft,
                 disabled: disabled,
                 placeholder: placeholder,
-                a11y_label: label,
+                labelled_by: &field_label,
                 aria_invalid: view.invalid,
-                aria_errormessage: &date_error,
+                aria_errormessage: view.invalid && view.error != null ? &date_error : null,
                 font_numeric: .tabular,
                 direction: .ltr,
             ) as export part input: Skin<Paint, Typography>
@@ -73,21 +73,29 @@ export component DatePicker(
                 selectable: true,
             ) as export part error: Skin<Paint, Typography>
         }
-        col(
+        grid(
+            cols: [1fr],
+            rows: [1fr],
             w: clamp(0dp, 352dp, 100vw),
             skin: [OverlaySurfaceSkin, PopupMotionSkin],
             open: view.open && !disabled,
             layer: .popover,
-            dismiss_on_escape: true,
+            dismiss_on_escape: len(calendar_view.weekdays) > 0,
             a11y_label: dialog_label,
         )
             as export part dialog: Skin<Paint, Typography>
             @portal(to: &host)
-            @anchor_to(&anchor, placement: .bottom_start, collision: .flip_shift) {
+            @anchor_to(
+                &anchor,
+                placement: .bottom_start,
+                collision: .flip_shift,
+                gap: 4dp,
+                size: .fit_main,
+            ) {
             on dismiss => emit self::dismiss()
             scroll_view(
                 w: 100%,
-                h: clamp(0dp, .fit, 420dp),
+                h: clamp(0dp, 1fr, 420dp),
                 axis: .y,
                 overscroll: .contain,
                 focusable: false,

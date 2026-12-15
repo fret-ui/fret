@@ -1879,3 +1879,143 @@ export component Main() {{
         assert_ne!(setter(&mut ui).unwrap(), receipt);
     }
 }
+
+#[test]
+fn single_line_enter_waits_for_native_commit_and_honors_veto() {
+    use fret_data::frame::SettlementOutcome;
+    for accept in [false, true] {
+        let mut store = DataStore::new();
+        let path = store.path("name");
+        assert!(store.set(path, "old".into()));
+        let mut ui = Ui::with_store(
+            r#"@fret(1)
+extern name: String
+action save() = "save"
+export component Main() {
+    form(key:"form", w:300px) {
+        on submit => emit save()
+        field(key:"field", valid:true) {
+            text_input(key:"editor", value <=> name using .enter, w:150px, h:32px) as part input
+        }
+        row(key:"save", w:80px, h:32px) as part trigger
+    }
+}"#,
+            store,
+        );
+        ui.replace_text("editor", "new");
+        ui.key(KeyCode::Enter, false);
+        let actions: Vec<_> = ui
+            .store
+            .publish_frame(&mut ui.tree, [])
+            .unwrap()
+            .into_actions()
+            .collect();
+        let [
+            UiAction::SetPath {
+                source,
+                path: written,
+                phase: EditPhase::Commit,
+                tx,
+                ..
+            },
+        ] = actions.as_slice()
+        else {
+            panic!("expected only the native commit before settlement, got {actions:?}");
+        };
+        assert_eq!((*source, *written), (ui.node("editor"), path));
+        let editor = ui.tree.occupant_id(*source).unwrap();
+        let outcome = if accept {
+            ui.set_path(path, "new".into());
+            SettlementOutcome::Applied {
+                revision: ui.store.revision(path).unwrap(),
+            }
+        } else {
+            SettlementOutcome::Rejected
+        };
+        assert!(
+            ui.base
+                .settle_native_text_commit(&mut ui.tree, editor, *tx, outcome)
+        );
+        let submitted: Vec<_> = ui
+            .store
+            .publish_frame(&mut ui.tree, [])
+            .unwrap()
+            .into_actions()
+            .collect();
+        if accept {
+            assert!(matches!(submitted.as_slice(), [UiAction::Trigger { .. }]));
+        } else {
+            assert!(submitted.is_empty());
+        }
+    }
+}
+
+#[test]
+fn enter_policy_field_confirms_without_submitting_and_clean_enter_submits() {
+    let mut store = DataStore::new();
+    let path = store.path("title");
+    assert!(store.set(path, "old".into()));
+    let mut ui = Ui::with_store(
+        r#"@fret(1)
+extern title: String
+action save() = "save"
+export component Main() {
+    form {
+        on submit => emit save()
+        field(key:"field", value <=> title using .enter) {
+            text_input(key:"editor", w:150px, h:32px) as part input
+        }
+        row(key:"save", w:80px, h:32px) as part trigger
+    }
+}"#,
+        store,
+    );
+    // Plain Enter confirms a dirty `.enter` Field edit without submitting the form.
+    ui.replace_text("editor", "confirmed");
+    ui.key(KeyCode::Enter, false);
+    let actions: Vec<_> = ui
+        .store
+        .publish_frame(&mut ui.tree, [])
+        .unwrap()
+        .into_actions()
+        .collect();
+    assert!(
+        !actions
+            .iter()
+            .any(|a| matches!(a, UiAction::Trigger { .. }))
+    );
+    let commit = actions.iter().find(|a| matches!(a, UiAction::SetPath { phase: EditPhase::Commit, path: written, .. } if *written == path)).unwrap();
+    let edit = ui.base.edit_key_for_action(commit).unwrap();
+    assert!(ui.store.set(path, "confirmed".into()));
+    let revision = ui.store.revision(path).unwrap();
+    assert!(ui.base.acknowledge_write(
+        &mut ui.tree,
+        &mut ui.store,
+        edit,
+        WriteOutcome::Accepted {
+            canonical: "confirmed".into(),
+            revision,
+        },
+    ));
+    ui.base
+        .flush(&mut ui.tree, &mut ui.store, &mut ui.mount)
+        .unwrap();
+    assert!(
+        !ui.store
+            .publish_frame(&mut ui.tree, [])
+            .unwrap()
+            .into_actions()
+            .any(|a| matches!(a, UiAction::Trigger { .. }))
+    );
+
+    // Once the `.enter` field is clean, plain Enter submits the form cleanly.
+    ui.key(KeyCode::Enter, false);
+    let submitted = ui
+        .store
+        .publish_frame(&mut ui.tree, [])
+        .unwrap()
+        .into_actions()
+        .filter(|a| matches!(a, UiAction::Trigger { .. }))
+        .count();
+    assert_eq!(submitted, 1);
+}

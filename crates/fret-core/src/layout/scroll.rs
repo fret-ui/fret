@@ -25,15 +25,15 @@ const WHEEL_IDLE_SECONDS: f32 = 0.12;
 const PHASED_WHEEL_IDLE_SECONDS: f32 = 2.0;
 const PREWARM_WINDOW: usize = 128;
 
-/// Physical alignment of the revealed item along one viewport axis.
+/// Logical alignment of the revealed item along one viewport axis.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum RevealAlignment {
     /// Move the minimum distance needed to show the item.
     #[default]
     Nearest,
-    /// Align the left or top edges.
+    /// Align the inline-start or top edges.
     Start,
-    /// Align the right or bottom edges.
+    /// Align the inline-end or bottom edges.
     End,
 }
 
@@ -1090,6 +1090,62 @@ impl UiTree {
         self.scroll_geometry_changed(id, changed)
     }
 
+    /// Exclude pinned bands in this scrollport only. Use the union of the
+    /// covered edges so overlapping headers and scroll padding do not add up.
+    pub(crate) fn sticky_reveal_view(
+        &self,
+        port: NodeId,
+        target: NodeId,
+        item: Rect,
+        view: Rect,
+    ) -> Rect {
+        let mut top = view.y;
+        let mut bottom = view.y + view.height;
+        for (id, &offset) in &self.layout.sticky_nodes {
+            if offset[1] == 0.0 || self.layout.is_exiting(id) || self.is_within(target, id) {
+                continue;
+            }
+            let mut ancestor = self.layout.parent(id);
+            let mut space = crate::spatial::TransformSpace::IDENTITY;
+            while let Some(parent) = ancestor {
+                if self.styles.flags[parent].scrolls() {
+                    break;
+                }
+                ancestor = self.layout.parent(parent);
+                let Some(local) = self.content_parent_space(parent, ancestor) else {
+                    break;
+                };
+                space = local.compose(space);
+            }
+            if ancestor != Some(port) {
+                continue;
+            }
+            let Some(bounds) = self.local_bounds(id).and_then(|bounds| {
+                self.scrolled_space(port, crate::spatial::TransformSpace::IDENTITY)
+                    .compose(space)
+                    .bounds(bounds.translated(offset))
+            }) else {
+                continue;
+            };
+            let Some(origin) = self.bounds(port) else {
+                continue;
+            };
+            let band = bounds.translated([origin.x, origin.y]);
+            if band.intersection(view).is_none()
+                || band.x >= item.x + item.width
+                || item.x >= band.x + band.width
+            {
+                continue;
+            }
+            if offset[1] > 0.0 {
+                top = top.max(band.y + band.height);
+            } else {
+                bottom = bottom.min(band.y);
+            }
+        }
+        Rect::new(view.x, top, view.width, (bottom - top).max(0.0))
+    }
+
     /// Returns the scroll viewport's padding box, excluding reserved gutters, in node-local coordinates.
     pub fn scroll_viewport_rect(&self, id: NodeId) -> Option<Rect> {
         self.styles.flags.get(id).filter(|flags| flags.scrolls())?;
@@ -1204,7 +1260,7 @@ impl UiTree {
         self.scroll_into_view_aligned(root, id, [RevealAlignment::Nearest; 2])
     }
 
-    /// Reveals a node with the requested physical horizontal and vertical alignment.
+    /// Reveals a node with the requested logical horizontal and vertical alignment.
     #[must_use]
     pub fn scroll_into_view_aligned(
         &mut self,

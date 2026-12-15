@@ -338,16 +338,31 @@ impl<'a> LayoutProps<'a> {
         props
     }
 
-    pub(super) fn size(&self, axis: Axis) -> Size {
-        if let Some((source, value)) = &self.axes[axis as usize] {
-            classify(*source, value.clone())
-        } else if self
-            .anchor
+    pub(super) fn resting_axis(&self, axis: Axis) -> Option<SourcedValue<'a>> {
+        if let Some(value) = &self.axes[axis as usize] {
+            return Some(value.clone());
+        }
+        if self.fills_anchor() {
+            return None;
+        }
+        match self.skin_value(&[axis.key(), "size"])? {
+            SkinValue::Value(value) => Some(value),
+            SkinValue::Unknown => None,
+        }
+    }
+
+    fn fills_anchor(&self) -> bool {
+        self.anchor
             .as_ref()
             .and_then(|(_, value)| dot(value))
             .as_deref()
             == Some("fill")
-        {
+    }
+
+    pub(super) fn size(&self, axis: Axis) -> Size {
+        if let Some((source, value)) = &self.axes[axis as usize] {
+            classify(*source, value.clone())
+        } else if self.fills_anchor() {
             Size::plain(Sizing::Stretch)
         } else {
             self.skin

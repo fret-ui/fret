@@ -167,7 +167,7 @@ impl UiTree {
             return;
         };
         let text = text.as_ref();
-        if text.trim().is_empty() || !self.can_announce_on(surface) {
+        if priority == LiveRegion::Off || text.trim().is_empty() || !self.can_announce_on(surface) {
             return;
         }
         let mut history = history.lock().unwrap_or_else(PoisonError::into_inner);

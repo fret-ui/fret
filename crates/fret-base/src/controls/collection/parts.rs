@@ -470,7 +470,9 @@ impl BaseRuntime {
         let open_changed = collection.observed_open != collection.authored_open;
         if open_changed {
             collection.observed_open = collection.authored_open;
-            if collection.authored_open == Some(false) && collection.accepts_close_readback(tree) {
+            if collection.authored_open == Some(false)
+                && collection.accepts_close_readback(tree, &mut self.menus)
+            {
                 collection.close(tree, &mut self.owners, &mut self.floating);
                 self.anchored_overlays.remove(&id);
             }

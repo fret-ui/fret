@@ -138,6 +138,14 @@ impl Layers {
         } else {
             anchor.map_or(PlacementTarget::ViewportCenter, PlacementTarget::Anchor)
         };
+        // Keep the trigger-to-panel gap intact for pointer travel, including
+        // non-portal tooltips that inherit the physical layer adjustments.
+        if matches!(target, PlacementTarget::Anchor(_)) {
+            placement.adjustments.remove(match placement.side {
+                PlacementSide::Above | PlacementSide::Below => PlacementAdjustments::SLIDE_Y,
+                PlacementSide::Left | PlacementSide::Right => PlacementAdjustments::SLIDE_X,
+            });
+        }
         let alert = self.alert(tree, content);
         overlay::layer(content, kind).with(|layer| {
             layer.anchor = anchor;
@@ -292,6 +300,7 @@ impl BaseRuntime {
         let control = &mut self.controls[id];
         let root = control.root;
         let content = control.part(CONTENT);
+        let arrow = control.part(ARROW);
         let handle = control.part(HANDLE).or(content);
         let trigger = control
             .part(TRIGGER)
@@ -350,6 +359,9 @@ impl BaseRuntime {
                 .payload
                 .dismissal
                 .settle(tree, surface, generation, accept);
+            if committed && let Some(attempt) = pending.payload.dismissal.attempt {
+                self.menus.popup_dismissed(attempt);
+            }
             if accepted && !committed && live {
                 layers.guarded_revision = Some(revision);
                 control.value_state.source = pending.payload.previous_source;
@@ -368,12 +380,14 @@ impl BaseRuntime {
                 layers.hover.close_attempted = true;
             }
         }
-        if !requested
-            && let Some(dismissal) = layers.close_readback.take()
-            && !dismissal.settle(tree, surface, generation, true)
-            && live
-        {
-            layers.guarded_revision = Some(revision);
+        if !requested && let Some(dismissal) = layers.close_readback.take() {
+            if dismissal.settle(tree, surface, generation, true) {
+                if let Some(attempt) = dismissal.attempt {
+                    self.menus.popup_dismissed(attempt);
+                }
+            } else if live {
+                layers.guarded_revision = Some(revision);
+            }
         }
         if layers.guarded_revision != Some(revision) {
             layers.guarded_revision = None;
@@ -491,6 +505,7 @@ impl BaseRuntime {
                 }
             }
             let mut layer = layers.spec(tree, surface, content, trigger, safe);
+            layer.arrow = arrow;
             if layers.modal()
                 && layers.delegate_open
                 && bound

@@ -33,7 +33,7 @@ use crate::{
     logical_axis::{drag_sign, is_rtl},
     pending_intent::DeferredActivations,
     projector::{Projection, activatable, activation},
-    registry::{INDICATOR, INPUT, ITEM, TRIGGER, action_port, project, schema_parts, value_ports},
+    registry::{INDICATOR, ITEM, TRIGGER, action_port, project, schema_parts, value_ports},
 };
 
 const PRESS: &str = "press";
@@ -1544,33 +1544,32 @@ impl BaseRuntime {
         }
         let root = control.root;
         let toolbar = choices.kind == ControlKind::Toolbar;
-        let order = control
+        let items = control
             .parts
             .iter()
             .filter(|part| part.owner.part == ITEM)
-            .filter_map(|part| {
-                let node = part.node;
-                if toolbar {
-                    let focus = self
-                        .control(node)
-                        .and_then(|id| self.controls.get(id))
-                        .and_then(|nested| nested.part(TRIGGER).or_else(|| nested.part(INPUT)))
-                        .unwrap_or(node);
-                    Some(focus)
-                } else {
-                    (choices.keys.contains_key(&node) && !choices.duplicates.contains(&node))
-                        .then_some(node)
-                }
-            });
-        let order: Vec<_> = order.collect();
+            .map(|part| part.node);
+        let mut order = Vec::new();
         if toolbar {
-            for &node in &order {
-                if tree.focus_mode(node) != FocusMode::All {
-                    let _ = tree.node_mut(node).and_then(|mut node| {
-                        node.edit_style(|style| style.focus_mode = FocusMode::All)
-                    });
+            if items.clone().next().is_some() {
+                for node in items {
+                    let owner = self.toolbar_item_owner(tree, node);
+                    match tree.focus_mode(owner) {
+                        FocusMode::None if owner == node && self.control(node).is_none() => {
+                            tree.set_control_focus_mode(node, Some(FocusMode::All));
+                            order.push(node);
+                        }
+                        FocusMode::All => order.push(owner),
+                        _ => {}
+                    }
                 }
+            } else {
+                self.discover_toolbar_items(tree, root, &mut order);
             }
+        } else {
+            order.extend(items.filter(|node| {
+                choices.keys.contains_key(node) && !choices.duplicates.contains(node)
+            }));
         }
         if order == choices.focus_order {
             return;
@@ -1586,6 +1585,50 @@ impl BaseRuntime {
         );
         if let Behavior::Choices(choices) = &mut self.controls[id].behavior {
             choices.focus_order = order;
+        }
+    }
+
+    fn toolbar_control_owner(&self, tree: &UiTree, node: NodeId) -> Option<NodeId> {
+        let nested = self.controls.get(self.control(node)?)?;
+        super::form::control_focus_owner(tree, nested)
+            .or_else(|| nested.part(TRIGGER))
+            .or_else(|| (nested.spec.kind == ControlKind::Button).then_some(node))
+    }
+
+    fn toolbar_item_owner(&self, tree: &UiTree, node: NodeId) -> NodeId {
+        if self.control(node).is_some() {
+            return self.toolbar_control_owner(tree, node).unwrap_or(node);
+        }
+        if tree.focus_mode(node) != FocusMode::None || tree.has_node_event(node, &EventKind::Click)
+        {
+            return node;
+        }
+        let mut owner = None;
+        let mut pending: SmallVec<[_; 8]> = tree.children(node).iter().copied().collect();
+        while let Some(child) = pending.pop() {
+            if let Some(target) = self.toolbar_control_owner(tree, child) {
+                if owner.replace(target).is_some() {
+                    return node;
+                }
+            } else {
+                pending.extend(tree.children(child).iter().copied());
+            }
+        }
+        owner.unwrap_or(node)
+    }
+
+    fn discover_toolbar_items(&self, tree: &UiTree, root: NodeId, order: &mut Vec<NodeId>) {
+        let mut pending: SmallVec<[_; 8]> = tree.children(root).iter().rev().copied().collect();
+        while let Some(node) = pending.pop() {
+            if let Some(owner) = self.toolbar_control_owner(tree, node) {
+                if tree.focus_mode(owner) == FocusMode::All {
+                    order.push(owner);
+                }
+            } else if tree.focus_mode(node) == FocusMode::All {
+                order.push(node);
+            } else if self.control(node).is_none() {
+                pending.extend(tree.children(node).iter().rev().copied());
+            }
         }
     }
 
@@ -1881,7 +1924,12 @@ impl BaseRuntime {
             Behavior::Toggle => false,
             _ => return false,
         };
-        if button && button_trigger(control) != target {
+        if button
+            && (button_trigger(control) != target
+                || tree
+                    .control_semantics(target)
+                    .is_some_and(|node| node.role == Role::Link))
+        {
             return false;
         }
         if !button {

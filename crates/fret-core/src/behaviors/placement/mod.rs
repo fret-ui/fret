@@ -8,7 +8,7 @@ use super::LayerStack;
 use crate::{
     AttrChannel, DirtyFlags, NodeId, UiTree,
     layout::{ArrowLayout, PlacementDependencies},
-    spatial::{clip_projected_rect, map_rect_between_planes},
+    spatial::{TransformSpace, clip_projected_rect, map_rect_between_planes},
     tree::LayerProjection,
 };
 use geometry::ReferenceClip;
@@ -700,6 +700,102 @@ impl UiTree {
         clamp_anchor(viewport, ray, ellipse, true).map_or(Natural, Clamped)
     }
 
+    // Read the arrow after layout so the first frame and a resized popup use
+    // the same measurement. Explicit Arrow padding takes precedence over radii.
+    pub(crate) fn measured_arrow_plan(
+        &self,
+        root: NodeId,
+        plan: Option<FitPlan>,
+    ) -> Option<FitPlan> {
+        let mut plan = plan?;
+        let entry = self.layers.entry(root)?;
+        if let Some(arrow) = entry.layer.arrow
+            && self.is_within(arrow, root)
+            && let Some(bounds) = self.local_bounds(arrow)
+        {
+            let size = if plan.side().axis() == 0 {
+                [bounds.height, bounds.width]
+            } else {
+                [bounds.width, bounds.height]
+            };
+            plan = plan.with_arrow_size(size);
+            if !entry
+                .floating
+                .is_some_and(|spec| spec.policy.pipeline.stages.contains(Stage::ARROW))
+            {
+                let corners = self
+                    .styles
+                    .resolved_corners(root, self.resolved_layout_direction(root));
+                let radius = match plan.side() {
+                    PlacementSide::Below => corners.top_left.max(corners.top_right),
+                    PlacementSide::Above => corners.bottom_left.max(corners.bottom_right),
+                    PlacementSide::Right => corners.top_left.max(corners.bottom_left),
+                    PlacementSide::Left => corners.top_right.max(corners.bottom_right),
+                };
+                plan = plan.with_arrow_padding(radius.max(0.0));
+            }
+        }
+        Some(plan)
+    }
+
+    fn arrow_projection(
+        &self,
+        root: NodeId,
+        placed: PlacedLayer,
+    ) -> Option<(NodeId, LayerProjection)> {
+        let arrow = self.layers.layer(root)?.arrow?;
+        let layout = placed.arrow?;
+        let bounds = self.local_bounds(root)?;
+        let child = self.local_bounds(arrow)?;
+        if !self.is_within(arrow, root) {
+            return None;
+        }
+        let main = layout.edge.axis();
+        let mut center = [layout.offset; 2];
+        center[main] = if layout.edge.before() {
+            0.0
+        } else {
+            [bounds.width, bounds.height][main]
+        };
+        // Placement is floating-local, while the arrow's offset is applied
+        // inside its layout parent. Exclude the floating node's own transform.
+        let mut parent = self.layout.parent(arrow)?;
+        let mut space = TransformSpace::IDENTITY;
+        while parent != root {
+            let next = self.layout.parent(parent)?;
+            let local = self.content_parent_space(parent, Some(next))?;
+            space = self.scrolled_space(parent, local).compose(space);
+            parent = next;
+        }
+        let center = self
+            .scrolled_space(root, TransformSpace::IDENTITY)
+            .compose(space)
+            .unproject(center)?;
+        Some((
+            arrow,
+            LayerProjection {
+                rotation: match layout.edge {
+                    PlacementSide::Above => 0.0,
+                    PlacementSide::Right => std::f32::consts::FRAC_PI_2,
+                    PlacementSide::Below => std::f32::consts::PI,
+                    PlacementSide::Left => -std::f32::consts::FRAC_PI_2,
+                },
+                offset: [
+                    center[0] - child.x - child.width * 0.5,
+                    center[1] - child.y - child.height * 0.5,
+                ],
+                origin: [0.5; 2],
+            },
+        ))
+    }
+
+    pub(super) fn clear_layer_arrow(&mut self, arrow: Option<NodeId>) {
+        if let Some(arrow) = arrow.filter(|&node| self.kind(node).is_some()) {
+            self.set_layer_projection(arrow, None);
+            self.clear_state_attr_channel(arrow, AttrChannel::PLACEMENT);
+        }
+    }
+
     pub(crate) fn settle_layer_geometry(
         &mut self,
         root: NodeId,
@@ -710,6 +806,7 @@ impl UiTree {
         let Some(bounds) = self.local_bounds(root) else {
             return self.clear_overlay_placement(root, PlacementStatus::Unprojectable);
         };
+        let plan = self.measured_arrow_plan(root, plan);
         let placed = geometry.and_then(|geometry| geometry.place(plan, size));
         if let Some(placed) = placed {
             return self.publish_overlay_placement(root, placed, placed.projection(bounds));
@@ -731,6 +828,9 @@ impl UiTree {
         if let Some((placed, bounds)) = placed.zip(self.local_bounds(root)) {
             self.layer_projections
                 .insert(root, placed.projection(bounds));
+            if let Some((arrow, projection)) = self.arrow_projection(root, placed) {
+                self.layer_projections.insert(arrow, projection);
+            }
         }
     }
 
@@ -762,7 +862,19 @@ impl UiTree {
             };
         let metrics_changed =
             entry.available_size.replace(placed.available_size) != Some(placed.available_size);
+        let arrow_node = entry.layer.arrow;
         self.set_layer_projection(root, Some(projection));
+        if let Some((arrow, projection)) = self.arrow_projection(root, placed) {
+            self.set_layer_projection(arrow, Some(projection));
+            self.set_state_attr(
+                arrow,
+                AttrChannel::PLACEMENT,
+                "data-side",
+                Some(placed.side.name()),
+            );
+        } else if previous.is_some_and(|placement| placement.arrow.is_some()) {
+            self.clear_layer_arrow(arrow_node);
+        }
         if previous.map(|placed| (placed.side, placed.align)) != Some((placed.side, placed.align)) {
             for (key, value) in [
                 ("data-side", placed.side.name()),
@@ -785,6 +897,7 @@ impl UiTree {
         let Some(entry) = self.layers.open_layer_mut(root) else {
             return false;
         };
+        let arrow = entry.layer.arrow;
         let modal = entry.layer.kind == super::LayerKind::Modal;
         let previous = std::mem::replace(&mut entry.placement, status);
         let metrics_changed =
@@ -794,6 +907,7 @@ impl UiTree {
         } else {
             None
         };
+        self.clear_layer_arrow(arrow);
         self.set_layer_projection(root, fallback);
         if fallback.is_some() {
             self.start_deferred_animation(root);
@@ -823,6 +937,7 @@ impl UiTree {
             inner.y + (inner.height - bounds.height).max(0.0) * 0.5,
         ];
         Some(LayerProjection {
+            rotation: 0.0,
             offset: [position[0] - bounds.x, position[1] - bounds.y],
             origin: [0.5; 2],
         })
@@ -1012,6 +1127,7 @@ impl PlacedLayer {
 
     pub(crate) fn projection(self, layout: Rect) -> LayerProjection {
         LayerProjection {
+            rotation: 0.0,
             offset: [
                 geometry::saturated(self.local_bounds.x - layout.x),
                 geometry::saturated(self.local_bounds.y - layout.y),

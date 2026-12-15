@@ -627,3 +627,296 @@ fn touch_context_hold_cancels_on_motion_or_multitouch_and_never_selects_on_relea
     });
     assert!(ui.open("context_panel"));
 }
+
+fn outside_press_scene(kind: &str) -> Ui {
+    popup_scene(kind, false)
+}
+
+fn popup_scene(kind: &str, controlled: bool) -> Ui {
+    let binding = if controlled {
+        ", open <=> first_open"
+    } else {
+        ""
+    };
+    let trigger = if kind == "combobox" {
+        r#"text_input(key: "trigger", w:100px, h:32px) as part input"#
+    } else {
+        r#"row(key: "trigger", w:100px, h:32px, a11y_label:"Open") as part trigger"#
+    };
+    let child = match kind {
+        "menu" => r#"row(w:100px, h:30px, a11y_label:"Action") as part entry"#,
+        "select" | "combobox" => r#"text("Option", item_key:"one", h:30px) as part option"#,
+        "popover" => r#"frame(key:"arrow", w:8px,h:8px) as part arrow"#,
+        _ => "",
+    };
+    let mut ui = Ui::new(&format!(
+        r#"@fret(1)
+extern first_open: Bool
+export component Main() {{
+    row(w:760px,h:510px) {{
+        {kind}(key:"control", w:120px, h:32px{binding}) {{
+            {trigger}
+            col(key:"popup", w:130px,h:80px) as part content {{ {child} }}
+        }}
+        button(key:"other",value:"Other",w:280px,h:32px)
+        context_menu(w:140px,h:40px) {{
+            row(key:"zone", w:140px,h:40px,hit:.opaque) as part trigger
+            col(key:"context", w:110px,h:32px) as part content {{
+                row(a11y_label:"Inspect",w:110px,h:32px) as part entry
+            }}
+        }}
+    }}
+}}"#
+    ));
+    if controlled {
+        ui.set("first_open", true);
+    } else {
+        click_at(&mut ui, "trigger", PointerId::Mouse, PointerButton::Primary);
+    }
+    ui.pump(0);
+    if kind == "combobox" && !ui.open("popup") {
+        ui.key(KeyCode::Arrow(fret_core::NavDirection::Down));
+        ui.pump(0);
+    }
+    assert!(ui.open("popup"), "{kind} did not open");
+    ui
+}
+
+#[test]
+fn managed_outside_secondary_and_middle_press_respect_modality() {
+    for kind in ["menu", "select", "combobox", "popover", "dialog"] {
+        for button in [PointerButton::Secondary, PointerButton::Middle] {
+            let mut ui = outside_press_scene(kind);
+            let id = PointerId::Mouse;
+            let point = [700.0, 450.0];
+            ui.dispatch(InputEvent::PointerDown { id, button, point });
+            ui.dispatch(InputEvent::PointerUp { id, button, point });
+            ui.pump(0);
+            assert_eq!(ui.open("popup"), kind == "dialog", "{kind} {button:?}");
+            assert!(!ui.open("context"));
+        }
+    }
+}
+
+#[test]
+fn outside_secondary_switches_directly_to_the_context_target() {
+    for kind in ["menu", "popover", "select", "combobox"] {
+        let mut ui = outside_press_scene(kind);
+        if kind == "popover" {
+            let arrow = ui.node("arrow");
+            let placement = ui.tree.layer_placement(ui.node("popup")).unwrap();
+            assert_eq!(ui.tree.state_attr(arrow, "data-side"), Some("bottom"));
+            assert_eq!(
+                ui.tree.visual_bounds(arrow).unwrap().y + 4.0,
+                placement.bounds.y
+            );
+        }
+        click_at(&mut ui, "zone", PointerId::Mouse, PointerButton::Secondary);
+        ui.pump(0);
+        assert!(!ui.open("popup"), "{kind} remained open");
+        assert!(ui.open("context"), "{kind} swallowed the context press");
+    }
+}
+
+fn host_secondary(ui: &mut Ui, point: [f32; 2]) -> fret_base::DismissAttempt {
+    let root = ui.root();
+    let event = InputEvent::PointerDown {
+        id: PointerId::Mouse,
+        button: PointerButton::Secondary,
+        point,
+    };
+    let snapshot = ui.base.capture_input(&ui.tree, &event);
+    let mut response = ui.tree.dispatch(root, event.clone(), Default::default());
+    ui.base.route_host_input(
+        &mut ui.tree,
+        &mut ui.store,
+        root,
+        &event,
+        snapshot,
+        &mut response,
+    );
+    let attempts: Vec<_> = ui.tree.drain_dismiss_attempts().collect();
+    let [attempt] = attempts.as_slice() else {
+        panic!("expected a single outside press, got {attempts:?}")
+    };
+    assert_eq!(attempt.root, ui.node("popup"));
+    assert_eq!(attempt.reason, DismissReason::PointerDownOutside);
+    assert!(ui.open("popup") && !ui.open("context"));
+    assert!(ui.tree.pending_actions().is_empty());
+    *attempt
+}
+
+#[test]
+fn host_secondary_veto_keeps_plain_menu_open_without_a_close_write() {
+    for controlled in [false, true] {
+        let mut ui = popup_scene("menu", controlled);
+        let attempt = host_secondary(&mut ui, [700.0, 450.0]);
+        assert!(ui.tree.resolve_dismiss_attempt(attempt, false));
+        ui.pump(0);
+        assert!(ui.open("popup"));
+        assert!(ui.tree.pending_actions().is_empty());
+    }
+}
+
+#[test]
+fn host_secondary_switch_waits_for_approval_and_forgets_vetoed_targets() {
+    for kind in ["menu", "select", "combobox", "popover"] {
+        for accept in [false, true] {
+            let mut ui = outside_press_scene(kind);
+            let point = ui.center("zone");
+            let attempt = host_secondary(&mut ui, point);
+            if accept {
+                assert!(
+                    ui.base
+                        .dismiss_attempt(&mut ui.tree, &mut ui.store, attempt)
+                );
+            } else {
+                assert!(ui.tree.resolve_dismiss_attempt(attempt, false));
+            }
+            ui.pump(0);
+            assert_eq!(ui.open("popup"), !accept, "{kind}");
+            assert_eq!(ui.open("context"), accept, "{kind}");
+            if !accept {
+                ui.key(KeyCode::Escape);
+                ui.pump(0);
+                assert!(!ui.open("context"));
+            }
+        }
+    }
+}
+
+#[test]
+fn controlled_popup_switch_waits_for_close_and_revalidates_the_invocation() {
+    use fret_data::frame::SettlementOutcome;
+    for kind in ["select", "combobox", "popover", "menu"] {
+        for case in ["approve", "inline", "reject", "replace", "focus"] {
+            let mut ui = popup_scene(kind, true);
+            let point = ui.center("zone");
+            if case == "inline" {
+                click_at(&mut ui, "zone", PointerId::Mouse, PointerButton::Secondary);
+            } else {
+                let attempt = host_secondary(&mut ui, point);
+                assert!(
+                    ui.base
+                        .dismiss_attempt(&mut ui.tree, &mut ui.store, attempt)
+                );
+            }
+            assert!(ui.open("popup") && !ui.open("context"));
+            let actions: Vec<_> = ui
+                .store
+                .publish_frame(&mut ui.tree, [])
+                .unwrap()
+                .into_actions()
+                .collect();
+            let commits: Vec<_> = actions
+                .iter()
+                .filter(|a| {
+                    matches!(
+                        a,
+                        UiAction::SetPath {
+                            phase: EditPhase::Commit,
+                            ..
+                        }
+                    )
+                })
+                .collect();
+            let [
+                action @ UiAction::SetPath {
+                    source,
+                    tx,
+                    mode: EditMode::Absolute(UiValue::Bool(false)),
+                    ..
+                },
+            ] = commits.as_slice()
+            else {
+                panic!("{kind} expected one close write, got {actions:?}")
+            };
+            assert_eq!(*source, ui.node("control"));
+            if case == "replace" {
+                let _ = ui.tree.retire_occupant(ui.node("zone"));
+            }
+            if case == "focus" {
+                if kind == "menu" {
+                    continue;
+                }
+                assert!(ui.tree.set_focus_in(ui.root(), ui.node("other")));
+            }
+            let accepted = case != "reject";
+            if accepted {
+                ui.set("first_open", false);
+            }
+            let path = ui.store.path("first_open");
+            let revision = ui.store.revision(path).unwrap();
+            if matches!(kind, "popover" | "menu") {
+                let key = ui.base.edit_key_for_action(action).unwrap();
+                let outcome = if accepted {
+                    fret_base::WriteOutcome::Accepted {
+                        canonical: false.into(),
+                        revision,
+                    }
+                } else {
+                    fret_base::WriteOutcome::Rejected(fret_base::WriteRejection {
+                        code: "veto".into(),
+                        message: "Rejected".into(),
+                    })
+                };
+                assert!(
+                    ui.base
+                        .acknowledge_write(&mut ui.tree, &mut ui.store, key, outcome)
+                );
+            } else {
+                let outcome = if accepted {
+                    SettlementOutcome::Applied { revision }
+                } else {
+                    SettlementOutcome::Rejected
+                };
+                assert!(ui.base.settle_collection_open_request(
+                    &ui.tree,
+                    ui.tree.occupant_id(*source).unwrap(),
+                    *tx,
+                    outcome
+                ));
+            }
+            ui.pump(0);
+            assert_eq!(ui.open("popup"), !accepted, "{kind} {case}");
+            assert_eq!(
+                ui.open("context"),
+                matches!(case, "approve" | "inline"),
+                "{kind} {case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn swallowed_secondary_keeps_the_original_host_hit_filter() {
+    for kind in ["select", "combobox"] {
+        let mut ui = outside_press_scene(kind);
+        let root = ui.root();
+        let zone = ui.node("zone");
+        let event = InputEvent::PointerDown {
+            id: PointerId::Mouse,
+            button: PointerButton::Secondary,
+            point: ui.center("zone"),
+        };
+        let reject_zone = |node, _| node != zone;
+        let options = fret_core::input::DispatchOptions::default().with_hit_filter(&reject_zone);
+        let snapshot = ui.base.capture_input(&ui.tree, &event);
+        let mut response = ui.tree.dispatch(root, event.clone(), options);
+        ui.base.route_host_input_with_context(
+            &mut ui.tree,
+            &mut ui.store,
+            snapshot.context(root, options.hit_filter),
+            &event,
+            snapshot,
+            &mut response,
+        );
+        let attempt = ui.tree.drain_dismiss_attempts().next().unwrap();
+        assert!(
+            ui.base
+                .dismiss_attempt(&mut ui.tree, &mut ui.store, attempt)
+        );
+        ui.pump(0);
+        assert!(!ui.open("popup") && !ui.open("context"));
+    }
+}
