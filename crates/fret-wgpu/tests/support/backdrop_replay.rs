@@ -85,8 +85,7 @@ fn distinct_backdrop_prepares_preserve_pixels_in_one_submission() {
         renderer
             .prepare_layers(&mut state, &mut encoder, SIZE, BackdropSource::Clear(GRAY))
             .unwrap();
-        let mut target = OffscreenTarget::new(SIZE, key);
-        target.color = OffscreenColor::Clear(GRAY);
+        let target = OffscreenTarget::new(SIZE, key).with_color(OffscreenColor::Clear(GRAY));
         let buffer = record_offscreen(&device, &mut encoder, target, |pass| {
             renderer.render_screen(&state, &mut UiRenderPass::new(pass, SIZE))
         })

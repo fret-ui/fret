@@ -17,6 +17,7 @@ mod conformance_toast_and_menu;
 mod driver;
 mod harness;
 mod matrix_smoke;
+mod package_fixtures;
 mod page_oracles;
 mod perf_budgets;
 mod preview_stability;
@@ -28,9 +29,6 @@ mod tape;
 mod zag_matrix_app;
 mod zag_matrix_game_hud;
 mod zag_matrix_studio;
-
-#[path = "../../../fret-ui-assets/tests/fixtures/packages.rs"]
-mod package_fixtures;
 
 #[cfg(feature = "surface-audit")]
 #[path = "zag_matrix_game_hud/paint_probe.rs"]

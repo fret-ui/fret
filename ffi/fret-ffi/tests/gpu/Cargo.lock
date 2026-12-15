@@ -365,8 +365,6 @@ dependencies = [
  "fret-ffi",
  "fret-render",
  "fret-wgpu",
- "png",
- "pollster",
  "wgpu",
 ]
 
@@ -393,6 +391,8 @@ dependencies = [
  "bytemuck",
  "etagere",
  "fret-render",
+ "png",
+ "pollster",
  "rustc-hash 2.1.4",
  "thiserror",
  "wgpu",

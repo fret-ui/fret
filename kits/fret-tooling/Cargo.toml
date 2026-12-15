@@ -28,5 +28,10 @@ sha2 = "0.11"
 thiserror.workspace = true
 toml = { workspace = true }
 
+[dev-dependencies]
+fret-game = { workspace = true }
+fret-graph = { workspace = true }
+fret-timeline = { version = "0.1.0", path = "../fret-timeline" }
+
 [lints]
 workspace = true

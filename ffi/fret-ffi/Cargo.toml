@@ -27,7 +27,8 @@ simdutf8 = "0.1"
 naga = { version = "30.0.2", features = ["wgsl-in", "hlsl-out", "spv-out", "msl-out"] }
 
 [dev-dependencies]
-fret-cpu = { path = "../../crates/fret-cpu" }
+fret-render = { path = "../../crates/fret-render", features = ["test-support"] }
+fret-cpu = { path = "../../crates/fret-cpu", features = ["test-support"] }
 allocation-counter = "0.8"
 font-test-data = "0.10"
 fret-compiler = { path = "../../crates/fret-compiler" }

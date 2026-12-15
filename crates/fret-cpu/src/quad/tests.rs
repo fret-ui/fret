@@ -1,10 +1,11 @@
 use fret_render::{
-    Affine2d, BoxShadow, ClipPolygon, Corners, Gradient, GradientStop, QuadDecoration, QuadPaint,
+    Affine2d, BoxShadow, ClipPolygon, Corners, Gradient, GradientColorSpace, GradientStop,
+    QuadDecoration, QuadPaint,
 };
 
 use super::{
     BackgroundClip, BorderStyle, BorderWidths, CLEAR, ClipBox, Color, DrawCmd, DrawList, FRAC_PI_2,
-    Footprint, GradientColorSpace, Pixel, PixelSnap, Quad, Rect, clip_coverage,
+    Footprint, Pixel, PixelSnap, Quad, Rect, clip_coverage,
 };
 
 const IDENTITY: Footprint = [[1.0, 0.0], [0.0, 1.0]];

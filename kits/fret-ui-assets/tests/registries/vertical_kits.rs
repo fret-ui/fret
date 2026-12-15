@@ -25,9 +25,9 @@ use fret_table::{
 };
 use fret_test::FretTester;
 
-use super::live_access::LiveAccess;
+use fret_test::test_support::live_access::LiveAccess;
 
-#[path = "../zag_matrix_game_hud/calendar.rs"]
+#[path = "vertical_kits/calendar_appearance.rs"]
 mod calendar_appearance;
 
 const SIZE: (f32, f32) = (480.0, 476.0);

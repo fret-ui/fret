@@ -10,12 +10,9 @@ use fret_devtools::{
     BatchTrace, DevTools, DevToolsAction, DevToolsError, DevToolsView, OverlayDescriptor,
     RouteKind, RouteTrace, TimingDevice,
 };
-use fret_host::session::HostedSurface;
+use fret_host::{devtools_skin, session::HostedSurface};
 use fret_render::{BorderWidths, ClipShape, Color, DrawCmd, DrawList, QuadPaint, Rect};
 use fret_wgpu::BatchBreak;
-
-#[path = "../../src/session/devtools_skin.rs"]
-mod devtools_skin;
 
 use super::set_value;
 

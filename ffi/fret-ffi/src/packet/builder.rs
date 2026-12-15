@@ -145,6 +145,16 @@ impl PacketBuilder {
         }
     }
 
+    /// Borrows the ordered pass descriptors after a successful `prepare`.
+    pub fn passes(&self) -> &[FretPassDesc] {
+        &self.passes
+    }
+
+    /// Borrows the draw commands after a successful `prepare`.
+    pub fn commands(&self) -> &[FretRenderCmd] {
+        &self.commands
+    }
+
     /// Borrows the packed instance and auxiliary words after a successful `prepare`.
     pub fn instance_words(&self) -> &[[u32; 4]] {
         &self.instances
@@ -773,16 +783,12 @@ fn slice_ptr<T>(values: &[T]) -> *const T {
 }
 
 #[cfg(test)]
-#[path = "../../tests/support/packet_scene.rs"]
-mod fixture;
-
-#[cfg(test)]
 mod parity {
-    use super::fixture;
     use super::*;
     use fret_render::{
         BorderWidths, Color, Corners, GpuBgImagePayload, GpuGradientPayload, QuadPaint, SnapMode,
         font_resolver,
+        test_support::{Case, SIZE},
     };
     #[test]
     fn inherited_preserve_keeps_fractional_translation_for_text() {
@@ -879,20 +885,14 @@ mod parity {
 
     #[test]
     fn indexed_paint_preserves_cpu_geometry_sampling_and_clip_chains() {
-        let list = fixture::scene();
-        let pixels = fixture::cpu_pixels(&list, [4, 2], &fixture::TEXELS);
+        let scene = Case::IndexedPaints.build();
+        fret_cpu::test_support::render_scene(&scene);
         let fonts = font_resolver(|_| None);
         let bounds = Rect::new(2.25, 2.25, 20., 20.);
-        let pixel = |x: usize, y: usize| &pixels[4 * (48 * y + x)..4 * (48 * y + x + 1)];
-        assert!(pixel(4, 11)[1] > 245);
-        assert!(pixel(8, 11)[0] > pixel(8, 11)[2]);
-        assert!(pixel(30, 8)[3].abs_diff(64) <= 1);
-        assert_eq!(pixel(1, 26), &[255, 0, 0, 255]);
-        assert_eq!(pixel(3, 26), &[0, 255, 0, 255]);
-        assert_eq!(pixel(36, 25)[3], 0);
-        assert_eq!(pixel(41, 29)[3], 255);
         let mut packet = PacketBuilder::default();
-        let frame = packet.prepare(&list, &fonts, [48., 36.], 1.).unwrap();
+        let frame = packet
+            .prepare(scene.draw_list(), &fonts, SIZE.map(|edge| edge as f32), 1.)
+            .unwrap();
         assert_eq!(frame.auxiliary.start, 6 * 8 * 16);
         assert_eq!(packet.instances.len(), 6 * 8 + packet.auxiliary.len());
         assert_eq!(f32::from_bits(packet.instances[0][0]), bounds.x);
@@ -931,18 +931,14 @@ mod parity {
     fn background_and_indexed_oklab_use_distinct_packet_flags() {
         let mut packet = PacketBuilder::default();
         let fonts = font_resolver(|_| None);
-        let bg = fixture::minified_background();
-        let samples = fixture::mip_base_texels();
-        let cpu = fixture::cpu_pixels(&bg, fixture::MIP_BASE_SIZE, samples.as_flattened());
-        let edge = |x: usize| &cpu[4 * (48 * 10 + x)..][..4];
-        assert_eq!(edge(8), &[255, 0, 0, 255]);
-        assert_eq!(edge(39), &[0, 255, 0, 255]);
-        packet.prepare(&bg, &fonts, [48., 36.], 1.).unwrap();
+        let scene = Case::MinifiedBackground.build();
+        fret_cpu::test_support::render_scene(&scene);
+        let size = SIZE.map(|edge| edge as f32);
+        packet.prepare(scene.draw_list(), &fonts, size, 1.).unwrap();
         assert_eq!(packet.instances[7][3], 128);
 
-        packet
-            .prepare(&fixture::oklab_over_color(), &fonts, [48., 36.], 1.)
-            .unwrap();
+        let scene = Case::OklabOverColor.build();
+        packet.prepare(scene.draw_list(), &fonts, size, 1.).unwrap();
         let header = |instance: usize| {
             let record = packet.instances[instance * 8 + 7][2];
             packet.auxiliary[record as usize + 4]

@@ -1523,9 +1523,9 @@ fn record_composite(
     } else {
         TARGET
     };
-    let mut target = OffscreenTarget::new([SIDE; 2], key);
-    target.color = OffscreenColor::Clear(wgpu::Color::BLUE);
-    target.depth = depth.unwrap_or(1.0);
+    let target = OffscreenTarget::new([SIDE; 2], key)
+        .with_color(OffscreenColor::Clear(wgpu::Color::BLUE))
+        .with_depth(depth.unwrap_or(1.0));
     record_offscreen(device, encoder, target, |pass| {
         ui.render_with_projection(
             state,

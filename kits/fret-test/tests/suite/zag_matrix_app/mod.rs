@@ -22,7 +22,6 @@ use fret_test::{Finder, FretTester};
 
 mod collections;
 mod forms;
-mod live_access;
 mod navigation;
 mod overlays;
 mod ranges;

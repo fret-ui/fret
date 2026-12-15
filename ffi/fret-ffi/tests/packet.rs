@@ -505,3 +505,87 @@ fn pod_layout_matches_c99_render_header() {
         14 * mem::size_of::<usize>() + 24
     );
 }
+
+#[test]
+fn draw_list_parity_matrix_emits_the_cpu_scene_as_ordered_packet_draws() {
+    use fret_render::{
+        IndexedGradientInterpolation,
+        test_support::{CASES, Case, SIZE, TEXTURE_ID},
+    };
+
+    let mut builder = PacketBuilder::default();
+    for &case in CASES {
+        let scene = case.build();
+        fret_cpu::test_support::render_scene(&scene);
+        let label = case.name();
+        let packet = builder
+            .prepare(
+                scene.draw_list(),
+                &font_resolver(|_| None),
+                SIZE.map(|edge| edge as f32),
+                1.0,
+            )
+            .unwrap();
+        assert_eq!(packet.target_extent, SIZE, "{label}");
+        assert_eq!(packet.transient_count + packet.atlas_op_count, 0, "{label}");
+        assert_eq!(
+            packet.auxiliary.start,
+            FRET_INSTANCE_STRIDE * scene.instance_count(),
+            "{label}"
+        );
+        assert_eq!(
+            size_of_val(builder.instance_words()),
+            (packet.auxiliary.start + packet.auxiliary.count) as usize,
+            "{label}"
+        );
+        let [pass] = builder.passes() else {
+            panic!("{label}: expected one graphics pass")
+        };
+        assert_eq!(
+            (pass.kind, pass.load, pass.target.kind),
+            (FRET_PASS_GRAPHICS, FRET_LOAD, FRET_RESOURCE_TARGET),
+            "{label}"
+        );
+        let commands = builder.commands();
+        assert_eq!(
+            (pass.commands.start, pass.commands.count as usize),
+            (0, commands.len()),
+            "{label}"
+        );
+        let mut emitted = 0;
+        let mut has_texture = false;
+        for command in commands {
+            assert_eq!(
+                (command.kind, command.vertex_count),
+                (FRET_CMD_DRAW, 4),
+                "{label}"
+            );
+            assert_eq!(command.instances.start, emitted, "{label}");
+            emitted += command.instances.count;
+            if command.source.kind == FRET_RESOURCE_EXTERNAL_TEXTURE {
+                assert_eq!(command.source.id, TEXTURE_ID.0, "{label}");
+                has_texture = true;
+            } else {
+                assert_eq!(command.source.kind, FRET_RESOURCE_NONE, "{label}");
+            }
+        }
+        assert_eq!(emitted, scene.instance_count(), "{label}");
+        assert_eq!(has_texture, scene.texture().is_some(), "{label}");
+        if let Case::Gradient(mode) = case {
+            let words = builder.instance_words();
+            let aux_base = packet.auxiliary.start as usize / 16;
+            let paint = words[7][2] as usize;
+            let expected = match mode {
+                IndexedGradientInterpolation::Linear => 0,
+                IndexedGradientInterpolation::Srgb => 1,
+                IndexedGradientInterpolation::Oklab => 2,
+                IndexedGradientInterpolation::Oklch => 3,
+            };
+            assert_eq!(
+                words[aux_base + paint + 4],
+                [0, 1, 2 | expected << 16, 0],
+                "{label}"
+            );
+        }
+    }
+}

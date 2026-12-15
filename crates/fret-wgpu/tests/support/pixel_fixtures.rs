@@ -70,10 +70,9 @@ pub(super) fn record_pixels_from_scene(
     scene: Option<&wgpu::Texture>,
     record: impl FnOnce(&mut wgpu::RenderPass<'_>),
 ) -> TextureReadback {
-    let mut target = OffscreenTarget::new([SIDE; 2], key);
-    target.depth = depth.unwrap_or(1.0);
+    let mut target = OffscreenTarget::new([SIDE; 2], key).with_depth(depth.unwrap_or(1.0));
     if let Some(scene) = scene {
-        target.color = OffscreenColor::Scene(scene);
+        target = target.with_color(OffscreenColor::Scene(scene));
     }
     record_offscreen(device, encoder, target, |pass| {
         record(pass);
@@ -364,8 +363,8 @@ fn shared_context_keeps_parallel_odd_width_readbacks_independent() {
                 assert_eq!(&gpu, shared);
                 let (_, device, queue) = gpu;
                 let mut encoder = device.create_command_encoder(&Default::default());
-                let mut target = OffscreenTarget::new([width, 3], TARGET);
-                target.color = OffscreenColor::Clear(clear);
+                let target = OffscreenTarget::new([width, 3], TARGET)
+                    .with_color(OffscreenColor::Clear(clear));
                 let readback = record_offscreen(&device, &mut encoder, target, |_| {
                     Ok::<(), std::convert::Infallible>(())
                 })

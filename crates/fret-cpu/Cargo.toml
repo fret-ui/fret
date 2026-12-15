@@ -17,11 +17,15 @@ exclude = ["/tests/"]
 [lints]
 workspace = true
 
+[features]
+test-support = ["fret-render/test-support"]
+
 [dependencies]
 fret-render = { workspace = true, features = ["raster-png"] }
 rustc-hash = { workspace = true }
 
 [dev-dependencies]
+fret-render = { workspace = true, features = ["test-support"] }
 font-test-data = { workspace = true }
 fret-core = { workspace = true }
 skrifa = { workspace = true }

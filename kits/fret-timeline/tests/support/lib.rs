@@ -1,4 +1,6 @@
-use std::time::Duration;
+//! The split-pane scene exercised by the layout and offscreen pixel tests.
+
+use std::{fmt, time::Duration};
 
 use fret_base::CONTROL_TAGS;
 use fret_canvas::BezierCurve;
@@ -21,10 +23,16 @@ pub const WIDE: u32 = 954;
 pub const HEIGHT: u32 = 590;
 
 pub struct SplitScene {
-    pub tester: FretTester,
-    pub timeline: TimelineController,
-    pub projection: TimelineMount,
-    pub renderer: TimelineRenderer,
+    tester: FretTester,
+    timeline: TimelineController,
+    projection: TimelineMount,
+    renderer: TimelineRenderer,
+}
+
+impl fmt::Debug for SplitScene {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("SplitScene").finish_non_exhaustive()
+    }
 }
 
 impl SplitScene {
@@ -122,8 +130,7 @@ impl SplitScene {
         let projection = TimelineMount::new(&mut store, "timeline", RulerLabel::Timecode);
         projection.publish(&timeline, &mut store, Rect::new(0.0, 0.0, 1.0, 1.0));
         let tags: Vec<_> = CONTROL_TAGS.iter().chain(TIMELINE_TAGS).copied().collect();
-        let blueprint =
-            parse_blueprint_with_tags(include_str!("../fixtures/split_pane.fret"), &tags).unwrap();
+        let blueprint = parse_blueprint_with_tags(include_str!("split_pane.fret"), &tags).unwrap();
         let tester = FretTester::mount_with_store(
             blueprint,
             "TimelineSplit",
@@ -138,6 +145,31 @@ impl SplitScene {
             projection,
             renderer: TimelineRenderer::default(),
         }
+    }
+
+    pub fn tester(&self) -> &FretTester {
+        &self.tester
+    }
+
+    pub fn tester_mut(&mut self) -> &mut FretTester {
+        &mut self.tester
+    }
+
+    pub fn timeline(&self) -> &TimelineController {
+        &self.timeline
+    }
+
+    pub fn timeline_mut(&mut self) -> &mut TimelineController {
+        &mut self.timeline
+    }
+
+    pub fn renderer(&self) -> &TimelineRenderer {
+        &self.renderer
+    }
+
+    pub fn publish(&mut self, pane: Rect) -> bool {
+        self.projection
+            .publish(&self.timeline, &mut self.tester.store, pane)
     }
 
     pub fn settle(&mut self, width: u32) -> [Rect; 2] {

@@ -15,12 +15,10 @@ path = "packet.rs"
 
 [dev-dependencies]
 bytemuck = "1"
-fret-cpu = { path = "../../../../crates/fret-cpu" }
+fret-cpu = { path = "../../../../crates/fret-cpu", features = ["test-support"] }
 fret-ffi = { path = "../.." }
-fret-render = { path = "../../../../crates/fret-render" }
-fret-wgpu = { path = "../../../../crates/fret-wgpu" }
-png = "0.18"
-pollster = "1"
+fret-render = { path = "../../../../crates/fret-render", features = ["test-support"] }
+fret-wgpu = { path = "../../../../crates/fret-wgpu", features = ["test-support"] }
 wgpu = { version = "30.0.2", features = ["noop", "counters"] }
 
 [profile.dev]

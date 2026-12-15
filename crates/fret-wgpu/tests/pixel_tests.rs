@@ -2,8 +2,6 @@
 
 #[path = "support/backdrop_replay.rs"]
 mod backdrop_replay;
-#[path = "../../fret-canvas/src/lib.rs"]
-pub mod canvas;
 #[path = "support/gpu_harness.rs"]
 pub mod gpu_harness;
 #[path = "support/pixel_fixtures.rs"]
@@ -59,3 +57,31 @@ mod vector_icon;
 
 #[path = "support/readback_gpu.rs"]
 mod readback_gpu;
+
+#[test]
+fn draw_list_parity_matrix_matches_cpu() {
+    use fret_render::test_support::{CASES, SIZE};
+    use fret_wgpu::{WgpuUiRenderer, test_support::parity};
+
+    let gpu = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&gpu.1, &gpu.0).unwrap();
+    for &case in CASES {
+        let scene = case.build();
+        let cpu = fret_cpu::test_support::render_scene(&scene);
+        for &format in parity::formats(case) {
+            let actual = parity::render_scene(&gpu, &mut renderer, &scene, format);
+            parity::assert_pixels(
+                "native-wgpu",
+                case,
+                format,
+                &actual,
+                &cpu,
+                |name, gpu, cpu, diff| {
+                    for (label, pixels) in [("gpu", gpu), ("cpu", cpu), ("diff", diff)] {
+                        gpu_harness::capture_artifact(&format!("{name}-{label}.png"), SIZE, pixels);
+                    }
+                },
+            );
+        }
+    }
+}

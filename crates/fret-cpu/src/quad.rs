@@ -1,11 +1,11 @@
 //! Analytical quad paint and clip coverage matching the shared quad shader geometry.
 
-use std::f32::consts::{FRAC_2_SQRT_PI, FRAC_PI_2, SQRT_2, TAU};
+use std::f32::consts::{FRAC_2_SQRT_PI, FRAC_PI_2, PI, SQRT_2, TAU};
 
 use fret_render::{
     BackgroundClip, BorderStyle, BorderWidths, ClipBox, ClipContour, Color, DrawCmd, DrawList,
-    GpuGradientPayload, GradientColorSpace, GradientView, MAX_BOX_SHADOWS, MAX_GRADIENT_STOPS,
-    PixelSnap, QuadDecorationView, Rect, ResolvedShadow,
+    GpuGradientPayload, GradientView, IndexedGradientInterpolation, MAX_BOX_SHADOWS,
+    MAX_GRADIENT_STOPS, PixelSnap, QuadDecorationView, Rect, ResolvedShadow,
 };
 
 use crate::geometry::axis_aligned;
@@ -807,7 +807,7 @@ struct GradientStop {
 #[derive(Debug)]
 struct PreparedGradient {
     position: GradientPosition,
-    space: GradientColorSpace,
+    space: IndexedGradientInterpolation,
     stops: [GradientStop; MAX_GRADIENT_STOPS],
     count: usize,
 }
@@ -827,7 +827,7 @@ impl PreparedGradient {
                 ..
             } => GradientPosition::conic(center, start_angle),
         };
-        let space = gradient.color_space();
+        let space = gradient.color_space().into();
         let mut stops = [GradientStop::default(); MAX_GRADIENT_STOPS];
         for (index, stop) in gradient.stops()[..count].iter().enumerate() {
             let stop = GradientStop {
@@ -851,7 +851,7 @@ impl PreparedGradient {
     }
 
     fn from_payload(payload: &GpuGradientPayload, size: [f32; 2]) -> Option<Self> {
-        let [kind, count, flags, _] = payload.header_packed.to_le_bytes();
+        let [kind, count, _, _] = payload.header_packed.to_le_bytes();
         let count = usize::from(count);
         if !(2..=MAX_GRADIENT_STOPS).contains(&count) {
             return None;
@@ -863,17 +863,13 @@ impl PreparedGradient {
             2 => GradientPosition::conic(center, payload.angle_or_from_rad),
             _ => return None,
         };
-        let space = if flags & 1 != 0 {
-            GradientColorSpace::Oklab
-        } else {
-            GradientColorSpace::Linear
-        };
+        let space = payload.interpolation()?;
         let mut stops = [GradientStop::default(); MAX_GRADIENT_STOPS];
         for (i, stop) in stops[..count].iter_mut().enumerate() {
             let mut color = payload.stop_colors[i];
             let [r, g, b, alpha] = color;
-            if space == GradientColorSpace::Oklab && alpha > 0.0 {
-                // Oklab conversion takes straight RGB. Weight the converted stop by alpha.
+            if space != IndexedGradientInterpolation::Linear && alpha > 0.0 {
+                // Convert straight RGB, then weight the converted stop by alpha.
                 color = gradient_color(
                     Color::from_linear(r / alpha, g / alpha, b / alpha, alpha),
                     space,
@@ -917,11 +913,12 @@ impl PreparedGradient {
         if amount >= left.offset {
             for &right in &self.stops[1..self.count] {
                 if amount < right.offset {
-                    color = lerp(
-                        left.color,
-                        right.color,
-                        (amount - left.offset) / (right.offset - left.offset),
-                    );
+                    let weight = (amount - left.offset) / (right.offset - left.offset);
+                    color = if self.space == IndexedGradientInterpolation::Oklch {
+                        lerp_oklch(left.color, right.color, weight)
+                    } else {
+                        lerp(left.color, right.color, weight)
+                    };
                     break;
                 }
                 color = right.color;
@@ -929,31 +926,55 @@ impl PreparedGradient {
             }
         }
         let [r, g, b, alpha] = color;
-        if self.space == GradientColorSpace::Linear || alpha <= 0.0 {
+        use IndexedGradientInterpolation::{Linear, Oklab, Oklch, Srgb};
+        if self.space == Linear || alpha <= 0.0 {
             return color;
         }
         let rgb = [r, g, b].map(|channel| channel / alpha);
         let [r, g, b] = match self.space {
-            GradientColorSpace::Srgb => rgb.map(srgb_to_linear),
-            GradientColorSpace::Oklab => oklab_to_linear(rgb).map(|channel| channel.max(0.0)),
-            GradientColorSpace::Linear => rgb,
+            Srgb => rgb.map(srgb_to_linear),
+            Oklab | Oklch => oklab_to_linear(rgb).map(|channel| channel.max(0.0)),
+            Linear => rgb,
         };
         [r * alpha, g * alpha, b * alpha, alpha]
     }
 }
 
-fn gradient_color(color: Color, space: GradientColorSpace) -> Pixel {
+fn gradient_color(color: Color, space: IndexedGradientInterpolation) -> Pixel {
     let alpha = unit(color.a);
     if alpha == 0.0 {
         return CLEAR;
     }
     let rgb = [color.r, color.g, color.b].map(|value| if value.is_finite() { value } else { 0.0 });
     let [r, g, b] = match space {
-        GradientColorSpace::Linear => rgb,
-        GradientColorSpace::Srgb => rgb.map(linear_to_srgb),
-        GradientColorSpace::Oklab => linear_to_oklab(rgb),
+        IndexedGradientInterpolation::Linear => rgb,
+        IndexedGradientInterpolation::Srgb => rgb.map(linear_to_srgb),
+        IndexedGradientInterpolation::Oklab | IndexedGradientInterpolation::Oklch => {
+            linear_to_oklab(rgb)
+        }
     };
     [r * alpha, g * alpha, b * alpha, alpha]
+}
+
+fn lerp_oklch(from: Pixel, to: Pixel, weight: f32) -> Pixel {
+    let [chroma_from, chroma_to] = [from, to].map(|[_, a, b, _]| a.hypot(b));
+    let mut hue_from = from[2].atan2(from[1]);
+    let mut hue_to = to[2].atan2(to[1]);
+    // An achromatic or transparent stop borrows the other stop's hue.
+    if chroma_from <= 1e-6 * from[3] {
+        hue_from = hue_to;
+    }
+    if chroma_to <= 1e-6 * to[3] {
+        hue_to = hue_from;
+    }
+    let delta = (hue_to - hue_from + PI).rem_euclid(TAU) - PI;
+    let (sin, cos) = (hue_from + delta * weight).sin_cos();
+    let [lightness, chroma, _, alpha] = lerp(
+        [from[0], chroma_from, 0.0, from[3]],
+        [to[0], chroma_to, 0.0, to[3]],
+        weight,
+    );
+    [lightness, chroma * cos, chroma * sin, alpha]
 }
 
 fn linear_to_oklab([r, g, b]: [f32; 3]) -> [f32; 3] {

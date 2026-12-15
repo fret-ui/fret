@@ -15,6 +15,15 @@ mod app_host;
 pub mod browser;
 #[cfg(feature = "backend-cpu")]
 mod cpu;
+#[cfg(all(feature = "devtools", not(target_arch = "wasm32")))]
+pub mod devtools_skin;
+#[cfg(all(feature = "devtools", not(target_arch = "wasm32")))]
+impl std::fmt::Debug for devtools_skin::DiagnosticOverlay<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DiagnosticOverlay").finish_non_exhaustive()
+    }
+}
+
 pub use fret_driver::driver_core;
 pub mod hot_reload;
 #[cfg(not(target_arch = "wasm32"))]

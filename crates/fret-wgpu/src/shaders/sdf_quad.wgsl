@@ -322,11 +322,36 @@ fn premultiplied_oklab(color: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(lab * color.a, color.a);
 }
 
+fn premultiplied_srgb(color: vec4<f32>) -> vec4<f32> {
+    if color.a <= 0.0 { return vec4<f32>(0.0); }
+    let rgb = color.rgb / color.a;
+    let cutoff = vec3<f32>(0.0031308);
+    let encoded = select(1.055 * pow(max(rgb, cutoff), vec3<f32>(1.0 / 2.4)) - 0.055,
+                         12.92 * rgb, rgb <= cutoff);
+    return vec4<f32>(encoded * color.a, color.a);
+}
+
+// Interpolate polar hue on the shorter arc while weighting lightness and chroma by alpha.
+fn mix_oklch_lab(left: vec4<f32>, right: vec4<f32>, weight: f32) -> vec4<f32> {
+    let chroma = vec2<f32>(length(left.yz), length(right.yz));
+    var h0 = 0.0;
+    var h1 = 0.0;
+    if chroma.x > 1e-6 * left.a { h0 = atan2(left.z, left.y); }
+    if chroma.y > 1e-6 * right.a { h1 = atan2(right.z, right.y); }
+    if chroma.x <= 1e-6 * left.a { h0 = h1; }
+    if chroma.y <= 1e-6 * right.a { h1 = h0; }
+    let tau = 6.283185307179586;
+    let hue = h0 + (fract((h1 - h0) / tau + 0.5) - 0.5) * tau * weight;
+    let c = mix(chroma.x, chroma.y, weight);
+    return vec4<f32>(mix(left.x, right.x, weight), c * cos(hue), c * sin(hue), mix(left.a, right.a, weight));
+}
+
 fn indexed_gradient_fill(index: u32, p: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
     let header = gradients[index].header;
     let kind = header & 255u;
     let count = (header >> 8u) & 255u;
-    if kind > 2u || count < 2u || count > 8u { return vec4<f32>(0.0); }
+    let interpolation = header >> 16u;
+    if kind > 2u || count < 2u || count > 8u || interpolation > 3u { return vec4<f32>(0.0); }
     let angle = gradients[index].angle;
     let center = gradients[index].center;
     var params = vec4<f32>(center, 0.5, 0.5);
@@ -354,8 +379,16 @@ fn indexed_gradient_fill(index: u32, p: vec2<f32>, size: vec2<f32>) -> vec4<f32>
     }
     let left_color = gradients[index].colors[left];
     let right_color = gradients[index].colors[right];
-    if (header & (1u << 16u)) == 0u { return mix(left_color, right_color, weight); }
-    let color = mix(premultiplied_oklab(left_color), premultiplied_oklab(right_color), weight);
+    if interpolation == 0u { return mix(left_color, right_color, weight); }
+    if interpolation == 2u {
+        let color = mix(premultiplied_srgb(left_color), premultiplied_srgb(right_color), weight);
+        if color.a <= 0.0 { return vec4<f32>(0.0); }
+        return vec4<f32>(fret_srgb_to_linear(color.rgb / color.a) * color.a, color.a);
+    }
+    let left_lab = premultiplied_oklab(left_color);
+    let right_lab = premultiplied_oklab(right_color);
+    var color = mix(left_lab, right_lab, weight);
+    if interpolation == 3u { color = mix_oklch_lab(left_lab, right_lab, weight); }
     if color.a <= 0.0 { return vec4<f32>(0.0); }
     let rgb = max(oklab_to_linear(color.rgb / color.a), vec3<f32>(0.0));
     return vec4<f32>(rgb * color.a, color.a);

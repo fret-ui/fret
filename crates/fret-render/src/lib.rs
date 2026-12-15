@@ -24,6 +24,9 @@ mod quad_shader;
 pub mod raster;
 mod sprite;
 pub mod surface;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod test_support;
 pub mod types;
 mod visual;
 
@@ -47,9 +50,9 @@ pub use icon::{
 pub use oklab::{linear_srgb_to_oklab, oklab_to_linear_srgb};
 pub use paint_payload::{
     BgImagePayloadIndex, BgImageRomTemplate, GpuBgImagePayload, GpuGradientPayload,
-    GradientPayloadIndex, GradientRomTemplate, PaintInkRef, PaintPayloadBuffer,
-    PaintPayloadCacheKey, PaintTemplateId, PaintThemeContextId, clamp_nine_slice_insets,
-    premultiply_linear_rgba,
+    GradientPayloadIndex, GradientRomTemplate, IndexedGradientInterpolation, PaintInkRef,
+    PaintPayloadBuffer, PaintPayloadCacheKey, PaintTemplateId, PaintThemeContextId,
+    clamp_nine_slice_insets, premultiply_linear_rgba,
 };
 pub use quad_shader::{
     FRAME_SHADER_PRELUDE, QUAD_SHADER_PRELUDE, ShaderComposeError, ShaderComposer,

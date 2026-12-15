@@ -1,0 +1,22 @@
+[package]
+name = "fret-timeline-test-fixtures"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+fret-base.workspace = true
+fret-canvas.workspace = true
+fret-core.workspace = true
+fret-data = { workspace = true, features = ["source"] }
+fret-render.workspace = true
+fret-test.workspace = true
+fret-timeline = { path = "../.." }
+
+[lints]
+workspace = true

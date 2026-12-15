@@ -1,18 +1,26 @@
+//! The native host's built-in DevTools skin and diagnostic overlay.
+
 use std::sync::{Arc, OnceLock};
 
 use fret_base::CONTROL_TAGS;
-use fret_core::{NodeId, UiTree, layout::Length};
+use fret_core::{
+    NodeId, UiTree,
+    layout::Length,
+    paint::{PaintOverlay, PaintOverlayContext},
+};
 use fret_data::{
     BlueprintError, DataStore, UiValue,
     blueprint::parse_blueprint_with_tags,
     patch::{CompiledModule, MountedBlueprint},
 };
-use fret_devtools::{DevTools, DevToolsError, DevToolsParts, DevToolsSkin};
+use fret_devtools::{DevTools, DevToolsError, DevToolsParts, DevToolsSkin, OverlayDescriptor};
+use fret_render::{BorderWidths, ClipShape, Color, DrawCmd, DrawList, QuadPaint, Rect};
 
 const ROW_HEIGHT_DP: f32 = 24.0;
 
+/// Tracks the theme and row density applied to an open host DevTools surface.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
-pub(crate) struct Appearance {
+pub struct Appearance {
     theme: &'static str,
     row_height: f32,
 }
@@ -57,8 +65,8 @@ impl Appearance {
             Arc::clone(module)
         } else {
             let tags = [DevToolsParts::TAGS, CONTROL_TAGS].concat();
-            let compiled =
-                parse_blueprint_with_tags(include_str!("devtools.fret"), &tags)?.compile(&tags)?;
+            let compiled = parse_blueprint_with_tags(include_str!("session/devtools.fret"), &tags)?
+                .compile(&tags)?;
             Arc::clone(MODULE.get_or_init(|| compiled))
         };
         Ok(DevToolsSkin::new(
@@ -70,7 +78,8 @@ impl Appearance {
         ))
     }
 
-    pub(crate) fn open(
+    /// Opens DevTools with the built-in skin selected from the inspected surface environment.
+    pub fn open(
         &mut self,
         tools: &mut DevTools,
         tree: &mut UiTree,
@@ -88,7 +97,8 @@ impl Appearance {
         Ok(())
     }
 
-    pub(crate) fn refresh(
+    /// Updates the open skin when the inspected surface's appearance changes.
+    pub fn refresh(
         &mut self,
         tools: &mut DevTools,
         tree: &mut UiTree,
@@ -108,5 +118,72 @@ impl Appearance {
             *self = appearance;
         }
         Ok(())
+    }
+}
+
+/// Paints DevTools marks over the inspected root alongside an optional application overlay.
+pub struct DiagnosticOverlay<'a> {
+    root: NodeId,
+    marks: &'a [OverlayDescriptor],
+    app: Option<&'a mut dyn PaintOverlay>,
+}
+
+impl<'a> DiagnosticOverlay<'a> {
+    /// Creates an overlay for the given surface root.
+    pub fn new(
+        root: NodeId,
+        marks: &'a [OverlayDescriptor],
+        app: Option<&'a mut dyn PaintOverlay>,
+    ) -> Self {
+        Self { root, marks, app }
+    }
+
+    pub(crate) fn set_overlays(
+        &mut self,
+        marks: &'a [OverlayDescriptor],
+        app: Option<&'a mut dyn PaintOverlay>,
+    ) {
+        self.marks = marks;
+        self.app = app;
+    }
+}
+
+impl PaintOverlay for DiagnosticOverlay<'_> {
+    fn bounds(&self, node: NodeId, bounds: Rect) -> Option<Rect> {
+        let app = self.app.as_ref().and_then(|app| app.bounds(node, bounds));
+        if node == self.root && !self.marks.is_empty() {
+            Some(
+                app.and_then(|app| bounds.bounding_union(app))
+                    .unwrap_or(bounds),
+            )
+        } else {
+            app
+        }
+    }
+
+    fn paint(&mut self, tree: &UiTree, context: PaintOverlayContext, out: &mut DrawList) {
+        if let Some(app) = &mut self.app
+            && app.bounds(context.node, context.bounds).is_some()
+        {
+            app.paint(tree, context, out);
+        }
+        if context.node == self.root && !self.marks.is_empty() {
+            out.push(DrawCmd::PushClip(ClipShape::rect(context.bounds)));
+            for mark in self.marks {
+                if let Some(color) = mark.color {
+                    out.push_quad(
+                        mark.rect,
+                        Color::TRANSPARENT,
+                        BorderWidths::all(1.0),
+                        context.opacity,
+                        QuadPaint {
+                            border_color: color,
+                            ..QuadPaint::default()
+                        },
+                    );
+                }
+            }
+            out.push(DrawCmd::PopClip);
+        }
     }
 }

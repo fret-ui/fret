@@ -5,10 +5,7 @@ use fret_data::{
     patch::{CustomTagSpec, MountDelta, MountOptions, MountedBlueprint, patch_blueprint},
 };
 
-#[path = "../../fret-canvas/tests/custom_control_cookbook.rs"]
-mod cookbook;
-
-use cookbook::{
+use fret_canvas::test_support::{
     Timeline,
     fixture::{START, Scene},
 };
@@ -30,12 +27,7 @@ fn receive(scene: &mut Scene, mount: &MountedBlueprint, delta: &MountDelta) {
         .iter()
         .copied()
         .filter(|&node| mount.tag(node) == Some(TAG.tag));
-    scene.timeline.reconcile(
-        &mut scene.tree,
-        &delta.removed,
-        &delta.sessions_reset,
-        tracks,
-    );
+    scene.reconcile(&delta.removed, &delta.sessions_reset, tracks);
 }
 
 fn mounted_scene() -> (Scene, DataStore, MountedBlueprint) {
@@ -68,13 +60,13 @@ fn mounted_scene() -> (Scene, DataStore, MountedBlueprint) {
 
 fn settle(scene: &mut Scene, store: &mut DataStore) -> Vec<EditPhase> {
     let actions = store
-        .publish_frame(&mut scene.tree, [])
+        .publish_frame(scene.tree_mut(), [])
         .unwrap()
         .into_actions()
         .collect::<Vec<_>>();
     let phases = scene.settle(actions);
     let path = store.path("key_time");
-    let _ = store.set(path, scene.time.into());
+    let _ = store.set(path, scene.time().into());
     phases
 }
 
@@ -95,24 +87,27 @@ fn mount_reload_preserves_navigation_capture_and_the_live_undo_transaction() {
     let [x, y] = begin_drag(&mut scene, &mut store);
     let view = scene.view().unwrap();
     let (zoom, center) = (view.zoom(), view.center());
-    let capture = scene.tree.pointer_capture(PointerId::Mouse).unwrap();
-    let live_time = scene.time;
+    let capture = scene.tree().pointer_capture(PointerId::Mouse).unwrap();
+    let live_time = scene.time();
 
     let revised = SOURCE.replace("#202630", "#303547");
     patch_blueprint(
-        &mut scene.tree,
+        scene.tree_mut(),
         &mut store,
         &mut mount,
         parse_blueprint_with_tags(&revised, &[TAG]).unwrap(),
     )
     .unwrap();
     let delta = mount.take_delta(&mut store);
-    assert!(delta.props_changed.contains(&scene.track));
+    assert!(delta.props_changed.contains(&scene.track()));
     assert!(delta.sessions_reset.is_empty());
     receive(&mut scene, &mount, &delta);
     scene.layout();
-    assert_eq!(mount.named_node("track"), Some(scene.track));
-    assert_eq!(scene.tree.pointer_capture(PointerId::Mouse), Some(capture));
+    assert_eq!(mount.named_node("track"), Some(scene.track()));
+    assert_eq!(
+        scene.tree().pointer_capture(PointerId::Mouse),
+        Some(capture)
+    );
     let view = scene.view().unwrap();
     assert_eq!((view.zoom(), view.center()), (zoom, center));
     assert_eq!(
@@ -124,25 +119,25 @@ fn mount_reload_preserves_navigation_capture_and_the_live_undo_transaction() {
 
     assert!(scene.send(PointerPhase::Up(PRIMARY), [x + 36.0, y]));
     assert_eq!(settle(&mut scene, &mut store), [EditPhase::Commit]);
-    assert!((scene.time - (START + 36.0 / zoom)).abs() < 1e-5);
-    assert_eq!(scene.undo, [(START, scene.time)]);
-    assert!(scene.tree.pointer_capture(PointerId::Mouse).is_none());
+    assert!((scene.time() - (START + 36.0 / zoom)).abs() < 1e-5);
+    assert_eq!(scene.undo(), [(START, scene.time())]);
+    assert!(scene.tree().pointer_capture(PointerId::Mouse).is_none());
 }
 
 #[test]
 fn mount_unmount_retires_the_track_and_cancels_the_live_document_edit() {
     let (mut scene, mut store, mut mount) = mounted_scene();
     let [x, y] = begin_drag(&mut scene, &mut store);
-    assert_eq!(scene.time, START + 20.0);
+    assert_eq!(scene.time(), START + 20.0);
 
-    let delta = mount.unmount(&mut scene.tree, &mut store);
-    assert!(delta.removed.contains(&scene.track));
+    let delta = mount.unmount(scene.tree_mut(), &mut store);
+    assert!(delta.removed.contains(&scene.track()));
     receive(&mut scene, &mount, &delta);
     assert!(scene.view().is_none());
-    assert!(scene.tree.pointer_capture(PointerId::Mouse).is_none());
+    assert!(scene.tree().pointer_capture(PointerId::Mouse).is_none());
     assert_eq!(settle(&mut scene, &mut store), [EditPhase::Cancel]);
-    assert_eq!(scene.time, START);
-    assert!(scene.undo.is_empty());
+    assert_eq!(scene.time(), START);
+    assert!(scene.undo().is_empty());
     assert!(!scene.send(PointerPhase::Up(PRIMARY), [x + 20.0, y]));
     assert!(settle(&mut scene, &mut store).is_empty());
 }
@@ -151,15 +146,17 @@ fn mount_unmount_retires_the_track_and_cancels_the_live_document_edit() {
 fn mount_reset_cancels_the_gesture_on_the_retained_track() {
     let (mut scene, mut store, mut mount) = mounted_scene();
     let [x, y] = begin_drag(&mut scene, &mut store);
-    mount.hard_reset_state(&mut scene.tree, &mut store).unwrap();
+    mount
+        .hard_reset_state(scene.tree_mut(), &mut store)
+        .unwrap();
     let delta = mount.take_delta(&mut store);
-    assert!(delta.sessions_reset.contains(&scene.track));
+    assert!(delta.sessions_reset.contains(&scene.track()));
     receive(&mut scene, &mount, &delta);
     assert!(scene.view().is_some());
-    assert!(scene.tree.pointer_capture(PointerId::Mouse).is_none());
+    assert!(scene.tree().pointer_capture(PointerId::Mouse).is_none());
     assert_eq!(settle(&mut scene, &mut store), [EditPhase::Cancel]);
-    assert_eq!(scene.time, START);
+    assert_eq!(scene.time(), START);
     assert!(!scene.send(PointerPhase::Up(PRIMARY), [x + 20.0, y]));
     assert!(settle(&mut scene, &mut store).is_empty());
-    assert!(scene.undo.is_empty());
+    assert!(scene.undo().is_empty());
 }
