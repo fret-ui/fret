@@ -191,14 +191,14 @@ impl SafeCorridor {
             self.apex[cross] - APEX_BUFFER,
             self.apex[cross] + APEX_BUFFER,
         ];
-        // Keep the cone at the true exit as well. Moving its base backwards
-        // can otherwise cut off the near edge of an off-axis trajectory.
-        let mut buffered = bridge;
-        buffered.start -= bridge.direction * APEX_BUFFER;
-        let in_trough = gap <= BRIDGE_TOLERANCE && bridge.contains(point)
+        // Allow sub-pixel jitter and micro-backtrack inside a small local box
+        // around the actual exit point without flaring the cone laterally at
+        // progress == 0 (which would trap horizontal MenuBar sibling switches).
+        let in_apex_box = (-APEX_BUFFER..=0.0).contains(&progress)
+            && (point[cross] - self.apex[cross]).abs() <= APEX_BUFFER;
+        let in_trough = gap <= BRIDGE_TOLERANCE && (bridge.contains(point) || in_apex_box)
             || anchor.is_some_and(|anchor| Bridge::between(anchor, bounds, side).contains(point));
-        let in_triangle =
-            gap > BRIDGE_TOLERANCE && (bridge.contains(point) || buffered.contains(point));
+        let in_triangle = gap > BRIDGE_TOLERANCE && (bridge.contains(point) || in_apex_box);
         // Once the cursor has committed to the crossing, leaving behind
         // the original exit point is a reversal, even in a flush trough.
         if progress < -APEX_BUFFER

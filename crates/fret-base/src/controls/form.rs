@@ -3392,11 +3392,12 @@ impl BaseRuntime {
             return false;
         };
         let primary_submit = primary_multiline_submit(tree, editor, input.event);
-        // A Field-owned text commit is the submit dependency. Other editors
-        // (number, PIN and collection) consume Enter for their own operation.
-        let single_line_submit = matches!(input.event, InputEvent::KeyDown { stroke, repeat: false }
+        // Enter that confirmed a Field-owned `.enter`/`.session` edit (or another
+        // editor like number, PIN, or collection) commits that field without
+        // simultaneously submitting the whole form.
+        let single_line_submit = !input.confirmed_field_edit
+            && matches!(input.event, InputEvent::KeyDown { stroke, repeat: false }
                 if matches!(stroke.key, KeyCode::Enter | KeyCode::NumpadEnter) && !stroke.modifiers.shortcut())
-            && (!input.confirmed_field_edit || self.text_field_at(tree, editor).is_some())
             && tree
                 .text_edit(editor)
                 .and_then(|edit| edit.config())
