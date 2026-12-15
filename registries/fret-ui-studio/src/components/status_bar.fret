@@ -5,6 +5,16 @@ import { StudioDensityTokens } from "../themes/density.fret"
 
 export enum StatusTone { Neutral, Info, Success, Warning, Danger }
 
+fn status_ink(tone: StatusTone) -> Color {
+    match tone {
+        .Info => $StudioTokens.status.info,
+        .Success => $StudioTokens.status.success,
+        .Warning => $StudioTokens.status.warning,
+        .Danger => $StudioTokens.status.danger,
+        _ => $StudioTokens.text.secondary,
+    }
+}
+
 skin StatusBarSkin(tone: StatusTone = .Neutral) {
     h: clamp($StudioDensityTokens.density.status, .fit, 56dp)
     gap: $StudioTokens.space.md
@@ -13,13 +23,9 @@ skin StatusBarSkin(tone: StatusTone = .Neutral) {
     bg: $StudioTokens.surface.frame
     border_top_width: 1px
     border_color: $StudioTokens.border.hairline
-    color: $StudioTokens.text.secondary
+    color: status_ink(tone)
     text_style: $StudioTokens.font.body
     font_size: $StudioTokens.font.size_sm
-    when tone == .Info { color: $StudioTokens.status.info }
-    when tone == .Success { color: $StudioTokens.status.success }
-    when tone == .Warning { color: $StudioTokens.status.warning }
-    when tone == .Danger { color: $StudioTokens.status.danger }
 }
 
 export component StatusBar(
@@ -36,6 +42,7 @@ export component StatusBar(
             label,
             w: 1fr,
             truncate: true,
+            color: status_ink(tone),
             selectable: true,
             a11y_role: .status,
             a11y_live: .polite,
@@ -45,16 +52,27 @@ export component StatusBar(
                 f"Frame {frame ?? 0.0:.0}",
                 font_numeric: .tabular,
                 direction: .ltr,
+                color: status_ink(tone),
                 selectable: true,
             ) as export part frame: Skin<Paint, Typography>
         }
         if fps != null {
-            text(f"{fps ?? 0.0:.1} fps", font_numeric: .tabular, direction: .ltr, selectable: true)
-                as export part fps: Skin<Paint, Typography>
+            text(
+                f"{fps ?? 0.0:.1} fps",
+                font_numeric: .tabular,
+                direction: .ltr,
+                color: status_ink(tone),
+                selectable: true,
+            ) as export part fps: Skin<Paint, Typography>
         }
         if metric != "" {
-            text(metric, font_numeric: .tabular, direction: .ltr, selectable: true)
-                as export part metric: Skin<Paint, Typography>
+            text(
+                metric,
+                font_numeric: .tabular,
+                direction: .ltr,
+                color: status_ink(tone),
+                selectable: true,
+            ) as export part metric: Skin<Paint, Typography>
         }
         slot trailing
     }

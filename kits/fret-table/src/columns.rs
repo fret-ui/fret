@@ -218,6 +218,7 @@ impl Table {
     pub fn set_columns(&mut self, columns: Vec<ColumnDef>) -> Result<(), TableError> {
         let (columns, schema) = ColumnBindings::new(columns, &mut self.fields)?;
         self.prepare_rows();
+        self.freeze_cell_region();
         let previous = self.selected_cell_candidates();
         self.engine
             .set_columns(schema)
@@ -245,6 +246,7 @@ impl Table {
         if self.columns.defs[index].visible == visible {
             return false;
         }
+        self.freeze_cell_region();
         let id = self.engine.columns()[index].id;
         self.engine
             .set_column_visible(id, visible)
@@ -263,6 +265,7 @@ impl Table {
         if self.columns.defs[index].pin == pin {
             return false;
         }
+        self.freeze_cell_region();
         let id = self.engine.columns()[index].id;
         self.engine
             .set_column_pin(id, pin.into())
@@ -352,6 +355,7 @@ impl Table {
         if from == index || index >= self.columns.defs.len() {
             return false;
         }
+        self.freeze_cell_region();
         let id = self.engine.columns()[from].id;
         self.engine
             .reorder_column(id, index)
@@ -499,6 +503,14 @@ impl<'a> ColumnView<'a> {
         } else {
             0..rank
         };
+        self.visual_keys(candidates, direction)
+    }
+
+    pub fn visual_keys(
+        self,
+        candidates: Range<usize>,
+        direction: gridloom_core::LayoutDirection,
+    ) -> impl DoubleEndedIterator<Item = &'a ColumnKey> + Clone {
         candidates.map(move |rank| {
             self.key(
                 self.solved

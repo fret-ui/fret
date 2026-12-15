@@ -776,6 +776,17 @@ fn palette_uses_opening_context_shortcuts_stable_matches_and_ime() {
         assert_eq!(row.description.as_deref(), Some("Read-only workspace"));
         assert!(row.flags.contains(SemanticsFlags::DISABLED));
         assert_eq!(ui.tree.state_attr(enabled, "data-shortcut"), Some("F4"));
+        assert_eq!(
+            ui.tree
+                .semantic_node(enabled)
+                .unwrap()
+                .properties
+                .as_ref()
+                .unwrap()
+                .keyshortcuts
+                .as_deref(),
+            Some("F4")
+        );
         ui.key(KeyCode::Arrow(NavDirection::Up));
         assert_eq!(ui.active(input), Some(enabled));
         ui.key(KeyCode::Home);

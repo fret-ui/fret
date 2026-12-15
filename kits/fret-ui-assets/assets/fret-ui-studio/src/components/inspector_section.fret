@@ -43,8 +43,11 @@ export component InspectorSection(
             align_y: .center,
             pad_end: $StudioTokens.space.sm,
             bg: $StudioTokens.surface.section,
-            border_color: $StudioTokens.border.default,
-        ) {
+        ) @visual_from(&trigger, .open) {
+            when !.open {
+                border_bottom_width: 1px
+                border_color: $StudioTokens.border.default
+            }
             row &trigger(
                 w: 1fr,
                 align_y: .center,
@@ -62,7 +65,14 @@ export component InspectorSection(
                         when .open { opacity: 1.0 }
                     }
                 }
-                text(label, w: 1fr, truncate: true, font_weight: 600, selectable: false)
+                text(
+                    label,
+                    w: 1fr,
+                    truncate: true,
+                    font_weight: 600,
+                    color: $StudioTokens.text.primary,
+                    selectable: false,
+                )
             }
             slot tools
         }

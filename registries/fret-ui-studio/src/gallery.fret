@@ -317,6 +317,7 @@ export component Gallery(
                     StudioAction(
                         label: choice.label,
                         bg: palette == choice.id ? $StudioTokens.accent.subtle : #0000,
+                        border_width: 1px,
                         border_color: palette == choice.id ? $StudioTokens.border.control : #0000,
                     ) {
                         on activate => set palette = choice.id
@@ -328,6 +329,7 @@ export component Gallery(
                     StudioAction(
                         label: choice.label,
                         bg: density == choice.id ? $StudioTokens.accent.subtle : #0000,
+                        border_width: 1px,
                         border_color: density == choice.id ? $StudioTokens.border.control : #0000,
                     ) {
                         on activate => set density = choice.id

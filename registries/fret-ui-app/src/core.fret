@@ -91,4 +91,11 @@ export import "./components/toggle.fret"
 
 export import "./components/toolbar.fret"
 
-export import "./components/overlay_motion.fret"
+export import {
+    OverlayElevation,
+    ElevatedSurfaceSkin as OverlaySurfaceSkin,
+    OverlayTitleSkin,
+    OverlayDescriptionSkin,
+    PopupMotionSkin,
+    ModalMotionSkin,
+} from "./components/overlay_motion.fret"

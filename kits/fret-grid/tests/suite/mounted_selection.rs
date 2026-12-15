@@ -26,6 +26,10 @@ struct MountedGrid {
 
 impl MountedGrid {
     fn new(props: &str, picked: UiValue) -> Self {
+        Self::with_content(props, picked, "")
+    }
+
+    fn with_content(props: &str, picked: UiValue, content: &str) -> Self {
         let selection_type = if matches!(picked, UiValue::List(_)) {
             "List<RowKey>?"
         } else {
@@ -47,6 +51,7 @@ component GridViewport() wraps headless::DataGrid {{
         {props}
     ) {{
         on select => emit choice()
+        {content}
     }}
 }}
 export component Main() {{
@@ -265,9 +270,26 @@ fn omitted_and_false_multiple_are_single_select_for_mouse_and_keyboard() {
 }
 
 #[test]
+fn desktop_click_replaces_and_primary_click_toggles() {
+    let mut grid = MountedGrid::new("multiple: true", UiValue::Null);
+    for key in [1, 4, 4] {
+        grid.click(RowKey::Uint(key), Modifiers::default());
+        grid.assert_selection(&[RowKey::Uint(key)]);
+    }
+    grid.click(RowKey::Uint(7), Modifiers::PRIMARY);
+    grid.assert_selection(&[RowKey::Uint(4), RowKey::Uint(7)]);
+    grid.click(RowKey::Uint(4), Modifiers::PRIMARY);
+    grid.assert_selection(&[RowKey::Uint(7)]);
+}
+
+#[test]
 fn one_way_multiple_selection_sends_one_typed_request_without_optimistic_membership() {
     let initial = UiValue::List([UiValue::U64(4)].into());
     let mut grid = MountedGrid::new("multiple: true,\nselection: picked", initial);
+    grid.grids
+        .get_mut(grid.node)
+        .unwrap()
+        .set_toggle_on_unmodified_click(true);
     assert!(grid.tree.semantic_node(grid.node).unwrap().multiselectable);
     grid.assert_selection(&[RowKey::Uint(4)]);
     grid.click(RowKey::Uint(1), Modifiers::default());
@@ -377,7 +399,7 @@ fn rejecting_a_controlled_selection_submits_the_latest_queued_intent() {
 }
 
 #[test]
-fn native_click_and_gamepad_confirmation_toggle_like_mouse_activation() {
+fn native_activation_and_gamepad_confirmation_toggle_independently_of_mouse_clicks() {
     let mut grid = MountedGrid::new("multiple: true", UiValue::Null);
     let first = RowKey::Uint(1);
     let last = RowKey::Uint(7);
@@ -1131,4 +1153,26 @@ fn bound_marquee_ignores_stale_terminations_and_continues_outside_the_window() {
     assert!(matches!(actions.as_slice(), [begin, commit]
         if matches!(&begin.action, UiAction::SetPath { phase: EditPhase::Begin, .. })
             && matches!(&commit.action, UiAction::SetPath { phase: EditPhase::Commit, .. })));
+}
+
+#[test]
+fn host_backed_grid_shows_its_empty_part_only_without_resident_data() {
+    let mut fixture = MountedGrid::with_content(
+        "multiple: true",
+        UiValue::Null,
+        r#"text("No assets", key: "empty") as part empty"#,
+    );
+    let empty = fixture
+        .tree
+        .find_by_key(fixture.mount.root(), "empty")
+        .unwrap();
+    assert!(!fixture.tree.is_painted(empty));
+    let grid = fixture.grids.get_mut(fixture.node).unwrap();
+    grid.set_sections(Vec::new()).unwrap();
+    grid.sync_nodes(&mut fixture.tree, fixture.node, &[], |_, _| {})
+        .unwrap();
+    fixture
+        .tree
+        .layout(LayoutPass::new(ViewportMetrics::new([120.0, 24.0])));
+    assert!(fixture.tree.is_painted(empty));
 }

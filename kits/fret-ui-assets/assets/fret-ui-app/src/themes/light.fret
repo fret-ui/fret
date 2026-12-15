@@ -3,6 +3,8 @@ export enum SurfaceClip { PaddingBox, BorderBox }
 
 export tokens AppTokens as app {
     surface {
+        track: Color = #F1F3F5
+        placeholder: Color = #8C8C8C
         base: Color = #FAFAFA
         raised: Color = #FFFFFF
         elevated: Color = #F5F5F5
@@ -20,6 +22,7 @@ export tokens AppTokens as app {
         secondary: Color = #4A4A4A
         muted: Color = #5E5E5E
         disabled: Color = #6B6B6B
+        on_track: Color = #000000
         on_accent: Color = #FFFFFF
         placeholder: Color = $app.text.muted
         selection: Color = #24242432
@@ -78,6 +81,8 @@ export tokens AppTokens as app {
         highlight: Color = #00000000
     }
     shadow {
+        md: Length = 14dp
+        lg: Length = 28dp
         overlay: Color = #00000024
         control: String = "inset 0 -1 #0000000E, 0 1 3 #00000012"
         overlay_recipe: String = "inset 0 -1 #0000000E, 0 12 28 #00000024, 0 2 6 #00000012"

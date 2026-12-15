@@ -119,7 +119,11 @@ fn descriptor() -> TagDescriptor {
                 ("editable", "Bool", false),
                 ("read_only_reason", "String", true),
             ],
-            [("draft", "InspectorDraft")],
+            [
+                ("draft", "InspectorDraft"),
+                ("mixed_min", "Number"),
+                ("mixed_max", "Number"),
+            ],
         ),
         record(
             "InspectorScalar",
@@ -1045,6 +1049,8 @@ impl StudioProjection {
                 Some(object([
                     ("id", cid.into()),
                     ("consensus", channel["value"].clone()),
+                    ("mixed_min", channel["mixed_min"].clone()),
+                    ("mixed_max", channel["mixed_max"].clone()),
                     ("mixed", (channel["value"] == UiValue::U64(2)).into()),
                     ("label", label.into()),
                     (
@@ -1092,6 +1098,31 @@ impl StudioProjection {
             .into_iter()
             .map(|(key, label)| object([("id", key.into()), ("label", label.into())]))
             .collect::<Vec<_>>();
+        // Keep the reflection model's string tags at the adapter boundary.
+        // These ordinals follow InspectorFieldKind and InspectorNumberKind in Studio.
+        let field_kind = match kind {
+            "number" => 1,
+            "int" => 2,
+            "uint" => 3,
+            "boolean" => 4,
+            "text" => 5,
+            "enum" => 6,
+            "color" => 7,
+            "rgb" => 8,
+            "asset" => 9,
+            "list" => 10,
+            "map" => 11,
+            "record" => 12,
+            _ => 0,
+        };
+        let mut numeric = row["numeric"].as_object()?.clone();
+        let number_kind = match numeric["kind"].as_str()? {
+            "float" => 0,
+            "int" => 1,
+            "uint" => 2,
+            _ => return None,
+        };
+        numeric.insert("kind".into(), UiValue::U64(number_kind));
         Some(object([
             ("id", id.into()),
             ("label", row["label"].clone()),
@@ -1100,9 +1131,9 @@ impl StudioProjection {
             ("axes", UiValue::from(bindings.axes)),
             ("depth", row["depth"].clone()),
             ("count", row["child_count"].clone()),
-            ("kind", scalar["kind"].clone()),
+            ("kind", UiValue::U64(field_kind)),
             ("asset_types", scalar["asset_types"].clone()),
-            ("numeric", row["numeric"].clone()),
+            ("numeric", UiValue::Object(numeric.into())),
             (
                 "path",
                 if status != "unsupported" || matches!(kind, "color" | "rgb") {
@@ -1264,7 +1295,7 @@ pub(crate) fn numeric_settings(
         .soft_bounds
         .get(&meta.path)
         .map_or([min, max], |bounds| bounds.map(Some));
-    let [mixed_min, mixed_max] = controller.relative_bounds(&meta.path, min, max);
+    let [mixed_min, mixed_max] = controller.relative_bounds(&meta.path, None, min, max);
     let number = |n: Option<f64>| n.map_or(UiValue::Null, UiValue::F64);
     let integer = kind != "float";
     object([
@@ -1325,9 +1356,13 @@ fn project_field(
         .into_iter()
         .map(|channel| {
             let id = format_smolstr!("{row}/{}", channel.channel.index());
+            let [mixed_min, mixed_max] =
+                controller.relative_bounds(path, Some(channel.channel), None, None);
             let record = object([
                 ("id", id.clone().into()),
                 ("label", channel.label.into()),
+                ("mixed_min", mixed_min.map_or(UiValue::Null, UiValue::F64)),
+                ("mixed_max", mixed_max.map_or(UiValue::Null, UiValue::F64)),
                 ("value", channel_consensus(channel.value)),
                 ("driven", field.driven.into()),
                 ("editable", editable.into()),

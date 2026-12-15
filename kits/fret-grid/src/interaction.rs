@@ -51,6 +51,7 @@ pub(crate) struct Slots {
     pool: NodePool<SlotKey>,
     tree: Option<TreeId>,
     parent: Option<OccupantId>,
+    pub(super) placeholder: Option<OccupantId>,
     managed_focus: bool,
     collection: Option<CollectionRoot>,
     rows: HashMap<usize, NodeId>,
@@ -134,6 +135,7 @@ impl Default for Slots {
             buffers: SyncBuffers::default(),
             tree: None,
             parent: None,
+            placeholder: None,
             managed_focus: false,
             collection: None,
             rows: HashMap::new(),
@@ -599,6 +601,10 @@ impl Grid {
             self.slots.parent = Some(owner);
         }
         self.slots.tree = Some(tree.id());
+        // Authored empty grids can later be populated by a host-backed node pool.
+        if let Some(empty) = self.slots.placeholder.filter(|part| part.is_live_in(tree)) {
+            tree.set_control_hidden(empty.node, !self.locations.is_empty());
+        }
         if tree.focus_mode(parent) == FocusMode::None {
             tree.set_control_focus_mode(parent, Some(FocusMode::Accessibility));
             self.slots.managed_focus = true;
@@ -1062,6 +1068,9 @@ impl Grid {
             if self.slots.managed_focus {
                 tree.set_control_focus_mode(owner.node, None);
             }
+        }
+        if let Some(empty) = self.slots.placeholder.filter(|part| part.is_live_in(tree)) {
+            tree.set_control_hidden(empty.node, false);
         }
         self.slots.managed_focus = false;
         self.slots.cached_eligibility.clear();

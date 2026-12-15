@@ -182,6 +182,16 @@ impl BaseRuntime {
             OptionChoice::Extend {
                 fallback_anchor: None,
             }
+        } else if collection.click_replaces
+            && !semantic
+            && matches!(
+                source,
+                ChangeSource::Mouse | ChangeSource::Touch | ChangeSource::Pen | ChangeSource::Ray3D
+            )
+            && !modifiers.ctrl
+            && !modifiers.meta
+        {
+            OptionChoice::Replace
         } else {
             OptionChoice::Toggle
         };
@@ -622,6 +632,25 @@ impl BaseRuntime {
         let Some(collection) = self.collection(id) else {
             return false;
         };
+        if let Some(editor) = collection.inline_editor
+            && input.before == Some(editor)
+        {
+            if !input.composing
+                && input.tree.marked_range_utf16(editor).is_none()
+                && matches!(
+                    input.key(),
+                    Some(KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape)
+                )
+            {
+                if matches!(input.key(), Some(KeyCode::Escape)) {
+                    let _ = input.tree.cancel_text_editing(editor);
+                }
+                return input
+                    .tree
+                    .set_focus_for_seat(input.surface, seat, self.controls[id].root);
+            }
+            return false;
+        }
         let editor = Some(target) == collection.editor_owner(&self.controls[id]);
         let trigger = collection.parts.trigger == Some(target);
         if !editor && !trigger {

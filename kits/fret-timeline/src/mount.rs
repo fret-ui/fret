@@ -59,6 +59,7 @@ pub struct TimelineMount {
     transport: Publication<Option<TransportGesture>, 1>,
     playhead: PathId,
     zoom: PathId,
+    snap_enabled: PathId,
     selection_count: PathId,
     mode: PathId,
     ruler_labels: RulerLabel,
@@ -157,6 +158,7 @@ impl TimelineMount {
             transport: Publication::new([path("transport_gesture")]),
             playhead: path("playhead"),
             zoom: path("zoom"),
+            snap_enabled: path("snap_enabled"),
             selection_count: path("selection_count"),
             mode: path("mode"),
             ruler_labels,
@@ -240,6 +242,7 @@ impl TimelineMount {
         for (path, value) in [
             (self.playhead, timeline.playhead().into()),
             (self.zoom, timeline.time_axis().pixels_per_second().into()),
+            (self.snap_enabled, timeline.snap_enabled().into()),
             (
                 self.selection_count,
                 (timeline.selection().len() as f64).into(),

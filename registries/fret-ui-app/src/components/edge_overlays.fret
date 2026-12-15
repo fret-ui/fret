@@ -3,7 +3,11 @@ import { AppTokens } from "../themes/light.fret"
 
 import { AppTextSkin, AppControl } from "./button.fret"
 
-import { OverlaySurfaceSkin, OverlayTitleSkin, OverlayDescriptionSkin } from "./overlay_motion.fret"
+import {
+    ElevatedSurfaceSkin,
+    OverlayTitleSkin,
+    OverlayDescriptionSkin,
+} from "./overlay_motion.fret"
 
 export enum OverlayEdge { Start, End, Left, Right, Top, Bottom }
 
@@ -24,6 +28,15 @@ keyframes bottom_enter { from { transform: { y: 420dp } } to { transform: { y: 0
 keyframes bottom_exit { from { transform: { y: 0dp } } to { transform: { y: 420dp } } }
 
 skin EdgeMotion(edge: OverlayEdge) {
+    radius: $AppTokens.radius.lg
+    when edge == .Start || (edge == .Left && !.rtl) || (edge == .Right && .rtl) {
+        radius_top_start: 0dp
+        radius_bottom_start: 0dp
+    }
+    when edge == .End || (edge == .Right && !.rtl) || (edge == .Left && .rtl) {
+        radius_top_end: 0dp
+        radius_bottom_end: 0dp
+    }
     when edge == .Left || (edge == .Start && !.rtl) || (edge == .End && .rtl) {
         @animation(
             frames: left_enter,
@@ -57,6 +70,8 @@ skin EdgeMotion(edge: OverlayEdge) {
         )
     }
     when edge == .Top {
+        radius_top_start: 0dp
+        radius_top_end: 0dp
         @animation(
             frames: top_enter,
             duration: 240ms,
@@ -73,6 +88,8 @@ skin EdgeMotion(edge: OverlayEdge) {
         )
     }
     when edge == .Bottom {
+        radius_bottom_start: 0dp
+        radius_bottom_end: 0dp
         @animation(
             frames: bottom_enter,
             duration: 240ms,
@@ -90,14 +107,14 @@ skin EdgeMotion(edge: OverlayEdge) {
     }
 }
 
-fn overlay_edge(side: String) -> OverlayEdge {
-    match side {
-        "left" => .Left,
-        "right" => .Right,
-        "top" => .Top,
-        "bottom" => .Bottom,
-        "start" => .Start,
-        _ => .End,
+fn physical_side(edge: OverlayEdge, rtl: Bool) -> String {
+    match edge {
+        .Start => rtl ? "right" : "left",
+        .End => rtl ? "left" : "right",
+        .Left => "left",
+        .Right => "right",
+        .Top => "top",
+        .Bottom => "bottom",
     }
 }
 
@@ -106,20 +123,19 @@ component EdgePanel(
     description: String,
     close_label: String,
     swipe: Bool,
-    side: String,
+    side: OverlayEdge,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    let edge = overlay_edge(side)
-    let horizontal = side == "top" || side == "bottom"
+    let horizontal = side == .Top || side == .Bottom
     col(
         w: clamp(0dp, horizontal ? 100vw : 360dp, 100vw),
         h: clamp(0dp, horizontal ? 420dp : 100vh, 100vh),
-        skin: [OverlaySurfaceSkin, EdgeMotion(edge: edge)],
+        skin: [ElevatedSurfaceSkin, EdgeMotion(edge: side)],
         gap: $AppTokens.space.md,
         ...root,
         labelled_by: &edge_title,
         described_by: &edge_description,
-        anchor: match edge {
+        anchor: match side {
             .Top => .top,
             .Bottom => .bottom,
             .Left => .left,
@@ -163,7 +179,7 @@ export component Sheet(
     trigger_label: String = "Open sheet",
     attached: Bool = false,
     close_label: String = "Close",
-    side: String = "end",
+    side: OverlayEdge = .End,
     swipe: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Sheet {
@@ -176,13 +192,13 @@ export component Sheet(
         ...root,
         open <=>? open,
         trigger_wrapper: attached,
-        side: side == "start" ? "left" : side == "end" ? "right" : side,
+        side: physical_side(side, false),
         swipe: swipe,
         scrim_color: $AppTokens.scrim.modal,
         scrim_blur: $env.prefers_high_contrast ? 0px : $AppTokens.overlay.blur,
     ) as export part root: Skin<Paint> {
         on open_change => emit self::open_change()
-        when .rtl { side: side == "start" ? "right" : side == "end" ? "left" : side }
+        when .rtl { side: physical_side(side, true) }
         row(
             w: .fit,
             skin: AppControl(high_contrast: $env.prefers_high_contrast),
@@ -218,7 +234,7 @@ export component Drawer(
     trigger_label: String = "Open drawer",
     attached: Bool = false,
     close_label: String = "Close",
-    side: String = "bottom",
+    side: OverlayEdge = .Bottom,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Drawer {
     event open_change()
@@ -230,13 +246,13 @@ export component Drawer(
         ...root,
         open <=>? open,
         trigger_wrapper: attached,
-        side: side == "start" ? "left" : side == "end" ? "right" : side,
+        side: physical_side(side, false),
         swipe: true,
         scrim_color: $AppTokens.scrim.modal,
         scrim_blur: $env.prefers_high_contrast ? 0px : $AppTokens.overlay.blur,
     ) as export part root: Skin<Paint> {
         on open_change => emit self::open_change()
-        when .rtl { side: side == "start" ? "right" : side == "end" ? "left" : side }
+        when .rtl { side: physical_side(side, true) }
         row(
             w: .fit,
             skin: AppControl(high_contrast: $env.prefers_high_contrast),

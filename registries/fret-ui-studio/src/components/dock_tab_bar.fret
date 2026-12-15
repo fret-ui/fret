@@ -33,7 +33,7 @@ skin DockTabSkin(group_focused: Bool = true) {
         bg: $StudioTokens.surface.pressed
         @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
-    when .drop_target && !.disabled { bg: $StudioTokens.status.success_tint }
+    when .drop_target && !.disabled && !.pressed { bg: $StudioTokens.status.success_tint }
     when .focus_visible { outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus } }
     when .disabled { color: $StudioTokens.text.disabled }
 }
@@ -51,6 +51,7 @@ export component DockTabBar(
     tabs: List<DockTab> = [],
     inout active: RowKey? = null,
     group_focused: Bool = true,
+    show_dirty_close: Bool = $StudioDensityTokens.density.input >= 30dp,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Tabs {
     event close(key: RowKey)
@@ -101,7 +102,8 @@ export component DockTabBar(
                             a11y_label: tab.dirty ? f"{tab.label}, unsaved changes" : tab.label,
                         ) as export part tab: Skin<Paint> {
                             row(
-                                w: .fit,
+                                w: clamp(0dp, .fit, 240dp),
+                                overflow: .clip,
                                 h: 1fr,
                                 align_y: .center,
                                 pad_x: $StudioTokens.space.lg,
@@ -109,9 +111,12 @@ export component DockTabBar(
                             ) {
                                 text(
                                     tab.label,
-                                    w: .fit,
+                                    w: clamp(0dp, 1fr, .unbounded),
+                                    overflow: .clip,
                                     font_weight: 500,
+                                    max_lines: 1,
                                     truncate: true,
+                                    color: tab.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
                                     selectable: false,
                                 )
                                 if tab.dirty || tab.closable {
@@ -121,7 +126,7 @@ export component DockTabBar(
                                         if tab.dirty {
                                             frame(
                                                 size: 6dp,
-                                                anchor: .center,
+                                                anchor: show_dirty_close && tab.closable ? .top_end : .center,
                                                 key: "dirty",
                                                 radius: (
                                                     $StudioTokens.radius.md == 0dp ? 0dp : $StudioTokens.radius.pill
@@ -139,8 +144,10 @@ export component DockTabBar(
                                             }
                                         }
                                         if tab.closable {
-                                            frame(size: .fill, display: tab.dirty ? .none : .auto)
-                                                @visual_from(&dock_tab, .hover, .focused) {
+                                            frame(
+                                                size: .fill,
+                                                display: tab.dirty && !show_dirty_close ? .none : .auto,
+                                            ) @visual_from(&dock_tab, .hover, .focused) {
                                                 when .hover || .focused { display: .auto }
                                                 frame(
                                                     size: .fill,

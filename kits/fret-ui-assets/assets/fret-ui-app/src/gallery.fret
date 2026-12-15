@@ -126,9 +126,9 @@ const default_menu: List<MenuItem> = [
     {
         id: 3,
         label: "Display",
-        items: [{ id: 4, label: "Show grid", kind: "checkbox", default_checked: true }],
+        items: [{ id: 4, label: "Show grid", kind: .Checkbox, default_checked: true }],
     },
-    { id: 5, label: "Delete draft", icon: $Icons.trash, variant: "destructive" },
+    { id: 5, label: "Delete draft", icon: $Icons.trash, variant: .Destructive },
 ]
 
 const default_columns: List<DataTableColumn> = [

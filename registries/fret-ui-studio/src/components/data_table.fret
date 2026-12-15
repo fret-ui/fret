@@ -9,12 +9,15 @@ import { StudioAction } from "./icon_button.fret"
 
 export enum StudioDataTableVariant { Default, Embedded }
 
+export enum StudioSortDirection { None, Ascending, Descending }
+
 export struct StudioDataTableColumn {
     id: RowKey
     label: String
     width: Size = 1fr
     numeric: Bool = false
     sortable: Bool = false
+    sort_direction: StudioSortDirection = .None
 }
 
 export struct StudioDataTableRow {
@@ -64,6 +67,7 @@ export component DataTable(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event sort(column: RowKey)
+    event select(row: RowKey)
 
     col(
         w: 1fr,
@@ -96,9 +100,16 @@ export component DataTable(
                             overflow: .clip,
                             key: column.id,
                             a11y_role: .column_header,
+                            aria_sort: !column.sortable ? .none : column.sort_direction == .Ascending ? .ascending : column.sort_direction == .Descending ? .descending : .none,
                         ) as part column {
+                            when column.numeric { direction: .ltr }
                             if column.sortable {
-                                StudioAction(label: column.label, icon: $Icons.sort, w: 1fr) {
+                                StudioAction(
+                                    label: column.label,
+                                    icon: $Icons.sort,
+                                    w: 1fr,
+                                    align_x: column.numeric ? .end : .start,
+                                ) {
                                     on activate => emit self::sort(column.id)
                                 }
                             } else {
@@ -149,11 +160,28 @@ export component DataTable(
                                 w: 1fr,
                                 h: clamp(row_height, .fit, 72dp),
                                 align_y: .center,
+                                key: item.id,
+                                a11y_label: len(item.cells) > 0 ? item.cells[0].label : label,
+                                focusable: true,
+                                hit: .opaque,
+                                selected: item.id == selected,
                                 bg: item.id == selected ? $StudioTokens.accent.subtle : #0000,
                                 a11y_role: .row,
                                 border_bottom_width: 1px,
                                 border_bottom_color: $StudioTokens.border.hairline,
                             ) as export part row: Skin<Paint> {
+                                when .hover && item.id != selected {
+                                    bg: $StudioTokens.surface.hover
+                                }
+                                when .pressed { bg: $StudioTokens.surface.pressed }
+                                when .focus_visible {
+                                    outline: {
+                                        width: 2px,
+                                        offset: -2px,
+                                        color: $StudioTokens.border.focus,
+                                    }
+                                }
+                                on click => emit self::select(item.id)
                                 slot cell(row: item) {
                                     for cell in item.cells key cell.id {
                                         text(
@@ -161,7 +189,7 @@ export component DataTable(
                                             w: cell.width,
                                             skin: TableCellSkin(numeric: cell.numeric),
                                             truncate: true,
-                                            selectable: true,
+                                            selectable: false,
                                             a11y_role: .cell,
                                         ) as export part cell: Skin<Paint, Typography>
                                     }

@@ -90,7 +90,14 @@ export component NodeGraph(
             border_bottom_width: 1px,
             border_bottom_color: $StudioTokens.border.separator,
         ) as export part toolbar: Skin<Paint> {
-            text(title, w: 1fr, font_weight: 600, truncate: true, selectable: false)
+            text(
+                title,
+                w: 1fr,
+                font_weight: 600,
+                truncate: true,
+                color: $StudioTokens.text.primary,
+                selectable: false,
+            )
             text(
                 f"{projection.zoom * 100.0:.0}%",
                 direction: .ltr,
@@ -119,7 +126,7 @@ export component NodeGraph(
             fill render {
                 GraphSurface(
                     label: title,
-                    description: projection.active_port_name ?? projection.active_descendant_name ?? "",
+                    description: projection.active_port_name ?? projection.active_descendant_name ?? "Tab through nodes. Arrows pan or move selected nodes. Plus and minus zoom, 0 resets zoom.",
                     rejected: rejected,
                 )
             }

@@ -226,7 +226,12 @@ pub(crate) const LISTBOX: ControlSpec = ControlSpec {
     parts: &LIST_PARTS,
     ports: &value_ports(VALUE),
     schema_parts: &schema_parts(LIST_PARTS),
-    properties: SELECTION_PROPERTIES,
+    properties: &[
+        SELECTION_PROPERTIES[0],
+        SELECTION_PROPERTIES[1],
+        SELECTION_PROPERTIES[2],
+        PropSpec::new("click-replaces", PropType::Bool),
+    ],
     focus_owner: None,
     active_descendant_target: Some(OPTION),
     keyed_parts: &[OPTION],
@@ -410,6 +415,8 @@ pub struct Collection {
     pub(super) field_feedback: Option<super::form::FieldFeedback>,
     parts: CollectionParts,
     multiple: bool,
+    click_replaces: bool,
+    inline_editor: Option<NodeId>,
     loading: bool,
     filter_locally: bool,
     close_on_select: bool,
@@ -488,6 +495,8 @@ impl Collection {
             field_feedback: None,
             parts: CollectionParts::default(),
             multiple: false,
+            click_replaces: false,
+            inline_editor: None,
             loading: false,
             filter_locally: true,
             close_on_select: kind != ControlKind::Listbox,
@@ -567,6 +576,9 @@ impl Collection {
             self.kind,
             ControlKind::Listbox | ControlKind::Select | ControlKind::Combobox
         ) && prop.bool("multiple", false);
+        self.click_replaces = self.kind == ControlKind::Listbox
+            && self.multiple
+            && prop.bool("click-replaces", false);
         self.close_on_select = if self.kind == ControlKind::Select || self.multi_combobox() {
             prop.bool("close-on-select", !self.multiple)
         } else {

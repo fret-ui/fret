@@ -3,18 +3,22 @@ import { Icons } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
+import { StudioDensityTokens } from "../themes/density.fret"
+
 export struct BreadcrumbItem {
     id: RowKey
     label: String
 }
 
 skin BreadcrumbButtonSkin {
-    h: clamp(24dp, .fit, 56dp)
+    h: clamp($StudioDensityTokens.density.row, .fit, 56dp)
     pad_start: $StudioTokens.space.xs
     pad_end: $StudioTokens.space.xs
     radius: $StudioTokens.radius.xs
     bg: $StudioTokens.surface.frame
     color: $StudioTokens.text.secondary
+    @transition(prop: .bg, duration: 90ms, curve: .ease_out)
+    when .disabled { color: $StudioTokens.text.disabled }
     when .hover && !.disabled { bg: $StudioTokens.surface.hover }
     when .pressed && !.disabled {
         bg: $StudioTokens.surface.pressed
@@ -33,6 +37,10 @@ export component Breadcrumb(
     flow(
         w: 100%,
         h: .fit,
+        pad_y: max(
+            0dp,
+            ($StudioDensityTokens.density.section - $StudioDensityTokens.density.row) / 2,
+        ),
         dir: .row,
         wrap: true,
         gap: $StudioTokens.space.xs,
@@ -55,13 +63,18 @@ export component Breadcrumb(
                 }
             }
             if index + 1 == len(items) {
-                row(w: .fit, h: clamp(24dp, .fit, 56dp), align_y: .center) {
+                row(
+                    w: .fit,
+                    h: clamp($StudioDensityTokens.density.row, .fit, 56dp),
+                    align_y: .center,
+                ) {
                     text(
                         item.label,
                         w: .fit,
                         truncate: true,
                         color: $StudioTokens.text.primary,
-                        selectable: false,
+                        selectable: true,
+                        aria_current: .page,
                     ) as export part current: Skin<Paint, Typography>
                 }
             } else {
@@ -72,7 +85,15 @@ export component Breadcrumb(
                     a11y_label: item.label,
                 ) as part segment: Skin<Paint> {
                     on click => emit self::select(item.id)
-                    text(item.label, truncate: true, selectable: false, hit: .none)
+                    text(
+                        item.label,
+                        truncate: true,
+                        color: $StudioTokens.text.secondary,
+                        selectable: false,
+                        hit: .none,
+                    ) {
+                        when .disabled { color: $StudioTokens.text.disabled }
+                    }
                 }
             }
         }

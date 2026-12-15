@@ -7,7 +7,12 @@ import { StudioInputSkin } from "./scrub_number.fret"
 
 import { OutlinerItem, OutlinerRow } from "./outliner_row.fret"
 
-import { OutlinerActionButton, OutlinerActions, TreeOutliner } from "./tree_outliner.fret"
+import {
+    OutlinerActionButton,
+    OutlinerActionToggle,
+    OutlinerActions,
+    TreeOutliner,
+} from "./tree_outliner.fret"
 
 export struct WorkbenchOutlinerItem {
     item: OutlinerItem
@@ -47,8 +52,9 @@ export component WorkbenchOutlinerRow(
         on rename(key, label) => emit self::rename(key, label)
         on expand(key) => emit self::expand(key)
         fill accessories {
-            OutlinerActionButton(
+            OutlinerActionToggle(
                 key: "visibility",
+                pressed: visible,
                 label: visible ? f"Hide {item.label}" : f"Show {item.label}",
                 glyph: visible ? $Icons.eye : $Icons.eye_off,
                 available: actions.can_toggle_visibility,
@@ -57,9 +63,11 @@ export component WorkbenchOutlinerRow(
             ) {
                 on activate => emit self::visibility(item.id)
             }
-            OutlinerActionButton(
+            OutlinerActionToggle(
                 key: "lock",
+                pressed: locked,
                 label: locked ? f"Unlock {item.label}" : f"Lock {item.label}",
+                ink: locked ? $StudioTokens.status.warning : $StudioTokens.text.secondary,
                 glyph: locked ? $Icons.lock : $Icons.unlock,
                 available: actions.can_toggle_lock,
                 disabled: item.disabled,

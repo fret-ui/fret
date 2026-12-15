@@ -222,23 +222,13 @@ export component Fixture() {
 
 #[test]
 fn checkable_menu_entries_can_override_the_enclosing_close_policy() {
-    for (registry, template, theme, label_param, checkbox, radio, trigger_slot) in [
-        (
-            "app",
-            "Menu",
-            "dark",
-            "trigger_label",
-            r#""checkbox""#,
-            r#""radio""#,
-            "",
-        ),
+    for (registry, template, theme, label_param, trigger_slot) in [
+        ("app", "Menu", "dark", "trigger_label", ""),
         (
             "studio",
             "ContextMenu",
             "studio_dark",
             "label",
-            ".Checkbox",
-            ".Radio",
             r#"fill target {
                 button(key: "context_target", w: 80px, h: 24px, a11y_label: "Options")
             }"#,
@@ -255,8 +245,8 @@ import {{ {template}, {theme} }} from "@fret_ui/{registry}"
 export component Fixture() {{
     col(w: 320px, h: 240px) @theme(apply: {theme}) {{
         {template}({label_param}: "Options", close_on_select: false, items: [
-                            {{ id: 1u64, label: "Show guides", kind: {checkbox}, default_checked: false }},
-                            {{ id: 2u64, label: "Snap to grid", kind: {radio}, close_on_select: true }},
+                            {{ id: 1u64, label: "Show guides", kind: .Checkbox, default_checked: false }},
+                            {{ id: 2u64, label: "Snap to grid", kind: .Radio, close_on_select: true }},
                         ]) {{ {trigger_slot} }}
     }}
 }}
@@ -330,7 +320,7 @@ fn menu_checks_settle_with_host_receipts_and_local_defaults() {
                     id,
                     label,
                     [
-                        ("kind", text(if radio { "radio" } else { "checkbox" })),
+                        ("kind", (if radio { 2u64 } else { 1u64 }).into()),
                         (
                             "group",
                             if group.is_empty() {

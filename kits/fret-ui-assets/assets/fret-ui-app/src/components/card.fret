@@ -59,17 +59,30 @@ export component CardFrame(
     show_footer: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    col(w: 100%, skin: PanelSkin, ...root) as export part root: Skin<Paint, Typography> {
-        slot header {
-            if title != "" || description != "" {
-                FrameHeading(title: title, description: description)
-                    as export part header: Skin<Paint, Typography>
+    flow(
+        dir: .row,
+        w: 100%,
+        wrap: true,
+        distribute: .end,
+        skin: PanelSkin,
+        gap_x: 0dp,
+        gap_y: $AppTokens.space.md,
+        ...root,
+    ) as export part root: Skin<Paint, Typography> {
+        col(w: 100%, gap: $AppTokens.space.md) as export part body: Skin<Paint> {
+            slot header {
+                if title != "" || description != "" {
+                    FrameHeading(title: title, description: description)
+                        as export part header: Skin<Paint, Typography> {
+                        export part title = title
+                    }
+                }
             }
+            slot
         }
-        slot
         if show_footer {
-            flow(dir: .row, w: 100%, wrap: true, distribute: .end, gap: $AppTokens.space.sm)
-                as export part footer: Skin<Paint> {
+            flow(dir: .row, wrap: true, gap: $AppTokens.space.sm, distribute: .end)
+                as export part footer: Skin<Layout, Paint> {
                 slot footer
             }
         }
@@ -82,22 +95,31 @@ export component Card(
     show_footer: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
-    col(key: "card", w: 100%, skin: PanelSkin, ...root)
-        as export part root: Skin<Paint, Typography> {
-        slot header {
-            if title != "" || description != "" {
-                FrameHeading(title: title, description: description)
-                    as export part header: Skin<Paint, Typography> {
-                    export part title = title
+    flow(
+        key: "card",
+        dir: .row,
+        w: 100%,
+        wrap: true,
+        distribute: .end,
+        skin: PanelSkin,
+        gap_x: 0dp,
+        gap_y: $AppTokens.space.md,
+        ...root,
+    ) as export part root: Skin<Paint, Typography> {
+        col(w: 100%, gap: $AppTokens.space.md) as export part body: Skin<Paint> {
+            slot header {
+                if title != "" || description != "" {
+                    FrameHeading(title: title, description: description)
+                        as export part header: Skin<Paint, Typography> {
+                        export part title = title
+                    }
                 }
             }
-        }
-        col(w: 100%, gap: $AppTokens.space.md) as export part body: Skin<Paint> {
             slot
         }
         if show_footer {
-            flow(dir: .row, w: 100%, wrap: true, distribute: .end, gap: $AppTokens.space.sm)
-                as export part footer: Skin<Paint> {
+            flow(dir: .row, wrap: true, gap: $AppTokens.space.sm, distribute: .end)
+                as export part footer: Skin<Layout, Paint> {
                 slot footer
             }
         }

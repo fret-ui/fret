@@ -46,6 +46,7 @@ fn authored_value(prop: BuiltinProp) -> String {
         | AriaHidden
         | AriaInvalid
         | AriaBusy
+        | AriaPressed
         | AriaExpanded
         | AriaRequired
         | Autofocus

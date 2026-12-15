@@ -1,4 +1,5 @@
 mod app;
+mod app_surfaces;
 mod data_views;
 mod studio;
 

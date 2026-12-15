@@ -47,7 +47,7 @@ export component Main() {
             on select(item) => emit choose(item)
         }
         button &before_tools(key: "before_tools", a11y_label: "Before tools")
-        tools_skin::Toolbar(label: "Tools", orientation: orientation) {
+        tools_skin::Toolbar(label: "Tools", orientation: orientation == "vertical" ? .Vertical : .Horizontal) {
             if (show_move) {
                 button &move(a11y_label: "Move", w: 74px, h: 30px) as part item {
                     on click => emit move()
@@ -220,17 +220,17 @@ fn mount(source: &'static str, orientation: &str) -> FretTester {
         ]
     } else {
         [
-            app_entry(1, "Copy", "item", None, "default", vec![]),
-            app_entry(2, "Snap", "checkbox", Some(false), "default", vec![]),
-            app_entry(3, "Linear", "radio", Some(true), "default", vec![]),
-            app_entry(4, "Log", "radio", Some(false), "default", vec![]),
+            app_entry(1, "Copy", 0, None, 0, vec![]),
+            app_entry(2, "Snap", 1, Some(false), 0, vec![]),
+            app_entry(3, "Linear", 2, Some(true), 0, vec![]),
+            app_entry(4, "Log", 2, Some(false), 0, vec![]),
             app_entry(
                 5,
                 "More",
-                "item",
+                0,
                 None,
-                "default",
-                vec![app_entry(6, "Nested", "item", None, "default", vec![])],
+                0,
+                vec![app_entry(6, "Nested", 0, None, 0, vec![])],
             ),
         ]
     };
@@ -269,9 +269,9 @@ fn mount(source: &'static str, orientation: &str) -> FretTester {
 fn app_entry(
     id: u64,
     label: &str,
-    kind: &str,
+    kind: u64,
     checked: Option<bool>,
-    variant: &str,
+    variant: u64,
     items: Vec<UiValue>,
 ) -> UiValue {
     record([
@@ -951,23 +951,14 @@ export component Main() {
 "#;
     let blueprint = crate::package_fixtures::fixture(LONG_APP_AND_STUDIO);
     let mut store = fret_data::DataStore::new();
-    let level3 = app_entry(4, "Level 3 Leaf", "item", None, "destructive", vec![]);
-    let level2 = app_entry(3, "Level 2", "item", None, "default", vec![level3]);
+    let level3 = app_entry(4, "Level 3 Leaf", 0, None, 1, vec![]);
+    let level2 = app_entry(3, "Level 2", 0, None, 0, vec![level3]);
     let app_items: Vec<UiValue> = [
-        app_entry(1, "Section", "heading", None, "default", vec![]),
-        app_entry(2, "Level 1", "item", None, "default", vec![level2]),
+        app_entry(1, "Section", 5, None, 0, vec![]),
+        app_entry(2, "Level 1", 0, None, 0, vec![level2]),
     ]
     .into_iter()
-    .chain((0..28).map(|i| {
-        app_entry(
-            10 + i,
-            &format!("App Row {i}"),
-            "item",
-            None,
-            "default",
-            vec![],
-        )
-    }))
+    .chain((0..28).map(|i| app_entry(10 + i, &format!("App Row {i}"), 0, None, 0, vec![])))
     .collect();
     let studio_items: Vec<UiValue> = [
         studio_entry(1, "Group", 3, false, false, vec![]),

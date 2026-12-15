@@ -142,6 +142,15 @@ impl MountedTable {
         if modifiers.alt || modifiers.shortcut() && !primary {
             return false;
         }
+        if matches!(key, TableRowKey::Group { .. })
+            && !primary
+            && !modifiers.shift
+            && let KeyCode::Arrow(direction @ (NavDirection::Left | NavDirection::Right)) = code
+        {
+            return self
+                .table
+                .set_expanded(key, direction == NavDirection::Right);
+        }
         let last = self.table.projected_rows.len() - 1;
         let (start, forward) = match code {
             KeyCode::Arrow(NavDirection::Up) => (current.saturating_sub(1), false),
@@ -239,7 +248,87 @@ impl MountedTable {
             return false;
         }
         let (direction, page, extend) = match event {
-            InputEvent::KeyDown { stroke, .. } if !stroke.modifiers.shortcut() => {
+            InputEvent::KeyDown { stroke, .. } => {
+                let primary = tree.shortcut_platform().is_primary(stroke.modifiers);
+                let eligible = |cell: &CellKey| {
+                    access.allows(
+                        &self.rows,
+                        &self.row_eligibility,
+                        &TableRowKey::Data(cell.row.clone()),
+                        Interaction::Activate,
+                    ) && access.allows(
+                        &self.cells,
+                        &self.cell_eligibility,
+                        cell,
+                        Interaction::Activate,
+                    )
+                };
+                if stroke.primary_letter_for(tree.shortcut_platform(), b'a') {
+                    self.snapshot_slot_eligibility(tree);
+                    return self.table.select_all_cells_for_seat(seat, &key);
+                }
+                if stroke.modifiers.shortcut() && !primary {
+                    return false;
+                }
+                if primary && stroke.key == KeyCode::Space {
+                    if matches!(event, InputEvent::KeyDown { repeat: true, .. }) {
+                        return true;
+                    }
+                    return self.select_cell_for_seat(access, &key, SelectionOp::Toggle);
+                }
+                if matches!(stroke.key, KeyCode::Home | KeyCode::End) {
+                    let end = stroke.key == KeyCode::End;
+                    let columns = self.table.column_view();
+                    let Some(index) = self.table.data_index(&key.row) else {
+                        return false;
+                    };
+                    let rows = data_keys(if primary {
+                        &self.table.projected_rows
+                    } else {
+                        &self.table.projected_rows[index..=index]
+                    });
+                    let target = {
+                        let direction = crate::viewport::layout_direction(
+                            tree.resolved_layout_direction(self.root),
+                        );
+                        let mut candidates = rows
+                            .flat_map(|row| {
+                                columns
+                                    .visual_keys(0..columns.solved.cols.len(), direction)
+                                    .map(move |column| CellKey {
+                                        row: row.clone(),
+                                        column: column.clone(),
+                                    })
+                            })
+                            .filter(|cell| {
+                                columns.can_reveal(&cell.column, window.viewport[0])
+                                    && eligible(cell)
+                            });
+                        if end {
+                            candidates.next_back()
+                        } else {
+                            candidates.next()
+                        }
+                    };
+                    let Some(target) = target else {
+                        return true;
+                    };
+                    if stroke.modifiers.shift {
+                        seed_anchor(&mut self.table.selected_cells, seat, &key);
+                        self.select_cell_for_seat(access, &target, SelectionOp::Extend);
+                    }
+                    return self.request_focus(
+                        tree,
+                        surface,
+                        seat,
+                        FocusTarget::Cell(target),
+                        true,
+                        window,
+                    );
+                }
+                if primary {
+                    return false;
+                }
                 let (direction, page) = match stroke.key {
                     KeyCode::Arrow(direction) => (direction, false),
                     KeyCode::PageUp => (NavDirection::Up, true),

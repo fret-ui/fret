@@ -401,7 +401,7 @@ impl TimelineController {
         if !matches!(self.session.baseline(), Some((_, Gesture::Transport(_)))) {
             return Ok(None);
         }
-        let Some(((_, Gesture::Transport(drag)), ())) = self.session.commit(id) else {
+        let Some(((seat, Gesture::Transport(drag)), ())) = self.session.commit(id) else {
             return Ok(None);
         };
         let edit = match &drag {
@@ -425,7 +425,7 @@ impl TimelineController {
             TransportDrag::RangeBar { .. } => None,
         };
         let receipt = if let Some(edit) = edit {
-            match sink.apply(TimelineTransaction::new(id, edit, Default::default())) {
+            match sink.apply(TimelineTransaction::new(id, seat, edit, Default::default())) {
                 Ok(receipt) => Some(receipt),
                 Err(rejection) => {
                     self.cancel_transport(id, drag);

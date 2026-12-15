@@ -7,7 +7,11 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 import { AppTextSkin, ValidatedAppControl, FocusSkin } from "./button.fret"
 
-import { OverlaySurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
+import { ElevatedSurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
+
+export enum MenuItemKind { Action, Checkbox, Radio, Submenu, Separator, Label }
+
+export enum MenuItemVariant { Default, Destructive }
 
 // Menu data has four authored levels, matching the finite component graph.
 // The items slots allow callers to compose additional levels.
@@ -16,12 +20,12 @@ export struct MenuItem {
     label: String = ""
     shortcut: String? = null
     icon: AssetRef<Icon>? = null
-    variant: String = "default"
+    variant: MenuItemVariant = .Default
     disabled: Bool = false
     checked: Bool? = null
     default_checked: Bool? = null
     group: String? = null
-    kind: String = "item"
+    kind: MenuItemKind = .Action
     separator: Bool = false
     close_on_select: Bool? = null
     items: List<MenuItem> = []
@@ -34,6 +38,7 @@ export struct MenuCheckRequest {
 
 skin MenuEntrySkin(selected: Bool = false, validates: Bool = true) {
     ...FocusSkin(validates: validates)
+    border: { width: 1px, color: #00000000 }
     w: 100%
     h: clamp($AppDensityTokens.control.row_height, .fit, 88dp)
     pad_x: $AppTokens.space.sm
@@ -69,7 +74,7 @@ component MenuCaption(item: MenuItem, ...root: Props<Layout, Paint, Typography>)
             item.label,
             w: 1fr,
             truncate: true,
-            color: item.disabled ? $AppTokens.text.disabled : item.variant == "destructive" ? $AppTokens.status.danger_ink : $AppTokens.text.primary,
+            color: item.disabled ? $AppTokens.text.disabled : item.variant == .Destructive ? $AppTokens.status.danger_ink : $AppTokens.text.primary,
             selectable: false,
         ) as export part label: Skin<Paint, Typography>
         if let shortcut = item.shortcut {
@@ -99,8 +104,11 @@ component MenuOption(item: MenuItem, selected: RowKey?, close_on_select: Bool?) 
         hit: .opaque,
     ) as export part entry: Skin<Paint, Typography> {
         on select => emit self::select(item.id)
-        when item.variant == "destructive" && .hover && !.disabled {
+        when item.variant == .Destructive && .hover && !.pressed && !.disabled {
             bg: $AppTokens.status.danger_tint
+        }
+        when item.variant == .Destructive && .pressed && !.disabled {
+            bg: mix_color($AppTokens.status.danger_tint, $AppTokens.status.danger_solid, 0.14)
         }
         MenuCaption(item: item) {
             export part label = label;
@@ -213,10 +221,10 @@ component MenuRadio(
 component MenuEntry(item: MenuItem, selected: RowKey?, close_on_select: Bool?) {
     event select(RowKey)
     event check_request(MenuCheckRequest)
-    if item.separator {
+    if item.separator || item.kind == .Separator {
         frame(w: 100%, h: 1px, bg: $AppTokens.border.subtle, role: .separator)
             as export part separator: Skin<Paint>
-    } else if item.kind == "heading" {
+    } else if item.kind == .Label {
         text(
             item.label,
             pad: $AppTokens.space.sm,
@@ -225,7 +233,7 @@ component MenuEntry(item: MenuItem, selected: RowKey?, close_on_select: Bool?) {
             color: $AppTokens.text.muted,
             selectable: false,
         ) as export part heading: Skin<Paint, Typography>
-    } else if item.kind == "radio" {
+    } else if item.kind == .Radio {
         if item.checked != null {
             MenuRadio(item: item, checked: item.checked, close_on_select: close_on_select)
                 as export part entry = entry {
@@ -241,7 +249,7 @@ component MenuEntry(item: MenuItem, selected: RowKey?, close_on_select: Bool?) {
                 export part label = label
             }
         }
-    } else if item.kind == "checkbox" || item.checked != null || item.default_checked != null {
+    } else if item.kind == .Checkbox || item.checked != null || item.default_checked != null {
         if item.checked != null {
             MenuCheckbox(item: item, checked: item.checked, close_on_select: close_on_select)
                 as export part entry = entry {
@@ -279,7 +287,7 @@ component SubmenuPopup(item: MenuItem, ...root: Props<Layout, Paint, Typography,
             aria_keyshortcuts: item.shortcut,
             hit: .opaque,
         ) as export part trigger: Skin<Paint, Typography> {
-            when .open && (!.pressed || .disabled) { bg: $AppTokens.accent.selection_subtle }
+            when .open && !.pressed && !.disabled { bg: $AppTokens.accent.selection_subtle }
             slot trigger {
                 MenuCaption(item: item)
                 icon(
@@ -296,7 +304,8 @@ component SubmenuPopup(item: MenuItem, ...root: Props<Layout, Paint, Typography,
         scroll_view(
             w: clamp(0dp, 224dp, 100vw),
             h: clamp(0dp, .fit, 480dp),
-            skin: [OverlaySurfaceSkin, PopupMotionSkin],
+            skin: [ElevatedSurfaceSkin, PopupMotionSkin],
+            gap: 2dp,
             pad: $AppTokens.space.xs,
             axis: .y,
             overscroll: .contain,
@@ -312,7 +321,7 @@ component MenuLeaves(items: List<MenuItem> = [], selected: RowKey?, close_on_sel
     event select(RowKey)
     event check_request(MenuCheckRequest)
     for item in items key item.id {
-        if len(item.items) > 0 {
+        if item.kind == .Submenu || len(item.items) > 0 {
             row(
                 skin: MenuEntrySkin,
                 align_y: .center,
@@ -340,7 +349,7 @@ component MenuGrandchildren(items: List<MenuItem> = [], selected: RowKey?, close
     event select(RowKey)
     event check_request(MenuCheckRequest)
     for item in items key item.id {
-        if len(item.items) > 0 {
+        if item.kind == .Submenu || len(item.items) > 0 {
             SubmenuPopup(item: item) as export part entry = entry {
                 export part trigger = trigger
                 export part content = content
@@ -371,7 +380,7 @@ component MenuChildren(items: List<MenuItem> = [], selected: RowKey?, close_on_s
     event select(RowKey)
     event check_request(MenuCheckRequest)
     for item in items key item.id {
-        if len(item.items) > 0 {
+        if item.kind == .Submenu || len(item.items) > 0 {
             SubmenuPopup(item: item) as export part entry = entry {
                 export part trigger = trigger
                 export part content = content
@@ -402,7 +411,7 @@ component MenuItems(items: List<MenuItem> = [], selected: RowKey?, close_on_sele
     event select(RowKey)
     event check_request(MenuCheckRequest)
     for item in items key item.id {
-        if len(item.items) > 0 {
+        if item.kind == .Submenu || len(item.items) > 0 {
             SubmenuPopup(item: item) as export part entry = entry {
                 export part trigger = trigger
                 export part content = content
@@ -489,7 +498,7 @@ export component Menu(
             align_y: .center,
             a11y_label: trigger_label,
         ) as export part trigger: Skin<Paint, Typography> {
-            when .open && !.disabled { bg: $AppTokens.accent.subtle }
+            when .open && !.pressed && !.disabled { bg: $AppTokens.accent.subtle }
             slot trigger {
                 text(trigger_label, selectable: false)
                 Icon(
@@ -508,7 +517,8 @@ export component Menu(
             axis: .y,
             overscroll: .contain,
             focusable: false,
-            skin: [OverlaySurfaceSkin, PopupMotionSkin],
+            skin: [ElevatedSurfaceSkin, PopupMotionSkin],
+            gap: 2dp,
             pad: $AppTokens.space.xs,
             a11y_label: title == "" ? trigger_label : title,
         ) as export part content: Skin<Paint, Typography> {
@@ -564,7 +574,8 @@ export component ContextMenu(
             axis: .y,
             overscroll: .contain,
             focusable: false,
-            skin: [OverlaySurfaceSkin, PopupMotionSkin],
+            skin: [ElevatedSurfaceSkin, PopupMotionSkin],
+            gap: 2dp,
             pad: $AppTokens.space.xs,
             a11y_label: label,
         ) as export part content: Skin<Paint, Typography> {

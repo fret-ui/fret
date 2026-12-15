@@ -243,6 +243,8 @@ The other four craft rules listed here default to `warn`.
 
 | Check | Status | Reproduction and expected behavior |
 | --- | --- | --- |
+| `studio-caption-ink` | Implemented in `studio_reasons_use_caption_ink_in_all_palettes` | Render a standalone `PropertyRow` and the `Vec4Row` reason slot at 1× on Dark, Light and High Contrast. Require the resolved secondary ink, 0.6875rem caption size and at least 4.5:1 against the panel. Set both properties on the slot's text leaf. |
+| `studio-inline-option-activation` | Implemented in the Studio registry and Core pointer tests | Select a sibling, click a disclosure or edit a label in an inline Listbox, then press Enter or Escape. The button owns expansion, the editor owns the caret and the original selection stays intact. |
 | `concentric-radius-mismatch` | Preview `FRT-RT-006` | Check measured inset and corner radii in Combobox, CommandPalette, and Accordion. Match concentric radii or round the exposed corners. |
 | `idle-redraw-leak` | Preview `FRT-RT-008` | A paused Toast parks wake once its visible motion settles. An active finite exit at the sampling cap needs review. |
 | `drawlist-focus-indicator`, clipped and offset focus | Preview `FRT-RT-009`, additional geometry cases proposed | Compare Tab-focused and resting DrawLists. Check clippings, physical signed outline offsets, and contrast against the composited backdrop. Include flush Combobox search headers, Studio scrub fields, and transformed local portals. Clear a resting shadow that offsets the focus stroke. |
@@ -270,6 +272,10 @@ The other four craft rules listed here default to `warn`.
 | Editor and collection edit routes | Proposed | Replace external text during IME preedit and discard stale commits. Follow `<=>` or `<=>?` through every wrapper and check the write type and current receipt. Replay keyboard, pointer, and semantic edits, including Primary+Enter on multiline submit. |
 | Filtered tag removal | Proposed controller regression | Keep a selected key absent from `TagInput.items`, focus the empty editor, and press Backspace. Preserve the invisible key and keep removal available for mounted chips. The multi-combobox must choose a removable chip before submitting a write. |
 | Collection reorder and scroll feedback | Proposed | Reorder adapter keys, recycle the visible window, and check selected and active cues, stale receipts, scrollbar position, and offscreen reveal. Scroll a narrow tab strip and confirm that its indicator shares the active tab's coordinate space. |
+| Logical portal placement | App registry regression | Mount all six floating Toast placements together in LTR and RTL. Anchor the panels within a viewport stack and click an underlying control through its empty area. |
+| Short overlay bodies | App registry regression | At 320dp height and double text scale, reserve intrinsic chrome inside a bounded panel. Verify positive scroll range and visible body height for Popover, ConfirmDialog and nonpositive CommandPalette limits. |
+| Paintable optional parts | App registry regression | Compare empty and disabled Card footers and Alert or EmptyState actions. Override the populated part's background and border and inspect the emitted quad. |
+| Track and fill contrast | App registry regression | Check the resolved track outline against its panel and every progress or meter fill against the interior in all three themes. A 50% Meter fill override must cover half the content width. |
 | Diagnostic and progress text | Proposed | Keep diagnostics selectable and wrapping. Bind a progress value within the declared range and give the progress indicator a name. Inspect placeholder and selection contrast on the resolved editor fill. |
 
 Preview JSON records `warmup_frames`, `sampled_frames`, and `text_scale` in

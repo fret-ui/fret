@@ -1,14 +1,22 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-export skin OverlaySurfaceSkin {
+export enum OverlayElevation { Popup, Modal }
+
+// Safe to forward through Props that grant layout, paint and typography only.
+export(package) skin OverlaySurfaceSkin {
     bg: $AppTokens.surface.overlay
     color: $AppTokens.text.primary
     text_style: $AppTokens.font.body
     border: { width: 1px, color: $AppTokens.border.subtle }
     radius: $AppTokens.radius.md
     pad: $AppTokens.space.md
-    gap: $AppTokens.space.sm
+}
+
+export skin ElevatedSurfaceSkin(elevation: OverlayElevation = .Popup) {
+    ...OverlaySurfaceSkin
+    let depth = elevation == .Modal ? $AppTokens.shadow.lg : $AppTokens.shadow.md
+    box_shadow: { offset_y: depth * 0.4, blur: depth, color: $AppTokens.shadow.overlay }
 }
 
 export skin OverlayTitleSkin {

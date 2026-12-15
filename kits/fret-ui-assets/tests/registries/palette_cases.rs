@@ -325,29 +325,40 @@ export component Fixture() {
         store,
     );
     tester.pump(Duration::ZERO).unwrap();
-    let bounds = |node| tester.tree.visual_bounds(node).unwrap();
     let paint = registry_palette("studio", "high-contrast");
     for (key, label) in [("scrub", "ScrubNumber"), ("inspector_scrub", "Inspector")] {
         let scrub = keyed(&tester, key);
         let input = controller_part(&tester, scrub, "input");
         let fill = controller_part(&tester, scrub, "fill");
-        let frame = tester.tree.parent(input).unwrap();
-        let fill_bounds = bounds(fill);
-        let input_bounds = bounds(input);
+        let fill_bounds = tester.tree.visual_bounds(fill).unwrap();
+        let input_bounds = tester.tree.visual_bounds(input).unwrap();
         assert!(
             fill_bounds.width >= input_bounds.width,
             "{label} is not fully filled"
         );
-        let background = visual_qa::quad(&tester, bounds(frame)).0;
-        let painted_fill = visual_qa::quad(&tester, fill_bounds).0;
-        let (ink, _) = visual_qa::text_glyphs(&tester)
-            .find(|(_, glyph)| input_bounds.contains(glyph.x, glyph.y))
-            .expect("visible number");
-        assert_eq!(ink, Color::WHITE);
-        assert_eq!(painted_fill, paint("$scrub.fill"));
-        let painted_background = composite_over(painted_fill, background);
-        let contrast = contrast_over(ink, painted_background);
-        assert!(contrast >= 7.0, "{label}: {contrast:.2}:1 at full fill");
+        assert_eq!(fill_bounds.height, 2.0);
+        assert_eq!(
+            fill_bounds.y + fill_bounds.height,
+            input_bounds.y + input_bounds.height
+        );
+        for (dragging, surface) in [(false, "$surface.input"), (true, "$scrub.fill")] {
+            tester
+                .tree
+                .set_pseudo_state(input, fret_core::PseudoState::DRAGGING, dragging);
+            tester.pump(Duration::ZERO).unwrap();
+            let background = visual_qa::quad(&tester, input_bounds).0;
+            let range = visual_qa::quad(&tester, fill_bounds).0;
+            assert_eq!(background, paint(surface));
+            assert_eq!(range, paint("$scrub.range"));
+            assert!(contrast_over(range, background) >= 3.0);
+            let (ink, glyph) = visual_qa::text_glyphs(&tester)
+                .find(|(_, glyph)| input_bounds.contains(glyph.x, glyph.y))
+                .expect("visible number");
+            assert!(glyph.y < fill_bounds.y);
+            assert_eq!(ink, Color::WHITE);
+            let contrast = contrast_over(ink, background);
+            assert!(contrast >= 7.0, "{label}: {contrast:.2}:1 at full fill");
+        }
     }
 }
 
