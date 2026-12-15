@@ -20,6 +20,8 @@ struct RenameRequest {
 
 action editor_context(String) = "editor.context"
 
+action delete_selection(List<RowKey>) = "editor.delete"
+
 action commit_rename(RenameRequest) = "editor.outliner_commit"
 
 action visibility(String) = "editor.outliner_eye"
@@ -63,11 +65,13 @@ export component EditorOutliner() {
     out match_color: Color = $StudioTokens.accent.primary
 
     Outline {
+        on delete(keys) => emit delete_selection(keys)
         on rename(key, label) => emit commit_rename({ key: key, label: label })
     }
 }
 
 component Outline() wraps headless::TreeView {
+    event delete(keys: List<RowKey>)
     event rename(key: RowKey, label: String)
 
     col(

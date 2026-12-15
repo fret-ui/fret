@@ -14,6 +14,7 @@ mod readback;
 pub mod renderer;
 mod sprite;
 pub mod staging;
+pub mod studio_materials;
 mod submission;
 #[cfg(feature = "vello")]
 pub mod vello_layer;

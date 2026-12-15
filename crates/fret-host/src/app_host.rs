@@ -61,6 +61,14 @@ pub(crate) type ActionHandler = Box<dyn FnMut(&mut ActionContext<'_>, &Published
 pub struct AppHost {
     config: HostConfig,
     primary: Box<HostedSurface>,
+    #[cfg(feature = "backend-wgpu")]
+    gpu: Option<crate::session::SharedGpuConfig>,
+    dock: Option<dockspace::DockLayout>,
+    tabs: Vec<(
+        SurfaceId,
+        Box<HostedSurface>,
+        fret_core::behaviors::KeepLifecycle,
+    )>,
     fonts: FontPolicy,
     driver: crate::HostSessionDriver,
     on_action: Option<ActionHandler>,
@@ -83,12 +91,37 @@ impl AppHost {
         Self {
             config,
             primary: primary.into(),
+            #[cfg(feature = "backend-wgpu")]
+            gpu: None,
+            dock: None,
+            tabs: Vec::new(),
             fonts: FontPolicy::default(),
             driver: Default::default(),
             on_action: None,
             #[cfg(feature = "backend-wgpu")]
             slots: RenderSlots::default(),
         }
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    pub fn with_gpu(mut self, gpu: crate::session::SharedGpuConfig) -> Self {
+        self.gpu = Some(gpu);
+        self
+    }
+
+    pub fn with_dockspace(mut self, layout: dockspace::DockLayout) -> Self {
+        self.dock = Some(layout);
+        self
+    }
+
+    pub fn with_tab(
+        mut self,
+        id: SurfaceId,
+        ui: impl Into<Box<HostedSurface>>,
+        lifecycle: fret_core::behaviors::KeepLifecycle,
+    ) -> Self {
+        self.tabs.push((id, ui.into(), lifecycle));
+        self
     }
 
     pub fn with_fonts(mut self, policy: FontPolicy) -> Self {
@@ -141,18 +174,34 @@ impl AppHost {
 
     /// Runs with an application-provided model, or `()` for a closure-only application.
     pub fn run(self, app: impl HostApp + 'static) -> Result<(), HostError> {
-        self.into_session().run(app)
+        self.into_session()?.run(app)
     }
 
-    fn into_session(self) -> HostSession {
+    pub fn into_session(self) -> Result<HostSession, HostError> {
+        #[cfg(feature = "backend-wgpu")]
+        let mut shell = match self.gpu {
+            Some(gpu) => {
+                HostSession::with_gpu_and_fonts(self.config, self.primary, gpu, self.fonts)?
+            }
+            None => HostSession::new_with_fonts(self.config, self.primary, self.fonts),
+        };
+        #[cfg(not(feature = "backend-wgpu"))]
         let mut shell = HostSession::new_with_fonts(self.config, self.primary, self.fonts);
+        for (id, ui, lifecycle) in self.tabs {
+            if !shell.add_tab(id, ui, lifecycle) {
+                return Err(HostError::Dock);
+            }
+        }
+        if let Some(layout) = self.dock {
+            shell.set_dockspace(layout)?;
+        }
         shell.install_app_hooks(
             self.driver,
             self.on_action,
             #[cfg(feature = "backend-wgpu")]
             self.slots,
         );
-        shell
+        Ok(shell)
     }
 }
 
@@ -185,7 +234,7 @@ mod tests {
         #[cfg(feature = "backend-wgpu")]
         let builder = builder.bind_render_slot("viewport", |_, _| {});
 
-        let mut host = builder.into_session();
+        let mut host = builder.into_session().unwrap();
         assert_eq!(
             host.text_cache_mut().has_fonts(),
             cfg!(feature = "bundled-fonts")

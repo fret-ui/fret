@@ -824,6 +824,10 @@ impl<A: HostApp> Driver<A> {
         else {
             return false;
         };
+        if only.is_none() || only.is_some_and(|(_, p)| p == PointerId::Mouse) {
+            dock.titles.hover = None;
+            dock.titles.pressed = None;
+        }
         let matching_presses: Vec<_> = dock
             .dock_presses
             .iter()
@@ -841,8 +845,8 @@ impl<A: HostApp> Driver<A> {
         let cancelled = ((has_gesture || has_popup)
             && dock.input.cancel(&mut dock.dock, &mut dock.chrome))
             || cancelled_middle;
-        if !dock.chrome.has_open_popup() {
-            dock.popup_highlight = None;
+        if has_popup && !dock.chrome.has_open_popup() {
+            dock.dismiss_overflow();
         }
         for &source in &matching_presses {
             dock.swallowed_release.insert(source);
@@ -1453,6 +1457,25 @@ impl<A: HostApp> Driver<A> {
             && matches!(phase, Mouse::Move(_) | Mouse::Down(_) | Mouse::Up(_))
         {
             let frame = dock.presented.as_ref()?;
+            let hover = match position.and_then(|pos| frame.surface.hit_test(pos)) {
+                Some(SurfaceHit::TabStrip { tabs_node, hit, .. })
+                    if route == PointerRoute::Dock =>
+                {
+                    Some((tabs_node, hit))
+                }
+                _ => None,
+            };
+            outcome.repaint |= dock.titles.hover != hover;
+            dock.titles.hover = hover;
+            if matches!(phase, Mouse::Down(_) | Mouse::Up(_)) {
+                dock.titles.pressed = if matches!(phase, Mouse::Down(_)) {
+                    hover
+                } else {
+                    None
+                };
+                dock.titles.focus = None;
+                outcome.repaint = true;
+            }
             let cursor = match route {
                 PointerRoute::Dock if dock_press && !ending => window.dock_cursor,
                 PointerRoute::Dock
@@ -3687,65 +3710,28 @@ impl<A: HostApp> Driver<A> {
             .and_then(|key| members.iter().position(|member| member.key == key))
             .or_else(|| members.iter().position(|member| member.selected))
             .unwrap_or(0);
-        match stroke.key {
+        // Navigation previews a row without changing the document or stealing pane focus.
+        let index = match stroke.key {
             fret_core::KeyCode::Arrow(fret_core::NavDirection::Down) => {
-                let next = (current_idx + 1) % members.len();
-                dock.popup_highlight = Some(members[next].key);
-                let _ = dock.dock.select_tab(tabs_node, members[next].key);
-                if let Some(strip) = dock
-                    .presented
-                    .as_ref()
-                    .and_then(|frame| frame.surface.strip(tabs_node))
-                {
-                    dock.chrome
-                        .ensure_tab_visible(tabs_node, members[next].key, strip);
-                }
-                self.request_dock_redraw();
-                true
+                Some((current_idx + 1) % members.len())
             }
             fret_core::KeyCode::Arrow(fret_core::NavDirection::Up) => {
-                let prev = (current_idx + members.len() - 1) % members.len();
-                dock.popup_highlight = Some(members[prev].key);
-                let _ = dock.dock.select_tab(tabs_node, members[prev].key);
-                if let Some(strip) = dock
-                    .presented
-                    .as_ref()
-                    .and_then(|frame| frame.surface.strip(tabs_node))
-                {
-                    dock.chrome
-                        .ensure_tab_visible(tabs_node, members[prev].key, strip);
-                }
-                self.request_dock_redraw();
-                true
+                Some((current_idx + members.len() - 1) % members.len())
             }
-            fret_core::KeyCode::Home => {
-                let key = members[0].key;
-                dock.popup_highlight = Some(key);
-                let _ = dock.dock.select_tab(tabs_node, key);
-                if let Some(strip) = dock
-                    .presented
-                    .as_ref()
-                    .and_then(|frame| frame.surface.strip(tabs_node))
-                {
-                    dock.chrome.ensure_tab_visible(tabs_node, key, strip);
-                }
-                self.request_dock_redraw();
-                true
-            }
-            fret_core::KeyCode::End => {
-                let key = members[members.len() - 1].key;
-                dock.popup_highlight = Some(key);
-                let _ = dock.dock.select_tab(tabs_node, key);
-                if let Some(strip) = dock
-                    .presented
-                    .as_ref()
-                    .and_then(|frame| frame.surface.strip(tabs_node))
-                {
-                    dock.chrome.ensure_tab_visible(tabs_node, key, strip);
-                }
-                self.request_dock_redraw();
-                true
-            }
+            fret_core::KeyCode::Home => Some(0),
+            fret_core::KeyCode::End => Some(members.len() - 1),
+            _ => None,
+        };
+        if let Some(index) = index {
+            dock.popup_highlight = Some(members[index].key);
+            dock.titles.focus = Some((
+                tabs_node,
+                fret_dockspace::dockspace_chrome::TabStripHit::OverflowMenu,
+            ));
+            self.request_dock_redraw();
+            return true;
+        }
+        match stroke.key {
             fret_core::KeyCode::Enter
             | fret_core::KeyCode::NumpadEnter
             | fret_core::KeyCode::Space => {
@@ -3760,12 +3746,15 @@ impl<A: HostApp> Driver<A> {
                 }
                 dock.chrome.close_popup();
                 dock.popup_highlight = None;
+                dock.titles.focus = Some((
+                    tabs_node,
+                    fret_dockspace::dockspace_chrome::TabStripHit::TabBody(key),
+                ));
                 self.finish_dock_tab_activation(event_loop, key);
                 true
             }
             fret_core::KeyCode::Escape => {
-                dock.chrome.close_popup();
-                dock.popup_highlight = None;
+                dock.dismiss_overflow();
                 self.request_dock_redraw();
                 true
             }
@@ -3840,6 +3829,10 @@ impl<A: HostApp> Driver<A> {
         if let Some(strip) = frame.surface.strip(tabs_node) {
             dock.chrome.ensure_tab_visible(tabs_node, next_key, strip);
         }
+        dock.titles.focus = Some((
+            tabs_node,
+            fret_dockspace::dockspace_chrome::TabStripHit::TabBody(next_key),
+        ));
         self.finish_dock_tab_activation(event_loop, next_key);
         true
     }

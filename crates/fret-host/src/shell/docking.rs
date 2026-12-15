@@ -3,23 +3,25 @@ use std::{
     time::Instant,
 };
 
-#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 use dockspace::LayoutDirection;
 use dockspace::{
     CloseOutcome, ClosePolicy, CloseRequestId, CloseResolution, CloseScope, DockDocument,
-    DockLayout, DockNode, DockPolicy, DockRoot, Dockspace, DragSource, DropZone, ExternalKey,
-    ItemId, ItemKeyMap, LogicalPoint, LogicalRect, LogicalSize, RootId, SurfaceId as DockSurfaceId,
-    TabDecl, TabKey, UnknownKeyPolicy,
+    DockLayout, DockNode, DockPolicy, Dockspace, DragSource, DropZone, ExternalKey, ItemId,
+    ItemKeyMap, LogicalPoint, LogicalRect, LogicalSize, SurfaceId as DockSurfaceId, TabDecl,
+    TabKey, UnknownKeyPolicy,
 };
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 use fret_core::text::ResolvedTextStyle;
 use fret_core::{PointerButton, PointerId, input::InputDeviceId, text::TextLayoutCache};
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+use fret_dockspace::TabLabelMeasurer;
+use fret_dockspace::TabTextNodes;
 use fret_dockspace::{
     DockChromeState, DockInputController, PaneCapture, PanePlacement, SolvedSurface, StaticMetrics,
 };
-#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
-use fret_dockspace::{TabLabelMeasurer, TabTextNodes};
+use fret_render::Color;
 use fret_render::{DrawList, SurfaceMapping};
+use winit::window::Theme;
 
 use super::{
     CloseDecision, HostApp, HostError, HostSession, HostWindowId, SurfaceId, Surfaces,
@@ -61,6 +63,210 @@ impl DockPaneCapture {
             PointerButton::Middle => self.middle = pressed,
             _ => {}
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct DockChromeTheme {
+    pub hover: Color,
+    pub pressed: Color,
+    pub focus: Color,
+    pub chrome: Color,
+    pub selected: Color,
+    pub ink: Color,
+    pub preview: Color,
+    pub preview_border: Color,
+    pub guide_fill: Color,
+    pub guide_border: Color,
+    pub guide_active_fill: Color,
+    pub guide_active_border: Color,
+    pub guide_cue: Color,
+    pub guide_active_cue: Color,
+    pub guide_shadow: Color,
+}
+
+impl DockChromeTheme {
+    pub fn from_system(theme: Option<Theme>, high_contrast: bool) -> Self {
+        Self::from_environment(theme, high_contrast)
+    }
+    pub fn from_environment(theme: Option<Theme>, high_contrast: bool) -> Self {
+        match (theme, high_contrast) {
+            (Some(Theme::Light), false) => Self::light(),
+            (Some(Theme::Light), true) => Self::high_contrast_light(),
+            (_, true) => Self::high_contrast_dark(),
+            (_, false) => Self::dark(),
+        }
+    }
+
+    pub fn dark() -> Self {
+        Self {
+            hover: Color::from_srgb8(68, 80, 98, 255),
+            pressed: Color::from_srgb8(36, 54, 95, 255),
+            focus: Color::from_srgb8(96, 165, 250, 255),
+            chrome: Color::from_linear(0.035, 0.043, 0.053, 1.0),
+            selected: Color::from_linear(0.069, 0.091, 0.116, 1.0),
+            ink: Color::from_linear(0.88, 0.91, 0.94, 1.0),
+            preview: Color::from_linear(0.065, 0.28, 0.66, 0.35),
+            preview_border: Color::from_srgb8(96, 165, 250, 220),
+            guide_fill: Color::from_srgb8(34, 38, 46, 236),
+            guide_border: Color::from_srgb8(130, 146, 170, 225),
+            guide_active_fill: Color::from_srgb8(44, 114, 214, 245),
+            guide_active_border: Color::from_srgb8(191, 219, 254, 255),
+            guide_cue: Color::from_srgb8(216, 226, 240, 240),
+            guide_active_cue: Color::from_srgb8(255, 255, 255, 255),
+            guide_shadow: Color::from_srgb8(0, 0, 0, 72),
+        }
+    }
+
+    pub fn light() -> Self {
+        Self {
+            hover: Color::from_srgb8(204, 218, 242, 255),
+            pressed: Color::from_srgb8(174, 200, 235, 255),
+            focus: Color::from_srgb8(25, 74, 167, 255),
+            chrome: Color::from_srgb8(223, 223, 227, 255),
+            selected: Color::from_srgb8(244, 244, 246, 255),
+            ink: Color::from_srgb8(27, 27, 30, 255),
+            preview: Color::from_srgb8(37, 99, 209, 64),
+            preview_border: Color::from_srgb8(37, 99, 209, 220),
+            guide_fill: Color::from_srgb8(248, 249, 252, 242),
+            guide_border: Color::from_srgb8(120, 128, 142, 230),
+            guide_active_fill: Color::from_srgb8(37, 99, 209, 242),
+            guide_active_border: Color::from_srgb8(25, 74, 167, 255),
+            guide_cue: Color::from_srgb8(54, 62, 74, 240),
+            guide_active_cue: Color::from_srgb8(255, 255, 255, 255),
+            guide_shadow: Color::from_srgb8(9, 9, 11, 56),
+        }
+    }
+
+    fn high_contrast_dark() -> Self {
+        Self {
+            hover: Color::from_srgb8(60, 60, 60, 255),
+            pressed: Color::from_srgb8(0, 95, 180, 255),
+            focus: Color::from_srgb8(255, 255, 255, 255),
+            chrome: Color::from_srgb8(0, 0, 0, 255),
+            selected: Color::from_srgb8(24, 24, 30, 255),
+            ink: Color::from_srgb8(255, 255, 255, 255),
+            preview: Color::from_srgb8(56, 189, 248, 96),
+            preview_border: Color::from_srgb8(255, 255, 255, 255),
+            guide_fill: Color::from_srgb8(12, 12, 16, 250),
+            guide_border: Color::from_srgb8(255, 255, 255, 255),
+            guide_active_fill: Color::from_srgb8(0, 122, 255, 255),
+            guide_active_border: Color::from_srgb8(255, 255, 255, 255),
+            guide_cue: Color::from_srgb8(255, 255, 255, 255),
+            guide_active_cue: Color::from_srgb8(255, 255, 255, 255),
+            guide_shadow: Color::from_srgb8(0, 0, 0, 120),
+        }
+    }
+
+    fn high_contrast_light() -> Self {
+        Self {
+            hover: Color::from_srgb8(215, 229, 252, 255),
+            pressed: Color::from_srgb8(155, 195, 255, 255),
+            focus: Color::from_srgb8(0, 0, 0, 255),
+            chrome: Color::from_srgb8(255, 255, 255, 255),
+            selected: Color::from_srgb8(232, 236, 242, 255),
+            ink: Color::from_srgb8(0, 0, 0, 255),
+            preview: Color::from_srgb8(0, 59, 153, 72),
+            preview_border: Color::from_srgb8(0, 0, 0, 255),
+            guide_fill: Color::from_srgb8(255, 255, 255, 250),
+            guide_border: Color::from_srgb8(0, 0, 0, 255),
+            guide_active_fill: Color::from_srgb8(0, 59, 153, 255),
+            guide_active_border: Color::from_srgb8(0, 0, 0, 255),
+            guide_cue: Color::from_srgb8(0, 0, 0, 255),
+            guide_active_cue: Color::from_srgb8(255, 255, 255, 255),
+            guide_shadow: Color::from_srgb8(0, 0, 0, 72),
+        }
+    }
+}
+
+impl Default for DockChromeTheme {
+    fn default() -> Self {
+        Self::dark()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct DockMetrics {
+    pub direction: LayoutDirection,
+    /// Unscaled root em size in logical pixels.
+    pub root_font_size: f32,
+    pub font_scale: f32,
+    pub header_height: f64,
+}
+impl Default for DockMetrics {
+    fn default() -> Self {
+        Self {
+            direction: LayoutDirection::Ltr,
+            root_font_size: 16.,
+            font_scale: 1.,
+            header_height: 32.,
+        }
+    }
+}
+impl DockMetrics {
+    pub fn dark() -> Self {
+        Self::default()
+    }
+    pub fn light() -> Self {
+        Self::default()
+    }
+    pub fn from_system(environment: &super::HostEnvironment, direction: LayoutDirection) -> Self {
+        Self {
+            direction,
+            font_scale: environment.text_scale_factor,
+            ..Self::default()
+        }
+    }
+    pub(super) fn factor(self) -> f32 {
+        (self.root_font_size / 16. * self.font_scale).clamp(0.5, 8.)
+    }
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    pub(super) fn style(self) -> ResolvedTextStyle<'static> {
+        static STYLE: std::sync::LazyLock<fret_core::text::TextStyle> =
+            std::sync::LazyLock::new(Default::default);
+        let direction = match self.direction {
+            LayoutDirection::Ltr => fret_core::layout::Direction::Ltr,
+            LayoutDirection::Rtl => fret_core::layout::Direction::Rtl,
+        };
+        ResolvedTextStyle {
+            font_size: 13. * self.factor(),
+            ..STYLE.resolve(direction, None, 16. * self.factor())
+        }
+    }
+}
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum UnknownPanePolicy {
+    Reject,
+    #[default]
+    PruneAndReport,
+}
+
+type ChromeHit = (
+    dockspace::NodeId,
+    fret_dockspace::dockspace_chrome::TabStripHit,
+);
+#[derive(Default)]
+pub(super) struct DockTitles {
+    pub(super) nodes: TabTextNodes,
+    pub(super) metrics: DockMetrics,
+    pub(super) theme: Option<DockChromeTheme>,
+    pub(super) hover: Option<ChromeHit>,
+    pub(super) pressed: Option<ChromeHit>,
+    pub(super) focus: Option<ChromeHit>,
+    pub(super) popup: Option<dockspace::NodeId>,
+    pub(super) highlight: Option<TabKey>,
+}
+impl std::ops::Deref for DockTitles {
+    type Target = TabTextNodes;
+    fn deref(&self) -> &Self::Target {
+        &self.nodes
+    }
+}
+impl std::ops::DerefMut for DockTitles {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.nodes
     }
 }
 
@@ -113,8 +319,8 @@ pub(super) struct DockContainer {
     pub(super) list: DrawList,
     #[cfg(feature = "backend-cpu")]
     pub(super) cpu_damage: super::driver::dock_damage::DockDamage,
-    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
-    pub(super) titles: TabTextNodes,
+    pub(super) titles: DockTitles,
+    metrics: DockMetrics,
     pub(super) swallowed_release: HashSet<DockContact>,
     pub(super) hovered: HashMap<DockContact, ItemId>,
     pub(super) captures: HashMap<DockContact, DockPaneCapture>,
@@ -185,8 +391,8 @@ impl DockContainer {
             list: DrawList::new(),
             #[cfg(feature = "backend-cpu")]
             cpu_damage: Default::default(),
-            #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
-            titles: TabTextNodes::new(),
+            titles: DockTitles::default(),
+            metrics: DockMetrics::default(),
             swallowed_release: HashSet::new(),
             hovered: HashMap::new(),
             captures: HashMap::new(),
@@ -206,6 +412,23 @@ impl DockContainer {
             #[cfg(feature = "backend-wgpu")]
             slot_placements: Vec::new(),
         })
+    }
+
+    pub(super) fn dismiss_overflow(&mut self) {
+        self.chrome.close_popup();
+        self.popup_highlight = None;
+        self.titles.popup = None;
+        self.titles.highlight = None;
+        // Keyboard preview never moved the pane focus or the active selection.
+        if matches!(
+            self.titles.focus,
+            Some((
+                _,
+                fret_dockspace::dockspace_chrome::TabStripHit::OverflowMenu
+            ))
+        ) {
+            self.titles.focus = None;
+        }
     }
 
     pub(super) fn has_active_manipulation(&self) -> bool {
@@ -386,29 +609,35 @@ impl DockContainer {
 
     pub(super) fn show(&mut self, surface: SurfaceId) -> Result<(), HostError> {
         let item = self.bound_item(surface).ok_or(HostError::Dock)?;
+        let mut staged = self.dock.clone();
         if self.is_item_open(item) {
-            let _ = self.dock.set_item_visibility(item, true)?;
-            let _ = self.dock.activate_item(item)?;
-            self.pending_focus = Some(item);
-            self.pending_reveal = Some(item);
-            return Ok(());
-        }
-        if let Some(anchor) = self.main_anchor_node(None) {
-            self.dock.add_item(item, anchor, DropZone::Center, None)?;
+            staged.set_item_visibility(item, true)?;
         } else {
-            let mut layout = self.dock.to_layout();
-            let surf = layout
-                .surfaces
-                .iter_mut()
-                .find(|s| s.id == DOCK_SURFACE)
-                .ok_or(HostError::Dock)?;
-            surf.main = Some(DockRoot::new(
-                RootId::const_new::<1>(),
-                DockNode::tabs([item]),
-            ));
-            self.dock.reset_layout(layout)?;
+            Self::insert_main(&mut staged, item, self.main_anchor_node(None))?;
         }
-        let _ = self.dock.activate_item(item);
+        self.commit_activation(staged, item)
+    }
+
+    fn insert_main(
+        staged: &mut Dockspace,
+        item: ItemId,
+        anchor: Option<dockspace::NodeId>,
+    ) -> Result<(), HostError> {
+        if let Some(anchor) = anchor {
+            staged.add_item(item, anchor, DropZone::Center, None)?;
+        } else {
+            // The engine allocates an unused root across main, edge and floating trees.
+            staged.add_item_to_empty_surface(item, DOCK_SURFACE)?;
+        }
+        Ok(())
+    }
+
+    fn commit_activation(&mut self, mut staged: Dockspace, item: ItemId) -> Result<(), HostError> {
+        staged.activate_item(item)?;
+        staged.item_location(item).ok_or(HostError::Dock)?;
+        // Validate the complete root namespace before publishing any staged events.
+        Dockspace::from_layout(staged.to_layout(), staged.policy().clone())?;
+        self.dock = staged;
         self.pending_focus = Some(item);
         self.pending_reveal = Some(item);
         Ok(())
@@ -446,46 +675,31 @@ impl DockContainer {
     pub(super) fn dock_back(&mut self, surface: SurfaceId) -> Result<(), HostError> {
         let item = self.bound_item(surface).ok_or(HostError::Dock)?;
         let loc = self.dock.item_location(item).ok_or(HostError::Dock)?;
-        if loc.surface != DOCK_SURFACE {
-            if let Some(anchor) = self.main_anchor_node(None) {
-                self.dock.dock_back(loc.surface, anchor, DropZone::Center)?;
-            } else {
-                self.dock.recover_surface_to_primary(loc.surface)?;
-            }
-            self.dock.activate_item(item)?;
-            self.pending_focus = Some(item);
-            return Ok(());
-        }
-        let layout = self.dock.to_layout();
-        let dock_surf = layout
-            .surfaces
-            .iter()
-            .find(|s| s.id == DOCK_SURFACE)
-            .ok_or(HostError::Dock)?;
-        let Some(_floating) = dock_surf.floating.iter().find(|f| f.root.id == loc.root) else {
-            return Err(HostError::Dock);
-        };
+        let mut staged = self.dock.clone();
         let anchor = self.main_anchor_node(Some(item));
-        self.dock.remove_item(item)?;
-        let _ = self.dock.drain_events();
-        if let Some(node) = anchor {
-            self.dock.add_item(item, node, DropZone::Center, None)?;
+        if loc.surface != DOCK_SURFACE {
+            if let Some(anchor) = anchor {
+                staged.dock_back(loc.surface, anchor, DropZone::Center)?;
+            } else {
+                staged.recover_surface_to_primary(loc.surface)?;
+            }
         } else {
-            let mut next = self.dock.to_layout();
-            let surf = next
+            if !staged
+                .to_layout()
                 .surfaces
-                .iter_mut()
-                .find(|s| s.id == DOCK_SURFACE)
-                .ok_or(HostError::Dock)?;
-            surf.main = Some(DockRoot::new(
-                RootId::const_new::<1>(),
-                DockNode::tabs([item]),
-            ));
-            self.dock.reset_layout(next)?;
+                .iter()
+                .any(|s| s.id == DOCK_SURFACE && s.floating.iter().any(|f| f.root.id == loc.root))
+            {
+                return Err(HostError::Dock);
+            }
+            // Removal is only a staging step. Never publish a synthetic close.
+            if !staged.remove_item(item)? {
+                return Err(HostError::Dock);
+            }
+            staged.drain_events();
+            Self::insert_main(&mut staged, item, anchor)?;
         }
-        let _ = self.dock.activate_item(item);
-        self.pending_focus = Some(item);
-        Ok(())
+        self.commit_activation(staged, item)
     }
 
     pub(super) fn record_close_outcome(&mut self, outcome: CloseOutcome) {
@@ -536,20 +750,40 @@ impl DockContainer {
     ) -> Result<SolvedSurface, HostError> {
         let bounds = LogicalRect::new(0.0, 0.0, f64::from(size[0]), f64::from(size[1]))
             .map_err(|_| HostError::Dock)?;
+        let environment = app.dock_metrics().unwrap_or(self.metrics);
+        let factor = f64::from(environment.factor());
+        if !factor.is_finite() || !environment.header_height.is_finite() {
+            return Err(HostError::Dock);
+        }
+        if self.titles.metrics != environment {
+            self.titles.clear(text);
+            self.titles.metrics = environment;
+            self.chrome = DockChromeState::new();
+            let cfg = &mut self.chrome.strip_config;
+            cfg.min_tab_width *= factor;
+            cfg.max_tab_width *= factor;
+            cfg.close_button_extent *= factor;
+            cfg.overflow_button_extent *= factor;
+            self.dock.config_mut().tabs_chrome.header_height =
+                environment.header_height.max(20.) * factor;
+            self.popup_highlight = None;
+        }
+        self.titles.popup = self.chrome.open_popup_node();
+        self.titles.highlight = self.popup_highlight;
         let metrics = dock_metrics();
         for item in self.dock.all_items() {
             if self.is_primary_item(item) {
-                self.titles
-                    .set_title(item, app.pane_title(self.surface(item)).unwrap_or("Pane"));
+                let title = app.pane_title(self.surface(item)).unwrap_or("Pane");
+                self.titles.set_title(item, title);
             }
         }
         let mut measurer =
-            TabLabelMeasurer::new(text, &mut self.titles, chrome_text_style(), scale);
+            TabLabelMeasurer::new(text, &mut self.titles, environment.style(), scale);
         let mut solved = self.chrome.solve(
             &self.dock,
             DOCK_SURFACE,
             bounds,
-            LayoutDirection::Ltr,
+            environment.direction,
             &metrics,
             &mut measurer,
         )?;
@@ -569,7 +803,7 @@ impl DockContainer {
                     &self.dock,
                     DOCK_SURFACE,
                     bounds,
-                    LayoutDirection::Ltr,
+                    environment.direction,
                     &metrics,
                     &mut measurer,
                 )?;
@@ -624,17 +858,19 @@ impl DockContainer {
     }
 }
 
-#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
-pub(super) fn chrome_text_style() -> ResolvedTextStyle<'static> {
-    static STYLE: std::sync::LazyLock<fret_core::text::TextStyle> =
-        std::sync::LazyLock::new(Default::default);
-    ResolvedTextStyle {
-        font_size: 13.0,
-        ..STYLE.resolve(fret_core::layout::Direction::Ltr, None, 16.0)
-    }
-}
-
 impl HostSession {
+    /// Override chrome after installing a layout. `None` follows native theme changes.
+    pub fn set_dock_chrome(
+        &mut self,
+        theme: Option<DockChromeTheme>,
+        metrics: DockMetrics,
+    ) -> Result<(), HostError> {
+        let dock = self.dock.as_mut().ok_or(HostError::Dock)?;
+        dock.titles.theme = theme;
+        dock.metrics = metrics;
+        Ok(())
+    }
+
     /// Installs a contained docking workspace before the native event loop starts.
     /// Numeric item IDs correspond to the IDs passed to `add_tab`.
     pub fn set_dockspace(&mut self, layout: DockLayout) -> Result<(), HostError> {
@@ -665,13 +901,23 @@ impl HostSession {
         json: &[u8],
         panel_id: impl Fn(&str) -> Option<SurfaceId>,
     ) -> Result<(), HostError> {
+        self.restore_dockspace_document_with_policy(json, panel_id, UnknownPanePolicy::Reject)
+            .map(|_| ())
+    }
+
+    pub fn restore_dockspace_document_with_policy(
+        &mut self,
+        json: &[u8],
+        panel_id: impl Fn(&str) -> Option<SurfaceId>,
+        unknown: UnknownPanePolicy,
+    ) -> Result<Vec<ExternalKey>, HostError> {
         let text = std::str::from_utf8(json).map_err(|_| HostError::Dock)?;
         let document = DockDocument::from_json(text)?;
         let mut keys = ItemKeyMap::new();
         let mut recognized: HashMap<ExternalKey, SurfaceId> = HashMap::new();
         let surfaces = &self.surfaces;
         let (layout, report) =
-            document.into_layout_with_policy(&mut keys, UnknownKeyPolicy::KeepVisible, |key| {
+            document.into_layout_with_policy(&mut keys, UnknownKeyPolicy::Prune, |key| {
                 let Some(surface) =
                     panel_id(key.as_str()).filter(|surface| surfaces.contains_key(surface))
                 else {
@@ -680,7 +926,7 @@ impl HostSession {
                 recognized.insert(key.clone(), surface);
                 true
             })?;
-        if !report.unknown_keys.is_empty() {
+        if unknown == UnknownPanePolicy::Reject && !report.pruned_keys.is_empty() {
             return Err(HostError::Dock);
         }
         let bindings: HashMap<_, _> = keys
@@ -688,7 +934,8 @@ impl HostSession {
             .filter_map(|(item, key)| Some((item, *recognized.get(key)?)))
             .collect();
         let dock = Dockspace::from_layout(layout, policy())?;
-        self.install_dock(DockContainer::new(dock, Some(keys), bindings)?)
+        self.install_dock(DockContainer::new(dock, Some(keys), bindings)?)?;
+        Ok(report.pruned_keys)
     }
 
     fn install_dock(&mut self, dock: DockContainer) -> Result<(), HostError> {
@@ -1169,5 +1416,216 @@ impl DockAccessibility {
             });
         }
         self.projection_dirty = false;
+    }
+}
+
+#[cfg(test)]
+mod chrome_tests {
+    use super::*;
+    use dockspace::{DockRoot, DockSurface, FloatingId, FloatingSpec, RootId};
+
+    fn floats() -> DockContainer {
+        let mut surface = DockSurface::new(
+            DOCK_SURFACE,
+            DockRoot::new(
+                RootId::const_new::<3>(),
+                DockNode::tabs([ItemId::const_new::<3>()]),
+            ),
+        );
+        surface.main = None;
+        for id in [1, 2] {
+            surface.floating.push(FloatingSpec::new(
+                FloatingId::try_new(id).unwrap(),
+                DockRoot::new(
+                    RootId::try_new(id).unwrap(),
+                    DockNode::pane(ItemId::try_new(id).unwrap()),
+                ),
+                LogicalRect::new(0., 0., 300., 200.).unwrap(),
+            ));
+        }
+        DockContainer::new(
+            Dockspace::from_layout(DockLayout::new([surface]).unwrap(), policy()).unwrap(),
+            None,
+            HashMap::new(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn no_main_show_and_dock_back_allocate_around_floats_and_reject_atomically() {
+        let mut dock = floats();
+        dock.show(SurfaceId(3)).unwrap();
+        let layout = dock.dock.to_layout();
+        let main = layout.surfaces[0].main.as_ref().unwrap();
+        assert!(![1, 2].contains(&main.id.get()));
+        assert_eq!(layout.surfaces[0].floating.len(), 2);
+        let mut dock = floats();
+        dock.dock_back(SurfaceId(2)).unwrap();
+        let layout = dock.dock.to_layout();
+        assert_eq!(layout.surfaces[0].floating.len(), 1);
+        assert_ne!(layout.surfaces[0].main.as_ref().unwrap().id.get(), 1);
+        let before = format!("{:?}", dock.dock);
+        let focus = (dock.pending_focus, dock.pending_reveal);
+        assert!(dock.dock_back(SurfaceId(2)).is_err());
+        assert_eq!(format!("{:?}", dock.dock), before);
+        assert_eq!(focus, (dock.pending_focus, dock.pending_reveal));
+        dock.dock_back(SurfaceId(1)).unwrap();
+        assert!(dock.dock.to_layout().surfaces[0].floating.is_empty());
+    }
+
+    #[test]
+    fn unknown_plugin_prunes_and_reports_without_losing_the_scene() {
+        use super::super::HostedSurface;
+        use fret_core::{NodeKind, NodeStyle, UiTree, behaviors::KeepLifecycle};
+        let pane = || {
+            let mut tree = UiTree::new();
+            let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+            HostedSurface::new(tree, Default::default(), Default::default(), root)
+        };
+        let mut session =
+            HostSession::new_with_fonts(Default::default(), pane(), crate::FontPolicy::BundledOnly);
+        assert!(session.add_tab(SurfaceId(2), pane(), KeepLifecycle::Keep));
+        let mut keys = ItemKeyMap::new();
+        let scene = keys.ensure_item("scene");
+        let plugin = keys.ensure_item("plugin");
+        session
+            .set_dockspace_document(
+                DockLayout::single(DockNode::tabs([scene, plugin]).with_selected(1)),
+                keys,
+                [(scene, SurfaceId::ROOT), (plugin, SurfaceId(2))],
+            )
+            .unwrap();
+        let before = session.snapshot_workspace().unwrap();
+        let lookup = |name: &str| (name == "scene").then_some(SurfaceId::ROOT);
+        assert!(session.restore_dockspace_document(&before, lookup).is_err());
+        assert_eq!(session.snapshot_workspace().unwrap(), before);
+        let skipped = session
+            .restore_dockspace_document_with_policy(
+                &before,
+                lookup,
+                UnknownPanePolicy::PruneAndReport,
+            )
+            .unwrap();
+        assert_eq!(
+            skipped.iter().map(ExternalKey::as_str).collect::<Vec<_>>(),
+            ["plugin"]
+        );
+        assert_eq!(
+            session.dock.as_ref().unwrap().open_surfaces(),
+            [SurfaceId::ROOT]
+        );
+    }
+
+    #[test]
+    fn escape_discards_the_highlight_without_changing_the_active_tab_or_pane_focus() {
+        let ids = [
+            ItemId::const_new::<1>(),
+            ItemId::const_new::<2>(),
+            ItemId::const_new::<3>(),
+        ];
+        let mut dock = DockContainer::new(
+            Dockspace::from_layout(DockLayout::single(DockNode::tabs(ids)), policy()).unwrap(),
+            None,
+            HashMap::new(),
+        )
+        .unwrap();
+        let node = dock.dock.item_location(ids[0]).unwrap().node;
+        dock.pending_focus = Some(ids[0]);
+        let before = dock.dock.to_layout();
+        dock.chrome
+            .open_popup(node, LogicalRect::new(0., 0., 32., 32.).unwrap());
+        dock.popup_highlight = Some(TabKey::Item(ids[2]));
+        dock.titles.focus = Some((
+            node,
+            fret_dockspace::dockspace_chrome::TabStripHit::OverflowMenu,
+        ));
+        dock.dismiss_overflow();
+        assert_eq!(before, dock.dock.to_layout());
+        assert_eq!(dock.pending_focus, Some(ids[0]));
+        assert!(!dock.chrome.has_open_popup());
+        assert_eq!(dock.popup_highlight, None);
+        assert_eq!(dock.titles.focus, None);
+    }
+
+    #[test]
+    fn chrome_scales_mirrors_and_retains_full_cjk_titles() {
+        struct App(DockMetrics);
+        const TITLE: &str = "很长的工作区标题和详细的场景属性编辑器 · Scene";
+        impl HostApp for App {
+            fn pane_title(&self, _: SurfaceId) -> Option<&str> {
+                Some(TITLE)
+            }
+            fn dock_metrics(&self) -> Option<DockMetrics> {
+                Some(self.0)
+            }
+        }
+        let ids = [ItemId::const_new::<1>(), ItemId::const_new::<2>()];
+        let mut dock = DockContainer::new(
+            Dockspace::from_layout(DockLayout::single(DockNode::tabs(ids)), policy()).unwrap(),
+            None,
+            HashMap::new(),
+        )
+        .unwrap();
+        let mut text = TextLayoutCache::new();
+        for direction in [LayoutDirection::Ltr, LayoutDirection::Rtl] {
+            for font_scale in [1., 1.5, 2.] {
+                let mut app = App(DockMetrics {
+                    direction,
+                    font_scale,
+                    ..Default::default()
+                });
+                let frame = dock.prepare(&app, &mut text, [1000., 500.], 1.).unwrap();
+                let tabs = frame.layout().all_tabs().next().unwrap();
+                let strip = frame.strip(tabs.node).unwrap();
+                assert_eq!(strip.direction, direction);
+                assert_eq!(strip.header_bounds.height(), 32. * f64::from(font_scale));
+                assert_eq!(
+                    strip.tabs[0].full_bounds.x() < strip.tabs[1].full_bounds.x(),
+                    direction == LayoutDirection::Ltr
+                );
+                assert_eq!(dock.titles.title(&tabs.members[0]), TITLE);
+                assert_eq!(dock.titles.metrics.style().font_size, 13. * font_scale);
+                let mapping = super::super::SurfaceCoordinates::new([1000, 500], 1., 1.).mapping();
+                dock.a11y.set_active(true);
+                let mut labels = Vec::new();
+                dock.a11y.publish_with_chrome(
+                    (
+                        &[],
+                        Some(DockA11yChrome {
+                            surface: &frame,
+                            dock: &dock.dock,
+                            bindings: &dock.bindings,
+                        }),
+                        |_| true,
+                    ),
+                    None,
+                    mapping,
+                    (&mut Surfaces::default(), &mut text, &mut app),
+                    Instant::now(),
+                    |update| {
+                        labels.extend(
+                            update
+                                .nodes
+                                .into_iter()
+                                .filter(|(_, node)| node.role() == accesskit::Role::Tab)
+                                .map(|(_, node)| {
+                                    (node.label().unwrap().to_owned(), node.bounds().unwrap())
+                                }),
+                        );
+                    },
+                );
+                assert_eq!(labels.len(), 2);
+                for ((label, bounds), tab) in labels.iter().zip(&strip.tabs) {
+                    assert_eq!(label, TITLE);
+                    assert_eq!(*bounds, dock_rect(tab.visible_bounds, mapping));
+                }
+                for tab in &strip.tabs {
+                    let close = tab.close_bounds.unwrap();
+                    assert!(
+                        matches!(frame.hit_test(close.center()),Some(fret_dockspace::SurfaceHit::TabStrip{hit:fret_dockspace::dockspace_chrome::TabStripHit::TabClose(key),..}) if key==tab.key)
+                    );
+                }
+            }
+        }
     }
 }

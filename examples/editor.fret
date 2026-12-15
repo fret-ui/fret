@@ -58,6 +58,10 @@ action editor_palette_open() = "editor.palette_open"
 
 action editor_preview_window() = "editor.preview_window"
 
+action editor_save() = "editor.mark_saved"
+
+action editor_devtools() = "editor.visual_inspector"
+
 action editor_redo() = "editor.redo"
 
 action editor_row_mode() = "editor.row_mode"
@@ -145,6 +149,9 @@ const editor_snap_tool_key: RowKey = 1u64
 
 keymap {
     @shortcut("Primary+Z", editor_undo)
+    @shortcut("Primary+Y", editor_redo)
+    @shortcut("Primary+S", editor_save)
+    @shortcut("F12", editor_devtools)
     @shortcut("Primary+Shift+Z", editor_redo)
     @shortcut("Primary+Shift+P", editor_palette_open, allow_in_text_input: true)
 }
@@ -236,7 +243,7 @@ export component EditorWorkspace() {
                 value <=> editor_left_ratio,
                 reset_ratio: 0.2,
                 min_first: 152,
-                min_second: 522,
+                min_second: 528,
                 label: "Resize Outliner",
             ) {
                 fill first {

@@ -417,16 +417,51 @@ impl Hierarchy {
         Ok(changed)
     }
 
-    pub fn delete(&mut self, ui: &mut HostedSurface, keys: &[UiValue]) -> Result<Vec<RowKey>> {
-        let removed = self
-            .model
-            .remove_many(keys.iter().filter_map(RowKey::from_value));
-        self.replace_rows(&mut ui.tree, &mut ui.store)?;
-        let _ = ui
-            .store
-            .set(self.selection_path, UiValue::List(Default::default()));
-        self.flush(&mut ui.tree, &mut ui.store)?;
-        Ok(removed)
+    pub fn delete(&mut self, ui: &mut HostedSurface, keys: &[UiValue]) -> Result<DeletedRows> {
+        let mut pending: Vec<_> = keys.iter().filter_map(RowKey::from_value).collect();
+        let mut seen = HashSet::new();
+        let mut rows = Vec::new();
+        while let Some(key) = pending.pop() {
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            let Some(row) = self.model.row(&key) else {
+                continue;
+            };
+            rows.push((
+                row.clone(),
+                self.model
+                    .placement(&key)
+                    .ok_or("Missing outliner placement")?,
+            ));
+            if let Some(children) = self.model.children(Some(&key)) {
+                pending.extend_from_slice(children);
+            }
+        }
+        rows.sort_by_key(|(_, place)| place.index);
+        let edit = DeletedRows(rows);
+        self.replay_delete(ui, &edit, true)?;
+        Ok(edit)
+    }
+
+    pub fn replay_delete(
+        &mut self,
+        ui: &mut HostedSurface,
+        edit: &DeletedRows,
+        redo: bool,
+    ) -> Result<()> {
+        self.model.apply_delete(edit, redo)?;
+        if let Err(error) = self.replace_rows(&mut ui.tree, &mut ui.store) {
+            self.model.apply_delete(edit, !redo)?;
+            return Err(error);
+        }
+        if redo {
+            let _ = ui
+                .store
+                .set(self.selection_path, UiValue::List(Default::default()));
+            self.flush(&mut ui.tree, &mut ui.store)?;
+        }
+        Ok(())
     }
 
     pub fn drop(
@@ -665,6 +700,13 @@ pub(super) struct TreeReparent {
     moves: Vec<RowMove>,
 }
 
+pub(super) struct DeletedRows(Vec<(TreeRow<RowKey>, Placement)>);
+impl DeletedRows {
+    pub fn indices(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0.iter().filter_map(|(row, _)| object_index(&row.key))
+    }
+}
+
 struct TreeModel {
     rows: HashMap<RowKey, TreeRow<RowKey>>,
     children: HashMap<Option<RowKey>, Vec<RowKey>>,
@@ -704,6 +746,38 @@ impl TreeModel {
         }
         row.label = label.into();
         true
+    }
+
+    fn apply_delete(&mut self, edit: &DeletedRows, redo: bool) -> Result<()> {
+        if redo {
+            if edit
+                .0
+                .iter()
+                .any(|(row, p)| self.placement(&row.key).as_ref() != Some(p))
+            {
+                return Err("Stale delete placement".into());
+            }
+            self.remove_many(edit.0.iter().map(|(row, _)| row.key.clone()));
+        } else {
+            let mut lengths = HashMap::new();
+            for (row, p) in &edit.0 {
+                let count = lengths
+                    .entry(&p.parent)
+                    .or_insert_with(|| self.children(p.parent.as_ref()).map_or(0, <[_]>::len));
+                if self.rows.contains_key(&row.key) || p.index > *count {
+                    return Err("Stale subtree restore".into());
+                }
+                *count += 1;
+            }
+            for (row, p) in &edit.0 {
+                self.children
+                    .entry(p.parent.clone())
+                    .or_default()
+                    .insert(p.index, row.key.clone());
+                self.rows.insert(row.key.clone(), row.clone());
+            }
+        }
+        Ok(())
     }
 
     fn remove_many(&mut self, keys: impl IntoIterator<Item = RowKey>) -> Vec<RowKey> {

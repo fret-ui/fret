@@ -966,7 +966,7 @@ impl UiTree {
 
 impl EditMode {
     /// Resolves the value to apply on `Live` or `Commit` using the caller's baseline.
-    /// Integer deltas round to the nearest integer and saturate when added to an `I64`.
+    /// Integer deltas round to the nearest integer and saturate for `I64` and `U64`.
     pub fn apply_to(&self, baseline: &UiValue) -> Option<UiValue> {
         let delta = match self {
             Self::Absolute(value) => return Some(value.clone()),
@@ -1006,6 +1006,10 @@ impl EditMode {
                 Some(UiValue::I64(
                     value.clamp(i64::MIN.into(), i64::MAX.into()) as i64
                 ))
+            }
+            UiValue::U64(base) => {
+                let value = i128::from(*base).saturating_add(delta.round() as i128);
+                Some(UiValue::U64(value.clamp(0, u64::MAX.into()) as u64))
             }
             UiValue::F64(base) => {
                 let value = base + delta;
@@ -3081,4 +3085,23 @@ mod tests {
         assert!(tree.key_context(node).is_none());
         assert!(tree.input.nodes.get(node).is_none());
     }
+}
+
+#[test]
+fn relative_delta_unsigned_rounds_and_saturates_each_selected_baseline() {
+    let apply = |base, delta| EditMode::RelativeDelta(delta).apply_to(&UiValue::U64(base));
+    for (base, delta, expected) in [
+        (1, 1.5, 3),
+        (5, -1.5, 3),
+        (0, -0.5, 0),
+        (u64::MAX, f64::MAX, u64::MAX),
+        (u64::MAX, -f64::MAX, 0),
+    ] {
+        assert_eq!(apply(base, delta), Some(UiValue::U64(expected)));
+    }
+    assert_eq!(
+        [1, 13, u64::MAX].map(|base| apply(base, -2.1)),
+        [0, 11, u64::MAX - 2].map(|v| Some(UiValue::U64(v)))
+    );
+    assert_eq!(apply(0, f64::NAN), None);
 }

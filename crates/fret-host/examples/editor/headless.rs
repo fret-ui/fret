@@ -176,7 +176,7 @@ impl HeadlessEditor {
             .ok_or("Missing palette panel")?;
         for (trigger, layer, name) in [
             (
-                find(scene, "tint-swatch")?,
+                super::color_trigger(scene)?,
                 find(scene, "color-picker-panel")?,
                 "editor-color-picker",
             ),
@@ -788,7 +788,8 @@ pub(super) fn capture_reel(dir: &std::path::Path) -> Result<()> {
     }
 
     // 2. Open OKHSL Color Picker popover while 3D viewport stays live
-    keyed_click(&mut editor, SCENE, &mut scene, "tint-swatch")?;
+    let trigger = super::color_trigger(&scene)?;
+    click(&mut editor, SCENE, &mut scene, trigger)?;
     for step in 0..10 {
         editor.app.workspace.camera.orbit(2.4, -0.25);
         editor.app.workspace.scene_dirty = true;
@@ -1003,11 +1004,63 @@ mod tests {
                     .focused()
                     .is_some_and(|node| scene.tree.is_text_editing(node))
             );
+            key(
+                &mut editor,
+                SCENE,
+                &mut scene,
+                KeyCode::Delete,
+                Default::default(),
+            )?;
+            assert!(editor.app.workspace.document.targets.objects[0].alive);
+            assert!(!editor.app.workspace.document.history.is_dirty());
             enter(&mut editor, SCENE, &mut scene, "Renamed from menu")?;
+            editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
             assert_eq!(
                 editor.app.workspace.document.targets.objects[0].name,
                 "Renamed from menu"
             );
+            assert!(editor.app.workspace.document.history.is_dirty());
+            // Route both shortcuts through the mounted workspace so command availability
+            // is republished between Undo and Redo, just as it is after a native key event.
+            let label = editor
+                .app
+                .workspace
+                .hierarchy
+                .row_part(&RowKey::Uint(0), "label")
+                .ok_or("Missing renamed row")?;
+            click(&mut editor, SCENE, &mut scene, label)?;
+            key(
+                &mut editor,
+                SCENE,
+                &mut scene,
+                KeyCode::Character("z".into()),
+                primary(),
+            )?;
+            assert!(editor.app.workspace.document.history.redo_entry().is_some());
+            assert_eq!(
+                editor.app.workspace.document.targets.objects[0].name,
+                "Sector 0001"
+            );
+            assert!(!editor.app.workspace.document.history.is_dirty());
+            key(
+                &mut editor,
+                SCENE,
+                &mut scene,
+                KeyCode::Character("y".into()),
+                primary(),
+            )?;
+            assert_eq!(
+                editor.app.workspace.document.targets.objects[0].name,
+                "Renamed from menu"
+            );
+            key(
+                &mut editor,
+                SCENE,
+                &mut scene,
+                KeyCode::Character("s".into()),
+                primary(),
+            )?;
+            assert!(!editor.app.workspace.document.history.is_dirty());
             ux_smoke::assert_no_origin_ghost_buttons(&scene.tree);
             Ok(())
         })
@@ -1057,7 +1110,7 @@ mod tests {
             assert_eq!(editor.app.pane_title(PREVIEW), Some("Preview *"));
             assert_eq!(
                 editor.app.close_decision(&[PREVIEW], CloseReason::Window),
-                CloseDecision::Defer
+                CloseDecision::Allow
             );
             assert_eq!(
                 editor.app.close_decision(&[CONSOLE], CloseReason::Window),
@@ -2418,17 +2471,21 @@ mod tests {
             [0, 1].map(|i| editor.app.workspace.document.targets.objects[i].tint)
         };
         let before_tint = tints(editor);
-        keyed_click(editor, SCENE, scene, "tint-swatch")?;
+        let trigger = super::super::color_trigger(scene)?;
+        click(editor, SCENE, scene, trigger)?;
         let panel = find(scene, "color-picker-panel")?;
         assert!(scene.tree.layers().contains(panel));
         editor.frame(SCENE, scene, SIZE, Duration::from_millis(200))?;
-        keyed_click(editor, SCENE, scene, "color-picker-okhsl")?;
-        keyed_click(editor, SCENE, scene, "color-picker-ev")?;
+        let control = labelled(scene, "OKHSL")?;
+        click(editor, SCENE, scene, control)?;
+        let control = labelled(scene, "Exposure in stops")?;
+        click(editor, SCENE, scene, control)?;
         enter(editor, SCENE, scene, "3")?;
         for tint in tints(editor) {
             assert!(tint.r.max(tint.g).max(tint.b) > 1.0);
         }
-        keyed_click(editor, SCENE, scene, "color-picker-close")?;
+        let control = labelled(scene, "Close color picker")?;
+        click(editor, SCENE, scene, control)?;
         key(
             editor,
             SCENE,
@@ -2852,6 +2909,91 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn unavailable_plugin_does_not_prevent_workspace_restore() -> Result<()> {
+        let (mut original, _) = editor_workspace(None)?;
+        let json = String::from_utf8(original.snapshot_workspace()?)?;
+        let plugin = json.replace("\"console\"", "\"missing_plugin\"");
+        let (mut restored, _) = editor_workspace(Some(plugin.as_bytes()))?;
+        let (before, _) = docking::read_document(&restored.snapshot_workspace()?)?;
+        assert_eq!(before.all_items().len(), 2);
+        restored.prepare_show(&mut (), CONSOLE)?;
+        let (after, _) = docking::read_document(&restored.snapshot_workspace()?)?;
+        assert_eq!(after.all_items().len(), 3);
+        let no_scene = json.replace("\"scene\"", "\"missing_scene\"");
+        assert!(editor_workspace(Some(no_scene.as_bytes())).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn closed_optional_panes_round_trip_and_show_by_stable_key() -> Result<()> {
+        for closed in [vec![CONSOLE], vec![PREVIEW], vec![CONSOLE, PREVIEW]] {
+            let (mut original, items) = editor_workspace(None)?;
+            let (mut dock, keys) = docking::read_document(&original.snapshot_workspace()?)?;
+            for &pane in &closed {
+                assert!(dock.remove_item(if pane == CONSOLE {
+                    items.console
+                } else {
+                    items.preview
+                })?);
+            }
+            let json = dock.save_document(&keys, None)?.to_json_pretty()?;
+            let (mut restored, _) = editor_workspace(Some(json.as_bytes()))?;
+            let (before, _) = docking::read_document(&restored.snapshot_workspace()?)?;
+            assert_eq!(before.all_items().len(), 3 - closed.len());
+            for pane in closed {
+                restored.prepare_show(&mut (), pane)?;
+            }
+            let (after, keys) = docking::read_document(&restored.snapshot_workspace()?)?;
+            for key in ["scene", "preview", "console"] {
+                assert!(
+                    after
+                        .item_location(keys.id_of(&ExternalKey::from(key)).unwrap())
+                        .is_some()
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn keyboard_delete_after_property_edit_restores_subtree_then_property() -> Result<()> {
+        with_workbench_stack(|| {
+            let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+            let label = editor
+                .app
+                .workspace
+                .hierarchy
+                .row_part(&RowKey::Uint(0), "label")
+                .ok_or("Missing sector")?;
+            click(&mut editor, SCENE, &mut scene, label)?;
+            let before = editor.app.workspace.document.targets.objects[1].visible;
+            assert!(editor.app.workspace.document.toggle_visibility(1)?);
+            key(
+                &mut editor,
+                SCENE,
+                &mut scene,
+                KeyCode::Delete,
+                Default::default(),
+            )?;
+            let workspace = &mut editor.app.workspace;
+            assert!(!workspace.document.targets.objects[0].alive);
+            assert!(!workspace.document.targets.objects[1].alive);
+            assert_eq!(workspace.document.history.undo_len(), 2);
+            assert!(workspace.replay(&mut scene, super::super::HistoryDirection::Undo)?);
+            assert!(workspace.document.targets.objects[1].alive);
+            assert_ne!(workspace.document.targets.objects[1].visible, before);
+            assert!(workspace.replay(&mut scene, super::super::HistoryDirection::Undo)?);
+            assert_eq!(workspace.document.targets.objects[1].visible, before);
+            assert!(!workspace.document.history.is_dirty());
+            for _ in 0..2 {
+                assert!(workspace.replay(&mut scene, super::super::HistoryDirection::Redo)?);
+            }
+            assert!(!workspace.document.targets.objects[1].alive);
+            Ok(())
+        })
+    }
+
     fn editor_workspace(json: Option<&[u8]>) -> Result<(HostSession, docking::PaneItems)> {
         use fret_core::behaviors::KeepLifecycle;
 
@@ -3186,15 +3328,21 @@ mod tests {
                 return Err("Expected one Preview close decision".into());
             };
             assert_eq!(item.item, preview);
-            let host_plan = workspace.plan_close(PRIMARY, vec![PREVIEW]);
+            let view = workspace.plan_close(fret_host::HostWindowId(2), vec![PREVIEW]);
             assert_eq!(
-                editor.app.on_close(&host_plan, CloseReason::Window),
+                editor.app.on_close(&view, CloseReason::Window),
+                CloseDecision::Allow
+            );
+            assert!(editor.app.pending_close.is_none());
+            let host_plan = workspace.plan_close(PRIMARY, vec![SCENE]);
+            assert_eq!(
+                editor.app.on_close(&host_plan, CloseReason::SessionExit),
                 CloseDecision::Defer
             );
-            let secondary = workspace.plan_close(PRIMARY, vec![SCENE, PREVIEW]);
+            let secondary = workspace.plan_close(fret_host::HostWindowId(2), vec![PREVIEW]);
             assert_eq!(
                 editor.app.on_close(&secondary, CloseReason::SessionExit),
-                CloseDecision::Cancel
+                CloseDecision::Allow
             );
             editor.frame(SCENE, &mut scene_ui, SIZE, Duration::ZERO)?;
             let button = labelled(

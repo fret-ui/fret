@@ -45,6 +45,7 @@ const MODEL_TAG: CustomTagSpec = CustomTagSpec::new(TAG, &[])
             kind: PropType::Value(ValueKind::List),
             required: true,
         },
+        PropSpec::new("editors", PropType::Value(ValueKind::List)),
         PropSpec::new(EDIT_REQUEST, PropType::Value(ValueKind::Str)),
         PropSpec::new(STUDIO_MODEL, PropType::Value(ValueKind::Object)),
         PropSpec::new(REVERT_REQUEST, PropType::Value(ValueKind::Str)),
@@ -95,6 +96,7 @@ fn descriptor() -> TagDescriptor {
                 ("path", "String"),
                 ("section", "String"),
                 ("section_expanded", "Bool"),
+                ("read_only", "Bool"),
                 ("depth", "Int"),
                 ("favorite", "Bool"),
                 ("in_favorites", "Bool"),
@@ -102,6 +104,7 @@ fn descriptor() -> TagDescriptor {
                 ("keyframe", "String"),
                 ("collapsible", "Bool"),
                 ("child_count", "Int"),
+                ("numeric", "InspectorNumeric"),
                 ("match_start", "Int"),
                 ("match_end", "Int"),
             ],
@@ -158,6 +161,24 @@ fn descriptor() -> TagDescriptor {
             [("code", "String", false), ("message", "String", false)],
             [],
         ),
+        record(
+            "InspectorNumeric",
+            [
+                ("kind", "String", false),
+                ("speed", "Number", false),
+                ("precision", "Int", false),
+            ],
+            [
+                ("mixed_min", "Number"),
+                ("mixed_max", "Number"),
+                ("min", "Number"),
+                ("max", "Number"),
+                ("soft_min", "Number"),
+                ("soft_max", "Number"),
+                ("unit", "String"),
+                ("step", "Number"),
+            ],
+        ),
         record("InspectorChoice", [("id", "String", false)], []),
         record(
             "InspectorEditRequest",
@@ -175,6 +196,7 @@ fn descriptor() -> TagDescriptor {
             ],
         ),
     ];
+    crate::skin::describe_editors(&mut descriptor);
     descriptor
 }
 
@@ -224,6 +246,18 @@ impl InspectorModel {
         ])
     }
 
+    /// Seeds the Studio output before mounting a component with no published groups yet.
+    pub fn initial_studio_value(&self) -> UiValue {
+        object([
+            ("document", UiValue::U64(self.document.0)),
+            (
+                "targets",
+                UiValue::List(self.targets.iter().map(|id| UiValue::U64(id.0)).collect()),
+            ),
+            ("groups", UiValue::List(Default::default())),
+        ])
+    }
+
     fn read(value: &UiValue) -> Option<Self> {
         let fields = value.as_object()?;
         if fields.len() != 2 {
@@ -268,6 +302,10 @@ pub struct ModelInspectorParts {
 }
 
 impl ModelInspectorParts {
+    pub(crate) fn has_studio_projection(&self) -> bool {
+        self.studio.is_some()
+    }
+
     /// Register alongside the controls used by the model-driven skin.
     pub const TAG_SPEC: CustomTagSpec = MODEL_TAG;
 
@@ -343,9 +381,6 @@ impl ModelInspectorParts {
             .public_value(self.selection)
             .cloned()
             .unwrap_or(UiValue::Null);
-        let request = action_name(mount, store, self.root, EDIT_REQUEST);
-        let revert = action_name(mount, store, self.root, REVERT_REQUEST);
-        let color_requests = self.color_request_names(mount, store);
         controller.set_pin(InspectorPin::FollowSelection);
         if let Some(model) = InspectorModel::read(&model) {
             controller.set_selection(model.document, model.targets);
@@ -353,11 +388,43 @@ impl ModelInspectorParts {
             controller.clear_selection();
         }
         controller.refresh(targets);
+        self.publish_model(controller, tree, store, mount, model)
+    }
+
+    pub(crate) fn publish_refreshed(
+        &mut self,
+        controller: &mut InspectorController,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &mut MountedBlueprint,
+    ) -> Result<(), InspectorSkinError> {
+        let targets = controller.targets();
+        let model = InspectorModel {
+            document: targets.first().map_or(DocumentId(0), |t| t.document),
+            targets: targets.iter().map(|t| t.target).collect(),
+        }
+        .to_value();
+        set_projection(store, self.selection, model.clone(), MODEL)?;
+        self.publish_model(controller, tree, store, mount, model)
+    }
+
+    fn publish_model(
+        &mut self,
+        controller: &mut InspectorController,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &mut MountedBlueprint,
+        model: UiValue,
+    ) -> Result<(), InspectorSkinError> {
+        let request = action_name(mount, store, self.root, EDIT_REQUEST);
+        let revert = action_name(mount, store, self.root, REVERT_REQUEST);
+        let color_requests = self.color_request_names(mount, store);
         controller.retire_dead_input(tree, |node| {
             mount.is_live_node(node) && within(tree, self.sections, node)
         });
 
-        let has_request = request.as_str().is_some();
+        let has_request =
+            request.as_str().is_some() || mount.binding_path(self.root, "editors").is_some();
         loop {
             let mut rows = Vec::new();
             let mut routes = HashMap::new();
@@ -381,9 +448,7 @@ impl ModelInspectorParts {
             for section in view.sections {
                 let section_name = section.id.0.clone();
                 let expanded = section.expanded;
-                if !expanded {
-                    continue;
-                }
+
                 for field in section.fields {
                     project_field(
                         controller,
@@ -400,7 +465,13 @@ impl ModelInspectorParts {
                 }
             }
             if let Some(studio) = &mut self.studio {
-                studio.publish(store, &model, &rows)?;
+                let editors = mount
+                    .binding_path(self.root, "editors")
+                    .and_then(|path| store.public_value(path))
+                    .and_then(UiValue::as_list)
+                    .unwrap_or_default();
+                let bindings = editor_bindings(editors);
+                studio.publish(store, &model, &rows, bindings)?;
             }
             set_projection(store, self.rows, UiValue::List(rows.into()), ROWS)?;
             mount.flush(tree, store)?;
@@ -428,7 +499,26 @@ impl ModelInspectorParts {
         published: &PublishedAction,
         sink: &mut DocumentEditSink<'_>,
     ) -> InspectorAction {
-        if !published.is_deliverable_in(tree) || controller.cancel_published_edit(published) {
+        let result = self.dispatch_action(controller, tree, store, mount, published, sink);
+        if published.edit_phase() == Some(EditPhase::Commit)
+            && matches!(result, InspectorAction::Handled)
+            && !controller.waiting_for_axes(published)
+        {
+            controller.retire_published_gesture(published);
+        }
+        result
+    }
+
+    fn dispatch_action(
+        &self,
+        controller: &mut InspectorController,
+        tree: &UiTree,
+        store: &DataStore,
+        mount: &MountedBlueprint,
+        published: &PublishedAction,
+        sink: &mut DocumentEditSink<'_>,
+    ) -> InspectorAction {
+        if controller.cancel_published_edit(published) || !published.is_deliverable_in(tree) {
             return InspectorAction::Handled;
         }
         let UiAction::Trigger {
@@ -515,8 +605,14 @@ impl ModelInspectorParts {
                 _ => return InspectorAction::Handled,
             }
         }
-        let Some((route, value)) = payload.as_ref().and_then(|value| self.edit_request(value))
-        else {
+        let Some((route, value)) = payload.as_ref().and_then(|value| {
+            self.edit_request(
+                value,
+                published.edit.as_ref().is_some_and(|edit| {
+                    !matches!(edit.mode, EditMode::Absolute(_)) || edit.phase == EditPhase::Begin
+                }),
+            )
+        }) else {
             return InspectorAction::Handled;
         };
         if controller.row_generation(&route.path) != route.generation {
@@ -673,7 +769,7 @@ impl ModelInspectorParts {
             && within(tree, self.root, self.sections)
     }
 
-    fn edit_request(&self, value: &UiValue) -> Option<(&ChannelRoute, UiValue)> {
+    fn edit_request(&self, value: &UiValue, relative: bool) -> Option<(&ChannelRoute, UiValue)> {
         let fields = value.as_object()?;
         if let Some(studio) = &self.studio
             && let Some(field) = fields.get("field").and_then(UiValue::as_u64)
@@ -695,6 +791,7 @@ impl ModelInspectorParts {
                 return None;
             }
             let value = match (kind, value) {
+                (StudioValueKind::Int | StudioValueKind::UInt, _) if relative => UiValue::Null,
                 (StudioValueKind::Choice, UiValue::U64(choice)) => {
                     let (owner, label) = studio.choices.get(choice)?;
                     (*owner == field).then(|| label.clone().into())?
@@ -759,6 +856,45 @@ fn set_projection(
     Err(InspectorSkinError::Port(port))
 }
 
+// Collect writable row indices once. A field slot only visits its own rows, even
+// when the same path also has a separate keyed occurrence in Favorites.
+#[derive(Default)]
+struct EditorBindings {
+    rows: Vec<UiValue>,
+    axes: Vec<UiValue>,
+}
+fn editor_bindings(editors: &[UiValue]) -> HashMap<SmolStr, EditorBindings> {
+    let mut bindings = HashMap::<SmolStr, EditorBindings>::new();
+    let mut parents = HashMap::new();
+    for (index, editor) in editors.iter().enumerate() {
+        let Some(row) = editor.as_object() else {
+            continue;
+        };
+        let (Some(path), Some(id), Some(role)) = (
+            row.get("path").and_then(UiValue::as_str),
+            row.get("id").and_then(UiValue::as_str),
+            row.get("role").and_then(UiValue::as_str),
+        ) else {
+            continue;
+        };
+        let address = (path, row.get("in_favorites").and_then(UiValue::as_bool));
+        if role == "field" {
+            parents.insert(address, id);
+        }
+        let Some(&parent) = parents.get(&address) else {
+            continue;
+        };
+        let field = bindings.entry(parent.into()).or_default();
+        let binding = object([("id", id.into()), ("index", UiValue::I64(index as i64))]);
+        if role == "channel" {
+            field.axes.push(binding);
+        } else {
+            field.rows.push(binding);
+        }
+    }
+    bindings
+}
+
 #[derive(Debug)]
 struct StudioProjection {
     path: PathId,
@@ -797,19 +933,25 @@ impl StudioProjection {
         store: &mut DataStore,
         selection: &UiValue,
         rows: &[UiValue],
+        bindings: HashMap<SmolStr, EditorBindings>,
     ) -> Result<(), InspectorSkinError> {
         let value = self
-            .project(selection, rows)
+            .project(selection, rows, bindings)
             .ok_or(InspectorSkinError::Port(STUDIO_MODEL))?;
         set_projection(store, self.path, value, STUDIO_MODEL)
     }
 
-    fn project(&mut self, selection: &UiValue, rows: &[UiValue]) -> Option<UiValue> {
+    fn project(
+        &mut self,
+        selection: &UiValue,
+        rows: &[UiValue],
+        mut bindings: HashMap<SmolStr, EditorBindings>,
+    ) -> Option<UiValue> {
         let previous = std::mem::take(&mut self.keys);
         self.scalars.clear();
         self.channels.clear();
         self.choices.clear();
-        let mut groups: Vec<(u64, &str, Vec<UiValue>)> = Vec::new();
+        let mut groups: Vec<(u64, &str, Vec<UiValue>, bool)> = Vec::new();
         for row in rows {
             let row = row.as_object()?;
             let favorite = row["in_favorites"].as_bool()?;
@@ -825,17 +967,27 @@ impl StudioProjection {
                 None => self.key(&previous, &group_key)?,
             };
             if groups.last().is_none_or(|group| group.0 != id) {
-                groups.push((id, group_name, Vec::new()));
+                groups.push((
+                    id,
+                    group_name,
+                    Vec::new(),
+                    row["section_expanded"].as_bool()?,
+                ));
             }
-            groups.last_mut()?.2.push(self.field(&previous, row)?);
+            groups.last_mut()?.2.push(self.field(
+                &previous,
+                row,
+                bindings.remove(row["id"].as_str()?).unwrap_or_default(),
+            )?);
         }
         let groups = groups
             .into_iter()
-            .map(|(id, label, fields)| {
+            .map(|(id, label, fields, expanded)| {
                 object([
                     ("id", id.into()),
                     ("label", label.into()),
                     ("fields", UiValue::from(fields)),
+                    ("expanded", expanded.into()),
                 ])
             })
             .collect::<Vec<_>>();
@@ -863,6 +1015,7 @@ impl StudioProjection {
         &mut self,
         previous: &HashMap<SmolStr, u64>,
         row: &BTreeMap<SmolStr, UiValue>,
+        bindings: EditorBindings,
     ) -> Option<UiValue> {
         let id = self.key(previous, row["id"].as_str()?)?;
         let scalar = row["scalar"].as_object()?;
@@ -888,6 +1041,8 @@ impl StudioProjection {
                 };
                 Some(object([
                     ("id", cid.into()),
+                    ("consensus", channel["value"].clone()),
+                    ("mixed", (channel["value"] == UiValue::U64(2)).into()),
                     ("label", label.into()),
                     (
                         "value",
@@ -896,7 +1051,13 @@ impl StudioProjection {
                             .unwrap_or(UiValue::Null),
                     ),
                     ("axis", UiValue::U64(axis)),
-                    ("read_only", (!channel["editable"].as_bool()?).into()),
+                    (
+                        "read_only",
+                        (!channel["editable"].as_bool()?
+                            || (same_value(&channel["value"]).is_none()
+                                && channel["value"] != UiValue::U64(2)))
+                        .into(),
+                    ),
                     (
                         "reason",
                         channel["read_only_reason"].as_str().unwrap_or("").into(),
@@ -915,7 +1076,15 @@ impl StudioProjection {
             })
             .collect::<Option<Vec<_>>>()?;
         let status = row["override_state"].as_str()?;
-        let (value, mixed) = studio_kind.project(scalar, &choices);
+        let (value, scalar_mixed) = studio_kind.project(scalar, &choices);
+        let mixed = if channels.is_empty() {
+            scalar_mixed
+        } else {
+            channels.iter().any(|c| {
+                c.as_object()
+                    .is_some_and(|c| c["mixed"].as_bool() == Some(true))
+            })
+        };
         let choices = choices
             .into_iter()
             .map(|(key, label)| object([("id", key.into()), ("label", label.into())]))
@@ -923,6 +1092,14 @@ impl StudioProjection {
         Some(object([
             ("id", id.into()),
             ("label", row["label"].clone()),
+            ("address", row["id"].clone()),
+            ("editors", UiValue::from(bindings.rows)),
+            ("axes", UiValue::from(bindings.axes)),
+            ("depth", row["depth"].clone()),
+            ("count", row["child_count"].clone()),
+            ("kind", scalar["kind"].clone()),
+            ("asset_types", scalar["asset_types"].clone()),
+            ("numeric", row["numeric"].clone()),
             (
                 "path",
                 if status != "unsupported" || matches!(kind, "color" | "rgb") {
@@ -937,15 +1114,16 @@ impl StudioProjection {
                 object([
                     ("overridden", (status == "overridden").into()),
                     (
+                        "can_keyframe",
+                        (row["keyframe"].as_str() != Some("unsupported")).into(),
+                    ),
+                    (
                         "keyframed",
                         (row["keyframe"].as_str() == Some("keyed")).into(),
                     ),
                     ("driven", scalar["driven"].clone()),
                     ("mixed", mixed.into()),
-                    (
-                        "read_only",
-                        (channels.is_empty() && !scalar["editable"].as_bool()?).into(),
-                    ),
+                    ("read_only", row["read_only"].clone()),
                     ("reason", scalar["read_only_reason"].clone()),
                 ]),
             ),
@@ -965,6 +1143,8 @@ enum StudioValueKind {
     Text,
     Choice,
     Color,
+    Asset,
+    Collection,
     Unavailable,
 }
 
@@ -975,7 +1155,9 @@ impl StudioValueKind {
             "int" => Self::Int,
             "uint" => Self::UInt,
             "boolean" => Self::Boolean,
-            "text" | "asset" => Self::Text,
+            "text" => Self::Text,
+            "asset" => Self::Asset,
+            "list" | "map" | "record" => Self::Collection,
             "enum" => Self::Choice,
             "color" | "rgb" => Self::Color,
             _ => Self::Unavailable,
@@ -990,6 +1172,8 @@ impl StudioValueKind {
             Self::Choice => 3,
             Self::Color => 4,
             Self::Unavailable => 5,
+            Self::Asset => 6,
+            Self::Collection => 7,
         }
     }
 
@@ -1003,16 +1187,16 @@ impl StudioValueKind {
             Self::Int => "integer",
             Self::UInt => "unsigned",
             Self::Boolean => "boolean",
-            Self::Text | Self::Choice => "text",
+            Self::Text | Self::Choice | Self::Asset => "text",
             Self::Color => "color",
-            Self::Unavailable => return (UiValue::U64(self.ordinal()), false),
+            Self::Collection | Self::Unavailable => return (UiValue::U64(self.ordinal()), false),
         }];
         let same = same_value(reading);
         let value = match self {
             Self::Number | Self::Int | Self::UInt => same
                 .and_then(finite_number)
                 .map_or(UiValue::Null, Into::into),
-            Self::Text => same.and_then(UiValue::as_str).unwrap_or("").into(),
+            Self::Text | Self::Asset => same.and_then(UiValue::as_str).unwrap_or("").into(),
             Self::Choice => same
                 .and_then(UiValue::as_str)
                 .and_then(|value| choices.iter().find(|(_, label)| *label == value))
@@ -1041,6 +1225,66 @@ fn same_value(reading: &UiValue) -> Option<&UiValue> {
 
 fn variant_value(variant: u64, value: UiValue) -> UiValue {
     UiValue::List([UiValue::U64(variant), value].into())
+}
+
+pub(crate) fn numeric_settings(
+    controller: &InspectorController,
+    meta: &fret_data::FieldMeta,
+) -> UiValue {
+    // Preserve the schema's decimal speed when integrating pointer deltas in f64.
+    let speed = |v: f32| v.to_string().parse::<f64>().unwrap_or(f64::from(v));
+    let (kind, min, max, speed) = match *crate::collections::payload_kind(&meta.kind) {
+        FieldKind::Int { min, max } => ("int", min.map(|v| v as f64), max.map(|v| v as f64), 1.),
+        FieldKind::UInt { min, max } => (
+            "uint",
+            Some(min.unwrap_or(0) as f64),
+            max.map(|v| v as f64),
+            1.,
+        ),
+        FieldKind::Float {
+            min,
+            max,
+            drag_speed,
+        } => ("float", min, max, speed(drag_speed)),
+        FieldKind::Vec2 { drag_speed }
+        | FieldKind::Vec3 { drag_speed }
+        | FieldKind::Vec4 { drag_speed } => ("float", None, None, speed(drag_speed)),
+        _ => ("float", None, None, 0.01),
+    };
+    let [soft_min, soft_max] = controller
+        .soft_bounds
+        .get(&meta.path)
+        .map_or([min, max], |bounds| bounds.map(Some));
+    let [mixed_min, mixed_max] = controller.relative_bounds(&meta.path, soft_min, soft_max);
+    let number = |n: Option<f64>| n.map_or(UiValue::Null, UiValue::F64);
+    let integer = kind != "float";
+    object([
+        ("kind", kind.into()),
+        ("mixed_min", number(mixed_min)),
+        ("mixed_max", number(mixed_max)),
+        ("min", number(min)),
+        ("max", number(max)),
+        ("soft_min", number(soft_min)),
+        ("soft_max", number(soft_max)),
+        ("unit", meta.unit.clone().map_or(UiValue::Null, Into::into)),
+        (
+            "step",
+            number(if integer {
+                Some(meta.step.unwrap_or(1.).round().max(1.))
+            } else {
+                meta.step
+            }),
+        ),
+        (
+            "precision",
+            UiValue::I64(if integer {
+                0
+            } else {
+                i64::from(meta.precision.unwrap_or(2))
+            }),
+        ),
+        ("speed", speed.into()),
+    ])
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1210,6 +1454,7 @@ fn project_field(
             ),
         ])
     };
+    let numeric = numeric_settings(controller, &field.meta);
     let label = if field.meta.label.is_empty() {
         path.clone()
     } else {
@@ -1236,6 +1481,9 @@ fn project_field(
         ("path", path.clone().into()),
         ("section", section_name.into()),
         ("section_expanded", section_expanded.into()),
+        // Studio hosts may consume color and reset events directly. Only the native
+        // action routes depend on edit_request, not the reflected field's mutability.
+        ("read_only", field.read_only.into()),
         ("depth", UiValue::I64(depth)),
         ("favorite", field.favorite.into()),
         ("in_favorites", (!prefix.is_empty()).into()),
@@ -1243,6 +1491,7 @@ fn project_field(
         ("keyframe", keyframe.into()),
         ("collapsible", (is_container || child_count > 0).into()),
         ("child_count", UiValue::I64(child_count)),
+        ("numeric", numeric),
         (
             "match_start",
             match_start.map_or(UiValue::Null, UiValue::I64),
@@ -1271,28 +1520,48 @@ fn fuzzy_match_span(label: &str, query_lower: &str) -> (Option<i64>, Option<i64>
     if query_lower.is_empty() {
         return (None, None);
     }
-    let lower = label.to_lowercase();
-    if let Some(start) = lower.find(query_lower) {
-        return (Some(start as i64), Some((start + query_lower.len()) as i64));
+    let mut folded = String::new();
+    let mut spans = Vec::new();
+    for (offset, ch) in label.char_indices() {
+        for lower in ch.to_lowercase() {
+            folded.push(lower);
+            spans.extend(std::iter::repeat_n(
+                (offset as i64, (offset + ch.len_utf8()) as i64),
+                lower.len_utf8(),
+            ));
+        }
     }
-    let mut query_chars = query_lower.chars();
-    let Some(mut target) = query_chars.next() else {
-        return (None, None);
-    };
-    let mut first = None;
-    for (idx, ch) in lower.char_indices() {
-        if ch == target {
-            if first.is_none() {
-                first = Some(idx);
-            }
-            let last = idx + ch.len_utf8();
-            match query_chars.next() {
-                Some(next) => target = next,
-                None => return (first.map(|v| v as i64), Some(last as i64)),
+    if let Some(start) = folded.find(query_lower) {
+        return (
+            Some(spans[start].0),
+            Some(spans[start + query_lower.len() - 1].1),
+        );
+    }
+    let mut query = query_lower.chars().peekable();
+    let mut start = None;
+    for (offset, ch) in folded.char_indices() {
+        if query.next_if_eq(&ch).is_some() {
+            start.get_or_insert(spans[offset].0);
+            if query.peek().is_none() {
+                return (start, Some(spans[offset].1));
             }
         }
     }
     (None, None)
+}
+
+#[test]
+fn folded_matches_use_original_utf8_ranges() {
+    for (label, query, expected) in [
+        ("İ灯", "灯", "灯"),
+        ("İ灯", "\u{307}", "İ"),
+        ("aİx灯", "i灯", "İx灯"),
+        ("e\u{301}中文", "\u{301}中", "\u{301}中"),
+    ] {
+        let (a, b) = fuzzy_match_span(label, query);
+        assert_eq!(&label[a.unwrap() as usize..b.unwrap() as usize], expected);
+    }
+    assert_eq!(fuzzy_match_span("İ灯", "灯"), (Some(2), Some(5)));
 }
 
 fn draft_model(draft: Option<FieldDraft>) -> UiValue {

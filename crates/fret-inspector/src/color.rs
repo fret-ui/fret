@@ -5,7 +5,7 @@ mod space;
 
 pub use skin::{
     ColorEdit, ColorEditKind, ColorPickerController, ColorPickerEvent, ColorPickerParts,
-    ColorSkinError, EyedropperRequest,
+    ColorSettlement, ColorSkinError, EyedropperRequest,
 };
 
 use fret_render::Color;

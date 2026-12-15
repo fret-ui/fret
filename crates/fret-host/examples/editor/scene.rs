@@ -3,8 +3,8 @@ use std::{f32::consts::TAU, mem::size_of};
 use fret_core::input::CursorIcon;
 use fret_core::{InputEvent, InputResponse, NodeId, PointerButton, UiTree};
 use fret_inspector::TargetId;
-use fret_render::{AlphaMode, ColorTransfer, MaterialId, QUAD_SHADER_PRELUDE, TextureId};
-use fret_wgpu::{ExternalTextureDesc, MaterialDesc, PassTargetKey, WgpuUiRenderer};
+use fret_render::{AlphaMode, ColorTransfer, TextureId};
+use fret_wgpu::{ExternalTextureDesc, WgpuUiRenderer};
 
 use super::{
     CapturedPointer,
@@ -12,7 +12,6 @@ use super::{
 };
 
 pub(super) const TEXTURE: TextureId = TextureId(1);
-pub(super) const EXTENT: [u32; 2] = [768, 512];
 pub(super) const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const UNIFORM_SIZE: usize = (GROUP_SIZE * 3 + 1) * size_of::<[f32; 4]>();
@@ -142,6 +141,7 @@ fn editor_camera_zooms_for_wheel_and_precise_trackpad_input_over_its_viewport() 
 }
 
 pub(super) struct SceneGpu {
+    pub extent: [u32; 2],
     pipeline: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
     binding: wgpu::BindGroup,
@@ -150,11 +150,16 @@ pub(super) struct SceneGpu {
 }
 
 impl SceneGpu {
-    pub fn new(device: &wgpu::Device, renderer: &mut WgpuUiRenderer) -> Self {
+    fn attachments(
+        device: &wgpu::Device,
+        renderer: &mut WgpuUiRenderer,
+        extent: [u32; 2],
+        replace: bool,
+    ) -> (wgpu::TextureView, wgpu::TextureView) {
         let color = texture(
             device,
             "Editor scene color",
-            EXTENT,
+            extent,
             COLOR_FORMAT,
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         );
@@ -165,17 +170,36 @@ impl SceneGpu {
             AlphaMode::Straight,
             fret_wgpu::TextureSamplerDesc::LINEAR,
         );
-        renderer
-            .register_external_texture(TEXTURE, descriptor)
-            .expect("register the editor scene color texture");
+        if replace {
+            renderer
+                .update_external_texture(TEXTURE, descriptor)
+                .expect("resize scene texture");
+        } else {
+            renderer
+                .register_external_texture(TEXTURE, descriptor)
+                .expect("register scene texture");
+        }
         let depth = texture(
             device,
             "Editor scene depth",
-            EXTENT,
+            extent,
             DEPTH_FORMAT,
             wgpu::TextureUsages::RENDER_ATTACHMENT,
         )
         .create_view(&Default::default());
+        (view, depth)
+    }
+    pub fn resize(
+        &mut self,
+        device: &wgpu::Device,
+        renderer: &mut WgpuUiRenderer,
+        extent: [u32; 2],
+    ) {
+        (self.color, self.depth) = Self::attachments(device, renderer, extent, true);
+        self.extent = extent;
+    }
+    pub fn new(device: &wgpu::Device, renderer: &mut WgpuUiRenderer, extent: [u32; 2]) -> Self {
+        let (view, depth) = Self::attachments(device, renderer, extent, false);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Editor scene"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
@@ -222,6 +246,7 @@ impl SceneGpu {
             }],
         });
         Self {
+            extent,
             pipeline,
             uniform,
             binding,
@@ -239,7 +264,7 @@ impl SceneGpu {
         active: usize,
         selected: &[TargetId],
     ) {
-        let aspect = EXTENT[0] as f32 / EXTENT[1] as f32;
+        let aspect = self.extent[0] as f32 / self.extent[1] as f32;
         let yaw = if camera.snap {
             const STEP: f32 = TAU / 24.0;
             (camera.yaw / STEP).round() * STEP
@@ -332,84 +357,6 @@ pub(super) fn texture(
         usage,
         view_formats: &[],
     })
-}
-
-pub(super) const SV_MATERIAL: &str = "@fret_ui/studio/color-picker-sv";
-
-pub(super) fn register_color_material(
-    device: &wgpu::Device,
-    renderer: &mut WgpuUiRenderer,
-) -> MaterialId {
-    if let Some(id) = renderer.material_id(SV_MATERIAL) {
-        return id;
-    }
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(SV_MATERIAL),
-        source: wgpu::ShaderSource::Wgsl(format!("{QUAD_SHADER_PRELUDE}\n{COLOR_SHADER}").into()),
-    });
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some(SV_MATERIAL),
-        bind_group_layouts: &[Some(renderer.material_layout())],
-        immediate_size: 0,
-    });
-    let mut id = MaterialId(0);
-    // Native windows prefer an sRGB surface. The unorm formats cover the host's fallback.
-    for format in [
-        wgpu::TextureFormat::Bgra8UnormSrgb,
-        wgpu::TextureFormat::Rgba8UnormSrgb,
-        wgpu::TextureFormat::Bgra8Unorm,
-        wgpu::TextureFormat::Rgba8Unorm,
-    ] {
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(SV_MATERIAL),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        id = renderer.register_material(
-            SV_MATERIAL,
-            MaterialDesc::new(PassTargetKey::new(format), pipeline)
-                .with_shader_clipping(true)
-                .with_batching(true),
-        );
-    }
-    id
-}
-
-const COLOR_SHADER: &str = include_str!("color_picker.wgsl");
-
-#[test]
-fn studio_material_wgsl_validates_without_a_gpu() {
-    use wgpu::naga::{front::wgsl, valid};
-
-    let source = format!("{QUAD_SHADER_PRELUDE}\n{COLOR_SHADER}");
-    let module = wgsl::parse_str(&source)
-        .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
-    valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::empty())
-        .validate(&module)
-        .expect("Studio color plane shader");
 }
 
 const SHADER: &str = r"

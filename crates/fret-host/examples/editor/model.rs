@@ -46,6 +46,15 @@ const PLAYHEAD: KeyframeAddress = KeyframeAddress(0);
 pub(super) enum DocumentEdit {
     Property(PropertyEdit),
     Reparent(TreeReparent),
+    Rename {
+        index: usize,
+        before: String,
+        after: String,
+    },
+    DeleteSubtree {
+        rows: super::lists::DeletedRows,
+        objects: Vec<SceneObject>,
+    },
 }
 
 pub(super) struct Document {
@@ -107,13 +116,54 @@ impl Document {
     pub fn replay(
         &mut self,
         direction: HistoryDirection,
-        reparent: impl FnOnce(&TreeReparent) -> Result<()>,
+        outliner: impl FnOnce(&DocumentEdit) -> Result<()>,
     ) -> Result<bool> {
         let Self {
             targets, history, ..
         } = self;
         let apply = |edits: &[DocumentEdit]| match edits {
-            [DocumentEdit::Reparent(edit)] => reparent(edit),
+            [edit @ DocumentEdit::Reparent(_)] => outliner(edit),
+            [
+                edit @ DocumentEdit::Rename {
+                    index,
+                    before,
+                    after,
+                },
+            ] => {
+                let (from, to) = match direction {
+                    HistoryDirection::Undo => (after, before),
+                    HistoryDirection::Redo => (before, after),
+                };
+                let object = targets
+                    .objects
+                    .get_mut(*index)
+                    .filter(|o| o.alive && o.name == *from)
+                    .ok_or("Stale rename")?;
+                outliner(edit)?;
+                object.name.clone_from(to);
+                Ok(())
+            }
+            [edit @ DocumentEdit::DeleteSubtree { objects, .. }] => {
+                let redo = matches!(direction, HistoryDirection::Redo);
+                if objects.iter().any(|o| {
+                    targets
+                        .objects
+                        .get(o.id)
+                        .is_none_or(|current| current.alive != redo)
+                }) {
+                    return Err("Stale subtree".into());
+                }
+                outliner(edit)?;
+                for object in objects {
+                    let current = &mut targets.objects[object.id];
+                    if redo {
+                        current.alive = false;
+                    } else {
+                        current.clone_from(object);
+                    }
+                }
+                Ok(())
+            }
             [DocumentEdit::Property(edit)] => {
                 let replay = match direction {
                     HistoryDirection::Undo => edit.reversed(),
@@ -185,6 +235,7 @@ impl InspectorTargets for Targets {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct SceneObject {
     pub id: usize,
     pub position: [f32; 3],

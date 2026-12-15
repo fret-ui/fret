@@ -2,7 +2,10 @@ mod structure;
 
 pub(crate) use structure::kinds_compatible;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::Arc,
+};
 
 use fret_canvas::CanvasGesture;
 use fret_core::{
@@ -81,6 +84,7 @@ pub struct InspectorController {
     pub folds: SectionFolds,
     pub widgets: FieldWidgetRegistry,
     query: SmolStr,
+    pub(crate) soft_bounds: HashMap<SmolStr, [f64; 2]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,10 +97,17 @@ struct EditOrigin {
 
 #[derive(Debug)]
 struct DraftSession {
-    baseline: FieldBaseline,
+    baseline: Arc<FieldBaseline>,
     origin: Option<EditOrigin>,
     rgb_only: bool,
+    committed: bool,
     draft: FieldDraft,
+}
+
+impl EditOrigin {
+    fn same_gesture(self, other: Self) -> bool {
+        self.tx == other.tx && self.seat == other.seat && self.surface == other.surface
+    }
 }
 
 impl DraftSession {
@@ -228,6 +239,35 @@ impl InspectorController {
         tree.set_command_context_domain(pane, domain);
         tree.set_command_context_slot(pane, "target", target);
         tree.set_command_context_slot(pane, "document", document);
+    }
+
+    /// Override presentation bounds without changing hard validation in the schema.
+    pub fn set_soft_bounds(&mut self, path: impl Into<SmolStr>, bounds: [f64; 2]) {
+        if bounds[0].is_finite() && bounds[1].is_finite() && bounds[0] <= bounds[1] {
+            self.soft_bounds.insert(path.into(), bounds);
+        }
+    }
+
+    pub(crate) fn relative_bounds(
+        &self,
+        path: &str,
+        min: Option<f64>,
+        max: Option<f64>,
+    ) -> [Option<f64>; 2] {
+        let mut bounds = [None::<f64>, None::<f64>];
+        if let Some(field) = self.fields.get(path) {
+            for sample in &field.samples {
+                let value = match sample.value.as_ref() {
+                    Ok(UiValue::I64(v)) => *v as f64,
+                    Ok(UiValue::U64(v)) => *v as f64,
+                    Ok(UiValue::F64(v)) => *v,
+                    _ => continue,
+                };
+                bounds[0] = min.map(|lo| (lo - value).min(0.).max(bounds[0].unwrap_or(f64::MIN)));
+                bounds[1] = max.map(|hi| (hi - value).max(0.).min(bounds[1].unwrap_or(f64::MAX)));
+            }
+        }
+        bounds
     }
 
     pub fn set_filter(&mut self, query: impl Into<SmolStr>) {
@@ -493,6 +533,15 @@ impl InspectorController {
             && target.surface == tree.surface_origin(tree.interaction_root(target.source))
     }
 
+    /// First readable selected color, including canonical sink results after a commit.
+    pub fn selected_color(&self, path: &str) -> Option<Color> {
+        self.fields
+            .get(path)?
+            .samples
+            .iter()
+            .find_map(|sample| sample.value.as_ref().ok()?.as_color())
+    }
+
     /// Retires the target and its preview before closing or replacing the picker.
     pub fn retire_color_target(&mut self, target: ColorEditTarget) {
         self.cancel_color_draft(&target);
@@ -641,6 +690,7 @@ impl InspectorController {
             }
             Err(issue) => {
                 if let Some(session) = self.drafts.get_mut(&key) {
+                    session.origin = None;
                     session.draft.issue = Some(issue.clone());
                 }
             }
@@ -698,7 +748,7 @@ impl InspectorController {
         match phase {
             EditPhase::Begin => {}
             EditPhase::Cancel => {
-                self.drafts.remove(&key);
+                self.retire_gesture(owner);
             }
             EditPhase::Live | EditPhase::Commit => {
                 if let Some(draft) = self.drafts.get_mut(&key) {
@@ -706,11 +756,91 @@ impl InspectorController {
                     draft.draft.issue = None;
                 }
                 if phase == EditPhase::Commit {
+                    if channel.is_some() {
+                        return self.commit_axes(path, channel, owner, sink);
+                    }
                     return self.commit_field_draft(path, channel, sink).map(Some);
                 }
             }
         }
         Ok(None)
+    }
+
+    fn retire_gesture(&mut self, owner: EditOrigin) {
+        self.drafts
+            .retain(|_, d| !d.origin.is_some_and(|o| o.same_gesture(owner)));
+    }
+
+    // A group publishes one terminal per participating axis. Wait for every Begin,
+    // resolve each component against the first baseline, then call the sink once.
+    fn commit_axes(
+        &mut self,
+        path: &str,
+        channel: Option<VectorChannel>,
+        owner: EditOrigin,
+        sink: &mut DocumentEditSink<'_>,
+    ) -> Result<Option<EditReceipt>, WriteRejection> {
+        let key = (path.into(), channel);
+        self.drafts
+            .get_mut(&key)
+            .ok_or_else(edit_conflict)?
+            .committed = true;
+        let mut axes = Vec::new();
+        for ((p, c), draft) in &self.drafts {
+            if p == path
+                && let Some(axis) = c
+                && draft.owner().is_some_and(|o| o.same_gesture(owner))
+            {
+                if !draft.committed {
+                    return Ok(None);
+                }
+                axes.push((*axis, draft.draft.mode.clone()));
+            }
+        }
+        let baseline = &self.drafts[&key].baseline;
+        let edit = self.vector_edit(path, baseline, &axes);
+        self.retire_gesture(owner);
+        let receipt = sink.apply(edit?)?;
+        self.observe_field_edit(path, &receipt);
+        Ok(Some(receipt))
+    }
+
+    fn vector_edit(
+        &self,
+        path: &str,
+        baseline: &FieldBaseline,
+        axes: &[(VectorChannel, EditMode)],
+    ) -> Result<DocumentEdit, WriteRejection> {
+        let field = self.writable_field(path)?;
+        if baseline.generation != self.row_generation(path)
+            || baseline.samples.len() != field.samples.len()
+        {
+            return Err(edit_conflict());
+        }
+        let kind = payload_kind(&field.meta.kind);
+        let mut changes = Vec::with_capacity(field.samples.len());
+        for (sample, start) in field.samples.iter().zip(&baseline.samples) {
+            let current = sample_value(sample)?;
+            if sample.id != start.target || sample.local_override != start.local_override {
+                return Err(edit_conflict());
+            }
+            let mut value = current.clone();
+            for (axis, mode) in axes {
+                if !kind.channels().iter().any(|c| c.channel == *axis) {
+                    return Err(invalid_value());
+                }
+                let base = component(start.value.as_ref().ok_or_else(invalid_value)?, *axis)
+                    .ok_or_else(invalid_value)?;
+                if component(current, *axis).as_ref() != Some(&base) {
+                    return Err(edit_conflict());
+                }
+                let next = mode.apply_to(&base).ok_or_else(invalid_value)?;
+                value = merge_channel(&value, *axis, &next).ok_or_else(invalid_value)?;
+            }
+            let value = coerce_value(kind, current, value).ok_or_else(invalid_value)?;
+            changes.push(value_change(sample, current, value));
+        }
+        Ok(document_edit(field, changes))
     }
 
     /// Advances reflected values between refreshes. List snapshots wait for refresh
@@ -741,10 +871,19 @@ impl InspectorController {
     }
 
     fn new_draft(&self, path: &str, origin: Option<EditOrigin>, mode: EditMode) -> DraftSession {
+        let shared = origin.and_then(|owner| {
+            self.drafts.iter().find_map(|((field, channel), draft)| {
+                (field == path
+                    && channel.is_some()
+                    && draft.owner().is_some_and(|peer| peer.same_gesture(owner)))
+                .then(|| Arc::clone(&draft.baseline))
+            })
+        });
         DraftSession {
-            baseline: self.field_baseline(path),
+            baseline: shared.unwrap_or_else(|| Arc::new(self.field_baseline(path))),
             origin,
             rgb_only: false,
+            committed: false,
             draft: FieldDraft { mode, issue: None },
         }
     }
@@ -1015,10 +1154,36 @@ impl InspectorController {
     }
 
     pub(crate) fn cancel_published_edit(&mut self, published: &PublishedAction) -> bool {
-        let Some(source) = published
-            .occupant
-            .filter(|_| published.edit_phase() == Some(EditPhase::Cancel))
+        if published.edit_phase() != Some(EditPhase::Cancel) {
+            return false;
+        }
+        self.retire_published_gesture(published)
+    }
+
+    /// A sibling axis still owns this gesture. Defer acknowledgment until all axes settle.
+    pub fn waiting_for_axes(&self, published: &PublishedAction) -> bool {
+        let (UiAction::SetPath {
+            tx, seat, surface, ..
+        }
+        | UiAction::Trigger {
+            tx, seat, surface, ..
+        }) = published.action
         else {
+            return false;
+        };
+        self.drafts.values().any(|draft| {
+            draft.committed
+                && draft.owner().is_some_and(|owner| {
+                    Some(owner.source) == published.occupant
+                        && owner.tx == tx
+                        && owner.seat == seat
+                        && owner.surface == surface
+                })
+        })
+    }
+
+    pub(crate) fn retire_published_gesture(&mut self, published: &PublishedAction) -> bool {
+        let Some(source) = published.occupant else {
             return false;
         };
         let (UiAction::SetPath {
@@ -1037,7 +1202,13 @@ impl InspectorController {
             tx,
         };
         let previous = self.drafts.len();
-        self.drafts.retain(|_, draft| draft.origin != Some(origin));
+        if self
+            .drafts
+            .values()
+            .any(|draft| draft.origin == Some(origin))
+        {
+            self.retire_gesture(origin);
+        }
         previous != self.drafts.len()
     }
 

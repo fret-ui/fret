@@ -1209,10 +1209,12 @@ fn typed_property_inspector_color_and_revert_override_apply_to_every_target() {
 fn inspector_attachment_publishes_flat_rows_for_an_authored_skin() {
     let source = compile_skin(
         r#"@fret(1)
+        extern readonly ledger_model: InspectorModel
+        extern readonly ledger_fields: List<InspectorRow>
         extern ledger_rows: List<InspectorFieldRow>
         export component Main() {
             state query: String = ""
-            reflection_inspector &panel(rows: ledger_rows) {
+            reflection_inspector &panel(model: ledger_model, rows: ledger_fields, editors: ledger_rows) {
                 col {
                     text_input &filter(value <=> query using .change) as part filter
                     col as part sections
@@ -1222,6 +1224,19 @@ fn inspector_attachment_publishes_flat_rows_for_an_authored_skin() {
     );
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
+    let selection = store.path("ledger_model");
+    assert!(
+        store.set(
+            selection,
+            InspectorModel {
+                document: DOCUMENT,
+                targets: vec![A]
+            }
+            .to_value()
+        )
+    );
+    let fields = store.path("ledger_fields");
+    assert!(store.set(fields, UiValue::List([].into())));
     let rows = store.path("ledger_rows");
     assert!(store.set(rows, UiValue::List([].into())));
     let mut mount = source
@@ -1282,4 +1297,176 @@ fn inspector_attachment_publishes_flat_rows_for_an_authored_skin() {
         }
     }
     assert_eq!(changed, 1);
+}
+
+fn projected_field<'a>(
+    ui: &'a StudioInspector,
+    path: &str,
+) -> &'a BTreeMap<fret_data::reflect::SmolStr, UiValue> {
+    let studio = ui
+        .store
+        .public_value(ui.store.find_path("studio_model").unwrap())
+        .unwrap()
+        .as_object()
+        .unwrap();
+    studio["groups"]
+        .as_list()
+        .unwrap()
+        .iter()
+        .flat_map(|g| g.as_object().unwrap()["fields"].as_list().unwrap())
+        .map(|v| v.as_object().unwrap())
+        .find(|field| {
+            field["address"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("field/{path}"))
+        })
+        .unwrap()
+}
+
+#[test]
+fn studio_consensus_tracks_each_axis_including_partial_and_all_mixed_vectors() {
+    let mut ui = StudioInspector::new();
+    for (path, value, expected) in [
+        ("offset", UiValue::Vec2([4., 9.]), vec![false, true]),
+        (
+            "position",
+            UiValue::Vec3([1., 20., 3.]),
+            vec![false, true, false],
+        ),
+        ("rotation", UiValue::Vec4([2., 3., 4., 5.]), vec![true; 4]),
+    ] {
+        ui.entries
+            .0
+            .get_mut(&target(B))
+            .unwrap()
+            .values
+            .insert(path, value);
+        ui.refresh();
+        let field = projected_field(&ui, path);
+        assert_eq!(
+            field["status"].as_object().unwrap()["mixed"],
+            UiValue::Bool(true)
+        );
+        let channels = field["channels"].as_list().unwrap();
+        assert_eq!(channels.len(), expected.len());
+        for (c, mixed) in channels.iter().zip(expected) {
+            let c = c.as_object().unwrap();
+            assert_eq!(c["mixed"], UiValue::Bool(mixed));
+            assert_eq!(c["consensus"] == UiValue::U64(2), mixed);
+            assert_eq!(c["value"] == UiValue::Null, mixed);
+            assert_eq!(c["read_only"], UiValue::Bool(false));
+        }
+    }
+}
+
+fn scrub_request(
+    original: &PublishedAction,
+    field: &BTreeMap<fret_data::reflect::SmolStr, UiValue>,
+    axis: Option<usize>,
+    delta: f64,
+) -> PublishedAction {
+    let mut request = original.clone();
+    let UiAction::Trigger {
+        payload: Some(UiValue::Object(data)),
+        ..
+    } = &mut request.action
+    else {
+        panic!("expected edit request")
+    };
+    let data = std::sync::Arc::make_mut(data);
+    data.insert("field".into(), field["id"].clone());
+    data.insert(
+        "channel".into(),
+        axis.map_or(UiValue::Null, |i| {
+            field["channels"].as_list().unwrap()[i].as_object().unwrap()["id"].clone()
+        }),
+    );
+    data.insert(
+        "value".into(),
+        UiValue::List([UiValue::U64(0), UiValue::F64(delta)].into()),
+    );
+    request.edit.as_mut().unwrap().mode = EditMode::RelativeDelta(delta);
+    request
+}
+
+#[test]
+fn fractional_integer_drag_settles_and_allows_an_immediate_second_transaction() {
+    let mut ui = StudioInspector::new();
+    for expected in [12, 14] {
+        ui.drag(PointerPhase::Down(PointerButton::Primary), 0.);
+        let moves = ui.drag(PointerPhase::Move([200., 0.]), 200.);
+        let end = ui.drag(PointerPhase::Up(PointerButton::Primary), 200.);
+        let field = projected_field(&ui, "items[0]");
+        assert_eq!(
+            field["numeric"].as_object().unwrap()["precision"],
+            UiValue::I64(0)
+        );
+        let begin = scrub_request(&moves[0], field, None, 0.);
+        let commit = scrub_request(&end[0], field, None, 1.5);
+        assert_eq!(ui.deliver(&begin), InspectorAction::Handled);
+        assert!(ui.inspector.draft("items[0]", None).is_some());
+        assert!(matches!(ui.deliver(&commit), InspectorAction::Applied(_)));
+        assert!(ui.inspector.draft("items[0]", None).is_none());
+        for id in [A, B] {
+            assert_eq!(
+                ui.entries.0[&target(id)].get_field("items[0]"),
+                Some(UiValue::I64(expected))
+            );
+        }
+        let key = ui.base.edit_key_for_action(&end[0].action).unwrap();
+        let revision = ui.base.state(key.control).unwrap().revision();
+        assert!(ui.base.acknowledge_write(
+            &mut ui.tree,
+            &mut ui.store,
+            key,
+            WriteOutcome::Accepted {
+                canonical: UiValue::Null,
+                revision
+            }
+        ));
+    }
+}
+
+#[test]
+fn sibling_axis_terminals_commit_one_vector_or_reject_both() {
+    for reject in [false, true] {
+        let mut ui = StudioInspector::new();
+        let before = ui.positions();
+        ui.drag(PointerPhase::Down(PointerButton::Primary), 0.);
+        let moves = ui.drag(PointerPhase::Move([200., 0.]), 200.);
+        let end = ui.drag(PointerPhase::Up(PointerButton::Primary), 200.);
+        let field = projected_field(&ui, "position");
+        let [x, y] = [0, 1].map(|i| scrub_request(&moves[0], field, Some(i), 0.));
+        let commit_x = scrub_request(&end[0], field, Some(0), 2.);
+        let commit_y = scrub_request(&end[0], field, Some(1), if reject { f64::MAX } else { 3. });
+        for request in [x, y, commit_x] {
+            assert_eq!(ui.deliver(&request), InspectorAction::Handled);
+        }
+        assert_eq!(ui.history.undo_len(), 0);
+        assert_eq!(ui.positions(), before);
+        let result = ui.deliver(&commit_y);
+        for axis in [VectorChannel::X, VectorChannel::Y] {
+            assert!(ui.inspector.draft("position", Some(axis)).is_none());
+        }
+        if reject {
+            assert!(matches!(result, InspectorAction::Rejected(_)));
+            assert_eq!(ui.history.undo_len(), 0);
+        } else {
+            assert!(matches!(result, InspectorAction::Applied(_)));
+            assert_eq!(
+                ui.positions(),
+                [UiValue::Vec3([3., 13., 3.]), UiValue::Vec3([6., 33., 9.])]
+            );
+            assert_eq!(ui.history.undo_len(), 1);
+            assert!(
+                ui.history
+                    .try_undo(|edits| ReflectedSink(&mut ui.entries)
+                        .apply(edits[0].reversed())
+                        .map(drop))
+                    .unwrap()
+            );
+        }
+        assert_eq!(ui.positions(), before);
+    }
 }

@@ -394,7 +394,17 @@ impl Workspace {
                     && let Some(object) = self.document.targets.objects.get_mut(index)
                     && self.hierarchy.rename(ui, &key, label)?
                 {
-                    object.name = label.to_owned();
+                    let before = std::mem::replace(&mut object.name, label.to_owned());
+                    self.document.history.push_with(
+                        "Rename",
+                        [DocumentEdit::Rename {
+                            index,
+                            before,
+                            after: label.to_owned(),
+                        }],
+                        MergeMode::Disable,
+                        true,
+                    );
                     self.refresh_inspector(ui)?;
                 }
             }
@@ -610,8 +620,29 @@ impl Workspace {
     fn replay(&mut self, ui: &mut HostedSurface, direction: HistoryDirection) -> Result<bool> {
         self.inspector.cancel_color(ui)?;
         let changed = self.document.replay(direction, |edit| {
-            self.hierarchy
-                .replay(ui, edit, matches!(direction, HistoryDirection::Redo))
+            let redo = matches!(direction, HistoryDirection::Redo);
+            match edit {
+                DocumentEdit::Reparent(edit) => self.hierarchy.replay(ui, edit, redo),
+                DocumentEdit::Rename {
+                    index,
+                    before,
+                    after,
+                } => {
+                    if self.hierarchy.rename(
+                        ui,
+                        &RowKey::Uint(*index as u64),
+                        if redo { after } else { before },
+                    )? {
+                        Ok(())
+                    } else {
+                        Err("Missing renamed row".into())
+                    }
+                }
+                DocumentEdit::DeleteSubtree { rows, .. } => {
+                    self.hierarchy.replay_delete(ui, rows, redo)
+                }
+                DocumentEdit::Property(_) => Err("Unexpected outliner edit".into()),
+            }
         })?;
         if changed {
             self.refresh_inspector(ui)?;
@@ -628,7 +659,7 @@ impl Workspace {
         };
         if !self.preview_replays.is_empty()
             || entry.is_some_and(|entry| {
-                matches!(entry.commands.as_slice(), [DocumentEdit::Reparent(_)])
+                !matches!(entry.commands.as_slice(), [DocumentEdit::Property(_)])
             })
         {
             self.preview_replays.push_back(direction);
@@ -656,12 +687,23 @@ impl Workspace {
 
     fn delete(&mut self, ui: &mut HostedSurface, keys: &[UiValue]) -> Result<()> {
         self.set_selection(ui, Vec::new())?;
-        for key in self.hierarchy.delete(ui, keys)? {
-            if let Some(index) = lists::object_index(&key)
-                && let Some(object) = self.document.targets.objects.get_mut(index)
-            {
+        let rows = self.hierarchy.delete(ui, keys)?;
+        let objects: Vec<_> = rows
+            .indices()
+            .map(|index| {
+                let object = &mut self.document.targets.objects[index];
+                let prior = object.clone();
                 object.alive = false;
-            }
+                prior
+            })
+            .collect();
+        if !objects.is_empty() {
+            self.document.history.push_with(
+                "Delete subtree",
+                [DocumentEdit::DeleteSubtree { rows, objects }],
+                MergeMode::Disable,
+                true,
+            );
         }
         self.scene_dirty = true;
         Ok(())
@@ -703,12 +745,24 @@ impl Workspace {
         renderer: &mut WgpuUiRenderer,
         encoder: &mut wgpu::CommandEncoder,
     ) {
-        let material = scene::register_color_material(device, renderer);
+        let material = fret_wgpu::studio_materials::register_studio_materials(device, renderer);
         report(self.inspector.publish_material(&mut ui.store, material));
+        let Some(bounds) = ui.tree.visual_bounds(self.viewport) else {
+            return;
+        };
+        let extent = [bounds.width, bounds.height]
+            .map(|n| (n.ceil() as u32).clamp(1, device.limits().max_texture_dimension_2d));
+        let scene = self
+            .gpu
+            .get_or_insert_with(|| SceneGpu::new(device, renderer, extent));
+        if scene.extent != extent {
+            scene.resize(device, renderer, extent);
+            self.scene_dirty = true;
+        }
         if self.scene_dirty {
-            let scene = self
-                .gpu
-                .get_or_insert_with(|| SceneGpu::new(device, renderer));
+            if let Ok(mut node) = ui.tree.node_mut(self.viewport) {
+                let _ = node.set_viewport_content_size(Some(extent.map(|n| n as f32)));
+            }
             scene.draw(
                 queue,
                 encoder,
@@ -790,6 +844,7 @@ fn smoke_popup_content(tree: &mut UiTree) -> NodeId {
 }
 
 struct Editor {
+    dock_metrics: fret_host::session::DockMetrics,
     workspace: Workspace,
     console: Console,
     console_mount: MountedBlueprint,
@@ -843,10 +898,6 @@ impl Editor {
                 ..Default::default()
             },
         )?;
-        primary
-            .tree
-            .node_mut(viewport)?
-            .set_viewport_content_size(Some(scene::EXTENT.map(|n| n as f32)))?;
         let outliner_parent = find(&primary, "outliner_mount")?;
         let hierarchy = Hierarchy::mount(
             &mut primary,
@@ -920,6 +971,7 @@ impl Editor {
         );
 
         let mut editor = Box::new(Self {
+            dock_metrics: Default::default(),
             workspace,
             console,
             console_mount,
@@ -1037,11 +1089,11 @@ impl Editor {
 
     fn close_decision(&self, panes: &[SurfaceId], reason: CloseReason) -> CloseDecision {
         let dirty = self.workspace.document.history.is_dirty();
-        let closes_document = panes.iter().any(|id| matches!(*id, SCENE | PREVIEW));
+        let closes_document = panes.contains(&SCENE);
         if reason != CloseReason::SessionExit && panes.contains(&SCENE) {
             eprintln!("editor: the Scene pane stays open while the editor is running");
             CloseDecision::Cancel
-        } else if dirty && (reason == CloseReason::SessionExit || closes_document) {
+        } else if dirty && closes_document {
             CloseDecision::Defer
         } else {
             CloseDecision::Allow
@@ -1157,6 +1209,26 @@ impl Editor {
 }
 
 impl HostApp for Editor {
+    fn environment(
+        &mut self,
+        id: SurfaceId,
+        preferences: &mut fret_host::session::HostEnvironment,
+    ) {
+        if id == SCENE {
+            let direction =
+                if fret_data::i18n::document_direction(preferences.locale.as_deref()).is_rtl() {
+                    dockspace::LayoutDirection::Rtl
+                } else {
+                    dockspace::LayoutDirection::Ltr
+                };
+            self.dock_metrics =
+                fret_host::session::DockMetrics::from_system(preferences, direction);
+        }
+    }
+    fn dock_metrics(&self) -> Option<fret_host::session::DockMetrics> {
+        Some(self.dock_metrics)
+    }
+
     fn frame_mounts(&mut self, id: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
         match id {
             SCENE => [
@@ -1549,10 +1621,7 @@ impl HostApp for Editor {
             PREVIEW => &mut self.parked_preview,
             _ => return,
         };
-        let mut tree = UiTree::new();
-        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
-        let placeholder = HostedSurface::new(tree, DataStore::new(), Default::default(), root);
-        *retained = Some(Box::new(std::mem::replace(ui, placeholder)));
+        *retained = Some(ui.take_on_destroy());
     }
 
     fn restore_tab(&mut self, id: SurfaceId) -> Option<HostedSurface> {
@@ -1799,6 +1868,17 @@ fn mount_surface(
     ui.controls.attach(&mut ui.tree, &mut ui.store, &mount)?;
     ui.flush_with_mount_deltas(text, [&mut mount], |_, _, _, _| {})?;
     Ok((ui, mount))
+}
+
+fn color_trigger(ui: &HostedSurface) -> Result<NodeId> {
+    let picker = find(ui, "color-picker")?;
+    let control = ui
+        .controls
+        .control(picker)
+        .and_then(|id| ui.controls.state(id));
+    control
+        .and_then(|state| state.part(fret_base::PartId("trigger")))
+        .ok_or_else(|| "Missing picker trigger".into())
 }
 
 fn find(ui: &HostedSurface, key: &str) -> Result<NodeId> {

@@ -5,10 +5,10 @@ use fret_core::{
     value::VectorChannel,
 };
 use fret_data::{
-    BlueprintError, DataStore, FieldKind, PathId, PathOrigin, UiValue, ValueKind,
+    BlueprintError, DataStore, FieldKind, PathId, PathOrigin, UiValue,
     frame::PublishedAction,
     patch::{CustomTagSpec, MountedBlueprint},
-    schema::{FieldDescriptor, PartSpec, PropSpec, PropType, TagDescriptor, TypeDescriptor},
+    schema::{FieldDescriptor, TagDescriptor, TypeDescriptor},
     store::StoreId,
 };
 use smol_str::{SmolStr, format_smolstr};
@@ -21,19 +21,6 @@ use crate::{
 };
 
 pub(crate) const TAG: &str = "reflection_inspector";
-const PARTS: &[PartSpec] = &[
-    PartSpec::required("filter").with_max_count(1),
-    PartSpec::required("sections").with_max_count(1),
-];
-const TAG_SPEC: CustomTagSpec = CustomTagSpec::new(TAG, &[])
-    .with_properties(&[PropSpec {
-        name: "rows",
-        kind: PropType::Value(ValueKind::List),
-        required: true,
-    }])
-    .with_parts(PARTS)
-    .with_authoring_descriptor(descriptor);
-
 const ROW_FIELDS: &[(&str, &str)] = &[
     ("kind", "String"),
     ("path", "String"),
@@ -71,10 +58,7 @@ const ROW_FIELDS: &[(&str, &str)] = &[
     ("expanded", "Bool"),
 ];
 
-fn descriptor() -> TagDescriptor {
-    let mut descriptor = TAG_SPEC
-        .try_descriptor("fret-inspector", 1, "fret-inspector.reflection_inspector")
-        .unwrap();
+pub(crate) fn describe_editors(descriptor: &mut TagDescriptor) {
     let required = [
         ("id", "String"),
         ("role", "String"),
@@ -101,17 +85,17 @@ fn descriptor() -> TagDescriptor {
     if let Some(rows) = descriptor
         .properties
         .iter_mut()
-        .find(|prop| prop.key == "rows")
+        .find(|prop| prop.key == "editors")
     {
         rows.kind = "List<InspectorFieldRow>".into();
     }
-    descriptor
 }
 
 /// The authored attachment, local `query` state, and host-owned `rows` port. A skin supplies
 /// its own component, field controls, layout, and labels.
 #[derive(Debug)]
 pub struct InspectorParts {
+    pub model: crate::ModelInspectorParts,
     tree: TreeId,
     store: StoreId,
     root: NodeId,
@@ -190,7 +174,7 @@ fn editable_row_field(name: &str) -> bool {
 
 impl InspectorParts {
     /// Registers the inspector's editable `InspectorFieldRow` model and required parts.
-    pub const TAG_SPEC: CustomTagSpec = TAG_SPEC;
+    pub const TAG_SPEC: CustomTagSpec = crate::ModelInspectorParts::TAG_SPEC;
 
     pub fn attach(
         tree: &UiTree,
@@ -206,17 +190,18 @@ impl InspectorParts {
             return Err(InspectorSkinError::ForeignMount);
         }
         let rows = mount
-            .binding_path(root, "rows")
+            .binding_path(root, "editors")
             .filter(|&path| store.is_host_source(path))
-            .ok_or(InspectorSkinError::Port("rows"))?;
+            .ok_or(InspectorSkinError::Port("editors"))?;
         if !mount.tracks_changes(store) {
-            return Err(InspectorSkinError::Port("rows"));
+            return Err(InspectorSkinError::Port("editors"));
         }
         let filter = find_part(tree, mount, root, "filter")?;
         let sections = find_part(tree, mount, root, "sections")?;
         let query =
             filter_path(mount, store, root, filter).ok_or(InspectorSkinError::Port("query"))?;
         Ok(Self {
+            model: crate::ModelInspectorParts::attach(tree, store, mount, root)?,
             tree: tree.id(),
             store: store.id(),
             root,
@@ -282,7 +267,8 @@ impl InspectorParts {
                         ("expanded", section.expanded.into()),
                     ],
                 );
-                if section.expanded {
+                // Studio keeps its own collapse state and can open without a host round trip.
+                if section.expanded || self.model.has_studio_projection() {
                     for field in &section.fields {
                         projection.field(field, 0);
                     }
@@ -307,10 +293,11 @@ impl InspectorParts {
                     store,
                     self.rows,
                     UiValue::List(self.projected_rows.as_slice().into()),
-                    "rows",
+                    "editors",
                 )?;
             }
-            mount.flush(tree, store)?;
+            self.model
+                .publish_refreshed(controller, tree, store, mount)?;
             self.query = filter_path(mount, store, self.root, self.filter)
                 .ok_or(InspectorSkinError::Port("query"))?;
             std::mem::swap(&mut self.routes, &mut self.next_routes);
@@ -349,7 +336,19 @@ impl InspectorParts {
         {
             return InspectorAction::Forward;
         }
-        self.handle_action(controller, tree, store, mount, &published.action, sink)
+        let result = self.handle_action(controller, tree, store, mount, &published.action, sink);
+        if matches!(result, InspectorAction::Forward) {
+            return self
+                .model
+                .handle_action(controller, tree, store, mount, published, sink);
+        }
+        if published.edit_phase() == Some(EditPhase::Commit)
+            && matches!(result, InspectorAction::Handled)
+            && !controller.waiting_for_axes(published)
+        {
+            controller.retire_published_gesture(published);
+        }
+        result
     }
 
     /// Settles an action while its originating row is still live.
@@ -566,7 +565,7 @@ impl InspectorParts {
         {
             return false;
         }
-        mount.binding_path(self.root, "rows") == Some(self.rows)
+        mount.binding_path(self.root, "editors") == Some(self.rows)
             && [(self.filter, "filter"), (self.sections, "sections")]
                 .into_iter()
                 .all(|(node, part)| {

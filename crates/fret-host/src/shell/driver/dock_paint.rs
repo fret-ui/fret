@@ -6,116 +6,23 @@ use dockspace::{
 };
 use fret_core::text::TextLayoutCache;
 use fret_dockspace::dockspace_chrome::SolvedTabStrip;
-use fret_dockspace::{DockPainter, PanePlacement, SolvedOpenPopup, TabLabelMeasurer, TabTextNodes};
+use fret_dockspace::{DockPainter, PanePlacement, SolvedOpenPopup, TabLabelMeasurer};
 use fret_render::{
     Affine2d, BorderWidths, BoxShadow, ClipShape, Color, Corners, DrawCmd, DrawList,
     QuadDecoration, QuadDecorationView, QuadPaint, Rect, SnapMode, SurfaceMapping,
 };
-use winit::window::Theme;
 
-use super::super::{HostError, docking::chrome_text_style};
+use super::super::HostError;
 #[cfg(feature = "backend-cpu")]
 use super::dock_damage::{ChromeFrame, ChromePaint};
 
-#[derive(Clone, Copy, Debug)]
-pub(super) struct DockPalette {
-    pub(super) chrome: Color,
-    pub(super) selected: Color,
-    pub(super) ink: Color,
-    pub(super) preview: Color,
-    pub(super) preview_border: Color,
-    pub(super) guide_fill: Color,
-    pub(super) guide_border: Color,
-    pub(super) guide_active_fill: Color,
-    pub(super) guide_active_border: Color,
-    pub(super) guide_cue: Color,
-    pub(super) guide_active_cue: Color,
-    pub(super) guide_shadow: Color,
-}
-
-impl DockPalette {
-    pub(super) fn from_environment(theme: Option<Theme>, high_contrast: bool) -> Self {
-        match (theme, high_contrast) {
-            (Some(Theme::Light), false) => Self::light(),
-            (Some(Theme::Light), true) => Self::high_contrast_light(),
-            (_, true) => Self::high_contrast_dark(),
-            (_, false) => Self::dark(),
-        }
-    }
-
-    fn dark() -> Self {
-        Self {
-            chrome: Color::from_linear(0.035, 0.043, 0.053, 1.0),
-            selected: Color::from_linear(0.069, 0.091, 0.116, 1.0),
-            ink: Color::from_linear(0.88, 0.91, 0.94, 1.0),
-            preview: Color::from_linear(0.065, 0.28, 0.66, 0.35),
-            preview_border: Color::from_srgb8(96, 165, 250, 220),
-            guide_fill: Color::from_srgb8(34, 38, 46, 236),
-            guide_border: Color::from_srgb8(130, 146, 170, 225),
-            guide_active_fill: Color::from_srgb8(44, 114, 214, 245),
-            guide_active_border: Color::from_srgb8(191, 219, 254, 255),
-            guide_cue: Color::from_srgb8(216, 226, 240, 240),
-            guide_active_cue: Color::from_srgb8(255, 255, 255, 255),
-            guide_shadow: Color::from_srgb8(0, 0, 0, 72),
-        }
-    }
-
-    fn light() -> Self {
-        Self {
-            chrome: Color::from_srgb8(223, 223, 227, 255),
-            selected: Color::from_srgb8(244, 244, 246, 255),
-            ink: Color::from_srgb8(27, 27, 30, 255),
-            preview: Color::from_srgb8(37, 99, 209, 64),
-            preview_border: Color::from_srgb8(37, 99, 209, 220),
-            guide_fill: Color::from_srgb8(248, 249, 252, 242),
-            guide_border: Color::from_srgb8(120, 128, 142, 230),
-            guide_active_fill: Color::from_srgb8(37, 99, 209, 242),
-            guide_active_border: Color::from_srgb8(25, 74, 167, 255),
-            guide_cue: Color::from_srgb8(54, 62, 74, 240),
-            guide_active_cue: Color::from_srgb8(255, 255, 255, 255),
-            guide_shadow: Color::from_srgb8(9, 9, 11, 56),
-        }
-    }
-
-    fn high_contrast_dark() -> Self {
-        Self {
-            chrome: Color::from_srgb8(0, 0, 0, 255),
-            selected: Color::from_srgb8(24, 24, 30, 255),
-            ink: Color::from_srgb8(255, 255, 255, 255),
-            preview: Color::from_srgb8(56, 189, 248, 96),
-            preview_border: Color::from_srgb8(255, 255, 255, 255),
-            guide_fill: Color::from_srgb8(12, 12, 16, 250),
-            guide_border: Color::from_srgb8(255, 255, 255, 255),
-            guide_active_fill: Color::from_srgb8(0, 122, 255, 255),
-            guide_active_border: Color::from_srgb8(255, 255, 255, 255),
-            guide_cue: Color::from_srgb8(255, 255, 255, 255),
-            guide_active_cue: Color::from_srgb8(255, 255, 255, 255),
-            guide_shadow: Color::from_srgb8(0, 0, 0, 120),
-        }
-    }
-
-    fn high_contrast_light() -> Self {
-        Self {
-            chrome: Color::from_srgb8(255, 255, 255, 255),
-            selected: Color::from_srgb8(232, 236, 242, 255),
-            ink: Color::from_srgb8(0, 0, 0, 255),
-            preview: Color::from_srgb8(0, 59, 153, 72),
-            preview_border: Color::from_srgb8(0, 0, 0, 255),
-            guide_fill: Color::from_srgb8(255, 255, 255, 250),
-            guide_border: Color::from_srgb8(0, 0, 0, 255),
-            guide_active_fill: Color::from_srgb8(0, 59, 153, 255),
-            guide_active_border: Color::from_srgb8(0, 0, 0, 255),
-            guide_cue: Color::from_srgb8(0, 0, 0, 255),
-            guide_active_cue: Color::from_srgb8(255, 255, 255, 255),
-            guide_shadow: Color::from_srgb8(0, 0, 0, 72),
-        }
-    }
-}
-
+pub(super) use super::super::docking::DockChromeTheme as DockPalette;
+use super::super::docking::DockTitles;
+use fret_dockspace::dockspace_chrome::TabStripHit;
 pub(super) struct Painter<'a, F> {
     pub(super) list: &'a mut DrawList,
     pub(super) text: &'a mut TextLayoutCache,
-    pub(super) titles: &'a mut TabTextNodes,
+    pub(super) titles: &'a mut DockTitles,
     pub(super) strips: &'a BTreeMap<NodeId, SolvedTabStrip>,
     pub(super) floating: &'a [SolvedFloating],
     pub(super) scale: f32,
@@ -283,10 +190,10 @@ impl<F> Painter<'_, F> {
     fn fill_preview(&mut self, bounds: LogicalRect) {
         self.quad(
             rect(bounds),
-            self.palette.preview,
+            self.theme().preview,
             BorderWidths::all(1.5),
             QuadPaint {
-                border_color: self.palette.preview_border,
+                border_color: self.theme().preview_border,
                 corners: Corners::all(4.0),
                 decoration: None,
             },
@@ -321,7 +228,7 @@ impl<F> Painter<'_, F> {
             && let Some(strip) = self.strips.get(&tabs_node)
             && let Some(marker) = tab_gap_marker(strip, index)
         {
-            self.fill(marker, self.palette.preview_border);
+            self.fill(marker, self.theme().preview_border);
         }
         if let Some(dwell) = overlay.hovered_tab_dwell
             && let Some(strip) = self.strips.get(&dwell.tabs_node)
@@ -337,7 +244,7 @@ impl<F> Painter<'_, F> {
             if let Ok(progress) = LogicalRect::new(x, bounds.max().y() - height, width, height)
                 && let Some(visible) = progress.intersect(tab.visible_bounds)
             {
-                self.fill(visible, self.palette.preview_border);
+                self.fill(visible, self.theme().preview_border);
             }
         }
         if clip.is_some() {
@@ -358,19 +265,19 @@ impl<F> Painter<'_, F> {
     ) {
         let button = rect(draw_bounds);
         let base_fill = if active {
-            self.palette.guide_active_fill
+            self.theme().guide_active_fill
         } else {
-            self.palette.guide_fill
+            self.theme().guide_fill
         };
         let base_border = if active {
-            self.palette.guide_active_border
+            self.theme().guide_active_border
         } else {
-            self.palette.guide_border
+            self.theme().guide_border
         };
         let base_cue = if active {
-            self.palette.guide_active_cue
+            self.theme().guide_active_cue
         } else {
-            self.palette.guide_cue
+            self.theme().guide_cue
         };
         let fill = if eligible {
             base_fill
@@ -403,7 +310,7 @@ impl<F> Painter<'_, F> {
                 offset: [0.0, 1.0],
                 blur: 4.0,
                 spread: 0.0,
-                color: self.palette.guide_shadow,
+                color: self.theme().guide_shadow,
                 inset: false,
             }),
         );
@@ -433,26 +340,61 @@ impl<F> Painter<'_, F> {
         );
     }
 
+    fn theme(&self) -> DockPalette {
+        self.titles.theme.unwrap_or(self.palette)
+    }
+
+    fn tab_control(&mut self, node: NodeId, hit: TabStripHit, bounds: LogicalRect, active: bool) {
+        let key = Some((node, hit));
+        let palette = self.theme();
+        let fill = if self.titles.hover == key && self.titles.pressed == key {
+            palette.pressed
+        } else if self.titles.hover == key {
+            palette.hover
+        } else if active {
+            palette.selected
+        } else {
+            palette.chrome
+        };
+        if self.titles.focus == key {
+            self.fill_framed(bounds, fill, palette.focus);
+        } else if active || self.titles.hover == key {
+            self.fill(bounds, fill);
+        }
+    }
+
     fn label(&mut self, member: &TabMemberInfo, bounds: LogicalRect, clip: LogicalRect) {
-        let mut measurer =
-            TabLabelMeasurer::new(self.text, self.titles, chrome_text_style(), self.scale);
+        let ink = self.theme().ink;
+        let mut measurer = TabLabelMeasurer::new(
+            self.text,
+            &mut self.titles.nodes,
+            self.titles.metrics.style(),
+            self.scale,
+        );
         let bounds = rect(bounds);
         let glyphs = measurer.glyphs_with_width(member, Some(bounds.width));
-        let origin = [bounds.x, bounds.y + (bounds.height - 16.0).max(0.0) * 0.5];
+        let origin = [
+            bounds.x,
+            bounds.y + (bounds.height - 16.0 * self.titles.metrics.factor()).max(0.0) * 0.5,
+        ];
         #[cfg(feature = "backend-cpu")]
         if let Some(chrome) = &mut self.chrome {
-            chrome.label(rect(clip), origin, self.palette.ink, glyphs);
+            chrome.label(rect(clip), origin, ink, glyphs);
         }
         self.list
             .push(DrawCmd::PushClip(ClipShape::rect(rect(clip))));
         self.list
-            .push_glyph_run_at(glyphs, self.palette.ink, (origin[0], origin[1]));
+            .push_glyph_run_at(glyphs, ink, (origin[0], origin[1]));
         self.list.push(DrawCmd::PopClip);
     }
 
     fn control(&mut self, bounds: LogicalRect, icon: &fret_render::Icon) {
         let bounds = rect(bounds);
-        let size = bounds.width.min(bounds.height).min(12.0);
+        let ink = self.theme().ink;
+        let size = bounds
+            .width
+            .min(bounds.height)
+            .min(12.0 * self.titles.metrics.factor());
         let bounds = Rect::new(
             bounds.x + (bounds.width - size) * 0.5,
             bounds.y + (bounds.height - size) * 0.5,
@@ -461,9 +403,9 @@ impl<F> Painter<'_, F> {
         );
         #[cfg(feature = "backend-cpu")]
         if let Some(chrome) = &mut self.chrome {
-            chrome.draw(bounds, ChromePaint::Icon(icon.id(), self.palette.ink));
+            chrome.draw(bounds, ChromePaint::Icon(icon.id(), ink));
         }
-        self.list.push_icon(icon, bounds, self.palette.ink);
+        self.list.push_icon(icon, bounds, ink);
     }
 }
 
@@ -483,7 +425,7 @@ where
         } else {
             dock.collapsed_strip_bounds.unwrap_or(dock.bounds)
         };
-        self.fill(bounds, self.palette.chrome);
+        self.fill(bounds, self.theme().chrome);
         Ok(())
     }
 
@@ -494,19 +436,19 @@ where
     ) -> Result<(), HostError> {
         self.fill_framed(
             floating.outer_bounds,
-            self.palette.chrome,
+            self.theme().chrome,
             if floating.is_frontmost {
-                self.palette.guide_active_border
+                self.theme().guide_active_border
             } else {
-                self.palette.guide_border
+                self.theme().guide_border
             },
         );
         self.fill(
             floating.title_bounds,
             if floating.is_frontmost {
-                self.palette.selected
+                self.theme().selected
             } else {
-                self.palette.chrome
+                self.theme().chrome
             },
         );
         Ok(())
@@ -518,22 +460,26 @@ where
         tabs: &SolvedTabs,
         strip: Option<&SolvedTabStrip>,
     ) -> Result<(), HostError> {
-        let palette = self.palette;
+        let palette = self.theme();
         self.fill(tabs.bounds, palette.chrome);
         let Some(strip) = strip else {
             return Ok(());
         };
         self.fill(strip.header_bounds, palette.chrome);
         for tab in &strip.tabs {
-            if tab.selected {
-                self.fill(tab.visible_bounds, palette.selected);
-            }
+            self.tab_control(
+                tabs.node,
+                TabStripHit::TabBody(tab.key),
+                tab.visible_bounds,
+                tab.selected,
+            );
             if tab.text_bounds.width() > 0.0
                 && let Some(member) = tabs.members.iter().find(|m| m.key == tab.key)
             {
                 self.label(member, tab.text_layout_bounds, tab.text_bounds);
             }
             if let Some(close) = tab.close_bounds {
+                self.tab_control(tabs.node, TabStripHit::TabClose(tab.key), close, false);
                 self.control(close, &CLOSE);
             }
         }
@@ -546,7 +492,12 @@ where
             self.control(bounds, &RIGHT);
         }
         if let Some(bounds) = strip.overflow_menu {
-            self.fill(bounds, palette.chrome);
+            self.tab_control(
+                tabs.node,
+                TabStripHit::OverflowMenu,
+                bounds,
+                self.titles.popup == Some(tabs.node),
+            );
             self.control(bounds, &MENU);
         }
         Ok(())
@@ -557,7 +508,7 @@ where
         _surface: SurfaceId,
         splitter: &SolvedSplitter,
     ) -> Result<(), HostError> {
-        self.fill(splitter.draw_bounds, self.palette.chrome);
+        self.fill(splitter.draw_bounds, self.theme().chrome);
         Ok(())
     }
 
@@ -595,11 +546,15 @@ where
         _surface: SurfaceId,
         popup: &SolvedOpenPopup,
     ) -> Result<(), HostError> {
-        let palette = self.palette;
+        let palette = self.theme();
         self.fill_framed(popup.menu.bounds, palette.chrome, palette.guide_border);
         for row in &popup.menu.rows {
             if let Some(clip) = row.visible_bounds {
-                if row.selected {
+                if self
+                    .titles
+                    .highlight
+                    .map_or(row.selected, |key| key == row.key)
+                {
                     self.fill(clip, palette.selected);
                 }
                 if let Some(member) = popup.members.iter().find(|m| m.key == row.key) {
@@ -712,11 +667,22 @@ fn dock_focus_rings_stay_out_of_the_neighbor_and_tab_header() {
     .unwrap();
     list.push(DrawCmd::PopClip);
 
-    let check = |pixels: &[u8]| {
+    let check = |pixels: &[u8], gpu: bool| {
         let at = |x: usize, y: usize| -> &[u8] { &pixels[(y * 64 + x) * 4..][..4] };
         for y in 6..12 {
             for x in 8..32 {
-                assert_eq!(at(x, y), [36, 54, 95, 255], "header at {x},{y}");
+                if gpu {
+                    assert!(
+                        at(x, y)
+                            .iter()
+                            .zip([36, 54, 95, 255])
+                            .all(|(a, b)| a.abs_diff(b) <= 1),
+                        "GPU sRGB header at {x},{y}: {:?}",
+                        at(x, y)
+                    );
+                } else {
+                    assert_eq!(at(x, y), [36, 54, 95, 255], "header at {x},{y}");
+                }
             }
         }
         for y in 12..36 {
@@ -751,7 +717,7 @@ fn dock_focus_rings_stay_out_of_the_neighbor_and_tab_header() {
             &font_resolver(|_| None),
         )
         .unwrap();
-    check(&cpu);
+    check(&cpu, false);
 
     #[cfg(feature = "backend-wgpu")]
     {
@@ -816,7 +782,7 @@ fn dock_focus_rings_stay_out_of_the_neighbor_and_tab_header() {
             .unwrap();
         drop(pass);
         let gpu = readback.read(&device, &queue, encoder, &target).unwrap();
-        check(&gpu);
+        check(&gpu, true);
         if let Some(directory) = std::env::var_os("FRET_GOLDEN_ARTIFACT_DIR") {
             let directory = std::path::PathBuf::from(directory);
             std::fs::create_dir_all(&directory).unwrap();
@@ -857,7 +823,7 @@ fn dock_overlay_marks_only_legal_gaps_and_clips_dwell_to_the_floating_strip() {
     .unwrap();
     let mut dock = Dockspace::from_layout(layout, DockPolicy::default()).unwrap();
     let mut text = TextLayoutCache::new();
-    let mut titles = TabTextNodes::new();
+    let mut titles = DockTitles::default();
     let solved = DockChromeState::new()
         .solve_frame(
             &mut dock,
@@ -865,7 +831,12 @@ fn dock_overlay_marks_only_legal_gaps_and_clips_dwell_to_the_floating_strip() {
             LogicalRect::new(0.0, 0.0, 280.0, 180.0).unwrap(),
             LayoutDirection::Rtl,
             &StaticMetrics::default(),
-            &mut TabLabelMeasurer::new(&mut text, &mut titles, chrome_text_style(), 1.0),
+            &mut TabLabelMeasurer::new(
+                &mut text,
+                &mut titles,
+                super::super::DockMetrics::default().style(),
+                1.0,
+            ),
         )
         .unwrap();
     let frame = &solved.layout().contained[0];
@@ -961,15 +932,19 @@ fn dock_composition_uses_the_content_origin_and_clip_at_native_scale() {
     let bounds = LogicalRect::new(0.0, 0.0, width.into(), height.into()).unwrap();
     let mut text = TextLayoutCache::new();
     text.register_font_bytes(ttf_noto_sans::REGULAR);
-    let mut titles = TabTextNodes::new();
+    let mut titles = DockTitles::default();
     for (item, title) in [(scene, "Scene"), (console, "Console"), (preview, "Preview")] {
         titles.set_title(item, title);
     }
     let mut chrome = DockChromeState::new();
     let metrics = StaticMetrics::default();
     let solved = {
-        let mut measurer =
-            TabLabelMeasurer::new(&mut text, &mut titles, chrome_text_style(), mapping.scale());
+        let mut measurer = TabLabelMeasurer::new(
+            &mut text,
+            &mut titles,
+            super::super::DockMetrics::default().style(),
+            mapping.scale(),
+        );
         chrome
             .solve(
                 &dock,
@@ -1085,7 +1060,7 @@ fn drop_guide_renders_five_way_directional_cues_in_dark_and_light() {
     let mut pixels = vec![0_u8; stride * size[1] as usize];
     let mut list = DrawList::new();
     let mut text = TextLayoutCache::new();
-    let mut titles = TabTextNodes::new();
+    let mut titles = DockTitles::default();
     let strips = BTreeMap::new();
 
     // Left half: Dark theme backdrop + 5-way compass (Center active).

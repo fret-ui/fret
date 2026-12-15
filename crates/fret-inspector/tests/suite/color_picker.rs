@@ -1507,3 +1507,31 @@ fn eyedropper_cancels_once_when_its_seat_mount_or_editability_retires() {
         }
     }
 }
+
+#[test]
+fn routine_refresh_preserves_picker_gesture_and_updates_after_cancel() {
+    let mut skin = Skin::new();
+    let point = skin.point(skin.node("sheet"), 0.75, 0.5);
+    skin.pointer(PointerPhase::Down(PointerButton::Primary), point);
+    let draft = skin.color();
+    let external = Color::from_linear(0.1, 0.2, 0.3, 0.5);
+    assert_ne!(draft, external);
+    assert!(
+        !skin
+            .picker
+            .sync_confirmed_color(&mut skin.tree, &mut skin.store, external)
+            .unwrap()
+    );
+    assert_eq!(skin.color(), draft);
+    skin.key(KeyCode::Escape);
+    assert!(
+        skin.picker
+            .sync_confirmed_color(&mut skin.tree, &mut skin.store, external)
+            .unwrap()
+    );
+    assert_eq!(skin.color(), external);
+    assert_eq!(
+        skin.value("hex").as_str(),
+        Some(skin.picker.picker().hex_preview().as_str())
+    );
+}

@@ -14,6 +14,7 @@ mod driver;
 mod environment;
 mod files;
 mod fonts;
+pub use docking::{DockChromeTheme, DockMetrics, UnknownPanePolicy};
 pub use fonts::FontPolicy;
 #[cfg(feature = "backend-wgpu")]
 mod gpu;
@@ -254,6 +255,17 @@ records! {
 type SurfacePaintIdentity = (SurfaceId, fret_core::TreeId, NodeId);
 
 impl HostedSurface {
+    /// Take ownership in `HostApp::on_surface_destroyed`. The session disposes of
+    /// the empty replacement while the original tree, mounts and store stay together.
+    pub fn take_on_destroy(&mut self) -> Box<Self> {
+        let mut tree = fret_core::UiTree::new();
+        let root = tree.spawn(fret_core::NodeKind::Box, Default::default());
+        Box::new(std::mem::replace(
+            self,
+            Self::new(tree, Default::default(), Default::default(), root),
+        ))
+    }
+
     accessors! {
         pub fn new(mut tree: UiTree, store: DataStore, controls: BaseRuntime, root: NodeId) -> Self = {
             tree.set_default_shortcut_platform(ShortcutPlatform::from_os(std::env::consts::OS));
@@ -370,13 +382,19 @@ impl HostedSurface {
         let kind = control
             .and_then(|id| self.controls.state(id))
             .map(|state| state.spec().kind);
-        if matches!(kind, Some(ControlKind::ScrollBar | ControlKind::ScrollArea))
-            && matches!(
-                action,
-                SemanticsActions::INCREMENT | SemanticsActions::DECREMENT
+        if matches!(
+            kind,
+            Some(
+                ControlKind::ScrollBar
+                    | ControlKind::ScrollArea
+                    | ControlKind::DragNumber
+                    | ControlKind::Slider
             )
-        {
-            // The application may have changed the scroll position since the request was published.
+        ) && matches!(
+            action,
+            SemanticsActions::INCREMENT | SemanticsActions::DECREMENT
+        ) {
+            // Relative actions use current control state. SetValue retains its explicit operand.
             request.numeric = None;
         }
         let dispatch = |ui: &mut Self| {
@@ -1333,6 +1351,11 @@ pub struct ActiveDocumentPane {
 }
 
 pub trait HostApp {
+    /// Current logical window metrics, including application locale and text zoom overrides.
+    fn dock_metrics(&self) -> Option<DockMetrics> {
+        None
+    }
+
     /// Mounts for the default surface flush and DevTools.
     fn frame_mounts(&mut self, _id: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
         std::iter::empty()
@@ -1713,10 +1736,14 @@ impl HostSession {
         /// [`HostApp::recover_shared_gpu`] and requires the original device features and limits.
         #[cfg(feature = "backend-wgpu")]
         pub fn with_gpu(config: HostConfig, primary: impl Into<Box<HostedSurface>>, gpu: SharedGpuConfig) -> Result<Self, HostError> = {
+            Self::with_gpu_and_fonts(config, primary, gpu, FontPolicy::default())
+        };
+        #[cfg(feature = "backend-wgpu")]
+        pub fn with_gpu_and_fonts(config: HostConfig, primary: impl Into<Box<HostedSurface>>, gpu: SharedGpuConfig, fonts: FontPolicy) -> Result<Self, HostError> = {
             if config.backend == HostBackend::Cpu {
                 return Err(HostError::CpuWithSharedGpu);
             }
-            Ok(Self::with_instance(config, primary, FontPolicy::default(), GpuOwnership::external(gpu)?))
+            Ok(Self::with_instance(config, primary, fonts, GpuOwnership::external(gpu)?))
         };
         fn with_instance(config: HostConfig, primary: impl Into<Box<HostedSurface>>, policy: FontPolicy,
             #[cfg(feature = "backend-wgpu")] gpu_ownership: GpuOwnership,
@@ -1822,6 +1849,76 @@ impl HostSession {
             let mut handler = handler;
             events.run_app_on_demand(&mut handler)?;
             handler.session.fatal.map_or(Ok(()), Err)
+        }
+    }
+}
+
+#[test]
+fn numeric_relative_accessibility_actions_ignore_stale_numeric_proposals() {
+    use fret_core::semantics::SemanticsActions as A;
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut controls = BaseRuntime::default();
+    let mount = controls
+        .mount(
+            &mut tree,
+            &mut store,
+            fret_data::parse_blueprint(
+                r#"@fret(1)
+export component Main() {
+    col {
+        drag_number &number(default_value: 10.0, min: 0, max: 100, step: 1, w: 160px, h: 32px) {
+            text_input &editor(w: 160px, h: 32px) as part input
+        }
+        slider &range(default_value: 10.0, min: 0, max: 100, step: 1, w: 160px, h: 32px) {
+            row as part track
+            row &thumb as part thumb
+        }
+    }
+}
+"#,
+            )
+            .unwrap(),
+            "Main",
+            Default::default(),
+        )
+        .unwrap();
+    let mut ui = HostedSurface::new(tree, store, controls, mount.root());
+    ui.layout(
+        UiSurface::ScreenOverlay {
+            width: 200.,
+            height: 100.,
+            scale_factor: 1.,
+        },
+        &mut TextLayoutCache::new(),
+    )
+    .unwrap();
+    for (name, part) in [("range", "thumb"), ("number", "editor")] {
+        let node = mount.named_node(name).unwrap();
+        let control = ui.controls.control(node).unwrap();
+        let target = [node, mount.named_node(part).unwrap()]
+            .into_iter()
+            .find(|&id| ui.tree.semantic_action_allowed(ui.root, id, A::INCREMENT))
+            .unwrap();
+        for (action, proposal, expected) in [
+            (A::INCREMENT, 80., 11.),
+            (A::DECREMENT, 80., 10.),
+            (A::SET_VALUE, 35., 35.),
+        ] {
+            assert!(ui.run_semantic_action(SemanticActionRequest {
+                target,
+                action,
+                numeric: Some(proposal),
+                semantics_id: ui.tree.semantics_id(target)
+            }));
+            assert_eq!(
+                ui.controls
+                    .state(control)
+                    .unwrap()
+                    .accepted_value()
+                    .as_f64(),
+                Some(expected)
+            );
         }
     }
 }

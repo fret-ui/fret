@@ -31,6 +31,8 @@ const B: TargetId = TargetId(2);
 
 const SKIN: &str = r#"@fret(1)
 
+extern readonly ledger_model: InspectorModel
+extern readonly ledger_fields: List<InspectorRow>
 extern ledger_rows: List<InspectorFieldRow>
 
 action fret_inspector_fold(String) = "fret.inspector.fold"
@@ -42,7 +44,7 @@ action fret_inspector_map_remove(String) = "fret.inspector.map_remove"
 
 export component Ledger() {
     state query: String = ""
-    reflection_inspector &ledger(rows: ledger_rows) {
+    reflection_inspector &ledger(model: ledger_model, rows: ledger_fields, editors: ledger_rows) {
         col(gap: 3dp, w: 640dp) {
             row &heading {
                 text_input &sieve(value <=> query using .change, a11y_label: "Find in ledger", w: 180dp, h: 28dp) as part filter
@@ -189,7 +191,7 @@ impl UiReflect for Entry {
             "keys" => "Indices", FieldKind::Map { key: Box::new(FieldKind::Int { min: None, max: None }), value: Box::new(FieldKind::String) }, category = "Data";
             "offset" => "UV", FieldKind::Vec2 { drag_speed: 1.0 }, category = "Values";
             "maybe_offset" => "Optional UV", FieldKind::Optional(Box::new(FieldKind::Vec2 { drag_speed: 1.0 })), category = "Values";
-            "position" => "Position", FieldKind::Vec3 { drag_speed: 1.0 }, category = "Values";
+            "position" => "Position", FieldKind::Vec3 { drag_speed: 0.01 }, category = "Values";
             "rotation" => "Rotation", FieldKind::Vec4 { drag_speed: 1.0 }, category = "Values";
             "tint" => "Tint", FieldKind::Color, category = "Values";
             "weight" => "Weight", FieldKind::Float { min: None, max: None, drag_speed: 1.0 }, category = "Values";
@@ -578,7 +580,11 @@ fn tracked_mount() -> MountOptions {
 }
 
 fn compile_skin(skin: &str) -> Arc<fret_data::patch::CompiledModule> {
-    let types = include_str!("../fixtures/inspector_rows.fret");
+    let types = model::model_source(
+        include_str!("../fixtures/inspector_rows.fret")
+            .strip_prefix("@fret(1)")
+            .unwrap(),
+    );
     let skin = skin.strip_prefix("@fret(1)").unwrap();
     let mut tags = fret_base::CONTROL_TAGS.to_vec();
     tags.push(InspectorParts::TAG_SPEC);
@@ -605,6 +611,19 @@ impl Harness {
     fn with_skin(skin: &str) -> Self {
         let (mut tree, mut store) = (UiTree::new(), DataStore::new());
         let module = compile_skin(skin);
+        let selection = store.path("ledger_model");
+        assert!(
+            store.set(
+                selection,
+                InspectorModel {
+                    document: DOCUMENT,
+                    targets: vec![A]
+                }
+                .to_value()
+            )
+        );
+        let fields = store.path("ledger_fields");
+        assert!(store.set(fields, UiValue::List([].into())));
         let rows = store.path("ledger_rows");
         assert!(store.set(rows, UiValue::List([].into())));
         let mount = module

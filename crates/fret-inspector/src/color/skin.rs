@@ -448,6 +448,16 @@ pub enum ColorPickerEvent {
     Closed,
 }
 
+/// Effects of consuming a picker event batch against a reflected document.
+#[derive(Debug, Default)]
+#[non_exhaustive]
+pub struct ColorSettlement {
+    pub changed: bool,
+    pub closed: bool,
+    pub refresh: bool,
+    pub issue: Option<crate::WriteRejection>,
+}
+
 #[derive(Debug)]
 pub struct ColorPickerController {
     parts: ColorPickerParts,
@@ -456,6 +466,7 @@ pub struct ColorPickerController {
     action_floor: u64,
     sample: Option<SamplingSession>,
     gesture: Option<Gesture>,
+    channel: Option<(TransactionId, ColorNumber, WorkingColor)>,
     invalid: Option<TextPort>,
     pending_text_commits: Vec<PendingTextCommit>,
     pending_commit: Option<(TransactionId, OccupantId)>,
@@ -547,6 +558,7 @@ impl ColorPickerController {
             action_floor: TransactionId::allocate().0,
             sample: None,
             gesture: None,
+            channel: None,
             invalid: None,
             pending_text_commits: Vec::new(),
             pending_commit: None,
@@ -580,6 +592,83 @@ impl ColorPickerController {
 
     pub fn drain_events(&mut self) -> impl Iterator<Item = ColorPickerEvent> + '_ {
         self.events.drain(..)
+    }
+
+    /// Whether a host edit batch needs settlement after dispatch.
+    pub fn has_pending_events(&self) -> bool {
+        !self.events.is_empty()
+    }
+
+    /// The current host sampling request, if there is one.
+    pub fn eyedropper_request(&self) -> Option<EyedropperRequest> {
+        self.sample.map(|session| session.request)
+    }
+
+    /// True while a continuous edit owns a working color.
+    pub fn is_previewing(&self) -> bool {
+        self.gesture.is_some() || self.channel.is_some() || self.sample.is_some()
+    }
+
+    /// Consume pending edits for an inspector-bound picker. Refresh the controller's
+    /// reflected targets before settlement so conflicts and cancellation see external changes.
+    pub fn settle_inspector_edits(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &MountedBlueprint,
+        controller: &mut crate::InspectorController,
+        target: &crate::ColorEditTarget,
+        sink: &mut crate::DocumentEditSink<'_>,
+    ) -> Result<ColorSettlement, ColorSkinError> {
+        let mut result = ColorSettlement::default();
+        let mut events = std::mem::take(&mut self.events);
+        for event in events.drain(..) {
+            let edit = match event {
+                ColorPickerEvent::Edit(edit) => edit,
+                ColorPickerEvent::EyedropperRequested(request)
+                | ColorPickerEvent::EyedropperCancelled(request) => ColorEdit {
+                    tx: request.id,
+                    phase: if matches!(event, ColorPickerEvent::EyedropperRequested(_)) {
+                        EditPhase::Begin
+                    } else {
+                        EditPhase::Cancel
+                    },
+                    kind: ColorEditKind::Eyedropper,
+                    before: self.picker.linear(),
+                    after: self.picker.linear(),
+                },
+                ColorPickerEvent::Closed => {
+                    result.closed = true;
+                    break;
+                }
+            };
+            result.refresh = true;
+            let receipt = controller.route_color_edit(target, tree, mount, edit, sink);
+            let canonical = controller
+                .selected_color(target.path())
+                .unwrap_or(edit.before);
+            match receipt {
+                Ok(Some(receipt)) => {
+                    result.changed |= !receipt.applied.changes.is_empty();
+                    self.accept_edit(tree, store, edit.tx, canonical)?;
+                }
+                Ok(None)
+                    if edit.phase == EditPhase::Cancel && self.picker.linear() != canonical =>
+                {
+                    self.replace_color(tree, store, canonical)?
+                }
+                Ok(None) => {}
+                Err(issue) => {
+                    result.issue = Some(issue);
+                    self.replace_color(tree, store, canonical)?;
+                    break;
+                }
+            }
+        }
+        if self.events.is_empty() {
+            self.events = events;
+        }
+        Ok(result)
     }
 
     /// Publishes a controller edit through Studio's authored `preview`, `commit` and `cancel`
@@ -754,6 +843,143 @@ impl ColorPickerController {
         Ok(())
     }
 
+    /// Synchronizes a routine document refresh without interrupting an in-flight edit.
+    /// Returns false while the picker owns a draft. Retry on the next refresh, or use
+    /// [`Self::replace_color`] to explicitly roll back a rejected transaction.
+    pub fn sync_confirmed_color(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        color: Color,
+    ) -> Result<bool, ColorSkinError> {
+        self.require_live(tree, store)?;
+        validate_color(color)?;
+        if self.is_previewing()
+            || self.pending_commit.is_some()
+            || self.invalid.is_some()
+            || !self.pending_text_commits.is_empty()
+            || self
+                .parts
+                .editors
+                .iter()
+                .any(|port| tree.is_text_editing(port.node))
+        {
+            return Ok(false);
+        }
+        if self.picker.linear() != color {
+            self.picker.replace_color(color)?;
+            self.publish(tree, store)?;
+        }
+        Ok(true)
+    }
+
+    /// Consumes a `WorkbenchColorPicker` channel request with `{ channel, value }` payload.
+    /// Rebuild each preview from the gesture baseline so repeated EV changes do not compound.
+    pub fn handle_studio_channel(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &MountedBlueprint,
+        published: &fret_data::frame::PublishedAction,
+    ) -> Result<bool, ColorSkinError> {
+        let UiAction::Trigger {
+            source,
+            tx,
+            payload: Some(payload),
+            ..
+        } = &published.action
+        else {
+            return Ok(false);
+        };
+        if !self.open
+            || !self.parts.studio
+            || !self.parts.live(tree, store)
+            || !published.is_deliverable_in(tree)
+            || tx.0 <= self.action_floor
+            || self.parts.read_only == Some(true)
+            || self.gesture.is_some()
+            || self.sample.is_some()
+        {
+            return Ok(false);
+        }
+        let phase = published.edit_phase().unwrap_or(EditPhase::Commit);
+        if phase == EditPhase::Cancel && self.channel.is_some_and(|(owner, _, _)| owner == *tx) {
+            self.cancel_channel();
+            self.publish(tree, store)?;
+            return Ok(true);
+        }
+        if !mount.is_live_node(*source)
+            || !successors(Some(*source), |&node| tree.parent(node))
+                .any(|node| node == self.parts.root)
+        {
+            return Ok(false);
+        }
+        let Some(args) = payload.as_object() else {
+            return Ok(false);
+        };
+        let channels = [
+            ColorNumber::Hue,
+            ColorNumber::Saturation,
+            ColorNumber::Tone,
+            ColorNumber::Red,
+            ColorNumber::Green,
+            ColorNumber::Blue,
+            ColorNumber::Alpha,
+            ColorNumber::Exposure,
+        ];
+        let Some(&field) = args
+            .get("channel")
+            .and_then(UiValue::as_u64)
+            .and_then(|index| channels.get(index as usize))
+        else {
+            return Ok(false);
+        };
+        let before = match self.channel {
+            Some((id, axis, start)) if id == *tx && axis == field => start,
+            None if matches!(phase, EditPhase::Begin | EditPhase::Commit) => self.picker.working,
+            _ => return Ok(false),
+        };
+        let session = self.channel.is_some() || phase == EditPhase::Begin;
+        self.picker.working = before;
+        if phase == EditPhase::Begin {
+            self.channel = Some((*tx, field, before));
+        } else {
+            let value = match published.edit.as_ref().map(|e| &e.mode) {
+                Some(mode @ (EditMode::RelativeDelta(_) | EditMode::ScaleRatio(_))) => mode
+                    .apply_to(&UiValue::F64(self.picker.number(field)))
+                    .and_then(|n| n.as_f64()),
+                _ => args.get("value").and_then(UiValue::as_f64),
+            };
+            if !value.is_some_and(|v| self.picker.set_number(field, v).is_ok()) {
+                self.cancel_channel();
+                self.publish(tree, store)?;
+                return Ok(true);
+            }
+        }
+        let kind = Track::for_number(field)
+            .edit_kind(session, self.picker.exposure().ev() - before.exposure.ev());
+        if phase == EditPhase::Commit {
+            self.channel = None;
+            self.commit(tree, kind, *tx, before.linear);
+        } else {
+            self.edit(kind, phase, *tx, before.linear);
+        }
+        self.publish(tree, store)?;
+        Ok(true)
+    }
+
+    fn cancel_channel(&mut self) {
+        if let Some((tx, field, before)) = self.channel.take() {
+            self.picker.working = before;
+            self.edit(
+                Track::for_number(field).edit_kind(true, 0.),
+                EditPhase::Cancel,
+                tx,
+                before.linear,
+            );
+        }
+    }
+
     /// Imports an authoritative color after a rejection, reselection, or external Undo.
     /// Retires any pending color commit.
     pub fn replace_color(
@@ -867,7 +1093,7 @@ impl ColorPickerController {
         } else {
             self.cancel_sample();
         }
-        self.publish_view(store)?;
+        self.publish_view(tree, store)?;
         Ok(true)
     }
 
@@ -1637,6 +1863,7 @@ impl ColorPickerController {
     }
 
     fn cancel_gesture(&mut self, tree: &mut UiTree) {
+        self.cancel_channel();
         if let Some(gesture) = self.gesture.take() {
             let _ = tree.release_pointer_capture_for_device(
                 gesture.device,
@@ -1706,12 +1933,12 @@ impl ColorPickerController {
     }
 
     fn publish(&self, tree: &mut UiTree, store: &mut DataStore) -> Result<(), ColorSkinError> {
-        self.publish_view(store)?;
+        self.publish_view(tree, store)?;
         self.sync_semantics(tree);
         Ok(())
     }
 
-    fn publish_view(&self, store: &mut DataStore) -> Result<(), ColorSkinError> {
+    fn publish_view(&self, tree: &UiTree, store: &mut DataStore) -> Result<(), ColorSkinError> {
         let picker = &self.picker;
         let [hue, saturation, tone] = picker.coordinates();
         let [r, g, b] = picker.exposure().base_rgb().map(|channel| channel as f32);
@@ -1781,6 +2008,15 @@ impl ColorPickerController {
             .commit_local_value(self.parts.view, view.into())
             .ok_or(ColorSkinError::Port(VIEW))?;
         for port in &self.parts.editors {
+            if self.invalid == Some(*port)
+                || self
+                    .pending_text_commits
+                    .iter()
+                    .any(|commit| commit.port == *port)
+                || tree.is_text_editing(port.node)
+            {
+                continue;
+            }
             let value = match port.field {
                 TextField::Hex => hex.as_str().into(),
                 TextField::Number(field) => {

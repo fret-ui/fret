@@ -38,25 +38,30 @@ pub(super) fn install_workspace(
     host: &mut HostSession,
     snapshot: Option<&[u8]>,
 ) -> Result<PaneItems> {
-    if let Some(json) = snapshot {
-        let (_, keys) = read_document(json)?;
-        let items = PaneItems::from_keys(|key| {
-            keys.id_of(&ExternalKey::from(key))
-                .ok_or_else(|| format!("Editor workspace is missing the `{key}` pane key"))
-        })?;
-        host.restore_dockspace_document(json, panel_id)?;
-        return Ok(items);
-    }
-
-    let mut keys = ItemKeyMap::new();
+    let (mut keys, restored) = if let Some(json) = snapshot {
+        let (dock, keys) = read_document(json)?;
+        let scene = keys
+            .id_of(&ExternalKey::from("scene"))
+            .ok_or("Editor workspace is missing the `scene` pane key")?;
+        if dock.item_location(scene).is_none() {
+            return Err("Scene must remain open".into());
+        }
+        (keys, Some(dock.to_layout()))
+    } else {
+        (ItemKeyMap::new(), None)
+    };
+    // Missing optional keys are bound but absent from the layout until Show.
     let items = PaneItems::from_keys(|key| Ok::<_, String>(keys.ensure_item(key)))?;
-    let layout = DockLayout::new([DockSurface::new(
-        SURFACE,
-        DockRoot::new(
-            RootId::const_new::<1>(),
-            DockNode::central_tabs([items.scene, items.console, items.preview]),
-        ),
-    )])?;
+    let layout = match restored {
+        Some(layout) => layout,
+        None => DockLayout::new([DockSurface::new(
+            SURFACE,
+            DockRoot::new(
+                RootId::const_new::<1>(),
+                DockNode::central_tabs([items.scene, items.console, items.preview]),
+            ),
+        )])?,
+    };
     host.set_dockspace_document(
         layout,
         keys,
@@ -66,6 +71,10 @@ pub(super) fn install_workspace(
             (items.preview, PREVIEW),
         ],
     )?;
+    host.set_dock_chrome(
+        Some(fret_host::session::DockChromeTheme::dark()),
+        Default::default(),
+    )?;
     Ok(items)
 }
 
@@ -74,15 +83,18 @@ pub(super) fn read_document(json: &[u8]) -> Result<(Dockspace, ItemKeyMap)> {
     let doc = DockDocument::from_json(text)?;
     let mut keys = ItemKeyMap::new();
     let (layout, report) =
-        doc.into_layout_with_policy(&mut keys, UnknownKeyPolicy::KeepVisible, |key| {
+        doc.into_layout_with_policy(&mut keys, UnknownKeyPolicy::Prune, |key| {
             panel_id(key.as_str()).is_some()
         })?;
-    if !report.unknown_keys.is_empty() {
-        return Err("Editor workspace contains unknown pane keys".into());
+    for key in report.pruned_keys {
+        eprintln!(
+            "editor: skipped unavailable workspace pane {:?}",
+            key.as_str()
+        );
     }
     let policy = DockPolicy {
         allow_contained_floating: true,
-        allow_multiview: false,
+        allow_multiview: true,
         close: ClosePolicy::Confirm,
         ..DockPolicy::default()
     };

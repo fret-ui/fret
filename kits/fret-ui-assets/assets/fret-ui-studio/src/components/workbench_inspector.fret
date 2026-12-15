@@ -13,7 +13,7 @@ import { ColorPickerView } from "./color_picker_popover.fret"
 
 import { PropertyRow, studio_aligned_labels } from "./property_row.fret"
 
-import { ScrubAxis, ScrubField, ScrubNumber, StudioInputSkin } from "./scrub_number.fret"
+import { ScrubAxis, ScrubField, StudioInputSkin } from "./scrub_number.fret"
 
 import { WorkbenchColorPicker } from "./workbench_color_picker.fret"
 
@@ -24,12 +24,32 @@ export enum InspectorValue {
     Choice(RowKey?),
     Color(Color?),
     Unavailable,
+    Asset(String),
+    Collection,
+}
+
+export enum InspectorConsensus { Same(Number), SameNull, Mixed, Unavailable(String) }
+
+export struct InspectorNumeric {
+    kind: String = "float"
+    min: Number? = null
+    max: Number? = null
+    mixed_min: Number? = null
+    mixed_max: Number? = null
+    soft_min: Number? = null
+    soft_max: Number? = null
+    step: Number? = null
+    unit: String? = null
+    speed: Number = 0.01
+    precision: Int = 2
 }
 
 export struct InspectorChannel {
     id: RowKey
     label: String
     value: Number? = null
+    consensus: InspectorConsensus = .SameNull
+    mixed: Bool = false
     axis: ScrubAxis = .None
     read_only: Bool = false
     reason: String = ""
@@ -42,6 +62,7 @@ export struct InspectorChoice {
 
 export struct InspectorRowStatus {
     overridden: Bool = false
+    can_keyframe: Bool = false
     keyframed: Bool = false
     driven: Bool = false
     mixed: Bool = false
@@ -49,10 +70,23 @@ export struct InspectorRowStatus {
     reason: String? = null
 }
 
+export struct InspectorBinding {
+    id: String
+    index: Int
+}
+
 export struct InspectorField {
+    editors: List<InspectorBinding> = []
+    axes: List<InspectorBinding> = []
     id: RowKey
     label: String
     path: String? = null
+    address: String = ""
+    kind: String = ""
+    depth: Int = 0
+    count: Int = 0
+    asset_types: List<String> = []
+    numeric: InspectorNumeric = {}
     value: InspectorValue = .Unavailable
     status: InspectorRowStatus = {}
     channels: List<InspectorChannel> = []
@@ -64,6 +98,7 @@ export struct InspectorGroup {
     id: RowKey
     label: String
     fields: List<InspectorField>
+    expanded: Bool = true
 }
 
 export struct InspectorModel {
@@ -205,12 +240,24 @@ component InspectorFieldEditor(field: InspectorField) {
     col(w: 1fr, gap: $StudioTokens.space.xs) {
         match field.value {
             .Number(value) => {
-                ScrubNumber(
+                ScrubField(
                     value: value,
-                    accessible_name: field.label,
-                    reason: reason,
-                    read_only: read_only,
-                    placeholder: field.status.mixed ? "Mixed" : "—",
+                    allow_empty: true,
+                    settings: {
+                        label: "↔",
+                        accessible_name: field.label,
+                        reason: field.status.mixed ? "Mixed" : reason,
+                        read_only: read_only,
+                        placeholder: field.status.mixed ? "Mixed" : "—",
+                        min: field.numeric.min,
+                        max: field.numeric.max,
+                        soft_min: field.status.mixed ? field.numeric.mixed_min : field.numeric.soft_min,
+                        soft_max: field.status.mixed ? field.numeric.mixed_max : field.numeric.soft_max,
+                        step: field.numeric.step,
+                        precision: field.numeric.precision,
+                        drag_speed: field.numeric.speed,
+                        unit: field.numeric.unit,
+                    },
                 ) {
                     on change(value) => emit self::edit({ field: field.id, value: .Number(value) })
                 }
@@ -275,6 +322,19 @@ component InspectorFieldEditor(field: InspectorField) {
                     }
                 }
             }
+            .Asset(reference) => {
+                slot asset(field: field, reference: reference) {
+                    text(
+                        reference == "" ? "No asset" : reference,
+                        w: 1fr,
+                        truncate: true,
+                        selectable: true,
+                    )
+                }
+            }
+            .Collection => {
+                text(f"{field.kind} ({field.count})", w: 1fr, selectable: false)
+            }
             .Unavailable => {
                 if len(field.channels) == 0 {
                     text("Unavailable", color: $StudioTokens.text.secondary, selectable: false)
@@ -287,6 +347,8 @@ component InspectorFieldEditor(field: InspectorField) {
                     InspectorChannelField(
                         channel: channel,
                         field_label: field.label,
+                        numeric: field.numeric,
+                        group: field.address,
                         read_only: read_only,
                     ) {
                         on change(value) => emit self::edit(
@@ -299,7 +361,13 @@ component InspectorFieldEditor(field: InspectorField) {
     }
 }
 
-component InspectorChannelField(channel: InspectorChannel, field_label: String, read_only: Bool) {
+component InspectorChannelField(
+    channel: InspectorChannel,
+    field_label: String,
+    numeric: InspectorNumeric,
+    group: String,
+    read_only: Bool,
+) {
     event change(value: Number?)
 
     ScrubField(
@@ -309,9 +377,18 @@ component InspectorChannelField(channel: InspectorChannel, field_label: String, 
             label: channel.label,
             axis: channel.axis,
             accessible_name: channel.label == "" ? field_label : f"{field_label} {channel.label}",
-            reason: channel.reason,
+            reason: channel.mixed ? "Mixed" : channel.reason,
+            placeholder: channel.mixed ? "Mixed" : "—",
+            min: numeric.min,
+            max: numeric.max,
+            soft_min: numeric.soft_min,
+            soft_max: numeric.soft_max,
+            step: numeric.step,
+            precision: numeric.precision,
+            drag_speed: numeric.speed,
+            unit: numeric.unit,
             read_only: read_only || channel.read_only,
-            scrub_group: field_label,
+            scrub_group: group == "" ? field_label : group,
             compact: true,
         },
         w: clamp(max(54dp, 3.375rem), 1fr, .unbounded),
@@ -334,6 +411,7 @@ export component WorkbenchInspector(
     event color_preview(request: InspectorColorEdit)
     event color_edit(request: InspectorColorEdit)
     event revert_override(path: String)
+    event keyframe(address: String)
 
     col(
         w: 1fr,
@@ -356,6 +434,7 @@ export component WorkbenchInspector(
                 on change(value) => emit self::filter(value)
             }
             IconButton(
+                key: "inspector-pin",
                 label: pinned ? "Follow selection" : "Pin inspector",
                 icon: $Icons.pin,
                 icon_color: pinned ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
@@ -389,30 +468,54 @@ export component WorkbenchInspector(
                     )
                 }
                 for group in model.groups key group.id {
-                    InspectorSection(label: group.label) {
+                    InspectorSection(label: group.label, default_expanded: group.expanded) {
                         fill {
                             for field in group.fields key field.id {
                                 PropertyRow(
+                                    key: "property",
                                     label: field.label,
+                                    label_indent: min(field.depth, 3) * 8dp,
                                     overridden: field.status.overridden,
                                     mixed: field.status.mixed,
                                     can_reset: field.path != null,
+                                    can_keyframe: field.status.can_keyframe || field.status.keyframed,
                                     read_only: field.status.read_only || field.status.driven,
                                     reason: field.status.reason ?? "",
                                     keyframe_state: field.status.driven ? .Driven : field.status.keyframed ? .Keyed : .None,
                                 ) {
+                                    on keyframe => emit self::keyframe(field.address)
                                     on reset => {
                                         if let path = field.path {
                                             emit self::revert_override(path)
                                         }
                                     }
                                     fill control {
-                                        InspectorFieldEditor(field: field) {
-                                            on edit(request) => emit self::edit(request)
-                                            on color_preview(request) => emit self::color_preview(
-                                                request,
-                                            )
-                                            on color_edit(request) => emit self::color_edit(request)
+                                        slot editor(field: field) {
+                                            InspectorFieldEditor(field: field) {
+                                                fill asset(
+                                                    field: asset_field,
+                                                    reference: reference,
+                                                ) {
+                                                    slot asset(
+                                                        field: asset_field,
+                                                        reference: reference,
+                                                    ) {
+                                                        text(
+                                                            reference == "" ? "No asset" : reference,
+                                                            w: 1fr,
+                                                            truncate: true,
+                                                            selectable: true,
+                                                        )
+                                                    }
+                                                }
+                                                on edit(request) => emit self::edit(request)
+                                                on color_preview(request) => emit self::color_preview(
+                                                    request,
+                                                )
+                                                on color_edit(request) => emit self::color_edit(
+                                                    request,
+                                                )
+                                            }
                                         }
                                     }
                                 }

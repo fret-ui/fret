@@ -59,12 +59,28 @@ struct InspectorScalar {
     draft: InspectorDraft?
 }
 
+struct InspectorNumeric {
+    kind: String = "float"
+    min: Number? = null
+    max: Number? = null
+    mixed_min: Number? = null
+    mixed_max: Number? = null
+    soft_min: Number? = null
+    soft_max: Number? = null
+    step: Number? = null
+    unit: String? = null
+    speed: Number = 0.01
+    precision: Int = 2
+}
+
 struct InspectorRow {
+    numeric: InspectorNumeric
     id: String
     label: String
     path: String
     section: String
     section_expanded: Bool
+    read_only: Bool
     depth: Int
     favorite: Bool
     in_favorites: Bool

@@ -20,20 +20,32 @@ selected target, and typed input sets the same value on each target. A read-only
 
 Restore a host's ordered field paths for each `SchemaId` with `InspectorController::set_favorites`
 and save them with `favorites`. `InspectorView::favorites` follows the current selection and filter.
-Both row models place favorites before the regular fields. `favorite` marks a saved path and
+The row projection places favorites before the regular fields. `favorite` marks a saved path and
 `in_favorites` identifies its pinned occurrence. Each occurrence has its own row ID and shares
 the reflected field, draft, and transaction with the canonical row.
 
 ## Inspector skins with editable rows
 
-Register `InspectorParts::TAG_SPEC` and mount with `MountOptions::track_changes`. Initialize
+Use the same `reflection_inspector` tag and `model` and `rows` bindings described above.
+`InspectorParts::TAG_SPEC` refers to the same descriptor. Register it once. Mount with
+`MountOptions::track_changes`. Initialize
 a writable host `extern rows: List<InspectorFieldRow>` with an empty list before mounting, then
-bind `reflection_inspector(rows: rows)` and call `InspectorParts::attach`. Call
+bind `reflection_inspector(model: selection, rows: projected, editors: rows)` and call `InspectorParts::attach`. Call
 `DataStore::publish_frame` and pass the published actions to `InspectorParts::handle_published_action`.
 Forward `InspectorAction::Forward` to the rest of the application. After an applied settlement
 for the filter editor, resolve `mount.state_path(Some(parts.root()), "query")` and pass its
 value to `InspectorController::set_filter`. Call `InspectorParts::publish` after refreshing the
-reflected state or handling input.
+reflected state or handling input. Bind `studio_model` to a separate read-only Studio
+`InspectorModel` path for `WorkbenchInspector`. The `editor` slot can bind writable rows while
+`asset` accepts a picker for the reflected asset types. Use `InspectorController::set_soft_bounds`
+for host-specific drag ranges. A multi-axis scrub sends a terminal per participating channel.
+Defer write acknowledgments while `waiting_for_axes` is true and settle them together.
+
+Use `ColorPickerController::sync_confirmed_color` for ordinary refreshes and `replace_color`
+for explicit rejection or reselection. Forward Studio channel requests to `handle_studio_channel`.
+Use `settle_inspector_edits` to route previews and terminal events through the document sink,
+restore cancelled edits and update recent swatches. Hosts draining events manually should call
+`accept_edit` with the canonical color after a successful commit.
 
 - The component declares `state query: String = ""`. Use
   `text_input(value <=> query using .change) as part filter` for its filter field.
