@@ -278,9 +278,15 @@ impl FretBundle {
     }
 
     pub(super) fn declares_global(&self, owner: u16, module: &str) -> bool {
-        self.1
-            .as_ref()
-            .is_some_and(|sources| sources.standalone || self.global_module(owner) == Some(module))
+        self.1.as_ref().is_some_and(|sources| {
+            sources.standalone
+                || self.global_module(owner).is_some_and(|provenance| {
+                    provenance == module
+                        || provenance
+                            .split_once('\0')
+                            .is_some_and(|(_, path)| path == module)
+                })
+        })
     }
 
     pub(super) fn global_module(&self, owner: u16) -> Option<&str> {

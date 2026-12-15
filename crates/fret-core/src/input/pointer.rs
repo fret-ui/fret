@@ -458,7 +458,7 @@ impl UiTree {
         if let Some(focus) = focus {
             self.focus_in(root, self.event_seat(), Some(focus), FocusCause::Pointer);
         } else {
-            self.blur_pointer_focus(root);
+            self.blur_pointer_focus(root, path.first().copied());
         }
         focus
     }
@@ -2188,7 +2188,7 @@ impl UiTree {
         }
         let Some(target) = target else {
             if !shield && matches!(phase, Down(PointerButton::Primary)) {
-                self.blur_pointer_focus(root);
+                self.blur_pointer_focus(root, None);
             }
             return response;
         };

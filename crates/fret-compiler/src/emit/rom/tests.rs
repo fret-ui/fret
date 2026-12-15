@@ -33,7 +33,30 @@ export component Main() { row { a::Panel(); b::Panel() } }
     assert!(output.fretb.is_some(), "{:#?}", output.diagnostics);
     let mut sources: Vec<_> = output.global_sources.values().map(String::as_str).collect();
     sources.sort_unstable();
-    assert_eq!(sources, ["alpha/src/main.fret", "beta/src/main.fret"]);
+    assert_eq!(
+        sources,
+        [
+            "alpha\0deps/one/src/main.fret",
+            "beta\0deps/two/src/main.fret"
+        ]
+    );
+    let standalone = |package: &str| {
+        let mut fs = MemoryPackageFs::new();
+        fs.insert_text(
+            "app/fret.toml",
+            format!("[package]\nname = '{package}'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n"),
+        );
+        fs.insert_text(
+            "app/src/main.fret",
+            "@fret(1)\nstate count: Int = 0\nexport component Main() { text(f\"{count}\") }\n",
+        );
+        crate::compile_package(&fs, "app", None, &CompileOptions::default())
+            .global_sources
+            .into_values()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(standalone("alpha"), ["alpha\0app/src/main.fret"]);
+    assert_eq!(standalone("beta"), ["beta\0app/src/main.fret"]);
 }
 
 #[test]

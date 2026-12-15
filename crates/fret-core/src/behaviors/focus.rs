@@ -1224,7 +1224,16 @@ impl UiTree {
         id: Option<NodeId>,
         cause: FocusCause,
     ) -> bool {
-        self.focus_in_with_forwarding(root, seat, id, cause, true)
+        self.focus_in_with_context(root, seat, id, cause, true, None)
+    }
+
+    pub(crate) fn blur_for_pointer_hit(
+        &mut self,
+        root: NodeId,
+        seat: SeatId,
+        pointer_target: Option<NodeId>,
+    ) -> bool {
+        self.focus_in_with_context(root, seat, None, FocusCause::Pointer, true, pointer_target)
     }
 
     pub(super) fn restore_focus_directly(
@@ -1233,19 +1242,20 @@ impl UiTree {
         seat: SeatId,
         id: NodeId,
     ) -> bool {
-        self.focus_in_with_forwarding(root, seat, Some(id), FocusCause::Restored, false)
+        self.focus_in_with_context(root, seat, Some(id), FocusCause::Restored, false, None)
     }
 
-    fn focus_in_with_forwarding(
+    fn focus_in_with_context(
         &mut self,
         root: NodeId,
         seat: SeatId,
         id: Option<NodeId>,
         cause: FocusCause,
         forward: bool,
+        pointer_target: Option<NodeId>,
     ) -> bool {
         if self.is_routing_trace_enabled(root) {
-            let accepted = self.apply_focus_in(root, seat, id, cause, forward);
+            let accepted = self.apply_focus_in(root, seat, id, cause, forward, pointer_target);
             let block = (!accepted)
                 .then(|| {
                     self.focus_trap(root, seat)
@@ -1257,7 +1267,7 @@ impl UiTree {
             self.trace_focus(root, seat, id, cause, block);
             return accepted;
         }
-        self.apply_focus_in(root, seat, id, cause, forward)
+        self.apply_focus_in(root, seat, id, cause, forward, pointer_target)
     }
 
     fn apply_focus_in(
@@ -1267,6 +1277,7 @@ impl UiTree {
         id: Option<NodeId>,
         cause: FocusCause,
         forward: bool,
+        pointer_target: Option<NodeId>,
     ) -> bool {
         let enters_popover = cause == FocusCause::Pointer
             && self.top_popover(root, id).is_some_and(|popup| {
@@ -1408,7 +1419,9 @@ impl UiTree {
             && cause != FocusCause::Restored
             && let Some(old) = old
         {
-            self.dismiss_focus_outside_layers(root, seat, old, id, source);
+            // Pressing a non-focusable descendant inside an open layer blurs the prior control
+            // without moving interaction outside that layer; preserve the containing layer.
+            self.dismiss_focus_outside_layers(root, seat, old, id.or(pointer_target), source);
         }
         if cause == FocusCause::Restored
             && id.is_some_and(|id| self.ancestors(id).any(|node| self.has_tooltip(node)))

@@ -575,3 +575,79 @@ fn an_escape_receipt_stays_revoked_when_a_menu_recovers_its_projection() {
     assert!(tree.is_current_dismiss_attempt(fresh));
     assert!(tree.resolve_dismiss_attempt(fresh, true));
 }
+
+#[test]
+fn interior_non_focusable_pointer_blur_does_not_dismiss_focus_outside() {
+    use fret_core::FocusMode;
+
+    let mut tree = UiTree::new();
+    let root = surface(&mut tree);
+    let outside = child(&mut tree, root, [140.0, 120.0, 40.0, 40.0]);
+    let popup = child(&mut tree, root, [20.0, 20.0, 100.0, 80.0]);
+    let input = child(&mut tree, popup, [4.0, 4.0, 40.0, 20.0]);
+    let handle = child(&mut tree, popup, [4.0, 32.0, 40.0, 20.0]);
+    for non_focusable in [root, outside, popup, handle] {
+        let mut style = tree.style(non_focusable).unwrap().clone();
+        style.focus_mode = FocusMode::None;
+        tree.node_mut(non_focusable)
+            .unwrap()
+            .set_style(style)
+            .unwrap();
+    }
+    tree.set_control_activation(input, true);
+    let mut layer = Layer::new(popup, LayerKind::Popover);
+    layer.dismiss_on_backdrop = false;
+    layer.dismiss_on_focus_outside = true;
+    layer.managed_dismissal = true;
+    let opening = tree
+        .open_presentation(OpenPresentation::surface(root, layer))
+        .unwrap();
+    tree.layout(pass(root));
+
+    assert!(tree.set_focus_in(root, input));
+    assert_eq!(tree.focused(), Some(input));
+
+    // Clicking a non-focusable interior element blurs the focused input without leaving the layer.
+    let handle_point = [34.0, 62.0];
+    assert_eq!(tree.hit_test(root, handle_point), Some(handle));
+    let _ = tree.dispatch_surface_pointer(
+        root,
+        PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, handle_point),
+        Default::default(),
+    );
+    let _ = tree.dispatch_surface_pointer(
+        root,
+        PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, handle_point),
+        Default::default(),
+    );
+    assert_eq!(tree.focused(), None);
+    assert_eq!(tree.opening_id(popup), Some(opening));
+    assert!(tree.drain_dismiss_attempts().next().is_none());
+
+    // Clicking a non-focusable element outside the layer still triggers FocusOutside when backdrop
+    // dismissal is disabled.
+    assert!(tree.set_focus_in(root, input));
+    let outside_point = [160.0, 140.0];
+    assert_eq!(tree.hit_test(root, outside_point), Some(outside));
+    let _ = tree.dispatch_surface_pointer(
+        root,
+        PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, outside_point),
+        Default::default(),
+    );
+    let attempt = tree.drain_dismiss_attempts().next().unwrap();
+    assert_eq!(
+        (attempt.root, attempt.reason),
+        (popup, DismissReason::FocusOutside)
+    );
+    assert!(tree.resolve_dismiss_attempt(attempt, false));
+
+    // Clearing focus programmatically still triggers FocusOutside.
+    assert!(tree.set_focus_in(root, input));
+    tree.clear_focus_for_seat(SeatId::PRIMARY);
+    let attempt = tree.drain_dismiss_attempts().next().unwrap();
+    assert_eq!(
+        (attempt.root, attempt.reason),
+        (popup, DismissReason::FocusOutside)
+    );
+    assert!(tree.resolve_dismiss_attempt(attempt, true));
+}

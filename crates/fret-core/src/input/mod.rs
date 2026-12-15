@@ -70,7 +70,7 @@ use smol_str::SmolStr;
 
 use crate::{
     NodeId, NodeKind, OccupantId, PathId, TreeId, UiTree, UiValue, Utf16Range,
-    behaviors::{FocusCause, Interaction},
+    behaviors::Interaction,
     tree::{accessors, records},
     value::VectorChannel,
 };
@@ -2584,10 +2584,10 @@ impl UiTree {
             path.iter().copied().find(|&id| self.locally_disabled(id));
         pub(crate) fn interactive_viewport(&self, id: NodeId) -> bool =
             matches!(self.kind(id), Some(NodeKind::Viewport { interactive: true, .. }));
-        fn blur_pointer_focus(&mut self, root: NodeId) -> () = {
+        fn blur_pointer_focus(&mut self, root: NodeId, pointer_target: Option<NodeId>) -> () = {
             let seat = self.event_seat();
             if self.focused_for_seat(seat).is_some_and(|id| self.can_interact_for_seat(root, seat, id, Interaction::Pointer)) {
-                self.focus_in(root, seat, None, FocusCause::Pointer);
+                self.blur_for_pointer_hit(root, seat, pointer_target);
             }
         };
         fn activation_owner(&self, path: &[NodeId]) -> Option<NodeId> = path.iter().copied()

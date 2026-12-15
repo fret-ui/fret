@@ -946,10 +946,11 @@ impl ColorPickerController {
             self.publish(tree, store)?;
             return Ok(true);
         }
-        if !mount.is_live_node(*source)
-            || !successors(Some(*source), |&node| tree.parent(node))
-                .any(|node| node == self.parts.root)
-        {
+        let in_scope = successors(Some(*source), |&node| tree.parent(node))
+            .any(|node| node == self.parts.root)
+            || successors(Some(self.parts.root), |&node| tree.parent(node))
+                .any(|node| node == *source);
+        if !mount.is_live_node(*source) || !in_scope {
             return Ok(false);
         }
         let Some(args) = payload.as_object() else {
@@ -957,14 +958,23 @@ impl ColorPickerController {
         };
         let before = match self.channel {
             Some((id, axis, start)) if id == *tx && axis == field => start,
-            None if matches!(phase, EditPhase::Begin | EditPhase::Commit) => self.picker.working,
+            None if matches!(
+                phase,
+                EditPhase::Begin | EditPhase::Live | EditPhase::Commit
+            ) =>
+            {
+                self.picker.working
+            }
             _ => return Ok(false),
         };
-        let session = self.channel.is_some() || phase == EditPhase::Begin;
+        let session = self.channel.is_some() || matches!(phase, EditPhase::Begin | EditPhase::Live);
         self.picker.working = before;
         if phase == EditPhase::Begin {
             self.channel = Some((*tx, field, before));
         } else {
+            if phase == EditPhase::Live && self.channel.is_none() {
+                self.channel = Some((*tx, field, before));
+            }
             let value = match published.edit.as_ref().map(|e| &e.mode) {
                 Some(mode @ (EditMode::RelativeDelta(_) | EditMode::ScaleRatio(_))) => mode
                     .apply_to(&UiValue::F64(self.picker.number(field)))
