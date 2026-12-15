@@ -99,7 +99,7 @@ impl TextureInputs {
             owner: mount.binding_owner(),
             ..Default::default()
         };
-        for (&node, textures) in &mount.published_textures {
+        for (&node, textures) in &mount.tables.published_textures {
             let binding_paths = textures.paths(&mount.pools.texture_paths, store);
             if let (Some(index), Some(occupant)) = (mount.node_index(node), tree.occupant_id(node))
                 && binding_paths.iter().any(Option::is_some)
@@ -511,14 +511,14 @@ impl MountedBundle {
                     textures,
                     paths,
                 });
-            if binding.is_some() || self.published_textures.contains_key(&node) {
+            if binding.is_some() || self.tables.published_textures.contains_key(&node) {
                 inputs.update(node, binding);
             }
         }
         if !textures.is_empty() {
-            self.published_textures.insert(node, textures);
+            self.tables.published_textures.insert(node, textures);
         } else {
-            self.published_textures.remove(&node);
+            self.tables.published_textures.remove(&node);
         }
     }
 
@@ -528,7 +528,7 @@ impl MountedBundle {
         node: NodeId,
         name: &str,
     ) -> Option<&'a str> {
-        let textures = self.published_textures.get(&node)?;
+        let textures = self.tables.published_textures.get(&node)?;
         let tag = self.tag(node)?;
         let name = super::style::property_key(tag, name);
         let sample = if name == "fallback-texture" {
@@ -552,7 +552,8 @@ impl MountedBundle {
             return Some(binding.textures.primary?.1.resolution.status());
         }
         Some(
-            self.published_textures
+            self.tables
+                .published_textures
                 .get(&node)?
                 .primary?
                 .1

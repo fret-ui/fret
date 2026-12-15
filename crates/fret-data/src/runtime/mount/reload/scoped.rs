@@ -7,6 +7,7 @@ use std::{
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::commit::{ProjectionOwnership, retire_subtree};
 use super::*;
 use crate::runtime::mount::{
     Instance, LiveBinding, Retained,
@@ -35,9 +36,12 @@ pub(super) struct Staging {
 }
 
 impl Staging {
-    pub(super) fn owned(tree: UiTree) -> Self {
+    #[inline(never)]
+    pub(super) fn new(tree: &UiTree, store: &DataStore, anchor: NodeId) -> Self {
+        let mut staged = UiTree::new();
+        MountCommitPipeline::stage_for_root(tree, store, anchor, &mut staged);
         Self {
-            tree: Arc::new(tree),
+            tree: Arc::new(staged),
             scratch: None,
             root: NodeId::default(),
         }
@@ -339,13 +343,14 @@ impl MountedBundle {
             && self.nodes.iter().all(|node| node.visual_sources.is_empty())
     }
 
+    #[inline(never)]
     pub(super) fn prepare_scoped(
         &self,
         (tree, store): (&mut UiTree, &mut DataStore),
         options: BundleMountOptions<'_>,
         reconcile: BundleReconcile<'_>,
         selection: ScopeSelection<'_>,
-    ) -> Result<Option<PreparedReload>, BundleError> {
+    ) -> Result<Option<Box<PreparedReload>>, BundleError> {
         let affected = |index| {
             selection
                 .indices
@@ -458,15 +463,16 @@ impl MountedBundle {
             saved_frames + staged_frames,
             &plan.indices,
         ));
-        Ok(Some(PreparedReload {
+        Ok(Some(Box::new(PreparedReload {
             candidate,
             staging,
             plan,
             events: None,
             anchors: Default::default(),
-        }))
+        })))
     }
 
+    #[inline(never)]
     pub(super) fn commit_scoped(
         &mut self,
         PreparedReload {
@@ -641,11 +647,7 @@ impl MountedBundle {
                 tree.append_child(parent, node.node).map_err(tree_error)?;
             }
         }
-        let mut removed_host_attachments = FxHashSet::default();
         for &node in &removed {
-            if MountCommitPipeline::has_host_children(self, tree, node) {
-                removed_host_attachments.insert(node);
-            }
             let parent = tree.parent(node);
             structure.record_parent(node, parent, None);
             if let Some(parent) = parent.filter(|parent| !removed.contains(parent)) {
@@ -663,26 +665,12 @@ impl MountedBundle {
         }
         self.control_changes.structure.merge(structure);
         for &node in &removed {
-            self.remove_scoped_control(node, removed_host_attachments.contains(&node));
-            self.properties.remove(&node);
-            self.preview_properties.remove(&node);
-            self.pseudo_previews.remove(&node);
-            self.control_properties.remove(&node);
-            self.computed_styles.remove(&node);
-            self.node_cursors.remove(&node);
-            self.focus_observations.remove(&node);
-            self.scroll_reveals.remove(&node);
-            self.published_textures.remove(&node);
-            self.transition_values.remove(&node);
-            self.frozen_bindings.remove(&node);
-
-            self.changed_parts.remove(&node);
-            self.changed_properties.remove(&node);
+            self.remove_scoped_control(node, plan.retiring_host_attachments.contains(&node));
         }
-        self.inspected_node = self.inspected_node.filter(|id| !removed.contains(&id.node));
         for root in plan.retiring_roots {
             retire_subtree(tree, store, root);
         }
+        self.remove_node_tables(removed.iter().copied(), tree);
         self.exit_removals.extend(plan.exit_removals);
         let old_by_id: FxHashMap<_, _> = edits
             .iter()

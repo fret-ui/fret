@@ -341,7 +341,7 @@ impl MountedBundle {
             || !self.same_global_provenance(bundle)
             || dirty.paths_changed(self)
             || self.has_structure && dirty.structure_inputs_changed(self, tree)
-            || !self.pseudo_previews.is_empty()
+            || !self.tables.pseudo_previews.is_empty()
             || self.bus.externs.values().any(|external| {
                 store.privacy(external.path)
                     != Some(if external.contract.secret {
@@ -619,7 +619,7 @@ impl MountedBundle {
             && self.input_roles == input_roles
             && self.presentation_seat == presentation_seat
             && self.capture_properties == capture_properties
-            && self.entry.package_name.as_deref() == package
+            && super::reload::PriorOwnershipSnapshot::new(self).matches_package(package)
             && self.entry.allow_incomplete_parameters == allow_incomplete_parameters
             && self.inherited_row_themes.as_slice() == inherited_row_themes
             && self
@@ -657,14 +657,8 @@ impl MountedBundle {
                 .all(|name| self.bus.action_keys.contains_key(*name))
     }
 
-    // Equal serialized ROM bytes alone do not prove owner identity across images.
     pub(crate) fn same_global_provenance(&self, bundle: &FretBundle) -> bool {
-        self.bundle.same_image(bundle)
-            || self.rom.global_owners.values().all(|&owner| {
-                self.bundle
-                    .global_module(owner)
-                    .is_some_and(|module| bundle.global_module(owner) == Some(module))
-            })
+        super::reload::PriorOwnershipSnapshot::new(self).same_global_provenance(bundle)
     }
 
     fn same_linkage(&self, bundle: &FretBundle) -> bool {

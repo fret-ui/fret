@@ -327,7 +327,7 @@ impl MountedBundle {
     pub(super) fn inherit_control_changes(
         &mut self,
         previous: &mut Self,
-        managed: &BTreeSet<NodeId>,
+        managed: &FxHashSet<NodeId>,
         structure: StructureChanges,
         removed_host_attachments: BTreeSet<NodeId>,
     ) {

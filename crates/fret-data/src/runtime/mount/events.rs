@@ -39,7 +39,7 @@ type Values = BTreeMap<Cell, UiValue>;
 type Lenses = BTreeMap<WriteTarget, BTreeMap<SmallVec<[ValueField; 2]>, PathId>>;
 type ThemeScopes = BTreeMap<usize, ThemeScope>;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct ThemeScope {
     parent: Option<usize>,
     themes: SmallVec<[u64; 4]>,
@@ -66,11 +66,9 @@ impl Scope {
     }
 
     pub(super) fn refresh_emit_spans(&self, bundle: &FretBundle) {
-        *self
-            .image
-            .emit_spans
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = bundle.emit_spans();
+        let spans = bundle.emit_spans();
+        self.image
+            .update_snapshot(|snapshot| snapshot.emit_spans = spans);
     }
 }
 
@@ -156,31 +154,53 @@ impl<'a> EventSurvivors<'a> {
     }
 }
 
+// Dispatch pins one revision and releases the lock before evaluating the VM.
+// A host input-prompt callback can reenter the runtime or wait for a publisher.
+type EventSnapshot = Arc<EventInputs>;
+
+#[derive(Debug, Clone)]
+struct EventInputs {
+    emit_spans: EmitSpans,
+    globals: rustc_hash::FxHashMap<u16, UiValue>,
+    frames: Vec<Frame>,
+    theme_scopes: ThemeScopes,
+    inherited_themes: SmallVec<[u64; 4]>,
+    environment: Option<SurfaceEnvironment>,
+    input_roles: Vec<(SmolStr, SeatId)>,
+    presentation_seat: SeatId,
+}
+
 #[derive(Debug)]
 struct Image {
     bundle: FretBundle,
-    emit_spans: RwLock<EmitSpans>,
     rom: Option<Arc<rom::Templates>>,
     pools: Arc<Pools>,
     externs: BTreeMap<u16, (PathId, u16)>,
     actions: BTreeMap<u64, (ActionId, ActionDesc)>,
     fields: Arc<BTreeMap<u16, Vec<SmolStr>>>,
-    globals: RwLock<rustc_hash::FxHashMap<u16, UiValue>>,
     global_state: rustc_hash::FxHashMap<u16, PathId>,
     global_computed: BTreeMap<u16, PathId>,
     state: BTreeMap<(usize, u16), PathId>,
     backing: BTreeMap<(usize, u16), PathId>,
     lenses: Lenses,
-    frames: RwLock<Vec<Frame>>,
-    theme_scopes: RwLock<ThemeScopes>,
-    inherited_themes: RwLock<SmallVec<[u64; 4]>>,
-    environment: RwLock<Option<SurfaceEnvironment>>,
-    input_roles: RwLock<Vec<(SmolStr, SeatId)>>,
-    presentation_seat: RwLock<SeatId>,
     allow_mod_hdr_headroom: bool,
+    snapshot: RwLock<EventSnapshot>,
 }
 
 impl Image {
+    fn read_snapshot(&self) -> EventSnapshot {
+        Arc::clone(&self.snapshot.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn update_snapshot(&self, update: impl FnOnce(&mut EventInputs)) {
+        let mut snapshot = self
+            .snapshot
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        // Reuse published storage unless an in-flight dispatch pins this revision.
+        update(Arc::make_mut(&mut snapshot));
+    }
+
     fn has_component_event(&self, frame: &Frame, name: &str) -> bool {
         self.rom
             .as_ref()
@@ -527,7 +547,7 @@ impl RouteFingerprint<'_> {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct Frame {
     owner: u16,
     caller: Option<(usize, usize)>,
@@ -1302,7 +1322,6 @@ impl MountedBundle {
         let has_handlers = !sites.is_empty();
         let mut image = Image {
             bundle: self.bundle.clone(),
-            emit_spans: RwLock::new(self.bundle.emit_spans()),
             rom: has_handlers.then(|| Arc::clone(&self.rom)),
             pools: self.pools.clone(),
             externs: self
@@ -1313,49 +1332,52 @@ impl MountedBundle {
                 .collect(),
             actions,
             fields: self.record_fields.clone(),
-            globals: RwLock::new(if has_handlers {
-                self.globals.clone()
-            } else {
-                Default::default()
-            }),
             global_state,
             global_computed,
             state,
             backing,
             lenses: Lenses::new(),
-            frames: RwLock::new(if has_handlers {
-                self.instances
-                    .iter()
-                    .enumerate()
-                    .map(|(index, instance)| Frame::from_instance(self, index, instance))
-                    .collect()
-            } else {
-                Vec::new()
-            }),
-            theme_scopes: RwLock::new(if has_handlers {
-                self.nodes
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, node)| {
-                        node.theme_scope.map(|_| {
-                            (
-                                index,
-                                ThemeScope {
-                                    parent: self.nearest_theme_index(node.theme_parent),
-                                    themes: node.themes.clone(),
-                                },
-                            )
-                        })
-                    })
-                    .collect()
-            } else {
-                ThemeScopes::new()
-            }),
-            inherited_themes: RwLock::new(self.inherited_row_themes.clone()),
-            environment: RwLock::new(self.environment),
-            input_roles: RwLock::new(self.input_roles.clone()),
-            presentation_seat: RwLock::new(self.presentation_seat),
             allow_mod_hdr_headroom: self.profile.allow_mod_hdr_headroom,
+            snapshot: RwLock::new(Arc::new(EventInputs {
+                emit_spans: self.bundle.emit_spans(),
+                globals: if has_handlers {
+                    self.globals.clone()
+                } else {
+                    Default::default()
+                },
+                frames: if has_handlers {
+                    self.instances
+                        .iter()
+                        .enumerate()
+                        .map(|(index, instance)| Frame::from_instance(self, index, instance))
+                        .collect()
+                } else {
+                    Vec::new()
+                },
+                theme_scopes: if has_handlers {
+                    self.nodes
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, node)| {
+                            node.theme_scope.map(|_| {
+                                (
+                                    index,
+                                    ThemeScope {
+                                        parent: self.nearest_theme_index(node.theme_parent),
+                                        themes: node.themes.clone(),
+                                    },
+                                )
+                            })
+                        })
+                        .collect()
+                } else {
+                    ThemeScopes::new()
+                },
+                inherited_themes: self.inherited_row_themes.clone(),
+                environment: self.environment,
+                input_roles: self.input_roles.clone(),
+                presentation_seat: self.presentation_seat,
+            })),
         };
         let mut prior_lenses = BTreeMap::new();
         if let Some(prior) = prior_scope {
@@ -1593,33 +1615,15 @@ impl MountedBundle {
 
     pub(super) fn refresh_event_inputs(&self) {
         if let Some(scope) = self.event_scope.as_ref().filter(|scope| scope.has_handlers) {
-            let mut frames = scope
-                .image
-                .frames
-                .write()
-                .unwrap_or_else(PoisonError::into_inner);
-            for (frame, instance) in frames.iter_mut().zip(&self.instances) {
-                frame.refresh(instance);
-            }
-            refresh_slots(
-                &mut scope
-                    .image
-                    .globals
-                    .write()
-                    .unwrap_or_else(PoisonError::into_inner),
-                &self.globals,
-            );
-            self.refresh_event_environment();
-            *scope
-                .image
-                .input_roles
-                .write()
-                .unwrap_or_else(PoisonError::into_inner) = self.input_roles.clone();
-            *scope
-                .image
-                .presentation_seat
-                .write()
-                .unwrap_or_else(PoisonError::into_inner) = self.presentation_seat;
+            scope.image.update_snapshot(|snapshot| {
+                for (frame, instance) in snapshot.frames.iter_mut().zip(&self.instances) {
+                    frame.refresh(instance);
+                }
+                refresh_slots(&mut snapshot.globals, &self.globals);
+                snapshot.environment = self.environment;
+                snapshot.input_roles.clone_from(&self.input_roles);
+                snapshot.presentation_seat = self.presentation_seat;
+            });
         }
     }
 
@@ -1663,35 +1667,29 @@ impl MountedBundle {
 
     pub(super) fn refresh_event_environment(&self) {
         if let Some(scope) = self.event_scope.as_ref().filter(|scope| scope.has_handlers) {
-            *scope
+            scope
                 .image
-                .environment
-                .write()
-                .unwrap_or_else(PoisonError::into_inner) = self.environment;
+                .update_snapshot(|snapshot| snapshot.environment = self.environment);
         }
     }
 
     pub(super) fn refresh_event_theme(&self, index: usize) {
-        if let Some(scope) = self.event_scope.as_ref().filter(|scope| scope.has_handlers)
-            && let Some(themes) = scope
-                .image
-                .theme_scopes
-                .write()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get_mut(&index)
-        {
-            themes.themes.clone_from(&self.nodes[index].themes);
+        if let Some(scope) = self.event_scope.as_ref().filter(|scope| scope.has_handlers) {
+            scope.image.update_snapshot(|snapshot| {
+                if let Some(themes) = snapshot.theme_scopes.get_mut(&index) {
+                    themes.themes.clone_from(&self.nodes[index].themes);
+                }
+            });
         }
     }
 
     pub(super) fn refresh_event_inherited_themes(&self) {
         if let Some(scope) = &self.event_scope {
-            scope
-                .image
-                .inherited_themes
-                .write()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone_from(&self.inherited_row_themes);
+            scope.image.update_snapshot(|snapshot| {
+                snapshot
+                    .inherited_themes
+                    .clone_from(&self.inherited_row_themes);
+            });
         }
     }
 
@@ -1699,34 +1697,24 @@ impl MountedBundle {
         let Some(scope) = self.event_scope.as_ref().filter(|scope| scope.has_handlers) else {
             return;
         };
-        if let Some(index) = frame {
-            let mut frames = scope
-                .image
-                .frames
-                .write()
-                .unwrap_or_else(PoisonError::into_inner);
-            let Some(frame) = frames.get_mut(index) else {
-                return;
-            };
-            let instance = &self.instances[index];
-            let (snapshot, current) = match opcode {
-                OP_LOAD_PARAM => (&mut frame.parameters, &instance.parameters),
-                OP_LOAD_CONTEXT => (&mut frame.contexts, &instance.contexts),
-                _ => (&mut frame.values, &instance.values),
-            };
-            if let Some(value) = current.get(&slot) {
-                snapshot.entry(slot).or_default().clone_from(value);
+        scope.image.update_snapshot(|snapshot| {
+            if let Some(index) = frame {
+                let Some(frame) = snapshot.frames.get_mut(index) else {
+                    return;
+                };
+                let instance = &self.instances[index];
+                let (samples, current) = match opcode {
+                    OP_LOAD_PARAM => (&mut frame.parameters, &instance.parameters),
+                    OP_LOAD_CONTEXT => (&mut frame.contexts, &instance.contexts),
+                    _ => (&mut frame.values, &instance.values),
+                };
+                if let Some(value) = current.get(&slot) {
+                    samples.entry(slot).or_default().clone_from(value);
+                }
+            } else if let Some(value) = self.globals.get(&slot) {
+                snapshot.globals.entry(slot).or_default().clone_from(value);
             }
-        } else if let Some(value) = self.globals.get(&slot) {
-            scope
-                .image
-                .globals
-                .write()
-                .unwrap_or_else(PoisonError::into_inner)
-                .entry(slot)
-                .or_default()
-                .clone_from(value);
-        }
+        });
     }
 }
 
@@ -1736,14 +1724,10 @@ impl BundleEventRoute {
     }
 
     pub(crate) fn route_fingerprint(&self) -> Option<u64> {
-        let frames = self
-            .image
-            .frames
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
+        let snapshot = self.image.read_snapshot();
         let mut fingerprint = RouteFingerprint {
             image: &self.image,
-            frames: &frames,
+            frames: &snapshot.frames,
             visited: FxHashSet::default(),
             remaining: MAX_OPERATIONS,
             hash: Blake3Hasher::new(),
@@ -1765,14 +1749,10 @@ impl BundleEventRoute {
 
     pub(crate) fn delivers(&self) -> bool {
         *self.reachable.get_or_init(|| {
-            let frames = self
-                .image
-                .frames
-                .read()
-                .unwrap_or_else(PoisonError::into_inner);
+            let snapshot = self.image.read_snapshot();
             Reachability {
                 image: &self.image,
-                frames: &frames,
+                frames: &snapshot.frames,
                 visited: FxHashSet::default(),
                 remaining: MAX_OPERATIONS,
             }
@@ -1787,25 +1767,10 @@ impl BundleEventRoute {
         store: &DataStore,
         event: &AuthoredEvent,
     ) -> Option<(StagedWrites, Effects, Faults)> {
-        let frames = self
-            .image
-            .frames
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
-        let globals = self
-            .image
-            .globals
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
+        let snapshot = self.image.read_snapshot();
         let environment = store
             .surface_environment(event.surface.tree, event.surface.root)
-            .or_else(|| {
-                *self
-                    .image
-                    .environment
-                    .read()
-                    .unwrap_or_else(PoisonError::into_inner)
-            });
+            .or(snapshot.environment);
         let rtl = tree
             .layout_direction_for(
                 self.node,
@@ -1814,25 +1779,9 @@ impl BundleEventRoute {
                     .unwrap_or_else(|| tree.root_direction()),
             )
             .is_rtl();
-        let input_roles = self
-            .image
-            .input_roles
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
-        let presentation_seat = *self
-            .image
-            .presentation_seat
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
-        let themes = self
-            .image
-            .theme_scopes
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
         let mut script = Script {
             image: &self.image,
-            frames: &frames,
-            globals: &globals,
+            snapshot: &snapshot,
             store,
             tree,
             node: Some(self.node),
@@ -1843,12 +1792,9 @@ impl BundleEventRoute {
                         .map(|host| host.node)
                 }),
             ),
-            themes: &themes,
             theme_scope: self.theme_scope,
             environment,
             rtl,
-            input_roles: &input_roles,
-            presentation_seat,
             event,
             scratch: Default::default(),
             remaining: MAX_OPERATIONS,
@@ -1894,51 +1840,18 @@ impl BundleEventRoute {
         else {
             return false;
         };
-        let frames = self
-            .image
-            .frames
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
-        let globals = self
-            .image
-            .globals
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
-        let environment = *self
-            .image
-            .environment
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
-        let input_roles = self
-            .image
-            .input_roles
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
-        let presentation_seat = *self
-            .image
-            .presentation_seat
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
-        let themes = self
-            .image
-            .theme_scopes
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
+        let snapshot = self.image.read_snapshot();
         let tree = UiTree::new();
         let mut before_script = Script {
             image: &self.image,
-            frames: &frames,
-            globals: &globals,
+            snapshot: &snapshot,
             store,
             tree: &tree,
             node: None,
             container: [None; 2],
-            themes: &themes,
             theme_scope,
-            environment,
+            environment: snapshot.environment,
             rtl: false,
-            input_roles: &input_roles,
-            presentation_seat,
             event,
             scratch: Default::default(),
             remaining: MAX_OPERATIONS,
@@ -1969,18 +1882,14 @@ enum Projection {
 
 struct Script<'a> {
     image: &'a Image,
-    frames: &'a [Frame],
-    globals: &'a rustc_hash::FxHashMap<u16, UiValue>,
+    snapshot: &'a EventInputs,
     store: &'a DataStore,
     tree: &'a UiTree,
     node: Option<NodeId>,
     container: [Option<f32>; 2],
-    themes: &'a ThemeScopes,
     theme_scope: Option<usize>,
     environment: Option<SurfaceEnvironment>,
     rtl: bool,
-    input_roles: &'a [(SmolStr, SeatId)],
-    presentation_seat: SeatId,
     event: &'a AuthoredEvent,
     scratch: fret_core::runtime::FrameScratchBytes,
     remaining: usize,
@@ -2022,7 +1931,7 @@ impl<'a> Script<'a> {
             .rom
             .as_ref()?
             .owners
-            .get(&self.frames.get(frame)?.owner)
+            .get(&self.snapshot.frames.get(frame)?.owner)
     }
 
     fn handler(
@@ -2139,7 +2048,7 @@ impl<'a> Script<'a> {
         let named = record.flags == 2;
         let component_event = self
             .image
-            .component_event_name(self.frames.get(frame)?, name);
+            .component_event_name(self.snapshot.frames.get(frame)?, name);
         let (projection, allows_secret, host_target) = if component_event.is_some() {
             (Projection::Local, true, None)
         } else {
@@ -2163,17 +2072,11 @@ impl<'a> Script<'a> {
             let value = match self.evaluate_with_privacy(frame, dag, projection, allows_secret) {
                 Ok(value) => value,
                 Err(fault) => {
-                    let span = {
-                        let spans = self
-                            .image
-                            .emit_spans
-                            .read()
-                            .unwrap_or_else(PoisonError::into_inner);
-                        spans
-                            .binary_search_by_key(&dag, |&(id, _)| id)
-                            .ok()
-                            .map(|index| spans[index].1)
-                    };
+                    let spans = &self.snapshot.emit_spans;
+                    let span = spans
+                        .binary_search_by_key(&dag, |&(id, _)| id)
+                        .ok()
+                        .map(|index| spans[index].1);
                     self.faults.push(FrameDiagnosticRecord::Fault {
                         node: self.event.source,
                         dag,
@@ -2194,11 +2097,14 @@ impl<'a> Script<'a> {
         let values: SmallVec<[_; 4]> = values.into_iter().collect::<Option<_>>()?;
         if let Some(event_name) = component_event {
             if let Some((caller, handler)) =
-                self.image.forwarded_handler(self.frames, frame, event_name)
+                self.image
+                    .forwarded_handler(&self.snapshot.frames, frame, event_name)
             {
                 let values: SmallVec<[_; 4]> = values.into_iter().map(|(_, value)| value).collect();
-                let theme_scope =
-                    std::mem::replace(&mut self.theme_scope, self.frames[frame].entry_theme_scope);
+                let theme_scope = std::mem::replace(
+                    &mut self.theme_scope,
+                    self.snapshot.frames[frame].entry_theme_scope,
+                );
                 let result = self.handler(caller, handler, Payload::Forwarded(&values), depth);
                 self.theme_scope = theme_scope;
                 result?;
@@ -2293,7 +2199,7 @@ impl<'a> Script<'a> {
     }
 
     fn place(&mut self, index_of_frame: usize, id: u32, intent: bool) -> Option<(Place, u16)> {
-        let frame = self.frames.get(index_of_frame)?;
+        let frame = self.snapshot.frames.get(index_of_frame)?;
         let dag = self.image.bundle.dag(id)?;
         if dag.owner != frame.owner || dag.kind != DagOwnerKind::AppComponent {
             return None;
@@ -2317,7 +2223,7 @@ impl<'a> Script<'a> {
                 }
                 OP_LOAD_CONTEXT | OP_LOAD_PARAM if intent => {
                     let channel = std::iter::successors(Some(frame), |frame| {
-                        self.frames.get(frame.lexical_parent?)
+                        self.snapshot.frames.get(frame.lexical_parent?)
                     })
                     .find_map(|frame| frame.channels.get(&a))?;
                     prefix = &channel.fields;
@@ -2409,7 +2315,11 @@ impl<'a> Script<'a> {
         projection: Projection,
         allow_secret: bool,
     ) -> vm::VmResult<UiValue> {
-        let slot = self.frames.get(frame).ok_or(vm::VmFault::InvalidDag)?;
+        let slot = self
+            .snapshot
+            .frames
+            .get(frame)
+            .ok_or(vm::VmFault::InvalidDag)?;
         let dag = self.image.bundle.dag(id).ok_or(vm::VmFault::InvalidDag)?;
         if depth >= MAX_DEPTH {
             return Err(vm::VmFault::Budget);
@@ -2422,11 +2332,14 @@ impl<'a> Script<'a> {
         }
         for source in dag.sources() {
             let local = (frame, source.opcode, source.a);
-            let key = lexical_cell(self.frames, local);
+            let key = lexical_cell(&self.snapshot.frames, local);
             if cache.contains_key(&key) || self.captures.contains_key(&local) {
                 continue;
             }
-            if let Some(&expression) = self.frames[key.0].computed.get(&(source.opcode, source.a)) {
+            if let Some(&expression) = self.snapshot.frames[key.0]
+                .computed
+                .get(&(source.opcode, source.a))
+            {
                 if !pending.insert(key) {
                     return Err(vm::VmFault::InvalidDag);
                 }
@@ -2447,15 +2360,11 @@ impl<'a> Script<'a> {
             .map_or(0, |node| event_pseudo_bits(self.tree, node));
         let input = Inputs {
             image: self.image,
+            snapshot: self.snapshot,
             store: self.store,
             tree: self.tree,
-            themes: self.themes,
             theme_scope,
-            frames: self.frames,
-            globals: self.globals,
             environment: self.environment,
-            input_roles: self.input_roles,
-            presentation_seat: self.presentation_seat,
             rtl: self.rtl,
             pseudo,
             container: self.container,
@@ -2667,15 +2576,11 @@ struct Place {
 
 struct Inputs<'a> {
     image: &'a Image,
+    snapshot: &'a EventInputs,
     store: &'a DataStore,
     tree: &'a UiTree,
-    themes: &'a ThemeScopes,
     theme_scope: Option<usize>,
-    frames: &'a [Frame],
-    globals: &'a rustc_hash::FxHashMap<u16, UiValue>,
     environment: Option<SurfaceEnvironment>,
-    input_roles: &'a [(SmolStr, SeatId)],
-    presentation_seat: SeatId,
     rtl: bool,
     pseudo: u16,
     container: [Option<f32>; 2],
@@ -2698,8 +2603,9 @@ impl<'a> Inputs<'a> {
 
     fn token(&self, schema: u16, slot: u16) -> Option<pools::Token> {
         let scopes = std::iter::successors(
-            self.theme_scope.and_then(|scope| self.themes.get(&scope)),
-            |scope| self.themes.get(&scope.parent?),
+            self.theme_scope
+                .and_then(|scope| self.snapshot.theme_scopes.get(&scope)),
+            |scope| self.snapshot.theme_scopes.get(&scope.parent?),
         );
         for scope in scopes {
             if let Some(value) = self
@@ -2710,14 +2616,9 @@ impl<'a> Inputs<'a> {
                 return Some(value);
             }
         }
-        let inherited = self
-            .image
-            .inherited_themes
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
         self.image
             .pools
-            .theme_override(&inherited, (schema, slot))
+            .theme_override(&self.snapshot.inherited_themes, (schema, slot))
             .or_else(|| self.image.pools.value(schema, slot, None))
     }
 }
@@ -2727,10 +2628,10 @@ impl vm::VmInputs for Inputs<'_> {
         let vm::Source {
             opcode, a, b, ty, ..
         } = source;
-        let frame = &self.frames[self.index];
+        let frame = &self.snapshot.frames[self.index];
         let key = (self.index, opcode, a);
-        let cell = lexical_cell(self.frames, key);
-        let declaration = &self.frames[cell.0];
+        let cell = lexical_cell(&self.snapshot.frames, key);
+        let declaration = &self.snapshot.frames[cell.0];
         let value = if let Some(value) = self.captures.get(&key).or_else(|| self.cache.get(&cell)) {
             vm::Input::Stored(value)
         } else {
@@ -2798,12 +2699,12 @@ impl vm::VmInputs for Inputs<'_> {
                         declaration
                             .values
                             .get(&a)
-                            .or_else(|| self.globals.get(&a))?
+                            .or_else(|| self.snapshot.globals.get(&a))?
                     },
                 ),
                 OP_IS_PROVIDED => vm::Input::Bits(u64::from(
                     std::iter::successors(Some(frame), |frame| {
-                        self.frames.get(frame.lexical_parent?)
+                        self.snapshot.frames.get(frame.lexical_parent?)
                     })
                     .any(|frame| frame.provided.contains(&a)),
                 )),
@@ -2858,8 +2759,8 @@ impl vm::VmInputs for Inputs<'_> {
         super::localize::format(
             &self.image.bundle,
             self.store,
-            self.input_roles,
-            self.presentation_seat,
+            &self.snapshot.input_roles,
+            self.snapshot.presentation_seat,
             request,
             writer,
         )
@@ -2880,12 +2781,144 @@ fn event_pseudo_bits(tree: &UiTree, id: NodeId) -> u16 {
 
 #[cfg(all(test, feature = "source"))]
 mod tests {
-    use fret_core::{
-        ChangeSource, EventKind, UiAction, UiTree,
-        layout::{LayoutPass, ViewportMetrics},
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
     };
 
-    use crate::{DataStore, UiValue, parse_blueprint, patch::MountOptions};
+    use fret_core::{
+        ChangeSource, EventKind, UiAction, UiTree,
+        layout::{Direction, LayoutPass, ViewportMetrics},
+    };
+
+    use crate::{
+        DataStore, SurfaceEnvironment, UiValue,
+        i18n::{InputPrompt, L10nRequest, Localizer},
+        parse_blueprint,
+        patch::MountOptions,
+        runtime::{BundleMountOptions, FretBundle},
+    };
+
+    struct UpdatingPrompts {
+        image: Arc<super::Image>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl Localizer for UpdatingPrompts {
+        fn revision(&self) -> u64 {
+            0
+        }
+
+        fn locale(&self) -> &str {
+            "en"
+        }
+
+        fn direction(&self) -> Direction {
+            Direction::Ltr
+        }
+
+        fn format(&self, _: &L10nRequest<'_>, _: &mut String) -> bool {
+            false
+        }
+
+        fn input_prompt(&self, action: &str, _: &str, _: bool) -> Option<InputPrompt> {
+            assert_eq!(action, "accept");
+            // Fail immediately if dispatch holds the gate across the callback.
+            assert!(self.image.snapshot.try_write().is_ok());
+            if self.calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                let before = self.image.read_snapshot();
+                std::thread::scope(|scope| {
+                    scope
+                        .spawn(|| {
+                            self.image.update_snapshot(|snapshot| {
+                                snapshot.input_roles.clear();
+                            })
+                        })
+                        .join()
+                        .unwrap();
+                });
+                self.image.update_snapshot(|snapshot| {
+                    snapshot.environment.as_mut().unwrap().high_contrast = true;
+                });
+                let after = self.image.read_snapshot();
+                assert_eq!(before.input_roles.len(), 1);
+                assert!(!before.environment.unwrap().high_contrast);
+                assert!(after.input_roles.is_empty());
+                assert!(after.environment.unwrap().high_contrast);
+            }
+            Some(InputPrompt {
+                width: 16.0,
+                height: 16.0,
+                alt: "Enter".into(),
+            })
+        }
+    }
+
+    #[test]
+    fn dispatch_pins_one_snapshot_across_reentrant_and_concurrent_publication() {
+        let bundle = FretBundle::compile_single_module(
+            r#"@fret(1)
+state shared_count: Int = 10
+action accept()
+action report(Int)
+export component Main() {
+    state local_count: Int = 20
+    button &trigger {
+        on click => {
+            let first = input_prompt(accept)
+            let second = input_prompt(accept, seat: .player)
+            set shared_count = shared_count + ($env.prefers_high_contrast ? 100 : 1)
+            set local_count = local_count + 2
+            emit report(shared_count + local_count)
+        }
+    }
+}"#,
+        )
+        .unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let environment = SurfaceEnvironment::new(ViewportMetrics::new([240.0, 120.0]), 96.0, 1.0);
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default()
+                    .with_actions(&["accept", "report"])
+                    .with_input_roles(&[("player".into(), fret_core::SeatId::PRIMARY)])
+                    .with_environment(environment),
+            )
+            .unwrap();
+        let button = mount.named_node("trigger").unwrap();
+        let local = mount.state_path(Some(button), "local_count", None).unwrap();
+        let global = mount.public_global_path("shared_count").unwrap();
+        assert_ne!(global, local);
+        let image = Arc::clone(&mount.event_scope.as_ref().unwrap().image);
+        let calls = Arc::new(AtomicUsize::new(0));
+        store.set_localizer(Some(Box::new(UpdatingPrompts {
+            image,
+            calls: Arc::clone(&calls),
+        })));
+
+        assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Programmatic));
+        let actions: Vec<_> = store
+            .publish_frame_with_bundles(&mut tree, [], [&mut mount])
+            .unwrap()
+            .into_actions()
+            .collect();
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        assert_eq!(store.get(global), Some(&11_i64.into()));
+        assert_eq!(store.get(local), Some(&22_i64.into()));
+        assert!(
+            matches!(
+                actions.as_slice(),
+                [UiAction::Trigger {
+                    payload: Some(UiValue::I64(33)),
+                    ..
+                }]
+            ),
+            "{actions:?}"
+        );
+    }
 
     #[test]
     fn event_reads_the_nearest_compatible_container_on_each_axis() {

@@ -1,0 +1,1074 @@
+//! Bundle reload entry points and prepared updates.
+
+use rustc_hash::FxHashSet;
+use smallvec::SmallVec;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+use super::virtual_window::EditPins;
+use super::{
+    BundleError, BundleMountOptions, DataStore, FretBundle, Instance, MountedBundle, NodeId,
+    UiTree, UiValue, VirtualAdapters, WriteTarget, build::ScopeSelection, rom, tree_error,
+};
+
+mod commit;
+mod pipeline;
+mod plan;
+mod prior;
+mod scoped;
+#[cfg(all(test, feature = "source"))]
+mod tests;
+mod window;
+
+pub(super) use commit::RowExit;
+pub(super) use pipeline::MountCommitPipeline;
+pub(crate) use plan::ReloadImpact;
+pub(super) use prior::{
+    PriorIndices, PriorOwnershipSnapshot, PriorState, loop_identity, prior_diagnostic_path,
+};
+pub(super) use scoped::ScopeScratch;
+pub(crate) use window::PreparedVirtualUpdate;
+
+use super::virtual_window::{ReadingView, WindowGeometry, WindowTracks};
+use plan::ReloadPlan;
+use prior::unique_indices;
+
+fn reads_lexical_direction(
+    bundle: &FretBundle,
+    frame: &Instance,
+    crosses_boundary: impl Fn(Option<usize>) -> bool,
+) -> bool {
+    frame
+        .actuals
+        .iter()
+        .map(|actual| (actual.theme_parent, actual.binding))
+        .chain(frame.live_bindings.iter().map(|live| {
+            let (_, anchor, binding) = live.input(None);
+            (anchor, binding)
+        }))
+        .any(|(anchor, binding)| {
+            crosses_boundary(anchor)
+                && bundle.dag(binding.dag).is_some_and(|dag| {
+                    dag.sources().any(|source| {
+                        source.opcode == fret_loader::OP_LOAD_TOKEN
+                            && source.a == 0
+                            && matches!(source.b, 4 | 5 | 8)
+                    })
+                })
+        })
+}
+
+pub(crate) type RetainedOutput<'a> = dyn Fn(NodeId, &str) -> Option<UiValue> + 'a;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ReconcileAdmission {
+    #[default]
+    Standalone,
+    Deferred,
+    RowWindow,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct BundleReconcile<'a> {
+    pub(crate) replacement: bool,
+    pub(crate) reset: bool,
+    pub(crate) force: bool,
+    pub(crate) inherited_themes: Option<&'a [u64]>,
+    pub(crate) dormant_children: Option<&'a FxHashSet<u64>>,
+    pub(crate) retained_output: Option<&'a RetainedOutput<'a>>,
+    pub(crate) controller_outputs: Option<&'a super::ControllerOutputs>,
+    pub(crate) admission: ReconcileAdmission,
+    pub(crate) restricted_interaction: bool,
+    pub(crate) edit_pins: Option<&'a EditPins>,
+    pub(crate) window_only: bool,
+    pub(crate) prior_tree: Option<&'a UiTree>,
+    pub(crate) scopes: Option<super::build::ScopeSelection<'a>>,
+}
+
+pub(crate) struct PreparedReload {
+    candidate: Box<MountedBundle>,
+    staging: scoped::Staging,
+    plan: Box<ReloadPlan>,
+    events: Option<super::events::PreparedEvents>,
+    anchors: std::sync::Mutex<BTreeMap<NodeId, Arc<std::sync::OnceLock<NodeId>>>>,
+}
+
+#[derive(Default)]
+pub(crate) struct ThemeTopology {
+    parents: BTreeMap<NodeId, NodeId>,
+    reopened: BTreeSet<NodeId>,
+    entering: BTreeMap<NodeId, usize>,
+    anchors: Vec<(NodeId, usize)>,
+}
+
+impl ThemeTopology {
+    pub(crate) fn record_anchor(&mut self, parent: NodeId, order: usize) {
+        self.anchors.push((parent, order));
+    }
+
+    fn record_exit(&mut self, node: NodeId, before: usize) {
+        self.entering
+            .entry(node)
+            .and_modify(|prior| *prior = (*prior).min(before))
+            .or_insert(before);
+    }
+
+    fn is_exiting(&self, tree: &UiTree, node: NodeId, order: usize) -> bool {
+        std::iter::successors(Some(node), |&node| {
+            self.parents
+                .get(&node)
+                .copied()
+                .or_else(|| tree.parent(node))
+        })
+        .any(|node| {
+            tree.is_exit_snapshot_root(node) && !self.reopened.contains(&node)
+                || self.entering.get(&node).is_some_and(|&exit| exit <= order)
+        })
+    }
+
+    pub(crate) fn validate(&self, tree: &UiTree) -> Result<(), BundleError> {
+        if self
+            .anchors
+            .iter()
+            .any(|&(node, order)| self.is_exiting(tree, node, order))
+        {
+            return Err(super::mount_error(
+                "E310",
+                "theme anchor is inside an exiting snapshot",
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) enum PreparedBundleUpdate {
+    Structure(Box<PreparedReload>),
+    Presentation(super::presentation_reload::PresentationReload),
+    Window(Box<PreparedVirtualUpdate>),
+    Themes(ThemeUpdate),
+}
+
+pub(crate) struct ThemeUpdate {
+    names: SmallVec<[u64; 4]>,
+    changed: SmallVec<[super::pools::Address; 8]>,
+}
+
+impl PreparedBundleUpdate {
+    pub(crate) fn structure(&self) -> Option<&PreparedReload> {
+        match self {
+            Self::Structure(plan) => Some(plan),
+            Self::Presentation(_) | Self::Window(_) | Self::Themes(_) => None,
+        }
+    }
+}
+
+impl PreparedReload {
+    pub(crate) fn next_dormancy(
+        &self,
+        decisions: rustc_hash::FxHashMap<u64, bool>,
+    ) -> Option<FxHashSet<u64>> {
+        let dormant = &self.candidate.dormant_children;
+        if decisions.is_empty() && dormant.is_empty() {
+            return None;
+        }
+        let next: FxHashSet<_> = decisions
+            .into_iter()
+            .filter_map(|(id, dormant)| dormant.then_some(id))
+            .collect();
+        (&next != dormant).then_some(next)
+    }
+
+    pub(crate) fn controller_view<'a>(&'a self, current: &'a MountedBundle) -> BundleCandidate<'a> {
+        BundleCandidate {
+            prepared: Some(self),
+            current,
+            tree: &self.staging,
+        }
+    }
+
+    pub(super) fn candidate(&self) -> &MountedBundle {
+        &self.candidate
+    }
+
+    pub(super) fn retains_all_nodes(&self, count: usize) -> bool {
+        self.plan.previous.len() == count
+            && self.plan.previous.iter().all(Option::is_some)
+            && self.plan.retiring_roots.is_empty()
+            && self.plan.reset_sessions.is_empty()
+    }
+
+    pub(crate) fn row_parent_overlay_changes(
+        &mut self,
+        current: &MountedBundle,
+        tree: &UiTree,
+        store: &DataStore,
+        rebind: bool,
+    ) -> (usize, &[NodeId]) {
+        if self.candidate.sandbox.is_some() {
+            return (0, &[]);
+        }
+        if !rebind {
+            self.plan_portal_closes(current, tree, store);
+        }
+        (
+            self.new_overlays(current, tree, rebind),
+            &self.plan.immediate_layer_closes,
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct BundleCandidate<'a> {
+    prepared: Option<&'a PreparedReload>,
+    current: &'a MountedBundle,
+    tree: &'a UiTree,
+}
+
+impl<'a> BundleCandidate<'a> {
+    pub(crate) fn retained(current: &'a MountedBundle, tree: &'a UiTree) -> Self {
+        Self {
+            prepared: None,
+            current,
+            tree,
+        }
+    }
+
+    pub(crate) fn is_rebuilt(self) -> bool {
+        self.prepared.is_some()
+    }
+
+    pub(crate) fn mount(self) -> &'a MountedBundle {
+        self.prepared
+            .map_or(self.current, |prepared| &prepared.candidate)
+    }
+
+    pub(crate) fn tree(self) -> &'a UiTree {
+        self.tree
+    }
+
+    pub(crate) fn retained_root(self) -> NodeId {
+        self.current.root
+    }
+
+    pub(crate) fn previous(self, staged: NodeId) -> Option<NodeId> {
+        let Some(prepared) = self.prepared else {
+            return self.current.is_live_node(staged).then_some(staged);
+        };
+        let index = self.mount().node_index(staged)?;
+        prepared.plan.previous[index]
+            .map(|prior| self.current.nodes[prior].node)
+            .or_else(|| prepared.plan.reopening.get(&index).map(|exit| exit.node))
+    }
+
+    pub(crate) fn staged(self, previous: NodeId) -> Option<NodeId> {
+        let old = self.current.node_index(previous)?;
+        let Some(prepared) = self.prepared else {
+            return self.current.is_live_node(previous).then_some(previous);
+        };
+        prepared
+            .plan
+            .next_by_old
+            .get(&old)
+            .copied()
+            .map(|index| self.mount().nodes[index].node)
+    }
+
+    pub(crate) fn identity(self, staged: NodeId) -> Option<u64> {
+        let mount = self.mount();
+        Some(mount.nodes[mount.node_index(staged)?].identity)
+    }
+
+    pub(crate) fn anchor(self, staged: NodeId) -> Arc<std::sync::OnceLock<NodeId>> {
+        let Some(prepared) = self.prepared else {
+            return Arc::new(std::sync::OnceLock::from(staged));
+        };
+        Arc::clone(
+            prepared
+                .anchors
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(staged)
+                .or_default(),
+        )
+    }
+
+    pub(crate) fn property(self, store: &DataStore, staged: NodeId, name: &str) -> Option<UiValue> {
+        if let Some(prepared) = self.prepared {
+            self.mount()
+                .candidate_property(Some(&prepared.prior(self.current)), store, staged, name)
+                .cloned()
+        } else {
+            self.current
+                .projected_property(self.tree, store, staged, name)
+        }
+    }
+
+    pub(crate) fn evaluated_properties(
+        self,
+        store: &DataStore,
+        staged: NodeId,
+    ) -> SmallVec<[(&'a str, UiValue); 16]> {
+        self.mount()
+            .control_property_names(staged)
+            .filter_map(|name| Some((name, self.property(store, staged, name)?)))
+            .collect()
+    }
+}
+
+impl MountedBundle {
+    pub(crate) fn prepare_bundle_structure(
+        &self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        adapters: Option<&VirtualAdapters>,
+        environment: Option<crate::SurfaceEnvironment>,
+        mut reconcile: BundleReconcile<'_>,
+    ) -> Result<Option<PreparedBundleUpdate>, BundleError> {
+        if let Some(names) = reconcile.inherited_themes {
+            if !reconcile.reset
+                && !reconcile.force
+                && let Some(update) = self.prepare_theme_update(names)
+                && !self.needs_projection_admission(tree, store, environment, reconcile)
+                && !self.needs_portal_admission(tree, store, environment, reconcile)
+                && self.structure_is_current(
+                    tree,
+                    store,
+                    adapters.unwrap_or(&self.virtual_adapters),
+                    environment,
+                )
+            {
+                self.admit_live_choreography(tree, store, environment)?;
+                return Ok(Some(PreparedBundleUpdate::Themes(update)));
+            }
+            reconcile.force = true;
+        }
+        if !reconcile.reset
+            && !reconcile.force
+            && let Some(adapters) = adapters
+            && !self.needs_projection_admission(tree, store, environment, reconcile)
+            && !self.needs_portal_admission(tree, store, environment, reconcile)
+            && let Some((id, plan)) =
+                self.plan_virtual_update(tree, store, adapters, environment)?
+        {
+            self.admit_live_choreography(tree, store, environment)?;
+            return Ok(Some(PreparedBundleUpdate::Window(Box::new(
+                PreparedVirtualUpdate {
+                    adapters: adapters.clone(),
+                    id,
+                    plan,
+                },
+            ))));
+        }
+        self.prepare_structure(tree, store, adapters, environment, reconcile)
+            .map(|plan| plan.map(PreparedBundleUpdate::Structure))
+    }
+
+    fn prepare_theme_update(&self, names: &[u64]) -> Option<ThemeUpdate> {
+        let changed = self.pools.theme_delta(&self.inherited_row_themes, names);
+        if changed.iter().any(|&(schema, _)| {
+            let schema = usize::from(schema);
+            self.structural_theme_schemas[schema / 64] & (1 << (schema % 64)) != 0
+        }) || self
+            .invalidation
+            .as_ref()
+            .is_none_or(|dirty| dirty.theme_needs_projection_admission(&changed))
+        {
+            return None;
+        }
+        Some(ThemeUpdate {
+            names: SmallVec::from_slice(names),
+            changed,
+        })
+    }
+
+    pub(crate) fn publish_theme_update(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        update: ThemeUpdate,
+    ) -> Result<(), BundleError> {
+        self.inherited_row_themes = update.names;
+        self.refresh_event_inherited_themes();
+        if !update.changed.is_empty() {
+            self.motion_generation = self.motion_generation.wrapping_add(1);
+            if let Some(mut dirty) = self.invalidation.take() {
+                dirty.inherited_theme_changed(self, &update.changed);
+                self.invalidation = Some(dirty);
+            }
+        }
+        self.flush_admitted(tree, store, None)
+    }
+}
+
+impl MountedBundle {
+    fn needs_projection_admission(
+        &self,
+        tree: &UiTree,
+        store: &DataStore,
+        environment: Option<crate::SurfaceEnvironment>,
+        reconcile: BundleReconcile<'_>,
+    ) -> bool {
+        self.sandbox.is_some()
+            && reconcile.admission == ReconcileAdmission::Deferred
+            && self.invalidation.as_ref().is_some_and(|dirty| {
+                dirty.needs_projection_admission(self, tree, store, environment)
+            })
+    }
+
+    fn needs_portal_admission(
+        &self,
+        tree: &UiTree,
+        store: &DataStore,
+        environment: Option<crate::SurfaceEnvironment>,
+        reconcile: BundleReconcile<'_>,
+    ) -> bool {
+        // A host interaction scope can share its overlay budget across trusted bundles.
+        reconcile.admission == ReconcileAdmission::Deferred
+            && self
+                .invalidation
+                .as_ref()
+                .is_some_and(|dirty| dirty.needs_portal_admission(self, tree, store, environment))
+    }
+
+    pub(crate) fn prepare_structure(
+        &self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        adapters: Option<&VirtualAdapters>,
+        environment: Option<crate::SurfaceEnvironment>,
+        reconcile: BundleReconcile<'_>,
+    ) -> Result<Option<Box<PreparedReload>>, BundleError> {
+        let adapters = adapters.unwrap_or(&self.virtual_adapters);
+        // These projections can reject an update without a change in topology.
+        let project_in_staging =
+            self.needs_projection_admission(tree, store, environment, reconcile)
+                || self.needs_portal_admission(tree, store, environment, reconcile);
+        let dependencies_current = self.structure_dependencies_current(tree, store, environment);
+        let adapters_current = self.virtual_revisions.iter().all(|(adapter, &revision)| {
+            adapters.get(adapter).map(super::adapter_revision) == revision
+        }) && !self.edit_pins_expired(tree);
+        if !reconcile.reset
+            && !reconcile.force
+            && !project_in_staging
+            && dependencies_current
+            && adapters_current
+        {
+            self.admit_live_choreography(tree, store, environment)?;
+            return Ok(None);
+        }
+        let scopes = if self.scoped_tree.is_some()
+            && self.mods.is_empty()
+            && !reconcile.reset
+            && !reconcile.force
+            && !project_in_staging
+            && !dependencies_current
+            && adapters_current
+            && reconcile.inherited_themes.is_none()
+        {
+            self.invalidation.as_ref().and_then(|dirty| {
+                (!dirty.has_missing_visible(self, tree, store))
+                    .then(|| dirty.changed_scopes(self))
+                    .flatten()
+            })
+        } else {
+            None
+        };
+        self.prepare_structure_rebuild(
+            (tree, store),
+            adapters,
+            environment,
+            reconcile,
+            scopes.as_deref(),
+            project_in_staging,
+        )
+        .map(Some)
+    }
+
+    #[inline(never)]
+    fn prepare_structure_rebuild(
+        &self,
+        (tree, store): (&mut UiTree, &mut DataStore),
+        adapters: &VirtualAdapters,
+        environment: Option<crate::SurfaceEnvironment>,
+        reconcile: BundleReconcile<'_>,
+        scopes: Option<&[usize]>,
+        project_in_staging: bool,
+    ) -> Result<Box<PreparedReload>, BundleError> {
+        let fields: Vec<_> = self
+            .record_fields
+            .iter()
+            .map(|(&ty, fields)| {
+                (
+                    ty,
+                    fields
+                        .iter()
+                        .map(|field| field.as_str())
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        let options = BundleMountOptions {
+            extern_paths: &self
+                .bus
+                .externs
+                .values()
+                .map(|entry| entry.path)
+                .collect::<Vec<_>>(),
+            actions: &self
+                .bus
+                .action_keys
+                .keys()
+                .map(|name| name.as_str())
+                .collect::<Vec<_>>(),
+            tags: &self.tags,
+            allow_incomplete_parameters: self.entry.allow_incomplete_parameters,
+            parameters: &self
+                .entry
+                .parameters
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.clone()))
+                .collect::<Vec<_>>(),
+            record_fields: &fields
+                .iter()
+                .map(|(ty, fields)| (*ty, fields.as_slice()))
+                .collect::<Vec<_>>(),
+            package: self.entry.package_name.as_deref(),
+            schema_names: &self
+                .entry
+                .schema_names
+                .iter()
+                .map(|name| name.as_str())
+                .collect::<Vec<_>>(),
+            environment: environment.or(self.host_environment),
+            input_roles: &self.input_roles,
+            presentation_seat: self.presentation_seat,
+            virtual_adapters: Some(adapters),
+            textures: &self
+                .textures
+                .iter()
+                .map(|(&digest, &texture)| (digest, texture))
+                .collect::<Vec<_>>(),
+            icons: &self
+                .icons
+                .iter()
+                .map(|(&digest, icon)| (digest, icon.clone()))
+                .collect::<Vec<_>>(),
+            cursors: &self
+                .cursors
+                .iter()
+                .map(|(&digest, &cursor)| (digest, cursor))
+                .collect::<Vec<_>>(),
+            materials: &self
+                .bus
+                .material_bindings
+                .values()
+                .cloned()
+                .collect::<Vec<_>>(),
+            profile: self.profile,
+            inherited_row_themes: reconcile
+                .inherited_themes
+                .unwrap_or(&self.inherited_row_themes),
+            sandbox: self.sandbox.as_ref().map(|sandbox| sandbox.policy.as_ref()),
+            namespace: self.sandbox.as_ref().map(|sandbox| &sandbox.namespace),
+            capture_properties: self.capture_properties,
+            ..Default::default()
+        };
+        let window_only = !reconcile.force
+            && !reconcile.reset
+            && !project_in_staging
+            && self.mods.is_empty()
+            && self.sandbox.is_none()
+            && !self.port_schedule.has_native_outputs()
+            && environment.or(self.host_environment) == self.environment
+            && self.structure_dependencies_current(tree, store, environment)
+            && self.invalidation.as_ref().is_some_and(|dirty| {
+                !dirty.paths_changed(self) && !dirty.environment_changed(self, tree, store)
+            })
+            && (self.edit_pins_expired(tree)
+                || self.virtual_revisions.iter().any(|(id, &revision)| {
+                    adapters.get(id).map(super::adapter_revision) != revision
+                }));
+        let frames = scopes.map(|scopes| self.scope_context_frames(scopes));
+        self.prepare_reconciliation(
+            &self.bundle,
+            &self.entry.name,
+            (tree, store),
+            options,
+            BundleReconcile {
+                scopes: scopes
+                    .zip(frames.as_deref())
+                    .map(|(indices, frames)| super::build::ScopeSelection { indices, frames }),
+                window_only,
+                ..reconcile
+            },
+        )
+    }
+
+    pub(super) fn structure_is_current(
+        &self,
+        tree: &mut UiTree,
+        store: &DataStore,
+        adapters: &VirtualAdapters,
+        environment: Option<crate::SurfaceEnvironment>,
+    ) -> bool {
+        self.structure_dependencies_current(tree, store, environment)
+            && self.virtual_revisions.iter().all(|(adapter, &revision)| {
+                adapters.get(adapter).map(super::adapter_revision) == revision
+            })
+            && !self.edit_pins_expired(tree)
+    }
+
+    fn structure_dependencies_current(
+        &self,
+        tree: &mut UiTree,
+        store: &DataStore,
+        environment: Option<crate::SurfaceEnvironment>,
+    ) -> bool {
+        let environment = environment.or(self.host_environment);
+        let direction = MountCommitPipeline::direction(tree, store, self.root);
+        let same_view =
+            self.structure_environment == environment && self.structure_direction == direction;
+        (match &self.invalidation {
+            Some(dirty) => dirty.branches_match(self, store, tree, environment),
+            None => {
+                (self.loop_dags.is_empty()
+                    || same_view
+                        && self
+                            .loop_revisions
+                            .iter()
+                            .all(|(&path, &revision)| store.revision(path) == revision))
+                    && self.branch_probe.matches(self, store, tree, environment)
+            }
+        }) && self
+            .invalidation
+            .as_ref()
+            .is_none_or(|dirty| !dirty.has_missing_visible(self, tree, store))
+    }
+
+    /// Admits a replacement App image before reconciling its retained nodes.
+    /// Compatible state slots and node identities survive the reload, and active
+    /// Mods are re-admitted in their original order against the replacement.
+    pub fn reload(
+        &mut self,
+        bundle: &FretBundle,
+        entry: &str,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        options: BundleMountOptions<'_>,
+    ) -> Result<(), BundleError> {
+        self.reload_image(bundle, entry, tree, store, options, false)
+            .map(|_| ())
+    }
+
+    /// Reloads a verified image and reports retained identities and session changes.
+    pub fn reload_with_impact(
+        &mut self,
+        bundle: &FretBundle,
+        entry: &str,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        options: BundleMountOptions<'_>,
+    ) -> Result<crate::patch::PatchImpactReport, BundleError> {
+        self.reload_image(bundle, entry, tree, store, options, true)
+    }
+
+    fn reload_image(
+        &mut self,
+        bundle: &FretBundle,
+        entry: &str,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        options: BundleMountOptions<'_>,
+        capture_impact: bool,
+    ) -> Result<crate::patch::PatchImpactReport, BundleError> {
+        let host_environment = options.environment;
+        let surface = self.sandbox_presentation_surface(tree);
+        let environment = store
+            .surface_environment(tree.id(), surface)
+            .or(host_environment);
+        let prepared = self.prepare_replacement(
+            bundle,
+            entry,
+            tree,
+            store,
+            BundleMountOptions {
+                environment,
+                ..options
+            },
+            BundleReconcile::default(),
+        )?;
+        let impact = capture_impact.then(|| {
+            ReloadImpact::prepare(self, Some(&prepared), tree, store, None, |_| None, |_| None)
+        });
+        let result = tree.defer_observer_invalidations(|tree| {
+            self.publish_replacement(prepared, tree, store, host_environment)
+        });
+        tree.flush_observer_invalidations();
+        result?;
+        Ok(impact.map_or_else(Default::default, |impact| impact.finish(self, tree, store)))
+    }
+
+    pub(crate) fn publish_replacement(
+        &mut self,
+        prepared: PreparedBundleUpdate,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        host_environment: Option<crate::SurfaceEnvironment>,
+    ) -> Result<(), BundleError> {
+        match prepared {
+            PreparedBundleUpdate::Structure(prepared) => {
+                self.publish_reconciliation(*prepared, tree, store)
+            }
+            PreparedBundleUpdate::Presentation(prepared) => {
+                self.publish_presentation_reload(prepared, tree, store)
+            }
+            PreparedBundleUpdate::Window(_) | PreparedBundleUpdate::Themes(_) => {
+                Err(rom::INVALID.into())
+            }
+        }?;
+        self.host_environment = host_environment;
+        Ok(())
+    }
+
+    pub(crate) fn prepare_replacement(
+        &self,
+        bundle: &FretBundle,
+        entry: &str,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        options: BundleMountOptions<'_>,
+        reconcile: BundleReconcile<'_>,
+    ) -> Result<PreparedBundleUpdate, BundleError> {
+        self.check_owner(tree, store)?;
+        self.check_reload_header(bundle, options)?;
+        if !reconcile.force
+            && !store
+                .staged_paths_since(0)
+                .any(|path| self.reads_path(path))
+            && !self.needs_portal_admission(tree, store, options.environment, reconcile)
+            && let Some(prepared) =
+                self.prepare_presentation_reload(bundle, entry, tree, store, options)
+        {
+            return Ok(PreparedBundleUpdate::Presentation(prepared));
+        }
+        self.prepare_reconciliation(
+            bundle,
+            entry,
+            (tree, store),
+            options,
+            BundleReconcile {
+                replacement: true,
+                ..reconcile
+            },
+        )
+        .map(PreparedBundleUpdate::Structure)
+    }
+
+    fn check_reload_header(
+        &self,
+        bundle: &FretBundle,
+        options: BundleMountOptions<'_>,
+    ) -> Result<(), BundleError> {
+        if let Some(pin) = self.host_schema_pin
+            && bundle.host_schema_hash() != Some(pin)
+        {
+            return Err(fret_loader::LoadError::BindingOrVersionMismatch.into());
+        }
+        bundle.check_app_header(options)
+    }
+
+    #[inline(never)]
+    pub(super) fn prepare_reconciliation(
+        &self,
+        bundle: &FretBundle,
+        entry: &str,
+        (tree, store): (&mut UiTree, &mut DataStore),
+        options: BundleMountOptions<'_>,
+        reconcile: BundleReconcile<'_>,
+    ) -> Result<Box<PreparedReload>, BundleError> {
+        self.check_owner(tree, store)?;
+        self.check_reload_header(bundle, options)?;
+        let checkpoint = store.action_interner().checkpoint();
+        if let Some(scopes) = reconcile.scopes
+            && self.scope_boundaries_allow_staging(scopes, tree, store, options.environment)
+        {
+            let scoped = self
+                .prepare_scoped((tree, store), options, reconcile, scopes)
+                .and_then(|mut prepared| {
+                    if prepared.as_ref().is_some_and(|prepared| {
+                        self.scope_changes_external_links(scopes, &prepared.candidate)
+                    }) {
+                        return Ok(None);
+                    }
+                    if reconcile.admission != ReconcileAdmission::Deferred
+                        && let Some(prepared) = &mut prepared
+                    {
+                        self.admit_mount_reconciliation(
+                            tree,
+                            store,
+                            prepared,
+                            reconcile.admission,
+                        )?;
+                    }
+                    Ok(prepared)
+                });
+            if !matches!(scoped, Ok(Some(_))) {
+                store.action_interner_mut().rollback(checkpoint);
+            }
+            if let Some(prepared) = scoped? {
+                return Ok(prepared);
+            }
+        }
+        let reconcile = BundleReconcile {
+            scopes: None,
+            ..reconcile
+        };
+        let prepared = self
+            .prepare_reload(bundle, entry, store, options, tree, reconcile)
+            .and_then(|(mut candidate, mut staging)| {
+                let plan = self.plan_reload(&mut candidate, &staging, tree, store, reconcile)?;
+                candidate.admit_virtual_extents(staging.tree_mut()?, tree, store, |index| {
+                    plan.previous[index]
+                        .map(|prior| self.nodes[prior].node)
+                        .or_else(|| plan.reopening.get(&index).map(|exit| exit.node))
+                })?;
+                let mut prepared = Box::new(PreparedReload {
+                    candidate,
+                    staging,
+                    plan,
+                    events: None,
+                    anchors: Default::default(),
+                });
+                if reconcile.admission != ReconcileAdmission::Deferred {
+                    self.admit_mount_reconciliation(
+                        tree,
+                        store,
+                        &mut prepared,
+                        reconcile.admission,
+                    )?;
+                }
+                Ok(prepared)
+            });
+        if prepared.is_err() {
+            store.action_interner_mut().rollback(checkpoint);
+        }
+        prepared
+    }
+
+    fn scope_boundaries_allow_staging(
+        &self,
+        selection: ScopeSelection<'_>,
+        tree: &UiTree,
+        store: &DataStore,
+        environment: Option<crate::SurfaceEnvironment>,
+    ) -> bool {
+        let dirty = self.invalidation.as_ref();
+        if dirty.is_some_and(|dirty| {
+            // Standalone flushes can close a layer in the same update as a
+            // structural change, before any exit snapshot exists.
+            dirty.has_dynamic_attachment()
+                || dirty.needs_portal_admission(self, tree, store, environment)
+        }) || selection.frames.iter().any(|&frame| {
+            let instance = &self.instances[frame];
+            reads_lexical_direction(&self.bundle, instance, |anchor| anchor.is_some())
+        }) {
+            return false;
+        }
+        selection.indices.iter().all(|&scope| {
+            let parent = self.scopes[scope].parent;
+            let node = parent.map_or(self.root, |parent| self.nodes[parent].node);
+            // The staged range lacks its controller's other parts, a live
+            // exit ancestor's snapshot, and pending lexical direction overrides.
+            self.part_owner_index(parent).is_none()
+                && !tree.is_exiting_snapshot(node)
+                && !crate::store::in_closing_layer(tree, node, &self.closing_layers)
+                && !crate::store::in_closing_layer(tree, node, store.closing_layers())
+                && std::iter::successors(Some(node), |&node| tree.parent(node)).all(|node| {
+                    tree.authored_layout_direction(node)
+                        .is_none_or(|direction| {
+                            direction == fret_core::layout::LayoutDirection::Inherit
+                        })
+                        && self.node_index(node).is_none_or(|index| {
+                            dirty.is_none_or(|dirty| !dirty.projects_direction(index))
+                        })
+                })
+        })
+    }
+
+    fn scope_changes_external_links(
+        &self,
+        selection: ScopeSelection<'_>,
+        candidate: &Self,
+    ) -> bool {
+        // A new handle in a surviving lexical frame can resolve an attachment
+        // whose directive lies outside the staged range, including a parked portal.
+        self.invalidation.as_ref().is_some_and(|dirty| {
+            selection
+                .frames
+                .iter()
+                .zip(&candidate.instances)
+                .any(|(&live, staged)| {
+                    staged
+                        .handles
+                        .keys()
+                        .any(|&hash| dirty.attachment_reads_handle(live, hash))
+                })
+        }) || selection
+            .indices
+            .iter()
+            .any(|&scope| self.scopes[scope].parent.is_some())
+            && candidate.instances[selection.frames.len()..]
+                .iter()
+                .any(|instance| {
+                    // A missing staged anchor here represents the lexical boundary.
+                    // Keep value bindings that read it in the complete candidate.
+                    reads_lexical_direction(&candidate.bundle, instance, |anchor| anchor.is_none())
+                })
+    }
+}
+
+impl MountedBundle {
+    #[inline(never)]
+    fn prepare_reload(
+        &self,
+        bundle: &FretBundle,
+        entry: &str,
+        store: &mut DataStore,
+        mut options: BundleMountOptions<'_>,
+        tree: &UiTree,
+        reconcile: BundleReconcile<'_>,
+    ) -> Result<(Box<Self>, scoped::Staging), BundleError> {
+        options.parent = None;
+        let adapters = options.virtual_adapters.cloned().unwrap_or_default();
+        let mut edit_pins = EditPins::default();
+        if !reconcile.reset {
+            for (adapter, windows) in &self.virtual_windows {
+                if self.virtual_revisions.get(adapter).copied().flatten()
+                    != adapters.get(adapter).map(super::adapter_revision)
+                {
+                    self.capture_edit_pins(tree, adapter, &adapters, &mut edit_pins)?;
+                } else {
+                    for window in windows.iter().filter(|window| !window.edit_pins.is_empty()) {
+                        let pins: SmallVec<_> = window
+                            .edit_pins
+                            .iter()
+                            .filter(|pin| pin.active(tree))
+                            .cloned()
+                            .collect();
+                        if !pins.is_empty() {
+                            edit_pins.insert(window.identity, pins);
+                        }
+                    }
+                }
+            }
+        }
+        let reconcile = BundleReconcile {
+            edit_pins: Some(&edit_pins),
+            prior_tree: Some(tree),
+            restricted_interaction: options.sandbox.is_some()
+                || !tree.same_interaction_mount(self.root, NodeId::default()),
+            ..reconcile
+        };
+        let options = BundleMountOptions {
+            virtual_adapters: Some(&adapters),
+            ..options
+        };
+        let mut staging = scoped::Staging::new(tree, store, self.root);
+        let mut candidate = bundle.mount_candidate(
+            entry,
+            staging.tree_mut()?,
+            store,
+            options,
+            Some((self, reconcile)),
+        )?;
+        candidate.host_environment = self.host_environment;
+        candidate.tables.virtual_placements.clear();
+        candidate.tables.virtual_scrolls.clear();
+        for (adapter, windows) in &mut candidate.virtual_windows {
+            let next = candidate
+                .virtual_adapters
+                .get(adapter)
+                .ok_or(rom::INVALID)?;
+            for window in windows {
+                window.geometry = WindowGeometry::default();
+                if let Some((prior, old)) = self
+                    .virtual_windows
+                    .get(adapter)
+                    .and_then(|windows| {
+                        windows
+                            .iter()
+                            .find(|prior| prior.identity == window.identity)
+                    })
+                    .zip(self.virtual_adapters.get(adapter))
+                    && let Some(parent) = prior.parent
+                {
+                    let parent = self.nodes[parent].node;
+                    window.geometry.restore_from(
+                        prior,
+                        old,
+                        WindowTracks {
+                            snapshot: next,
+                            admitted: &window.admitted,
+                            budget: window.budget,
+                        },
+                        ReadingView {
+                            scroll: tree.scroll_offset(parent),
+                            axes: prior.scroll_axes(&self.nodes, tree),
+                            layout: tree.surface_geometry_revision(parent),
+                        },
+                    )?;
+                }
+            }
+        }
+        for (&seat, &generation) in &self.seat_generations {
+            if let Some(next) = candidate.seat_generations.get_mut(&seat) {
+                *next = generation;
+            }
+        }
+        let staged = staging.tree_mut()?;
+        let mut prior_ids = Vec::new();
+        for layer in &self.mods {
+            if !layer.active
+                || tree.mod_runtime_state(layer.id) != Some(super::ModRuntimeState::Active)
+            {
+                continue;
+            }
+            if let Ok(admission) = candidate.mount_mod(&layer.archive, staged, store)
+                && let Some(id) = admission.id
+            {
+                prior_ids.push((id, layer.id));
+            }
+        }
+        candidate.refresh(staged, store)?;
+        candidate.install_layout_scopes(staged, store, Some(self))?;
+        // The staged topology must admit every query scope before the live tree is edited.
+        candidate.install_queries(staged, store)?;
+        candidate.link_choreography(staged, store)?;
+        for (role, seat) in &candidate.input_roles {
+            let generation = self
+                .input_roles
+                .iter()
+                .any(|(prior_role, prior_seat)| (prior_role, prior_seat) == (role, seat))
+                .then(|| self.role_generations.get(role).copied())
+                .flatten();
+            if let Some(next) = candidate.role_generations.get_mut(role) {
+                *next = generation.unwrap_or_else(|| tree.input_seat_generation(*seat));
+            }
+        }
+        candidate.presentation_seat_generation =
+            if candidate.presentation_seat == self.presentation_seat {
+                self.presentation_seat_generation
+            } else {
+                tree.input_seat_generation(candidate.presentation_seat)
+            };
+        for (layer, (staged, prior)) in candidate.mods.iter_mut().zip(prior_ids) {
+            if layer.id != staged {
+                return Err(rom::INVALID.into());
+            }
+            layer.id = prior;
+        }
+        Ok((candidate, staging))
+    }
+}

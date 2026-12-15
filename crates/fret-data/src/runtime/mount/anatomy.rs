@@ -462,7 +462,13 @@ impl MountedBundle {
                         previous.map(|old| {
                             prior.get_or_init(|| {
                                 self.prior_indices.as_ref().map_or_else(
-                                    || super::reload::PriorState::new(old),
+                                    || {
+                                        super::reload::PriorState::capture(
+                                            old,
+                                            Default::default(),
+                                            &old.virtual_adapters,
+                                        )
+                                    },
                                     |indices| super::reload::PriorState::borrow(old, indices),
                                 )
                             })

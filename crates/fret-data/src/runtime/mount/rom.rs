@@ -1,9 +1,6 @@
 //! Checked views of the compiler's ABI v1 template and override records.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    ops::Range,
-};
+use std::{collections::BTreeMap, ops::Range};
 
 use fret_loader::{
     BundleRole, DagOwnerKind, LoadError, OP_CONST_SCALAR, ROM_BINDING_LEN, ROM_MOTION_CHOREOGRAPHY,
@@ -117,6 +114,7 @@ pub(super) struct Record {
     pub(super) handle: u32,
     pub(super) flags: u16,
     pub(super) site_ordinal: u32,
+    pub(super) repeated_loop_header: bool,
     refs: Range<usize>,
     payload: Range<usize>,
 }
@@ -138,7 +136,6 @@ pub(super) struct Owner {
     pub(super) outputs: BTreeMap<u16, OutputSite>,
     pub(super) motion: BTreeMap<usize, MotionTrack>,
     pub(super) frames: Vec<KeyframePoint>,
-    pub(super) repeated_loop_headers: BTreeSet<u64>,
     words: Vec<u32>,
 }
 
@@ -195,6 +192,7 @@ impl Owner {
                 handle: record.handle,
                 flags: record.flags,
                 site_ordinal,
+                repeated_loop_header: false,
                 refs: start..payload_start,
                 payload: payload_start..words.len(),
             });
@@ -247,11 +245,11 @@ impl Owner {
             outputs,
             motion: BTreeMap::new(),
             frames: Vec::new(),
-            repeated_loop_headers: BTreeSet::new(),
             words,
         };
-        let mut loop_headers = BTreeSet::new();
-        for record in &owner.records {
+        let mut loop_headers = FxHashMap::default();
+        for index in 0..owner.records.len() {
+            let record = &owner.records[index];
             match record.tag {
                 RomRecordTag::State => {
                     for binding in owner.refs(record) {
@@ -263,8 +261,9 @@ impl Owner {
                         return Err(INVALID);
                     };
                     let header = u64::from(lo) | u64::from(hi) << 32;
-                    if !loop_headers.insert(header) {
-                        owner.repeated_loop_headers.insert(header);
+                    if let Some(previous) = loop_headers.insert(header, index) {
+                        owner.records[previous].repeated_loop_header = true;
+                        owner.records[index].repeated_loop_header = true;
                     }
                 }
                 _ => {}

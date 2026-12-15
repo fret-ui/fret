@@ -1,0 +1,877 @@
+//! Survivor matching, retirement planning, and reload impact.
+
+use super::super::{
+    BundleError, DataStore, FretBundle, MountedBundle, NodeId, UiTree, UiValue, WriteTarget, rom,
+};
+use super::commit::{ExitingNode, ProjectionOwnership, RowExit, resets_portal};
+#[cfg(test)]
+use super::prior::SLOT_COMPARISONS;
+use super::{
+    BundleReconcile, PreparedBundleUpdate,
+    prior::{PriorIndices, PriorOwnershipSnapshot, PriorState, unique_indices},
+    scoped,
+};
+use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+#[derive(Default)]
+pub(super) struct ReloadPlan {
+    pub(super) scoped: Option<scoped::ScopedPlan>,
+    pub(super) scope_parents: SmallVec<[NodeId; 4]>,
+    // New-node ordinal to previous-node ordinal.
+    pub(super) previous: Vec<Option<usize>>,
+    pub(super) next_by_old: FxHashMap<usize, usize>,
+    pub(super) indices: Arc<PriorIndices>,
+    pub(super) retiring_roots: Vec<NodeId>,
+    pub(super) retiring_scopes: BTreeSet<NodeId>,
+    pub(super) scope_additions: usize,
+    pub(super) retiring_nodes: BTreeSet<NodeId>,
+    pub(super) retiring_host_attachments: BTreeSet<NodeId>,
+    pub(super) reversing_exits: SmallVec<[NodeId; 4]>,
+    pub(super) entering_exits: SmallVec<[NodeId; 4]>,
+    pub(super) closing_layers: SmallVec<[NodeId; 4]>,
+    pub(super) immediate_layer_closes: SmallVec<[NodeId; 4]>,
+    pub(super) unregistering_layers: BTreeSet<NodeId>,
+    pub(super) removed_openings: SmallVec<[NodeId; 4]>,
+    pub(super) released_openings: SmallVec<[NodeId; 4]>,
+    pub(super) exit_removals: Vec<NodeId>,
+    pub(super) closing: Vec<RowExit>,
+    pub(super) reopening: BTreeMap<usize, ExitingNode>,
+    pub(super) reopened_roots: BTreeSet<NodeId>,
+    pub(super) same_schemas: bool,
+    pub(super) replacement: bool,
+    pub(super) reset: bool,
+    pub(super) reset_sessions: BTreeSet<NodeId>,
+    pub(super) rebind_parts: BTreeSet<NodeId>,
+    pub(super) window_nodes: Option<Vec<usize>>,
+    pub(super) shortcuts: Vec<fret_core::input::KeyBinding>,
+    pub(super) choreography: super::super::choreography::PreparedChoreography,
+}
+
+pub(crate) struct ReloadImpact {
+    report: crate::patch::PatchImpactReport,
+    route_generations: Vec<SmallVec<[u64; 2]>>,
+    focused: SmallVec<[(fret_core::SeatId, NodeId); 1]>,
+}
+
+impl ReloadImpact {
+    pub(crate) fn prepare(
+        mount: &MountedBundle,
+        update: Option<&PreparedBundleUpdate>,
+        tree: &UiTree,
+        store: &DataStore,
+        root_instance: Option<crate::InstanceId>,
+        old_span: impl Fn((u16, u32)) -> Option<crate::SourceSpan>,
+        new_span: impl Fn((u16, u32)) -> Option<crate::SourceSpan>,
+    ) -> Self {
+        use crate::patch::{
+            PatchImpactReport, ReloadDecision, ReloadResetReason, ReloadResources, ReloadSurvivor,
+        };
+
+        let structure = update.and_then(PreparedBundleUpdate::structure);
+        let recycled: FxHashSet<_> = match update {
+            Some(PreparedBundleUpdate::Window(window)) => window
+                .plan
+                .recycled
+                .iter()
+                .flat_map(|row| row.nodes.iter().map(|&(index, _)| index))
+                .collect(),
+            _ => FxHashSet::default(),
+        };
+        let route_reset = ReloadDecision::Reset(ReloadResetReason::RouteChanged);
+        let occupant_reset = ReloadDecision::Reset(ReloadResetReason::OccupantChanged);
+        let mut sibling_ordinals = rustc_hash::FxHashMap::default();
+        let mut entries: Vec<_> = mount
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| {
+                let old_site = (mount.instances[node.instance].owner, node.record);
+                let next_site = match structure {
+                    Some(prepared) => prepared
+                        .plan
+                        .next_by_old
+                        .get(&index)
+                        .and_then(|&next| prepared.candidate.nodes.get(next))
+                        .map(|next| {
+                            (
+                                prepared.candidate.instances[next.instance].owner,
+                                next.record,
+                            )
+                        })
+                        .or_else(|| {
+                            prepared
+                                .plan
+                                .scoped
+                                .as_ref()
+                                .is_some_and(|scope| scope.leaves_node_untouched(index))
+                                .then_some(old_site)
+                        }),
+                    None => Some(old_site),
+                };
+                let retained = if next_site.is_some() {
+                    ReloadDecision::Preserve
+                } else {
+                    ReloadDecision::Remove
+                };
+                let decision = if recycled.contains(&index) {
+                    occupant_reset
+                } else if next_site.is_some()
+                    && structure
+                        .is_some_and(|prepared| prepared.plan.reset_sessions.contains(&node.node))
+                {
+                    route_reset
+                } else {
+                    retained
+                };
+                let retires_positional_drags =
+                    update.is_none() || structure.is_some_and(|prepared| prepared.plan.replacement);
+                let capture = if decision == ReloadDecision::Preserve
+                    && retires_positional_drags
+                    && node.positional
+                    && !node.keyed_row
+                    && tree.drag_source_active(node.node)
+                {
+                    route_reset
+                } else {
+                    decision
+                };
+                let survivor = ReloadSurvivor {
+                    previous: node.node,
+                    current: next_site.map(|_| node.node),
+                    site: old_span(old_site).unwrap_or_default(),
+                    current_site: next_site.and_then(&new_span),
+                    evidence: mount.node_reload_evidence(
+                        node,
+                        tree,
+                        root_instance,
+                        &mut sibling_ordinals,
+                    ),
+                    decision,
+                    resources: ReloadResources {
+                        retained_state: if decision == occupant_reset {
+                            occupant_reset
+                        } else {
+                            retained
+                        },
+                        editor: decision,
+                        ime: decision,
+                        focus: decision,
+                        capture,
+                        host_children: retained,
+                        presence: retained,
+                        event_route: decision,
+                    },
+                };
+                (
+                    survivor,
+                    store.bundle_route_generations(mount.tree, node.node),
+                )
+            })
+            .collect();
+        entries.sort_unstable_by_key(|(entry, _)| entry.previous);
+        let (survivors, route_generations) = entries.into_iter().unzip();
+        Self {
+            report: PatchImpactReport {
+                survivors,
+                entering: Vec::new(),
+            },
+            route_generations,
+            focused: tree.focused_seats().collect(),
+        }
+    }
+
+    pub(crate) fn finish(
+        mut self,
+        mount: &MountedBundle,
+        tree: &UiTree,
+        store: &DataStore,
+    ) -> crate::patch::PatchImpactReport {
+        use crate::patch::{ReloadDecision, ReloadResetReason};
+
+        let mut retained = FxHashSet::default();
+        for (entry, previous) in self.report.survivors.iter_mut().zip(self.route_generations) {
+            if let Some(node) = entry.current {
+                retained.insert(node);
+                if entry.resources.event_route == ReloadDecision::Preserve
+                    && store.bundle_route_generations(mount.tree, node) != previous
+                {
+                    entry.resources.event_route =
+                        ReloadDecision::Reset(ReloadResetReason::RouteChanged);
+                }
+            }
+        }
+        for (seat, node) in self.focused {
+            if tree.focused_for_seat(seat) != Some(node)
+                && let Ok(index) = self
+                    .report
+                    .survivors
+                    .binary_search_by_key(&node, |entry| entry.previous)
+            {
+                let focus = &mut self.report.survivors[index].resources.focus;
+                if *focus == ReloadDecision::Preserve {
+                    *focus = ReloadDecision::Reset(ReloadResetReason::RouteChanged);
+                }
+            }
+        }
+        self.report
+            .entering
+            .extend(mount.live_nodes().filter(|node| !retained.contains(node)));
+        self.report.entering.sort_unstable();
+        self.report
+    }
+}
+
+impl MountedBundle {
+    pub(crate) fn set_children_mounted(&mut self, node: NodeId, mounted: bool) -> bool {
+        let Some(index) = self.live_node_index(node) else {
+            return false;
+        };
+        let identity = self.nodes[index].identity;
+        if mounted {
+            self.dormant_children.remove(&identity)
+        } else {
+            self.dormant_children.insert(identity)
+        }
+    }
+}
+
+impl MountedBundle {
+    fn node_reload_evidence(
+        &self,
+        node: &super::super::Retained,
+        tree: &UiTree,
+        root_instance: Option<crate::InstanceId>,
+        ordinals: &mut rustc_hash::FxHashMap<NodeId, usize>,
+    ) -> crate::patch::ReloadEvidence {
+        let instance = &self.instances[node.instance];
+        let handle = self.rom.owners[&instance.owner]
+            .records
+            .get(node.record as usize)
+            .and_then(|record| self.bundle.string(record.handle));
+        let key = tree.key(node.node);
+        let ordinal = if key.is_none() && handle.is_none() {
+            if !ordinals.contains_key(&node.node)
+                && let Some(parent) = tree.parent(node.node)
+            {
+                ordinals.extend(
+                    tree.children(parent)
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .map(|(ordinal, child)| (child, ordinal)),
+                );
+            }
+            ordinals.get(&node.node).copied()
+        } else {
+            None
+        };
+        crate::patch::ReloadEvidence {
+            key: key.map(Into::into),
+            handle: handle.map(Into::into),
+            instance: root_instance.and_then(|root| self.instance_id(root, node.node)),
+            ordinal,
+        }
+    }
+}
+
+impl MountedBundle {
+    #[inline(never)]
+    pub(super) fn plan_reload(
+        &self,
+        candidate: &mut Self,
+        staging: &UiTree,
+        tree: &UiTree,
+        store: &DataStore,
+        BundleReconcile {
+            replacement,
+            reset,
+            window_only,
+            scopes: selected_scopes,
+            ..
+        }: BundleReconcile<'_>,
+    ) -> Result<Box<ReloadPlan>, BundleError> {
+        let mut reset_sessions = BTreeSet::new();
+        let mut unregistering_layers = BTreeSet::new();
+        let mut rebind_parts = BTreeSet::new();
+        let affected = || {
+            selected_scopes
+                .into_iter()
+                .flat_map(|scopes| scopes.indices)
+                .flat_map(|&i| self.scopes[i].expansion.nodes.clone())
+                .chain(
+                    selected_scopes
+                        .is_none()
+                        .then_some(0..self.nodes.len())
+                        .into_iter()
+                        .flatten(),
+                )
+        };
+        let indices = candidate.prior_indices.take().ok_or(rom::INVALID)?;
+        let prior_state = PriorState::borrow(self, &indices);
+        let old_indices = &prior_state.indices.nodes;
+        let mut next_by_old = FxHashMap::default();
+        let new_indices = unique_indices(candidate.nodes.iter().map(|node| node.identity));
+        let same_schemas = theme_schemas(self) == theme_schemas(candidate);
+        let mut previous = Vec::with_capacity(candidate.nodes.len());
+        let mut key_changed = Vec::with_capacity(candidate.nodes.len());
+        let mut retained = FxHashSet::default();
+        let mut retiring_scopes = BTreeSet::new();
+        let mut reopening = BTreeMap::new();
+        let mut reopened_roots = BTreeSet::new();
+        let mut retired_exit_nodes = Vec::new();
+        let mut reversing_exits = SmallVec::new();
+        let mut entering_exits = SmallVec::new();
+        for exit in &self.row_exits {
+            let running = exit.is_running(tree, store, (self.tree, self.root));
+            let returns = new_indices.get(&exit.identity).is_some_and(Option::is_some);
+            if !replacement && !reset && running && returns {
+                reopened_roots.insert(exit.root);
+                reversing_exits.extend(
+                    exit.participants
+                        .iter()
+                        .copied()
+                        .filter(|&node| node != exit.root)
+                        .chain(std::iter::once(exit.root))
+                        .filter(|&node| !self.foreign_portal_opening(node, tree)),
+                );
+                for &node in &exit.nodes {
+                    if let Some(&Some(index)) = new_indices.get(&node.identity) {
+                        reopening.insert(index, node);
+                        retained.insert(node.node);
+                        if node.owned_scope.is_some() {
+                            retiring_scopes.insert(node.node);
+                        }
+                    } else {
+                        retired_exit_nodes.push(node.node);
+                    }
+                }
+            } else if reset || !running || replacement && returns {
+                retired_exit_nodes.push(exit.root);
+            }
+        }
+        let mut scopes = 0;
+        for (next, node) in candidate.nodes.iter().enumerate() {
+            let kind = staging.kind(node.node).ok_or(rom::INVALID)?;
+            let parent_key_changed = node.parent.is_some_and(|parent| key_changed[parent]);
+            let identity_match = old_indices
+                .get(&node.identity)
+                .copied()
+                .flatten()
+                .filter(|_| new_indices.get(&node.identity).is_some_and(Option::is_some));
+            let self_key_changed = identity_match
+                .is_some_and(|index| tree.key(self.nodes[index].node) != staging.key(node.node));
+            let node_key_changed = parent_key_changed || self_key_changed;
+            let prior = identity_match.filter(|&index| {
+                let old = &self.nodes[index];
+                !node_key_changed
+                    && old.tag == node.tag
+                    && old.secret == node.secret
+                    && tree.kind(old.node).is_some_and(|live| {
+                        let live = if old.material {
+                            &old.defaults.kind
+                        } else {
+                            live
+                        };
+                        let kind = if node.material {
+                            &node.defaults.kind
+                        } else {
+                            kind
+                        };
+                        matches!(node.tag.as_str(), "image" | "icon")
+                            || std::mem::discriminant(live) == std::mem::discriminant(kind)
+                    })
+            });
+            key_changed.push(node_key_changed);
+            let retained_scope = prior.filter(|&index| self.nodes[index].theme_scope.is_some());
+            let keep_scope = retained_scope.is_some() && node.theme_scope.is_some() && same_schemas;
+            if let Some(index) = prior {
+                reopening.remove(&next);
+                let old = &self.nodes[index];
+                retained.insert(old.node);
+                if node.part_name.is_some()
+                    && self.part_owner_index(old.parent).map(Some)
+                        != candidate
+                            .part_owner_index(node.parent)
+                            .map(|owner| previous[owner])
+                {
+                    rebind_parts.insert(old.node);
+                }
+                let writebacks_changed = !prior_state
+                    .ownership()
+                    .same_writebacks(candidate, old, node);
+                let editor_config_changed = (old.defaults.editor.is_some()
+                    || node.defaults.editor.is_some())
+                    && tree.text_edit(old.node).is_some_and(|edit| {
+                        edit.config()
+                            != staging
+                                .text_edit(node.node)
+                                .and_then(fret_core::text::TextEditState::config)
+                    });
+                if writebacks_changed || editor_config_changed {
+                    reset_sessions.insert(old.node);
+                }
+                if resets_portal(old, node, reset || reset_sessions.contains(&old.node))
+                    && !self.foreign_portal_opening(old.node, tree)
+                {
+                    unregistering_layers.insert(old.node);
+                }
+                if retained_scope.is_some() && !keep_scope {
+                    retiring_scopes.insert(self.nodes[index].node);
+                }
+                if tree.is_exit_snapshot_root(old.node)
+                    && !self.foreign_portal_opening(old.node, tree)
+                    && (old.exiting && node.visible || staging.layer_surface(node.node).is_some())
+                {
+                    reversing_exits.push(old.node);
+                }
+                if old.visible
+                    && !node.visible
+                    && !node.gates.is_empty()
+                    && tree.bounds(old.node).is_some()
+                    && tree.can_retain_exit(old.node)
+                {
+                    entering_exits.push(old.node);
+                }
+            }
+            if node.theme_scope.is_some() && !keep_scope {
+                let live = prior
+                    .map(|index| {
+                        let old = &self.nodes[index];
+                        (old.node, old.theme_scope)
+                    })
+                    .or_else(|| {
+                        reopening
+                            .get(&next)
+                            .map(|exit| (exit.node, exit.owned_scope))
+                    });
+                if live
+                    .is_some_and(|(root, previous)| !tree.can_replace_theme_anchor(root, previous))
+                {
+                    return Err(super::super::mount_error(
+                        "E310",
+                        "theme anchor cannot be replaced",
+                    ));
+                }
+                scopes += 1;
+            }
+            if let Some(old) = prior {
+                next_by_old.insert(old, next);
+            }
+            previous.push(prior);
+        }
+
+        let retiring_host_attachments = prior_state.ownership().host_attachments(
+            tree,
+            affected().filter(|&index| !retained.contains(&self.nodes[index].node)),
+        );
+        let mut closing_layers = SmallVec::new();
+        // An authored close can freeze a retained portal in this commit,
+        // before any of its removed descendants are eligible for retirement.
+        for &index in &candidate.portal_sites {
+            if matches!(
+                candidate
+                    .tables
+                    .portal_bindings
+                    .get(&candidate.nodes[index].node),
+                Some(super::super::portal_binding::PortalBinding::Closed)
+            ) && let Some(prior) = previous[index]
+            {
+                let root = self.nodes[prior].node;
+                if tree.layer_open_generation(root).is_some()
+                    && tree.can_retain_exit(root)
+                    && !self.foreign_portal_opening(root, tree)
+                {
+                    closing_layers.push(root);
+                }
+            }
+        }
+        for layer in tree.layers().paint_order() {
+            let root = layer.root;
+            if tree.layer_open_generation(root).is_none() || !tree.can_retain_exit(root) {
+                continue;
+            }
+            let Some(owner) = self
+                .node_index(root)
+                .and_then(|index| self.layer_part_owner(index))
+            else {
+                continue;
+            };
+            let Some(property) = self.presence_property(owner) else {
+                continue;
+            };
+            let old = self.nodes[owner].node;
+            if self
+                .active_property(store, old, property)
+                .and_then(UiValue::as_bool)
+                != Some(true)
+            {
+                continue;
+            }
+            if let Some(index) = next_by_old.get(&owner).copied()
+                && candidate.presence_property(index) == Some(property)
+                && candidate
+                    .candidate_property(
+                        Some(&prior_state),
+                        store,
+                        candidate.nodes[index].node,
+                        property,
+                    )
+                    .and_then(UiValue::as_bool)
+                    == Some(false)
+            {
+                closing_layers.push(root);
+            }
+        }
+
+        let mut retiring = BTreeSet::new();
+        let mut retiring_roots = Vec::new();
+        let mut exit_removals = Vec::new();
+        let mut pending = Vec::new();
+        let mut closing = Vec::new();
+        let mut frozen = FxHashSet::default();
+        let choreography_targets: FxHashSet<_> = self.choreography_targets().collect();
+        let indices_by_id: FxHashMap<_, _> = affected()
+            .map(|index| {
+                let node = &self.nodes[index];
+                (node.node, node)
+            })
+            .collect();
+        for id in affected()
+            .map(|index| self.nodes[index].node)
+            .chain(retired_exit_nodes)
+        {
+            if retained.contains(&id)
+                || retiring.contains(&id)
+                || frozen.contains(&id)
+                || tree.kind(id).is_none()
+            {
+                continue;
+            }
+            // An admitted candidate can remove children while their retained parent
+            // is still painting an exit snapshot. Retire the authored routes now and
+            // leave the physical children until the snapshot settles or reverses.
+            if std::iter::successors(tree.parent(id), |&node| tree.parent(node)).any(|node| {
+                retained.contains(&node)
+                    && (closing_layers.contains(&node)
+                        || tree.is_exiting_snapshot(node)
+                            && tree
+                                .pseudo_state(node)
+                                .contains(fret_core::PseudoState::EXITING))
+            }) {
+                exit_removals.push(id);
+                pending.push(id);
+                while let Some(node) = pending.pop() {
+                    if !retained.contains(&node) && frozen.insert(node) {
+                        pending.extend_from_slice(tree.children(node));
+                    }
+                }
+                continue;
+            }
+            if !replacement
+                && !reset
+                && let Some(old) = indices_by_id.get(&id)
+                && (old.keyed_row || old.structural_branch)
+                && old.visible
+                && tree.bounds(id).is_some()
+            {
+                let mut branch = vec![id];
+                let mut cursor = 0;
+                while let Some(&node) = branch.get(cursor) {
+                    branch.extend_from_slice(tree.children(node));
+                    cursor += 1;
+                }
+                let participants = branch
+                    .iter()
+                    .copied()
+                    .filter(|&node| {
+                        tree.is_painted(node)
+                            && !tree.is_exiting_snapshot(node)
+                            && tree.can_retain_exit(node)
+                    })
+                    .collect::<Vec<_>>();
+                if (!participants.is_empty()
+                    || branch
+                        .iter()
+                        .any(|node| choreography_targets.contains(node)))
+                    && branch.iter().all(|node| !retained.contains(node))
+                {
+                    let nodes = branch
+                        .iter()
+                        .filter_map(|node| indices_by_id.get(node))
+                        .map(|node| ExitingNode {
+                            identity: node.identity,
+                            node: node.node,
+                            owned_scope: node.theme_scope,
+                            projection: ProjectionOwnership::capture(node),
+                        })
+                        .collect();
+                    frozen.extend(branch);
+                    closing.push(RowExit {
+                        root: id,
+                        identity: old.identity,
+                        nodes,
+                        participants,
+                        motion: BTreeMap::new(),
+                    });
+                    continue;
+                }
+            }
+            retiring_roots.push(id);
+            pending.push(id);
+            while let Some(id) = pending.pop() {
+                if !retained.contains(&id) && retiring.insert(id) {
+                    pending.extend_from_slice(tree.children(id));
+                }
+            }
+        }
+        let removed_openings = if retiring.is_empty() && unregistering_layers.is_empty() {
+            SmallVec::new()
+        } else {
+            tree.layers_removed_with(|node| {
+                retiring.contains(&node) || unregistering_layers.contains(&node)
+            })
+        };
+        Ok(Box::new(ReloadPlan {
+            scoped: None,
+            scope_parents: selected_scopes
+                .into_iter()
+                .flat_map(|selection| selection.indices)
+                .map(|&index| {
+                    self.scopes[index]
+                        .parent
+                        .map_or(self.root, |parent| self.nodes[parent].node)
+                })
+                .collect(),
+            window_nodes: window_only.then(|| self.changed_window_nodes(candidate, &previous)),
+            previous,
+            next_by_old,
+            indices,
+            retiring_roots,
+            retiring_scopes,
+            scope_additions: scopes,
+            retiring_nodes: retiring,
+            retiring_host_attachments,
+            reversing_exits,
+            entering_exits,
+            closing_layers,
+            immediate_layer_closes: SmallVec::new(),
+            unregistering_layers,
+            removed_openings,
+            released_openings: SmallVec::new(),
+            exit_removals,
+            closing,
+            reopening,
+            reopened_roots,
+            same_schemas,
+            replacement,
+            reset,
+            reset_sessions,
+            rebind_parts,
+            shortcuts: Vec::new(),
+            choreography: Default::default(),
+        }))
+    }
+}
+
+impl MountedBundle {
+    pub(in crate::runtime::mount) fn part_owner_index(
+        &self,
+        parent: Option<usize>,
+    ) -> Option<usize> {
+        std::iter::successors(parent, |&index| self.nodes[index].parent).find(|&index| {
+            crate::schema::registered_tag(&self.tags, &self.nodes[index].tag)
+                .is_some_and(crate::patch::TagSpec::is_part_boundary)
+        })
+    }
+}
+
+impl PriorOwnershipSnapshot<'_> {
+    fn same_writebacks(
+        &self,
+        next: &MountedBundle,
+        old: &super::super::Retained,
+        new: &super::super::Retained,
+    ) -> bool {
+        old.writebacks.len() == new.writebacks.len()
+            && old.writebacks.iter().all(|(name, old)| {
+                new.writebacks.iter().any(|(other, new)| {
+                    name == other
+                        && old.commit == new.commit
+                        && old.fields == new.fields
+                        && self.same_write_target(old.target, next, new.target)
+                })
+            })
+    }
+
+    pub(in crate::runtime::mount) fn same_write_target(
+        &self,
+        old: WriteTarget,
+        next: &MountedBundle,
+        new: WriteTarget,
+    ) -> bool {
+        let (old_instance, old_slot, new_instance, new_slot) = match (old, new) {
+            (WriteTarget::Extern(old), WriteTarget::Extern(new)) => return old == new,
+            (
+                WriteTarget::State {
+                    instance: left,
+                    slot: a,
+                },
+                WriteTarget::State {
+                    instance: right,
+                    slot: b,
+                },
+            )
+            | (
+                WriteTarget::Backing {
+                    instance: left,
+                    slot: a,
+                },
+                WriteTarget::Backing {
+                    instance: right,
+                    slot: b,
+                },
+            ) => (left, a, right, b),
+            _ => return false,
+        };
+        let mount = self.mount();
+        let left = mount.instances.get(old_instance);
+        let right = next.instances.get(new_instance);
+        let same_instance = left
+            .zip(right)
+            .filter(|(left, right)| left.identity == right.identity);
+        match old {
+            WriteTarget::State { .. } => {
+                let old_local = left.filter(|left| {
+                    mount
+                        .rom
+                        .survivor_keys
+                        .contains_key(&(left.owner, old_slot))
+                });
+                let new_local = right.filter(|right| {
+                    next.rom
+                        .survivor_keys
+                        .contains_key(&(right.owner, new_slot))
+                });
+                match (old_local, new_local) {
+                    (None, None) => {
+                        mount.rom.global_owners.contains_key(&old_slot)
+                            && next.rom.global_owners.get(&new_slot).is_some_and(|&owner| {
+                                self.global_slot(next, owner, new_slot) == Some(old_slot)
+                            })
+                    }
+                    (Some(_), Some(_)) => same_instance.is_some_and(|(left, right)| {
+                        compatible_slot(
+                            mount,
+                            &next.bundle,
+                            &next.rom,
+                            left.owner,
+                            right.owner,
+                            old_slot,
+                            new_slot,
+                        )
+                    }),
+                    _ => false,
+                }
+            }
+            WriteTarget::Backing { .. } => same_instance.is_some_and(|(left, right)| {
+                compatible_backing(mount, left.owner, next, right.owner, new_slot) == Some(old_slot)
+            }),
+            WriteTarget::Extern(_) => false,
+        }
+    }
+}
+
+pub(super) fn compatible_backing(
+    old: &MountedBundle,
+    old_owner: u16,
+    new: &MountedBundle,
+    new_owner: u16,
+    new_slot: u16,
+) -> Option<u16> {
+    let (_, name, default, mode) =
+        super::super::build::parameters(&new.bundle, new.rom.owners.get(&new_owner)?)
+            .ok()?
+            .into_iter()
+            .find(|&(slot, ..)| slot == new_slot)?;
+    let (slot, _, previous, old_mode) =
+        super::super::build::parameters(&old.bundle, old.rom.owners.get(&old_owner)?)
+            .ok()?
+            .into_iter()
+            .find(|&(_, old_name, ..)| old_name == name)?;
+    let old_ty = old.bundle.dag(previous?.dag)?.result_ty;
+    let new_ty = new.bundle.dag(default?.dag)?.result_ty;
+    (mode != 0 && mode == old_mode && same_type(&old.bundle, old_ty, &new.bundle, new_ty))
+        .then_some(slot)
+}
+
+pub(in crate::runtime::mount) fn theme_schemas(mount: &MountedBundle) -> [u64; 4] {
+    let mut mask = [0; 4];
+    for theme in mount.pools.themes.values() {
+        let schema = usize::from(theme.schema);
+        mask[schema / 64] |= 1 << (schema % 64);
+    }
+    mask
+}
+
+pub(super) fn compatible_slot(
+    prior: &MountedBundle,
+    next: &FretBundle,
+    rom: &rom::Templates,
+    old_owner: u16,
+    owner: u16,
+    old_slot: u16,
+    slot: u16,
+) -> bool {
+    let Some(old) = prior.rom.survivor_keys.get(&(old_owner, old_slot)) else {
+        return false;
+    };
+    let Some(new) = rom.survivor_keys.get(&(owner, slot)) else {
+        return false;
+    };
+    #[cfg(test)]
+    SLOT_COMPARISONS.with(|count| count.set(count.get() + 1));
+    old.key == new.key && same_type(&prior.bundle, old.slot_type, next, new.slot_type)
+}
+
+fn same_type(old: &FretBundle, old_ty: u16, new: &FretBundle, new_ty: u16) -> bool {
+    use fret_loader::{FIRST_NOMINAL_TYPE_ID, NULLABLE_TYPE_BIT};
+    if old_ty & !NULLABLE_TYPE_BIT < FIRST_NOMINAL_TYPE_ID {
+        return old_ty == new_ty && old.taint(old_ty) == new.taint(new_ty);
+    }
+    let mut checked = BTreeSet::new();
+    let mut pending = vec![(old_ty, new_ty)];
+    while let Some((left, right)) = pending.pop() {
+        if !checked.insert((left, right)) {
+            continue;
+        }
+        let left_base = left & !NULLABLE_TYPE_BIT;
+        let right_base = right & !NULLABLE_TYPE_BIT;
+        if (left ^ right) & NULLABLE_TYPE_BIT != 0 || old.taint(left) != new.taint(right) {
+            return false;
+        }
+        if left_base < FIRST_NOMINAL_TYPE_ID || right_base < FIRST_NOMINAL_TYPE_ID {
+            if left != right {
+                return false;
+            }
+            continue;
+        }
+        if old.nominal_kind(left) != new.nominal_kind(right)
+            || old.child_count(left) != new.child_count(right)
+        {
+            return false;
+        }
+        for field in 0..old.child_count(left).unwrap_or_default() {
+            match (old.child_type(left, field), new.child_type(right, field)) {
+                (Some(left), Some(right)) => pending.push((left, right)),
+                (None, None) => (),
+                _ => return false,
+            }
+        }
+    }
+    true
+}
