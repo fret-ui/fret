@@ -17,7 +17,7 @@ use smol_str::SmolStr;
 use thiserror::Error;
 
 use super::reconcile::pool::{
-    PoolMountContract, PreparedNewPoolSlot, PreparedPoolSlot, RowTemplateCandidate,
+    PoolMountContract, PoolSlotUpdate, PreparedNewPoolSlot, PreparedPoolSlot, RowTemplateCandidate,
 };
 use super::virtual_adapter::{
     VirtualAdapterError, VirtualItemKey, VirtualRowLease, VirtualWindowItem,
@@ -1226,9 +1226,14 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                     .fields
                     .iter()
                     .any(|&path| store.staged_path_changed(path));
-                let mut plan =
-                    slot.mount
-                        .prepare_pool_update(tree, store, rebind || values_changed)?;
+                let update = if rebind {
+                    PoolSlotUpdate::Rebind
+                } else if values_changed {
+                    PoolSlotUpdate::FieldsChanged
+                } else {
+                    PoolSlotUpdate::Refresh
+                };
+                let mut plan = slot.mount.prepare_pool_update(tree, store, update)?;
                 let (openings, releases) =
                     plan.parent_overlay_changes(&slot.mount, tree, store, rebind);
                 overlays = overlays.saturating_add(openings);
@@ -1778,11 +1783,11 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         }
         let mut slots: Vec<_> = (0..self.slots.len()).map(|_| None).collect();
         for index in dirty {
-            slots[index] = Some(
-                self.slots[index]
-                    .mount
-                    .prepare_pool_update(tree, store, false)?,
-            );
+            slots[index] = Some(self.slots[index].mount.prepare_pool_update(
+                tree,
+                store,
+                PoolSlotUpdate::Refresh,
+            )?);
         }
         if let Some(owner) = self.owner {
             self.stage_owner(tree, store, owner)?;
@@ -1950,7 +1955,9 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                 if !slot.mount.pool_needs_frame_projection(tree, &store) {
                     return Ok(());
                 }
-                let plan = slot.mount.prepare_pool_update(tree, &mut store, false)?;
+                let plan =
+                    slot.mount
+                        .prepare_pool_update(tree, &mut store, PoolSlotUpdate::Refresh)?;
                 self.flush_plans.push((index, plan));
                 Ok::<_, VirtualRowPoolError>(())
             })

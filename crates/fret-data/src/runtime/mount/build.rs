@@ -2723,7 +2723,7 @@ impl Build<'_> {
             outer.identity,
             parent,
             site.projection.map(|projection| projection.identity),
-            record.repeated_loop_header.then_some((outer.owner, index)),
+            record.loop_ordinal,
         );
         let (items, window) = if virtualized {
             let Some((

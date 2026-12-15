@@ -151,6 +151,51 @@ fn authoritative_refresh_keeps_the_occupant_and_other_locals() {
 }
 
 #[test]
+fn warmed_authoritative_row_updates_reuse_projection_storage() {
+    let program = module(ROWS, Default::default());
+    let count = 6;
+    let mut pool = VirtualRowPool::new(program, "Window", count, ["name"]);
+    let mut store = DataStore::new();
+    let mut tree = UiTree::new();
+    let container = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let values = ["first", "second"].map(|value| [UiValue::from(value)]);
+    for row in values.iter().cycle().take(4) {
+        tree.begin_frame();
+        pool.reconcile_authoritative(
+            &mut tree,
+            &mut store,
+            container,
+            (0..count).map(|key| (key, row.as_slice())),
+        )
+        .unwrap();
+    }
+    let tokens: Vec<_> = (0..count)
+        .map(|key| pool.slot_token(&key).unwrap())
+        .collect();
+
+    let allocations = allocation_counter::measure(|| {
+        for (row, label) in values.iter().zip(["first", "second"]).cycle().take(8) {
+            tree.begin_frame();
+            pool.reconcile_authoritative(
+                &mut tree,
+                &mut store,
+                container,
+                (0..count).map(|key| (key, row.as_slice())),
+            )
+            .unwrap();
+            for (key, &token) in tokens.iter().enumerate() {
+                assert_eq!(pool.slot_token(&key), Some(token));
+                let text = tree.children(token.occupant().node)[0];
+                assert_eq!(tree.text_content(text).unwrap().as_str(), label);
+                let mount = pool.row_mount(&key).unwrap().mounted_bundle().unwrap();
+                assert_eq!(mount.active_property(&store, text, "text"), Some(&row[0]));
+            }
+        }
+    });
+    assert_eq!(allocations.count_total, 0, "{allocations:?}");
+}
+
+#[test]
 fn guarded_operations_reject_a_removed_presenting_surface() {
     let program = module(ROWS, Default::default());
     let mut tree = UiTree::new();

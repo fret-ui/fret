@@ -108,6 +108,9 @@ struct Encoder<'r, 'a, T> {
 
 impl<'a, T: ResolveText> Encoder<'_, 'a, T> {
     fn text(&self, text: Text<'a>) -> VmResult<UiValue> {
+        if let Text::Shared(text) = text {
+            return Ok(UiValue::Str(text.clone()));
+        }
         text.resolve(self.tree, self.read.scope.bundle.text_bytes())
             .map(UiValue::from)
             .ok_or(VmFault::Bounds)

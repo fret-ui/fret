@@ -5,7 +5,10 @@ use std::{collections::BTreeMap, fmt, iter::successors};
 use fret_core::{
     Direction, NodeId, NodeKind, UiTree, semantics::SemanticsFlags, text::TextContent,
 };
-use fret_loader::{TAINT_PUBLIC, blake3_64};
+use fret_loader::{
+    NULLABLE_TYPE_BIT, TAINT_PUBLIC, TY_RICH_SPAN_ID, TY_RICH_TEXT_ID, blake3_64,
+    schema::BuiltinProp,
+};
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 use smol_str::SmolStr;
@@ -14,7 +17,7 @@ use crate::{DataStore, PathId, UiValue, patch::VirtualRowPoolError, store::Mount
 
 use super::{
     BundleError, BundleMountOptions, FretBundle, MountedBundle, PreparedReload, WriteTarget,
-    events, mount_error, rom, tree_error, vm,
+    dirty::Features, events, mount_error, rom, style::PropKey, tree_error, vm,
 };
 
 pub(crate) struct RetainedRowLayout<'a> {
@@ -123,15 +126,20 @@ pub(crate) struct PreparedRowMount {
     defaults: SmallVec<[(WriteTarget, UiValue); 4]>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
 pub(super) struct RowProjection {
+    inputs: RowInputs,
+    fields_need_admission: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct RowInputs {
     privacy: u64,
     direction: Direction,
     reduced_motion: bool,
     environment: Option<crate::SurfaceEnvironment>,
 }
 
-impl RowProjection {
+impl RowInputs {
     fn capture(
         tree: &UiTree,
         store: &DataStore,
@@ -333,11 +341,12 @@ impl MountedBundle {
         store: &DataStore,
         environment: Option<crate::SurfaceEnvironment>,
     ) -> bool {
-        self.row_projection != Some(RowProjection::capture(tree, store, environment))
-            || self
-                .invalidation
-                .as_ref()
-                .is_none_or(|dirty| dirty.has_pending_values(self, store))
+        self.row_projection.as_ref().is_none_or(|projection| {
+            projection.inputs != RowInputs::capture(tree, store, environment)
+        }) || self
+            .invalidation
+            .as_ref()
+            .is_none_or(|dirty| dirty.has_pending_values(self, store))
             || tree.has_pending_selector_changes(|node| self.node_index(*node).is_some())
             || !self.portal_sites.is_empty()
             || !self.mods.is_empty()
@@ -350,9 +359,90 @@ impl MountedBundle {
             })
     }
 
-    fn record_row_projection(&mut self, tree: &UiTree, store: &DataStore) {
-        self.row_projection = Some(RowProjection::capture(tree, store, self.environment));
+    pub(crate) fn row_fields_need_admission(
+        &self,
+        tree: &UiTree,
+        store: &DataStore,
+        environment: Option<crate::SurfaceEnvironment>,
+    ) -> bool {
+        self.row_projection.as_ref().is_none_or(|projection| {
+            projection.fields_need_admission
+                || projection.inputs != RowInputs::capture(tree, store, environment)
+        }) || !self.mods.is_empty()
+            || !self.tables.pseudo_previews.is_empty()
+            || self
+                .invalidation
+                .as_ref()
+                .is_none_or(|dirty| dirty.has_missing_nodes(self, tree))
     }
+
+    fn record_row_projection(&mut self, tree: &UiTree, store: &DataStore) {
+        let inputs = RowInputs::capture(tree, store, self.environment);
+        if let Some(projection) = &mut self.row_projection {
+            projection.inputs = inputs;
+        } else {
+            // Classify the admitted template once. Field-only publication uses
+            // the dirty projector and keeps its state and buffers in place.
+            self.row_projection = Some(RowProjection {
+                inputs,
+                fields_need_admission: self.row_has_admission_sites(),
+            });
+        }
+    }
+
+    fn row_has_admission_sites(&self) -> bool {
+        // A candidate is needed when new data can change identity, writeback
+        // targets, registrations, or the resources admitted for the row.
+        self.sandbox.is_some()
+            || !self.portal_sites.is_empty()
+            || !self.decorator_sites.is_empty()
+            || !self.choreography.is_empty()
+            || !self.caller_styles.is_empty()
+            || self.queries.has_subscribers()
+            || self
+                .instances
+                .iter()
+                .any(|frame| !frame.channels.is_empty())
+            || self
+                .rom
+                .globals
+                .iter()
+                .any(|id| self.rom.owners[id].records[0].tag == rom::KEYMAP)
+            || self.nodes.iter().any(|node| {
+                node.host_container
+                    || node.portal_host
+                    || node.theme_scope.is_some()
+                    || node.defaults.editor.is_some()
+                    || !node.writebacks.is_empty()
+                    || node.features.has(Features::SKIN)
+                    || matches!(node.tag.as_str(), "rich" | "rich_text")
+                    || node.props.iter().any(|prop| match prop.binding.key {
+                        PropKey::PortalHost
+                        | PropKey::FocusScope
+                        | PropKey::Animation
+                        | PropKey::Transition
+                        | PropKey::Material
+                        | PropKey::Editor(_)
+                        | PropKey::Builtin(
+                            BuiltinProp::Key | BuiltinProp::Rich | BuiltinProp::RichText,
+                        ) => true,
+                        PropKey::Builtin(
+                            BuiltinProp::Text | BuiltinProp::Content | BuiltinProp::Value,
+                        ) => self.bundle.dag(prop.binding.dag).is_none_or(|dag| {
+                            matches!(
+                                dag.result_ty & !NULLABLE_TYPE_BIT,
+                                TY_RICH_SPAN_ID | TY_RICH_TEXT_ID
+                            )
+                        }),
+                        PropKey::Directive => matches!(
+                            self.bundle.string(prop.binding.name),
+                            Some("@input_seat:" | "@input_seat:seat" | "@container:axis")
+                        ),
+                        _ => false,
+                    })
+            })
+    }
+
     pub(crate) fn stage_row_retirement(&self, tree: &UiTree, store: &mut DataStore) {
         if let Some(lease) = &self.sandbox_gpu_lease {
             store.stage_gpu_reservation(

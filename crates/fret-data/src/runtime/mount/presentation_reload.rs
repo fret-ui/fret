@@ -788,6 +788,7 @@ impl MountedBundle {
             dags,
         });
         self.bundle = bundle;
+        self.refresh_event_source_metadata();
         if let Some(pools) = pools {
             self.pools = pools;
             if let Some(owner) = self.publication_owner() {

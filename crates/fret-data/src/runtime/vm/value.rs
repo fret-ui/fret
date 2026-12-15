@@ -372,6 +372,9 @@ impl<'a> Scope<'a> {
             {
                 self.bits(ty, value.to_bits())
             }
+            UiValue::Str(text) if inner == TY_STRING_ID && ty.taint == TAINT_PUBLIC => {
+                Ok(Payload::Text(Text::Shared(text)))
+            }
             UiValue::Str(text) => self.input_value(ty, Input::Text(text)),
             UiValue::Color(color) => self.input_value(ty, Input::Color(*color)),
             UiValue::Length(length) if inner == TY_LENGTH_ID => Ok(Payload::Length(

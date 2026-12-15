@@ -20,6 +20,75 @@ use fret_data::{
 };
 use fret_loader::{EntryPortKind, MountProfile};
 
+#[test]
+fn reload_disabling_property_capture_keeps_only_the_live_inspection_and_control_values() {
+    let source = r#"@fret(1)
+export component Main() {
+    col {
+        frame &plain(opacity: 0.5)
+        frame &inspected(opacity: 0.5, bg: #112233)
+        frame &control(opacity: 0.5) as export part surface: Skin<Paint>
+    }
+}
+"#;
+    let next = source
+        .replace("&plain(opacity: 0.5)", "&plain")
+        .replace(", bg: #112233", "")
+        .replace("opacity: 0.5", "opacity: 0.25");
+    let bundle = FretBundle::compile_single_module(source).unwrap();
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with(|options| options.capture_properties = true),
+        )
+        .unwrap();
+    let [plain, inspected, control] =
+        ["plain", "inspected", "control"].map(|name| mount.named_node(name).unwrap());
+    mount
+        .inspect_style(&mut tree, &store, Some(inspected))
+        .unwrap();
+    assert_eq!(
+        mount.active_property(&store, plain, "opacity"),
+        Some(&0.5.into())
+    );
+    assert!(mount.has_active_property(inspected, "bg"));
+    assert!(mount.style_trace(&tree, &store, control).is_some());
+
+    mount
+        .reload(
+            &FretBundle::compile_single_module(&next).unwrap(),
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        ["plain", "inspected", "control"].map(|name| mount.named_node(name).unwrap()),
+        [plain, inspected, control]
+    );
+    assert_eq!(mount.active_property(&store, plain, "opacity"), None);
+    assert!(!mount.has_active_property(plain, "opacity"));
+    assert!(mount.style_trace(&tree, &store, plain).is_none());
+    assert!(mount.has_active_property(control, "opacity"));
+    assert_eq!(
+        mount.active_property(&store, control, "opacity"),
+        Some(&0.25.into())
+    );
+    assert!(mount.style_trace(&tree, &store, control).is_none());
+    let mut trace = mount.style_trace(&tree, &store, inspected).unwrap();
+    assert_eq!(
+        trace.next().map(|(name, value, ..)| (name, value)),
+        Some(("opacity", Some(&0.25.into())))
+    );
+    assert!(trace.next().is_none());
+    assert!(!mount.has_active_property(inspected, "bg"));
+}
+
 fn app(source: &str) -> FretBundle {
     let mut fs = MemoryPackageFs::new();
     fs.insert_text(

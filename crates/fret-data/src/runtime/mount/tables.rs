@@ -112,7 +112,14 @@ impl MountNodeTables {
         }
     }
 
-    pub(super) fn inherit_reload(&mut self, old: &mut Self, same_image: bool, window_only: bool) {
+    pub(super) fn inherit_reload(
+        &mut self,
+        old: &mut Self,
+        tree: &UiTree,
+        same_image: bool,
+        window_only: bool,
+        capture_properties: bool,
+    ) {
         std::mem::swap(self, old);
         // Geometry was prepared against the candidate window. Focus observations
         // have already been transferred for surviving sessions with the same seat.
@@ -120,6 +127,15 @@ impl MountNodeTables {
         std::mem::swap(&mut self.virtual_scrolls, &mut old.virtual_scrolls);
         std::mem::swap(&mut self.focus_observations, &mut old.focus_observations);
         std::mem::swap(&mut self.preview_properties, &mut old.preview_properties);
+        if !capture_properties {
+            // A full projection can recapture the inspected occupant. A window
+            // update may leave its bindings untouched.
+            let inspected = self
+                .inspected_node
+                .filter(|id| window_only && id.is_live_in(tree));
+            self.properties
+                .retain(|&node, _| inspected.is_some_and(|id| id.node == node));
+        }
         if !window_only {
             self.computed_styles.clear();
             self.node_cursors.clear();

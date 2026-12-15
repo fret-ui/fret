@@ -217,6 +217,7 @@ pub(super) fn set_text(
         let reference = match text {
             vm::Text::Ref(text) => text,
             vm::Text::Borrowed(text) => tree.push_scratch_str(text).ok_or(super::QUOTA)?,
+            vm::Text::Shared(text) => tree.push_scratch_str(text).ok_or(super::QUOTA)?,
         };
         tree.set_node_text_from_str_ref(node, bundle.text_bytes(), reference);
         return Ok(());
