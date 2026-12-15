@@ -94,7 +94,20 @@ impl ControlProjector {
         part: Option<PartId>,
         projection: Projection,
     ) {
-        self.project_rules(tree, node, spec.projections, part, projection);
+        if spec.kind == crate::ControlKind::Button
+            && tree
+                .authored_semantics(node)
+                .is_some_and(|s| s.role == fret_core::semantics::SemanticsRole::Link)
+            && let Some(rule) = spec.projections.iter().find(|rule| {
+                rule.part == part && rule.role == fret_core::semantics::SemanticsRole::Button
+            })
+        {
+            let mut link = *rule;
+            link.role = fret_core::semantics::SemanticsRole::Link;
+            self.project_rules(tree, node, &[link], part, projection);
+        } else {
+            self.project_rules(tree, node, spec.projections, part, projection);
+        }
     }
 
     /// Applies the declared rule for the root (`None`) or named part.

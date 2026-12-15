@@ -269,7 +269,7 @@ impl<Stops> GradientData<Stops> {
 pub struct QuadDecoration {
     /// Width of the outer ring in logical pixels. A visible quad's ring is clipped to the surface.
     pub ring_width: f32,
-    /// Nonnegative gap between the border and ring in logical pixels.
+    /// Signed gap from the border in logical pixels. Negative offsets inset the ring.
     pub ring_offset: f32,
     /// Straight linear color of the outer ring.
     pub ring_color: Color,
@@ -290,7 +290,7 @@ pub struct QuadDecoration {
 pub struct QuadDecorationView<'a> {
     /// Outer ring width in logical pixels.
     pub ring_width: f32,
-    /// Nonnegative gap between the border and ring in logical pixels.
+    /// Signed gap from the border in logical pixels. Negative offsets inset the ring.
     pub ring_offset: f32,
     /// Straight linear color of the outer ring.
     pub ring_color: Color,
@@ -304,6 +304,33 @@ pub struct QuadDecorationView<'a> {
     pub border_colors: Option<BorderColors>,
     /// Clip for the background fill or gradient.
     pub background_clip: BackgroundClip,
+}
+
+impl QuadDecorationView<'_> {
+    /// Returns the width and signed offset after snapping both edges at uniform density.
+    /// A visible ring always covers at least one device pixel when snapped.
+    #[must_use]
+    pub fn ring_geometry(self, snap: Option<crate::PixelSnap>) -> (f32, f32) {
+        let finite = |v: f32| if (12.0 * v).is_finite() { v } else { 0.0 };
+        let width = finite(self.ring_width).max(0.0);
+        let offset = finite(self.ring_offset);
+        if width > 0.0
+            && let Some([x, y]) = snap.map(crate::PixelSnap::density)
+            && x == y
+            && x.is_finite()
+            && x > 0.0
+        {
+            let scale = f64::from(x);
+            let inner = (f64::from(offset) * scale).round();
+            let outer = ((f64::from(offset) + f64::from(width)) * scale).round();
+            let snapped = ((outer - inner).max(1.0) / scale) as f32;
+            let gap = (inner / scale) as f32;
+            if finite(snapped) > 0.0 && (12.0 * gap).is_finite() {
+                return (snapped, gap);
+            }
+        }
+        (width, offset)
+    }
 }
 
 impl QuadDecoration {

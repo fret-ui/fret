@@ -540,6 +540,15 @@ session_call! {
     }
 }
 
+session_call! {
+    /// Acknowledges one opaque receipt using host readback or a public rejection message.
+    fn fret_session_settle_receipt(receipt_id: u64, accepted: u32, message: FretBytes) |s, _generation| {
+        if accepted > 1 { return Err(FRET_ERR_INVALID_ARGUMENT); }
+        if message.len > s.max_asset { return Err(FRET_ERR_CAPACITY); }
+        s.settle_receipt(receipt_id, accepted != 0, message.utf8()?)
+    }
+}
+
 fn point(x: f32, y: f32) -> FretResult<()> {
     if x.is_finite() && y.is_finite() {
         Ok(())

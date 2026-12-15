@@ -274,8 +274,7 @@ impl BaseRuntime {
         cursor: Option<SeatSelectionCursor<RowKey>>,
     ) -> Option<EditKey> {
         let control = self.state(id)?;
-        if !control.writable()
-            || control.port.is_secret(store)
+        if !control.can_write(store)
             || !tree.can_interact_for_seat(
                 origin.surface,
                 origin.seat,

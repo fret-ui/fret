@@ -221,6 +221,10 @@ typedef struct FretActionPod {
     uint32_t flags;
     uint32_t point_bits[2];
 } FretActionPod;
+
+static inline uint64_t fret_action_receipt_id(const FretActionPod *action) {
+    return (action->flags & 2u) ? action->revision : 0;
+}
 typedef struct FretActionFrame {
     const FretActionPod *actions;
     size_t count;
@@ -280,6 +284,7 @@ FretStatus fret_session_set_virtual_window(FretContextPool *, FretContextHandle,
 FretStatus fret_session_intern(FretContextPool *, FretContextHandle, FretSessionHandle, FretBytes, FretSymbolId *);
 FretStatus fret_session_apply_patch(FretContextPool *, FretContextHandle, FretSessionHandle, FretBytes);
 FretStatus fret_session_take_actions(FretContextPool *, FretContextHandle, FretSessionHandle, FretActionFrame *);
+FretStatus fret_session_settle_receipt(FretContextPool *, FretContextHandle, FretSessionHandle, uint64_t receipt_id, uint32_t accepted, FretBytes message);
 FretStatus fret_session_settle_edit(FretContextPool *, FretContextHandle, FretSessionHandle, uint64_t tx, uint32_t accepted, FretBytes message);
 
 /* Single producer API. The writer may use these calls concurrently with the UI thread.

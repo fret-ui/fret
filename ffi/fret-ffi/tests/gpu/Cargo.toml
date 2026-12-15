@@ -1,0 +1,31 @@
+[package]
+name = "fret-ffi-gpu-parity"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Offscreen render packet parity tests for Fret"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/fret-ui/fret"
+
+[workspace]
+
+[[test]]
+name = "packet"
+path = "packet.rs"
+
+[dev-dependencies]
+bytemuck = "1"
+fret-cpu = { path = "../../../../crates/fret-cpu" }
+fret-ffi = { path = "../.." }
+fret-render = { path = "../../../../crates/fret-render" }
+fret-wgpu = { path = "../../../../crates/fret-wgpu" }
+png = "0.18"
+pollster = "1"
+wgpu = { version = "30.0.2", features = ["noop", "counters"] }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = 0

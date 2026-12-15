@@ -26,6 +26,22 @@ use crate::{
     write::{Draft, DraftMode},
 };
 
+/// Cached for projection, refreshed from the store at the write boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ControlWritePolicy(WriterAuthority);
+impl ControlWritePolicy {
+    fn resolve(port: &ValuePort, store: &DataStore, private: bool) -> Self {
+        Self(if private {
+            WriterAuthority::ReadOnly
+        } else {
+            port.writer_authority(store)
+        })
+    }
+    fn writable(self) -> bool {
+        self.0 != WriterAuthority::ReadOnly
+    }
+}
+
 #[doc(hidden)]
 #[derive(Debug)]
 pub struct PortValueState {
@@ -39,6 +55,7 @@ pub struct PortValueState {
     pub(super) generation: u32,
     pub(super) initialized: bool,
     pub(super) secret: bool,
+    policy: ControlWritePolicy,
     pub(super) local_edited: bool,
     readbacks: SmallVec<[(UiValue, u64); 1]>,
 }
@@ -56,6 +73,7 @@ impl PortValueState {
             generation: 0,
             initialized: false,
             secret: false,
+            policy: ControlWritePolicy(WriterAuthority::LocalSlot),
             local_edited: false,
             readbacks: SmallVec::new(),
         }
@@ -128,8 +146,12 @@ impl PortValueState {
         Some(draft.key)
     }
 
-    fn writable(&self) -> bool {
-        !self.secret && self.port.writable()
+    pub(super) fn writable(&self) -> bool {
+        self.policy.writable()
+    }
+
+    pub(crate) fn live_writer(&self, store: &DataStore) -> WriterAuthority {
+        ControlWritePolicy::resolve(&self.port, store, !self.policy.writable()).0
     }
 
     fn newer_than(&self, revision: u64) -> bool {
@@ -149,7 +171,8 @@ impl PortValueState {
         std::mem::replace(&mut self.accepted, value)
     }
 
-    fn rebind(&mut self, port: ValuePort, reset: bool, secret: bool) {
+    fn rebind(&mut self, port: ValuePort, reset: bool, secret: bool, policy: ControlWritePolicy) {
+        self.policy = policy;
         self.port = port;
         self.initialized = true;
         self.secret = secret;
@@ -348,9 +371,7 @@ impl PortTransaction<'_> {
     }
 
     fn pin_writer(&mut self, tree: &UiTree, store: &DataStore) -> Option<WriteRoute> {
-        if !self.control.initialized
-            || !self.control.writable()
-            || self.control.port.is_secret(store)
+        if !self.control.initialized || self.control.live_writer(store) == WriterAuthority::ReadOnly
         {
             return None;
         }
@@ -386,8 +407,7 @@ impl PortTransaction<'_> {
         let draft = self.control.draft.as_ref()?;
         if draft.phase != DraftPhase::Editing
             || !draft.matches_nodes(tree, self.root)
-            || !self.control.writable()
-            || self.control.port.is_secret(store)
+            || self.control.live_writer(store) == WriterAuthority::ReadOnly
         {
             return None;
         }
@@ -746,10 +766,20 @@ impl ControlledPort {
         self.owner = Some(owner);
         let port = ValuePort::resolve_live(tree, store, mount, self.root, self.id, self.spec);
         let secret = port.is_secret(store);
+        let policy = ControlWritePolicy::resolve(
+            &port,
+            store,
+            secret
+                || mount
+                    .active_prop(store, self.root, "read-only")
+                    .and_then(|v| v.as_bool())
+                    == Some(true),
+        );
         let changed = self.parts_generation != parts.binding_generation()
             || !self.state.initialized
             || port != self.state.port
-            || secret != self.state.secret;
+            || secret != self.state.secret
+            || self.state.writable() && !policy.writable();
         if changed && self.state.initialized {
             self.cancel(tree, ChangeReason::Programmatic, true);
         } else {
@@ -766,7 +796,7 @@ impl ControlledPort {
             fallback,
         );
         let revision = port.revision(store);
-        self.state.rebind(port, changed, secret);
+        self.state.rebind(port, changed, secret, policy);
         let Some(value) = value else {
             return true;
         };
@@ -856,14 +886,13 @@ impl ControlledPort {
             || parts.binding_generation() != self.parts_generation
             || !parts.owns(tree, origin.target)
             || !self.accepts_proposal(proposal)
-            || !self.view().writable
+            || self.state.live_writer(store) == WriterAuthority::ReadOnly
             || !tree.can_interact_for_seat(
                 origin.surface,
                 origin.seat,
                 origin.target,
                 fret_core::behaviors::Interaction::Edit,
             )
-            || self.state.port.is_secret(store)
         {
             return None;
         }
@@ -1298,6 +1327,12 @@ impl BaseRuntime {
         same_module: bool,
     ) {
         let Some(spec) = self.controls[id].spec.value_port() else {
+            let control = &mut self.controls[id];
+            control.value_state.policy = ControlWritePolicy::resolve(
+                &control.port,
+                store,
+                self.authored_read_only.contains(&control.root),
+            );
             return;
         };
         let editor_changed = self.configure_text_field(tree, store, mount, id);
@@ -1363,7 +1398,12 @@ impl BaseRuntime {
         }
         let revision = next.revision(store);
         let secret = next.is_secret(store) || self.pin_input_has_private_editor(id);
-        if secret && !self.controls[id].secret {
+        let policy = ControlWritePolicy::resolve(
+            &next,
+            store,
+            secret || self.authored_read_only.contains(&root),
+        );
+        if !policy.writable() && self.controls[id].writable() {
             if !changed || initial {
                 self.cancel(tree, id, true);
             }
@@ -1380,7 +1420,7 @@ impl BaseRuntime {
                 .then(|| control.behavior.default_value());
             authored_read(&next, mount, store, root, spec, fallback)
         };
-        control.value_state.rebind(next, changed, secret);
+        control.value_state.rebind(next, changed, secret, policy);
         let Some(value) = value else {
             self.normalize_edited_pin_input(id);
             return;
@@ -1872,7 +1912,7 @@ impl BaseRuntime {
             self.controls
                 .get(member.key.control)
                 .is_some_and(|control| {
-                    control.writable()
+                    control.can_write(store)
                         && control.draft.as_ref().is_some_and(|draft| {
                             draft.key == member.key
                                 && draft.matches_nodes(tree, control.root)
@@ -2015,10 +2055,9 @@ impl BaseRuntime {
         if !self.scrub_group_pending(key) {
             return None;
         }
-        if !self
-            .controlled_port(key.control)
-            .is_some_and(|port| !port.control.port.is_secret(store) && port.pending(tree, key))
-        {
+        if !self.controlled_port(key.control).is_some_and(|port| {
+            port.control.live_writer(store) != WriterAuthority::ReadOnly && port.pending(tree, key)
+        }) {
             let group = self.pending_scrub_groups.remove(&TransactionId(key.tx))?;
             self.cancel_pending_scrub_group(tree, group, None, ChangeReason::CaptureLost);
             return Some(false);
@@ -2093,6 +2132,25 @@ impl BaseRuntime {
         }
     }
 
+    /// Cancels the still-current edit and its transaction group when the host abandons a receipt.
+    pub fn cancel_receipt(&mut self, tree: &mut UiTree, key: EditKey) -> bool {
+        if self.owner.is_none_or(|owner| owner.0 != tree.id())
+            || self
+                .state(key.control)
+                .and_then(crate::ControlState::edit_key)
+                != Some(key)
+        {
+            return false;
+        }
+        if let Some(group) = self.take_radio_group_edit(key) {
+            self.cancel_radio_group_edit(tree, group);
+        } else {
+            self.cancel_edit(tree, key.control, true, ChangeReason::CaptureLost);
+            self.project(tree, key.control);
+        }
+        true
+    }
+
     /// Looks up the typed receipt key of a controller action before it is acknowledged.
     pub fn edit_key_for_action(&self, action: &UiAction) -> Option<EditKey> {
         let (node, seat, tx) = match *action {
@@ -2152,7 +2210,8 @@ impl BaseRuntime {
         let Some(port) = self.controlled_port(key.control) else {
             return false;
         };
-        if port.control.port.is_secret(store) || !port.pending(tree, key) {
+        if port.control.live_writer(store) == WriterAuthority::ReadOnly || !port.pending(tree, key)
+        {
             return false;
         }
         let outcome = match outcome {

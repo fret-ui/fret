@@ -225,20 +225,12 @@ impl WgpuUiRenderer {
                             }));
                         continue;
                     }
-                    let gradient = quad_gradient(list, paint)?;
-                    let paint = paint
-                        .map(|id| {
-                            list.quad_paint(id)
-                                .copied()
-                                .ok_or(RenderError::InvalidDrawPayload)
-                        })
-                        .transpose()?
-                        .unwrap_or_default();
-                    let decoration = if let Some(id) = paint.decoration {
-                        let mut data = list.decoration(id).ok_or(RenderError::InvalidDecoration)?;
-                        if gradient.is_some() {
-                            data.gradient = None;
-                        }
+                    let resolved = list
+                        .resolve_cmd(cmd)
+                        .ok_or(RenderError::InvalidDrawPayload)?;
+                    let gradient = resolved.gradient.map(|(index, _)| index);
+                    let paint = resolved.quad;
+                    let decoration = if let Some(data) = resolved.decoration {
                         let ring_visible = data.ring_width > 0.0
                             && data.ring_color.a > 0.0
                             && geometry
@@ -367,47 +359,28 @@ impl WgpuUiRenderer {
                     texture,
                     uv,
                     tint,
-                    paint,
+                    paint: _,
                 }
                 | DrawCmd::ExternalTexture {
                     mut bounds,
                     texture,
                     uv,
                     tint,
-                    paint,
+                    paint: _,
                 } => {
                     if let Some(snap) = snap {
                         bounds = snap.rect(bounds);
                     }
                     let sprite = matches!(cmd, DrawCmd::Sprite { .. });
-                    let background = if sprite {
-                        paint.and_then(|id| list.texture_bg_image(id))
-                    } else {
-                        None
-                    };
-                    if let Some(background) = background
-                        && list
-                            .paint_payloads()
-                            .and_then(|rows| rows.bg_image(background.index))
-                            .is_none()
-                    {
-                        return Err(RenderError::InvalidDrawPayload);
-                    }
+                    let resolved = list
+                        .resolve_cmd(cmd)
+                        .ok_or(RenderError::InvalidDrawPayload)?;
+                    let background = resolved.background.map(|(image, _)| image);
                     let mut flags = self.texture_flags(texture, revisions)?;
-                    if sprite
-                        && background.is_none()
-                        && let Some(fit) = paint.and_then(|id| list.texture_fit(id))
-                    {
-                        flags |= (fit as u32) << 3;
+                    if sprite && background.is_none() {
+                        flags |= (resolved.fit as u32) << 3;
                     }
-                    let paint = paint
-                        .map(|id| {
-                            list.texture_paint(id)
-                                .copied()
-                                .ok_or(RenderError::InvalidDrawPayload)
-                        })
-                        .transpose()?
-                        .unwrap_or_default();
+                    let paint = resolved.texture;
                     flags |=
                         u32::from(paint.sampling == fret_render::TextureSampling::Nearest) << 11;
                     let clip = geometry.texture_clip(

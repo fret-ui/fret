@@ -12,6 +12,56 @@ pub(super) struct CollectionParts {
     pub(super) value_label: Option<NodeId>,
     pub(super) close: Option<NodeId>,
     pub(super) authored_chips: bool,
+    pub(super) labels: FxHashMap<NodeId, NodeId>,
+}
+
+impl CollectionParts {
+    fn index_labels(
+        &mut self,
+        tree: &UiTree,
+        parts: impl Iterator<Item = (NodeId, PartId)> + Clone,
+    ) {
+        self.labels.clear();
+        let groups: FxHashSet<_> = parts
+            .clone()
+            .filter_map(|(node, part)| (part == GROUP).then_some(node))
+            .collect();
+        for (label, part) in parts {
+            if part == GROUP_LABEL
+                && let Some(group) = successors(tree.parent(label), |&node| tree.parent(node))
+                    .find(|node| groups.contains(node))
+            {
+                self.labels.entry(group).or_insert(label);
+            }
+        }
+    }
+}
+
+#[test]
+fn nested_group_labels_follow_part_order_and_removal() {
+    let mut tree = UiTree::new();
+    let [outer, inner, first, last, nested] =
+        std::array::from_fn(|_| tree.spawn(fret_core::NodeKind::Box, Default::default()));
+    for (parent, child) in [
+        (outer, inner),
+        (outer, first),
+        (outer, last),
+        (inner, nested),
+    ] {
+        tree.append_child(parent, child).unwrap();
+    }
+    let groups = [(outer, GROUP), (inner, GROUP), (nested, GROUP_LABEL)];
+    let mut parts = CollectionParts::default();
+    for labels in [vec![first, last], vec![last, first], vec![]] {
+        parts.index_labels(
+            &tree,
+            groups
+                .into_iter()
+                .chain(labels.iter().map(|&id| (id, GROUP_LABEL))),
+        );
+        assert_eq!(parts.labels.get(&outer), labels.first());
+        assert_eq!(parts.labels.get(&inner), Some(&nested));
+    }
 }
 
 impl BaseRuntime {
@@ -64,6 +114,8 @@ impl BaseRuntime {
             };
             slot.get_or_insert(binding.node);
         }
+        parts.labels = std::mem::take(&mut collection.parts.labels);
+        parts.index_labels(tree, control.parts.iter().map(|p| (p.node, p.owner.part)));
         collection.parts = parts;
         if collection.kind == ControlKind::Combobox {
             let is_chip_part =

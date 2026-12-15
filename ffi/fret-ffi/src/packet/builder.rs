@@ -78,6 +78,7 @@ impl Pixels {
 
 #[derive(Clone, Copy)]
 struct Clip {
+    hard: u32,
     head: u32,
     pixels: Pixels,
 }
@@ -102,7 +103,7 @@ pub struct PacketBuilder {
     instances: Buffer<Word>,
     auxiliary: Buffer<Word>,
     material: Buffer<u8>,
-    transforms: Buffer<Affine2d>,
+    transforms: Buffer<(Affine2d, fret_render::SnapMode)>,
     clips: Buffer<Clip>,
     layers: Buffer<Layer>,
     pub(super) extent: [u32; 2],
@@ -142,6 +143,11 @@ impl PacketBuilder {
             scale: 1.0,
             slot_seen: false,
         }
+    }
+
+    /// Borrows the packed instance and auxiliary words after a successful `prepare`.
+    pub fn instance_words(&self) -> &[[u32; 4]] {
+        &self.instances
     }
 
     /// Builds a screen-space packet at the supplied logical size and physical pixels per unit.
@@ -214,30 +220,31 @@ impl PacketBuilder {
         fonts: &dyn FontResolver,
         command: &DrawCmd,
     ) -> FretResult<()> {
+        let resolved = list.resolve_cmd(command).ok_or(FRET_ERR_INVALID_ARGUMENT)?;
         match *command {
             DrawCmd::SdfQuad {
                 bounds,
                 fill,
                 border_width,
-                paint,
+                paint: _,
                 opacity,
-            } => self.quad(list, bounds, fill, border_width, paint, opacity),
+            } => self.quad(bounds, fill, border_width, resolved, opacity),
             DrawCmd::Sprite {
                 bounds,
                 texture,
                 uv,
                 tint,
-                paint,
+                paint: _,
             }
             | DrawCmd::ExternalTexture {
                 bounds,
                 texture,
                 uv,
                 tint,
-                paint,
+                paint: _,
             } => {
                 let sprite = matches!(command, DrawCmd::Sprite { .. });
-                self.texture(list, bounds, texture, uv, tint, paint, sprite)
+                self.texture(bounds, texture, uv, tint, resolved, sprite)
             }
             DrawCmd::GlyphRun {
                 source,
@@ -267,7 +274,8 @@ impl PacketBuilder {
                     screen_transform(*list.transform(id).ok_or(FRET_ERR_INVALID_ARGUMENT)?)?;
                 let world = self.transform().compose(local);
                 finite(world.to_cols_array())?;
-                self.transforms.push(world)
+                self.transforms
+                    .push((world, self.snap_mode().inherit(resolved.snap)))
             }
             DrawCmd::PopTransform => {
                 if self.transforms.len() <= self.layers.last().map_or(0, |layer| layer.depths[1]) {
@@ -368,18 +376,27 @@ impl PacketBuilder {
     }
 
     pub(super) fn transform(&self) -> Affine2d {
-        self.transforms
-            .last()
-            .copied()
-            .unwrap_or(Affine2d::IDENTITY)
+        self.transforms.last().map_or(Affine2d::IDENTITY, |v| v.0)
     }
 
+    pub(super) fn snap_mode(&self) -> fret_render::SnapMode {
+        self.transforms
+            .last()
+            .map_or(fret_render::SnapMode::Pixel, |v| v.1)
+    }
+    pub(super) fn hard_clip(&self) -> u32 {
+        self.clip().hard
+    }
     pub(super) fn snap(&self) -> Option<PixelSnap> {
+        if self.snap_mode() == fret_render::SnapMode::Preserve {
+            return None;
+        }
         PixelSnap::new(self.scale, self.transform())
     }
 
     fn clip(&self) -> Clip {
         self.clips.last().copied().unwrap_or_else(|| Clip {
+            hard: FRET_NO_AUX,
             head: FRET_NO_AUX,
             pixels: self.full_target(),
         })
@@ -426,13 +443,18 @@ impl PacketBuilder {
     }
 
     fn push_clip(&mut self, list: &DrawList, shape: ClipShape) -> FretResult<()> {
-        let Clip { mut head, pixels } = self.clip();
+        let Clip {
+            mut head,
+            mut hard,
+            pixels,
+        } = self.clip();
         let contour = list
             .resolve_clip(shape, self.snap())
             .ok_or(FRET_ERR_INVALID_ARGUMENT)?;
         let transform = self.transform();
         if pixels.empty() || contour.is_empty() || transform.inverse(0.0).is_none() {
             return self.clips.push(Clip {
+                hard,
                 head,
                 pixels: Pixels::default(),
             });
@@ -441,8 +463,17 @@ impl PacketBuilder {
         if let Some(outer) = contour.outer_boundary() {
             head = self.clip_record(outer, transform, head)?;
         }
+        let shared = hard == head;
         let head = self.clip_record(contour, transform, head)?;
+        if contour.hard {
+            hard = if shared {
+                head
+            } else {
+                self.clip_record(contour, transform, hard)?
+            };
+        }
         self.clips.push(Clip {
+            hard,
             head,
             pixels: pixels.intersection(coarse),
         })
@@ -469,7 +500,10 @@ impl PacketBuilder {
             contour.radii.map(f32::to_bits),
             [
                 parent,
-                clip_x | (clip_y << 1) | (u32::from(contour.is_elliptical()) << 2),
+                clip_x
+                    | (clip_y << 1)
+                    | (u32::from(contour.is_elliptical()) << 2)
+                    | (u32::from(contour.hard) << 3),
                 contour.insets[0],
                 contour.insets[1],
             ],
@@ -735,5 +769,161 @@ fn slice_ptr<T>(values: &[T]) -> *const T {
         ptr::null()
     } else {
         values.as_ptr()
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/support/packet_scene.rs"]
+mod fixture;
+
+#[cfg(test)]
+mod parity {
+    use super::fixture;
+    use super::*;
+    use fret_render::{
+        BorderWidths, Color, Corners, GpuBgImagePayload, GpuGradientPayload, QuadPaint, SnapMode,
+        font_resolver,
+    };
+    #[test]
+    fn inherited_preserve_keeps_fractional_translation_for_text() {
+        use fret_render::{FontSource, GlyphKey, PositionedGlyph};
+        use skrifa::{FontRef, MetadataProvider};
+        let data = font_test_data::CBDT;
+        let source = FontSource {
+            data,
+            index: 0,
+            normalized_coords: &[],
+            embolden: false,
+            skew_degrees: None,
+        };
+        let glyph = PositionedGlyph {
+            key: GlyphKey {
+                font_id: 0,
+                glyph_id: FontRef::new(data)
+                    .unwrap()
+                    .charmap()
+                    .map('😀')
+                    .unwrap()
+                    .to_u32()
+                    .try_into()
+                    .unwrap(),
+                size_px_q4: 32 * 16,
+            },
+            x: 12.,
+            y: 50.,
+        };
+        let mut list = DrawList::new();
+        list.push_transform_with_snap(
+            Affine2d::translation([0.25, 0.25]).matrix(),
+            SnapMode::Preserve,
+        );
+        list.push_transform(Affine2d::IDENTITY.matrix());
+        list.push_glyph_run(&[glyph], Color::WHITE);
+        list.push(DrawCmd::PopTransform);
+        list.push(DrawCmd::PopTransform);
+        list.push_transform(Affine2d::translation([0.25, 0.25]).matrix());
+        list.push_glyph_run(&[glyph], Color::WHITE);
+        list.push(DrawCmd::PopTransform);
+        let mut packet = PacketBuilder::default();
+        packet
+            .prepare(&list, &font_resolver(|_| Some(source)), [128.; 2], 1.)
+            .unwrap();
+        assert_eq!(
+            f32::from_bits(packet.instances[0][1]) - f32::from_bits(packet.instances[8][1]),
+            0.25
+        );
+    }
+
+    #[test]
+    fn unknown_paint_modes_fail_explicitly() {
+        let mut packet = PacketBuilder::default();
+        let bounds = Rect::new(0., 0., 16., 16.);
+        let fonts = font_resolver(|_| None);
+        for modes in [[4, 0, 0, 0], [0, 4, 0, 0], [0, 0, 2, 0], [0, 0, 0, 1]] {
+            let mut list = DrawList::new();
+            let index = list
+                .paint_payloads_mut()
+                .push_dynamic_bg_image(GpuBgImagePayload {
+                    asset_id: 1,
+                    modes_packed: u32::from_le_bytes(modes),
+                    tint_rgba: [1.; 4],
+                    ..Default::default()
+                })
+                .unwrap();
+            assert!(list.push_bg_image(bounds, index, Corners::default(), 1., false));
+            assert_eq!(
+                packet.prepare(&list, &fonts, [32.; 2], 1.).err(),
+                Some(FRET_ERR_UNSUPPORTED)
+            );
+        }
+        let mut list = DrawList::new();
+        let index = list
+            .paint_payloads_mut()
+            .push_dynamic_gradient(GpuGradientPayload {
+                header_packed: u32::from_le_bytes([3, 2, 0, 0]),
+                ..Default::default()
+            })
+            .unwrap();
+        list.push_gradient_quad(
+            bounds,
+            index,
+            BorderWidths::all(0.),
+            1.,
+            QuadPaint::default(),
+        );
+        assert_eq!(
+            packet.prepare(&list, &fonts, [32.; 2], 1.).err(),
+            Some(FRET_ERR_UNSUPPORTED)
+        );
+    }
+
+    #[test]
+    fn indexed_paint_preserves_cpu_geometry_sampling_and_clip_chains() {
+        let list = fixture::scene();
+        let pixels = fixture::cpu_pixels(&list);
+        let fonts = font_resolver(|_| None);
+        let bounds = Rect::new(2.25, 2.25, 20., 20.);
+        let pixel = |x: usize, y: usize| &pixels[4 * (48 * y + x)..4 * (48 * y + x + 1)];
+        assert!(pixel(4, 11)[1] > 245);
+        assert!(pixel(8, 11)[0] > pixel(8, 11)[2]);
+        assert!(pixel(30, 8)[3].abs_diff(64) <= 1);
+        assert_eq!(pixel(1, 26), &[255, 0, 0, 255]);
+        assert_eq!(pixel(3, 26), &[0, 255, 0, 255]);
+        assert_eq!(pixel(36, 25)[3], 0);
+        assert_eq!(pixel(41, 29)[3], 255);
+        let mut packet = PacketBuilder::default();
+        let frame = packet.prepare(&list, &fonts, [48., 36.], 1.).unwrap();
+        assert_eq!(frame.auxiliary.start, 6 * 8 * 16);
+        assert_eq!(packet.instances.len(), 6 * 8 + packet.auxiliary.len());
+        assert_eq!(f32::from_bits(packet.instances[0][0]), bounds.x);
+        assert_eq!(packet.instances[6].map(f32::from_bits)[1..3], [2., -1.]);
+        let [_, clip, paint, hard] = packet.instances[7];
+        assert_ne!(clip, hard);
+        assert_ne!(hard, FRET_NO_AUX);
+        assert_eq!(packet.auxiliary[hard as usize + 4][1] & 8, 8);
+        assert_eq!(f32::from_bits(packet.auxiliary[hard as usize + 2][0]), 1.25);
+        assert_eq!(packet.auxiliary[paint as usize + 4], [4, 1, 2, 0]);
+        assert_eq!(
+            packet.auxiliary[paint as usize + 5].map(f32::from_bits),
+            [1., 0., 0., 1.]
+        );
+        assert_eq!(
+            packet.auxiliary[paint as usize + 9].map(f32::from_bits),
+            [0., 1., 0., 1.]
+        );
+        assert_eq!(
+            packet.instances[9].map(f32::from_bits),
+            [0., 0.25, 0., 0.25]
+        );
+        assert_eq!(packet.instances[15][3], 128 | 64 | 5);
+        assert_eq!(
+            packet.auxiliary[packet.instances[15][2] as usize].map(f32::from_bits),
+            [2., 1., 0., 0.]
+        );
+        for i in 0..4 {
+            let word = 16 + i * 8;
+            assert_eq!(f32::from_bits(packet.instances[word + 6][0]), i as f32);
+            assert_eq!(packet.instances[word + 7][3], 64);
+        }
     }
 }

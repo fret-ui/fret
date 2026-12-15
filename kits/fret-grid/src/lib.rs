@@ -160,7 +160,7 @@ pub struct GridTile {
     pub rect: GridRect,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct GridPlan {
     pub visible_rows: Range<usize>,
     pub visible_columns: Range<usize>,
@@ -652,10 +652,15 @@ impl Grid {
     /// Computes the product of the visible band windows plus explicit pinned cells.
     /// Pins retain individual cells at their natural position even outside both windows.
     pub fn plan(&self, pins: &[Cell]) -> GridPlan {
-        self.plan_cells(pins.iter().copied())
+        self.plan_cells(pins.iter().copied(), Vec::new(), &mut HashSet::new())
     }
 
-    fn plan_cells(&self, pins: impl IntoIterator<Item = Cell>) -> GridPlan {
+    fn plan_cells(
+        &self,
+        pins: impl IntoIterator<Item = Cell>,
+        mut tiles: Vec<GridTile>,
+        retained: &mut HashSet<Cell>,
+    ) -> GridPlan {
         let [columns, rows] = std::array::from_fn(|i| {
             self.geometry.axes[i].plan(
                 self.scroll[i],
@@ -664,7 +669,7 @@ impl Grid {
                 i == 1 && self.options.sticky_headers,
             )
         });
-        let mut tiles = Vec::new();
+        tiles.clear();
         let sticky = rows.sticky;
         for row in rows.overscanned.clone() {
             if sticky.is_some_and(|header| row == header.index) {
@@ -704,7 +709,7 @@ impl Grid {
             }
         }
 
-        let mut retained = HashSet::new();
+        retained.clear();
         for cell in pins {
             if (!rows.overscanned.contains(&cell.row)
                 || !columns.overscanned.contains(&cell.column))

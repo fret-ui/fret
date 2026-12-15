@@ -1652,3 +1652,106 @@ export component Main() {
     assert_eq!(ui.state("slider").accepted_value(), &initial);
     assert!(ui.tree.pointer_capture(PointerId::Mouse).is_none());
 }
+
+#[test]
+fn many_range_controls_reuse_layout_order() {
+    for count in [9, 64] {
+        let slider = "slider(default_value: 5, min: 0, max: 10, w: 100px, h: 10px) { row as export part track { row as export part thumb } }\n";
+        let mut ui = Ui::new(&format!(
+            "@fret(1)\nexport component Main() {{ col {{ {} }} }}",
+            slider.repeat(count)
+        ));
+        let stats = allocation_counter::measure(|| {
+            for _ in 0..8 {
+                ui.base.sync_range_layout(&mut ui.tree);
+            }
+        });
+        assert_eq!(stats.count_total, 0, "{count} ranges");
+    }
+}
+
+#[test]
+fn button_wrapper_preserves_authored_link_and_activation() {
+    let ui = Ui::new(
+        r#"@fret(1)
+    component BreadcrumbLink() wraps headless::Button {
+        event activate()
+        row(key:"link",role:.link,a11y_label:"Docs") as export part trigger {on press => emit self::activate()}
+    }
+    action follow()
+    export component Main(){ BreadcrumbLink {on activate => emit follow()} }
+    "#,
+    );
+    let link = ui.tree.semantic_node(ui.node("link")).unwrap();
+    assert_eq!(link.role, fret_core::semantics::SemanticsRole::Link);
+    assert!(link.actions.contains(SemanticsActions::ACTIVATE));
+}
+
+#[test]
+fn read_only_and_secret_controls_deny_public_edit_actions() {
+    let source = r#"@fret(1)
+    extern selected: String
+    extern enabled: Bool
+    extern amount: Number
+    export component Main() {col {
+        tabs(key:"tabs",value <=> selected){row as export part strip {row(key:"tab",item_key:"a") as export part tab}}
+        switch(key:"switch",value <=> enabled){row(key:"toggle") as export part trigger}
+        slider(key:"slider",value <=> amount,min:0,max:10){row as export part track {row(key:"thumb") as export part thumb}}
+        select(key:"select",value <=> selected){row as export part trigger
+            col as export part content {row(key:"option",item_key:"a") as export part option}}
+    }}"#;
+    for secret in [false, true] {
+        let mut store = DataStore::new();
+        for (name, value) in [
+            ("selected", UiValue::from("a")),
+            ("enabled", false.into()),
+            ("amount", UiValue::F64(1.)),
+        ] {
+            let path = store.path(name);
+            assert!(store.set(path, value));
+        }
+        let program = if secret {
+            source
+                .replace("extern selected: String", r#"state selected: String = "a""#)
+                .replace("extern enabled: Bool", "state enabled: Bool = false")
+                .replace("extern amount: Number", "state amount: Number = 1")
+        } else {
+            source.replace("value <=>", "value:")
+        };
+        let mut ui = Ui::with_store(&program, store);
+        if secret {
+            for key in ["tabs", "switch", "slider"] {
+                let path = ui.state(key).port().read_path().unwrap();
+                assert!(ui.store.set_privacy(path, fret_data::PathPrivacy::Secret));
+            }
+            ui.base
+                .flush(&mut ui.tree, &mut ui.store, &mut ui.mount)
+                .unwrap();
+        }
+        for (root, part) in [
+            ("tabs", "tab"),
+            ("switch", "toggle"),
+            ("slider", "thumb"),
+            ("select", "option"),
+        ] {
+            let occupant = ui.tree.occupant_id(ui.node(root)).unwrap();
+            assert_eq!(
+                ui.base
+                    .resolve_writer_authority(&ui.tree, &ui.store, occupant),
+                fret_data::WriterAuthority::ReadOnly,
+                "{root}"
+            );
+            if let Some(node) = ui.tree.semantic_node(ui.node(part)) {
+                assert!(
+                    !node.actions.intersects(
+                        SemanticsActions::ACTIVATE
+                            | SemanticsActions::INCREMENT
+                            | SemanticsActions::DECREMENT
+                    ),
+                    "{part}: {:?}",
+                    node.actions
+                );
+            }
+        }
+    }
+}

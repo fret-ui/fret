@@ -245,7 +245,7 @@ struct OwnedBundle {
 }
 
 struct SourceMetadata {
-    globals: Option<std::collections::BTreeMap<u16, smol_str::SmolStr>>,
+    globals: rustc_hash::FxHashMap<u16, smol_str::SmolStr>,
     standalone: bool,
     emit_spans: Arc<[(u32, fret_core::semantics::SourceSpan)]>,
 }
@@ -259,7 +259,7 @@ impl FretBundle {
         emit_spans: Arc<[(u32, fret_core::semantics::SourceSpan)]>,
     ) -> Self {
         self.1 = Some(Arc::new(SourceMetadata {
-            globals: Some(modules),
+            globals: modules.into_iter().collect(),
             standalone,
             emit_spans,
         }));
@@ -289,7 +289,7 @@ impl FretBundle {
             // A standalone document has one known scope without a module table.
             return Some("");
         }
-        Some(source.globals.as_ref()?.get(&owner)?.as_str())
+        Some(source.globals.get(&owner)?.as_str())
     }
 }
 
@@ -863,7 +863,7 @@ impl FretBundle {
             .fretb
             .ok_or(BundleError::Compile(output.diagnostics))?;
         let verified = VerifiedBundle::decode(&bytes, &options.mount_profile, None, |_, _| false)?;
-        let sources = if output.emit_sources.is_empty() {
+        let sources = if output.emit_sources.is_empty() && output.global_sources.is_empty() {
             None
         } else {
             use std::collections::{BTreeMap, BTreeSet};
@@ -894,7 +894,11 @@ impl FretBundle {
                 })
                 .collect();
             Some(Arc::new(SourceMetadata {
-                globals: None,
+                globals: output
+                    .global_sources
+                    .into_iter()
+                    .map(|(owner, path)| (owner, path.into()))
+                    .collect(),
                 standalone: false,
                 emit_spans,
             }))

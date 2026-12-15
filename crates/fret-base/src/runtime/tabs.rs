@@ -487,15 +487,13 @@ impl BaseRuntime {
     ) -> Option<EditKey> {
         let value = self.focused_tab_value(tree, id, origin)?;
         self.cancel_edit_for_changed_target(tree, id, origin.target, reason);
-        let key = self.begin_edit(tree, id, origin, reason)?;
-        let proposal = EditProposal::absolute(value, EditPhase::Commit, reason);
-        let submitted = self
-            .preview_edit(tree, id, proposal)
-            .and_then(|_| self.submit(tree, store, id));
-        if submitted.is_none() && self.controls[id].edit_key() == Some(key) {
-            self.cancel_edit(tree, id, false, reason);
-        }
-        submitted
+        self.commit_atomic_edit(
+            tree,
+            store,
+            id,
+            origin,
+            EditProposal::absolute(value, EditPhase::Commit, reason),
+        )
     }
 
     fn focused_tab_value(

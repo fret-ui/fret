@@ -274,37 +274,24 @@ impl Frame<'_> {
                 texture,
                 uv,
                 tint,
-                paint,
+                paint: _,
             }
             | DrawCmd::ExternalTexture {
                 bounds,
                 texture,
                 uv,
                 tint,
-                paint,
+                paint: _,
             } => {
                 let Some(texture) = self.textures.get(&texture) else {
                     return;
                 };
                 let external = matches!(command, DrawCmd::ExternalTexture { .. });
-                let bg_image = if !external
-                    && let Some(image) = paint.and_then(|id| self.list.texture_bg_image(id))
-                {
-                    let Some(payload) = self
-                        .list
-                        .paint_payloads()
-                        .and_then(|buffer| buffer.bg_image(image.index))
-                    else {
-                        return;
-                    };
-                    Some((image, payload))
-                } else {
-                    None
+                let Some(resolved) = self.list.resolve_cmd(command) else {
+                    return;
                 };
-                let paint_params = paint
-                    .and_then(|id| self.list.texture_paint(id))
-                    .copied()
-                    .unwrap_or_default();
+                let bg_image = resolved.background;
+                let paint_params = resolved.texture;
                 let bounds = snapped(bounds);
                 let contour = ClipBox::new(bounds, paint_params.corners).resolve(None);
                 let antialias = draw.space.antialias_texture_edges(paint_params.corners);
@@ -318,9 +305,7 @@ impl Frame<'_> {
                     uv,
                     tint,
                     paint: paint_params,
-                    fit: paint
-                        .and_then(|id| self.list.texture_fit(id))
-                        .unwrap_or_default(),
+                    fit: resolved.fit,
                     external,
                 };
                 paint_pixels(canvas, pixels, |x, y| {

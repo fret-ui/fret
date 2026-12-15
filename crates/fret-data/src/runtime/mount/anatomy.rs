@@ -451,13 +451,26 @@ impl MountedBundle {
             );
         }
         anatomy.validate().map_err(BundleError::ControlPart)?;
+        let prior = std::cell::OnceCell::new();
         let key = |index: usize| {
             let node = self.nodes[index].node;
             let property = |name| {
                 if self.event_scope.is_some() {
                     self.active_property(store, node, name)
                 } else {
-                    self.candidate_property(previous, store, node, name)
+                    self.candidate_property(
+                        previous.map(|old| {
+                            prior.get_or_init(|| {
+                                self.prior_indices.as_ref().map_or_else(
+                                    || super::reload::PriorState::new(old),
+                                    |indices| super::reload::PriorState::borrow(old, indices),
+                                )
+                            })
+                        }),
+                        store,
+                        node,
+                        name,
+                    )
                 }
             };
             property("item-key")

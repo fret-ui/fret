@@ -85,8 +85,7 @@ impl BaseRuntime {
         if menu.checkable() {
             let checked =
                 menu.kind == ControlKind::MenuItemRadio || control.accepted != UiValue::Bool(true);
-            if !control.writable()
-                || control.port.is_secret(store)
+            if !control.can_write(store)
                 || !tree.can_interact_for_seat(surface, seat, target, Interaction::Edit)
             {
                 return None;

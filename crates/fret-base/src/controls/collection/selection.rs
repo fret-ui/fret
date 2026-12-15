@@ -844,42 +844,39 @@ impl BaseRuntime {
         value: UiValue,
         cursor: Option<SeatSelectionCursor<RowKey>>,
     ) -> Option<EditKey> {
-        let EditOrigin {
-            target,
-            surface,
-            seat,
-            source,
-        } = origin;
         let control = self.state(id)?;
-        if !control.writable()
-            || control.port.is_secret(store)
-            || !tree.can_interact_for_seat(surface, seat, target, Interaction::Edit)
-            || self.collection(id).is_some_and(Collection::multi_combobox)
-                && (!tree.can_interact_for_seat(surface, seat, control.root, Interaction::Edit)
-                    || control.writer_authority(store) == WriterAuthority::ReadOnly)
+        if self.collection(id).is_some_and(Collection::multi_combobox)
+            && !tree.can_interact_for_seat(
+                origin.surface,
+                origin.seat,
+                control.root,
+                Interaction::Edit,
+            )
         {
             return None;
         }
-        let reason = match source {
+        let reason = match origin.source {
             ChangeSource::Keyboard | ChangeSource::Gamepad => fret_core::ChangeReason::StepKey,
             _ => fret_core::ChangeReason::TriggerToggle,
         };
-        let key = self.begin_edit(tree, id, origin, reason)?;
-        if let Some(collection) = self.collection_mut(id) {
-            collection.submitted_query = Some((key, collection.query_revision));
-            if collection.multiple {
-                collection.pending_cursor = cursor.map(|cursor| (key, cursor));
-            } else if collection.kind == ControlKind::Autocomplete {
-                let free_text = value.as_str().filter(|_| cursor.is_none());
-                collection.pending_text = Some((key, free_text.map(SmolStr::new)));
-            }
-        }
-        self.preview_edit(
+        self.commit_atomic_edit_with(
             tree,
+            store,
             id,
+            origin,
             EditProposal::absolute(value, EditPhase::Commit, reason),
-        )?;
-        self.submit(tree, store, id)
+            |runtime, _, key, value| {
+                if let Some(collection) = runtime.collection_mut(id) {
+                    collection.submitted_query = Some((key, collection.query_revision));
+                    if collection.multiple {
+                        collection.pending_cursor = cursor.map(|cursor| (key, cursor));
+                    } else if collection.kind == ControlKind::Autocomplete {
+                        let free_text = value.as_str().filter(|_| cursor.is_none());
+                        collection.pending_text = Some((key, free_text.map(SmolStr::new)));
+                    }
+                }
+            },
+        )
     }
 }
 

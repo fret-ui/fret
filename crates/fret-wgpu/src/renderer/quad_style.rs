@@ -125,29 +125,13 @@ pub(super) fn pack_quad_style(
     let mut flags = if projected { PROJECTED_AA_FLAG } else { 0 };
     let mut extra = None;
     if let Some((decoration, ring_visible)) = decoration {
-        let mut ring_width = finite_length(decoration.ring_width).max(0.0);
-        let mut ring_offset = finite_length(decoration.ring_offset);
+        let (ring_width, ring_offset) = decoration.ring_geometry(snap);
         let ring = if ring_visible {
             premultiplied(decoration.ring_color)
         } else {
             [0.0; 4]
         };
         let (ring, ring_width, ring_offset) = if ring_width > 0.0 && ring[3] > 0.0 {
-            if let Some([x, y]) = snap.map(PixelSnap::density)
-                && x == y
-                && x.is_finite()
-                && x > 0.0
-            {
-                let scale = f64::from(x);
-                let inner = (f64::from(ring_offset) * scale).round();
-                let outer = ((f64::from(ring_offset) + f64::from(ring_width)) * scale).round();
-                let width = (outer - inner).max(1.0) / scale;
-                let offset = inner / scale;
-                if (12.0 * width as f32).is_finite() && (12.0 * offset as f32).is_finite() {
-                    ring_width = width as f32;
-                    ring_offset = offset as f32;
-                }
-            }
             flags |= RING_FLAG;
             (ring, ring_width, ring_offset)
         } else {

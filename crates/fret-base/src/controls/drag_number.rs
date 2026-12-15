@@ -909,11 +909,9 @@ impl DragNumber {
             }
         }
         if let Some(fill) = control.part(NUMBER_FILL) {
-            let fraction = scalar(control.displayed_value())
-                .filter(|_| self.min < self.max && (self.max - self.min).is_finite())
-                .map_or(0.0, |value| {
-                    (value.clamp(self.min, self.max) - self.min) / (self.max - self.min)
-                });
+            let fraction = scalar(control.displayed_value()).map_or(0.0, |value| {
+                fill_fraction(value, self.soft_min, self.soft_max)
+            });
             tree.set_control_width_fraction(fill, Some(fraction as f32));
         }
         if let Some(feedback) = control.part(NUMBER_FEEDBACK) {
@@ -1180,4 +1178,37 @@ pub(crate) fn committed_text(
             Some(TextContent::Plain(text)) => Some(text.into()),
             _ => None,
         })
+}
+
+// Configuration already resolves absent soft endpoints to the respective hard bound.
+fn fill_fraction(value: f64, min: f64, max: f64) -> f64 {
+    if min <= -f64::MAX || max >= f64::MAX || min >= max || !(max - min).is_finite() {
+        return 0.0;
+    }
+    ((value.clamp(min, max) - min) / (max - min)).clamp(0.0, 1.0)
+}
+
+#[test]
+fn fill_uses_each_configured_soft_endpoint_or_its_hard_fallback() {
+    for (bounds, value, expected) in [
+        ([Some(0.), Some(10.), None, None], 5., 0.5),
+        ([None, None, Some(-10.), Some(10.)], 5., 0.75),
+        ([Some(-20.), Some(20.), Some(0.), None], 5., 0.25),
+        ([Some(0.), Some(50.), None, Some(20.)], 5., 0.25),
+        ([None, None, Some(0.), Some(1.)], -0.5, 0.),
+        ([None, None, Some(0.), Some(1.)], 2., 1.),
+        ([None, None, None, Some(10.)], 5., 0.),
+    ] {
+        let number = DragNumber::from_props(|name| {
+            ["minimum", "maximum", "soft-min", "soft-max"]
+                .iter()
+                .position(|&key| key == name)
+                .and_then(|i| bounds[i])
+                .map_or(UiValue::Null, UiValue::F64)
+        });
+        assert_eq!(
+            fill_fraction(value, number.soft_min, number.soft_max),
+            expected
+        );
+    }
 }

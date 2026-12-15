@@ -155,6 +155,20 @@ impl ActivePick {
     }
 
     fn emit_cancel(self, tree: &mut UiTree, control: &ControlState, source: ChangeSource) {
+        self.emit_refusal(tree, control, source, "Transfer cancelled");
+    }
+    fn emit_refusal(
+        self,
+        tree: &mut UiTree,
+        control: &ControlState,
+        source: ChangeSource,
+        message: &str,
+    ) {
+        tree.announce(
+            self.surface,
+            message,
+            fret_core::semantics::LiveRegion::Polite,
+        );
         // A retired source cannot originate a mounted event for its previous occupant.
         let origin = match &control.behavior {
             Behavior::SlotTransfer(st) if self.source.is_current(tree, &st.keys, control.root) => {
@@ -305,7 +319,16 @@ impl SlotTransfer {
             tree.set_pseudo_state(node, P::DRAGGING, picked);
             tree.set_pseudo_state(node, P::DRAG_OVER, targeted);
             let mut slot_proj = Projection::default();
+            slot_proj.semantics.pressed = Some(picked);
             if picked {
+                slot_proj.semantics.description = Some(
+                    if self.drop_allowed() {
+                        "Picked up"
+                    } else {
+                        "Drop rejected"
+                    }
+                    .into(),
+                );
                 slot_proj.attr("data-picked", "true");
             }
             if targeted {
@@ -435,6 +458,11 @@ impl SlotTransfer {
             hovered: None,
         });
         runtime.picked_transfers.insert(id);
+        tree.announce(
+            origin.surface,
+            "Item picked up",
+            fret_core::semantics::LiveRegion::Polite,
+        );
         let _ = runtime.emit_control_action(tree, id, origin, "pickup", Some(payload));
         runtime.project(tree, id);
     }
@@ -489,6 +517,8 @@ impl SlotTransfer {
         runtime.picked_transfers.remove(&id);
         pick.retire(tree);
         let control = &runtime.controls[id];
+        let rejected = destination.is_some()
+            && matches!(&control.behavior, Behavior::SlotTransfer(st) if !st.drop_allowed());
         let destination = destination.filter(|slot| {
             slot.node() != pick.source.node()
                 && matches!(
@@ -499,6 +529,11 @@ impl SlotTransfer {
                 )
         });
         if let Some(slot) = destination {
+            tree.announce(
+                pick.surface,
+                "Item dropped",
+                fret_core::semantics::LiveRegion::Polite,
+            );
             let _ = runtime.emit_control_action(
                 tree,
                 id,
@@ -512,7 +547,16 @@ impl SlotTransfer {
                 Some(transfer_payload(&pick.source.key, &slot.key)),
             );
         } else {
-            pick.emit_cancel(tree, control, source);
+            pick.emit_refusal(
+                tree,
+                control,
+                source,
+                if rejected {
+                    "Drop rejected"
+                } else {
+                    "Transfer cancelled"
+                },
+            );
         }
         runtime.project(tree, id);
     }

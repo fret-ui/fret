@@ -170,6 +170,7 @@ fn slot_transfer_gamepad_pick_preview_drop_and_cancel_preserve_typed_keys() {
     let text = scene.node("text");
     let id = control(&scene);
 
+    let mut announcements = scene.tree.subscribe_a11y_announcements(scene.mount.root());
     focus(&mut scene, seat, source);
     assert!(scene.send(confirm(seat)).consumed);
     assert_eq!(
@@ -177,6 +178,10 @@ fn slot_transfer_gamepad_pick_preview_drop_and_cancel_preserve_typed_keys() {
         Some(&RowKey::Int(7))
     );
     assert_eq!(scene.base.slot_transfer_picked_key(id), None);
+    let picked = scene.tree.semantic_node(source).unwrap();
+    assert_eq!(picked.pressed, Some(true));
+    assert_eq!(picked.description.as_deref(), Some("Picked up"));
+    assert_eq!(announcements.pull(&scene.tree)[0].text, "Item picked up");
     assert_eq!(scene.tree.state_attr(source, "data-picked"), Some("true"));
     assert_trigger(&mut scene, "picked", seat, UiValue::I64(7));
 
@@ -191,6 +196,10 @@ fn slot_transfer_gamepad_pick_preview_drop_and_cancel_preserve_typed_keys() {
 
     assert!(scene.send(confirm(seat)).consumed);
     assert_trigger(&mut scene, "moved", seat, payload);
+    assert_eq!(announcements.pull(&scene.tree)[0].text, "Item dropped");
+    let after = scene.tree.semantic_node(source).unwrap();
+    assert_eq!(after.pressed, Some(false));
+    assert_eq!(after.description, None);
     assert_eq!(scene.base.slot_transfer_picked_row_key(id), None);
     assert_eq!(scene.tree.state_attr(text, "data-drop-target"), None);
 
@@ -284,6 +293,7 @@ fn slot_transfer_releases_drag_capture_and_projection_on_escape_and_rekey() {
         let mut scene = inventory(UiValue::I64(7), false);
         let source = scene.node("source");
         let target = scene.node("text");
+        let mut announcements = scene.tree.subscribe_a11y_announcements(scene.mount.root());
         scene.pointer("source", PointerPhase::Down(PointerButton::Primary));
         assert_eq!(
             scene
@@ -312,6 +322,13 @@ fn slot_transfer_releases_drag_capture_and_projection_on_escape_and_rekey() {
             assert!(scene.key(KeyCode::Escape).consumed);
         }
         assert_trigger(&mut scene, "cancelled", SeatId::PRIMARY, 7_i64.into());
+        let after = scene.tree.semantic_node(source).unwrap();
+        assert_eq!(after.pressed, Some(false));
+        assert_eq!(after.description, None);
+        assert_eq!(
+            announcements.pull(&scene.tree).last().unwrap().text,
+            "Transfer cancelled"
+        );
         assert_eq!(scene.tree.pointer_capture(PointerId::Mouse), None);
         assert_eq!(
             scene.base.slot_transfer_picked_row_key(control(&scene)),
@@ -498,8 +515,26 @@ fn slot_transfer_projects_host_refusal_and_can_retry_after_it_clears() {
         );
         assert_eq!(scene.tree.state_attr(text, "data-drop-target"), None);
         assert_eq!(scene.tree.state_attr(source, "data-picked"), Some("true"));
+        let mut announcements = scene.tree.subscribe_a11y_announcements(scene.mount.root());
+        assert_eq!(
+            scene
+                .tree
+                .semantic_node(source)
+                .unwrap()
+                .description
+                .as_deref(),
+            Some("Drop rejected")
+        );
         assert!(scene.send(confirm(seat)).consumed);
         assert_trigger(&mut scene, "cancelled", seat, UiValue::I64(7));
+        assert_eq!(
+            announcements.pull(&scene.tree).last().unwrap().text,
+            "Drop rejected"
+        );
+        assert_eq!(
+            scene.tree.semantic_node(source).unwrap().pressed,
+            Some(false)
+        );
         assert_eq!(scene.tree.state_attr(root, attr), Some("true"));
         assert_eq!(scene.tree.state_attr(text, attr), None);
 
@@ -519,4 +554,25 @@ fn slot_transfer_projects_host_refusal_and_can_retry_after_it_clears() {
     );
     assert!(scene.send(confirm(seat)).consumed);
     assert_trigger(&mut scene, "moved", seat, payload);
+}
+
+#[test]
+fn slot_transfer_blur_clears_accessible_pickup_state() {
+    let mut scene = inventory(UiValue::I64(7), false);
+    let source = scene.node("source");
+    focus(&mut scene, SeatId::PRIMARY, source);
+    assert!(scene.send(confirm(SeatId::PRIMARY)).consumed);
+    assert_eq!(
+        scene.tree.semantic_node(source).unwrap().pressed,
+        Some(true)
+    );
+    let mut announcements = scene.tree.subscribe_a11y_announcements(scene.mount.root());
+    let _ = scene.send(InputEvent::WindowFocus(false));
+    let after = scene.tree.semantic_node(source).unwrap();
+    assert_eq!(after.pressed, Some(false));
+    assert_eq!(after.description, None);
+    assert_eq!(
+        announcements.pull(&scene.tree).last().unwrap().text,
+        "Transfer cancelled"
+    );
 }

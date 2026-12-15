@@ -214,6 +214,7 @@ impl Exposures {
 
 #[derive(Clone, Copy)]
 struct Lease {
+    receipt_id: u64,
     tx: u64,
     source_identity: u64,
     source: NodeId,
@@ -234,6 +235,15 @@ impl Lease {
             && self.action == other.action
             && self.path == other.path
             && self.channel == other.channel
+    }
+
+    fn is_current(self, controls: &BaseRuntime) -> bool {
+        self.key.is_some_and(|key| {
+            controls
+                .state(key.control)
+                .and_then(|state| state.edit_key())
+                == Some(key)
+        })
     }
 
     fn name(self, store: &DataStore) -> &str {
@@ -722,6 +732,9 @@ impl Session {
             self.actions.actions.push_reserved(pod);
         }
         self.active.clear();
+        for key in self.pending.iter().filter_map(|lease| lease.key) {
+            self.ui.controls.cancel_receipt(&mut self.ui.tree, key);
+        }
         self.pending.clear();
         if let Some(node) = self.ui.tree.focused() {
             self.ui.tree.cancel_node_edits(node);
@@ -737,12 +750,27 @@ impl Session {
         accepted: bool,
         message: &str,
     ) -> FretResult<()> {
+        let mut matches = self.pending.iter().filter(|lease| lease.tx == transaction);
+        let receipt = matches.next().ok_or(FRET_ERR_STALE_HANDLE)?.receipt_id;
+        if matches.next().is_some() {
+            return Err(FRET_ERR_INVALID_ARGUMENT);
+        }
+        self.settle_receipt(receipt, accepted, message)
+    }
+
+    pub(crate) fn settle_receipt(
+        &mut self,
+        receipt_id: u64,
+        accepted: bool,
+        message: &str,
+    ) -> FretResult<()> {
         let lease = self
             .pending
             .iter()
-            .find(|lease| lease.tx == transaction)
+            .find(|lease| lease.receipt_id == receipt_id)
             .copied()
             .ok_or(FRET_ERR_STALE_HANDLE)?;
+        let transaction = lease.tx;
         let key = lease.key.ok_or(FRET_ERR_STALE_HANDLE)?;
         let (outcome, revision) = if accepted {
             let path = lease.path.ok_or(FRET_ERR_INVALID_ARGUMENT)?;
@@ -770,14 +798,18 @@ impl Session {
             )
         };
         self.actions.prepare_append(1, message.len())?;
-        if !self.track_occupants(|session| {
+        let settled = self.track_occupants(|session| {
             let ui = &mut session.ui;
             ui.controls
                 .acknowledge_write(&mut ui.tree, &mut ui.store, key, outcome)
-        }) {
+        });
+        let controls = &self.ui.controls;
+        remove_leases(&mut self.pending, |other| {
+            settled && other.receipt_id == receipt_id || !other.is_current(controls)
+        });
+        if !settled {
             return Err(FRET_ERR_STALE_HANDLE);
         }
-        remove_leases(&mut self.pending, |other| other.matches(lease));
         let name = self
             .actions
             .strings()
@@ -978,6 +1010,8 @@ impl Session {
                 ..Default::default()
             });
         }
+        // Settlement, cancellation or rebinding can invalidate several edit keys at once.
+        remove_leases(&mut self.pending, |lease| !lease.is_current(&ui.controls));
         self.ui.pending_bundle_batch = None;
         Ok(())
     }
@@ -986,7 +1020,7 @@ impl Session {
         active: &mut Buffer<Lease>,
         pending: &mut Buffer<Lease>,
         pod: &mut FretActionPod,
-        lease: Lease,
+        mut lease: Lease,
     ) {
         match pod.phase {
             FRET_PHASE_BEGIN if !active.iter().any(|other| other.matches(lease)) => {
@@ -1012,6 +1046,12 @@ impl Session {
                 remove_leases(active, comparison);
                 remove_leases(pending, comparison);
                 if !cancel && lease.key.is_some() {
+                    static NEXT_RECEIPT: std::sync::atomic::AtomicU64 =
+                        std::sync::atomic::AtomicU64::new(1);
+                    lease.receipt_id =
+                        NEXT_RECEIPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    pod.flags |= 2;
+                    pod.revision = lease.receipt_id;
                     pending.push_reserved(lease);
                 }
             }
@@ -1102,6 +1142,7 @@ fn encode_action(
         _ => unreachable!(),
     };
     let lease = (pod.phase != 0).then(|| Lease {
+        receipt_id: 0,
         tx: pod.tx,
         source_identity: pod.source_identity,
         source,
@@ -1455,5 +1496,130 @@ export component Main() {
             }
         ));
         assert_eq!(ui.tree.content_bounds(observed).unwrap().width, 320.0);
+    }
+    #[test]
+    fn two_radio_writes_settle_independently_and_retire_as_a_group() {
+        let mut files = MemoryPackageFs::new();
+        files.insert_text(
+            "fret.toml",
+            "[package]\nname='test'\nversion='1.0.0'\nrole='app'\nentry='src/main.fret'\n",
+        );
+        files.insert_text(
+            "src/main.fret",
+            r#"@fret(1)
+        extern a: Bool = "a"
+        extern b: Bool = "b"
+        export component Main(){ menu {
+            frame &trigger(w:100px,h:32px) as export part trigger
+            col as export part content {
+                menu_item_radio &first(value <=> a,h:24px) as export part entry
+                menu_item_radio &second(value <=> b,h:24px) as export part entry
+            }
+        } }
+        "#,
+        );
+        let output = compile_package(&files, "", None, &CompileOptions::default());
+        let bytes = output
+            .fretb
+            .unwrap_or_else(|| panic!("{:?}", output.diagnostics));
+        let hash = output.abi_snapshot.unwrap().host_schema_hash;
+        for scenario in 0..4 {
+            let mut session = Session::new(
+                Allocator::default(),
+                FretSessionDesc::default(),
+                FretSessionLimits::default(),
+            )
+            .unwrap();
+            let a = session.ui.store.path("a");
+            let b = session.ui.store.path("b");
+            assert!(session.ui.store.set(a, true.into()));
+            assert!(session.ui.store.set(b, false.into()));
+            session
+                .load(AppAsset {
+                    bytes: &bytes,
+                    entry: "Main",
+                    host_schema_hash: hash,
+                    externs: &["a", "b"],
+                    actions: &[],
+                    input_roles: &[],
+                })
+                .unwrap();
+            let select = |session: &mut Session| {
+                session.publish(false).unwrap();
+                let ui = &mut session.ui;
+                for name in ["trigger", "second"] {
+                    let target = ui.app.as_ref().unwrap().mount.named_node(name).unwrap();
+                    ui.tree
+                        .layout(fret_core::layout::LayoutPass::new(ViewportMetrics::new([
+                            200., 160.,
+                        ])));
+                    ui.controls.sync_layout(&mut ui.tree);
+                    ui.controls
+                        .handle(
+                            &mut ui.tree,
+                            &mut ui.store,
+                            ui.root,
+                            fret_base::ControlInput {
+                                target,
+                                seat: SeatId::PRIMARY,
+                                source: ChangeSource::Keyboard,
+                                event: fret_base::ControlEvent::Activate,
+                            },
+                        )
+                        .unwrap();
+                }
+                session.publish(false).unwrap();
+                assert_eq!(session.pending.len(), 2);
+                assert_eq!(session.pending[0].tx, session.pending[1].tx);
+                let ids = [session.pending[0].receipt_id, session.pending[1].receipt_id];
+                assert_ne!(ids[0], ids[1]);
+                for id in ids {
+                    assert!(
+                        session
+                            .actions
+                            .actions
+                            .iter()
+                            .any(|pod| pod.receipt_id() == Some(id))
+                    );
+                }
+                assert_eq!(
+                    session.settle(session.pending[0].tx, true, ""),
+                    Err(FRET_ERR_INVALID_ARGUMENT)
+                );
+                ids
+            };
+            let mut ids = select(&mut session);
+            if scenario == 2 {
+                session.settle_receipt(ids[0], false, "denied").unwrap();
+                assert_eq!(
+                    session.settle_receipt(ids[1], true, ""),
+                    Err(FRET_ERR_STALE_HANDLE)
+                );
+                assert!(session.pending.is_empty());
+                continue;
+            }
+            if scenario == 3 {
+                session.cancel(FRET_CANCEL_HOST).unwrap();
+                session.resume().unwrap();
+                assert_eq!(
+                    session.settle_receipt(ids[1], true, ""),
+                    Err(FRET_ERR_STALE_HANDLE)
+                );
+                ids = select(&mut session);
+            }
+            if scenario == 1 {
+                ids.reverse();
+            }
+            assert!(session.ui.store.set(a, false.into()));
+            assert!(session.ui.store.set(b, true.into()));
+            for id in ids {
+                session.settle_receipt(id, true, "").unwrap();
+                assert_eq!(
+                    session.settle_receipt(id, true, ""),
+                    Err(FRET_ERR_STALE_HANDLE)
+                );
+            }
+            assert!(session.pending.is_empty());
+        }
     }
 }

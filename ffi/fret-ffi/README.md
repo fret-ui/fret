@@ -160,7 +160,7 @@ encoder and C header define the field order and numeric tags. [Wire encoder](src
 Apply `Begin`, `Live`, `Commit`, and `Cancel` by transaction and source. Relative
 edits carry deltas and ratio edits carry multipliers. For a pending controller
 commit, patch accepted canonical readback into the store before acknowledging
-it with `fret_session_settle_edit`. A rejected receipt carries the public
+it with `fret_session_settle_receipt` using `fret_action_receipt_id(&action)`. On commits with flag bit 1 set, the revision lane carries this opaque ID. The legacy `fret_session_settle_edit` rejects ambiguous transaction IDs with `FRET_ERR_INVALID_ARGUMENT`. A rejected receipt carries the public
 message. Keep output views only until the next mutating session call.
 
 ## Console and Android hosts

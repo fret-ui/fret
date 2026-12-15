@@ -2253,10 +2253,9 @@ impl BaseRuntime {
         if self.owner.is_none_or(|owner| owner.0 != tree.id()) {
             return;
         }
-        let mut ranges: SmallVec<[_; 8]> = self.ranges.iter().copied().collect();
-        ranges.sort_unstable();
         tree.with_layout_feedback(|tree| {
-            for id in ranges {
+            for index in 0..self.ranges.len() {
+                let id = self.ranges[index];
                 let control = &mut self.controls[id];
                 let root = control.root;
                 if tree.kind(root).is_none() {
@@ -2386,8 +2385,7 @@ impl BaseRuntime {
         };
         if range.drag.is_some()
             || control.draft.is_some() && !self.can_replace_rejected_draft(id, seat)
-            || !control.writable()
-            || control.port.is_secret(store)
+            || !control.can_write(store)
         {
             return None;
         }
@@ -2875,10 +2873,7 @@ impl BaseRuntime {
         let Some(mut drag) = range.drag else {
             return false;
         };
-        if !control.writable()
-            || control.port.is_secret(input.store)
-            || !drag.lease.is_live(input.tree)
-        {
+        if !control.can_write(input.store) || !drag.lease.is_live(input.tree) {
             return false;
         }
         let revalidate = drag.slider_revalidate && drag.point == point;
@@ -2954,7 +2949,7 @@ impl BaseRuntime {
         let Some(&id) = self.range_drags.get(&contact) else {
             return;
         };
-        if !submit || self.controls[id].port.is_secret(input.store) {
+        if !submit || !self.controls[id].can_write(input.store) {
             self.cancel_range_drag(input.tree, id);
             let reason = if matches!(input.event, InputEvent::Cancel { .. })
                 || matches!(input.event, InputEvent::KeyDown { stroke, .. } if stroke.key == KeyCode::Escape && !stroke.modifiers.shortcut())
@@ -3092,11 +3087,9 @@ impl BaseRuntime {
             self.project(tree, id);
             return applied.then_some(key);
         }
-        if !control.writable() || control.port.is_secret(store) || !control.accepts_edit(&value) {
-            return None;
-        }
-        let key = self.begin_edit(
+        self.commit_atomic_edit_with(
             tree,
+            store,
             id,
             EditOrigin {
                 target: next,
@@ -3104,22 +3097,11 @@ impl BaseRuntime {
                 source,
                 seat,
             },
-            reason,
-        )?;
-        self.defer_slider_focus(tree, key, surface, target.node, next, value.clone());
-        let submitted = self
-            .preview_edit(
-                tree,
-                id,
-                EditProposal::absolute(value, EditPhase::Commit, reason),
-            )
-            .and_then(|_| self.submit(tree, store, id));
-        if submitted.is_none() {
-            self.settle_range_focus(tree, key, SettlementOutcome::Retired);
-            self.cancel_edit(tree, id, false, reason);
-            self.project(tree, id);
-        }
-        submitted
+            EditProposal::absolute(value, EditPhase::Commit, reason),
+            |runtime, tree, key, value| {
+                runtime.defer_slider_focus(tree, key, surface, target.node, next, value.clone());
+            },
+        )
     }
 
     fn route_range_key(&mut self, input: &mut RoutedInput<'_>) -> bool {

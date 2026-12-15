@@ -340,7 +340,7 @@ impl BaseRuntime {
                     continue;
                 }
                 let control = &mut self.controls[step.id];
-                let can_close = control.writable() && !control.port.is_secret(store);
+                let can_close = control.can_write(store);
                 if let Behavior::Menus(menu) = &mut control.behavior {
                     menu.closing = false;
                     menu.detached |= !can_close;
@@ -404,10 +404,7 @@ impl BaseRuntime {
             return None;
         };
         let control = &self.controls[step.id];
-        if control.accepted == UiValue::Bool(false)
-            || !control.writable()
-            || control.port.is_secret(store)
-        {
+        if control.accepted == UiValue::Bool(false) || !control.can_write(store) {
             close.settled += 1;
             return self.continue_menu_close(tree, store, close);
         }

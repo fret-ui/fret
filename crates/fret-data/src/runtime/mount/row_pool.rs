@@ -14,7 +14,7 @@ use crate::{DataStore, PathId, UiValue, patch::VirtualRowPoolError, store::Mount
 
 use super::{
     BundleError, BundleMountOptions, FretBundle, MountedBundle, PreparedReload, WriteTarget,
-    events, mount_error, reload::PriorState, rom, tree_error, vm,
+    events, mount_error, rom, tree_error, vm,
 };
 
 pub(crate) struct RetainedRowLayout<'a> {
@@ -634,7 +634,7 @@ impl MountedBundle {
         layout: RetainedRowLayout<'_>,
         same_initializers: bool,
     ) -> bool {
-        self.validate_row_layout(prepared.candidate(), store, layout, same_initializers)
+        self.validate_row_layout(prepared, store, layout, same_initializers)
             .is_some()
     }
 
@@ -643,17 +643,18 @@ impl MountedBundle {
     // seeded from the live row, so defaults come from ROM initializers.
     fn validate_row_layout(
         &self,
-        next: &Self,
+        prepared: &PreparedReload,
         store: &DataStore,
         layout: RetainedRowLayout<'_>,
         same_initializers: bool,
     ) -> Option<()> {
+        let next = prepared.candidate();
         let old_layout = self.row_state_layout()?;
         let new_layout = next.row_state_layout()?;
         if old_layout.len() != new_layout.len() || layout.names.len() != layout.fields.len() {
             return None;
         }
-        let prior = PriorState::new(self);
+        let prior = prepared.prior(self);
         let mut migrated = BTreeMap::new();
         let mut used = FxHashSet::default();
         for (target, state) in new_layout {
@@ -661,16 +662,10 @@ impl MountedBundle {
                 WriteTarget::State {
                     instance: usize::MAX,
                     slot,
-                } => {
-                    // A changed image's local owner IDs cannot establish a global's module identity.
-                    if !same_initializers && next.bundle.global_module(state.owner).is_none() {
-                        return None;
-                    }
-                    WriteTarget::State {
-                        instance: usize::MAX,
-                        slot: prior.global_slot(next, state.owner, slot)?,
-                    }
-                }
+                } => WriteTarget::State {
+                    instance: usize::MAX,
+                    slot: prior.global_slot(next, state.owner, slot)?,
+                },
                 WriteTarget::State { instance, slot } => {
                     let (instance, slot) = prior.component_slot(next, instance, slot)?;
                     WriteTarget::State { instance, slot }

@@ -150,7 +150,7 @@ impl BaseRuntime {
         let loser = group.selected_key.filter(|&loser| loser != id);
         if loser.is_some_and(|loser| {
             let control = &self.controls[loser];
-            !control.writable() || control.port.is_secret(store)
+            !control.can_write(store)
         }) {
             return None;
         }

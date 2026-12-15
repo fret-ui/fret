@@ -1018,8 +1018,7 @@ impl BaseRuntime {
         {
             return None;
         }
-        if !control.writable()
-            || control.port.is_secret(store)
+        if !control.can_write(store)
             || intent.open && !self.menu_trigger_enabled(tree, id, intent.target)
         {
             if let Some(close) = intent.completion.take() {
@@ -1111,8 +1110,7 @@ impl BaseRuntime {
         id: ControlId,
         intent: MenuIntent,
     ) -> Option<EditKey> {
-        if !self.controls[id].writable()
-            || self.controls[id].port.is_secret(store)
+        if !self.controls[id].can_write(store)
             || !self.menu_trigger_enabled(tree, id, intent.target)
         {
             return None;

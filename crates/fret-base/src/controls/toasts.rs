@@ -1831,7 +1831,7 @@ impl BaseRuntime {
         }
         if part == TRIGGER {
             let control = &self.controls[id];
-            if deck.queue.is_empty() || !control.writable() || control.port.is_secret(store) {
+            if deck.queue.is_empty() || !control.can_write(store) {
                 return None;
             }
             let value = UiValue::Bool(!deck.expanded);

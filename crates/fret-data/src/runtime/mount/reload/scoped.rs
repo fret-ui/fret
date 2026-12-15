@@ -106,6 +106,7 @@ impl ScopedPlan {
         edits: Vec<Edit>,
         selection: ScopeSelection<'_>,
         frame_count: usize,
+        indices: &PriorIndices,
     ) -> Self {
         let nodes = Ordinals::new(
             &edits,
@@ -121,7 +122,7 @@ impl ScopedPlan {
             next.instances.len(),
             selection.frames,
         );
-        let retained = PriorState::for_scopes(current, selection.indices);
+
         let new_identities =
             unique_indices(next.instances.iter().map(|instance| instance.identity));
         let mut prior_frames = vec![None; frame_count];
@@ -137,7 +138,7 @@ impl ScopedPlan {
             .skip(selection.frames.len())
         {
             if new_identities.get(&frame.identity) == Some(&Some(index))
-                && let Some(&Some(old)) = retained.instances.get(&frame.identity)
+                && let Some(&Some(old)) = indices.instances.get(&frame.identity)
                 && current.instances[old].owner == frame.owner
             {
                 prior_frames[frames.next[index]] = Some(old);
@@ -297,18 +298,31 @@ fn set_node_indices(
     }
 }
 
-fn splice<T>(
+fn merge_ranges<T>(
     current: &mut Vec<T>,
     staged: Vec<T>,
     edits: &[Edit],
+    delta: isize,
     range: impl Fn(&Expansion) -> &Range<usize>,
 ) {
-    let mut staged = staged.into_iter().rev();
-    for edit in edits.iter().rev() {
-        let mut rows: Vec<_> = staged.by_ref().take(range(&edit.next).len()).collect();
-        rows.reverse();
-        current.splice(range(&edit.old).clone(), rows);
+    // Lexical context frames precede the inserted frames. Their handles were merged separately.
+    let prefix = edits.first().map_or(0, |edit| range(&edit.next).start);
+    let final_len = current.len().strict_add_signed(delta);
+    let mut merged = Vec::with_capacity(final_len);
+    let mut previous = std::mem::take(current).into_iter();
+    let mut staged = staged.into_iter().skip(prefix);
+    let mut start = 0;
+    for edit in edits {
+        let old = range(&edit.old);
+        merged.extend(previous.by_ref().take(old.start - start));
+        previous.by_ref().take(old.len()).for_each(drop);
+        merged.extend(staged.by_ref().take(range(&edit.next).len()));
+        start = old.end;
     }
+    debug_assert_eq!(staged.len(), 0);
+    merged.extend(previous);
+    debug_assert_eq!(merged.len(), final_len);
+    *current = merged;
 }
 
 impl MountedBundle {
@@ -370,16 +384,7 @@ impl MountedBundle {
             return Ok(None);
         };
         let staged = staging.tree_mut()?;
-        staged.set_reduced_motion(tree.reduced_motion());
-        staged.set_root_language(
-            store
-                .locale_direction()
-                .unwrap_or_else(|| tree.root_direction()),
-            store
-                .catalog_locale()
-                .or_else(|| tree.root_locale())
-                .map(SmolStr::new),
-        );
+        MountCommitPipeline::stage(self, tree, store, staged);
         let mut candidate = self.bundle.mount_candidate(
             &self.entry.name,
             staged,
@@ -441,7 +446,7 @@ impl MountedBundle {
         if self.nodes.len() - removed + added > quota || saved_frames + staged_frames > quota {
             return Err(rom::QUOTA.into());
         }
-        let mut plan = self.plan_reload(&candidate, &staging, tree, store, reconcile)?;
+        let mut plan = self.plan_reload(&mut candidate, &staging, tree, store, reconcile)?;
         if !plan.reset_sessions.is_empty() || !plan.rebind_parts.is_empty() {
             return Ok(None);
         }
@@ -451,6 +456,7 @@ impl MountedBundle {
             edits,
             selection,
             saved_frames + staged_frames,
+            &plan.indices,
         ));
         Ok(Some(PreparedReload {
             candidate,
@@ -480,6 +486,7 @@ impl MountedBundle {
             self.invalidation = Some(dirty);
         }
         plan.reverse_exits(self, tree);
+        MountCommitPipeline::begin(self, tree, store);
         let scoped = plan.scoped.take().ok_or(rom::INVALID)?;
         let edits = &scoped.edits;
         let nodes = &scoped.nodes;
@@ -652,13 +659,7 @@ impl MountedBundle {
         }
         self.control_changes.structure.merge(structure);
         for &node in &removed {
-            let host_children = self
-                .node_index(node)
-                .is_some_and(|index| self.nodes[index].host_container)
-                && tree
-                    .children(node)
-                    .iter()
-                    .any(|&child| self.node_index(child).is_none());
+            let host_children = MountCommitPipeline::has_host_children(self, tree, node);
             self.remove_scoped_control(node, host_children);
             self.properties.remove(&node);
             self.preview_properties.remove(&node);
@@ -671,7 +672,7 @@ impl MountedBundle {
             self.published_textures.remove(&node);
             self.transition_values.remove(&node);
             self.frozen_bindings.remove(&node);
-            self.drag.remove(&node);
+
             self.changed_parts.remove(&node);
             self.changed_properties.remove(&node);
         }
@@ -847,18 +848,35 @@ impl MountedBundle {
                 shift_expansion(&mut scope.expansion, start, end);
             }
         }
-        splice(&mut self.nodes, candidate.nodes, edits, |e| &e.nodes);
-        splice(&mut self.instances, candidate.instances, edits, |e| {
-            &e.frames
+        merge_ranges(&mut self.nodes, candidate.nodes, edits, offset[0], |e| {
+            &e.nodes
         });
-        splice(&mut self.branches, candidate.branches, edits, |e| {
-            &e.branches
+        merge_ranges(
+            &mut self.instances,
+            candidate.instances,
+            edits,
+            offset[1],
+            |e| &e.frames,
+        );
+        merge_ranges(
+            &mut self.branches,
+            candidate.branches,
+            edits,
+            offset[2],
+            |e| &e.branches,
+        );
+        merge_ranges(
+            &mut self.loop_dags,
+            candidate.loop_dags,
+            edits,
+            offset[3],
+            |e| &e.loops,
+        );
+        merge_ranges(&mut self.scopes, candidate.scopes, edits, offset[4], |e| {
+            &e.scopes
         });
-        splice(&mut self.loop_dags, candidate.loop_dags, edits, |e| {
-            &e.loops
-        });
-        splice(&mut self.scopes, candidate.scopes, edits, |e| &e.scopes);
         self.reindex_nodes();
+        MountCommitPipeline::structure(self, tree, nodes.next.iter().copied());
         self.focus_sites.clear();
         for (index, node) in self.nodes.iter().enumerate() {
             if let Some((_, ordered)) = orders.get_mut(
@@ -959,5 +977,41 @@ fn shift_expansion(expansion: &mut Expansion, start: [isize; 5], end: [isize; 5]
     for (axis, range) in expansion.ranges_mut().into_iter().enumerate() {
         range.start = range.start.wrapping_add_signed(start[axis]);
         range.end = range.end.wrapping_add_signed(end[axis]);
+    }
+}
+
+#[test]
+fn wide_siblings_merge_each_interval_in_sequence() {
+    for count in [128, 256, 512] {
+        let edits: Vec<_> = (0..count)
+            .map(|i| Edit {
+                scope: i,
+                old: Expansion {
+                    nodes: 2 * i..2 * i + 1,
+                    ..Default::default()
+                },
+                next: Expansion {
+                    nodes: 2 * i..2 * i + 2,
+                    ..Default::default()
+                },
+            })
+            .collect();
+        let mut old: Vec<_> = (0..2 * count).collect();
+        let visits = std::cell::Cell::new(0);
+        merge_ranges(
+            &mut old,
+            (2 * count..4 * count).collect(),
+            &edits,
+            count as isize,
+            |e| {
+                visits.set(visits.get() + 1);
+                &e.nodes
+            },
+        );
+        assert_eq!(old.len(), 3 * count);
+        assert!(visits.get() <= 3 * count);
+        for (i, row) in old.as_chunks::<3>().0.iter().enumerate() {
+            assert_eq!(*row, [2 * count + 2 * i, 2 * count + 2 * i + 1, 2 * i + 1]);
+        }
     }
 }

@@ -341,6 +341,9 @@ public:
         const auto status = call(::fret_session_take_actions, &view.raw);
         return {status, view};
     }
+    Status settle_receipt(std::uint64_t receipt_id, bool accepted, std::string_view message = {}) noexcept {
+        return call(::fret_session_settle_receipt, receipt_id, static_cast<std::uint32_t>(accepted), to_bytes(message));
+    }
     Status settle_edit(std::uint64_t transaction, bool accepted, std::string_view message = {}) noexcept {
         return call(::fret_session_settle_edit, transaction, static_cast<std::uint32_t>(accepted), to_bytes(message));
     }

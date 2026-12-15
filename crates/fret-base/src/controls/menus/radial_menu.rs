@@ -330,8 +330,7 @@ impl BaseRuntime {
                         .tree
                         .can_interact_for_seat(surface, seat, target, Interaction::Edit)
             })
-            && control.writable()
-            && !control.port.is_secret(input.store);
+            && control.can_write(input.store);
         let terminal = release || confirmed;
         let active = chosen
             .filter(|_| !terminal)
