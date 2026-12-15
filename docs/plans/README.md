@@ -11,6 +11,7 @@ truth; [ADRs](../adr/README.md) own architectural decisions;
 
 | # | Plan Document | Priority | Execution Mode | Status | Authoritative Specs |
 | --- | --- | --- | --- | --- | --- |
+| **24** | [24-wave-d14-abstractions.md](./24-wave-d14-abstractions.md) | P0 | Phase 1 (`D14-A` \| `D14-B` \| `D14-C`) → Phase 2 (`D14-D` \| `D14-E` \| `D14-F`) → Phase 3 (`D14-G` + Audit) | **In Progress** | [Language Spec](../fret-language-spec.md), [Pkg & ABI Spec](../fret-pkg-abi-spec.md) |
 | **23** | [23-fret-v1-cutover.md](./23-fret-v1-cutover.md) | P0 | Wave 1 (`1A` \| `1B`) → `W2` → `W3` → `W4` → `W5` → `W6` → `W7` | **Completed (Merged to `main`)** | [Language Spec](../fret-language-spec.md), [Pkg & ABI Spec](../fret-pkg-abi-spec.md) |
 
 ## Historical Baseline (Plans 01–22 — Completed & Archived in Git History)
