@@ -296,6 +296,12 @@ impl<'a> OffscreenTarget<'a> {
         self.color = color;
         self
     }
+
+    /// Sets the clear depth value for depth-attached targets.
+    pub fn with_depth(mut self, depth: f32) -> Self {
+        self.depth = depth;
+        self
+    }
 }
 
 /// Records a pass and copies the resolved color attachment for readback.
