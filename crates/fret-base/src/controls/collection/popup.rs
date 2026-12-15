@@ -107,7 +107,19 @@ impl Collection {
         self.kind != ControlKind::Listbox
     }
 
-    pub(super) fn accepts_close_readback(&mut self, tree: &mut UiTree) -> bool {
+    pub(in crate::runtime) fn pending_popup_dismissal(&self) -> Option<DismissAttempt> {
+        self.open_request
+            .as_ref()
+            .and_then(|request| request.dismissal)
+            .or(self.delegated_dismissal)?
+            .attempt
+    }
+
+    pub(super) fn accepts_close_readback(
+        &mut self,
+        tree: &mut UiTree,
+        menus: &mut crate::runtime::menus::MenuRuntime,
+    ) -> bool {
         let Some(pending) = self
             .open_request
             .take_if(|request| !request.open)
@@ -120,12 +132,16 @@ impl Collection {
         let surface = tree
             .layer_surface(pending.opening.root().node)
             .unwrap_or_default();
-        pending.settle(
+        let accepted = pending.settle(
             tree,
             surface,
             self.open_writer_generation,
             self.content == Some(pending.opening.root().node),
-        )
+        );
+        if accepted && let Some(attempt) = pending.attempt {
+            menus.popup_dismissed(attempt);
+        }
+        accepted
     }
 }
 
@@ -141,7 +157,7 @@ impl BaseRuntime {
         };
         collection.authored_open = Some(false);
         collection.observed_open = Some(false);
-        if collection.accepts_close_readback(tree) {
+        if collection.accepts_close_readback(tree, &mut self.menus) {
             collection.close(tree, &mut self.owners, &mut self.floating);
             self.anchored_overlays.remove(&id);
         }
@@ -481,6 +497,7 @@ impl BaseRuntime {
         }
         if tree.resolve_dismiss_attempt(attempt, true) {
             self.close_collection(tree, store, owner.control, attempt.source);
+            self.menus.popup_dismissed(attempt);
             true
         } else {
             false

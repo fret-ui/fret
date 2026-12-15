@@ -2262,32 +2262,38 @@ impl UiTree {
                         projected.height + margin.top + margin.bottom,
                     )
                 });
-                let scroll = self.scene_scroll_offset(parent).map(|offset| -offset);
-                let item = rect_axes(projected.translated(scroll));
-                let view = rect_axes(self.sticky_reveal_view(parent, id, view));
                 let rtl = self.resolved_layout_direction(parent).is_rtl();
-                let delta = std::array::from_fn(|axis| {
-                    if !axes[axis] {
-                        return 0.0;
-                    }
-                    let [view_start, view_extent] = view[axis];
-                    let [item_start, item_extent] = item[axis];
-                    let start = item_start - view_start;
-                    let end = start + item_extent - view_extent;
-                    match alignment[axis] {
-                        RevealAlignment::Start if axis == 0 && rtl => end,
-                        RevealAlignment::End if axis == 0 && rtl => start,
-                        RevealAlignment::Start => start,
-                        RevealAlignment::End => end,
-                        // Fit the smaller interval inside the larger one.
-                        RevealAlignment::Nearest if start.is_finite() && end.is_finite() => {
-                            0.0_f32.clamp(start.min(end), start.max(end))
+                // Applying the clamped offset can pin a header or footer for
+                // the first time. Correct once against the refreshed bands.
+                for _ in 0..=usize::from(self.has_sticky_nodes()) {
+                    let scroll = self.scene_scroll_offset(parent).map(|offset| -offset);
+                    let item = projected.translated(scroll);
+                    let view = rect_axes(self.sticky_reveal_view(parent, id, item, view));
+                    let item = rect_axes(item);
+                    let delta = std::array::from_fn(|axis| {
+                        if !axes[axis] {
+                            return 0.0;
                         }
-                        RevealAlignment::Nearest => 0.0,
+                        let [view_start, view_extent] = view[axis];
+                        let [item_start, item_extent] = item[axis];
+                        let start = item_start - view_start;
+                        let end = start + item_extent - view_extent;
+                        match alignment[axis] {
+                            RevealAlignment::Start if axis == 0 && rtl => end,
+                            RevealAlignment::End if axis == 0 && rtl => start,
+                            RevealAlignment::Start => start,
+                            RevealAlignment::End => end,
+                            // Fit the smaller interval inside the larger one.
+                            RevealAlignment::Nearest if start.is_finite() && end.is_finite() => {
+                                0.0_f32.clamp(start.min(end), start.max(end))
+                            }
+                            RevealAlignment::Nearest => 0.0,
+                        }
+                    });
+                    if delta == [0.0; 2] || !self.reveal_scroll_by(parent, delta) {
+                        break;
                     }
-                });
-                if delta != [0.0; 2] {
-                    changed |= self.reveal_scroll_by(parent, delta);
+                    changed = true;
                 }
             }
             // Project the original rectangle into the next viewport using the clamped offset.

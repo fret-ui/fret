@@ -359,6 +359,9 @@ impl BaseRuntime {
                 .payload
                 .dismissal
                 .settle(tree, surface, generation, accept);
+            if committed && let Some(attempt) = pending.payload.dismissal.attempt {
+                self.menus.popup_dismissed(attempt);
+            }
             if accepted && !committed && live {
                 layers.guarded_revision = Some(revision);
                 control.value_state.source = pending.payload.previous_source;
@@ -377,12 +380,14 @@ impl BaseRuntime {
                 layers.hover.close_attempted = true;
             }
         }
-        if !requested
-            && let Some(dismissal) = layers.close_readback.take()
-            && !dismissal.settle(tree, surface, generation, true)
-            && live
-        {
-            layers.guarded_revision = Some(revision);
+        if !requested && let Some(dismissal) = layers.close_readback.take() {
+            if dismissal.settle(tree, surface, generation, true) {
+                if let Some(attempt) = dismissal.attempt {
+                    self.menus.popup_dismissed(attempt);
+                }
+            } else if live {
+                layers.guarded_revision = Some(revision);
+            }
         }
         if layers.guarded_revision != Some(revision) {
             layers.guarded_revision = None;

@@ -64,6 +64,7 @@ pub(super) struct MenuRuntime {
     wrapped_menu_triggers: FxHashMap<NodeId, ControlId>,
     menu_pointer_focus: MenuPointerFocusTable,
     delegated_menu_closes: Vec<MenuSwitch>,
+    context_switches: Vec<context_menu::ContextSwitch>,
     menu_radio_groups: FxHashMap<RadioGroupId, RadioGroup>,
 }
 
@@ -96,6 +97,9 @@ impl MenuRuntime {
         });
         self.wrapped_menu_triggers.retain(|_, owner| *owner != id);
         self.menu_pointer_focus.retire_control(&controls[id]);
+        self.context_switches.retain(|switch| {
+            switch.invocation.menu != id && controls[id].part(CONTENT) != Some(switch.attempt.root)
+        });
         self.delegated_menu_closes
             .retain(|close| !close.owns_control(id));
         self.unregister_radio(controls, id)
@@ -112,6 +116,8 @@ impl MenuRuntime {
         self.menu_key_entries
             .retain(|&(root, _), _| root != surface);
         self.menu_pointer_focus.cleanup_surface(surface);
+        self.context_switches
+            .retain(|switch| switch.attempt.surface != surface);
         self.menu_bar_presses.retain(|&(root, _), press| {
             if root != surface {
                 return true;

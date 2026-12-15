@@ -2323,6 +2323,7 @@ impl BaseRuntime {
             self.resume_pin_edit(tree, store, key);
         }
         self.project(tree, key.control);
+        self.resume_popup_contexts(tree, store);
         true
     }
 

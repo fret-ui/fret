@@ -1092,7 +1092,13 @@ impl UiTree {
 
     /// Exclude pinned bands in this scrollport only. Use the union of the
     /// covered edges so overlapping headers and scroll padding do not add up.
-    pub(crate) fn sticky_reveal_view(&self, port: NodeId, target: NodeId, view: Rect) -> Rect {
+    pub(crate) fn sticky_reveal_view(
+        &self,
+        port: NodeId,
+        target: NodeId,
+        item: Rect,
+        view: Rect,
+    ) -> Rect {
         let mut top = view.y;
         let mut bottom = view.y + view.height;
         for (id, &offset) in &self.layout.sticky_nodes {
@@ -1125,7 +1131,10 @@ impl UiTree {
                 continue;
             };
             let band = bounds.translated([origin.x, origin.y]);
-            if band.intersection(view).is_none() {
+            if band.intersection(view).is_none()
+                || band.x >= item.x + item.width
+                || item.x >= band.x + band.width
+            {
                 continue;
             }
             if offset[1] > 0.0 {
