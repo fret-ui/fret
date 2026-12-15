@@ -131,7 +131,10 @@ impl Table {
         if !additive {
             match marquee.target {
                 MarqueeTarget::Rows => self.selected_rows.clear(&mut self.row_selection_delta),
-                MarqueeTarget::Cells => self.selected_cells.clear(&mut self.cell_selection_delta),
+                MarqueeTarget::Cells => {
+                    self.cell_region = None;
+                    self.selected_cells.clear(&mut self.cell_selection_delta);
+                }
             }
         }
         let seat = SeatId::PRIMARY;

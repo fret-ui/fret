@@ -464,17 +464,15 @@ impl MountedTable {
         let Some(height) = tree.bounds(header).map(|bounds| f64::from(bounds.height)) else {
             return;
         };
-        let Some(color) = tree
-            .children(heading)
-            .iter()
-            .find_map(|&child| tree.style(child).map(|style| style.text_color))
-        else {
-            return;
-        };
+        let color =
+            tree.node_foreground(tree.children(heading).first().copied().unwrap_or(heading));
         let node = if let Some(node) = self
             .drop_indicator
             .filter(|&node| tree.kind(node).is_some())
         {
+            if let Ok(mut marker) = tree.node_mut(node) {
+                let _ = marker.edit_style(|style| style.background = color);
+            }
             node
         } else {
             let Ok(node) = tree.spawn_child(
@@ -839,4 +837,56 @@ fn released_to_owner(
 
 fn pointer_distance(start: [f32; 2], point: [f32; 2]) -> f32 {
     (point[0] - start[0]).hypot(point[1] - start[1])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn leaf_heading_paints_a_drop_indicator_with_its_own_ink() {
+        let mut tree = UiTree::new();
+        let header = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let clip = tree
+            .spawn_child(header, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let heading = tree
+            .spawn_child(clip, NodeKind::Text("Title".into()), NodeStyle::default())
+            .unwrap();
+        let mut table = MountedTable::new(header);
+        table.drop_slot = Some(ColumnDropSlot {
+            movement: TableColumnMove {
+                source: "from".into(),
+                target: "to".into(),
+                zone: DropZone::Before,
+            },
+            pin: ColumnPin::None,
+            x: 4.0,
+        });
+        table.paint_drop_slot(&mut tree, heading);
+        let marker = table.drop_indicator.unwrap();
+        assert_eq!(
+            tree.style(marker).unwrap().background,
+            tree.style(heading).unwrap().text_color
+        );
+        assert_eq!(tree.parent(marker), Some(header));
+        use fret_core::runtime::{LayoutNodeFlags, TextMetrics};
+        for red in [0.25, 0.75] {
+            let mut color = tree.style(header).unwrap().text_color;
+            color.r = red;
+            tree.node_mut(header)
+                .unwrap()
+                .edit_style(|style| style.text_color = color)
+                .unwrap();
+            tree.project_node_typography(
+                header,
+                TextMetrics::default(),
+                LayoutNodeFlags::OVERRIDE_COLOR,
+            );
+            let inherited = tree.node_foreground(heading);
+            assert_ne!(inherited, tree.style(heading).unwrap().text_color);
+            table.paint_drop_slot(&mut tree, heading);
+            assert_eq!(table.drop_indicator, Some(marker));
+            assert_eq!(tree.style(marker).unwrap().background, inherited);
+        }
+    }
 }

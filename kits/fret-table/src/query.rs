@@ -26,6 +26,7 @@ impl Table {
         if self.last_scroll_y.is_some() && is_identity_flat {
             self.prepare_engine();
         }
+        self.freeze_cell_region();
         let previous_cells = self.selected_cell_candidates();
         let previous_rows = std::mem::take(&mut self.projected_rows);
         let identity_neighbor = (self.last_scroll_y.is_some() && is_identity_flat)
@@ -220,10 +221,8 @@ impl Table {
             }
         });
         if changed {
+            // Pending focus is revalidated against the new projection by key.
             self.invalidate_projection();
-            if !expanded {
-                self.invalidate_focus_requests();
-            }
         }
         changed
     }
@@ -249,6 +248,7 @@ impl Table {
     }
 
     fn invalidate_projection(&mut self) {
+        self.freeze_cell_region();
         self.rows_dirty = true;
         self.geometry_changed(true);
     }

@@ -377,6 +377,27 @@ fn rtl_columns_preserve_pins_and_navigate_by_physical_position() {
         [("entry", "second")]
     );
 
+    // With both pins disabled, the first and last candidates are the reversed center columns.
+    for pin in ["left", "right"] {
+        ui.tree
+            .set_pseudo_state(node(table, pin), PseudoState::DISABLED, true);
+    }
+    for modifiers in [Modifiers::default(), Modifiers::PRIMARY] {
+        for (code, expected) in [(KeyCode::End, "first"), (KeyCode::Home, "second")] {
+            let event = InputEvent::KeyDown {
+                stroke: KeyStroke::logical(code, modifiers),
+                repeat: false,
+            };
+            assert!(table.handle_row_key_for_seat(&mut ui.tree, &rtl, seat, &event));
+            reconcile(&mut ui.tree, table, &rtl);
+            layout_and_settle(&mut ui.tree, table);
+            assert_eq!(ui.tree.focused_for_seat(seat), Some(node(table, expected)));
+        }
+    }
+    for pin in ["left", "right"] {
+        ui.tree
+            .set_pseudo_state(node(table, pin), PseudoState::DISABLED, false);
+    }
     let clipped = table.window(
         &ui.tree,
         WindowRequest {

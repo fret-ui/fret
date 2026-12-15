@@ -47,13 +47,13 @@ impl GraphController {
         validator: &dyn GraphValidator,
         sink: &mut S,
     ) -> Result<bool, S::Rejection> {
-        if matches!(key, KeyCode::Enter | KeyCode::NumpadEnter) {
+        if matches!(key, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape) {
             let held = (owner, key.clone());
             if !pressed {
-                self.held_wire_keys.remove(&held);
+                self.held_command_keys.remove(&held);
                 return Ok(false);
             }
-            if !self.held_wire_keys.insert(held) {
+            if !self.held_command_keys.insert(held) {
                 return Ok(false);
             }
         }
@@ -77,12 +77,38 @@ impl GraphController {
             {
                 return Ok(false);
             }
-            return self.cancel(None, sink);
+            if self.cancel(None, sink)? {
+                return Ok(true);
+            }
+            if self.selection.is_empty() {
+                return Ok(false);
+            }
+            self.selection
+                .area(owner.seat, &self.snapshot, std::iter::empty(), false);
+            self.keyboard_ports.remove(&owner.seat);
+            return Ok(true);
         }
         if let Some(KeyboardEdit::Nudge { .. }) = self.keyboard {
             return self.nudge(owner, key, modifiers, pressed, sink);
         }
-        if !pressed || modifiers.ctrl || modifiers.meta || modifiers.alt {
+        if pressed
+            && !self.is_busy()
+            && (modifiers.ctrl || modifiers.meta)
+            && !modifiers.alt
+            && !modifiers.shift
+            && matches!(key, KeyCode::Character(label) if label.eq_ignore_ascii_case("a"))
+        {
+            let nodes = self
+                .snapshot
+                .nodes()
+                .filter(|node| node_visible(&self.snapshot, node))
+                .map(|node| GraphSelectId::Node(node.id));
+            self.selection
+                .area(owner.seat, &self.snapshot, nodes, false);
+            self.keyboard_ports.remove(&owner.seat);
+            return Ok(true);
+        }
+        if !pressed || modifiers.shortcut() {
             return Ok(false);
         }
         if let Some(KeyboardEdit::Connect { .. }) = self.keyboard {
@@ -105,6 +131,14 @@ impl GraphController {
             KeyCode::Tab => Ok(self.cycle_node(owner.seat, modifiers.shift)),
             KeyCode::Arrow(_) => self.nudge(owner, key, modifiers, true, sink),
             KeyCode::Delete | KeyCode::Backspace => self.remove_selection(sink),
+            KeyCode::Character(label) if matches!(label.as_str(), "+" | "=" | "-" | "0") => {
+                let zoom = match label.as_str() {
+                    "0" => 1.0,
+                    "-" => self.view.zoom() / 1.25,
+                    _ => self.view.zoom() * 1.25,
+                };
+                Ok(self.set_view(self.view.center(), zoom))
+            }
             KeyCode::Character(label) if label.eq_ignore_ascii_case("f") => {
                 Ok(self.frame(modifiers.shift))
             }
@@ -144,13 +178,9 @@ impl GraphController {
         };
         let next = if back {
             let mut order = nodes().rev();
-            order
-                .find(|node| current.is_none_or(|current| node.id < current))
-                .or_else(|| nodes().next_back())
+            order.find(|node| current.is_none_or(|current| node.id < current))
         } else {
-            nodes()
-                .find(|node| current.is_none_or(|current| node.id > current))
-                .or_else(|| nodes().next())
+            nodes().find(|node| current.is_none_or(|current| node.id > current))
         };
         let Some(node) = next else {
             return false;
@@ -220,6 +250,11 @@ impl GraphController {
         }
         let (mut held, mut edit) = match self.keyboard.take() {
             Some(KeyboardEdit::Nudge { held, edit, .. }) => (held, edit),
+            _ if pressed && self.selection.is_empty() => {
+                let mut center = self.view.center();
+                center[axis] += f64::from(sign) * 40.0 / self.view.zoom();
+                return Ok(self.set_view(center, self.view.zoom()));
+            }
             _ if pressed => {
                 let Some(node) = self.selected_movable_nodes().min_by_key(|node| node.id) else {
                     return Ok(false);
@@ -392,7 +427,6 @@ impl GraphController {
         };
         if let Some(start) = gesture.edit.baseline() {
             let current = gesture.preview.target.as_ref().map(ConnectionTarget::port);
-            let mut first = None;
             let mut next = None;
             for node in self
                 .snapshot
@@ -413,12 +447,6 @@ impl GraphController {
                         continue;
                     }
                     let precedes = |left, right| if back { left > right } else { left < right };
-                    if first
-                        .as_ref()
-                        .is_none_or(|(key, _, _)| precedes(reference, *key))
-                    {
-                        first = Some((reference, port_anchor(node, port).point, target.clone()));
-                    }
                     if current.is_none_or(|key| precedes(key, reference))
                         && next
                             .as_ref()
@@ -428,17 +456,19 @@ impl GraphController {
                     }
                 }
             }
-            if let Some((_, point, target)) = next.or(first) {
-                self.reveal(Rect::new(point[0] - 8.0, point[1] - 8.0, 16.0, 16.0));
-                if let Err(error) = self.publish_connection_target(
-                    &mut gesture,
-                    world_to_screen(&self.view, point),
-                    Some(target),
-                    sink,
-                ) {
-                    let _ = Self::cancel_connection(gesture.edit, sink);
-                    return Err(error);
-                }
+            let Some((_, point, target)) = next else {
+                Self::cancel_connection(gesture.edit, sink)?;
+                return Ok(false);
+            };
+            self.reveal(Rect::new(point[0] - 8.0, point[1] - 8.0, 16.0, 16.0));
+            if let Err(error) = self.publish_connection_target(
+                &mut gesture,
+                world_to_screen(&self.view, point),
+                Some(target),
+                sink,
+            ) {
+                let _ = Self::cancel_connection(gesture.edit, sink);
+                return Err(error);
             }
         }
         self.keyboard = Some(KeyboardEdit::Connect { owner, gesture });
