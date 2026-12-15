@@ -19,8 +19,8 @@ use std::collections::BTreeMap;
 use fret_loader::*;
 
 use crate::{
-    AbiSnapshot, CompileOptions, DOMAIN_PKGID, HostTypes, PackageManifest, blake3_64,
-    blake3_128_domain,
+    AbiSnapshot, CompileOptions, DOMAIN_PKGID, HostTypes, PackageManifest, PublicInterfaceModel,
+    blake3_64, blake3_128_domain,
     linker::LinkedProgram,
     typecheck::{
         Checked,
@@ -91,6 +91,7 @@ fn count(value: usize) -> Result<u32, LoadError> {
 pub(crate) fn encode(
     program: &LinkedProgram,
     checked: Checked,
+    interface: Option<&PublicInterfaceModel>,
     manifest: &PackageManifest,
     opts: &CompileOptions,
 ) -> Result<Artifacts, EncodeError> {
@@ -256,32 +257,32 @@ pub(crate) fn encode(
     } else {
         Vec::new()
     };
-    let entries = if role == BundleRole::App {
-        crate::typecheck::structure::entry_contracts(&checked)
-    } else {
-        Default::default()
-    };
+    let host_slots = interface
+        .filter(|_| role == BundleRole::App)
+        .map(|interface| crate::typecheck::structure::entry_host_slots(&checked, interface));
     let internal_row_entries = if role == BundleRole::App {
         checked.structure.internal_row_entries.into_iter().collect()
     } else {
         Vec::new()
     };
-    let snapshot = (role == BundleRole::App).then(|| AbiSnapshot {
-        host_schema_hash: binding_hash,
-        presentation_hash,
-        export_parts: checked.structure.export_parts,
-        exported_tokens: checked.tokens.exported,
-        entry_parameters: Some(entries.parameters),
-        public_entries: Some(entries.names),
-        host_slots: entries.host_slots,
-        materials: Some(
-            checked
-                .bus
-                .materials
-                .iter()
-                .map(|(name, &layout)| (name.clone(), layout.into()))
-                .collect(),
-        ),
+    let snapshot = (role == BundleRole::App).then(|| {
+        AbiSnapshot {
+            host_schema_hash: binding_hash,
+            presentation_hash,
+            export_parts: checked.structure.export_parts,
+            exported_tokens: checked.tokens.exported,
+            host_slots: host_slots.unwrap_or_default(),
+            materials: Some(
+                checked
+                    .bus
+                    .materials
+                    .iter()
+                    .map(|(name, &layout)| (name.clone(), layout.into()))
+                    .collect(),
+            ),
+            ..AbiSnapshot::default()
+        }
+        .with_entries(interface)
     });
     let icon_assets: Vec<_> = checked
         .resources

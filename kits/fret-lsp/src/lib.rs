@@ -371,6 +371,7 @@ impl LanguageServer for Backend {
                 (span, candidates, prefix)
             } else {
                 let assist = Assist {
+                    project,
                     index: &project.index,
                     files: &project.files,
                     uri: &uri,
@@ -439,6 +440,7 @@ impl LanguageServer for Backend {
             let projection = project.index.projection(&uri)?;
             let scope = project.index.scope(&uri, project.catalog(), &project.files);
             let assist = Assist {
+                project,
                 index: &project.index,
                 files: &project.files,
                 uri: &uri,

@@ -46,7 +46,9 @@ async fn root_props_completions_follow_native_and_component_roots() {
     lsp.open(&file, 1, "").await;
     let declarations = r#"@fret(1)
 component Field(...root: Props<Layout, Paint, Typography>) { text_input(value: "", ...root) }
-component TextArea(...root: Props<Layout, Paint, Typography>) { Field(...root) }
+component First(...root: Props<Layout, Paint, Typography>) { Field(...root) }
+component Second(...root: Props<Layout, Paint, Typography>) { First(...root) }
+component TextArea(...root: Props<Layout, Paint, Typography>) { Second(...root) }
 "#;
     let narrowed = r#"
 component PaintField(...root: Props<Paint, Typography>) { text_input(value: "", ...root) }
@@ -105,7 +107,9 @@ export component Field(...root: Props<Paint, Typography>) { text_input(value: ""
         root.join("editor.fret"),
         r#"@fret(1)
 import "./field.fret" as inner
-export component Editor(...root: Props<Paint, Typography>) { inner::Field(...root) }
+component First(...root: Props<Paint, Typography>) { inner::Field(...root) }
+component Second(...root: Props<Paint, Typography>) { First(...root) }
+export component Editor(...root: Props<Paint, Typography>) { Second(...root) }
 "#,
     )
     .unwrap();
@@ -139,11 +143,33 @@ export component Main() { TextArea(caret_c|) }
 }
 
 #[tokio::test]
+async fn loose_file_root_props_completion_recovers_an_embedded_package_import() {
+    let (_directory, root) = temp_workspace();
+    let file = uri(&root.join("main.fret"));
+    let mut lsp = Session::new(&root).await;
+    let source = r#"@fret(1)
+import { Icon } from "@fret_ui/icons"
+component Wrapper(...root: Props<Layout, Paint>) { Icon(glyph: "", ...root) }
+export component Main() { Wrapper( ) }
+"#;
+    lsp.open(&file, 1, source).await;
+    let result = lsp.request_at(
+        "textDocument/completion", &file, source, source.rfind(')').unwrap(),
+    ).await;
+    let labels: Vec<_> = result.as_array().unwrap().iter()
+        .map(|item| item["label"].as_str().unwrap()).collect();
+    assert!(labels.contains(&"w"), "{labels:?}");
+    assert!(labels.contains(&"bg"), "{labels:?}");
+    assert!(!labels.contains(&"a11y_label"), "{labels:?}");
+}
+
+#[tokio::test]
 async fn root_props_completion_terminates_on_a_forwarding_cycle() {
     let (_directory, root) = temp_workspace();
     let marked = r#"@fret(1)
 component First(label: String = "", ...root: Props<Layout>) { Second(...root) }
-component Second(...root: Props<Layout>) { First(...root) }
+component Second(...root: Props<Layout>) { Third(...root) }
+component Third(...root: Props<Layout>) { First(...root) }
 export component Main() { First(|) }
 "#;
     let cursor = marked.find('|').unwrap();

@@ -54,17 +54,15 @@ impl Checker<'_> {
 
     pub(in crate::typecheck) fn check_declaration_tags(&mut self) {
         let mut delegated_roots = BTreeSet::new();
-        for &module in &self.active_modules {
-            for component in self.program.modules[module].ast.components() {
-                if let Some((origin, tag, Some(controller))) =
-                    self.forwarded_root(module, &component, None)
-                    && !matches!(
-                        self.resolve_node_tag(origin, &tag, Some(controller)),
-                        TagResolution::Unresolved
-                    )
-                {
-                    delegated_roots.insert((origin, tag));
-                }
+        for (&(module, _), root) in &self.checked.structure.resolved_roots {
+            if self.active_modules.contains(&module)
+                && let Some(controller) = root.controller
+                && !matches!(
+                    self.resolve_node_tag(root.module, &root.tag, Some(controller)),
+                    TagResolution::Unresolved
+                )
+            {
+                delegated_roots.insert((root.module, root.tag.clone()));
             }
         }
         for module in self.active_modules.clone() {

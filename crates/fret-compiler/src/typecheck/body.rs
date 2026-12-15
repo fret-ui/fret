@@ -6,7 +6,7 @@ use super::{
     types::{base, optional},
     *,
 };
-use crate::Blake3Hasher;
+use crate::{Blake3Hasher, ParameterDirection};
 
 mod contexts;
 mod directives;
@@ -307,6 +307,11 @@ impl Checker<'_> {
         };
         let init =
             init.and_then(|value| self.constrain_value(site, node, site.module, declared, value));
+        if node.kind() == K::ContextDecl
+            && let (Some(source), Some(ty)) = (ast::child::<ast::Expr>(node), expected)
+        {
+            self.record_interface_default(site, &env, node, source, ty, init.as_ref());
+        }
         if node.kind() == K::Computed
             && init.as_ref().is_some_and(|value| {
                 value.preorder().any(|expr| {
@@ -451,9 +456,23 @@ impl Checker<'_> {
                     p.type_expr().and_then(|t| self.ty(site, &t, &env)),
                 ) {
                     if let Some(default) = default
-                        && let Some(value) = self.expr(site, &env, default, Some(ty))
+                        && let Some(value) = self.expr(site, &env, default.clone(), Some(ty))
                     {
-                        self.constrain_value(site, p.syntax(), site.module, p.type_expr(), value);
+                        let value = self.constrain_value(
+                            site,
+                            p.syntax(),
+                            site.module,
+                            p.type_expr(),
+                            value,
+                        );
+                        self.record_interface_default(
+                            site,
+                            &env,
+                            p.syntax(),
+                            default,
+                            ty,
+                            value.as_ref(),
+                        );
                     }
                     let Some(id) = self.alloc_slot(site, p.syntax(), OP_LOAD_PARAM) else {
                         return;
@@ -519,10 +538,17 @@ impl Checker<'_> {
                 ty,
                 cases,
             });
-            if let Some(default) = param
-                .default_value()
-                .and_then(|a| self.expr(site, &env, a, Some(ty)))
+            if let Some(source) = param.default_value()
+                && let Some(default) = self.expr(site, &env, source.clone(), Some(ty))
             {
+                self.record_interface_default(
+                    site,
+                    &env,
+                    param.syntax(),
+                    source,
+                    ty,
+                    Some(&default),
+                );
                 self.emit_value(site, param.syntax(), &name, default, Some(id));
             }
             env.bind(name, load(ty, OP_LOAD_PARAM, id, 0));
@@ -657,34 +683,30 @@ impl Checker<'_> {
             ..Env::default()
         };
         let first_dag = self.checked.dags.len();
+        let mut interface =
+            (self.role != PackageRole::Mod && base_instance && component.type_params().is_none())
+                .then(public_interface::ComponentSignature::default);
         let reflect_parameters = self.role == PackageRole::App
             && base_instance
             && self.checked.structure.entries.contains_key(&declaration);
         let mut parameter_types = Vec::new();
-        let root_names = self
-            .program
-            .packages
-            .get(self.program.root)
-            .filter(|p| {
-                p.manifest.role == PackageRole::App
-                    && component.type_params().is_none()
-                    && base_instance
-            })
-            .and_then(|p| p.entry)
-            .into_iter()
-            .flat_map(|entry| self.program.module_exports(entry))
-            .filter(|(_, symbol)| {
-                symbol.module == site.module && symbol.node.range() == component.syntax().range()
-            })
-            .map(|(name, _)| name.to_owned())
-            .collect::<Vec<_>>();
+        let host_entry = base_instance
+            && component.type_params().is_none()
+            && self
+                .checked
+                .structure
+                .root_entry_names
+                .contains_key(&declaration);
         let mut accepts_secret = false;
         if let Some(params) = component.parameters() {
             for p in params
                 .parameters()
                 .filter(|p| p.mode() != ast::ParamMode::RootProps)
             {
-                let Some(ty) = p.type_expr().and_then(|t| self.ty(site, &t, &env)) else {
+                let Some(annotation) = p.type_expr() else {
+                    continue;
+                };
+                let Some(ty) = self.ty(site, &annotation, &env) else {
                     continue;
                 };
                 accepts_secret |= self.checked.types.taint(ty) != Taint::Public;
@@ -695,37 +717,56 @@ impl Checker<'_> {
                     .component_parameters
                     .insert((site.owner, p.syntax().range().start), id);
                 let pname = decl_name(p.syntax());
-                if let Some(default) = p
-                    .default_value()
-                    .and_then(|value| self.expr(site, &env, value, Some(ty)))
+                let source = p.default_value();
+                let default = source
+                    .as_ref()
+                    .and_then(|value| self.expr(site, &env, value.clone(), Some(ty)))
                     .and_then(|value| {
-                        self.constrain_value(site, p.syntax(), site.module, p.type_expr(), value)
-                    })
-                {
+                        self.constrain_value(
+                            site,
+                            p.syntax(),
+                            site.module,
+                            Some(annotation.clone()),
+                            value,
+                        )
+                    });
+                let direction = public_interface::parameter_direction(&p);
+                if let Some(signature) = &mut interface {
+                    if host_entry {
+                        signature
+                            .port_order
+                            .push((pname.clone(), EntryPortKind::CompParam));
+                    }
+                    signature.parameters.insert(
+                        pname.clone(),
+                        public_interface::CheckedParameter {
+                            ty,
+                            non_percent: self.interface_non_percent(site.module, &annotation, ty),
+                            direction,
+                            has_default: source.is_some(),
+                            fingerprint: source.clone().and_then(|source| {
+                                self.fingerprint(&env, source, ty, default.as_ref())
+                            }),
+                        },
+                    );
+                }
+                if let Some(default) = default {
                     self.emit_value(site, p.syntax(), &pname, default, Some(id));
                 }
-                let inout = p.mode() != ast::ParamMode::Input;
+                let inout = direction != ParameterDirection::In;
                 let value = load(ty, OP_LOAD_PARAM, id, 0);
-                if reflect_parameters
-                    && (base(ty) >= FIRST_NOMINAL_TYPE_ID || root_names.is_empty())
-                {
+                if reflect_parameters && (base(ty) >= FIRST_NOMINAL_TYPE_ID || !host_entry) {
                     parameter_types.push((id, p.syntax().clone(), pname.clone(), value.clone()));
                 }
                 env.locals.insert(
-                    pname.clone(),
+                    pname,
                     Local {
                         value,
                         channel: inout.then_some(id),
-                        unbacked: p.mode() == ast::ParamMode::Inout && p.default_value().is_none(),
+                        unbacked: direction == ParameterDirection::Inout && source.is_none(),
                         writable: inout,
                     },
                 );
-                for root_name in &root_names {
-                    let required = structure::entry_parameter_required(&p);
-                    let flags = (u8::from(required) * ENTRY_PORT_FLAG_REQUIRED)
-                        | (u8::from(inout) * ENTRY_PORT_FLAG_INOUT);
-                    self.port(root_name, &pname, Some(ty), EntryPortKind::CompParam, flags);
-                }
             }
         }
         let verified_root = self
@@ -804,6 +845,19 @@ impl Checker<'_> {
                 if let Some(event) = ast::Event::cast(node.clone()) {
                     let name = decl_name(node);
                     if let Some(args) = self.payload_arguments(site, &env, event.payload()) {
+                        if let Some(signature) = &mut interface {
+                            let ty = if host_entry {
+                                signature
+                                    .port_order
+                                    .push((name.clone(), EntryPortKind::Event));
+                                event
+                                    .payload()
+                                    .and_then(|payload| self.payload(site, &payload, &env))
+                            } else {
+                                None
+                            };
+                            signature.events.insert(name.clone(), (args.clone(), ty));
+                        }
                         self.checked
                             .event_signatures
                             .insert((site.owner, node.range().start), args.clone());
@@ -815,22 +869,29 @@ impl Checker<'_> {
                             self.error(site, node, "E207", format!("duplicate event `{name}`"));
                         }
                     }
-                    if !root_names.is_empty() {
-                        let ty = event.payload().and_then(|p| self.payload(site, &p, &env));
-                        for root_name in &root_names {
-                            self.port(root_name, &name, ty, EntryPortKind::Event, 0);
-                        }
-                    }
-                } else if !root_names.is_empty()
+                } else if let Some(signature) = &mut interface
                     && let Some(out) = ast::Out::cast(node.clone())
                 {
-                    let ty = out.type_expr().and_then(|t| self.ty(site, &t, &env));
-                    for root_name in &root_names {
-                        self.port(root_name, &decl_name(node), ty, EntryPortKind::Out, 0);
+                    let name = decl_name(node);
+                    if host_entry {
+                        signature
+                            .port_order
+                            .push((name.clone(), EntryPortKind::Out));
+                    }
+                    if let Some(annotation) = out.type_expr()
+                        && let Some(ty) = self.ty(site, &annotation, &env)
+                    {
+                        signature.outputs.insert(
+                            name,
+                            (ty, self.interface_non_percent(site.module, &annotation, ty)),
+                        );
                     }
                 }
             }
             self.body(site, &mut env, body.syntax());
+        }
+        if let Some(interface) = interface {
+            self.interface_parameters.insert(declaration, interface);
         }
         if !parameter_types.is_empty() {
             let referenced: BTreeSet<_> = self.checked.dags[first_dag..]
@@ -852,27 +913,6 @@ impl Checker<'_> {
                 }
             }
         }
-    }
-
-    fn port(
-        &mut self,
-        component: &str,
-        port: &str,
-        ty: Option<Ty>,
-        kind: EntryPortKind,
-        flags: u8,
-    ) {
-        self.checked.bus.entry_ports.insert(
-            (component.to_owned(), port.to_owned()),
-            EntryPortDesc {
-                comp_name_hash: 0,
-                port_name_hash: 0,
-                type_layout_hash: ty.map_or(0, |ty| self.checked.types.abi_hash(ty)),
-                port_kind: kind,
-                flags,
-                port_id: 0,
-            },
-        );
     }
 
     fn survivor(&mut self, site: Site, key: &str, ty: Ty, slot: u16) {

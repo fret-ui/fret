@@ -17,10 +17,7 @@ use fret_tooling::{
         AuthoringSchema, QueryRoot, TagScope, canonical_descriptor_property, descriptor_properties,
         source_property_key,
     },
-    semantic::{
-        CompletionKind, DocumentIndex, ReferenceKind, SymbolKind, SymbolSite, deprecation,
-        documentation,
-    },
+    semantic::{CompletionKind, DocumentIndex, SymbolKind, SymbolSite, deprecation, documentation},
 };
 use tower_lsp_server::ls_types::CompletionItemKind as Item;
 
@@ -28,7 +25,7 @@ use crate::{
     actions::{Emission, Payload, Signature, field_key, reference},
     files::Files,
     index::Index,
-    project::LinkedDocument,
+    project::{LinkedDocument, Project},
     syntax::{
         ancestors, argument_gap, argument_key_position, argument_span, bytes, child, contains,
         context, declaration_name, exported_parts, name, path, spelling, token_before, tokens,
@@ -95,6 +92,7 @@ struct Declaration<'a> {
 }
 
 pub(crate) struct Assist<'a> {
+    pub(crate) project: &'a Project,
     pub(crate) index: &'a Index,
     pub(crate) files: &'a Files,
     pub(crate) uri: &'a AssetUri,
@@ -183,73 +181,17 @@ impl Assist<'_> {
         self.scope.resolve(self.catalog, owner).ok().flatten()
     }
 
-    fn forwarded_root<'a>(
-        &'a self,
-        mut declaration: Declaration<'a>,
-    ) -> Option<(&'a TagDescriptor, Vec<StyleGroup>)> {
-        let mut visited = BTreeSet::new();
-        let mut grants = StyleGroup::ALL.to_vec();
-        loop {
-            let document = declaration.document;
-            if !visited.insert((document.uri(), declaration.node.range().start)) {
-                return None;
-            }
-            let component = ast::Component::cast(declaration.node)?;
-            let caps = component
-                .parameters()?
-                .parameters()
-                .find_map(|param| param.root_capabilities())?;
-            grants.retain(|group| {
-                caps.capabilities()
-                    .any(|cap| path(&cap) == group.source_name())
-            });
-            if grants.is_empty() {
-                return None;
-            }
-            // Follow the unique flow root with the spread, using each declaration's scope.
-            let body = component.body()?;
-            let mut roots = body.items().filter(|item| {
-                matches!(
-                    item.syntax().kind(),
-                    K::Node | K::IfNode | K::MatchNode | K::ForNode | K::Slot
-                )
-            });
-            let root = ast::Node::cast(roots.next()?.syntax().clone())?;
-            let mut spreads = body
-                .syntax()
-                .descendants()
-                .filter_map(ast::RootSpread::cast);
-            let spread = spreads.next()?.syntax().range();
-            if roots.next().is_some()
-                || spreads.next().is_some()
-                || !root
-                    .actuals()?
-                    .spreads()
-                    .any(|item| item.syntax().range() == spread)
-            {
-                return None;
-            }
-            let name = root.name()?;
-            let span = bytes(name.segments().last()?.range());
-            let target = document
-                .references()
-                .iter()
-                .find(|reference| {
-                    reference.kind == ReferenceKind::Node && reference.span.bytes == span
-                })
-                .and_then(|reference| self.index.resolve_reference(document, reference));
-            if let Some((site, _)) = target {
-                declaration = Declaration {
-                    document: site.index,
-                    node: site.syntax()?,
-                };
-            } else {
-                let uri = AssetUri::new(document.uri()).ok()?;
-                let scope = self.index.scope(&uri, self.catalog, self.files);
-                let tag = scope.resolve(self.catalog, &path(&name)).ok().flatten()?;
-                return Some((tag, grants));
-            }
-        }
+    fn forwarded_root(
+        &self,
+        declaration: &Declaration<'_>,
+    ) -> Option<(&TagDescriptor, Vec<StyleGroup>)> {
+        let uri = AssetUri::new(declaration.document.uri()).ok()?;
+        let root = self
+            .project
+            .root_properties(self.uri, &uri, declaration.node.range().start)?;
+        let scope = self.index.scope(&root.uri, self.catalog, self.files);
+        let tag = scope.resolve(self.catalog, &root.tag).ok().flatten()?;
+        Some((tag, root.grants))
     }
 
     fn controllers(&self) -> Vec<Candidate> {
@@ -624,7 +566,7 @@ impl Assist<'_> {
                 .collect::<Vec<_>>();
             let choices = if let Some(declaration) = self.find(byte, &[K::Component], &owner) {
                 let mut choices = component_members(declaration.node.clone(), K::Param);
-                if let Some((tag, grants)) = self.forwarded_root(declaration) {
+                if let Some((tag, grants)) = self.forwarded_root(&declaration) {
                     let mut names: BTreeSet<_> =
                         choices.iter().map(|choice| choice.label.clone()).collect();
                     for property in descriptor_properties(tag) {

@@ -16,9 +16,11 @@ use fret_loader::SLOT_TYPE_TAG_DISCRETE_ENUM;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    MaterialAbi,
+    MaterialAbi, PublicInterfaceModel,
     diagnostics::{CompilerDiagnostic, ResolvedLintConfig},
 };
+
+type EntryFacades = BTreeMap<String, BTreeMap<String, BTreeMap<String, bool>>>;
 
 /// Host-to-Mod and host FFI contracts recorded by an App build.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,12 +47,53 @@ pub struct AbiSnapshot {
         deserialize_with = "pair_entries::deserialize_optional"
     )]
     pub entry_parameters: Option<BTreeMap<(String, String), bool>>,
+    /// Requiredness by export path and alias, including names shared across facade paths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_facades: Option<EntryFacades>,
     /// Reachable host attachments keyed by `(entry name, attachment key)`.
     #[serde(default, with = "pair_entries")]
     pub host_slots: BTreeMap<(String, String), HostSlotPresence>,
     /// Material wire signatures keyed by shader name, when recorded by the compiler.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub materials: Option<BTreeMap<String, MaterialAbi>>,
+}
+
+impl AbiSnapshot {
+    pub(crate) fn with_entries(mut self, interface: Option<&PublicInterfaceModel>) -> Self {
+        if let Some(interface) = interface {
+            self.public_entries = Some(
+                interface
+                    .mounts()
+                    .map(|(name, _)| name.to_owned())
+                    .collect(),
+            );
+            self.entry_parameters = Some(
+                interface
+                    .mounts()
+                    .flat_map(|(entry, signature)| {
+                        signature.parameters.iter().map(move |(name, parameter)| {
+                            ((entry.to_owned(), name.clone()), parameter.required())
+                        })
+                    })
+                    .collect(),
+            );
+            let mut facades = EntryFacades::new();
+            for (path, name, signature) in interface.facade_entries() {
+                if signature.type_parameters == 0 {
+                    facades.entry(path.to_owned()).or_default().insert(
+                        name.to_owned(),
+                        signature
+                            .parameters
+                            .iter()
+                            .map(|(name, parameter)| (name.clone(), parameter.required()))
+                            .collect(),
+                    );
+                }
+            }
+            self.entry_facades = Some(facades);
+        }
+        self
+    }
 }
 
 /// Whether a host attachment is present through every structural path of an entry.
@@ -205,6 +248,7 @@ pub fn diff_app_abi(
             ));
         }
     }
+    let mut newly_required = BTreeSet::new();
     if let Some((previous, current)) = parameters {
         let fallback;
         let old_entries = if let Some(entries) = &old.public_entries {
@@ -215,6 +259,7 @@ pub fn diff_app_abi(
         };
         for (key @ (entry, name), &required) in current {
             if required && old_entries.contains(entry) && previous.get(key) != Some(&true) {
+                newly_required.insert((entry.as_str(), name.as_str()));
                 diagnostics.extend(CompilerDiagnostic::from_lint(
                     lints,
                     "app_breaking_entry_param_required",
@@ -222,6 +267,35 @@ pub fn diff_app_abi(
                     None,
                     format!("public mount entry `{entry}` now requires parameter `{name}`"),
                 ));
+            }
+        }
+    }
+    if let Some((previous, current)) = old.entry_facades.as_ref().zip(new.entry_facades.as_ref()) {
+        for (path, entries) in previous {
+            for (entry, params) in entries {
+                if let Some(after) = current.get(path).and_then(|entries| entries.get(entry)) {
+                    for (name, &required) in after {
+                        if required
+                            && params.get(name) != Some(&true)
+                            && !newly_required.contains(&(entry.as_str(), name.as_str()))
+                        {
+                            diagnostics.extend(CompilerDiagnostic::from_lint(
+                                lints, "app_breaking_entry_param_required", manifest_path, None,
+                                format!("public export `{path}` entry `{entry}` now requires parameter `{name}`"),
+                            ));
+                        }
+                    }
+                } else if !entry_lists
+                    .is_some_and(|(old, new)| old.contains(entry) && !new.contains(entry))
+                {
+                    diagnostics.extend(CompilerDiagnostic::from_lint(
+                        lints,
+                        "app_breaking_entry_removed",
+                        manifest_path,
+                        None,
+                        format!("public export `{path}` entry `{entry}` was removed or renamed"),
+                    ));
+                }
             }
         }
     }

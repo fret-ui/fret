@@ -5,10 +5,10 @@ mod body;
 mod catalog;
 pub(crate) mod expr;
 pub(crate) mod i18n;
-mod library_api;
 pub(crate) mod nodes;
 mod pattern;
 pub(crate) mod projection;
+mod public_interface;
 pub(crate) mod resources;
 pub(crate) mod skin;
 pub(crate) mod structure;
@@ -293,7 +293,7 @@ pub(crate) struct CheckOutput {
     pub(crate) diagnostics: Vec<CompilerDiagnostic>,
     pub(crate) usage: Vec<ManifestUsageReport>,
     pub(crate) component_contracts: ComponentContracts,
-    pub(crate) library_api_snapshot: Option<crate::LibraryApiSnapshot>,
+    pub(crate) public_interface: Option<crate::PublicInterfaceModel>,
 }
 
 struct Checker<'a> {
@@ -311,6 +311,8 @@ struct Checker<'a> {
     globals: BTreeMap<(usize, u32), Expr>,
     immutable_values: BTreeMap<u16, u32>,
     active_values: BTreeSet<(usize, u32)>,
+    interface_parameters: BTreeMap<projection::Origin, public_interface::ComponentSignature>,
+    interface_defaults: BTreeMap<projection::Origin, public_interface::DefaultFingerprint>,
     components: BTreeMap<ComponentSpecialization, u16>,
     native_node_inputs: BTreeMap<(u16, u32), nodes::NativeInputs>,
     secret_layout_requirements: BTreeMap<u16, (bool, bool)>,
@@ -356,7 +358,8 @@ pub(crate) fn check(
     collect_contracts: bool,
 ) -> CheckOutput {
     let mut diagnostics = Vec::new();
-    let reflect_contracts = collect_contracts || role == PackageRole::Library;
+    let reflect_interface = role != PackageRole::Mod;
+    let reflect_contracts = collect_contracts || reflect_interface;
     let structure =
         structure::check_structure(program, catalogs, &mut diagnostics, reflect_contracts);
     let mut checker = Checker::new(
@@ -375,19 +378,25 @@ pub(crate) fn check(
     checker.check_all();
     checker.check_library_dags();
     checker.check_output_cycles();
-    let mut library = library_api::LibraryContracts::default();
+    let mut interface = public_interface::InterfaceContracts::default();
     let component_contracts = checker.collect_component_contracts(
         reflect_contracts,
-        (role == PackageRole::Library).then_some(&mut library),
+        reflect_interface.then_some(&mut interface),
     );
     checker.diagnostics.append(&mut checker.material_conflicts);
-    let library_api_snapshot = if role == PackageRole::Library
+    let public_interface = if reflect_interface
         && checker
             .diagnostics
             .iter()
             .all(|diagnostic| diagnostic.severity != Severity::Error)
     {
-        checker.library_api(&component_contracts, library)
+        let model = checker.reflect_public_interface(&component_contracts, interface);
+        checker
+            .checked
+            .bus
+            .entry_ports
+            .clone_from(&model.entry_ports);
+        Some(model)
     } else {
         None
     };
@@ -400,7 +409,7 @@ pub(crate) fn check(
         } else {
             ComponentContracts::new()
         },
-        library_api_snapshot,
+        public_interface,
     }
 }
 
@@ -448,6 +457,8 @@ impl<'a> Checker<'a> {
             globals: BTreeMap::new(),
             immutable_values: BTreeMap::new(),
             active_values: BTreeSet::new(),
+            interface_parameters: BTreeMap::new(),
+            interface_defaults: BTreeMap::new(),
             components: BTreeMap::new(),
             native_node_inputs: BTreeMap::new(),
             secret_layout_requirements: BTreeMap::new(),
@@ -466,7 +477,7 @@ impl<'a> Checker<'a> {
     fn collect_component_contracts(
         &mut self,
         collect: bool,
-        mut library: Option<&mut library_api::LibraryContracts>,
+        mut library: Option<&mut public_interface::InterfaceContracts>,
     ) -> ComponentContracts {
         let mut contracts = std::mem::take(&mut self.checked.structure.component_contracts);
         if self
@@ -489,7 +500,7 @@ impl<'a> Checker<'a> {
     fn record_slot_contracts(
         &self,
         contracts: &mut ComponentContracts,
-        mut library: Option<&mut library_api::LibraryContracts>,
+        mut library: Option<&mut public_interface::InterfaceContracts>,
         include: impl Fn(u16, &Owner) -> bool,
     ) {
         for ((id, name), signature) in &self.slots {
@@ -537,7 +548,7 @@ impl<'a> Checker<'a> {
     fn reflect_generic_declarations(
         &mut self,
         contracts: Option<&mut ComponentContracts>,
-        library: Option<&mut library_api::LibraryContracts>,
+        library: Option<&mut public_interface::InterfaceContracts>,
     ) {
         let materials = self.role == PackageRole::Library;
         let declarations = self

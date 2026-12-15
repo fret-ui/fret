@@ -1,0 +1,371 @@
+//! Checked package and component interfaces shared by source tools and ABI snapshots.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{EventField, LibraryApiSnapshot, LibraryParameter, LibrarySymbol, SlotContract};
+use fret_loader::EntryPortDesc;
+
+pub(crate) type Origin = (usize, u32);
+pub(crate) type Bindings = BTreeMap<String, InterfaceBinding>;
+
+#[derive(Debug)]
+pub(crate) enum InterfaceBinding {
+    Component(Origin),
+    Symbol(LibrarySymbol),
+}
+
+/// A linked package's public facades, mount entries, and checked source declarations.
+#[derive(Debug, Default)]
+#[non_exhaustive]
+pub struct PublicInterfaceModel {
+    pub(crate) package: String,
+    pub(crate) exports: BTreeMap<String, Bindings>,
+    pub(crate) namespaces: BTreeMap<String, Bindings>,
+    pub(crate) provenance: BTreeMap<String, String>,
+    pub(crate) nominal_types: BTreeMap<String, LibrarySymbol>,
+    pub(crate) types: PublicTypeGraph,
+    pub(crate) components: BTreeMap<Origin, PublicEntryInterface>,
+    pub(crate) modules: BTreeMap<String, usize>,
+    pub(crate) mounts: BTreeMap<String, Origin>,
+    pub(crate) entry_ports: BTreeMap<(String, String), EntryPortDesc>,
+}
+
+impl PublicInterfaceModel {
+    pub(crate) fn for_program(program: &crate::linker::LinkedProgram) -> Self {
+        let modules = program
+            .modules
+            .iter()
+            .enumerate()
+            .map(|(id, source)| (source.path.clone(), id))
+            .collect();
+        Self {
+            package: program.packages[program.root].manifest.name.clone(),
+            modules,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn record_forwarding(
+        &mut self,
+        program: &crate::linker::LinkedProgram,
+        structure: &crate::typecheck::structure::Structure,
+    ) {
+        for (origin, root) in structure.root_spreads(program) {
+            self.components.entry(origin).or_default().forwarded_root = Some(root);
+        }
+    }
+
+    fn binding(&self, path: &str, name: &str) -> Option<&InterfaceBinding> {
+        let mut bindings = self.exports.get(path)?;
+        let mut segments = name.split("::").peekable();
+        while let Some(segment) = segments.next() {
+            let binding = bindings.get(segment)?;
+            if segments.peek().is_none() {
+                return Some(binding);
+            }
+            let InterfaceBinding::Symbol(LibrarySymbol::Namespace { module }) = binding else {
+                return None;
+            };
+            bindings = self.namespaces.get(module)?;
+        }
+        None
+    }
+
+    /// Looks up a component by manifest export path and visible name, including namespace aliases.
+    #[must_use]
+    pub fn entry(&self, path: &str, name: &str) -> Option<&PublicEntryInterface> {
+        let InterfaceBinding::Component(origin) = self.binding(path, name)? else {
+            return None;
+        };
+        self.components.get(origin)
+    }
+
+    /// Looks up a non-component export, including skins, functions and nominal bindings.
+    #[must_use]
+    pub fn declaration(&self, path: &str, name: &str) -> Option<&LibrarySymbol> {
+        let InterfaceBinding::Symbol(symbol) = self.binding(path, name)? else {
+            return None;
+        };
+        Some(symbol)
+    }
+
+    /// Iterates the App's public ROM mount names and their checked interfaces.
+    pub fn mounts(&self) -> impl Iterator<Item = (&str, &PublicEntryInterface)> {
+        self.mounts
+            .iter()
+            .filter_map(|(name, origin)| Some((name.as_str(), self.components.get(origin)?)))
+    }
+
+    /// Iterates the directly exported component bindings, including aliases and subpaths.
+    pub fn facade_entries(&self) -> impl Iterator<Item = (&str, &str, &PublicEntryInterface)> {
+        self.exports.iter().flat_map(|(path, bindings)| {
+            bindings.iter().filter_map(|(name, binding)| match binding {
+                InterfaceBinding::Component(origin) => {
+                    Some((path.as_str(), name.as_str(), self.components.get(origin)?))
+                }
+                InterfaceBinding::Symbol(_) => None,
+            })
+        })
+    }
+
+    /// Looks up an interface by normalized compiler source path and declaration offset.
+    #[must_use]
+    pub fn component(&self, path: &str, start: u32) -> Option<&PublicEntryInterface> {
+        self.components.get(&(*self.modules.get(path)?, start))
+    }
+
+    /// Iterates the resolved root spreads by source module and declaration start.
+    pub fn forwarded_roots(&self) -> impl Iterator<Item = (&str, u32, &ForwardedRoot)> {
+        self.modules.iter().flat_map(|(path, &module)| {
+            self.components
+                .range((module, 0)..=(module, u32::MAX))
+                .filter_map(move |(&(_, start), interface)| {
+                    Some((path.as_str(), start, interface.forwarded_root.as_ref()?))
+                })
+        })
+    }
+
+    /// Indexed type nodes referenced by the checked interfaces.
+    #[must_use]
+    pub fn types(&self) -> &PublicTypeGraph {
+        &self.types
+    }
+
+    /// Source-level nominal definitions, keyed by declaration ID.
+    #[must_use]
+    pub fn nominal_types(&self) -> &BTreeMap<String, LibrarySymbol> {
+        &self.nominal_types
+    }
+
+    pub(crate) fn library_snapshot(&self) -> LibraryApiSnapshot {
+        let symbols = |bindings: &Bindings| {
+            bindings
+                .iter()
+                .filter_map(|(name, binding)| {
+                    let symbol = match binding {
+                        InterfaceBinding::Component(origin) => {
+                            self.components.get(origin)?.symbol()
+                        }
+                        InterfaceBinding::Symbol(symbol) => symbol.clone(),
+                    };
+                    Some((name.clone(), symbol))
+                })
+                .collect()
+        };
+        LibraryApiSnapshot {
+            schema_version: crate::library_api::VERSION,
+            package: self.package.clone(),
+            exports: self
+                .exports
+                .iter()
+                .map(|(path, bindings)| (path.clone(), symbols(bindings)))
+                .collect(),
+            namespaces: self
+                .namespaces
+                .iter()
+                .map(|(name, bindings)| (name.clone(), symbols(bindings)))
+                .collect(),
+            provenance: self.provenance.clone(),
+            nominal_types: self.nominal_types.clone(),
+            type_graph: self.types.clone(),
+            truncated_types: false,
+        }
+    }
+}
+
+impl crate::MemoryPackageFs {
+    /// Recovers root-prop interfaces from an editor's possibly incomplete package.
+    /// The result describes structurally checked spread chains and can be queried by source location.
+    #[must_use]
+    pub fn root_prop_interfaces(&self, package_root: &str) -> Option<PublicInterfaceModel> {
+        let program = crate::linker::link_for_editor(self, package_root)?;
+        program.packages.get(program.root)?;
+        let (catalogs, mut diagnostics) =
+            crate::catalog::PackageCatalogs::load(self, &program, None, &[]);
+        let structure = crate::typecheck::structure::check_structure(
+            &program,
+            &catalogs,
+            &mut diagnostics,
+            false,
+        );
+        let mut model = PublicInterfaceModel::for_program(&program);
+        model.record_forwarding(&program, &structure);
+        Some(model)
+    }
+}
+
+/// A component's checked invocation and host port contract.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PublicEntryInterface {
+    /// Arity of the declaration's generic type parameters.
+    pub type_parameters: usize,
+    /// Input ports and optional or required write channels.
+    pub parameters: BTreeMap<String, LibraryParameter>,
+    /// Output ports, keyed by name and carrying their checked type IDs.
+    pub outputs: BTreeMap<String, String>,
+    /// Event ports and their ordered payload types.
+    pub events: BTreeMap<String, Vec<EventField>>,
+    /// Checked fills and their capabilities, keyed by slot name.
+    pub slots: BTreeMap<String, SlotContract>,
+    /// Capability masks keyed by exported part name.
+    pub parts: BTreeMap<String, u8>,
+    /// The capability mask declared on this component's root props parameter.
+    pub root_capability_mask: Option<u8>,
+    /// Whether the component supplies exactly one flow root.
+    pub single_flow_root: bool,
+    /// Terminal node reached by forwarding `...root` through component calls.
+    pub forwarded_root: Option<ForwardedRoot>,
+}
+
+impl PublicEntryInterface {
+    fn symbol(&self) -> LibrarySymbol {
+        LibrarySymbol::Component {
+            type_parameters: self.type_parameters,
+            parameters: self.parameters.clone(),
+            outputs: self.outputs.clone(),
+            events: self.events.clone(),
+            slots: self.slots.clone(),
+            parts: self.parts.clone(),
+            root_capability_mask: self.root_capability_mask,
+            single_flow_root: self.single_flow_root,
+            forwarded_root_tag: self.forwarded_root.as_ref().map(|root| root.tag.clone()),
+        }
+    }
+}
+
+/// The terminal node and effective capability grant of a checked root spread.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ForwardedRoot {
+    /// Normalized compiler source path in which the terminal tag is resolved.
+    pub path: String,
+    /// Terminal tag spelling in its declaring module.
+    pub tag: String,
+    /// The intersection of all `Props` grants in the chain.
+    pub capability_mask: u8,
+}
+
+impl ForwardedRoot {
+    /// Iterates the authored names of the capabilities that reach this node.
+    pub fn capabilities(&self) -> impl Iterator<Item = &'static str> {
+        use fret_loader::schema::*;
+        [
+            (CAP_LAYOUT, "Layout"),
+            (CAP_PAINT, "Paint"),
+            (CAP_COMPOSITE, "Composite"),
+            (CAP_TYPOGRAPHY, "Typography"),
+            (CAP_TRANSFORM, "Transform"),
+            (CAP_MOTION, "Motion"),
+            (CAP_A11Y, "A11y"),
+            (CAP_HIT, "Hit"),
+        ]
+        .into_iter()
+        .filter_map(|(bit, name)| (self.capability_mask & bit != 0).then_some(name))
+    }
+}
+
+/// A flat type graph. Composite edges refer to other nodes by ID, and nominal
+/// edges refer to declarations so recursive types do not expand indefinitely.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PublicTypeGraph {
+    #[serde(flatten)]
+    pub(crate) nodes: BTreeMap<String, PublicType>,
+}
+
+impl PublicTypeGraph {
+    /// Returns the shape of a checked type reference.
+    #[must_use]
+    pub fn get(&self, id: &str) -> Option<&PublicType> {
+        self.nodes.get(id)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+}
+
+/// A checked type node. `Option` is the v1 union of a value type and `null`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "shape", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum PublicType {
+    /// A built-in type or source-level refinement of a built-in type.
+    Atom(String),
+    /// A generic parameter by position.
+    Parameter(usize),
+    /// Nominal declaration and the type arguments supplied to it.
+    Nominal {
+        /// ID of the declared struct or enum.
+        declaration: String,
+        /// Type argument IDs in declaration order.
+        arguments: Vec<String>,
+    },
+    /// An anonymous record with fields in ABI order.
+    Record(Vec<(String, String)>),
+    /// A positional product type.
+    Tuple(Vec<String>),
+    /// A list of elements of one type.
+    List(String),
+    /// A nullable union.
+    Option(String),
+    /// An opaque secret envelope.
+    Secret(String),
+    /// A virtual adapter over rows of one type.
+    VirtualAdapter(String),
+}
+
+impl PublicType {
+    pub(crate) fn id(&self) -> String {
+        let (kind, edges): (&[u8], Vec<&str>) = match self {
+            Self::Atom(name) => return name.clone(),
+            Self::Parameter(position) => return format!("#{position}"),
+            Self::Nominal {
+                declaration,
+                arguments,
+            } if arguments.is_empty() => {
+                return declaration.clone();
+            }
+            Self::Nominal {
+                declaration,
+                arguments,
+            } => (
+                b"nominal",
+                std::iter::once(declaration.as_str())
+                    .chain(arguments.iter().map(String::as_str))
+                    .collect(),
+            ),
+            Self::Record(fields) => (
+                b"record",
+                fields
+                    .iter()
+                    .flat_map(|(name, ty)| [name.as_str(), ty.as_str()])
+                    .collect(),
+            ),
+            Self::Tuple(fields) => (b"tuple", fields.iter().map(String::as_str).collect()),
+            Self::List(item) => (b"list", vec![item]),
+            Self::Option(item) => (b"option", vec![item]),
+            Self::Secret(item) => (b"secret", vec![item]),
+            Self::VirtualAdapter(item) => (b"virtual_adapter", vec![item]),
+        };
+        let mut hash = crate::Blake3Hasher::new();
+        hash.update(kind);
+        for edge in edges {
+            hash.update(&(edge.len() as u64).to_le_bytes());
+            hash.update(edge.as_bytes());
+        }
+        format!("~{}", digest_hex(hash))
+    }
+}
+
+pub(crate) fn digest_hex(hash: crate::Blake3Hasher) -> String {
+    use std::fmt::Write as _;
+    let mut output = String::with_capacity(32);
+    for byte in hash.finalize().into_iter().take(16) {
+        let _ = write!(output, "{byte:02x}");
+    }
+    output
+}

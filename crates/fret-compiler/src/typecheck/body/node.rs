@@ -555,46 +555,23 @@ impl Checker<'_> {
         component: &ast::Component,
         controller: Option<RootController>,
     ) -> NodeProperties {
-        self.forwarded_root(module, component, controller).map_or(
-            NodeProperties::STYLES,
-            |(module, tag, controller)| {
-                let catalog = match self.resolve_node_tag(module, &tag, controller) {
-                    TagResolution::Catalog(control) => Some(control),
-                    TagResolution::Builtin
-                    | TagResolution::Native
-                    | TagResolution::DeferredHost => None,
-                    TagResolution::Component(..) | TagResolution::Unresolved => {
-                        return NodeProperties::STYLES;
-                    }
-                };
-                NodeProperties::for_node(&tag, controller, catalog)
-            },
-        )
-    }
-
-    pub(in crate::typecheck) fn forwarded_root(
-        &self,
-        mut module: usize,
-        component: &ast::Component,
-        mut controller: Option<RootController>,
-    ) -> Option<(usize, String, Option<RootController>)> {
-        let mut component = component.clone();
-        while let Some(root) = self
+        let Some(root) = self
             .checked
             .structure
-            .verified_roots
+            .resolved_roots
             .get(&(module, component.syntax().range().start))
-        {
-            controller = self.root_controller(module, &component).or(controller);
-            let tag = root.name().map(|n| name(&n))?;
-            let Some((origin, callee)) = self.program.resolve(module, &tag).and_then(|symbol| {
-                Some((symbol.module, ast::Component::cast(symbol.node.clone())?))
-            }) else {
-                return Some((module, tag, controller));
-            };
-            (module, component) = (origin, callee);
-        }
-        None
+        else {
+            return NodeProperties::STYLES;
+        };
+        let controller = root.controller.or(controller);
+        let catalog = match self.resolve_node_tag(root.module, &root.tag, controller) {
+            TagResolution::Catalog(control) => Some(control),
+            TagResolution::Builtin | TagResolution::Native | TagResolution::DeferredHost => None,
+            TagResolution::Component(..) | TagResolution::Unresolved => {
+                return NodeProperties::STYLES;
+            }
+        };
+        NodeProperties::for_node(&root.tag, controller, catalog)
     }
 
     pub(super) fn validate_property(

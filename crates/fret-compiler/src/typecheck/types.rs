@@ -359,84 +359,107 @@ pub(crate) struct Types {
 }
 
 impl Types {
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    // Symbols instantiated only for the source interface must not enter the bundle's type table.
+    pub(super) fn truncate(&mut self, len: usize) {
+        if len < self.entries.len() {
+            self.entries.truncate(len);
+            let retained = |ty| nominal_index(ty).is_none_or(|index| index < len);
+            self.schema_parameters.retain(|&ty, _| retained(ty));
+            self.interned.retain(|_, ty| retained(*ty));
+            self.aliases.retain(|_, ty| retained(*ty));
+        }
+    }
+
     pub(super) fn type_label(&self, ty: Ty) -> String {
         let mut label = String::new();
         self.write_type_label(ty, &mut label, 0, false);
         label
     }
 
-    pub(super) fn api_type_label(
+    pub(super) fn interface_type(
         &self,
         ty: Ty,
-        declarations: &mut BTreeSet<(usize, u32)>,
-    ) -> Option<String> {
-        let mut label = String::new();
-        self.write_api_type(ty, declarations, &mut label, 0)?;
-        Some(label)
-    }
+        non_percent: bool,
+        mut nominal_id: impl FnMut((usize, u32), &str) -> String,
+        graph: &mut crate::PublicTypeGraph,
+    ) -> String {
+        use crate::PublicType as Type;
 
-    fn write_api_type(
-        &self,
-        ty: Ty,
-        declarations: &mut BTreeSet<(usize, u32)>,
-        label: &mut String,
-        depth: usize,
-    ) -> Option<()> {
-        use std::fmt::Write as _;
-
-        if depth >= 128 || label.len() >= 4096 {
-            return None;
-        }
-        if let Some(position) = self.schema_parameters.get(&base(ty)) {
-            let _ = write!(label, "#{position}");
-        } else if let Some(nominal) = self.get(ty) {
-            let (prefix, suffix, arguments) = if let Some(origin) = nominal.origin {
-                declarations.insert(origin);
-                label.push_str(&super::library_api::node_id(origin));
-                ("<", ">", true)
-            } else if nominal.adapter {
-                label.push_str("VirtualAdapter<");
-                if let Some(item) = self.list_elem(ty) {
-                    self.write_api_type(item, declarations, label, depth + 1)?;
-                }
-                label.push('>');
-                ("", "", true)
-            } else {
-                match nominal.kind {
-                    NominalTypeKind::List => ("List<", ">", false),
-                    NominalTypeKind::SecretWrap => ("Secret<", ">", false),
-                    NominalTypeKind::Tuple => ("(", ")", false),
-                    _ => ("{", "}", false),
-                }
-            };
-            if !arguments || !nominal.arguments.is_empty() {
-                label.push_str(prefix);
-                let mut first = true;
-                for (name, ty) in nominal.arguments.iter().map(|&ty| ("", ty)).chain(
-                    nominal
-                        .members
-                        .iter()
-                        .filter_map(|(name, ty)| (!arguments).then_some((name.as_str(), *ty))),
-                ) {
-                    if !first {
-                        label.push_str(", ");
-                    }
-                    first = false;
-                    if !name.is_empty() {
-                        label.push_str(name);
-                        label.push_str(": ");
-                    }
-                    self.write_api_type(ty, declarations, label, depth + 1)?;
-                }
-                label.push_str(suffix);
+        // Nominal bodies are stored separately. Only type arguments and structural
+        // children are visited here, with one node per checked type in this walk.
+        let mut ids = BTreeMap::<Ty, String>::new();
+        let mut pending = vec![(ty, false)];
+        while let Some((current, expanded)) = pending.pop() {
+            if ids.contains_key(&current) {
+                continue;
             }
-        } else {
-            self.write_type_label(base(ty), label, depth, false);
+            let nominal = self.get(current);
+            if !expanded {
+                pending.push((current, true));
+                if optional(current) && current != TY_NULL_LITERAL {
+                    pending.push((base(current), false));
+                } else if let Some(entry) = nominal {
+                    if entry.origin.is_some() {
+                        pending.extend(entry.arguments.iter().map(|&ty| (ty, false)));
+                    } else if entry.adapter {
+                        pending.extend(self.list_elem(current).map(|ty| (ty, false)));
+                    } else {
+                        pending.extend(entry.members.iter().map(|(_, ty)| (*ty, false)));
+                    }
+                }
+                continue;
+            }
+            let link = |ty| ids.get(&ty).cloned().unwrap_or_default();
+            let node = if current == TY_NULL_LITERAL {
+                Type::Atom("null".into())
+            } else if optional(current) {
+                Type::Option(link(base(current)))
+            } else if non_percent && current == TY_LENGTH_ID {
+                Type::Atom("NonPercentLength".into())
+            } else if let Some(&position) = self.schema_parameters.get(&current) {
+                Type::Parameter(position)
+            } else if let Some(entry) = nominal {
+                if let Some(origin) = entry.origin {
+                    Type::Nominal {
+                        declaration: nominal_id(origin, &entry.name),
+                        arguments: entry.arguments.iter().map(|&ty| link(ty)).collect(),
+                    }
+                } else if entry.adapter {
+                    Type::VirtualAdapter(self.list_elem(current).map_or_else(String::new, link))
+                } else {
+                    let element = || {
+                        entry
+                            .members
+                            .first()
+                            .map_or_else(String::new, |(_, ty)| link(*ty))
+                    };
+                    match entry.kind {
+                        NominalTypeKind::List => Type::List(element()),
+                        NominalTypeKind::SecretWrap => Type::Secret(element()),
+                        NominalTypeKind::Tuple => {
+                            Type::Tuple(entry.members.iter().map(|(_, ty)| link(*ty)).collect())
+                        }
+                        _ => Type::Record(
+                            entry
+                                .members
+                                .iter()
+                                .map(|(name, ty)| (name.clone(), link(*ty)))
+                                .collect(),
+                        ),
+                    }
+                }
+            } else {
+                Type::Atom(self.type_label(current))
+            };
+            let id = node.id();
+            graph.nodes.entry(id.clone()).or_insert(node);
+            ids.insert(current, id);
         }
-        if optional(ty) {
-            label.push('?');
-        }
-        (label.len() <= 4096).then_some(())
+        ids.remove(&ty).unwrap_or_default()
     }
 
     pub(super) fn wire_type_label(&self, ty: Ty) -> String {

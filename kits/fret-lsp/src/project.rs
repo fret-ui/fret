@@ -1,6 +1,8 @@
 use std::{
     borrow::Cow,
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -12,14 +14,17 @@ use fret_data::{
         AssetUri, AssetWatches, LoadOutcome, PackageRoots,
     },
     patch::CompiledModule,
-    schema::{DescriptorCatalog, EngineRegistryPins, EngineSchemaManifest, TypeId},
+    schema::{DescriptorCatalog, EngineRegistryPins, EngineSchemaManifest, StyleGroup, TypeId},
 };
 use fret_tooling::{
     ByteSpan, Diagnostic, MAX_SOURCE_FILE_BYTES, Source,
-    catalog::{ProjectCatalog, ProjectCatalogError},
+    catalog::{CONTROL_CATALOG_SUFFIX, ProjectCatalog, ProjectCatalogError},
     check_blueprint, check_error,
     diagnostics::{deprecation_diagnostics, distinct_compiler_diagnostics, projection_diagnostics},
-    project::{MANIFEST_FILENAME, ProjectCompilation, ProjectFiles, compile_project},
+    project::{
+        MANIFEST_FILENAME, MemoryPackageFs, ProjectCompilation, ProjectFiles, compile_project,
+        package_import, parse_manifest,
+    },
     registry_lock::FRET_LOCK_FILE,
     semantic::Location,
 };
@@ -42,6 +47,27 @@ pub(crate) struct Issue {
     pub(crate) related: Vec<Location>,
 }
 
+type RootInterfaces = BTreeMap<(AssetUri, u32), RootProperties>;
+
+#[derive(Default)]
+struct EditorPackage<'a> {
+    exports: BTreeMap<String, String>,
+    dependencies: BTreeSet<&'a str>,
+}
+
+struct EditorSources {
+    fs: MemoryPackageFs,
+    root: String,
+    uris: BTreeMap<String, AssetUri>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RootProperties {
+    pub(crate) uri: AssetUri,
+    pub(crate) tag: String,
+    pub(crate) grants: Vec<StyleGroup>,
+}
+
 #[derive(Debug)]
 pub(crate) struct Project {
     pub(crate) files: Files,
@@ -53,12 +79,110 @@ pub(crate) struct Project {
     catalog_error: Option<ProjectCatalogError>,
     manifest: Option<PathBuf>,
     compilation: Option<ProjectCompilation>,
+    root_interfaces: RefCell<BTreeMap<Option<AssetUri>, RootInterfaces>>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct LinkedDocument {
     pub(crate) module: Arc<CompiledModule>,
     files: BTreeMap<AssetUri, Vec<u32>>,
+}
+
+fn package_root_interfaces(package: &ProjectCompilation, root: &Path) -> RootInterfaces {
+    let Some(anchor) = root.ancestors().last() else {
+        return RootInterfaces::new();
+    };
+    let relative = |path: &Path| {
+        Some(
+            path.strip_prefix(anchor)
+                .ok()?
+                .to_str()?
+                .replace(std::path::MAIN_SEPARATOR, "/"),
+        )
+    };
+    let Some(root) = relative(root) else {
+        return RootInterfaces::new();
+    };
+    let mut fs = MemoryPackageFs::new();
+    let inputs: Vec<_> = package
+        .input_files()
+        .filter_map(|(path, bytes)| Some((relative(&path)?, bytes)))
+        .collect();
+    let catalogs: BTreeSet<_> = inputs
+        .iter()
+        .filter_map(|(path, bytes)| {
+            let dir = path.strip_suffix(MANIFEST_FILENAME)?.trim_end_matches('/');
+            let (manifest, _, _) = parse_manifest(
+                &fs,
+                dir,
+                std::str::from_utf8(bytes).ok()?,
+                Some(&Default::default()),
+            );
+            relative(&anchor.join(dir).join(manifest?.controls?.catalog))
+        })
+        .collect();
+    for (path, bytes) in inputs {
+        if path.ends_with(".fret")
+            || path.ends_with(MANIFEST_FILENAME)
+            || path.ends_with(CONTROL_CATALOG_SUFFIX)
+            || catalogs.contains(&path)
+        {
+            fs.insert_bytes(path, bytes.to_vec());
+        }
+    }
+    let uris = package
+        .sources
+        .iter()
+        .filter_map(|(path, source)| Some((relative(path)?, AssetUri::new(source.uri()).ok()?)))
+        .collect();
+    root_interfaces(&fs, &root, &uris)
+}
+
+fn root_interfaces(
+    fs: &MemoryPackageFs,
+    root: &str,
+    uris: &BTreeMap<String, AssetUri>,
+) -> RootInterfaces {
+    let Some(model) = fs.root_prop_interfaces(root) else {
+        return RootInterfaces::new();
+    };
+    model
+        .forwarded_roots()
+        .filter_map(|(file, start, root)| {
+            Some((
+                (uris.get(file)?.clone(), start),
+                RootProperties {
+                    uri: uris.get(&root.path)?.clone(),
+                    tag: root.tag.clone(),
+                    grants: root.capabilities().filter_map(StyleGroup::named).collect(),
+                },
+            ))
+        })
+        .collect()
+}
+
+fn editor_manifest<'a>(
+    package: &str,
+    root: &str,
+    dependencies: impl Iterator<Item = &'a str>,
+    exports: &BTreeMap<String, String>,
+) -> Option<String> {
+    let name = serde_json::to_string(package).ok()?;
+    let mut manifest =
+        format!("[package]\nname = {name}\nversion = '0.0.0'\nrole = 'library'\n[exports]\n");
+    for (key, file) in exports {
+        let key = serde_json::to_string(key).ok()?;
+        let file = serde_json::to_string(file).ok()?;
+        writeln!(manifest, "{key} = {file}").ok()?;
+    }
+    manifest.push_str("[dependencies]\n");
+    let parent = "../".repeat(root.split('/').count());
+    for id in dependencies.filter(|id| *id != package) {
+        let path = serde_json::to_string(&format!("{parent}packages/{id}")).ok()?;
+        let key = serde_json::to_string(id).ok()?;
+        writeln!(manifest, "{key} = {{ path = {path} }}").ok()?;
+    }
+    Some(manifest)
 }
 
 impl LinkedDocument {
@@ -106,6 +230,7 @@ impl Project {
             catalog_error,
             manifest,
             compilation: None,
+            root_interfaces: RefCell::default(),
         }
     }
 
@@ -137,6 +262,7 @@ impl Project {
                 .any(|path| self.files.is_compilation_input(path));
         if package_changed {
             self.compilation = None;
+            self.root_interfaces.get_mut().remove(&None);
         }
         let opened = overlays
             .iter()
@@ -158,6 +284,9 @@ impl Project {
         self.refresh_index(overlays, seeds);
         affected.extend(dirty.iter().flat_map(|uri| self.index.affected_by(uri)));
         self.linked.retain(|uri, _| !affected.contains(uri));
+        self.root_interfaces
+            .get_mut()
+            .retain(|entry, _| entry.as_ref().is_none_or(|uri| !affected.contains(uri)));
         (affected, dirty)
     }
 
@@ -322,6 +451,104 @@ impl Project {
 
     pub(crate) fn linked(&self, uri: &AssetUri) -> Option<&LinkedDocument> {
         self.linked.get(uri)
+    }
+
+    pub(crate) fn root_properties(
+        &self,
+        entry: &AssetUri,
+        uri: &AssetUri,
+        start: u32,
+    ) -> Option<RootProperties> {
+        let mut interfaces = self.root_interfaces.borrow_mut();
+        let roots = match (&self.compilation, &self.manifest) {
+            (Some(package), Some(manifest))
+                if package
+                    .sources
+                    .values()
+                    .any(|source| source.uri() == entry.as_str()) =>
+            {
+                interfaces.entry(None).or_insert_with(|| {
+                    package_root_interfaces(package, manifest.parent().unwrap_or(Path::new("")))
+                })
+            }
+            _ => interfaces
+                .entry(Some(entry.clone()))
+                .or_insert_with(|| self.standalone_root_interfaces(entry)),
+        };
+        roots.get(&(uri.clone(), start)).cloned()
+    }
+
+    fn standalone_root_interfaces(&self, entry: &AssetUri) -> RootInterfaces {
+        let Some(EditorSources { fs, root, uris }) = self.editor_package(entry) else {
+            return RootInterfaces::new();
+        };
+        root_interfaces(&fs, &root, &uris)
+    }
+
+    fn editor_package(&self, entry: &AssetUri) -> Option<EditorSources> {
+        let mut fs = MemoryPackageFs::new();
+        let mut uris = BTreeMap::new();
+        let mut packages = BTreeMap::<&str, EditorPackage<'_>>::new();
+        let (root, entry_path) = self.files.source_package(entry).map_or_else(
+            || ("editor", format!("src/{}", entry.rel_path())),
+            |(package, path)| (package.name.as_str(), path),
+        );
+        for uri in self.index.dependencies(entry) {
+            let Some(source) = self.index.source(&uri) else {
+                continue;
+            };
+            let (name, path) = self.files.source_package(&uri).map_or_else(
+                || ("editor", format!("src/{}", uri.rel_path())),
+                |(package, path)| (package.name.as_str(), path),
+            );
+            let file = format!("packages/{name}/{path}");
+            fs.insert_text(&file, source.text());
+            uris.insert(file, uri);
+        }
+        for uri in uris.values() {
+            let name = self.files.package_name(uri).unwrap_or("editor");
+            for import in self.index.document(uri)?.imports() {
+                let Some((id, export)) = package_import(&import.path) else {
+                    continue;
+                };
+                let Some(target) = self.files.resolve_import(uri, &import.path) else {
+                    continue;
+                };
+                let Some((package, path)) = self
+                    .files
+                    .source_package(&target)
+                    .filter(|(package, _)| package.name == id)
+                else {
+                    continue;
+                };
+                let id = package.name.as_str();
+                packages.entry(name).or_default().dependencies.insert(id);
+                packages.entry(id).or_default().exports.insert(export, path);
+            }
+        }
+        let exports = &mut packages.entry(root).or_default().exports;
+        if !exports.values().any(|path| path == &entry_path) {
+            let mut key = "./editor-entry".to_owned();
+            while exports.contains_key(&key) {
+                key.push('_');
+            }
+            exports.insert(key, entry_path);
+        }
+        for (name, package) in packages {
+            let directory = format!("packages/{name}");
+            let manifest = editor_manifest(
+                name,
+                &directory,
+                package.dependencies.into_iter(),
+                &package.exports,
+            )?;
+            fs.insert_text(format!("{directory}/{MANIFEST_FILENAME}"), manifest);
+        }
+        Some(EditorSources {
+            fs,
+            root: format!("packages/{root}"),
+            uris,
+        })
     }
 
     fn inspect_package(

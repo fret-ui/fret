@@ -1,5 +1,5 @@
 use fret_compiler::{
-    LibraryApiSnapshot, LibrarySymbol, MemoryPackageFs, ParameterDirection, Severity,
+    LibraryApiSnapshot, LibrarySymbol, MemoryPackageFs, ParameterDirection, PublicType, Severity,
     SlotCardinality, compile_package_with_contracts, diff_library_api,
 };
 
@@ -53,6 +53,15 @@ pub(super) fn reflect(manifest: &str, sources: &[(&str, &str)]) -> LibraryApiSna
     assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
     assert!(output.abi_snapshot.is_none());
     output.library_api_snapshot.unwrap()
+}
+
+fn compile_root(source: &str) -> fret_compiler::CompileOutput {
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text("fret.toml", ROOT_EXPORT);
+    fs.insert_text("src/public.fret", source);
+    let output = compile_package_with_contracts(&fs, "", None, &Default::default());
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    output
 }
 
 pub(super) const ROOT_EXPORT: &str = "[package]\nname = 'widgets'\nversion = '1.0.0'\nrole = 'library'\n[exports]\n'.' = 'src/public.fret'\n";
@@ -231,7 +240,14 @@ export component Fallback(first: String, second: String = first) { text(second) 
 #[test]
 fn function_and_component_defaults_shadow_module_bindings_of_a_different_type() {
     let source = format!("@fret(1)\nconst first: Int = 1\n{PARAMETER_DEFAULTS}");
-    let snapshot = reflect_root(&source);
+    let output = compile_root(&source);
+    let entry = output
+        .public_interface
+        .as_ref()
+        .unwrap()
+        .entry(".", "Fallback")
+        .unwrap();
+    let snapshot = output.library_api_snapshot.unwrap();
     let LibrarySymbol::Function { parameters, .. } = &snapshot.exports["."]["fallback"] else {
         panic!("{snapshot:#?}")
     };
@@ -241,6 +257,16 @@ fn function_and_component_defaults_shadow_module_bindings_of_a_different_type() 
     };
     assert!(function_default.is_some());
     assert_eq!(function_default, &parameters["second"].default_fingerprint);
+    assert_eq!(
+        function_default,
+        &entry.parameters["second"].default_fingerprint
+    );
+    assert!(
+        function_default
+            .as_ref()
+            .unwrap()
+            .ends_with("-expression-only")
+    );
 }
 
 #[test]
@@ -340,26 +366,171 @@ export component Panel(choice: Choice = fallback) { frame }
 }
 
 #[test]
-fn public_type_expansion_over_budget_marks_the_snapshot_incomplete() {
+fn deeply_shared_generic_types_are_compared_without_expanding_their_labels() {
     use std::fmt::Write as _;
 
-    let mut source = "@fret(1)\ntype Tuple0 = (String, Int)\n".to_owned();
-    for depth in 1..=10 {
+    let mut source =
+        "@fret(1)\nstruct Cell<T> { value: T }\ntype Tuple0 = (Cell<String>, Int)\n".to_owned();
+    for depth in 1..=15 {
         let inner = depth - 1;
         writeln!(source, "type Tuple{depth} = (Tuple{inner}, Tuple{inner})").unwrap();
     }
-    let small = reflect_root(&format!("{source}export type Public = Tuple3\n"));
-    let large = reflect_root(&format!("{source}export type Public = Tuple10\n"));
-    assert!(!small.truncated_types);
-    assert!(large.truncated_types);
-    for (old, new) in [(&small, &large), (&large, &small), (&large, &large)] {
-        breaking(
-            old,
-            new,
-            "library_breaking_signature",
-            "library_snapshot_incomplete: public type expansion",
-        );
+    source.push_str("export component Panel(data: List<Tuple15>?) { frame }\n");
+    let compiled = compile_root(&source);
+    let api = compiled.library_api_snapshot.unwrap();
+    let model = compiled.public_interface.unwrap();
+    assert!(!api.truncated_types);
+    assert!(compare(&api, &api).is_empty());
+    assert_eq!(model.types(), &api.type_graph);
+
+    let model_entry = model.entry(".", "Panel").unwrap();
+    let mut ty = model_entry.parameters["data"].ty.as_str();
+    let Some(PublicType::Option(list)) = model.types().get(ty) else {
+        panic!("{model_entry:?}")
+    };
+    let Some(PublicType::List(item)) = model.types().get(list) else {
+        panic!("{model_entry:?}")
+    };
+    ty = item;
+    for _ in 0..15 {
+        let Some(PublicType::Tuple(fields)) = model.types().get(ty) else {
+            panic!("{ty}")
+        };
+        assert_eq!(fields.len(), 2);
+        assert_eq!(fields[0], fields[1]);
+        ty = &fields[0];
     }
+    let Some(PublicType::Tuple(leaf)) = model.types().get(ty) else {
+        panic!("{ty}")
+    };
+    let Some(PublicType::Nominal {
+        declaration,
+        arguments,
+    }) = model.types().get(&leaf[0])
+    else {
+        panic!("{leaf:?}")
+    };
+    assert_eq!(arguments, &["String"]);
+    assert!(matches!(
+        model.nominal_types()[declaration],
+        LibrarySymbol::Struct { .. }
+    ));
+    assert_eq!(leaf[1], "Int");
+
+    let relocated =
+        reflect_root(&source.replace("struct Cell", "// Declaration moved.\nstruct Cell"));
+    assert_eq!(api, relocated);
+    let changed = reflect_root(&source.replace("Cell<String>", "Cell<Bool>"));
+    breaking(
+        &api,
+        &changed,
+        "library_breaking_signature",
+        "parameter `data` changed type",
+    );
+    assert_eq!(compare(&api, &changed).len(), 1);
+}
+
+#[test]
+fn recursive_nominal_definitions_keep_their_back_edges() {
+    let source = r#"@fret(1)
+struct Branch<T> { value: T; children: List<Branch<T>> }
+export component Tree(branch: Branch<String>) { frame }
+"#;
+    let output = compile_root(source);
+    let model = output.public_interface.unwrap();
+    let signature = model.entry(".", "Tree").unwrap();
+    let Some(PublicType::Nominal { declaration, .. }) =
+        model.types().get(&signature.parameters["branch"].ty)
+    else {
+        panic!("{signature:?}");
+    };
+    let LibrarySymbol::Struct { fields, .. } = &model.nominal_types()[declaration] else {
+        panic!("{declaration}");
+    };
+    let Some(PublicType::List(child)) = model.types().get(&fields["children"].ty) else {
+        panic!("{fields:?}");
+    };
+    let Some(PublicType::Nominal {
+        declaration: child_declaration,
+        arguments,
+    }) = model.types().get(child)
+    else {
+        panic!("{child}");
+    };
+    assert_eq!(child_declaration, declaration);
+    assert_eq!(arguments, &["#0"]);
+    let api = output.library_api_snapshot.unwrap();
+    assert!(compare(&api, &api).is_empty());
+    let changed = reflect_root(&source.replace("value: T;", "value: Int;"));
+    breaking(
+        &api,
+        &changed,
+        "library_breaking_type",
+        "struct field `value` changed type",
+    );
+    assert_eq!(compare(&api, &changed).len(), 1);
+}
+
+#[test]
+fn legacy_inline_types_and_defaults_compare_with_the_checked_graph() {
+    let output = compile_root(
+        r#"@fret(1)
+struct Cell<T> { value: T }
+enum Choice { Quiet, Loud }
+export skin Face(dim: Bool = false, opacity: Bool = dim) { opacity: opacity ? 0.5 : 1.0 }
+export component Panel(data: List<(Cell<String>, Int)>?, tone: Choice = .Quiet) { frame }
+"#,
+    );
+    let model = output.public_interface.unwrap();
+    let api = output.library_api_snapshot.unwrap();
+    let declaration = |name| {
+        api.provenance
+            .iter()
+            .find_map(|(id, origin)| origin.ends_with(name).then_some(id))
+            .unwrap()
+    };
+    let cell = declaration("::Cell");
+    let choice = declaration("::Choice");
+    let LibrarySymbol::Component { parameters, .. } = &api.exports["."]["Panel"] else {
+        panic!("{api:?}");
+    };
+    let fingerprint = parameters["tone"].default_fingerprint.as_ref().unwrap();
+    let mut legacy = api.clone();
+    legacy.type_graph = Default::default();
+    let old_cell = "@0_12";
+    let old_choice = "@0_39";
+    for (current, old) in [(cell, old_cell), (choice, old_choice)] {
+        let symbol = legacy.nominal_types.remove(current).unwrap();
+        legacy.nominal_types.insert(old.into(), symbol);
+        let origin = legacy.provenance.remove(current).unwrap();
+        legacy.provenance.insert(old.into(), origin);
+    }
+    let exports = legacy.exports.get_mut(".").unwrap();
+    let LibrarySymbol::Component { parameters, .. } = exports.get_mut("Panel").unwrap() else {
+        panic!("{exports:?}");
+    };
+    parameters.get_mut("data").unwrap().ty = format!("List<(0: {old_cell}<String>, 1: Int)>?");
+    let tone = parameters.get_mut("tone").unwrap();
+    tone.ty = old_choice.into();
+    tone.default_fingerprint = Some(fingerprint.replace(choice, old_choice));
+    assert!(
+        compare(&legacy, &api).is_empty(),
+        "{:#?}",
+        compare(&legacy, &api)
+    );
+    assert!(
+        compare(&api, &legacy).is_empty(),
+        "{:#?}",
+        compare(&api, &legacy)
+    );
+    assert_eq!(
+        model.declaration(".", "Face"),
+        Some(&api.exports["."]["Face"])
+    );
+}
+
+#[test]
+fn legacy_type_expansion_over_budget_is_still_incomplete() {
     let legacy = LibraryApiSnapshot::from_json(
         r#"{
         "schema_version": 2, "package": "widgets", "provenance": {}, "nominal_types": {},
@@ -537,6 +708,82 @@ export component Cell() { frame }
             message,
         );
     }
+}
+
+#[test]
+fn library_and_editor_interfaces_share_a_transitive_root_and_its_cycle_guard() {
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text("fret.toml", ROOT_EXPORT);
+    fs.insert_text(
+        "src/leaf.fret",
+        r#"@fret(1)
+export component Field(...root: Props<Paint, Typography>) { text_input(value: "", ...root) }
+"#,
+    );
+    let source = r#"@fret(1)
+import "./leaf.fret" as inner
+component First(...root: Props<Paint, Typography>) { inner::Field(...root) }
+component Second(...root: Props<Paint, Typography>) { First(...root) }
+export component Editor(...root: Props<Paint>) { Second(...root) }
+"#;
+    fs.insert_text("src/public.fret", source);
+    let output = compile_package_with_contracts(&fs, "", None, &Default::default());
+    assert!(output.diagnostics.is_empty(), "{:#?}", output.diagnostics);
+    let model = output.public_interface.unwrap();
+    let entry = model.entry(".", "Editor").unwrap();
+    let terminal = entry.forwarded_root.as_ref().unwrap();
+    assert_eq!(terminal.tag, "text_input");
+    assert_eq!(terminal.path, "src/leaf.fret");
+    assert_eq!(terminal.capabilities().collect::<Vec<_>>(), ["Paint"]);
+    let editor = fs.root_prop_interfaces("").unwrap();
+    let (_, start, root) = editor
+        .forwarded_roots()
+        .find(|(file, start, _)| {
+            *file == "src/public.fret"
+                && source[*start as usize..].starts_with("export component Editor")
+        })
+        .unwrap();
+    assert_eq!(root, terminal);
+    assert_eq!(
+        editor
+            .component("src/public.fret", start)
+            .unwrap()
+            .forwarded_root
+            .as_ref(),
+        Some(terminal)
+    );
+    let snapshot = output.library_api_snapshot.unwrap();
+    let LibrarySymbol::Component {
+        forwarded_root_tag,
+        root_capability_mask,
+        ..
+    } = &snapshot.exports["."]["Editor"]
+    else {
+        panic!("{snapshot:?}")
+    };
+    assert_eq!(forwarded_root_tag.as_deref(), Some(terminal.tag.as_str()));
+    assert_eq!(*root_capability_mask, Some(terminal.capability_mask));
+
+    fs.insert_text(
+        "src/public.fret",
+        source.replace("inner::Field(...root)", "Editor(...root)"),
+    );
+    let output = compile_package_with_contracts(&fs, "", None, &Default::default());
+    assert!(
+        output
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "E216")
+    );
+    assert!(output.library_api_snapshot.is_none());
+    let editor = fs.root_prop_interfaces("").unwrap();
+    assert_eq!(
+        editor
+            .forwarded_roots()
+            .map(|(file, _, _)| file)
+            .collect::<Vec<_>>(),
+        ["src/leaf.fret"]
+    );
 }
 
 #[test]

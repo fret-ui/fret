@@ -312,6 +312,18 @@ impl Files {
             .or_else(|| uri.package_id())
     }
 
+    pub(crate) fn source_package(&self, uri: &AssetUri) -> Option<(&PackageManifest, String)> {
+        if let Some((base, file)) = self.disk_location(uri)
+            && let Some(manifest) = self.manifests.get(base)
+        {
+            return Some((manifest, relative_name(file.strip_prefix(base).ok()?)?));
+        }
+        Some((
+            self.builtin_manifests.get(uri.package_id()?)?,
+            uri.rel_path().to_owned(),
+        ))
+    }
+
     pub(crate) fn imported_package(&self, from: &AssetUri, authored: &str) -> Option<&Path> {
         let (name, _) = package_import(authored)?;
         let (base, _) = self.disk_location(from)?;

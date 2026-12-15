@@ -4,7 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CompilerDiagnostic, ResolvedLintConfig, SlotCardinality, SlotContract};
+use crate::{
+    CompilerDiagnostic, PublicType, PublicTypeGraph, ResolvedLintConfig, SlotCardinality,
+    SlotContract,
+};
 
 pub(crate) const VERSION: u32 = 2;
 const INCOMPLETE: &str = "library_snapshot_incomplete: missing or unsupported declaration graph. Regenerate the baseline from its original revision.";
@@ -28,6 +31,9 @@ pub struct LibraryApiSnapshot {
     pub namespaces: BTreeMap<String, BTreeMap<String, LibrarySymbol>>,
     /// Nominal declarations reachable from public signatures, including private definitions.
     pub nominal_types: BTreeMap<String, LibrarySymbol>,
+    /// Structured types indexed by the type IDs in the signatures.
+    #[serde(default, skip_serializing_if = "PublicTypeGraph::is_empty")]
+    pub type_graph: PublicTypeGraph,
     /// Whether at least one public type label exceeded the expansion budget.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated_types: bool,
@@ -204,11 +210,19 @@ pub enum ParameterDirection {
 }
 
 impl LibraryParameter {
-    fn required(&self) -> bool {
-        match self.direction {
-            ParameterDirection::In => !self.has_default,
-            ParameterDirection::Inout => false,
-            ParameterDirection::RequiredInout => true,
+    /// Whether callers must supply this input or a writable channel.
+    #[must_use]
+    pub fn required(&self) -> bool {
+        self.direction.required(self.has_default)
+    }
+}
+
+impl ParameterDirection {
+    pub(crate) fn required(self, has_default: bool) -> bool {
+        match self {
+            Self::In => !has_default,
+            Self::Inout => false,
+            Self::RequiredInout => true,
         }
     }
 }
@@ -243,6 +257,7 @@ pub fn diff_library_api(
         defaults: Vec::new(),
         compared_namespaces: BTreeSet::new(),
         reported_truncation: false,
+        reported_missing_type: false,
     };
     if old.schema_version != VERSION || new.schema_version != VERSION {
         diff.emit("library_breaking_signature", INCOMPLETE.into());
@@ -317,6 +332,7 @@ struct Diff<'a> {
     defaults: Vec<(String, String, String)>,
     compared_namespaces: BTreeSet<(String, String)>,
     reported_truncation: bool,
+    reported_missing_type: bool,
 }
 
 impl Diff<'_> {
@@ -347,41 +363,67 @@ impl Diff<'_> {
     }
 
     fn same_type(&mut self, subject: &str, old: &str, new: &str) -> bool {
-        // Schema v2 snapshots made before the truncation flag used an ellipsis alone.
-        if old.contains("...") || new.contains("...") {
-            if !self.reported_truncation {
-                self.emit("library_breaking_signature", TRUNCATED.into());
-                self.reported_truncation = true;
+        use PublicType::*;
+
+        let mut pending = vec![(old.to_owned(), new.to_owned())];
+        let mut visited = BTreeSet::new();
+        while let Some((old, new)) = pending.pop() {
+            if old.contains("...") || new.contains("...") {
+                // Pre-flag schema v2 snapshots could contain an ellipsis alone.
+                if !self.reported_truncation {
+                    self.emit("library_breaking_signature", TRUNCATED.into());
+                    self.reported_truncation = true;
+                }
+                continue;
             }
-            return true;
-        }
-        // '@' is reserved for nominal atoms in the canonical type grammar.
-        fn parts(label: &str) -> (&str, &str) {
-            label.split_at(
-                label
-                    .find(|ch: char| !ch.is_ascii_digit() && ch != '_')
-                    .unwrap_or(label.len()),
-            )
-        }
-        let mut old = old.split('@');
-        let mut new = new.split('@');
-        if old.next() != new.next() {
-            return false;
-        }
-        loop {
-            match (old.next(), new.next()) {
-                (None, None) => return true,
-                (Some(left), Some(right)) => {
-                    let (a, rest) = parts(left);
-                    let (b, tail) = parts(right);
-                    if rest != tail {
-                        return false;
+            if !visited.insert((old.clone(), new.clone())) {
+                continue;
+            }
+            let (Some(old), Some(new)) = (
+                type_node(&self.old.type_graph, &old),
+                type_node(&self.new.type_graph, &new),
+            ) else {
+                if !self.reported_missing_type {
+                    self.emit("library_breaking_signature", INCOMPLETE.into());
+                    self.reported_missing_type = true;
+                }
+                continue;
+            };
+            match (old.into_owned(), new.into_owned()) {
+                (Atom(a), Atom(b)) if a == b => {}
+                (Parameter(a), Parameter(b)) if a == b => {}
+                (Option(a), Option(b))
+                | (List(a), List(b))
+                | (Secret(a), Secret(b))
+                | (VirtualAdapter(a), VirtualAdapter(b)) => pending.push((a, b)),
+                (Tuple(a), Tuple(b)) if a.len() == b.len() => {
+                    pending.extend(a.into_iter().zip(b).rev());
+                }
+                (Record(a), Record(b)) if a.len() == b.len() => {
+                    for ((left, ty), (right, new_ty)) in a.into_iter().zip(b).rev() {
+                        if left != right {
+                            return false;
+                        }
+                        pending.push((ty, new_ty));
                     }
-                    self.correlate(subject, &format!("@{a}"), &format!("@{b}"));
+                }
+                (
+                    Nominal {
+                        declaration: a,
+                        arguments: left,
+                    },
+                    Nominal {
+                        declaration: b,
+                        arguments: right,
+                    },
+                ) if left.len() == right.len() => {
+                    self.correlate(subject, &a, &b);
+                    pending.extend(left.into_iter().zip(right).rev());
                 }
                 _ => return false,
             }
         }
+        true
     }
 
     fn same_enum_default(&self, old: &str, new: &str) -> bool {
@@ -722,16 +764,22 @@ impl Diff<'_> {
     ) {
         use ParameterDirection::*;
 
-        let widened = allow_widening
-            && old.direction == In
-            && new.direction == In
-            && !old.ty.ends_with('?')
-            && new.ty.ends_with('?');
-        let candidate = if widened {
-            new.ty.trim_end_matches('?')
+        let widened = if allow_widening && old.direction == In && new.direction == In {
+            match (
+                type_node(&self.old.type_graph, &old.ty).as_deref(),
+                type_node(&self.new.type_graph, &new.ty).as_deref(),
+            ) {
+                (Some(old), Some(PublicType::Option(inner)))
+                    if !matches!(old, PublicType::Option(_)) =>
+                {
+                    Some(inner.clone())
+                }
+                _ => None,
+            }
         } else {
-            &new.ty
+            None
         };
+        let candidate = widened.as_deref().unwrap_or(&new.ty);
         let change = if !self.same_type(&format!("{subject} {parameter}"), &old.ty, candidate) {
             "changed type"
         } else if matches!(
@@ -931,4 +979,100 @@ impl Member for Vec<EventField> {
                 a.name == b.name && diff.same_type(&format!("{subject} payload {i}"), &a.ty, &b.ty)
             })
     }
+}
+
+fn type_node<'a>(graph: &'a PublicTypeGraph, id: &str) -> Option<std::borrow::Cow<'a, PublicType>> {
+    use std::borrow::Cow;
+
+    graph
+        .get(id)
+        .map(Cow::Borrowed)
+        .or_else(|| legacy_type(id).map(Cow::Owned))
+}
+
+// Schema v2 initially stored type expressions inline. Decode one level at a time
+// so old snapshots use the same comparison and nominal correspondence as new ones.
+fn legacy_type(label: &str) -> Option<PublicType> {
+    use PublicType::*;
+
+    if label.starts_with('~') {
+        return None;
+    }
+    if matches!(label, "?" | "null?") {
+        return Some(Atom("null".into()));
+    }
+    if let Some(inner) = label.strip_suffix('?') {
+        return Some(Option(inner.to_owned()));
+    }
+    let shape = |open, close| label.strip_prefix(open)?.strip_suffix(close);
+    if let Some(inner) = shape("List<", ">") {
+        Some(List(inner.to_owned()))
+    } else if let Some(inner) = shape("Secret<", ">") {
+        Some(Secret(inner.to_owned()))
+    } else if let Some(inner) = shape("VirtualAdapter<", ">") {
+        Some(VirtualAdapter(inner.to_owned()))
+    } else if let Some(inner) = shape("(", ")") {
+        Some(Tuple(
+            legacy_fields(inner)
+                .map(|field| {
+                    // The old tuple writer included numeric field names.
+                    field
+                        .split_once(": ")
+                        .filter(|(name, _)| name.bytes().all(|b| b.is_ascii_digit()))
+                        .map_or(field, |(_, ty)| ty)
+                        .to_owned()
+                })
+                .collect(),
+        ))
+    } else if let Some(inner) = shape("{", "}") {
+        Some(Record(
+            legacy_fields(inner)
+                .map(|field| {
+                    let (name, ty) = field.split_once(": ")?;
+                    Some((name.to_owned(), ty.to_owned()))
+                })
+                .collect::<std::option::Option<_>>()?,
+        ))
+    } else if label.starts_with('@') {
+        let (id, arguments) = match label.split_once('<') {
+            Some((id, args)) => (
+                id,
+                legacy_fields(args.strip_suffix('>')?)
+                    .map(str::to_owned)
+                    .collect(),
+            ),
+            None => (label, Vec::new()),
+        };
+        Some(Nominal {
+            declaration: id.to_owned(),
+            arguments,
+        })
+    } else if let Some(position) = label.strip_prefix('#') {
+        position.parse().ok().map(Parameter)
+    } else {
+        Some(Atom(label.to_owned()))
+    }
+}
+
+fn legacy_fields(source: &str) -> impl Iterator<Item = &str> {
+    let mut remaining = source;
+    std::iter::from_fn(move || {
+        if remaining.is_empty() {
+            return None;
+        }
+        let mut depth = 0usize;
+        for (index, ch) in remaining.char_indices() {
+            match ch {
+                '(' | '<' | '{' => depth += 1,
+                ')' | '>' | '}' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => {
+                    let (field, tail) = remaining.split_at(index);
+                    remaining = tail.trim_start_matches(',').trim_start();
+                    return Some(field);
+                }
+                _ => {}
+            }
+        }
+        Some(std::mem::take(&mut remaining))
+    })
 }

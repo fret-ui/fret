@@ -6,14 +6,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use fret_syntax::ast::{self, AstNode, Expr, ParamMode};
 use fret_syntax::{BuiltinDirective, SyntaxKind as K, SyntaxNode};
 
+use super::nodes::RootController;
 use crate::linker::{BindingValue, LinkedProgram};
-use crate::{CompilerDiagnostic, ComponentContracts, PackageRole, SlotContract, SlotField};
+use crate::{
+    CompilerDiagnostic, ComponentContracts, ForwardedRoot, PackageRole, SlotContract, SlotField,
+};
 
 mod channels;
 mod handles;
 mod host_slots;
-pub(crate) use host_slots::entry_contracts;
-pub(super) use host_slots::entry_parameter_required;
+pub(crate) use host_slots::entry_host_slots;
 #[path = "lints/mod.rs"]
 pub(super) mod lints;
 use handles::{check_handles, lacks_portal_host};
@@ -44,6 +46,7 @@ const NATIVE_PART_CAPS: u8 = CAP_PAINT | CAP_TYPOGRAPHY | CAP_MOTION;
 pub(crate) struct Structure {
     pub(crate) entries: BTreeMap<Site, Vec<String>>,
     pub(crate) public_entries: BTreeSet<String>,
+    pub(super) root_entry_names: BTreeMap<Site, Vec<String>>,
     pub(crate) row_template_entries: BTreeMap<Site, Vec<String>>,
     pub(crate) row_templates: Vec<(usize, String, String)>,
     pub(crate) internal_row_entries: BTreeSet<String>,
@@ -54,6 +57,7 @@ pub(crate) struct Structure {
     slot_constraints: BTreeMap<Site, Slots>,
     pub(crate) overrides: Vec<Override>,
     pub(super) verified_roots: BTreeMap<Site, ast::Node>,
+    pub(super) resolved_roots: BTreeMap<Site, ResolvedRoot>,
     pub(super) single_flow_roots: BTreeSet<Site>,
     pub(super) delegated_only: BTreeSet<Site>,
     pub(super) component_order: Vec<Site>,
@@ -72,6 +76,33 @@ impl Structure {
                 .get(name)?
                 .contract(name, fields),
         )
+    }
+
+    pub(crate) fn root_spreads<'a>(
+        &'a self,
+        program: &'a LinkedProgram,
+    ) -> impl Iterator<Item = (Site, ForwardedRoot)> + 'a {
+        self.resolved_roots
+            .iter()
+            .filter_map(|(&site, root)| Some((site, root.forwarded(program)?)))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct ResolvedRoot {
+    pub(super) module: usize,
+    pub(super) tag: String,
+    pub(super) controller: Option<RootController>,
+    caps: Option<u8>,
+}
+
+impl ResolvedRoot {
+    pub(super) fn forwarded(&self, program: &LinkedProgram) -> Option<ForwardedRoot> {
+        Some(ForwardedRoot {
+            path: program.modules.get(self.module)?.path.clone(),
+            tag: self.tag.clone(),
+            capability_mask: self.caps?,
+        })
     }
 }
 
@@ -1496,6 +1527,7 @@ pub(crate) fn check_structure(
         });
     let mut entries = BTreeMap::<_, Vec<_>>::new();
     let mut public_entries = BTreeSet::new();
+    let mut root_entry_names = BTreeMap::<_, Vec<_>>::new();
     let mut row_template_entries = BTreeMap::<Site, Vec<String>>::new();
     let mut row_templates = Vec::new();
     let mut internal_row_entries = BTreeSet::new();
@@ -1523,6 +1555,12 @@ pub(crate) fn check_structure(
                     continue;
                 }
                 let site = (symbol.module, symbol.node.range().start);
+                if Some(module) == package.entry {
+                    let names = root_entry_names.entry(site).or_default();
+                    if !names.iter().any(|existing| existing == name) {
+                        names.push(name.to_owned());
+                    }
+                }
                 if *mount_names.entry(name.to_owned()).or_insert(site) == site {
                     public_entries.insert(name.to_owned());
                 }
@@ -1651,6 +1689,12 @@ pub(crate) fn check_structure(
     let mut verified_roots = BTreeMap::new();
     let mut delegated = BTreeSet::new();
     let mut standalone = row_template_targets;
+    standalone.extend(entries.iter().filter_map(|(&site, names)| {
+        names
+            .iter()
+            .any(|name| public_entries.contains(name))
+            .then_some(site)
+    }));
     // Find helpers whose only use is as another component's controller root.
     // The controller itself is resolved while checking each call.
     for &site in ordered.iter().rev() {
@@ -1692,6 +1736,40 @@ pub(crate) fn check_structure(
     let mut component_contracts = ComponentContracts::new();
     let mut slot_constraints = BTreeMap::new();
     let mut single_flow_roots = BTreeSet::new();
+    let mut resolved_roots = BTreeMap::<Site, ResolvedRoot>::new();
+    // The topological order excludes cycles and puts callees before callers.
+    for &site in &ordered {
+        let (Some(component), Some(root), Some(definition)) = (
+            components.get(&site),
+            verified_roots.get(&site),
+            definitions.get(&site),
+        ) else {
+            continue;
+        };
+        let source = source_at(program, site);
+        let controller = super::catalog::root_controller(program, catalogs, site.0, definition);
+        if let Some(callee) = source.component(root) {
+            if let Some(terminal) = resolved_roots.get(&callee) {
+                let mut forwarded = terminal.clone();
+                forwarded.caps = forwarded
+                    .caps
+                    .zip(component.root_caps)
+                    .map(|(inner, outer)| inner & outer);
+                forwarded.controller = forwarded.controller.or(controller);
+                resolved_roots.insert(site, forwarded);
+            }
+        } else if let Some(tag) = root.name() {
+            resolved_roots.insert(
+                site,
+                ResolvedRoot {
+                    module: site.0,
+                    tag: name(tag),
+                    controller,
+                    caps: component.root_caps,
+                },
+            );
+        }
+    }
     if collect_contracts {
         for ((module, start), component) in components {
             if component.roots == Cardinality::ONE {
@@ -1716,6 +1794,7 @@ pub(crate) fn check_structure(
     Structure {
         entries,
         public_entries,
+        root_entry_names,
         row_template_entries,
         row_templates,
         internal_row_entries,
@@ -1726,6 +1805,7 @@ pub(crate) fn check_structure(
         slot_constraints,
         overrides,
         verified_roots,
+        resolved_roots,
         single_flow_roots,
         delegated_only: delegated.difference(&standalone).copied().collect(),
         component_order: ordered,

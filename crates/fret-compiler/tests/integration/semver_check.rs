@@ -1,7 +1,8 @@
 use crate::support::{Bundle, compile};
 use fret_compiler::semver_check::{AbiSnapshot, HostSlotPresence, diff_app_abi};
 use fret_compiler::{
-    CompilerDiagnostic, MemoryPackageFs, ResolvedLintConfig, Severity, blake3_64, parse_manifest,
+    CompilerDiagnostic, LibrarySymbol, MemoryPackageFs, ParameterDirection, ResolvedLintConfig,
+    Severity, blake3_64, compile_package_with_contracts, diff_library_api, parse_manifest,
 };
 use fret_loader::{
     BundleRole, ENTRY_PORT_FLAG_INOUT, ENTRY_PORT_FLAG_REQUIRED, EntryPortKind,
@@ -572,6 +573,143 @@ fn subpath_entries_and_reexport_aliases_record_parameter_requiredness() {
                 .contains(&format!("`{name}` now requires parameter `title`"))
         );
     }
+}
+
+#[test]
+fn a_subpath_alias_keeps_its_own_contract_when_a_root_mount_has_the_same_name() {
+    let compile = |role: &str, default: &str| {
+        let mut fs = MemoryPackageFs::new();
+        fs.insert_text(
+            MANIFEST_PATH,
+            format!(
+                "{}\n'./panels' = 'src/panels.fret'\n",
+                MANIFEST.replace("\"app\"", role)
+            ),
+        );
+        fs.insert_text(
+            "dashboard/src/dashboard.fret",
+            "@fret(1)\nexport component Sidebar() { frame }\n",
+        );
+        fs.insert_text(
+            "dashboard/src/panels.fret",
+            "@fret(1)\nexport { Panel as Sidebar } from \"./panel.fret\"\n",
+        );
+        fs.insert_text("dashboard/src/panel.fret", format!(
+            "@fret(1)\nexport component Panel(label: String{default}, inout value: Bool = false, inout! writer: Bool) {{\n    out active: Bool = value\n    event activated(value: Bool)\n    text(label)\n}}\n"
+        ));
+        let output = compile_package_with_contracts(&fs, ROOT, None, &Default::default());
+        assert!(output.diagnostics.is_empty(), "{:#?}", output.diagnostics);
+        output
+    };
+    let old_app = compile("'app'", " = \"Inspector\"");
+    let old_library = compile("'library'", " = \"Inspector\"");
+    let app_interface = old_app.public_interface.as_ref().unwrap();
+    let library_interface = old_library.public_interface.as_ref().unwrap();
+    let entry = app_interface.entry("./panels", "Sidebar").unwrap();
+    assert_eq!(
+        entry,
+        library_interface.entry("./panels", "Sidebar").unwrap()
+    );
+    assert!(
+        app_interface
+            .entry(".", "Sidebar")
+            .unwrap()
+            .parameters
+            .is_empty()
+    );
+    assert_eq!(
+        entry.parameters["value"].direction,
+        ParameterDirection::Inout
+    );
+    assert!(!entry.parameters["value"].required());
+    assert_eq!(
+        entry.parameters["writer"].direction,
+        ParameterDirection::RequiredInout
+    );
+    assert!(entry.parameters["writer"].required());
+    assert_eq!(entry.outputs["active"], "Bool");
+    assert_eq!(entry.events["activated"][0].ty, "Bool");
+    let old_api = old_library.library_api_snapshot.unwrap();
+    let LibrarySymbol::Component { parameters, .. } = &old_api.exports["./panels"]["Sidebar"]
+    else {
+        panic!("{old_api:?}")
+    };
+    assert_eq!(parameters, &entry.parameters);
+
+    let diagnostics = diff_app_abi(
+        &old_app.abi_snapshot.unwrap(),
+        &compile("'app'", "").abi_snapshot.unwrap(),
+        &ResolvedLintConfig::default(),
+        MANIFEST_PATH,
+    );
+    let [diagnostic] = diagnostics.as_slice() else {
+        panic!("{diagnostics:#?}")
+    };
+    assert_eq!(diagnostic.code, "app_breaking_entry_param_required");
+    assert!(
+        diagnostic
+            .message
+            .contains("`./panels` entry `Sidebar` now requires parameter `label`")
+    );
+    let diagnostics = diff_library_api(
+        &old_api,
+        &compile("'library'", "").library_api_snapshot.unwrap(),
+        &ResolvedLintConfig::default(),
+        MANIFEST_PATH,
+    );
+    let [diagnostic] = diagnostics.as_slice() else {
+        panic!("{diagnostics:#?}")
+    };
+    assert_eq!(diagnostic.code, "library_breaking_signature");
+    assert!(
+        diagnostic
+            .message
+            .contains("`./panels` export `Sidebar` parameter `label` lost its default")
+    );
+}
+
+#[test]
+fn reflecting_generic_facades_keeps_signature_only_dags_out_of_the_app() {
+    let compile = |source: &str| {
+        let mut fs = MemoryPackageFs::new();
+        fs.insert_text(MANIFEST_PATH, MANIFEST);
+        fs.insert_text("dashboard/src/dashboard.fret", source);
+        let output = compile_package_with_contracts(&fs, ROOT, None, &Default::default());
+        assert!(output.diagnostics.is_empty(), "{:#?}", output.diagnostics);
+        output
+    };
+    let source = r#"@fret(1)
+fn fallback<T>(value: T) -> T = value
+export component Main() { frame }
+export component Generic<T>(first: T, second: T = fallback(first)) { frame }
+"#;
+    let public = compile(source);
+    let private = compile(&source.replace("export component Generic", "component Generic"));
+    let model = public.public_interface.as_ref().unwrap();
+    let entry = model.entry(".", "Generic").unwrap();
+    assert_eq!(entry.type_parameters, 1);
+    assert_eq!(entry.parameters["second"].ty, "#0");
+    assert!(
+        entry.parameters["second"]
+            .default_fingerprint
+            .as_ref()
+            .unwrap()
+            .ends_with("-expression-only")
+    );
+    let read = |output: &fret_compiler::CompileOutput| {
+        let snapshot = output.abi_snapshot.as_ref().unwrap();
+        let bundle = Bundle::verify(
+            output.fretb.as_deref().unwrap(),
+            BundleRole::App,
+            Some(snapshot.host_schema_hash),
+        );
+        bundle
+            .require_section(SectionKind::HostBusBindings)
+            .to_vec()
+    };
+    assert_eq!(read(&public), read(&private));
+    assert_eq!(public.asset_paths, private.asset_paths);
+    assert_eq!(public.fretb, private.fretb);
 }
 
 #[test]

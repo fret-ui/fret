@@ -13,6 +13,25 @@ pub(super) enum PropertyInput<'a> {
     Actual(&'a ast::Actual, Option<ast::Expr>),
 }
 
+pub(super) fn root_controller(
+    program: &LinkedProgram,
+    catalogs: &PackageCatalogs,
+    module: usize,
+    component: &ast::Component,
+) -> Option<RootController> {
+    let declared = RootController::declared(component)?;
+    if !matches!(declared, RootController::Host(_)) {
+        return Some(declared);
+    }
+    let controller = component.wraps()?.controller()?;
+    let range = controller.syntax().range();
+    let package = program.modules.get(module)?.package;
+    Some(catalogs.resolve(package, &name(&controller)).map_or(
+        RootController::Host(Some((module, range.start, range.end))),
+        RootController::Catalog,
+    ))
+}
+
 impl Checker<'_> {
     pub(super) fn catalog_control(&self, module: usize, tag: &str) -> Option<ControlId> {
         self.catalogs
@@ -24,17 +43,7 @@ impl Checker<'_> {
         module: usize,
         component: &ast::Component,
     ) -> Option<RootController> {
-        let declared = RootController::declared(component)?;
-        if !matches!(declared, RootController::Host(_)) {
-            return Some(declared);
-        }
-        let controller = component.wraps()?.controller()?;
-        let range = controller.syntax().range();
-        let package = self.program.modules.get(module)?.package;
-        Some(self.catalogs.resolve(package, &name(&controller)).map_or(
-            RootController::Host(Some((module, range.start, range.end))),
-            RootController::Catalog,
-        ))
+        root_controller(self.program, self.catalogs, module, component)
     }
 
     pub(super) fn catalog_property(

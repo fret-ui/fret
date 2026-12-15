@@ -92,8 +92,14 @@ keyframes unused_frames { to { opacity: 0.5 } }
             }));
             assert!(checked.checked.resources.assets.is_empty());
         }
-        emit::encode(&program, checked.checked, manifest, &options)
-            .map_err(|_| "failed to encode checked App")
+        emit::encode(
+            &program,
+            checked.checked,
+            checked.public_interface.as_ref(),
+            manifest,
+            &options,
+        )
+        .map_err(|_| "failed to encode checked App")
     };
     let original = encode(false)?;
     let projected = encode(true)?;

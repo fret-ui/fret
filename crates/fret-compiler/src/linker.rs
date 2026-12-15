@@ -437,7 +437,29 @@ pub(crate) fn link(
     link_with_hash(fs, package_root, workspace, blake3_64)
 }
 
+/// Keeps the recovered source scopes available for editor-only structural queries.
+pub(crate) fn link_for_editor(fs: &dyn PackageFs, package_root: &str) -> Option<LinkedProgram> {
+    link_program(fs, package_root, None, blake3_64).program
+}
+
 fn link_with_hash(
+    fs: &dyn PackageFs,
+    package_root: &str,
+    workspace: Option<&WorkspaceManifest>,
+    hash: fn(&[u8]) -> u64,
+) -> LinkOutput {
+    let mut output = link_program(fs, package_root, workspace, hash);
+    if output
+        .diagnostics
+        .iter()
+        .any(|diag| diag.severity == Severity::Error)
+    {
+        output.program = None;
+    }
+    output
+}
+
+fn link_program(
     fs: &dyn PackageFs,
     package_root: &str,
     workspace: Option<&WorkspaceManifest>,
@@ -466,13 +488,9 @@ fn link_with_hash(
             linker.check_collisions(hash);
         }
     }
-    let failed = linker
-        .diagnostics
-        .iter()
-        .any(|diag| diag.severity == Severity::Error);
     linker.program.dependencies = linker.dependencies;
     LinkOutput {
-        program: (!failed).then_some(linker.program),
+        program: Some(linker.program),
         diagnostics: linker.diagnostics,
     }
 }

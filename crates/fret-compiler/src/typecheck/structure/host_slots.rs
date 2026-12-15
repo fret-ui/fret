@@ -6,28 +6,19 @@ use fret_syntax::{
     SyntaxKind as K, SyntaxNode,
     ast::{self, AstNode},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 type Attachments = BTreeMap<String, HostSlotPresence>;
 type Fills = BTreeMap<String, Attachments>;
 
-#[derive(Default)]
-pub(crate) struct EntryContracts {
-    pub(crate) names: BTreeSet<String>,
-    pub(crate) parameters: BTreeMap<(String, String), bool>,
-    pub(crate) host_slots: BTreeMap<(String, String), HostSlotPresence>,
-}
-
-pub(in crate::typecheck) fn entry_parameter_required(param: &ast::Param) -> bool {
-    match param.mode() {
-        ast::ParamMode::Input => param.default_value().is_none(),
-        ast::ParamMode::RequiredInout => true,
-        ast::ParamMode::Inout | ast::ParamMode::RootProps => false,
+pub(crate) fn entry_host_slots(
+    checked: &Checked,
+    interface: &crate::PublicInterfaceModel,
+) -> BTreeMap<(String, String), HostSlotPresence> {
+    let mut result = BTreeMap::new();
+    if checked.host_slot_nodes.is_empty() {
+        return result;
     }
-}
-
-pub(crate) fn entry_contracts(checked: &Checked) -> EntryContracts {
-    let mut result = EntryContracts::default();
     let mut collector = Collector {
         checked,
         templates: BTreeMap::new(),
@@ -36,36 +27,17 @@ pub(crate) fn entry_contracts(checked: &Checked) -> EntryContracts {
         let names = owner
             .entry_names
             .iter()
-            .filter(|name| checked.structure.public_entries.contains(*name));
+            .filter(|name| interface.mounts.contains_key(*name));
         let mut attachments = None;
-        let mut parameters = None;
         for entry in names {
-            result.names.insert(entry.clone());
-            let parameters = parameters.get_or_insert_with(|| {
-                ast::child::<ast::CompParams>(&owner.node)
+            let Ok(id) = u16::try_from(id) else { break };
+            let attachments =
+                attachments.get_or_insert_with(|| collector.template(id, Fills::new()));
+            result.extend(
+                attachments
                     .iter()
-                    .flat_map(ast::CompParams::parameters)
-                    .filter(|param| param.mode() != ast::ParamMode::RootProps)
-                    .filter_map(|param| {
-                        Some((super::name(param.name()?), entry_parameter_required(&param)))
-                    })
-                    .collect::<Vec<_>>()
-            });
-            result.parameters.extend(
-                parameters
-                    .iter()
-                    .map(|(name, required)| ((entry.clone(), name.clone()), *required)),
+                    .map(|(key, &presence)| ((entry.clone(), key.clone()), presence)),
             );
-            if !checked.host_slot_nodes.is_empty() {
-                let Ok(id) = u16::try_from(id) else { break };
-                let attachments =
-                    attachments.get_or_insert_with(|| collector.template(id, Fills::new()));
-                result.host_slots.extend(
-                    attachments
-                        .iter()
-                        .map(|(key, &presence)| ((entry.clone(), key.clone()), presence)),
-                );
-            }
         }
     }
     result

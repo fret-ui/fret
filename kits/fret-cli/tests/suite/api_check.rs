@@ -38,6 +38,64 @@ fn json_output(output: Output, success: bool) -> Value {
 }
 
 #[test]
+fn api_check_round_trips_deep_types_in_a_json_baseline() {
+    use std::fmt::Write as _;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let package = root.join("widgets");
+    library(&package, BASE_FIELDS, "{ text(\"Default\") }");
+    let facade = package.join("src/index.fret");
+    let mut source =
+        "@fret(1)\nstruct Cell<T> { value: T }\ntype Pair0 = (Cell<String>, Int)\n".to_owned();
+    for depth in 1..=15 {
+        let inner = depth - 1;
+        writeln!(source, "type Pair{depth} = (Pair{inner}, Pair{inner})").unwrap();
+    }
+    source.push_str("export component Panel(data: List<Pair15>?) { frame }\n");
+    fs::write(&facade, &source).unwrap();
+    let output = fret("api-check", root)
+        .args([
+            "widgets",
+            "--write-baseline",
+            "baseline.json",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(json_output(output, true), json!([]));
+    let json = fs::read_to_string(root.join("baseline.json")).unwrap();
+    let snapshot = fret_tooling::project::LibraryApiSnapshot::from_json(&json).unwrap();
+    let json_again = serde_json::to_string(&snapshot).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&json).unwrap(),
+        serde_json::from_str::<Value>(&json_again).unwrap()
+    );
+    assert!(snapshot.type_graph.get("String").is_some());
+
+    let check = || {
+        fret("api-check", root)
+            .args(["widgets", "--baseline", "baseline.json", "--format", "json"])
+            .output()
+            .unwrap()
+    };
+    assert_eq!(json_output(check(), true), json!([]));
+    fs::write(&facade, source.replace("Cell<String>", "Cell<Bool>")).unwrap();
+    let diagnostics = json_output(check(), false);
+    let [diagnostic] = diagnostics.as_array().unwrap().as_slice() else {
+        panic!("{diagnostics:?}");
+    };
+    assert_eq!(diagnostic["code"], "library_breaking_signature");
+    assert!(
+        diagnostic["message"]
+            .as_str()
+            .unwrap()
+            .contains("parameter `data` changed type")
+    );
+}
+
+#[test]
 fn library_source_gate_and_frozen_consumer_agree_on_slot_evolution() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

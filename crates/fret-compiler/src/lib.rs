@@ -10,6 +10,7 @@ mod json;
 mod library_api;
 pub mod manifest;
 mod material;
+mod public_interface;
 
 pub use diagnostics::{
     BUILTIN_LINT_RULES, CompilerDiagnostic, LintGroup, LintLevel, LintRuleSpec, LintSetting,
@@ -37,6 +38,9 @@ pub use manifest::{
 pub use material::{
     MaterialAbi, MaterialShaderParam, MaterialShaderParamType, MaterialShaderRef,
     MaterialShaderSite,
+};
+pub use public_interface::{
+    ForwardedRoot, PublicEntryInterface, PublicInterfaceModel, PublicType, PublicTypeGraph,
 };
 
 /// Parses a `.fret` source module via `fret-syntax` and converts syntax diagnostics into
@@ -287,6 +291,8 @@ pub struct CompileOutput {
     pub abi_snapshot: Option<AbiSnapshot>,
     /// Public source API of a successfully checked library for `fret api-check`.
     pub library_api_snapshot: Option<LibraryApiSnapshot>,
+    /// Checked public package bindings, component ports and their types.
+    pub public_interface: Option<PublicInterfaceModel>,
     /// Resolved source contracts, populated by [`compile_package_with_contracts`].
     pub component_contracts: ComponentContracts,
     /// Resolved module identities and imports, populated by [`compile_package_with_contracts`].
@@ -572,15 +578,25 @@ fn compile_package_inner(
     checked.checked.admission.font_atlas_bytes = font_bytes;
     checked.checked.admission.texture_atlas_bytes = texture_bytes;
     output.component_contracts = checked.component_contracts;
+    output.public_interface = checked.public_interface;
     output.asset_paths = checked.checked.resources.asset_paths(&program);
     output.material_shaders = std::mem::take(&mut checked.checked.material_shaders)
         .into_values()
         .collect();
     if root.manifest.role == PackageRole::Library {
-        output.library_api_snapshot = checked.library_api_snapshot;
+        output.library_api_snapshot = output
+            .public_interface
+            .as_ref()
+            .map(PublicInterfaceModel::library_snapshot);
         return output;
     }
-    match emit::encode(&program, checked.checked, &root.manifest, opts) {
+    match emit::encode(
+        &program,
+        checked.checked,
+        output.public_interface.as_ref(),
+        &root.manifest,
+        opts,
+    ) {
         Ok(artifacts) => {
             if !artifacts.mod_near_quota.is_empty() {
                 output.diagnostics.extend(CompilerDiagnostic::from_lint(
