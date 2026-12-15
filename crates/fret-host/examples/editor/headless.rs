@@ -1028,12 +1028,17 @@ mod tests {
 
                 let mount = editor.app.workspace.inspector.skin_mount();
                 let [hue, alpha] = ["hue_track", "alpha_track"].map(|part| {
-                    mount.live_nodes().find_map(|node| {
-                        if mount.part(node) == Some(part) && scene.tree.eligibility(node).is_painted() {
-                            return scene.tree.visual_bounds(node);
-                        }
-                        None
-                    }).unwrap()
+                    mount
+                        .live_nodes()
+                        .find_map(|node| {
+                            if mount.part(node) == Some(part)
+                                && scene.tree.eligibility(node).is_painted()
+                            {
+                                return scene.tree.visual_bounds(node);
+                            }
+                            None
+                        })
+                        .unwrap()
                 });
                 let pixels = gpu.pixels()?;
                 let pixel = |bounds: Rect, u: f32, v: f32| {

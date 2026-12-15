@@ -240,7 +240,9 @@ component InspectorFieldEditor(field: InspectorField) {
 
     col(w: 1fr, gap: $StudioTokens.space.xs) {
         let uint_text = field.uint_value == null ? "" : f"{field.uint_value ?? 0u64}"
-        let editor_value: InspectorValue = field.kind == "uint" && !field.status.mixed ? .Text(uint_text) : field.value
+        let editor_value: InspectorValue = field.kind == "uint" && !field.status.mixed ? .Text(
+            uint_text,
+        ) : field.value
         match editor_value {
             .Number(value) => {
                 ScrubField(

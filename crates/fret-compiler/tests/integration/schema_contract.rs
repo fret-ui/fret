@@ -64,6 +64,80 @@ fn constants(output: &CompileOutput) -> Vec<(u16, u64)> {
         .collect()
 }
 
+fn composite_slot_constants(output: &CompileOutput) -> Vec<(u16, u64)> {
+    let bundle = bundle(output);
+    let consts = constants(output);
+    let dag_sec = SafeBytes(bundle.require_section(SectionKind::FlatExprDag));
+    let dag_count = dag_sec.u32_le(0).unwrap() as usize;
+    assert!(dag_count > 0);
+    let desc = 16 + (dag_count - 1) * 16;
+    let op_off = dag_sec.u32_le(desc).unwrap() as usize;
+    let op_len = dag_sec.u16_le(desc + 4).unwrap() as usize;
+    let const_base = dag_sec.u32_le(desc + 12).unwrap() as usize;
+    let ops_base = 16 + dag_count * 16 + op_off * 8;
+    let ops: Vec<(u8, u8, [u16; 3])> = (0..op_len)
+        .map(|i| {
+            let o = ops_base + i * 8;
+            (
+                dag_sec.u8_at(o).unwrap(),
+                dag_sec.u8_at(o + 1).unwrap(),
+                [
+                    dag_sec.u16_le(o + 2).unwrap(),
+                    dag_sec.u16_le(o + 4).unwrap(),
+                    dag_sec.u16_le(o + 6).unwrap(),
+                ],
+            )
+        })
+        .collect();
+    let reg_const = |reg: usize| -> (u16, u64) {
+        let (code, _, args) = ops[reg];
+        assert!(
+            matches!(
+                code,
+                fret_loader::OP_CONST_SCALAR | fret_loader::OP_CONST_COLOR
+            ),
+            "expected constant op at r{reg}, got opcode {code}"
+        );
+        consts[const_base + usize::from(args[0])]
+    };
+    let mut comp_reg = ops
+        .iter()
+        .rposition(|&(code, _, _)| code == fret_loader::OP_MAKE_COMPOSITE)
+        .expect("expected OP_MAKE_COMPOSITE in DAG");
+    let mut pairs = Vec::new();
+    loop {
+        let (code, flags, [a, b, c]) = ops[comp_reg];
+        assert_eq!(code, fret_loader::OP_MAKE_COMPOSITE);
+        match flags & 7 {
+            0b000 => break,
+            0b010 => {
+                pairs.push((c, reg_const(usize::from(b))));
+                break;
+            }
+            0b110 => {
+                pairs.push((0, reg_const(usize::from(b))));
+                pairs.push((1, reg_const(usize::from(c))));
+                break;
+            }
+            0b011 => {
+                pairs.push((c, reg_const(usize::from(b))));
+                comp_reg = usize::from(a);
+            }
+            other => panic!("unexpected OP_MAKE_COMPOSITE reg flags {other:#b}"),
+        }
+    }
+    let len = pairs
+        .iter()
+        .map(|&(slot, _)| usize::from(slot) + 1)
+        .max()
+        .unwrap_or(0);
+    let mut slots = vec![(0u16, 0u64); len];
+    for (slot, val) in pairs {
+        slots[usize::from(slot)] = val;
+    }
+    slots
+}
+
 fn length(unit: u32, value: f32) -> (u16, u64) {
     (
         TY_LENGTH_ID,
@@ -137,8 +211,9 @@ fn inset_literals_use_four_slots_with_aliases_and_zero_defaults() {
     let mut expected = [length(LEN_TAG_PX, 0.0); 4];
     expected[TOP] = length(LEN_TAG_DP, 8.0);
     for name in ["pad", "padding", "margin", "inset", "hit_slop"] {
-        assert!(
-            constants(&property(name, "{ top: 8dp }")).ends_with(&expected),
+        assert_eq!(
+            composite_slot_constants(&property(name, "{ top: 8dp }")),
+            expected,
             "{name}"
         );
         assert!(
@@ -149,16 +224,19 @@ fn inset_literals_use_four_slots_with_aliases_and_zero_defaults() {
     expected[BOTTOM] = length(LEN_TAG_DP, 2.0);
     expected[END] = length(LEN_TAG_DP, 3.0);
     expected[START] = length(LEN_TAG_DP, 4.0);
-    assert!(
-        constants(&property(
+    assert_eq!(
+        composite_slot_constants(&property(
             "inset",
             "{ y: 2dp, right: 3dp, top: 8dp, left: 4dp }"
-        ))
-        .ends_with(&expected)
+        )),
+        expected
     );
     expected[START] = expected[END];
     expected[TOP] = expected[BOTTOM];
-    assert!(constants(&property("inset", "{ y: 2dp, x: 3dp }")).ends_with(&expected));
+    assert_eq!(
+        composite_slot_constants(&property("inset", "{ y: 2dp, x: 3dp }")),
+        expected
+    );
     reject(
         "export component App() { row(inset: { center: 1dp }) }",
         "E205",
@@ -173,18 +251,21 @@ fn shadow_split_and_border_literals_emit_canonical_slots() {
     shadow[text_shadow_record::X_4] = length(LEN_TAG_DP, 1.0);
     shadow[text_shadow_record::Y_4] = length(LEN_TAG_DP, 2.0);
     for offsets in ["x: 1dp, y: 2dp", "offset_y: 2dp, offset_x: 1dp"] {
-        assert!(
-            constants(&property(
+        assert_eq!(
+            composite_slot_constants(&property(
                 "text_shadow",
                 &format!("{{ color: #000, {offsets} }}")
-            ))
-            .ends_with(&shadow)
+            )),
+            shadow
         );
     }
     let mut split = [length(LEN_TAG_PX, 0.0); split_scope_record::CANONICAL_LEN];
     split[split_scope_record::MAX_SPLIT] = length(LEN_TAG_PX, f32::MAX);
     split[split_scope_record::RATIO] = (TY_RATIO_ID, 0.25_f64.to_bits());
-    assert!(constants(&property("split_scope", "{ ratio: 25% }")).ends_with(&split));
+    assert_eq!(
+        composite_slot_constants(&property("split_scope", "{ ratio: 25% }")),
+        split
+    );
     split[split_scope_record::MIN_SPLIT] = length(LEN_TAG_DP, 2.0);
     split[split_scope_record::MAX_SPLIT] = length(LEN_TAG_DP, 90.0);
     split[split_scope_record::MIN_FIELD] = length(LEN_TAG_DP, 5.0);
@@ -193,7 +274,10 @@ fn shadow_split_and_border_literals_emit_canonical_slots() {
         "{ min: 2dp, max: 90dp, min_field: 5dp, leaf_min: 6dp, ratio: 25% }",
         "{ max_split: 90dp, ratio: 25%, min_split: 2dp, leaf_min: 6dp, min_field: 5dp }",
     ] {
-        assert!(constants(&property("split_scope", value)).ends_with(&split));
+        assert_eq!(
+            composite_slot_constants(&property("split_scope", value)),
+            split
+        );
     }
 
     let mut border = [(TY_NULL_LITERAL, 0); border_edge_record::CANONICAL_LEN];
@@ -206,8 +290,9 @@ fn shadow_split_and_border_literals_emit_canonical_slots() {
         "border_top",
         "border_bottom",
     ] {
-        assert!(
-            constants(&property(name, "{ width: 2dp, style: .dashed }")).ends_with(&border),
+        assert_eq!(
+            composite_slot_constants(&property(name, "{ width: 2dp, style: .dashed }")),
+            border,
             "{name}"
         );
     }
@@ -247,7 +332,7 @@ fn rich_span_has_a_fixed_nullable_style_tuple() {
     style[rich_span_fields::FONT_WEIGHT] = (TY_INT_ID, 600);
     style[rich_span_fields::FONT_NUMERIC] = (TY_U64_ID, blake3_64(b"tabular"));
     style[rich_span_fields::LETTER_SPACING] = length(LEN_TAG_PX, 2.0);
-    assert!(constants(&output).ends_with(&style));
+    assert_eq!(composite_slot_constants(&output), style);
     assert!(output.host_types.nominal.values().any(|ty| {
         ty.members.iter().map(|(_, ty)| *ty).eq([
             TY_COLOR_ID,

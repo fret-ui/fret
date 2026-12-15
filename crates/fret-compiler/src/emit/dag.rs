@@ -191,7 +191,7 @@ pub(crate) enum ExprKind {
     Wrap(Box<Expr>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Constant {
     Bits(u64),
     String(String),
@@ -205,7 +205,7 @@ pub(crate) struct Dag {
     pub(crate) root: Expr,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct EncodedConstant {
     pub(crate) ty: u16,
     pub(crate) value: Constant,
@@ -343,6 +343,8 @@ struct Builder<'a> {
     ops: Vec<Op>,
     constants: Vec<EncodedConstant>,
     sources: BTreeMap<(u8, u16, u16), u16>,
+    const_regs: BTreeMap<EncodedConstant, Register>,
+    composite_regs: BTreeMap<(u16, u8, [u16; 3]), Register>,
 }
 
 impl<'a> Builder<'a> {
@@ -353,6 +355,8 @@ impl<'a> Builder<'a> {
             ops: Vec::new(),
             constants: Vec::new(),
             sources: BTreeMap::new(),
+            const_regs: BTreeMap::new(),
+            composite_regs: BTreeMap::new(),
         }
     }
 
@@ -499,6 +503,27 @@ impl<'a> Builder<'a> {
         }
     }
 
+    fn emit_composite(
+        &mut self,
+        ty: u16,
+        operands: [Operand; 3],
+        allow_cse: bool,
+    ) -> Result<Register, LoadError> {
+        let coarse = self.types.coarse(ty).filter(|&v| v <= 15).ok_or(INVALID)?;
+        let flags = operands[0].reg_flag()
+            | (operands[1].reg_flag() << 1)
+            | (operands[2].reg_flag() << 2)
+            | (coarse << 3)
+            | (u8::from(is_nullable(ty)) << 7);
+        let key = (ty, flags, operands.map(Operand::raw));
+        if allow_cse && let Some(&existing) = self.composite_regs.get(&key) {
+            return Ok(existing);
+        }
+        let reg = self.emit(OP_MAKE_COMPOSITE, ty, operands)?;
+        self.composite_regs.entry(key).or_insert(reg);
+        Ok(reg)
+    }
+
     fn constant(&mut self, ty: u16, value: &Constant) -> Result<Register, LoadError> {
         let encoded = EncodedConstant {
             ty,
@@ -509,9 +534,14 @@ impl<'a> Builder<'a> {
             _ => OP_CONST_SCALAR,
         };
         constant_ty(&encoded, opcode).ok_or(INVALID)?;
+        if let Some(&existing) = self.const_regs.get(&encoded) {
+            return Ok(existing);
+        }
         let index = u16::try_from(self.constants.len()).map_err(|_| CAPACITY)?;
-        self.constants.push(encoded);
-        self.emit(opcode, ty, [Imm(index), ZERO, ZERO])
+        self.constants.push(encoded.clone());
+        let reg = self.emit(opcode, ty, [Imm(index), ZERO, ZERO])?;
+        self.const_regs.insert(encoded, reg);
+        Ok(reg)
     }
 
     fn record_source(&mut self, opcode: u8, a: u16, b: u16, ty: u16) -> Result<(), LoadError> {
@@ -690,18 +720,24 @@ impl<'a> Builder<'a> {
         // join a present value before the nullable register is lifted to Secret.
         let arm_ty = merge_branch_types(yes_ty, no_ty).unwrap_or(ty);
         let branch = self.emit(OP_BRANCH_FALSE, TY_BOOL_ID, [Reg(condition), ZERO, ZERO])?;
+        let saved_consts = self.const_regs.clone();
+        let saved_composites = self.composite_regs.clone();
         let then_start = self.ops.len();
         let yes = yes(self)?;
         let mut yes = self.for_slot(yes, arm_ty)?;
         if self.ops.len() == then_start {
             yes = self.emit(OP_SELECT, yes.ty, [Reg(yes), Reg(yes), Reg(condition)])?;
         }
+        self.const_regs = saved_consts.clone();
+        self.composite_regs = saved_composites.clone();
         let else_start = self.ops.len();
         let no = no(self)?;
         let mut no = self.for_slot(no, arm_ty)?;
         if self.ops.len() == else_start {
             no = self.emit(OP_SELECT, no.ty, [Reg(no), Reg(no), Reg(condition)])?;
         }
+        self.const_regs = saved_consts;
+        self.composite_regs = saved_composites;
         let merged = merge_branch_types(yes.ty, no.ty).ok_or(INVALID)?;
         let then_len = u16::try_from(else_start - then_start).map_err(|_| INVALID)?;
         let else_len = u16::try_from(self.ops.len() - else_start).map_err(|_| INVALID)?;
@@ -903,27 +939,33 @@ impl<'a> Builder<'a> {
             let value = builder.lower(expr, depth)?;
             builder.for_slot(value, slot_ty).map(Reg)
         };
+        // Root expressions (`depth == 1` after `lower` increments from 0) must
+        // end on the final instruction register expected by the ABI verifier.
+        let allow_root_cse = depth > 1;
         let (mut result, rest) = match slots {
             [] => (
-                self.emit(OP_MAKE_COMPOSITE, comp, [Imm(comp), ZERO, ZERO])?,
+                self.emit_composite(comp, [Imm(comp), ZERO, ZERO], allow_root_cse)?,
                 slots,
             ),
             [(0, a), (1, b), tail @ ..] => {
                 let a = operand(self, 0, a)?;
                 let b = operand(self, 1, b)?;
-                (self.emit(OP_MAKE_COMPOSITE, comp, [Imm(comp), a, b])?, tail)
+                let cse = allow_root_cse || !tail.is_empty();
+                (self.emit_composite(comp, [Imm(comp), a, b], cse)?, tail)
             }
             [(slot, first), tail @ ..] => {
                 let first = operand(self, *slot, first)?;
+                let cse = allow_root_cse || !tail.is_empty();
                 (
-                    self.emit(OP_MAKE_COMPOSITE, comp, [Imm(comp), first, Imm(*slot)])?,
+                    self.emit_composite(comp, [Imm(comp), first, Imm(*slot)], cse)?,
                     tail,
                 )
             }
         };
-        for (slot, expr) in rest {
+        for (i, (slot, expr)) in rest.iter().enumerate() {
             let value = operand(self, *slot, expr)?;
-            result = self.emit(OP_MAKE_COMPOSITE, comp, [Reg(result), value, Imm(*slot)])?;
+            let cse = allow_root_cse || i + 1 < rest.len();
+            result = self.emit_composite(comp, [Reg(result), value, Imm(*slot)], cse)?;
         }
         self.convert(result, ty)
     }
@@ -1606,10 +1648,18 @@ mod tests {
         )?;
         let raw = ops(&output, 0, BundleRole::App)?;
         let codes = opcodes(raw);
-        assert_eq!(codes.get(4), Some(&OP_BUILD_RICH_TEXT));
+        assert_eq!(
+            &codes[..4],
+            &[
+                OP_CONST_SCALAR,
+                OP_RICH_SPAN,
+                OP_RICH_SPAN,
+                OP_BUILD_RICH_TEXT
+            ]
+        );
         assert_eq!(codes.last(), Some(&OP_BUILD_RICH_TEXT));
         assert_eq!(
-            SafeBytes(raw).u8_at(4 * OP_LEN + 1).map(|flags| flags & 7),
+            SafeBytes(raw).u8_at(3 * OP_LEN + 1).map(|flags| flags & 7),
             Some(0b110)
         );
         assert_eq!(
@@ -1893,13 +1943,25 @@ mod tests {
         let types = Types::default().encode(BundleRole::App)?;
         let format = |count| Expr {
             ty: TY_STRING_ID,
-            kind: ExprKind::Format(vec![(string("s"), None); count]),
+            kind: ExprKind::Format(
+                (0..count)
+                    .map(|index| (string(&format!("s{index}")), None))
+                    .collect(),
+            ),
         };
         assert_eq!(
             ops(&app(&types, format(MAX_DAG_LEN / 2))?, 0, BundleRole::App)?.len(),
             MAX_DAG_LEN * OP_LEN
         );
         assert_eq!(app(&types, format(MAX_DAG_LEN / 2 + 1)), Err(INVALID));
+        let repeated = Expr {
+            ty: TY_STRING_ID,
+            kind: ExprKind::Format(vec![(string("s"), None); MAX_DAG_LEN / 2]),
+        };
+        assert_eq!(
+            ops(&app(&types, repeated)?, 0, BundleRole::App)?.len(),
+            (1 + MAX_DAG_LEN / 2) * OP_LEN
+        );
         let nested = |count| {
             (0..count).fold(bits(TY_BOOL_ID, 0), |yes, _| Expr {
                 ty: TY_BOOL_ID,
