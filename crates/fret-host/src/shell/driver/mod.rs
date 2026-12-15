@@ -597,12 +597,14 @@ fn deliver_host_effects(
     let mut commands = app.on_actions(surface, ui, event, response, services.clipboard, text);
     let remaining = ui.take_published_actions();
     if let Some((Some(handler), textures)) = services.hooks {
-        let mut context = crate::ActionContext {
+        let mut context = crate::ActionContext::new(
             surface,
             ui,
             textures,
-            commands: &mut commands,
-        };
+            services.clipboard,
+            text,
+            &mut commands,
+        );
         for item in &remaining {
             handler(&mut context, item);
         }

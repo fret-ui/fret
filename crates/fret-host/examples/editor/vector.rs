@@ -1,3 +1,5 @@
+use std::convert::Infallible;
+
 use fret_canvas::{
     BezierCurve, CanvasCmd, CurveKeyId, CurveSnapshot, EditTransaction, GradientInterpolation,
     GradientRamp, GradientSnapshot, GradientStop, GradientStopId, Painter2D, Stroke, TangentMode,
@@ -6,8 +8,8 @@ use fret_canvas::{
 use fret_core::input::CaptureRequest;
 use fret_core::{
     DirtyFlags, InputDeviceId, InputEvent, KeyCode, NavDirection, NodeId, NodeStyle, PointerButton,
-    PointerId, TransactionSink, UiTree,
-    behaviors::Interaction,
+    PointerId, UiTree,
+    behaviors::{EditHistory, Interaction},
     input::{KeyStroke, PointerCapture, PointerLockCursor},
     paint::{PaintOverlay, PaintOverlayContext},
 };
@@ -30,8 +32,8 @@ pub(super) struct CanvasEditors {
     curve_selection: Option<CurvePoint>,
     stop_selection: Option<GradientStopId>,
     capture: Option<Capture>,
-    curve_history: History<CurveSnapshot>,
-    gradient_history: History<GradientSnapshot>,
+    curve_history: EditHistory<EditTransaction<CurveSnapshot>>,
+    gradient_history: EditHistory<EditTransaction<GradientSnapshot>>,
     painter: Painter2D,
 }
 
@@ -109,8 +111,8 @@ impl CanvasEditors {
             curve_selection: Some(CurvePoint::Key(middle)),
             stop_selection: Some(stop),
             capture: None,
-            curve_history: History::default(),
-            gradient_history: History::default(),
+            curve_history: EditHistory::new(MAX_EDITS),
+            gradient_history: EditHistory::new(MAX_EDITS),
             painter: Painter2D::new(),
         }
     }
@@ -472,7 +474,7 @@ impl CanvasEditors {
             && self
                 .curve
                 .pending_transaction()
-                .is_none_or(|edit| self.curve_history.apply(edit).is_ok())
+                .is_none_or(|edit| record_edit(&mut self.curve_history, edit))
         {
             self.curve.finalize_gesture();
         } else {
@@ -485,7 +487,7 @@ impl CanvasEditors {
             && self
                 .gradient
                 .pending_transaction()
-                .is_none_or(|edit| self.gradient_history.apply(edit).is_ok())
+                .is_none_or(|edit| record_edit(&mut self.gradient_history, edit))
         {
             self.gradient.finalize_gesture();
         } else {
@@ -508,15 +510,13 @@ impl CanvasEditors {
         let modifiers = stroke.modifiers;
         if tree.shortcut_platform().is_primary(modifiers) && character(&stroke.key, "z") {
             match pane {
-                Pane::Curve => {
-                    if let Some(snapshot) = self.curve_history.step(modifiers.shift) {
-                        self.curve.restore(snapshot);
-                    }
-                }
+                Pane::Curve => replay_edit(&mut self.curve_history, modifiers.shift, |snapshot| {
+                    self.curve.restore(snapshot);
+                }),
                 Pane::Gradient => {
-                    if let Some(snapshot) = self.gradient_history.step(modifiers.shift) {
+                    replay_edit(&mut self.gradient_history, modifiers.shift, |snapshot| {
                         self.gradient.restore(snapshot);
-                    }
+                    });
                 }
             }
             self.reconcile_selection();
@@ -923,55 +923,35 @@ impl CurveView {
     }
 }
 
-#[derive(Debug)]
-struct History<T> {
-    edits: Vec<EditTransaction<T>>,
-    cursor: usize,
-}
-
-impl<T> Default for History<T> {
-    fn default() -> Self {
-        Self {
-            edits: Vec::new(),
-            cursor: 0,
-        }
+fn record_edit<T: PartialEq>(
+    history: &mut EditHistory<EditTransaction<T>>,
+    edit: EditTransaction<T>,
+) -> bool {
+    let current = history
+        .undo_entry()
+        .map(|entry| &entry.commands[0].after)
+        .or_else(|| history.redo_entry().map(|entry| &entry.commands[0].before));
+    if current.is_some_and(|current| current != &edit.before) {
+        return false;
     }
+    history.push(edit);
+    true
 }
 
-impl<T: PartialEq> TransactionSink<EditTransaction<T>> for History<T> {
-    type Receipt = ();
-    type Rejection = ();
-
-    fn apply(&mut self, edit: EditTransaction<T>) -> Result<(), ()> {
-        let current = if self.cursor == 0 {
-            self.edits.first().map(|first| &first.before)
-        } else {
-            Some(&self.edits[self.cursor - 1].after)
-        };
-        if current.is_some_and(|current| current != &edit.before) {
-            return Err(());
-        }
-
-        self.edits.truncate(self.cursor);
-        if self.edits.len() == MAX_EDITS {
-            self.edits.remove(0);
-        }
-        self.edits.push(edit);
-        self.cursor = self.edits.len();
-        Ok(())
-    }
-}
-
-impl<T> History<T> {
-    fn step(&mut self, redo: bool) -> Option<&T> {
-        if redo {
-            let edit = self.edits.get(self.cursor)?;
-            self.cursor += 1;
-            Some(&edit.after)
-        } else {
-            self.cursor = self.cursor.checked_sub(1)?;
-            Some(&self.edits[self.cursor].before)
-        }
+fn replay_edit<T>(
+    history: &mut EditHistory<EditTransaction<T>>,
+    redo: bool,
+    restore: impl FnOnce(&T),
+) {
+    let apply = |edits: &[EditTransaction<T>]| {
+        let edit = &edits[0];
+        restore(if redo { &edit.after } else { &edit.before });
+        Ok::<_, Infallible>(())
+    };
+    if redo {
+        let _ = history.try_redo(apply);
+    } else {
+        let _ = history.try_undo(apply);
     }
 }
 
@@ -1211,7 +1191,8 @@ mod tests {
             Some(plot)
         );
         assert_eq!(scene.pointer(up, outside), Some(plot));
-        assert_eq!(scene.canvas.curve_history.edits.len(), 1);
+        assert_eq!(scene.canvas.curve_history.undo_len(), 1);
+        assert_eq!(scene.canvas.curve_history.redo_len(), 0);
         assert!(scene.tree.pointer_capture(PointerId::Mouse).is_none());
         let committed = scene.canvas.curve.keys()[1];
         assert_ne!(committed.out_tangent, original.out_tangent);
@@ -1299,9 +1280,10 @@ mod tests {
         assert_ne!(scene.canvas.gradient.snapshot(), begin);
         assert_eq!(scene.pointer(up, end), Some(ramp));
         assert_eq!(scene.canvas.gradient.snapshot(), begin);
-        assert_eq!(scene.canvas.gradient_history.cursor, 0);
-        assert_eq!(scene.canvas.gradient_history.edits.len(), 1);
-        assert_eq!(scene.canvas.gradient_history.edits[0].after, accepted);
+        assert_eq!(scene.canvas.gradient_history.undo_len(), 0);
+        assert_eq!(scene.canvas.gradient_history.redo_len(), 1);
+        let redo = scene.canvas.gradient_history.redo_entry().unwrap();
+        assert_eq!(redo.commands[0].after, accepted);
         assert!(scene.tree.pointer_capture(PointerId::Mouse).is_none());
     }
 

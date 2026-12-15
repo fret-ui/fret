@@ -1,9 +1,11 @@
 use std::borrow::Cow;
 
 use fret_core::{
-    ActiveInputDevice, ChangeReason, ChangeSource, CoreEditProposal, EditPhase, InputEvent,
-    InputResponse, KeyCode, KeyStroke, Modifiers, NavDirection, NodeId, NodeKind, PointerButton,
-    PointerId, PseudoState, SeatId, TransactionId, UiAction, UiTree, UiValue, WriterAuthority,
+    ActiveInputDevice, ChangeReason, ChangeSource, CoreEditProposal, EditPhase, EventKind,
+    InputDeviceId, InputEvent, InputResponse, KeyCode, KeyStroke, Modifiers, NavDirection, NodeId,
+    NodeKind, PointerButton, PointerId, PseudoState, SeatId, TransactionId, UiAction, UiTree,
+    UiValue, WriterAuthority,
+    behaviors::{Layer, LayerKind, OpenPresentation},
     input::PointerPhase,
     layout::{DisplayMode, LayoutPass, ViewportMetrics},
     paint::{PaintCache, extract_draw_list},
@@ -19,14 +21,14 @@ use fret_data::{
     runtime::BundleMaterialBinding,
     schema::{UniformDescriptor, UniformType},
 };
-use fret_inspector::HistorySink;
+use fret_inspector::{ColorPickerSession, HistorySink};
 use fret_inspector::{
     DocumentEdit, DocumentId, EditHistory, EditReceipt, InspectorController, InspectorTargets,
     ReflectedSink, TargetId, TargetRef, TransactionSink,
     color::{
         ColorEdit, ColorEditKind, ColorNumber, ColorPicker, ColorPickerController,
-        ColorPickerEvent, ColorPickerParts, ColorPlane, ColorReadout, EV_SOFT_RANGE, EV_STEP,
-        EyedropperRequest,
+        ColorPickerEvent, ColorPickerParts, ColorPickerPopover, ColorPlane, ColorReadout,
+        EV_SOFT_RANGE, EV_STEP, EyedropperRequest,
     },
 };
 use fret_render::{Color, DrawCmd, DrawList, MaterialId};
@@ -269,6 +271,70 @@ impl Skin {
         };
         *request
     }
+}
+
+#[test]
+fn value_session_releases_the_sampling_press_when_the_picker_cancels() {
+    let mut skin = Skin::new();
+    let surface = skin.mount.root();
+    let panel = skin.node("workbench");
+    let arm = skin.node("sample");
+    let cancel = skin.node("stop");
+    skin.picker.detach(&mut skin.tree);
+    skin.tree
+        .open_presentation(OpenPresentation::surface(
+            surface,
+            Layer::new(panel, LayerKind::Popover),
+        ))
+        .unwrap();
+    let open = skin.store.path("open");
+    let tint = skin.store.path("tint");
+    assert!(skin.store.set(open, true.into()));
+    assert!(skin.store.set(tint, HDR.into()));
+
+    let tree = &mut skin.tree;
+    let store = &mut skin.store;
+    let mount = &mut skin.mount;
+    let mut session = ColorPickerSession::default();
+    session
+        .open_value(
+            tree,
+            store,
+            mount,
+            ColorPickerPopover::new(surface, panel, panel, open),
+            tint,
+            HDR,
+        )
+        .unwrap();
+    let device = InputDeviceId::DEFAULT;
+    let pointer = PointerId::Mouse;
+    let press = PointerPhase::Down(PointerButton::Primary).at(pointer, [700.0, 500.0]);
+    for command in [arm, cancel] {
+        assert!(tree.trigger(command, &EventKind::Click, ChangeSource::Mouse));
+        let batch = store.publish_frame(tree, [&mut *mount]).unwrap();
+        for action in batch.actions {
+            assert!(
+                session
+                    .handle_action(tree, store, mount, &action, "ink.channel")
+                    .unwrap()
+            );
+        }
+        session.settle_value(tree, store, mount).unwrap();
+        if command == arm {
+            assert!(session.controller().unwrap().eyedropper_request().is_some());
+            assert!(
+                !session
+                    .pre_dispatch(tree, store, mount, surface, device, &press)
+                    .unwrap()
+            );
+            assert_eq!(session.sampling_contact(), Some((device, pointer)));
+            assert!(tree.pointer_capture_for_device(device, pointer).is_some());
+        }
+    }
+    assert!(session.controller().unwrap().eyedropper_request().is_none());
+    assert!(session.sampling_contact().is_none());
+    assert!(tree.pointer_capture_for_device(device, pointer).is_none());
+    assert_eq!(store.get(tint), Some(&HDR.into()));
 }
 
 const DOCUMENT: DocumentId = DocumentId(1);

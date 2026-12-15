@@ -1,3 +1,7 @@
+mod session;
+
+pub use session::{ColorPickerPopover, ColorPickerSession};
+
 use std::{
     collections::BTreeMap,
     hash::{DefaultHasher, Hash, Hasher},
@@ -400,6 +404,8 @@ pub enum ColorSkinError {
     Port(&'static str),
     #[error("color picker part `{0}` requires its own mount-local string with `using .enter`")]
     TextPort(&'static str),
+    #[error("unknown color picker channel `{0}`")]
+    Channel(String),
     #[error(transparent)]
     Color(#[from] ColorValueError),
 }
@@ -550,9 +556,21 @@ impl ColorPickerController {
         root: NodeId,
         picker: ColorPicker,
     ) -> Result<Self, ColorSkinError> {
-        let mut parts = ColorPickerParts::resolve(tree, store, mount, root)?;
+        let parts = ColorPickerParts::resolve(tree, store, mount, root)?;
+        let controller = Self::bind_parts(tree, store, mount, parts, picker);
+        controller.publish_attachment(tree, store)?;
+        Ok(controller)
+    }
+
+    fn bind_parts(
+        tree: &mut UiTree,
+        store: &DataStore,
+        mount: &MountedBlueprint,
+        mut parts: ColorPickerParts,
+        picker: ColorPicker,
+    ) -> Self {
         parts.sync_read_only(tree, store, mount);
-        let controller = Self {
+        Self {
             parts,
             picker,
             open: true,
@@ -564,11 +582,18 @@ impl ColorPickerController {
             pending_text_commits: Vec::new(),
             pending_commit: None,
             events: Vec::new(),
-        };
-        controller.publish(tree, store)?;
-        controller.publish_swatches(store)?;
-        controller.parts.keys(tree, true);
-        Ok(controller)
+        }
+    }
+
+    fn publish_attachment(
+        &self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+    ) -> Result<(), ColorSkinError> {
+        self.publish(tree, store)?;
+        self.publish_swatches(store)?;
+        self.parts.keys(tree, true);
+        Ok(())
     }
 
     pub fn parts(&self) -> &ColorPickerParts {
@@ -1516,8 +1541,13 @@ impl ColorPickerController {
             return Ok(());
         }
         let cancel_seat = match event {
-            InputEvent::KeyDown { stroke, .. }
-                if stroke.key == KeyCode::Escape && !stroke.modifiers.shortcut() =>
+            InputEvent::KeyDown {
+                stroke,
+                repeat: false,
+            } if stroke.key == KeyCode::Escape
+                && !stroke.modifiers.shortcut()
+                && !response.ime_owned
+                && !response.suppressed =>
             {
                 Some(response.seat)
             }

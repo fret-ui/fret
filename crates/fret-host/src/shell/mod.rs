@@ -1741,7 +1741,7 @@ impl HostSession {
         pub fn new(config: HostConfig, primary: impl Into<Box<HostedSurface>>) -> Self =
             Self::new_with_fonts(config, primary, FontPolicy::default());
         pub(crate) fn new_with_fonts(config: HostConfig, primary: impl Into<Box<HostedSurface>>, policy: FontPolicy) -> Self =
-            Self::with_instance(config, primary, policy, #[cfg(feature = "backend-wgpu")] GpuOwnership::default());
+            Self::with_instance(config, primary, policy, None, #[cfg(feature = "backend-wgpu")] GpuOwnership::default());
         /// Starts the window host on an application-owned GPU. Recovery takes its replacement from
         /// [`HostApp::recover_shared_gpu`] and requires the original device features and limits.
         #[cfg(feature = "backend-wgpu")]
@@ -1749,17 +1749,32 @@ impl HostSession {
             Self::with_gpu_and_fonts(config, primary, gpu, FontPolicy::default())
         };
         #[cfg(feature = "backend-wgpu")]
-        pub fn with_gpu_and_fonts(config: HostConfig, primary: impl Into<Box<HostedSurface>>, gpu: SharedGpuConfig, fonts: FontPolicy) -> Result<Self, HostError> = {
-            if config.backend == HostBackend::Cpu {
-                return Err(HostError::CpuWithSharedGpu);
-            }
-            Ok(Self::with_instance(config, primary, fonts, GpuOwnership::external(gpu)?))
+        pub fn with_gpu_and_fonts(config: HostConfig, primary: impl Into<Box<HostedSurface>>, gpu: SharedGpuConfig, fonts: FontPolicy) -> Result<Self, HostError> =
+            Self::from_app(config, primary.into(), fonts, None, Some(gpu));
+        pub(crate) fn from_app(
+            config: HostConfig,
+            primary: Box<HostedSurface>,
+            policy: FontPolicy,
+            text: Option<Box<TextLayoutCache>>,
+            #[cfg(feature = "backend-wgpu")] gpu: Option<SharedGpuConfig>,
+        ) -> Result<Self, HostError> = {
+            #[cfg(feature = "backend-wgpu")]
+            let ownership = if let Some(gpu) = gpu {
+                if config.backend == HostBackend::Cpu {
+                    return Err(HostError::CpuWithSharedGpu);
+                }
+                GpuOwnership::external(gpu)?
+            } else {
+                GpuOwnership::default()
+            };
+            Ok(Self::with_instance(config, primary, policy, text, #[cfg(feature = "backend-wgpu")] ownership))
         };
         fn with_instance(config: HostConfig, primary: impl Into<Box<HostedSurface>>, policy: FontPolicy,
+            text: Option<Box<TextLayoutCache>>,
             #[cfg(feature = "backend-wgpu")] gpu_ownership: GpuOwnership,
         ) -> Self = {
             let primary = primary.into();
-            let text = fonts::text_cache(policy);
+            let text = text.map_or_else(|| fonts::text_cache(policy), |text| *text);
             Self {
                 #[cfg(feature = "backend-wgpu")]
                 rendering: if config.backend == HostBackend::Cpu {

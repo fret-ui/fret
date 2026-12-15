@@ -1015,13 +1015,11 @@ impl HostApp for GalleryApp {
                             .gallery_tints
                             .get_mut(&id)
                             .ok_or("Missing tint controller")?;
-                        let scope = find_node_by_key(&ui.tree, ui.root, "color-picker-controls")
-                            .ok_or("Missing color picker")?;
                         let color = payload
                             .as_ref()
                             .and_then(UiValue::as_color)
                             .ok_or("Missing color picker value")?;
-                        tint.open(ui, &self.mounts[&id], scope, color)
+                        tint.open(ui, &self.mounts[&id], source, color)
                     };
                     self.status = match open() {
                         Ok(()) => "Color picker opened".into(),

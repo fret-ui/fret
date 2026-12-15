@@ -1,10 +1,10 @@
 use super::*;
 use fret_data::parse_blueprint;
 
-const STACK_BYTES: usize = 2 * 1024 * 1024;
+const STACK_BYTES: usize = 1024 * 1024;
 const CHILD: &str = "FRET_WORKBENCH_STACK_CHILD";
 #[test]
-fn workbench_and_deep_blueprint_fit_a_two_mib_stack() -> Result<()> {
+fn workbench_and_deep_blueprint_fit_a_one_mib_stack() -> Result<()> {
     if std::env::var_os(CHILD).is_some() {
         std::thread::Builder::new()
             .stack_size(STACK_BYTES)
@@ -20,7 +20,7 @@ fn workbench_and_deep_blueprint_fit_a_two_mib_stack() -> Result<()> {
     let result = std::process::Command::new(std::env::current_exe()?)
         .args([
             "--exact",
-            "native::stack_gate::workbench_and_deep_blueprint_fit_a_two_mib_stack",
+            "native::stack_gate::workbench_and_deep_blueprint_fit_a_one_mib_stack",
             "--nocapture",
         ])
         .env(CHILD, "1")
@@ -28,8 +28,8 @@ fn workbench_and_deep_blueprint_fit_a_two_mib_stack() -> Result<()> {
     let stdout = String::from_utf8_lossy(&result.stdout);
     assert!(
         result.status.success()
-            && stdout.contains("2 MiB stack: max-depth teardown complete")
-            && stdout.contains("2 MiB stack: workbench mount/reload/rollback/drop complete"),
+            && stdout.contains("1 MiB stack: max-depth teardown complete")
+            && stdout.contains("1 MiB stack: workbench mount/reload/rollback/drop complete"),
         "child exited with {}\n{stdout}\n{}",
         result.status,
         String::from_utf8_lossy(&result.stderr)
@@ -47,7 +47,7 @@ fn check_workbench() -> Result<()> {
     let original = ui.tree.style(workspace).unwrap().background;
 
     let source = SOURCE.replace("bg: $Studio.surface.frame", "bg: #102030");
-    eprintln!("2 MiB stack: reloading editor workbench");
+    eprintln!("1 MiB stack: reloading editor workbench");
     ui.controls.reload(
         &mut ui.tree,
         &mut ui.store,
@@ -67,7 +67,7 @@ fn check_workbench() -> Result<()> {
         "studio::CanvasEditors()",
     );
     seed_over_budget_rows(&mut ui.store);
-    eprintln!("2 MiB stack: rolling back editor workbench");
+    eprintln!("1 MiB stack: rolling back editor workbench");
     let error = ui
         .controls
         .reload(
@@ -90,7 +90,7 @@ fn check_workbench() -> Result<()> {
     assert_eq!(ui.tree.style(workspace).unwrap().background, reloaded);
     let nodes = ui.tree.len() + console.tree.len() + preview.tree.len();
     drop((editor, ui, console, preview));
-    println!("2 MiB stack: workbench mount/reload/rollback/drop complete ({nodes} nodes)");
+    println!("1 MiB stack: workbench mount/reload/rollback/drop complete ({nodes} nodes)");
     Ok(())
 }
 
@@ -125,11 +125,11 @@ fn check_max_depth() -> Result<()> {
         panic!("depth {high} unexpectedly passed mount admission");
     };
     assert!(depth_rejected(error.as_ref()), "{error}");
-    eprintln!("2 MiB stack: mounting {depth} nested boxes");
+    eprintln!("1 MiB stack: mounting {depth} nested boxes");
     let (mut ui, mut mount) = admitted(depth)?;
     let leaf = find(&ui, "deep")?;
     let reloaded = source(depth).replace("\"old\"", "\"new\"");
-    eprintln!("2 MiB stack: reloading max-depth blueprint");
+    eprintln!("1 MiB stack: reloading max-depth blueprint");
     ui.controls.reload(
         &mut ui.tree,
         &mut ui.store,
@@ -141,7 +141,7 @@ fn check_max_depth() -> Result<()> {
     let rejected = budget_candidate(&reloaded.replace("\"new\"", "\"rejected\""), "col {\n");
     seed_over_budget_rows(&mut ui.store);
     let nodes = ui.tree.len();
-    eprintln!("2 MiB stack: rolling back max-depth blueprint");
+    eprintln!("1 MiB stack: rolling back max-depth blueprint");
     let error = ui
         .controls
         .reload(
@@ -167,7 +167,7 @@ fn check_max_depth() -> Result<()> {
             .contains(&leaf)
     );
     drop((mount, ui));
-    println!("2 MiB stack: max-depth teardown complete ({depth} nested boxes)");
+    println!("1 MiB stack: max-depth teardown complete ({depth} nested boxes)");
     Ok(())
 }
 

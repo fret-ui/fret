@@ -18,15 +18,18 @@ mod collections;
 pub mod color;
 mod inspector;
 mod model;
+mod session;
 mod skin;
 mod transaction;
 mod view;
 mod widgets;
 
 pub use collections::{DraftId, ListEdit, MapKeyDraft};
+pub use color::ColorPickerSession;
 pub use fret_base::WriteRejection;
 pub use inspector::{ColorEditTarget, InspectorController, InspectorPin};
 pub use model::{InspectorModel, ModelInspectorParts};
+pub use session::InspectorSession;
 pub use skin::{InspectorAction, InspectorParts, InspectorSkinError};
 pub use transaction::{
     DocumentEdit, DocumentEditSink, DocumentId, EditHistory, EditReceipt, EditValue, HistoryEntry,

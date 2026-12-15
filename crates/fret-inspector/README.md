@@ -30,22 +30,23 @@ Use the same `reflection_inspector` tag and `model` and `rows` bindings describe
 `InspectorParts::TAG_SPEC` refers to the same descriptor. Register it once. Mount with
 `MountOptions::track_changes`. Initialize
 a writable host `extern rows: List<InspectorFieldRow>` with an empty list before mounting, then
-bind `reflection_inspector(model: selection, rows: projected, editors: rows)` and call `InspectorParts::attach`. Call
-`DataStore::publish_frame` and pass the published actions to `InspectorParts::handle_published_action`.
-Forward `InspectorAction::Forward` to the rest of the application. After an applied settlement
-for the filter editor, resolve `mount.state_path(Some(parts.root()), "query")` and pass its
-value to `InspectorController::set_filter`. Call `InspectorParts::publish` after refreshing the
-reflected state or handling input. Bind `studio_model` to a separate read-only Studio
-`InspectorModel` path for `WorkbenchInspector`. The `editor` slot can bind writable rows while
-`asset` accepts a picker for the reflected asset types. Use `InspectorController::set_soft_bounds`
-for host-specific drag ranges. A multi-axis scrub sends a terminal per participating channel.
-Defer write acknowledgments while `waiting_for_axes` is true and settle them together.
+bind `reflection_inspector(model: selection, rows: projected, editors: rows)` and call
+`InspectorSession::attach`. Use `sync_reflection` and `publish` after changing the selection or
+updating reflected targets. Pass published actions to `InspectorSession::handle_action` with the
+targets, control runtime, and document history. It projects accepted values and rejected drafts
+before acknowledging writes and settles all participating axes of a scrub together. Forward
+`InspectorAction::Forward` to the rest of the application and flush the mount after handled actions.
+Hosts with custom transaction sinks can use `InspectorParts::handle_published_action` and
+`InspectorParts::publish` directly. Bind `studio_model` to a separate read-only Studio `InspectorModel`
+path for `WorkbenchInspector`. The `editor` slot can bind writable rows while `asset` accepts a picker
+for reflected asset types. Use `InspectorController::set_soft_bounds` for host-specific drag ranges.
 
-Use `ColorPickerController::sync_confirmed_color` for ordinary refreshes and `replace_color`
-for explicit rejection or reselection. Forward Studio channel requests to `handle_studio_channel`.
-Use `settle_inspector_edits` to route previews and terminal events through the document sink,
-restore cancelled edits and update recent swatches. Hosts draining events manually should call
-`accept_edit` with the canonical color after a successful commit.
+Use `ColorPickerSession::open_inspector` to bind a popover to a reflected row, or `open_value` to
+preview and commit a single store color. Feed input and published channel actions to the session.
+Use `pre_dispatch` and supply a pixel sampler to `handle_input` when the skin enables eyedropper
+sampling. Capture text commits before frame publication and settle them with the picker events.
+Use `sync_inspector` after a reflected value changes externally so the picker can retain any active
+draft. Retiring a picker cancels its active preview and keeps its palette for the next opening.
 
 - The component declares `state query: String = ""`. Use
   `text_input(value <=> query using .change) as part filter` for its filter field.

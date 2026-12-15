@@ -1,0 +1,215 @@
+use fret_base::{BaseRuntime, DraftPhase, EditKey, PartId, WriteOutcome};
+use fret_core::{EditPhase, InputEvent, InputResponse, NodeId, UiAction, UiTree, UiValue};
+use fret_data::{
+    DataStore, PathId, WriterAuthority, frame::PublishedAction, patch::MountedBlueprint,
+};
+
+use crate::{
+    ColorEditTarget, DocumentEdit, EditHistory, HistorySink, InspectorAction, InspectorController,
+    InspectorParts, InspectorSkinError, InspectorTargets, ReflectedSink, transaction::rejection,
+};
+
+/// A mounted reflection inspector with projected write settlement and document history.
+///
+/// The caller owns the targets, history, and frame publication. This session keeps the
+/// controller and the mount together so receipts can be resolved against their live row bindings.
+#[derive(Debug)]
+pub struct InspectorSession {
+    mount: MountedBlueprint,
+    parts: InspectorParts,
+    controller: InspectorController,
+    pending_axes: Vec<(EditKey, PathId)>,
+}
+
+impl InspectorSession {
+    /// Attaches a configured controller to the inspector root in an existing mount.
+    pub fn attach(
+        tree: &UiTree,
+        store: &mut DataStore,
+        mount: MountedBlueprint,
+        root: NodeId,
+        controller: InspectorController,
+    ) -> Result<Self, InspectorSkinError> {
+        let parts = InspectorParts::attach(tree, store, &mount, root)?;
+        store.register_transactional_row_source(&mount, parts.rows);
+        Ok(Self {
+            mount,
+            parts,
+            controller,
+            pending_axes: Vec::new(),
+        })
+    }
+
+    pub fn mount(&self) -> &MountedBlueprint {
+        &self.mount
+    }
+
+    /// Borrows the mount for frame publication or in-place reload.
+    pub fn mount_mut(&mut self) -> &mut MountedBlueprint {
+        &mut self.mount
+    }
+
+    pub fn parts(&self) -> &InspectorParts {
+        &self.parts
+    }
+
+    pub fn controller(&self) -> &InspectorController {
+        &self.controller
+    }
+
+    pub fn controller_mut(&mut self) -> &mut InspectorController {
+        &mut self.controller
+    }
+
+    pub(crate) fn controller_and_mount(&mut self) -> (&mut InspectorController, &MountedBlueprint) {
+        (&mut self.controller, &self.mount)
+    }
+
+    /// Imports reflected values and updates the inspector's target and document command slots.
+    pub fn sync_reflection(&mut self, tree: &mut UiTree, targets: &dyn InspectorTargets) {
+        self.controller.refresh(targets);
+        self.controller
+            .sync_command_context(tree, self.parts.root(), targets);
+    }
+
+    /// Projects accepted values, drafts, and validation into the authored skin.
+    pub fn publish(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+    ) -> Result<(), InspectorSkinError> {
+        self.parts
+            .publish(&mut self.controller, tree, store, &mut self.mount)
+    }
+
+    /// Resolves a current color row against the inspector's captured target selection.
+    pub fn color_edit_target(
+        &self,
+        tree: &UiTree,
+        trigger: NodeId,
+        row: &str,
+    ) -> Option<ColorEditTarget> {
+        self.parts
+            .color_edit_target(&self.controller, tree, &self.mount, trigger, row)
+    }
+
+    /// Keeps the text of a mixed numeric field empty while its scrub carries a relative draft.
+    pub fn sync_relative_draft(
+        &self,
+        tree: &mut UiTree,
+        controls: &BaseRuntime,
+        event: &InputEvent,
+        response: &InputResponse,
+    ) -> Result<(), fret_core::TreeError> {
+        if let InputEvent::PointerMove { id, .. } = *event
+            && let Some(capture) = tree.pointer_capture_for_device(response.pointer_device, id)
+            && self.mount.is_live_node(capture.target)
+            && let Some(owner) = controls.part_owner(capture.target)
+            && owner.part == PartId("handle")
+            && let Some(control) = controls.state(owner.control)
+            && control.accepted_value() == &UiValue::Null
+            && control.draft_phase() == Some(DraftPhase::Editing)
+            && let Some(input) = control.part(PartId("input"))
+            && tree
+                .text_content(input)
+                .is_some_and(|text| !text.as_str().is_empty())
+        {
+            tree.node_mut(input)?.set_text("")?;
+        }
+        Ok(())
+    }
+
+    /// Applies one published action using reflection and records its canonical edit in history.
+    /// `None` means the action was retired or another axis of the gesture still has to commit.
+    /// Forward `InspectorAction::Forward` to the application's other action handlers.
+    /// Flush the control runtime and mount after a handled action to present the projection.
+    pub fn handle_action<T: From<DocumentEdit>>(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        controls: &mut BaseRuntime,
+        published: &PublishedAction,
+        targets: &mut dyn InspectorTargets,
+        history: &mut EditHistory<T>,
+    ) -> Result<Option<InspectorAction>, InspectorSkinError> {
+        self.pending_axes.retain(|(key, _)| {
+            controls
+                .state(key.control)
+                .and_then(|control| control.edit_key())
+                == Some(*key)
+        });
+        if !published.is_deliverable_in(tree) {
+            return Ok(None);
+        }
+        let action = &published.action;
+        let receipt = match (action, published.writer) {
+            (
+                UiAction::SetPath {
+                    phase: EditPhase::Commit,
+                    ..
+                },
+                Some(WriterAuthority::ProjectedHostPath { local, host }),
+            ) if host == self.parts.rows => {
+                controls.edit_key_for_action(action).map(|key| (key, local))
+            }
+            _ => None,
+        };
+        let result = self.parts.handle_published_action(
+            &mut self.controller,
+            tree,
+            store,
+            &self.mount,
+            published,
+            &mut HistorySink::new(history, &mut ReflectedSink(targets)),
+        );
+        if let Some(receipt) = receipt {
+            self.pending_axes.push(receipt);
+            if self.controller.waiting_for_axes(published) {
+                return Ok(None);
+            }
+        } else if result == InspectorAction::Forward {
+            return Ok(Some(result));
+        }
+        if matches!(result, InspectorAction::Applied(_)) {
+            self.sync_reflection(tree, targets);
+        }
+        // Project the canonical values or rejected drafts before acknowledging the controls.
+        self.publish(tree, store)?;
+        if let UiAction::SetPath {
+            seat,
+            tx,
+            phase: EditPhase::Commit | EditPhase::Cancel,
+            ..
+        } = action
+        {
+            for (key, path) in self
+                .pending_axes
+                .extract_if(.., |(key, _)| key.seat == *seat && key.tx == tx.0)
+            {
+                let outcome = match &result {
+                    InspectorAction::Applied(_) => {
+                        match (store.public_value(path), store.revision(path)) {
+                            (Some(canonical), Some(revision)) => WriteOutcome::Accepted {
+                                canonical: canonical.clone(),
+                                revision,
+                            },
+                            _ => WriteOutcome::Rejected(rejection(
+                                "edit.retired",
+                                "The editor was removed",
+                            )),
+                        }
+                    }
+                    InspectorAction::Rejected(issue) => WriteOutcome::Rejected(issue.clone()),
+                    InspectorAction::Handled | InspectorAction::Forward => WriteOutcome::Rejected(
+                        rejection("edit.conflict", "The property edit is no longer current"),
+                    ),
+                };
+                controls.acknowledge_write(tree, store, key, outcome);
+            }
+        }
+        Ok(Some(match result {
+            InspectorAction::Forward => InspectorAction::Handled,
+            result => result,
+        }))
+    }
+}
