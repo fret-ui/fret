@@ -19,9 +19,8 @@ use std::{collections::BTreeMap, time::Instant};
 
 use accesskit_xplat::WindowEvent as AccessEventKind;
 use fret_core::behaviors::KeepLifecycle;
-use fret_core::{FrameClockSample, FrameStage, InputEvent, InputResponse, UiCue};
+use fret_core::{FrameClockSample, FrameStage, InputEvent, InputResponse, LockOwner, UiCue};
 use fret_data::frame::{PublishedAction, SurfaceFrameInput};
-use fret_driver::native::EnvironmentSync;
 use fret_render::DrawList;
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
@@ -34,8 +33,8 @@ use super::gpu::GpuRecovery;
 use super::window::{PlatformWindowSeam, WindowOptions, live_window, window_attributes};
 use super::{
     ActiveDocumentPane, ClipboardService, CloseDecision, ClosePlan, CloseReason, HostApp,
-    HostCommand, HostEnvironment, HostError, HostEvent, HostSession, HostedSurface,
-    NativePopupPolicy, SurfaceRole, Surfaces,
+    HostCommand, HostError, HostEvent, HostSession, HostedSurface, NativePopupPolicy, SurfaceRole,
+    Surfaces,
 };
 use crate::{HostWindowId, SurfaceId};
 
@@ -53,7 +52,6 @@ pub(super) struct Driver<A> {
     popup_escape: bool,
     dispatch_interrupted_by_redraw: bool,
     pending_raw_releases: Vec<input::PendingRawRelease>,
-    window_environment: BTreeMap<HostWindowId, EnvironmentSync<HostEnvironment>>,
     semantic_flushes: BTreeMap<SurfaceId, Option<Instant>>,
     #[cfg(feature = "backend-wgpu")]
     pub(super) gpu_recovery: GpuRecovery,
@@ -118,7 +116,6 @@ impl<A> Driver<A> {
             popup_escape: false,
             dispatch_interrupted_by_redraw: false,
             pending_raw_releases: Vec::new(),
-            window_environment: BTreeMap::new(),
             semantic_flushes: BTreeMap::new(),
             #[cfg(feature = "backend-wgpu")]
             gpu_recovery: Default::default(),
@@ -289,6 +286,15 @@ impl HostSession {
         if self.modal_shortcut_lock != lock {
             self.modal_shortcut_lock = lock;
             self.cancel_blocked_window_chords(lock);
+        }
+        if let Some(lock) = lock
+            && let Some((id, owner @ (LockOwner::EngineFpsLook | LockOwner::EngineCameraOrbit))) =
+                self.pointer_lock.locked_window()
+            && lock.blocks_target(self, id, None)
+            && let Some(window) = self.windows.get_mut(&id)
+        {
+            self.driver.mouse_motion.discard_locked(id, owner);
+            self.pointer_lock.release(id, window);
         }
         let focus = lock.and_then(|lock| {
             let window = self.windows.get(&lock.window)?;
@@ -879,12 +885,11 @@ impl<A: HostApp> Driver<A> {
                 let _ = host.remove_vello_layer(texture);
             }
             SetPointerLock { window: id, owner } => {
-                let blocked =
-                    owner != fret_core::LockOwner::None && host.modal_blocks_target(id, None);
+                let blocked = owner != LockOwner::None && host.modal_blocks_target(id, None);
                 let window =
                     live_window(&mut host.windows, id).ok_or(HostError::WindowUnavailable(id))?;
                 if blocked
-                    || owner != fret_core::LockOwner::None && !window.has_focus()
+                    || owner != LockOwner::None && !window.has_focus()
                     || !host.pointer_lock.set(id, window, owner)
                 {
                     return Err(HostError::PointerLockRejected(id));
@@ -1708,8 +1713,6 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.refresh_popup_work_areas(event_loop, Instant::now());
         self.wait(event_loop);
-        self.window_environment
-            .retain(|id, _| self.session.windows.contains_key(id));
         if self
             .session
             .events

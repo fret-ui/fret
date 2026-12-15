@@ -1,6 +1,6 @@
 use fret_core::layout::{Edges, RootSizing, ViewportMetrics};
 use fret_data::{Breakpoints, ColorScheme, SurfaceEnvironment, frame::SurfaceFrameInput};
-use winit::window::{Theme, Window};
+use winit::window::{Theme, Window, WindowId};
 
 use super::{HostApp, HostedSurface, SurfaceCoordinates};
 use crate::SurfaceId;
@@ -25,6 +25,14 @@ pub struct HostEnvironment {
 pub(super) struct NativeSurfaceEnvironment {
     pub surface: SurfaceEnvironment,
     pub locale: Option<String>,
+}
+
+#[derive(Debug)]
+pub(super) struct AppliedWindowEnvironment {
+    pub window: WindowId,
+    pub generation: u64,
+    pub safe_area: Edges<f32>,
+    pub root_font_size: f32,
 }
 
 impl Default for HostEnvironment {

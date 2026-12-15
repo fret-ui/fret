@@ -438,7 +438,7 @@ impl<A: HostApp> Driver<A> {
         let caret_changed = !window.occluded
             && window.window.is_minimized() != Some(true)
             && window.caret_clock.tick(ui, now);
-        let input = if id == HostWindowId::PRIMARY
+        let mut input = if id == HostWindowId::PRIMARY
             && let Some(dock) = &host.dock
         {
             dock.placement(surface)
@@ -449,6 +449,9 @@ impl<A: HostApp> Driver<A> {
         } else {
             Some(window.frame_input(ui, 0.0))
         };
+        if let Some(input) = &mut input {
+            window.sync_input_environment(surface, ui, &mut self.app, input);
+        }
         let sample = InputSample { event, origin };
         let device = stamp.device().unwrap_or_default();
         #[cfg(feature = "devtools")]

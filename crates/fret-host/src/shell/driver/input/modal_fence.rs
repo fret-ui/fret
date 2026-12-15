@@ -15,7 +15,7 @@ use super::{
     Driver, InputStamp,
     decode::{scroll_phase, wheel_is_phased},
 };
-use crate::session::input::NativePress;
+use crate::session::input::{NativePress, PhysicalPress};
 use crate::session::window::{
     ContactPhase, MouseSample, PointerCaptureFallback, TouchSample, live_window, platform_device,
 };
@@ -23,11 +23,22 @@ use crate::session::{HostApp, HostedSurface};
 use crate::{HostWindowId, SurfaceId};
 
 impl InputStamp<'_> {
+    fn ending_press(self, event: &InputEvent) -> Option<PhysicalPress> {
+        self.press().filter(|press| {
+            Some(press.device) == self.device()
+                && match *event {
+                    InputEvent::PointerUp { id, button, .. } => {
+                        press.pointer == id && press.button == button
+                    }
+                    InputEvent::PointerCancel { id } => press.pointer == id,
+                    _ => false,
+                }
+        })
+    }
+
     fn cancel_release(self, event: &mut InputEvent) -> bool {
-        if let InputEvent::PointerUp { id, button, .. } = *event
-            && self.press().is_some_and(|press| {
-                press.pointer == id && press.button == button && Some(press.device) == self.device()
-            })
+        if let InputEvent::PointerUp { id, .. } = *event
+            && self.ending_press(event).is_some()
         {
             *event = InputEvent::PointerCancel { id };
             true
@@ -292,6 +303,13 @@ impl<A: HostApp> Driver<A> {
     ) -> InputResponse {
         let mut response = InputResponse::default();
         let host = &mut self.session;
+        if let Some(press) = stamp.ending_press(&sample.event)
+            && matches!(press.pointer, PointerId::Touch(_))
+            && let Some((ui, _)) = host.surfaces.get_mut(&surface)
+        {
+            // Native touch IDs identify the original contact across seat changes.
+            ui.active_touches.retain(|&touch| touch != press.pointer);
+        }
         if let Some(window) = live_window(&mut host.windows, id)
             && (target.or(window.active) == Some(surface)
                 || matches!(sample.event, InputEvent::KeyUp { .. }))

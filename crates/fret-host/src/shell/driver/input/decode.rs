@@ -340,7 +340,13 @@ impl<A: HostApp> Driver<A> {
             return;
         };
         self.session.driver.note_pointer_samples(samples);
-        if self.session.modal_blocks_window(id) {
+        let blocked = match owner {
+            LockOwner::EngineFpsLook | LockOwner::EngineCameraOrbit => {
+                self.session.modal_blocks_target(id, None)
+            }
+            _ => self.session.modal_blocks_window(id),
+        };
+        if blocked {
             return;
         }
         let Some(window) = live_window(&mut self.session.windows, id) else {

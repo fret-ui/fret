@@ -125,4 +125,10 @@ impl MouseMotionBatch {
     pub fn take(&mut self) -> Option<MouseMotion> {
         self.0.take()
     }
+
+    /// Discards samples queued for a revoked pointer lock.
+    pub fn discard_locked(&mut self, window: HostWindowId, owner: LockOwner) {
+        self.0
+            .take_if(|motion| motion.window == window && motion.owner == owner);
+    }
 }

@@ -694,6 +694,9 @@ pub enum UnmappedPackagePolicy {
 /// exhaust retries.
 /// Fetching an evicted URI starts a newer revision so pinned source snapshots remain distinct.
 /// Each file is limited to 64 MiB. Linux uses `/proc/self/fd` to verify the opened file path.
+///
+/// Drop the provider outside any mutex acquired by its wake callback. Dropping waits for the
+/// loader and any callback running on another thread. See [`Self::with_wakeup`].
 #[derive(Debug)]
 pub struct FsAssetProvider {
     watcher: Option<Box<dyn AssetWatcher>>,
@@ -771,6 +774,8 @@ impl FsAssetProvider {
 
     /// Invokes `wake` on a background thread when a poll is needed. The callback may re-enter
     /// the provider. Dropping the provider waits for callbacks on other threads to finish.
+    /// If `wake` acquires a mutex that owns the provider, take the provider out of that mutex
+    /// and release the guard before dropping it. See [`Self::stop_wake`].
     /// Poll changes to rearm notifications for subsequent work.
     /// On macOS, failure to start the native event stream uses a polling watcher.
     pub fn with_wakeup(
@@ -826,6 +831,13 @@ impl FsAssetProvider {
     pub fn with_background_loading(mut self) -> Self {
         self.background_loading = true;
         self
+    }
+
+    /// Permanently stops admitting wake callbacks without waiting for the wake thread.
+    /// A callback already admitted can still run. Move the provider out of any mutex the
+    /// callback acquires and release the guard before dropping it to join the workers.
+    pub fn stop_wake(&self) {
+        self.wake.stop();
     }
 
     /// Starts a new subscriber at the currently published epoch.
@@ -943,7 +955,10 @@ impl FsAssetProvider {
                 asset.needs_read = true;
                 self.retries.remove(uri);
                 if self.background_loading {
-                    asset.status = AssetStatus::Pending;
+                    if asset.update(AssetStatus::Pending) {
+                        self.revision_watermark = self.revision_watermark.max(asset.rev);
+                        changes.changed.push(uri.clone());
+                    }
                     self.has_unread_snapshots = true;
                 } else {
                     batch
@@ -1073,6 +1088,9 @@ impl FsAssetProvider {
     }
 
     /// Polls the default subscriber. Each URI or directory is reported once per poll.
+    /// Until its first poll, explicit subscribers retain 64 already-observed epochs for
+    /// the default subscriber. If older records were evicted, the first poll reports a
+    /// watcher error so the caller can refresh all tracked assets and directories.
     pub fn poll_changes(&mut self) -> AssetChanges {
         self.refresh_poll();
         self.changes.poll(None)
@@ -1286,6 +1304,12 @@ impl FsAssetProvider {
         self.directories.insert(read.directory, read.snapshot);
         self.arm_retry();
         listing
+    }
+}
+
+impl Drop for FsAssetProvider {
+    fn drop(&mut self) {
+        self.stop_wake();
     }
 }
 

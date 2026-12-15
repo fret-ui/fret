@@ -4,6 +4,8 @@ use std::sync::{Arc, Weak};
 
 use super::{AssetChanges, AssetDirectory, AssetUri, WatchError};
 
+const DEFAULT_REPLAY_EPOCHS: u64 = 64;
+
 /// One subscriber's position in a filesystem provider's change stream.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -23,7 +25,9 @@ impl AssetCursor {
 pub(super) struct ChangeLog {
     owner: Arc<()>,
     current: u64,
-    default_epoch: u64,
+    default_epoch: Option<u64>,
+    default_history_lagged: bool,
+    retained_after: u64,
     subscribers: Vec<Weak<AtomicU64>>,
     // Consumers reload the newest snapshot for each key. Preserve errors individually.
     files: BTreeMap<AssetUri, u64>,
@@ -32,6 +36,10 @@ pub(super) struct ChangeLog {
 }
 
 impl ChangeLog {
+    pub(super) fn retained_counts(&self) -> [usize; 3] {
+        [self.files.len(), self.directories.len(), self.errors.len()]
+    }
+
     pub(super) fn epoch(&self) -> u64 {
         self.current
     }
@@ -68,6 +76,7 @@ impl ChangeLog {
     }
 
     pub(super) fn poll(&mut self, cursor: Option<&mut AssetCursor>) -> AssetChanges {
+        let default = cursor.is_none();
         let epoch = if let Some(cursor) = cursor {
             assert!(
                 cursor.owner.ptr_eq(&Arc::downgrade(&self.owner)),
@@ -75,22 +84,28 @@ impl ChangeLog {
             );
             cursor.epoch.swap(self.current, Ordering::Relaxed)
         } else {
-            std::mem::replace(&mut self.default_epoch, self.current)
+            self.default_epoch.replace(self.current).unwrap_or(0)
         };
-        if epoch == self.current {
-            return AssetChanges::default();
+        let mut changes = AssetChanges::default();
+        if epoch != self.current {
+            changes = AssetChanges {
+                changed: changed_keys(&self.files, epoch),
+                directories: changed_keys(&self.directories, epoch),
+                errors: self
+                    .errors
+                    .iter()
+                    .filter(|(at, _)| *at > epoch)
+                    .map(|(_, error)| error.clone())
+                    .collect(),
+            };
         }
-        let changes = AssetChanges {
-            changed: changed_keys(&self.files, epoch),
-            directories: changed_keys(&self.directories, epoch),
-            errors: self
-                .errors
-                .iter()
-                .filter(|(at, _)| *at > epoch)
-                .map(|(_, error)| error.clone())
-                .collect(),
-        };
-        let mut oldest = self.default_epoch;
+        if default && std::mem::take(&mut self.default_history_lagged) {
+            changes.errors.push(notify::Error::generic(
+                "Default asset subscriber lagged past retained change history. Refresh tracked assets and directories",
+            ).into());
+        }
+
+        let mut oldest = self.default_epoch.unwrap_or(self.current);
         self.subscribers.retain(|cursor| {
             let Some(epoch) = cursor.upgrade() else {
                 return false;
@@ -98,9 +113,19 @@ impl ChangeLog {
             oldest = oldest.min(epoch.load(Ordering::Relaxed));
             true
         });
-        self.files.retain(|_, at| *at > oldest);
-        self.directories.retain(|_, at| *at > oldest);
-        self.errors.retain(|(at, _)| *at > oldest);
+        if self.default_epoch.is_none() {
+            // Keep recent changes available for a caller that starts using the default later.
+            oldest = oldest.saturating_sub(DEFAULT_REPLAY_EPOCHS);
+        }
+        if oldest > self.retained_after {
+            let before = self.retained_counts();
+            self.files.retain(|_, at| *at > oldest);
+            self.directories.retain(|_, at| *at > oldest);
+            self.errors.retain(|(at, _)| *at > oldest);
+            self.default_history_lagged |=
+                self.default_epoch.is_none() && self.retained_counts() != before;
+            self.retained_after = oldest;
+        }
         changes
     }
 }

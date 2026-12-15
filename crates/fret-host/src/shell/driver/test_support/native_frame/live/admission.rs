@@ -1,0 +1,306 @@
+use dockspace::{Axis, DockLayout, DockNode, ItemId};
+use fret_core::{
+    InputDeviceId, InputEvent, InputResponse, LockOwner, NodeKind, NodeStyle, PointerId, SeatId,
+    behaviors::{KeepLifecycle, Layer, LayerKind, OpenPresentation},
+    text::TextLayoutCache,
+};
+use winit::dpi::PhysicalPosition;
+use winit::event::{
+    ButtonSource, DeviceEvent, ElementState, FingerId, MouseScrollDelta, ScrollSource, TouchPhase,
+    WindowEvent,
+};
+use winit::event_loop::ActiveEventLoop;
+use winit::window::Theme;
+
+use super::super::helpers::SURFACE;
+use super::Driver;
+use super::helpers::{PRIMARY, SIBLING, button};
+use crate::SurfaceId;
+use crate::session::{
+    ClipboardService, HostApp, HostCommand, HostEnvironment, HostEventProxy, HostedSurface,
+};
+
+fn two_visible_panes<A: HostApp>(
+    app: A,
+    events: &dyn ActiveEventLoop,
+    proxy: &HostEventProxy,
+) -> Driver<A> {
+    let mut session = Driver::<A>::native_test_session(button());
+    assert!(session.add_tab(SIBLING, button(), KeepLifecycle::Keep));
+    let layout = DockNode::equal_split(
+        Axis::Horizontal,
+        [SURFACE, SIBLING].map(|surface| DockNode::pane(ItemId::try_new(surface.0).unwrap())),
+    )
+    .unwrap();
+    session.set_dockspace(DockLayout::single(layout)).unwrap();
+    let mut driver = Driver::open_native_test_window(session, app, events, proxy);
+    driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
+    driver.native_test_event(events, PRIMARY, WindowEvent::Focused(true));
+    assert_eq!(driver.session.windows[&PRIMARY].active, Some(SURFACE));
+    driver
+}
+
+fn pane_point(driver: &Driver<impl HostApp>, surface: SurfaceId) -> [f32; 2] {
+    let bounds = driver
+        .session
+        .dock
+        .as_ref()
+        .unwrap()
+        .placement(surface)
+        .unwrap()
+        .layout_bounds;
+    [
+        bounds.x + bounds.width * 0.5,
+        bounds.y + bounds.height * 0.5,
+    ]
+}
+
+pub(super) fn same_window_modal_revokes_engine_pointer_lock(
+    events: &dyn ActiveEventLoop,
+    proxy: &HostEventProxy,
+) {
+    #[derive(Default)]
+    struct App(Vec<(SurfaceId, [f32; 2])>);
+    impl HostApp for App {
+        fn on_actions(
+            &mut self,
+            surface: SurfaceId,
+            _: &mut HostedSurface,
+            event: Option<&InputEvent>,
+            _: &mut InputResponse,
+            _: &mut ClipboardService,
+            _: &mut TextLayoutCache,
+        ) -> Vec<HostCommand> {
+            if let Some(InputEvent::PointerMove { delta, .. }) = event {
+                self.0.push((surface, *delta));
+            }
+            Vec::new()
+        }
+    }
+
+    for owner in [LockOwner::EngineFpsLook, LockOwner::EngineCameraOrbit] {
+        let mut driver = two_visible_panes(App::default(), events, proxy);
+        driver
+            .command(
+                events,
+                HostCommand::SetPointerLock {
+                    window: PRIMARY,
+                    owner,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            driver.session.pointer_lock.locked_window(),
+            Some((PRIMARY, owner))
+        );
+
+        let motion = DeviceEvent::PointerMotion {
+            delta: (12.0, -4.0),
+        };
+        driver.route_device_event(events, None, motion);
+        driver.flush_mouse_motion(events);
+        let [(surface, [dx, dy])] = driver.app.0.as_slice() else {
+            panic!("engine motion did not reach the lock owner");
+        };
+        assert_eq!(*surface, SURFACE);
+        assert!(*dx > 0.0 && *dy < 0.0);
+        driver.app.0.clear();
+        driver.route_device_event(events, None, motion);
+
+        let ui = driver.session.surface_mut(SIBLING).unwrap();
+        let modal = ui.tree.spawn(NodeKind::Box, NodeStyle::default());
+        ui.tree
+            .open_presentation(OpenPresentation::surface(
+                ui.root,
+                Layer::new(modal, LayerKind::Modal),
+            ))
+            .unwrap();
+        assert_eq!(driver.session.windows[&PRIMARY].active, Some(SURFACE));
+        if owner == LockOwner::EngineCameraOrbit {
+            assert!(driver.session.modal_blocks_target(PRIMARY, Some(SURFACE)));
+            assert!(driver.session.driver.mouse_motion.take().is_none());
+        }
+        driver.flush_mouse_motion(events);
+        assert!(driver.app.0.is_empty());
+        assert!(driver.session.pointer_lock.locked_window().is_none());
+        driver.route_device_event(events, None, motion);
+        driver.flush_mouse_motion(events);
+        assert!(driver.app.0.is_empty());
+        assert!(
+            driver
+                .session
+                .surface_mut(SIBLING)
+                .unwrap()
+                .tree
+                .close_layer(modal)
+        );
+        assert!(driver.session.modal_input_lock().is_none());
+        assert!(driver.session.pointer_lock.locked_window().is_none());
+    }
+}
+
+pub(super) fn ending_touch_retires_after_intercept_rebinds_its_device(
+    events: &dyn ActiveEventLoop,
+    proxy: &HostEventProxy,
+) {
+    const PLAYER: SeatId = SeatId(2);
+    #[derive(Default)]
+    struct App {
+        intercepted: usize,
+        delivered: usize,
+    }
+    impl HostApp for App {
+        fn intercept_input_for_device(
+            &mut self,
+            surface: SurfaceId,
+            ui: &mut HostedSurface,
+            device: InputDeviceId,
+            event: &InputEvent,
+        ) -> bool {
+            if surface == SURFACE
+                && matches!(
+                    event,
+                    InputEvent::PointerUp {
+                        id: PointerId::Touch(_),
+                        ..
+                    } | InputEvent::PointerCancel {
+                        id: PointerId::Touch(_)
+                    }
+                )
+            {
+                self.intercepted += 1;
+                ui.tree.set_pointer_device_seat(device, PLAYER);
+            }
+            false
+        }
+
+        fn on_actions(
+            &mut self,
+            _: SurfaceId,
+            _: &mut HostedSurface,
+            event: Option<&InputEvent>,
+            _: &mut InputResponse,
+            _: &mut ClipboardService,
+            _: &mut TextLayoutCache,
+        ) -> Vec<HostCommand> {
+            if matches!(
+                event,
+                Some(InputEvent::PointerUp { .. } | InputEvent::PointerCancel { .. })
+            ) {
+                self.delivered += 1;
+            }
+            Vec::new()
+        }
+    }
+
+    for cancel in [false, true] {
+        let mut driver = two_visible_panes(App::default(), events, proxy);
+        let [x, y] = driver.session.windows[&PRIMARY]
+            .input_mapping()
+            .physical_point(pane_point(&driver, SURFACE));
+        let touch = |state| WindowEvent::PointerButton {
+            device_id: None,
+            state,
+            position: PhysicalPosition::new(f64::from(x), f64::from(y)),
+            primary: true,
+            button: ButtonSource::Touch {
+                finger_id: FingerId::from_raw(7),
+                force: None,
+            },
+            is_macos_activation_click: false,
+        };
+        driver.native_test_event(events, PRIMARY, touch(ElementState::Pressed));
+        let device = driver.session.drag.native.device(None);
+        let ui = &driver.session.surfaces[&SURFACE].0;
+        let &[pointer] = ui.active_touches.as_slice() else {
+            panic!("expected one active touch");
+        };
+        let press = driver.session.dock.as_ref().unwrap().physical_presses[&(device, pointer)];
+        driver.change_dock_focus(events, Some(SIBLING));
+        let ui = &driver.session.surfaces[&SURFACE].0;
+        assert!(ui.tree.window_has_focus(ui.root));
+        assert_eq!(ui.tree.pointer_device_seat(device), SeatId::PRIMARY);
+
+        if cancel {
+            driver.dispatch_native_pointer(
+                events,
+                PRIMARY,
+                InputEvent::PointerCancel { id: pointer },
+                device,
+                Some(press),
+            );
+        } else {
+            driver.native_test_event(events, PRIMARY, touch(ElementState::Released));
+        }
+        assert_eq!(driver.app.intercepted, 1);
+        assert_eq!(driver.app.delivered, 0);
+        let ui = &driver.session.surfaces[&SURFACE].0;
+        assert_eq!(ui.tree.pointer_device_seat(device), PLAYER);
+        assert!(ui.active_touches.is_empty());
+        assert!(!ui.tree.window_has_focus(ui.root));
+        assert!(
+            ui.tree
+                .pointer_capture_for_device(device, pointer)
+                .is_none()
+        );
+    }
+}
+
+pub(super) fn inactive_pane_applies_window_environment_before_pointer_and_wheel_layout(
+    events: &dyn ActiveEventLoop,
+    proxy: &HostEventProxy,
+) {
+    #[derive(Default)]
+    struct App(Vec<(bool, bool)>);
+    impl HostApp for App {
+        fn environment(&mut self, _: SurfaceId, preferences: &mut HostEnvironment) {
+            preferences.reduced_motion = preferences.theme == Some(Theme::Dark);
+        }
+
+        fn intercept_input(
+            &mut self,
+            surface: SurfaceId,
+            ui: &mut HostedSurface,
+            event: &InputEvent,
+        ) -> bool {
+            if surface == SIBLING
+                && matches!(
+                    event,
+                    InputEvent::PointerMove { .. } | InputEvent::Wheel { .. }
+                )
+            {
+                self.0.push((
+                    matches!(event, InputEvent::Wheel { .. }),
+                    ui.tree.reduced_motion(),
+                ));
+            }
+            false
+        }
+    }
+
+    let mut driver = two_visible_panes(App::default(), events, proxy);
+    driver.native_test_event(events, PRIMARY, WindowEvent::ThemeChanged(Theme::Light));
+    driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
+    assert!(!driver.session.surfaces[&SIBLING].0.tree.reduced_motion());
+    let point = pane_point(&driver, SIBLING);
+
+    driver.native_test_event(events, PRIMARY, WindowEvent::ThemeChanged(Theme::Dark));
+    assert!(!driver.session.surfaces[&SIBLING].0.tree.reduced_motion());
+    driver.native_test_move(events, point);
+    assert_eq!(driver.app.0, [(false, true)]);
+
+    driver.native_test_event(events, PRIMARY, WindowEvent::ThemeChanged(Theme::Light));
+    assert!(driver.session.surfaces[&SIBLING].0.tree.reduced_motion());
+    driver.native_test_event(
+        events,
+        PRIMARY,
+        WindowEvent::MouseWheel {
+            device_id: None,
+            delta: MouseScrollDelta::LineDelta(0.0, -1.0),
+            phase: TouchPhase::Moved,
+            source: ScrollSource::Wheel,
+        },
+    );
+    assert_eq!(driver.app.0, [(false, true), (true, false)]);
+    assert_eq!(driver.session.windows[&PRIMARY].active, Some(SURFACE));
+}

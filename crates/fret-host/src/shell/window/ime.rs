@@ -7,7 +7,7 @@ use fret_core::{
 };
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 use fret_core::{ImeQuery, SurfaceMapping};
-use fret_driver::native::ImeHandoffSession;
+use fret_driver::native::{ImeHandoffSession, ImeWindowEvent};
 use winit::event::Ime;
 
 use super::super::{
@@ -186,18 +186,6 @@ impl ImeTarget {
     }
 }
 
-#[derive(Default, Clone, Copy)]
-enum ImeEventState {
-    #[default]
-    AwaitingEnable,
-    Active,
-    Disabled {
-        allow_commit: bool,
-        #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
-        needs_reenable: bool,
-    },
-}
-
 #[derive(Default)]
 struct ImeEscape {
     ending: Option<(ImeTarget, Instant)>,
@@ -251,7 +239,6 @@ impl ImeEscape {
 pub(super) struct ImeCache {
     handoff: ImeHandoffSession<Option<ImeTarget>>,
     enable_retry_at: Option<Instant>,
-    events: ImeEventState,
     target: Option<ImeTarget>,
     occupant: Option<OccupantId>,
     ime_session_epoch: u64,
@@ -328,22 +315,12 @@ impl ImeCache {
             physical: [rect.x, rect.y, rect.width, rect.height.max(1.0)],
             dpi,
         };
-        let reopen = matches!(
-            self.events,
-            ImeEventState::Disabled {
-                needs_reenable: true,
-                ..
-            }
-        );
-        if reopen || !self.handoff.is_enabled() {
+        if self.handoff.reenable_pending() || !self.handoff.is_enabled() {
             if send(ImeUpdate::Enable(area.window_logical())) {
                 self.enable_retry_at = None;
                 self.handoff.enabled_for(self.target);
                 self.last_sent_ime_area = Some(area);
                 self.surrounding = None;
-                if let ImeEventState::Disabled { needs_reenable, .. } = &mut self.events {
-                    *needs_reenable = false;
-                }
             } else {
                 self.enable_retry_at = Some(Instant::now() + PLATFORM_RETRY_DELAY);
             }
@@ -401,7 +378,7 @@ impl ImeCache {
         let Some(snapshot) = &self.surrounding else {
             return false;
         };
-        if !matches!(self.events, ImeEventState::Active)
+        if !self.handoff.is_active()
             || self.stamp(surface, ui) != Some(snapshot.stamp)
             || ui.tree.text_commit_is_ime(snapshot.stamp.occupant.node)
             || snapshot.delete(ui, before, after).is_none()
@@ -422,41 +399,26 @@ impl ImeCache {
     }
 
     fn accepts_event(&mut self, event: &Ime) -> bool {
-        if !self.handoff.is_enabled() {
-            return false;
-        }
-        let next = match (self.events, event) {
-            (_, Ime::Enabled)
-            | (ImeEventState::Active, Ime::Preedit(..) | Ime::Commit(_))
-            | (
-                ImeEventState::Disabled {
-                    allow_commit: true, ..
-                },
-                Ime::Commit(_),
-            ) => ImeEventState::Active,
-            (ImeEventState::Disabled { .. }, Ime::Preedit(text, _)) if !text.is_empty() => {
-                ImeEventState::Active
-            }
-            (ImeEventState::Active, Ime::Disabled) => ImeEventState::Disabled {
-                allow_commit: true,
-                #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
-                needs_reenable: true,
-            },
+        let event = match event {
+            Ime::Enabled => ImeWindowEvent::Enabled,
+            Ime::Disabled => ImeWindowEvent::Disabled,
+            Ime::Preedit(text, _) if text.is_empty() => ImeWindowEvent::EmptyPreedit,
+            Ime::Preedit(..) => ImeWindowEvent::Preedit,
+            Ime::Commit(_) => ImeWindowEvent::Commit,
             _ => return false,
         };
-        if matches!(next, ImeEventState::Active) {
+        if !self.handoff.admit(Some(self.target), event) {
+            return false;
+        }
+        if self.handoff.is_active() {
             self.enable_retry_at = None;
         }
-        self.events = next;
         true
     }
 
     fn native_disabled(&mut self, target: ImeTarget) {
         if self.target != Some(target) {
             self.ime_session_epoch += 1;
-            if let ImeEventState::Disabled { allow_commit, .. } = &mut self.events {
-                *allow_commit = false;
-            }
         }
         self.target = Some(target);
         self.handoff.refresh_owner(self.target);
@@ -498,7 +460,6 @@ impl ImeCache {
         }
         self.occupant = None;
         self.enable_retry_at = None;
-        self.events = ImeEventState::AwaitingEnable;
         self.escape.ending = None;
         self.invalidate_cursor_area();
         self.surrounding = None;
@@ -833,6 +794,42 @@ mod ime_session_tests {
         let stamp = cache.admit_event(SURFACE, ui, &Ime::Enabled).unwrap();
         ui.tree.resume_text_ime(ui.root, stamp.occupant.node);
         stamp
+    }
+
+    #[test]
+    fn disabled_native_context_admits_only_one_trailing_commit() {
+        let (mut ui, mut text, [editor, _]) = editors();
+        let mut cache = ImeCache::default();
+        settle(&mut cache, &ui, &mut text);
+        enable(&mut cache, &mut ui);
+        assert!(ui.tree.marked_range_utf16(editor).is_none());
+        assert!(cache.admit_event(SURFACE, &ui, &Ime::Disabled).is_some());
+        cache.disable_editor(cache.target.unwrap(), &mut ui, std::env::consts::OS);
+        assert!(
+            cache
+                .admit_event(SURFACE, &ui, &Ime::Commit("first".into()))
+                .is_some()
+        );
+        assert!(
+            cache
+                .admit_event(SURFACE, &ui, &Ime::Commit("duplicate".into()))
+                .is_none()
+        );
+        assert!(
+            cache
+                .admit_event(SURFACE, &ui, &Ime::Preedit(String::new(), None))
+                .is_none()
+        );
+        assert!(
+            cache
+                .admit_event(SURFACE, &ui, &Ime::Preedit("reopen".into(), None))
+                .is_some()
+        );
+        assert!(
+            cache
+                .admit_event(SURFACE, &ui, &Ime::Commit("next".into()))
+                .is_some()
+        );
     }
 
     #[test]

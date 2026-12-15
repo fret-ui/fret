@@ -7,14 +7,19 @@ use std::time::{Duration, Instant};
 use accesskit_xplat::Adapter;
 use fret_core::{CursorIcon, InputDeviceId, LockOwner, SurfaceMapping};
 use fret_data::frame::SurfaceFrameInput;
+use fret_driver::native::EnvironmentSync;
 #[cfg(feature = "backend-wgpu")]
 use raw_window_handle::HasWindowHandle;
 use winit::{
-    dpi::PhysicalPosition, dpi::PhysicalSize, event::Modifiers as NativeModifiers, window::Window,
+    dpi::PhysicalPosition,
+    dpi::PhysicalSize,
+    event::Modifiers as NativeModifiers,
+    window::{Theme, Window},
 };
 
 #[cfg(feature = "backend-cpu")]
 use super::cpu::WindowCpu;
+use super::environment::AppliedWindowEnvironment;
 use super::input::{TouchPositions, TrackpadHandoff};
 use super::key::input_modifiers;
 use super::popup::{InTreePopups, PopupWindow};
@@ -88,7 +93,7 @@ records! {
         pub(super) options: WindowOptions,
         pub(super) coordinates: SurfaceCoordinates,
         pub(super) environment: HostEnvironment,
-        safe_area: fret_core::layout::Edges<f32>, root_font_size: f32,
+        environment_sync: EnvironmentSync<HostEnvironment>,
         pub(super) revealed: bool, pub(super) occluded: bool,
         focused: bool,
         pub(super) a11y: Accessibility, pub(super) modifiers: NativeModifiers,
@@ -134,8 +139,7 @@ impl NativeWindow {
             let pacing = WindowPacing::new(window.as_ref(), Instant::now());
             Self {
                 environment, options,
-                safe_area: Default::default(),
-                root_font_size: fret_core::layout::ViewportMetrics::new([0.0; 2]).root_font_size,
+                environment_sync: EnvironmentSync::default(),
                 revealed: false, occluded: false,
                 focused,
                 window, inner_size, coordinates, accesskit,
@@ -272,11 +276,17 @@ impl NativeWindow {
         if let Some(pane) = self.pane_placement {
             return self.pane_input(pane, ui, dt, self.input_mapping());
         }
+        let environment = self.applied_environment(ui);
+        let safe_area = environment
+            .map(|environment| environment.safe_area)
+            .unwrap_or_default();
         let mapping = self
             .popup_coordinates(true)
-            .mapping_with_safe_area(self.safe_area);
+            .mapping_with_safe_area(safe_area);
         let mut input = frame_input(ui.root, mapping.render_surface(), dt).with_mapping(mapping);
-        input.viewport.root_font_size = self.root_font_size;
+        if let Some(environment) = environment {
+            input.viewport.root_font_size = environment.root_font_size;
+        }
         if self.popup.is_some() {
             input.root_sizing = fret_core::layout::RootSizing::Pane;
         }
@@ -310,8 +320,52 @@ impl NativeWindow {
                 ui.next_native_frame_epoch(),
             )
             .with_mapping(local);
-        input.viewport.root_font_size = self.root_font_size;
+        if let Some(environment) = self.applied_environment(ui) {
+            input.viewport.root_font_size = environment.root_font_size;
+        }
         input
+    }
+
+    fn applied_environment<'a>(
+        &self,
+        ui: &'a HostedSurface,
+    ) -> Option<&'a AppliedWindowEnvironment> {
+        ui.window_environment
+            .as_ref()
+            .filter(|environment| environment.window == self.window.id())
+    }
+
+    pub(super) fn refresh_environment(&mut self, theme: Option<Theme>, refresh_portal: bool) {
+        let cached = (!refresh_portal).then_some(&self.environment);
+        let observed = HostEnvironment::native(self.window.as_ref(), theme, cached);
+        self.environment.refresh(observed, self.options.theme);
+        if self
+            .environment_sync
+            .observe(
+                self.coordinates.dpi(),
+                self.coordinates.scale(),
+                &self.environment,
+            )
+            .any()
+        {
+            self.extracted = None;
+            self.request_redraw();
+        }
+    }
+
+    pub(super) fn sync_input_environment(
+        &mut self,
+        surface: SurfaceId,
+        ui: &mut HostedSurface,
+        app: &mut impl HostApp,
+        input: &mut SurfaceFrameInput,
+    ) {
+        if self
+            .applied_environment(ui)
+            .is_none_or(|environment| environment.generation != self.environment_sync.generation())
+        {
+            self.sync_surface_environment(surface, ui, app, input);
+        }
     }
 
     pub(super) fn sync_surface_environment(
@@ -321,10 +375,15 @@ impl NativeWindow {
         app: &mut impl super::HostApp,
         input: &mut SurfaceFrameInput,
     ) {
-        self.safe_area =
+        let safe_area =
             self.environment
                 .sync(surface, ui, app, input, self.popup_coordinates(true));
-        self.root_font_size = input.viewport.root_font_size;
+        ui.window_environment = Some(AppliedWindowEnvironment {
+            window: self.window.id(),
+            generation: self.environment_sync.generation(),
+            safe_area,
+            root_font_size: input.viewport.root_font_size,
+        });
     }
 
     pub(super) fn point(&self, cursor: PhysicalPosition<f64>) -> Option<[f32; 2]> {

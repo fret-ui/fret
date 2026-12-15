@@ -15,7 +15,7 @@ pub(super) struct WakeSignal {
 
 impl WakeSignal {
     pub(super) fn request(&self) {
-        if !self.queued.swap(true, Ordering::AcqRel) {
+        if !self.stopped.load(Ordering::Acquire) && !self.queued.swap(true, Ordering::AcqRel) {
             let _ = self.send.try_send(());
         }
     }
@@ -72,12 +72,16 @@ impl Wake {
     pub(super) fn begin_poll(&self) {
         self.signal.begin_poll();
     }
+
+    pub(super) fn stop(&self) {
+        self.signal.stopped.store(true, Ordering::Release);
+        let _ = self.signal.send.try_send(());
+    }
 }
 
 impl Drop for Wake {
     fn drop(&mut self) {
-        self.signal.stopped.store(true, Ordering::Release);
-        let _ = self.signal.send.try_send(());
+        self.stop();
         // A re-entrant callback can drop the provider. In that case the loop
         // observes shutdown as soon as the current callback returns.
         if let Some(thread) = self.thread.take()

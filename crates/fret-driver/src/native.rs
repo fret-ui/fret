@@ -67,7 +67,10 @@ impl ImeFocusStamp {
 pub enum ImeWindowEvent {
     Enabled,
     Disabled,
+    /// A preedit callback carrying nonempty composition text.
     Preedit,
+    /// A preedit callback clearing composition text.
+    EmptyPreedit,
     Commit,
 }
 
@@ -79,6 +82,7 @@ enum ImeState {
     Active,
     Disabled {
         allow_commit: bool,
+        needs_reenable: bool,
     },
     PendingDisable,
     Draining,
@@ -150,6 +154,10 @@ impl<Owner: PartialEq> ImeHandoffSession<Owner> {
         if !self.replacement_blocked() && self.owner.is_none() {
             self.owner = Some(owner);
             self.state = ImeState::AwaitingEnable;
+        } else if self.owns(Some(owner))
+            && let ImeState::Disabled { needs_reenable, .. } = &mut self.state
+        {
+            *needs_reenable = false;
         }
     }
 
@@ -158,9 +166,31 @@ impl<Owner: PartialEq> ImeHandoffSession<Owner> {
         self.owner.is_some()
     }
 
+    /// Whether the platform asks the host to re-enable a disabled context.
+    pub fn reenable_pending(&self) -> bool {
+        matches!(
+            self.state,
+            ImeState::Disabled {
+                needs_reenable: true,
+                ..
+            }
+        )
+    }
+
+    /// Whether the context currently admits composition and surrounding-text callbacks.
+    pub fn is_active(&self) -> bool {
+        self.state == ImeState::Active
+    }
+
     /// Refreshes the owner's stamp when the platform ends a composition on the same editor.
+    /// A changed stamp invalidates the trailing commit allowance.
     pub fn refresh_owner(&mut self, owner: Owner) {
         if let Some(current) = &mut self.owner {
+            if *current != owner
+                && let ImeState::Disabled { allow_commit, .. } = &mut self.state
+            {
+                *allow_commit = false;
+            }
             *current = owner;
         }
     }
@@ -178,10 +208,21 @@ impl<Owner: PartialEq> ImeHandoffSession<Owner> {
         use ImeWindowEvent::*;
         self.state = match (self.state, event) {
             (ImeState::AwaitingEnable | ImeState::Active | ImeState::Disabled { .. }, Enabled)
-            | (ImeState::Active, Preedit | Commit) => ImeState::Active,
-            (ImeState::Active, Disabled) => ImeState::Disabled { allow_commit: true },
-            (ImeState::Disabled { allow_commit: true }, Commit) => ImeState::Disabled {
+            | (ImeState::Active, Preedit | EmptyPreedit | Commit)
+            | (ImeState::Disabled { .. }, Preedit) => ImeState::Active,
+            (ImeState::Active, Disabled) => ImeState::Disabled {
+                allow_commit: true,
+                needs_reenable: true,
+            },
+            (
+                ImeState::Disabled {
+                    allow_commit: true,
+                    needs_reenable,
+                },
+                Commit,
+            ) => ImeState::Disabled {
                 allow_commit: false,
+                needs_reenable,
             },
             _ => return false,
         };
@@ -308,15 +349,24 @@ impl EnvironmentChange {
 #[non_exhaustive]
 pub struct EnvironmentSync<P> {
     observed: Option<(f64, f64, P)>,
+    generation: u64,
 }
 
 impl<P> Default for EnvironmentSync<P> {
     fn default() -> Self {
-        Self { observed: None }
+        Self {
+            observed: None,
+            generation: 0,
+        }
     }
 }
 
 impl<P: PartialEq + Clone> EnvironmentSync<P> {
+    /// Changes whenever the observed window metrics or preferences change.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Updates the latest observation while tracking native DPI and UI scale independently.
     pub fn observe(&mut self, dpi: f64, scale: f64, preferences: &P) -> EnvironmentChange {
         let change = self.observed.as_ref().map_or(
@@ -333,6 +383,7 @@ impl<P: PartialEq + Clone> EnvironmentSync<P> {
         );
         if change.any() {
             self.observed = Some((dpi, scale, preferences.clone()));
+            self.generation += 1;
         }
         change
     }
@@ -343,9 +394,12 @@ fn window_environment_tracks_dpi_scale_and_preferences_independently() {
     let mut sync = EnvironmentSync::default();
     let light = (false, false, false, "en");
     assert!(sync.observe(1.25, 2.0, &light).any());
+    let initial = sync.generation();
     assert!(!sync.observe(1.25, 2.0, &light).any());
+    assert_eq!(sync.generation(), initial);
     let dpi = sync.observe(1.5, 2.0, &light);
     assert!(dpi.dpi() && !dpi.scale() && !dpi.preferences());
+    assert_eq!(sync.generation(), initial + 1);
     let scale = sync.observe(1.5, 2.25, &light);
     assert!(!scale.dpi() && scale.scale() && !scale.preferences());
     for preferences in [
@@ -463,5 +517,27 @@ fn ime_drains_delayed_commit_and_disabled_before_switching_or_rebinding() {
         assert!(ime.admit(&tree, Some(&b), Enabled));
         assert!(ime.admit(&tree, Some(&b), Preedit));
         assert!(ime.admit(&tree, Some(&b), Commit));
+    }
+}
+
+#[test]
+fn disabled_native_context_admits_only_one_trailing_commit() {
+    use ImeWindowEvent::*;
+
+    let mut tree = UiTree::new();
+    let query = ime_editor(&mut tree);
+    tree.set_focus(Some(query.node));
+    let mut ime = ImeWindowAdapter::default();
+    ime.sync(Instant::now(), &tree, Some(&query), |_| true);
+    for (event, admitted) in [
+        (Enabled, true),
+        (Disabled, true),
+        (Commit, true),
+        (Commit, false),
+        (EmptyPreedit, false),
+        (Preedit, true),
+        (Commit, true),
+    ] {
+        assert_eq!(ime.admit(&tree, Some(&query), event), admitted, "{event:?}");
     }
 }

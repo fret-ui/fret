@@ -25,7 +25,7 @@ use super::Driver;
 use crate::HostWindowId;
 use crate::session::input::{NativeScroll, PhysicalPress};
 use crate::session::window::{ImeSessionStamp, PlatformWindowSeam, live_window};
-use crate::session::{HostApp, HostEnvironment, HostError, NativeKey};
+use crate::session::{HostApp, HostError, NativeKey};
 
 #[cfg(test)]
 use self::{
@@ -374,20 +374,7 @@ impl<A: HostApp> Driver<A> {
         let Some(window) = live_window(&mut self.session.windows, id) else {
             return;
         };
-        let cached = (!refresh_portal).then_some(&window.environment);
-        let environment = HostEnvironment::native(window.window.as_ref(), theme, cached);
-        window
-            .environment
-            .refresh(environment, window.options.theme);
-        let changes = self.window_environment.entry(id).or_default().observe(
-            window.coordinates.dpi(),
-            window.coordinates.scale(),
-            &window.environment,
-        );
-        if changes.any() {
-            window.extracted = None;
-            window.request_redraw();
-        }
+        window.refresh_environment(theme, refresh_portal);
         if let Some((surface, ui)) = window.active_surface(&mut self.session.surfaces) {
             let mut input = window.frame_input(ui, 0.0);
             window.sync_surface_environment(surface, ui, &mut self.app, &mut input);

@@ -2,6 +2,11 @@ use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop, run_on_demand::EventLoopExtRunOnDemand};
 
+use self::admission::{
+    ending_touch_retires_after_intercept_rebinds_its_device,
+    inactive_pane_applies_window_environment_before_pointer_and_wheel_layout,
+    same_window_modal_revokes_engine_pointer_lock,
+};
 #[cfg(target_os = "windows")]
 use self::dock::decorated_window_dock_bounds_start_inside_the_outer_frame;
 use self::dock::{
@@ -25,6 +30,7 @@ use super::super::super::Driver;
 use super::accessibility::idle_flush_semantics_command_never_acquires_or_submits;
 use crate::session::HostEventProxy;
 
+mod admission;
 mod dock;
 mod helpers;
 mod modal;
@@ -47,6 +53,11 @@ fn native_window_driver_regressions() {
             let Some(proxy) = self.proxy.take() else {
                 return;
             };
+            same_window_modal_revokes_engine_pointer_lock(events, &proxy);
+            ending_touch_retires_after_intercept_rebinds_its_device(events, &proxy);
+            inactive_pane_applies_window_environment_before_pointer_and_wheel_layout(
+                events, &proxy,
+            );
             #[cfg(target_os = "windows")]
             decorated_window_dock_bounds_start_inside_the_outer_frame(events);
             #[cfg(feature = "backend-wgpu")]

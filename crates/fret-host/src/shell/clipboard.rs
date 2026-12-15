@@ -520,16 +520,139 @@ mod native_mime {
 }
 
 #[cfg(any(target_os = "linux", test))]
-mod x11_incr {
+mod x11_selection {
     use std::{
         collections::VecDeque,
-        sync::Arc,
+        sync::{Arc, Mutex},
         time::{Duration, Instant},
     };
 
     pub(super) struct Offer {
         pub(super) target: u32,
         pub(super) bytes: Vec<u8>,
+    }
+
+    #[derive(Default)]
+    struct OfferState {
+        active: Option<Arc<Offer>>,
+        claiming: bool,
+        clear_pending: bool,
+    }
+
+    #[derive(Default)]
+    pub(super) struct PublishedOffer(Mutex<OfferState>);
+
+    impl PublishedOffer {
+        pub(super) fn claim<E>(
+            &self,
+            next: Arc<Offer>,
+            claim: impl FnOnce() -> Result<(), E>,
+            mut owns_selection: impl FnMut() -> Result<bool, E>,
+        ) -> Result<bool, E> {
+            // The server can send a request as soon as it grants ownership.
+            let previous = {
+                let mut offer = self
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                offer.claiming = true;
+                offer.active.replace(next)
+            };
+            let claimed = claim().and_then(|()| owns_selection());
+            let mut rechecked = None;
+            loop {
+                let mut offer = self
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if std::mem::take(&mut offer.clear_pending) {
+                    // A clear can arrive after the ownership reply.
+                    drop(offer);
+                    rechecked = Some(owns_selection());
+                    continue;
+                }
+                let lost = rechecked
+                    .as_ref()
+                    .is_some_and(|result| !matches!(result, Ok(true)));
+                let result = claimed.and_then(|initial| rechecked.unwrap_or(Ok(initial)));
+                match &result {
+                    Ok(true) => {}
+                    Ok(false) => offer.active = None,
+                    Err(_) => offer.active = if lost { None } else { previous },
+                }
+                offer.claiming = false;
+                return result;
+            }
+        }
+
+        pub(super) fn clear(&self, lost_selection: impl FnOnce() -> bool) {
+            let cleared = self.0.lock().ok().and_then(|mut offer| {
+                if offer.claiming {
+                    offer.clear_pending = true;
+                    None
+                } else {
+                    offer.active.clone()
+                }
+            });
+            if let Some(cleared) = cleared
+                && lost_selection()
+                && let Ok(mut offer) = self.0.lock()
+            {
+                if offer.claiming {
+                    offer.clear_pending = true;
+                } else if offer
+                    .active
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &cleared))
+                {
+                    offer.active = None;
+                }
+            }
+        }
+
+        pub(super) fn active(&self) -> Option<Arc<Offer>> {
+            self.0.lock().ok()?.active.clone()
+        }
+    }
+
+    #[test]
+    fn selection_clear_during_claim_rechecks_the_owner_before_finalizing() {
+        for still_owns_selection in [false, true] {
+            let published = PublishedOffer::default();
+            let next = Arc::new(Offer {
+                target: 1,
+                bytes: vec![42],
+            });
+            let mut queries = 0;
+            let claimed = published
+                .claim(
+                    Arc::clone(&next),
+                    || Ok::<(), ()>(()),
+                    || {
+                        assert!(published.0.try_lock().unwrap().claiming);
+                        queries += 1;
+                        match queries {
+                            1 => {
+                                // Model the service receiving a clear just after the ownership reply.
+                                published.clear(|| panic!("claiming thread verifies ownership"));
+                                Ok(true)
+                            }
+                            2 => Ok(still_owns_selection),
+                            _ => panic!("unexpected ownership query"),
+                        }
+                    },
+                )
+                .unwrap();
+            assert_eq!(queries, 2);
+            assert_eq!(claimed, still_owns_selection);
+            let active = published.active();
+            assert_eq!(active.is_some(), still_owns_selection);
+            if let Some(active) = active {
+                assert!(Arc::ptr_eq(&active, &next));
+            }
+            let offer = published.0.lock().unwrap();
+            assert!(!offer.claiming && !offer.clear_pending);
+        }
     }
 
     pub(super) struct Transfer {
@@ -650,7 +773,7 @@ mod linux {
         io::Read,
         net::Shutdown,
         os::{fd::AsFd, unix::net::UnixStream},
-        sync::{Arc, Mutex},
+        sync::Arc,
         thread::{self, JoinHandle},
         time::{Duration, Instant},
     };
@@ -674,7 +797,7 @@ mod linux {
 
     use super::{
         ClipboardError, native_error,
-        x11_incr::{Offer, Transfers, admit_transfer, reap_transfers},
+        x11_selection::{Offer, PublishedOffer, Transfers, admit_transfer, reap_transfers},
     };
 
     pub(super) fn has_display() -> bool {
@@ -851,17 +974,9 @@ mod linux {
         }
     }
 
-    #[derive(Default)]
-    struct PublishedOffer {
-        active: Option<Arc<Offer>>,
-        claiming: bool,
-    }
-
-    type SharedOffer = Mutex<PublishedOffer>;
-
     struct X11Writer {
         owner: Arc<X11Window>,
-        offer: Arc<SharedOffer>,
+        offer: Arc<PublishedOffer>,
         wake: UnixStream,
         worker: Option<JoinHandle<()>>,
     }
@@ -881,7 +996,7 @@ mod linux {
                     .try_clone_to_owned()
                     .map_err(native_error)?,
             );
-            let offer = Arc::new(SharedOffer::default());
+            let offer = Arc::new(PublishedOffer::default());
             let (worker, served) = (Arc::clone(&owner), Arc::clone(&offer));
             let worker = thread::Builder::new()
                 .name("fret-clipboard-x11".into())
@@ -906,36 +1021,21 @@ mod linux {
                 target,
                 bytes: bytes.to_vec(),
             });
-            // The server can send a selection request as soon as it grants ownership.
-            let previous = {
-                let mut offer = self
-                    .offer
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                offer.claiming = true;
-                offer.active.replace(next)
-            };
-            let result = (|| {
-                connection
-                    .set_selection_owner(owner.window, owner.clipboard, CURRENT_TIME)?
-                    .check()?;
-                Ok(connection
-                    .get_selection_owner(owner.clipboard)?
-                    .reply()?
-                    .owner
-                    == owner.window)
-            })();
-            let mut offer = self
-                .offer
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match &result {
-                Ok(true) => {}
-                Ok(false) => offer.active = None,
-                Err(_) => offer.active = previous,
-            }
-            offer.claiming = false;
-            result
+            self.offer.claim(
+                next,
+                || {
+                    connection
+                        .set_selection_owner(owner.window, owner.clipboard, CURRENT_TIME)?
+                        .check()
+                },
+                || {
+                    Ok(connection
+                        .get_selection_owner(owner.clipboard)?
+                        .reply()?
+                        .owner
+                        == owner.window)
+                },
+            )
         }
     }
 
@@ -973,7 +1073,7 @@ mod linux {
             .owner)
     }
 
-    fn serve_x11(owner: &X11Window, published: &SharedOffer, targets: Atom, incr: Atom) {
+    fn serve_x11(owner: &X11Window, published: &PublishedOffer, targets: Atom, incr: Atom) {
         let connection = &owner.connection;
         let max_chunk = connection.maximum_request_bytes().saturating_sub(32);
         let mut transfers = Transfers::new();
@@ -992,7 +1092,7 @@ mod linux {
                     } else {
                         event.property
                     };
-                    let offer = published.lock().ok().and_then(|offer| offer.active.clone());
+                    let offer = published.active();
                     let accepted = offer.is_some_and(|offer| {
                         let key = (event.requestor, property);
                         if transfers.iter().any(|(active, _)| *active == key) {
@@ -1042,20 +1142,9 @@ mod linux {
                     }
                 }
                 Event::SelectionClear(event) if event.selection == owner.clipboard => {
-                    let cleared = published.lock().ok().and_then(|offer| {
-                        (!offer.claiming).then(|| offer.active.clone()).flatten()
+                    published.clear(|| {
+                        selection_owner(owner).is_ok_and(|current| current != owner.window)
                     });
-                    if let Some(cleared) = cleared
-                        && selection_owner(owner).is_ok_and(|current| current != owner.window)
-                        && let Ok(mut offer) = published.lock()
-                        && !offer.claiming
-                        && offer
-                            .active
-                            .as_ref()
-                            .is_some_and(|current| Arc::ptr_eq(current, &cleared))
-                    {
-                        offer.active = None;
-                    }
                 }
                 Event::DestroyNotify(event) if event.window == owner.window => break,
                 Event::DestroyNotify(event) => {

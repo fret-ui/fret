@@ -594,7 +594,7 @@ impl crate::session::driver::Driver<()> {
         events: &dyn winit::event_loop::ActiveEventLoop,
         proxy: &crate::session::HostEventProxy,
     ) {
-        use super::{ImeEventState, SurroundingSnapshot};
+        use super::SurroundingSnapshot;
         use crate::HostWindowId;
         use crate::session::{HostApp, UiSurfaceRuntime, driver::Driver};
         use fret_core::{ChangeSource, EditMode, EditPhase};
@@ -648,7 +648,7 @@ impl crate::session::driver::Driver<()> {
             // Model a compositor that accepted the surrounding text update.
             cache.target = Some(ImeTarget::current(surface, ui).unwrap());
             cache.handoff.enabled_for(cache.target);
-            cache.events = ImeEventState::Active;
+            assert!(cache.accepts_event(&Ime::Enabled));
             let stamp = cache.stamp(surface, ui).unwrap();
             cache.surrounding = Some(SurroundingSnapshot::new(stamp, ui).unwrap());
         };
