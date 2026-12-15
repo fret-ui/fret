@@ -1,4 +1,43 @@
 #[test]
+fn resize_double_click_requires_the_same_live_seat_generation() {
+    for retire in [false, true] {
+        let mut ui = Fixture::new();
+        set_columns(ui.tables.get_mut(ui.id).unwrap(), [("name", 40.0)]);
+        layout(&mut ui.tree, [240.0, 120.0]);
+        let bounds = ui.tree.bounds(ui.divider).unwrap();
+        let point = [bounds.x + 2.0, bounds.y + 2.0];
+        let device = InputDeviceId(11);
+        let seat = SeatId(7);
+        ui.tree.set_pointer_device_seat(device, seat);
+        let click = |ui: &mut Fixture| {
+            for phase in [
+                PointerPhase::Down(PointerButton::Primary),
+                PointerPhase::Up(PointerButton::Primary),
+            ] {
+                assert!(
+                    ui.resize_input_on(
+                        device,
+                        phase.at(PointerId::Mouse, point),
+                        matches!(phase, PointerPhase::Down(_))
+                    )
+                    .consumed
+                );
+            }
+            ui.tables.get_mut(ui.id).unwrap().take_auto_fit_request()
+        };
+        assert!(click(&mut ui).is_none());
+        if retire {
+            ui.tree.retire_input_seat(seat);
+            ui.tree.set_pointer_device_seat(device, seat);
+        } else {
+            ui.tree.set_pointer_device_seat(device, SeatId(8));
+        }
+        assert!(click(&mut ui).is_none());
+        assert!(click(&mut ui).is_some());
+    }
+}
+
+#[test]
 fn table_resize_tracks_the_device_even_with_another_mouse_press() {
     let mut ui = Fixture::new();
     set_columns(ui.tables.get_mut(ui.id).unwrap(), [("name", 40.0)]);

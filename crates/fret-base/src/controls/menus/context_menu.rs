@@ -460,7 +460,11 @@ impl BaseRuntime {
                 if hold.won_release(input) {
                     return Some((id, true));
                 }
-                if hold.lease.matches_cancel(input.pointer_route()) || !hold.is_live(input.tree) {
+                let route = input.pointer_route();
+                if !hold.is_live(input.tree)
+                    || !hold.lease.is_stale_termination(input.tree, route)
+                        && hold.lease.matches_cancel(route)
+                {
                     return Some((id, false));
                 }
                 (matches!(input.event, InputEvent::PointerDown { .. })

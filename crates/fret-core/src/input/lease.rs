@@ -377,7 +377,8 @@ impl PointerLease {
             }
     }
 
-    /// A cleanup-only termination that Core filtered while preserving this capture.
+    /// A cleanup-only termination that Core filtered while preserving this capture or
+    /// the initiating press, whose implicit capture may still belong to a hit child.
     pub fn is_stale_termination(self, tree: &UiTree, input: PointerRoute<'_>) -> bool {
         input.is_cleanup_only()
             && self.matches_input(input)
@@ -386,7 +387,7 @@ impl PointerLease {
                 InputEvent::PointerCancel { .. } => true,
                 _ => false,
             }
-            && self.has_capture(tree)
+            && self.can_claim_capture(tree)
     }
 
     /// Whether the owner, seat, and edit route are still live.
@@ -596,21 +597,9 @@ impl PointerLease {
         if self.has_capture(tree) {
             return self.transfer_capture(tree, target);
         }
-        if self.capture_token.is_none()
-            || tree
-                .pointer_capture_for_device(self.device(), self.pointer())
-                .is_some()
-        {
-            return false;
-        }
-        let Some(press_sequence) = self.press_sequence else {
+        let (Some(token), Some(press_sequence)) = (self.capture_token, self.press_sequence) else {
             return false;
         };
-        if tree.held_press_sequence(self.surface, self.device(), self.pointer(), self.button)
-            != Some(press_sequence)
-        {
-            return false;
-        }
         let Some(mut next) = self.for_owner(tree, target) else {
             return false;
         };
@@ -624,13 +613,8 @@ impl PointerLease {
             pointer_lock: false,
             cancel_on_escape,
         };
-        if !tree
-            .capture_pointer(CaptureRequest::controller_pointer(spec).with_device(next.device()))
-        {
-            return false;
-        }
         next.capture_token =
-            tree.controller_capture_token_for_device(next.device(), next.pointer());
+            tree.reclaim_pointer_capture(self.surface, self.device(), spec, token, press_sequence);
         if next.capture_token.is_none() {
             return false;
         }
@@ -866,6 +850,96 @@ mod tests {
     use super::*;
     use crate::{ActiveInputDevice, KeyStroke, Modifiers, NodeKind, NodeStyle};
     use fret_render::Rect;
+
+    fn claimed_pointer() -> (UiTree, NodeId, PointerLease) {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let owner = tree
+            .spawn_child(root, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        for node in [root, owner] {
+            tree.node_mut(node)
+                .unwrap()
+                .set_bounds(Rect::new(0.0, 0.0, 100.0, 50.0))
+                .unwrap();
+        }
+        let down = InputEvent::PointerDown {
+            id: PointerId::Mouse,
+            button: PointerButton::Primary,
+            point: [20.0, 20.0],
+        };
+        let response = tree.dispatch(root, down.clone(), Default::default());
+        let mut lease = PointerLease::new(
+            &tree,
+            PointerRoute::from_response(root, &down, &response),
+            owner,
+        )
+        .unwrap();
+        assert!(lease.claim_pointer(&mut tree, true));
+        (tree, root, lease)
+    }
+
+    #[test]
+    fn released_capture_cannot_be_reclaimed_by_a_lease_copy() {
+        let (mut tree, root, lease) = claimed_pointer();
+        let mut copy = lease;
+        assert!(lease.release(&mut tree));
+        assert!(!copy.transfer_or_reclaim_pointer(&mut tree, root, true));
+        assert!(tree.pointer_capture(lease.pointer()).is_none());
+    }
+
+    #[test]
+    fn cancelled_capture_cannot_be_reclaimed_by_a_lease_copy() {
+        for event in [
+            InputEvent::KeyDown {
+                stroke: KeyStroke::logical(KeyCode::Escape, Modifiers::default()),
+                repeat: false,
+            },
+            InputEvent::WindowFocus(false),
+        ] {
+            let (mut tree, root, mut copy) = claimed_pointer();
+            let _ = tree.dispatch(root, event, Default::default());
+            assert!(!copy.has_capture(&tree));
+            if !tree.window_has_focus(root) {
+                let _ = tree.dispatch(root, InputEvent::WindowFocus(true), Default::default());
+            }
+            assert!(!copy.transfer_or_reclaim_pointer(&mut tree, root, true));
+            assert!(tree.pointer_capture(copy.pointer()).is_none());
+        }
+    }
+
+    #[test]
+    fn unmounted_capture_handoff_expires_before_the_next_routed_input() {
+        let (mut tree, root, mut lease) = claimed_pointer();
+        assert!(tree.remove_subtree(lease.owner().node));
+        let motion = InputEvent::PointerMove {
+            id: lease.pointer(),
+            point: [30.0, 20.0],
+            delta: [10.0, 0.0],
+        };
+        let response = tree.dispatch(root, motion, Default::default());
+        assert_eq!(response.verdict, InputRoutingVerdict::CleanupOnly);
+        assert!(!lease.transfer_or_reclaim_pointer(&mut tree, root, true));
+    }
+
+    #[test]
+    fn only_the_last_capture_token_can_reclaim_each_unmounted_press_once() {
+        let (mut tree, root, mut lease) = claimed_pointer();
+        let next = tree
+            .spawn_child(root, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let mut original = lease;
+        assert!(tree.remove_subtree(lease.owner().node));
+        assert!(!lease.transfer_or_reclaim_pointer(&mut tree, original.owner().node, true));
+        assert!(lease.transfer_or_reclaim_pointer(&mut tree, next, true));
+        assert_ne!(original.capture_token(), lease.capture_token());
+        assert!(tree.remove_subtree(next));
+        assert!(!original.transfer_or_reclaim_pointer(&mut tree, root, true));
+        let mut copy = lease;
+        assert!(lease.transfer_or_reclaim_pointer(&mut tree, root, true));
+        assert!(lease.release(&mut tree));
+        assert!(!copy.transfer_or_reclaim_pointer(&mut tree, root, true));
+    }
 
     #[test]
     fn cancel_respects_ime_ownership_and_ignores_repeated_escape() {

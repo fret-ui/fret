@@ -1705,7 +1705,7 @@ records! {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum CaptureMode { Pointer, ExplicitPointer, ControllerPointer, BoundEdit, ControllerEdit, GestureEdit(GestureId, ArenaCandidateId) }
     #[derive(Clone, Copy, PartialEq, Eq)]
-    enum ButtonState { Held, Suppressed, AwaitRelease, }
+    enum ButtonState { Held, Suppressed, Reclaimable(TransactionId), AwaitRelease, }
     #[derive(Clone, Copy)]
     struct ButtonPress { key: (PointerId, PointerButton), device: InputDeviceId, sequence: Option<PhysicalSequenceId>, state: ButtonState, surface: Option<NodeId> }
     #[derive(Clone, Copy)]
@@ -2820,6 +2820,12 @@ impl UiTree {
         event: InputEvent,
         filters: InputFilters<'_, '_>,
     ) -> InputResponse {
+        // A dismissed owner can hand off its press only before the next routed input.
+        for press in &mut self.input.buttons {
+            if matches!(press.state, ButtonState::Reclaimable(_)) {
+                press.state = ButtonState::Suppressed;
+            }
+        }
         let InputContext {
             surface: root,
             seat,

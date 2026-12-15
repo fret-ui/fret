@@ -558,6 +558,9 @@ impl UiTree {
                 self.text_snap(node).map_or(view.content, |snap| snap.rect(view.content))
             };
             let is_caret = marked.is_none();
+            // A singular projection can leave a diagonal line with a nonempty AABB.
+            let collapsed_mark = !is_caret && (candidate.width <= 0.0 || candidate.height <= 0.0
+                || world.homography().inverse().is_none());
             let (area, clipped_content) = clip_cursor_area(
                 world.bounds(candidate)?,
                 world.bounds(content_clip)?,
@@ -567,7 +570,7 @@ impl UiTree {
                 || (Rect::new(area.x, area.y, 0.0, 0.0), true),
                 |clip| clip_cursor_area(area, clip, is_caret),
             );
-            let clipped = clipped_content || clipped_surface || cursor_area.height <= 0.0;
+            let clipped = collapsed_mark || clipped_content || clipped_surface || cursor_area.height <= 0.0;
             if clipped {
                 cursor_area.width = 0.0;
                 cursor_area.height = 0.0;
@@ -907,6 +910,41 @@ mod tests {
         let tight = tree.ime_query(id, &mut cache).unwrap();
         assert!(!tight.clipped);
         assert!(tight.cursor_area.height > 0.0);
+    }
+
+    #[test]
+    fn ime_query_distinguishes_a_rotated_collapsed_mark_from_a_visible_caret() {
+        let (mut tree, id) = editor("");
+        tree.node_mut(id)
+            .unwrap()
+            .set_bounds(Rect::new(12.0, 18.0, 160.0, 28.0))
+            .unwrap();
+        tree.node_mut(id)
+            .unwrap()
+            .set_transform(crate::Transform2d {
+                scale: [0.0, 1.0],
+                rotation: std::f32::consts::FRAC_PI_4,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(preedit(&mut tree, id, "あ", None));
+        let mut cache = TextLayoutCache::new();
+        let marked = tree.ime_query(id, &mut cache).unwrap();
+        assert_eq!(
+            marked.marked_range_utf16,
+            Some(Utf16Range { start: 0, end: 1 })
+        );
+        assert!(marked.clipped);
+        assert_eq!(
+            [marked.cursor_area.width, marked.cursor_area.height],
+            [0.0; 2]
+        );
+
+        assert!(tree.discard_text_preedit(id, id));
+        let caret = tree.ime_query(id, &mut cache).unwrap();
+        assert!(caret.marked_range_utf16.is_none());
+        assert!(!caret.clipped);
+        assert!(caret.cursor_area.width > 0.0 && caret.cursor_area.height > 0.0);
     }
 
     #[test]

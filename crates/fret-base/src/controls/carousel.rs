@@ -730,8 +730,12 @@ impl Carousel {
         live: bool,
     ) -> (Option<Move>, bool) {
         let lease = swipe.lease;
-        let matching = lease.matches_input(input.pointer_route());
-        if !live || lease.matches_cancel(input.pointer_route()) {
+        let route = input.pointer_route();
+        if live && lease.is_stale_termination(input.tree, route) {
+            return (None, false);
+        }
+        let matching = lease.matches_input(route);
+        if !live || lease.matches_cancel(route) {
             self.cancel_swipe(input.tree);
             return (None, false);
         }

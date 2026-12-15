@@ -49,3 +49,41 @@ pub(crate) fn click_events(point: [f32; 2]) -> [InputEvent; 2] {
         PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, point),
     ]
 }
+
+pub(crate) fn cancel_middle_during_primary_capture(
+    base: &mut BaseRuntime,
+    tree: &mut UiTree,
+    store: &mut DataStore,
+    surface: NodeId,
+    point: [f32; 2],
+) {
+    use fret_core::input::{InputRoutingVerdict, PhysicalSequenceId, PointerSequenceKey};
+
+    let id = PointerId::Mouse;
+    let token = tree.controller_capture_token(id).unwrap();
+    let key = PointerSequenceKey {
+        device: Default::default(),
+        pointer: id,
+        button: PointerButton::Middle,
+        sequence: PhysicalSequenceId(42),
+    };
+    for event in [
+        PointerPhase::Down(key.button).at(id, point),
+        InputEvent::PointerCancel { id },
+    ] {
+        let cancel = matches!(event, InputEvent::PointerCancel { .. });
+        let response = base.dispatch_for_pointer(
+            tree,
+            store,
+            surface,
+            event,
+            Default::default(),
+            (None, Some(key)),
+        );
+        assert!(!response.suppressed);
+        if cancel {
+            assert_eq!(response.verdict, InputRoutingVerdict::CleanupOnly);
+        }
+        assert_eq!(tree.controller_capture_token(id), Some(token));
+    }
+}

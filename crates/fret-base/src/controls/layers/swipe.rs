@@ -411,7 +411,11 @@ pub(in crate::runtime) fn route_swipe(
             ..Default::default()
         };
     };
-    let cancelled = active.lease.matches_cancel(input.pointer_route());
+    let route = input.pointer_route();
+    if active.lease.is_stale_termination(input.tree, route) {
+        return SwipeResult::default();
+    }
+    let cancelled = active.lease.matches_cancel(route);
     if cancelled
         || !active.is_live(input.tree)
         || active.owner() != owner

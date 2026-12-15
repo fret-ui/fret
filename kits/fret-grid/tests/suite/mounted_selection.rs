@@ -1074,6 +1074,20 @@ fn bound_marquee_ignores_stale_terminations_and_continues_outside_the_window() {
             .0
     );
     assert!(!fixture.send_sequence(down, live).0);
+    let hit = fixture.tree.pointer_capture(id).unwrap();
+    assert_ne!(hit.target, fixture.node);
+    assert!(fixture.tree.controller_capture_token(id).is_none());
+    for event in [
+        PointerPhase::Up(button).at(id, [42.0, 2.0]),
+        InputEvent::PointerCancel { id },
+    ] {
+        let (handled, response) = fixture.send_sequence(event, old);
+        assert!(!handled);
+        assert!(response.suppressed);
+        assert_eq!(response.verdict, InputRoutingVerdict::CleanupOnly);
+        assert_eq!(fixture.tree.pointer_capture(id), Some(hit));
+        assert!(fixture.publish().is_empty());
+    }
     assert!(
         fixture
             .send_sequence(PointerPhase::Move([40.0, 20.0]).at(id, [82.0, 22.0]), live)

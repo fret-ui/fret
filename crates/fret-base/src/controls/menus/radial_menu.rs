@@ -89,7 +89,10 @@ impl BaseRuntime {
             let Some(session) = menu.pointer.filter(|session| session.contact() == contact) else {
                 return false;
             };
-            let keep = !session.matches_cancel(input.pointer_route())
+            let route = input.pointer_route();
+            let cancelled =
+                !session.is_stale_termination(input.tree, route) && session.matches_cancel(route);
+            let keep = !cancelled
                 && session.is_live(input.tree)
                 && (session.accepts_release(
                     input.pointer_route(),
