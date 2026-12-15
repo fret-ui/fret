@@ -229,13 +229,21 @@ fn renaming_app_namespace_exports_breaks_qualified_component_aliases() {
             true,
         );
         assert_eq!(saved["public_entries"], json!(["Main"]));
-        assert_eq!(saved["entry_facades"][path][old_alias], contract);
+        let aliases = if multi_hop {
+            &saved["entry_facades"][path]
+        } else {
+            if !manifest_tail.is_empty() {
+                assert_eq!(saved["entry_facades"][path], json!({}));
+            }
+            &saved["app_entry_facade"]
+        };
+        assert_eq!(aliases[old_alias], contract);
         let shared = if multi_hop {
             "outer::shared::Row"
         } else {
             "shared::Row"
         };
-        assert_eq!(saved["entry_facades"][path][shared], contract);
+        assert_eq!(aliases[shared], contract);
 
         write("widgets");
         let output = fret()
@@ -255,8 +263,61 @@ fn renaming_app_namespace_exports_breaks_qualified_component_aliases() {
             &fret().arg(&app).arg("--emit-snapshot").output().unwrap(),
             true,
         );
-        assert_eq!(current["entry_facades"][path][new_alias], contract);
+        let aliases = if multi_hop {
+            &current["entry_facades"][path]
+        } else {
+            &current["app_entry_facade"]
+        };
+        assert_eq!(aliases[new_alias], contract);
     }
+}
+
+#[test]
+fn removing_the_explicit_root_export_keeps_mounts_but_breaks_imports() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    let baseline = temp.path().join("baseline.json");
+    write_app(&app, SOURCE, "[exports]\n'.' = 'main.fret'\n");
+    let before = json_output(
+        &fret()
+            .arg(&app)
+            .arg("--write-baseline")
+            .arg(&baseline)
+            .arg("--emit-snapshot")
+            .output()
+            .unwrap(),
+        true,
+    );
+    assert_eq!(before["entry_facades"]["."]["App"], json!({}));
+
+    write_app(&app, SOURCE, "");
+    let after = json_output(
+        &fret().arg(&app).arg("--emit-snapshot").output().unwrap(),
+        true,
+    );
+    assert_eq!(after["public_entries"], before["public_entries"]);
+    assert_eq!(after["entry_facades"], json!({}));
+    let report = json_output(
+        &fret()
+            .arg(&app)
+            .arg("--baseline")
+            .arg(&baseline)
+            .args(["--format", "json"])
+            .output()
+            .unwrap(),
+        false,
+    );
+    let [diagnostic] = report.as_array().unwrap().as_slice() else {
+        panic!("{report}");
+    };
+    assert_eq!(diagnostic["code"], "app_breaking_entry_removed");
+    assert_eq!(diagnostic["severity"], "error");
+    assert!(
+        diagnostic["message"]
+            .as_str()
+            .unwrap()
+            .contains("public export `.` entry `App`")
+    );
 }
 
 #[test]
@@ -847,6 +908,11 @@ fn semver_check_rejects_duplicate_snapshot_contract_keys() {
             "host_slots",
             r#"[[["App","sidebar"],"unconditional"],[["App","sidebar"],"conditional"]]"#,
             "App.sidebar",
+        ),
+        (
+            "materials",
+            r#"{"glow":{"param_schema_hash":1,"byte_size":8},"glow":{"param_schema_hash":2,"byte_size":16}}"#,
+            "glow",
         ),
         (
             "entry_facades",

@@ -214,7 +214,7 @@ impl MountedBundle {
     ) -> rustc_hash::FxHashMap<PathId, Vec<(NodeId, SmolStr)>> {
         let mut readers = rustc_hash::FxHashMap::<_, Vec<_>>::default();
         for node in &self.nodes {
-            if !(node.host_container && node.host_slot.is_none() || node.part_name.is_some()) {
+            if !node.captures_control_properties() {
                 continue;
             }
             let mut register = |key: SmolStr, reads: PropertyReads| {

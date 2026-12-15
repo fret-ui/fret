@@ -9,7 +9,7 @@ use crate::{
     SlotContract,
 };
 
-pub(crate) const VERSION: u32 = 2;
+pub(crate) const VERSION: u32 = 3;
 const INCOMPLETE: &str = "library_snapshot_incomplete: missing or unsupported declaration graph. Regenerate the baseline from its original revision.";
 const TRUNCATED: &str =
     "library_snapshot_incomplete: public type expansion exceeded the snapshot budget";

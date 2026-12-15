@@ -132,6 +132,9 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &mut DataStore,
     ) -> Result<(), BundleError> {
+        if plan.replacement {
+            self.clear_ambiguous_loop_focus(&candidate, &plan, tree);
+        }
         let mut ids = BTreeMap::new();
         candidate.root = self.root;
         candidate.tree = self.tree;
@@ -658,6 +661,40 @@ impl MountedBundle {
             self.reset_sessions.extend(reset_sessions);
         }
         Ok(())
+    }
+
+    fn clear_ambiguous_loop_focus(&self, candidate: &Self, plan: &ReloadPlan, tree: &mut UiTree) {
+        let focused: smallvec::SmallVec<[_; 1]> = tree
+            .focused_seats()
+            .filter(|&(_, node)| {
+                let Some(index) = std::iter::successors(Some(node), |&id| tree.parent(id))
+                    .find_map(|id| self.node_index(id))
+                else {
+                    return false;
+                };
+                !plan.next_by_old.contains_key(&index)
+                    && std::iter::successors(Some(self.nodes[index].instance), |&index| {
+                        let frame = &self.instances[index];
+                        frame
+                            .lexical_parent
+                            .or(frame.caller.map(|(parent, _)| parent))
+                    })
+                    .filter_map(|frame| self.instances[frame].loop_inputs)
+                    .any(|old| {
+                        old.duplicate_group
+                            || candidate.instances.iter().any(|frame| {
+                                frame.loop_inputs.is_some_and(|new| {
+                                    new.duplicate_group && new.group == old.group
+                                })
+                            })
+                    })
+            })
+            .collect();
+        for (seat, node) in focused {
+            // Ordinary removal recovers focus among the newly attached siblings.
+            let _ = tree.cancel_text_editing(node);
+            tree.clear_focus_for_seat(seat);
+        }
     }
 }
 

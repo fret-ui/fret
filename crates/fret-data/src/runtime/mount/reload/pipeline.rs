@@ -70,6 +70,10 @@ impl MountCommitPipeline {
         indices: impl IntoIterator<Item = usize>,
     ) {
         for index in indices {
+            let node = &mount.nodes[index];
+            if !node.captures_control_properties() {
+                mount.tables.control_properties.remove(&node.node);
+            }
             mount.sync_theme_parent(index, tree);
         }
     }

@@ -21,7 +21,8 @@ use crate::{
     diagnostics::{CompilerDiagnostic, ResolvedLintConfig},
 };
 
-type EntryFacades = BTreeMap<String, BTreeMap<String, BTreeMap<String, bool>>>;
+type EntryAliases = BTreeMap<String, BTreeMap<String, bool>>;
+type EntryFacades = BTreeMap<String, EntryAliases>;
 
 /// Host-to-Mod and host FFI contracts recorded by an App build.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,18 +49,30 @@ pub struct AbiSnapshot {
         deserialize_with = "pair_entries::deserialize_optional"
     )]
     pub entry_parameters: Option<BTreeMap<(String, String), bool>>,
-    /// Public aliases by export path, with input requiredness for mountable components.
+    /// Component aliases by explicit manifest export path. Absent when expansion exceeds budget.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_entry_facades"
     )]
     pub entry_facades: Option<EntryFacades>,
+    /// Component aliases from the App entry file when it differs from the explicit root export.
+    /// Older snapshots merged these aliases into `entry_facades` at `.`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_entry_aliases"
+    )]
+    pub app_entry_facade: Option<EntryAliases>,
     /// Reachable host attachments keyed by `(entry name, attachment key)`.
     #[serde(default, with = "pair_entries")]
     pub host_slots: BTreeMap<(String, String), HostSlotPresence>,
     /// Material wire signatures keyed by shader name, when recorded by the compiler.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_unique_map"
+    )]
     pub materials: Option<BTreeMap<String, MaterialAbi>>,
 }
 
@@ -82,26 +95,45 @@ impl AbiSnapshot {
                     })
                     .collect(),
             );
-            let mut facades = EntryFacades::new();
-            for (path, name, signature) in interface.facade_entries() {
-                // Generic components can be Mod targets and have no mount input contract.
-                let parameters = if signature.type_parameters == 0 {
-                    signature
-                        .parameters
+            if let Some(facades) = interface.facade_components() {
+                let aliases = |entries: &BTreeMap<String, crate::public_interface::Origin>| {
+                    entries
                         .iter()
-                        .map(|(name, parameter)| (name.clone(), parameter.required()))
+                        .filter_map(|(name, origin)| {
+                            let signature = interface.components.get(origin)?;
+                            // Generic components can be Mod targets and have no mount input contract.
+                            let parameters = if signature.type_parameters == 0 {
+                                signature
+                                    .parameters
+                                    .iter()
+                                    .map(|(name, parameter)| (name.clone(), parameter.required()))
+                                    .collect()
+                            } else {
+                                BTreeMap::new()
+                            };
+                            Some((name.clone(), parameters))
+                        })
                         .collect()
-                } else {
-                    BTreeMap::new()
                 };
-                facades
-                    .entry(path.to_owned())
-                    .or_default()
-                    .insert(name.to_owned(), parameters);
+                self.entry_facades = Some(
+                    facades
+                        .exports
+                        .iter()
+                        .map(|(path, entries)| (path.clone(), aliases(entries)))
+                        .collect(),
+                );
+                self.app_entry_facade = Some(aliases(&facades.app_entry));
             }
-            self.entry_facades = Some(facades);
         }
         self
+    }
+
+    fn has_legacy_root_facade(&self) -> bool {
+        self.app_entry_facade.is_none()
+            && self
+                .entry_facades
+                .as_ref()
+                .is_some_and(|facades| facades.contains_key("."))
     }
 }
 
@@ -184,23 +216,34 @@ mod pair_entries {
 fn deserialize_entry_facades<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<EntryFacades>, D::Error> {
-    type Facades = UniqueMap<UniqueMap<UniqueMap<bool>>>;
-    Ok(
-        Option::<Facades>::deserialize(deserializer)?.map(|facades| {
+    deserialize_optional_unique_map::<D, UniqueMap<UniqueMap<bool>>>(deserializer).map(|facades| {
+        facades.map(|facades| {
             facades
-                .0
                 .into_iter()
-                .map(|(path, entries)| {
-                    let entries = entries
-                        .0
-                        .into_iter()
-                        .map(|(name, parameters)| (name, parameters.0))
-                        .collect();
-                    (path, entries)
-                })
+                .map(|(path, entries)| (path, unique_entry_aliases(entries.0)))
                 .collect()
-        }),
-    )
+        })
+    })
+}
+
+fn deserialize_entry_aliases<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<EntryAliases>, D::Error> {
+    deserialize_optional_unique_map::<D, UniqueMap<bool>>(deserializer)
+        .map(|entries| entries.map(unique_entry_aliases))
+}
+
+fn unique_entry_aliases(entries: BTreeMap<String, UniqueMap<bool>>) -> EntryAliases {
+    entries
+        .into_iter()
+        .map(|(name, parameters)| (name, parameters.0))
+        .collect()
+}
+
+fn deserialize_optional_unique_map<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<BTreeMap<String, T>>, D::Error> {
+    Option::<UniqueMap<T>>::deserialize(deserializer).map(|map| map.map(|map| map.0))
 }
 
 fn deserialize_unique_map<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
@@ -263,10 +306,12 @@ pub fn diff_app_abi(
         .as_ref()
         .zip(new.entry_parameters.as_ref());
     let facades = old.entry_facades.as_ref().zip(new.entry_facades.as_ref());
+    let legacy_root = old.has_legacy_root_facade() || new.has_legacy_root_facade();
     let missing: Vec<_> = [
         (entry_lists.is_none(), "entry lists"),
         (parameters.is_none(), "entry parameter metadata"),
         (facades.is_none(), "entry facade metadata"),
+        (legacy_root, "explicit root export metadata"),
     ]
     .into_iter()
     .filter_map(|(missing, name)| missing.then_some(name))
@@ -278,7 +323,7 @@ pub fn diff_app_abi(
             "app_entry_snapshot_incomplete",
             manifest_path,
             None,
-            format!("Public entry comparison is incomplete. Regenerate the missing {missing} from the original revision."),
+            format!("Public entry comparison is incomplete. Regenerate missing {missing} from the original revision. Facades that exceed the expansion budget are omitted."),
         ));
     }
     if let Some((previous, current)) = entry_lists {
@@ -315,31 +360,73 @@ pub fn diff_app_abi(
         }
     }
     if let Some((previous, current)) = facades {
-        for (path, entries) in previous {
-            for (entry, params) in entries {
-                if let Some(after) = current.get(path).and_then(|entries| entries.get(entry)) {
-                    for (name, &required) in after {
-                        if required
-                            && params.get(name) != Some(&true)
-                            && !newly_required.contains(&(entry.as_str(), name.as_str()))
-                        {
-                            diagnostics.extend(CompilerDiagnostic::from_lint(
-                                lints, "app_breaking_entry_param_required", manifest_path, None,
-                                format!("public export `{path}` entry `{entry}` now requires parameter `{name}`"),
-                            ));
-                        }
-                    }
-                } else if !entry_lists
-                    .is_some_and(|(old, new)| old.contains(entry) && !new.contains(entry))
+        let exports = previous
+            .iter()
+            .filter(|(path, _)| !legacy_root || *path != ".");
+        for (path, entries) in exports.clone() {
+            if entries.is_empty() && !current.contains_key(path) {
+                diagnostics.extend(CompilerDiagnostic::from_lint(
+                    lints,
+                    "app_breaking_entry_removed",
+                    manifest_path,
+                    None,
+                    format!("public export path `{path}` was removed"),
+                ));
+            }
+        }
+        let exports = exports.flat_map(|(path, entries)| {
+            let next = current.get(path);
+            entries.iter().map(move |(entry, params)| {
+                (
+                    path.as_str(),
+                    entry,
+                    params,
+                    next.and_then(|entries| entries.get(entry)),
+                )
+            })
+        });
+        let app_entry = old
+            .app_entry_facade
+            .as_ref()
+            .zip(new.app_entry_facade.as_ref());
+        let app_entry = app_entry.into_iter().flat_map(|(old_entry, new_entry)| {
+            old_entry.iter().filter_map(move |(entry, params)| {
+                if previous
+                    .get(".")
+                    .is_some_and(|entries| entries.contains_key(entry))
                 {
-                    diagnostics.extend(CompilerDiagnostic::from_lint(
-                        lints,
-                        "app_breaking_entry_removed",
-                        manifest_path,
-                        None,
-                        format!("public export `{path}` entry `{entry}` was removed or renamed"),
-                    ));
+                    return None;
                 }
+                let after = current
+                    .get(".")
+                    .and_then(|entries| entries.get(entry))
+                    .or_else(|| new_entry.get(entry));
+                Some((".", entry, params, after))
+            })
+        });
+        for (path, entry, params, after) in exports.chain(app_entry) {
+            if let Some(after) = after {
+                for (name, &required) in after {
+                    if required
+                        && params.get(name) != Some(&true)
+                        && !newly_required.contains(&(entry.as_str(), name.as_str()))
+                    {
+                        diagnostics.extend(CompilerDiagnostic::from_lint(
+                            lints, "app_breaking_entry_param_required", manifest_path, None,
+                            format!("public export `{path}` entry `{entry}` now requires parameter `{name}`"),
+                        ));
+                    }
+                }
+            } else if !entry_lists
+                .is_some_and(|(old, new)| old.contains(entry) && !new.contains(entry))
+            {
+                diagnostics.extend(CompilerDiagnostic::from_lint(
+                    lints,
+                    "app_breaking_entry_removed",
+                    manifest_path,
+                    None,
+                    format!("public export `{path}` entry `{entry}` was removed or renamed"),
+                ));
             }
         }
     }

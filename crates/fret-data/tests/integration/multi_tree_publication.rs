@@ -2125,3 +2125,88 @@ export component Main() {
     assert_eq!(parent.host_slots("child").len(), 1);
     child.unmount(&mut tree, &mut store).unwrap();
 }
+
+#[test]
+fn guarded_pool_writes_reject_dynamic_key_changes_before_committing_fields() {
+    use fret_data::{VirtualRowPool, VirtualRowPoolError};
+
+    let source = r#"@fret(1)
+export component Row() {
+    state identity: String = "alpha"
+    state label: String = "original"
+    row { text(label, key: identity) }
+}
+"#;
+    let root_key_source = source.replace(
+        "row { text(label, key: identity) }",
+        "row(key: identity) { text(label) }",
+    );
+    for (refresh, root_key) in [(false, false), (true, false), (false, true), (true, true)] {
+        let source = if root_key { &root_key_source } else { source };
+        let program = parse_blueprint(source).unwrap().compile(&[]).unwrap();
+        let mut pool = VirtualRowPool::new(program, "Row", 1, ["identity", "label"]);
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let container = tree.spawn(NodeKind::Box, Default::default());
+        let initial = ["alpha".into(), "original".into()];
+        pool.reconcile_authoritative(&mut tree, &mut store, container, [(7, initial.as_slice())])
+            .unwrap();
+        let token = pool.slot_token(&7).unwrap();
+        let root = token.occupant().node;
+        let keyed_node = tree.find_by_key(root, "alpha").unwrap();
+        let label = if root_key {
+            tree.children(keyed_node)[0]
+        } else {
+            keyed_node
+        };
+        let occupant = tree.occupant_id(keyed_node).unwrap();
+        let [identity_path, label_path] =
+            ["identity", "label"].map(|name| pool.row_path(&7, name).unwrap());
+        let revisions = [identity_path, label_path].map(|path| store.revision(path));
+        if refresh {
+            assert!(matches!(
+                pool.refresh_guarded(
+                    &tree,
+                    &mut store,
+                    token,
+                    &["beta".into(), "discarded".into()]
+                ),
+                Err(VirtualRowPoolError::IncompatibleTemplate)
+            ));
+        } else {
+            assert!(!pool.set_guarded(&tree, &mut store, token, identity_path, "beta".into()));
+        }
+        for (path, value) in [identity_path, label_path].into_iter().zip(&initial) {
+            assert_eq!(store.get(path), Some(value));
+        }
+        assert_eq!(
+            [identity_path, label_path].map(|path| store.revision(path)),
+            revisions
+        );
+        assert_eq!(pool.slot_token(&7), Some(token));
+        assert!(occupant.is_live_in(&tree));
+        assert_eq!(tree.find_by_key(root, "alpha"), Some(keyed_node));
+        assert!(tree.find_by_key(root, "beta").is_none());
+        pool.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(tree.text_content(label).unwrap().as_str(), "original");
+
+        if refresh {
+            assert!(
+                pool.refresh_guarded(
+                    &tree,
+                    &mut store,
+                    token,
+                    &["alpha".into(), "accepted".into()]
+                )
+                .unwrap()
+            );
+        } else {
+            assert!(pool.set_guarded(&tree, &mut store, token, label_path, "accepted".into()));
+        }
+        pool.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(tree.text_content(label).unwrap().as_str(), "accepted");
+        assert_eq!(tree.find_by_key(root, "alpha"), Some(keyed_node));
+        assert_eq!(pool.slot_token(&7), Some(token));
+        assert!(occupant.is_live_in(&tree));
+    }
+}

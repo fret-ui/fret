@@ -785,9 +785,8 @@ impl MountedBundle {
         self.refresh_theme(index, store, tree)?;
         let previous_presence = self.published_presence(index);
         let retained = &self.nodes[index];
-        let control = (retained.host_container && retained.host_slot.is_none())
-            || retained.part_name.is_some();
-        let mut controller_properties = control
+        let mut controller_properties = retained
+            .captures_control_properties()
             .then(|| std::mem::take(self.tables.control_properties.entry(node).or_default()));
         let capture = self.capture_properties
             || self

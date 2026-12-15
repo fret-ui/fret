@@ -89,6 +89,46 @@ export component Main() {
     assert!(!mount.has_active_property(inspected, "bg"));
 }
 
+#[test]
+fn reload_refreshes_control_property_eligibility_on_surviving_nodes() {
+    let plain = r#"@fret(1)
+export component Main() { frame &surface(opacity: 0.25) }
+"#;
+    let exported = plain.replace(
+        "opacity: 0.25)",
+        "opacity: 0.75) as export part surface: Skin<Paint>",
+    );
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut mount = FretBundle::compile_single_module(plain)
+        .unwrap()
+        .mount("Main", &mut tree, &mut store, BundleMountOptions::default())
+        .unwrap();
+    let node = mount.named_node("surface").unwrap();
+    assert!(!mount.has_active_property(node, "opacity"));
+
+    for (source, part, opacity) in [(&*exported, Some("surface"), 0.75), (plain, None, 0.25)] {
+        mount
+            .reload(
+                &FretBundle::compile_single_module(source).unwrap(),
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(mount.named_node("surface"), Some(node));
+        assert_eq!(mount.part(node), part);
+        assert_eq!(style(&tree, node).opacity, opacity);
+        assert_eq!(mount.has_active_property(node, "opacity"), part.is_some());
+        assert_eq!(
+            mount.active_property(&store, node, "opacity"),
+            part.map(|_| UiValue::from(f64::from(opacity))).as_ref()
+        );
+        assert!(mount.style_trace(&tree, &store, node).is_none());
+    }
+}
+
 fn app(source: &str) -> FretBundle {
     let mut fs = MemoryPackageFs::new();
     fs.insert_text(

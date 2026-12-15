@@ -2,7 +2,7 @@ use super::*;
 use crate::patch::BundleHostBindings;
 use crate::runtime::{
     BundleAction, BundleEntryPort, BundleError, BundleMountOptions, FretBundle,
-    mount::{BundleReconcile, PreparedBundleUpdate, ReconcileAdmission},
+    mount::{BundleReconcile, PreparedBundleUpdate, ReconcileAdmission, ReloadInputSeats},
 };
 use fret_loader::{EntryPortDesc, EntryPortKind, NominalTypeKind, blake3_64};
 use std::collections::BTreeMap;
@@ -519,6 +519,15 @@ impl MountedBlueprint {
         replacement: Option<&CompiledModule>,
         reconcile: BundleReconcile<'_>,
     ) -> Checked<Option<PreparedBundleUpdate>> {
+        let roles = store.mount_input_role_stamps(self.token);
+        let input = ReloadInputSeats {
+            presentation: store.mount_presentation_seat_stamp(self.token),
+            roles: &roles,
+        };
+        let reconcile = BundleReconcile {
+            input_seats: Some(input),
+            ..reconcile
+        };
         let surface = store
             .mount_presentation_surface(self.token)
             .unwrap_or(self.surface);
@@ -552,7 +561,7 @@ impl MountedBlueprint {
             if let Some(sandbox) = &sandbox {
                 sandbox.validate_module(replacement, store)?;
             }
-            let roles = store.mount_input_roles(self.token);
+            let roles = input.roles();
             let materials: Vec<_> = mount.material_bindings().cloned().collect();
             let bundle = replacement
                 .bundle
@@ -565,7 +574,7 @@ impl MountedBlueprint {
                     environment,
                     inherited_row_themes: mount.inherited_themes(),
                     input_roles: &roles,
-                    presentation_seat: store.mount_presentation_seat(self.token),
+                    presentation_seat: input.presentation.0,
                     virtual_adapters: Some(&self.virtual_adapters),
                     materials: &materials,
                     allow_incomplete_parameters: mount.allows_incomplete_parameters(),

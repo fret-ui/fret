@@ -70,7 +70,7 @@ pub(crate) use controls::StructureChanges;
 pub use material::BundleMaterialBinding;
 use pools::Pools;
 pub(crate) use ports::ControllerOutputs;
-pub(crate) use reload::{BundleReconcile, ReconcileAdmission, ReloadImpact};
+pub(crate) use reload::{BundleReconcile, ReconcileAdmission, ReloadImpact, ReloadInputSeats};
 pub(crate) use reload::{PreparedReload, ThemeTopology};
 
 pub(crate) fn theme_scope_quota() -> BundleError {
@@ -1508,6 +1508,10 @@ impl FretBundle {
                 }
             })
         });
+        let input_seats = prior.and_then(|(_, reconcile)| reconcile.input_seats);
+        let input_tree = prior
+            .and_then(|(_, reconcile)| reconcile.prior_tree)
+            .unwrap_or(tree);
         Box::new(MountedBundle {
             prior_indices: None,
             bundle: self.clone(),
@@ -1605,16 +1609,30 @@ impl FretBundle {
                 .and_then(|prior| prior.host_schema_pin)
                 .or(options.host_schema_hash),
             input_roles: options.input_roles.to_vec(),
-            role_generations: options
-                .input_roles
-                .iter()
-                .map(|(name, seat)| (name.clone(), tree.input_seat_generation(*seat)))
-                .collect(),
+            role_generations: input_seats.map_or_else(
+                || {
+                    options
+                        .input_roles
+                        .iter()
+                        .map(|(name, seat)| (name.clone(), tree.input_seat_generation(*seat)))
+                        .collect()
+                },
+                |input| {
+                    input
+                        .roles
+                        .iter()
+                        .map(|(name, _, generation)| (name.clone(), *generation))
+                        .collect()
+                },
+            ),
             presentation_seat: options.presentation_seat,
-            presentation_seat_generation: tree.input_seat_generation(options.presentation_seat),
+            presentation_seat_generation: input_seats.map_or_else(
+                || tree.input_seat_generation(options.presentation_seat),
+                |input| input.presentation.1,
+            ),
             seat_generations: std::iter::once(options.presentation_seat)
                 .chain(options.input_roles.iter().map(|(_, seat)| *seat))
-                .map(|seat| (seat, tree.input_seat_generation(seat)))
+                .map(|seat| (seat, input_tree.input_seat_generation(seat)))
                 .collect(),
             decorator_sites: Vec::new(),
             decorators: Vec::new(),
@@ -2338,32 +2356,46 @@ impl MountedBundle {
             .unwrap_or(self.presentation_seat)
     }
 
+    fn same_input_seats(
+        &self,
+        presentation: (fret_core::SeatId, u64),
+        roles: &[(SmolStr, fret_core::SeatId, u64)],
+    ) -> bool {
+        (self.presentation_seat, self.presentation_seat_generation) == presentation
+            && self.input_roles.len() == roles.len()
+            && self
+                .input_roles
+                .iter()
+                .zip(roles)
+                .all(|((role, seat), (name, next, generation))| {
+                    role == name
+                        && seat == next
+                        && self.role_generations.get(role) == Some(generation)
+                })
+    }
+
     pub(crate) fn update_input_seats(
         &mut self,
         tree: &UiTree,
         presentation: (fret_core::SeatId, u64),
-        roles: Vec<(SmolStr, fret_core::SeatId, u64)>,
+        roles: SmallVec<[(SmolStr, fret_core::SeatId, u64); 4]>,
     ) {
-        let next_roles: Vec<(SmolStr, fret_core::SeatId)> = roles
+        if self.same_input_seats(presentation, &roles) {
+            return;
+        }
+        let next_roles = roles
             .iter()
             .map(|(name, seat, _)| (name.clone(), *seat))
             .collect();
-        let next_role_gens: BTreeMap<SmolStr, u64> = roles
-            .iter()
-            .map(|(name, _, generation)| (name.clone(), *generation))
-            .collect();
         let bindings_changed =
             self.presentation_seat != presentation.0 || self.input_roles != next_roles;
-        if !bindings_changed
-            && self.presentation_seat_generation == presentation.1
-            && self.role_generations == next_role_gens
-        {
-            return;
-        }
         self.presentation_seat = presentation.0;
         self.presentation_seat_generation = presentation.1;
         self.input_roles = next_roles;
-        self.role_generations = next_role_gens;
+        self.role_generations = roles
+            .into_iter()
+            .map(|(name, _, generation)| (name, generation))
+            .collect();
         if bindings_changed {
             self.refresh_event_input_seats();
         }

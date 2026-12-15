@@ -634,6 +634,28 @@ impl MountedBundle {
     ) -> Result<Box<PreparedReload>, BundleError> {
         self.prepare_reconciliation(bundle, entry, (tree, store), options, reconcile)
     }
+
+    pub(crate) fn prepare_row_identity_check(
+        &self,
+        bundle: &FretBundle,
+        entry: &str,
+        (tree, store): (&UiTree, &mut DataStore),
+        options: BundleMountOptions<'_>,
+    ) -> Result<Box<PreparedReload>, BundleError> {
+        self.check_owner(tree, store)?;
+        self.prepare_full_reconciliation(bundle, entry, (tree, store), options, Default::default())
+    }
+
+    pub(crate) fn row_has_dynamic_key(&self) -> bool {
+        self.nodes.iter().any(|node| {
+            node.props.iter().any(|prop| {
+                prop.binding.key == PropKey::Builtin(BuiltinProp::Key)
+                    && (rom::literal(&self.bundle, prop.binding.dag).is_none()
+                        || !prop.guards.is_empty())
+            })
+        })
+    }
+
     pub(crate) fn row_reload_compatible(&self, prepared: &PreparedReload) -> bool {
         let candidate = prepared.candidate();
         !candidate.has_structure

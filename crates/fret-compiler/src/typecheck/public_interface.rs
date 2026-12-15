@@ -200,7 +200,7 @@ impl Checker<'_> {
                 Some(*entry) != self.program.exported_module(self.program.root, ".")
             })
         {
-            model.app_entry = Some(self.api_exports(
+            model.app_entry_fallback = Some(self.api_exports(
                 entry,
                 &mut model,
                 &mut contracts,
@@ -786,7 +786,7 @@ impl Checker<'_> {
             syntax: syntax_digest(source.syntax()),
             checked: value.and_then(|value| {
                 let mut value = value.clone();
-                fold_default(&mut value);
+                fold_default(&mut value, &self.checked.types);
                 expression_digest(&value, self, env)
             }),
         })
@@ -819,9 +819,9 @@ struct CheckedDigest {
 impl DefaultFingerprint {
     fn project(&self, api: &mut ApiTypes) -> String {
         let Some(checked) = &self.checked else {
-            return format!("v2:{}:expression-only", self.syntax);
+            return format!("v3:{}:expression-only", self.syntax);
         };
-        let mut value = format!("v2:{}:{}", self.syntax, checked.value);
+        let mut value = format!("v3:{}:{}", self.syntax, checked.value);
         for (origin, id) in &checked.nominals {
             api.declarations
                 .entry(*origin)
@@ -835,8 +835,8 @@ impl DefaultFingerprint {
     }
 }
 
-fn fold_default(value: &mut Expr) {
-    value.for_each_child_mut(fold_default);
+fn fold_default(value: &mut Expr, types: &Types) {
+    value.for_each_child_mut(|child| fold_default(child, types));
     let folded = match &value.kind {
         ExprKind::Branch { condition, yes, no } => scalar(condition).map(|condition| {
             *if condition != 0 {
@@ -869,6 +869,20 @@ fn fold_default(value: &mut Expr) {
     if let Some(folded) = folded {
         *value = folded;
     }
+    if let ExprKind::Composite { slots } = &mut value.kind
+        && let Some(fields) = named_fields(types, value.ty)
+    {
+        slots.sort_unstable_by_key(|(slot, _)| {
+            fields
+                .get(usize::from(*slot))
+                .map(|(name, _)| name.as_str())
+        });
+    }
+}
+
+fn named_fields(types: &Types, ty: Ty) -> Option<&[(String, Ty)]> {
+    let ty = types.get(ty)?;
+    (ty.kind == NominalTypeKind::Struct).then_some(&ty.members)
 }
 
 fn expression_digest(value: &Expr, checker: &Checker<'_>, env: &Env) -> Option<CheckedDigest> {
@@ -886,6 +900,8 @@ fn expression_digest(value: &Expr, checker: &Checker<'_>, env: &Env) -> Option<C
         match &item.kind {
             ExprKind::Constant(Constant::Bits(bits)) => {
                 hash.update(b"bits");
+                // Scalar constants use the frozen built-in type IDs, including the null literal.
+                hash.update(&item.ty.to_le_bytes());
                 hash.update(&bits.to_le_bytes());
             }
             ExprKind::Constant(Constant::Asset { origin, .. }) => {
@@ -964,8 +980,17 @@ fn expression_digest(value: &Expr, checker: &Checker<'_>, env: &Env) -> Option<C
             ExprKind::Composite { slots } => {
                 hash.update(b"composite");
                 hash.update(&(slots.len() as u64).to_le_bytes());
-                for (slot, _) in slots {
-                    hash.update(&slot.to_le_bytes());
+                if let Some(fields) = named_fields(types, item.ty) {
+                    hash.update(b"named");
+                    for (slot, _) in slots {
+                        let (name, _) = fields.get(usize::from(*slot))?;
+                        hash_text(&mut hash, name);
+                    }
+                } else {
+                    hash.update(b"positional");
+                    for (slot, _) in slots {
+                        hash.update(&slot.to_le_bytes());
+                    }
                 }
             }
             ExprKind::Wrap(_) => hash.update(b"wrap"),

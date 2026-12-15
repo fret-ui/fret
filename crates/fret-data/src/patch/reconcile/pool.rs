@@ -353,6 +353,12 @@ impl MountedBlueprint {
             {
                 Some(ReconcileAdmission::RowWindow)
             }
+            PoolSlotUpdate::Refresh
+                if mount.row_has_dynamic_key()
+                    && mount.row_has_pending_projection(tree, store, environment) =>
+            {
+                Some(ReconcileAdmission::RowWindow)
+            }
             PoolSlotUpdate::FieldsChanged | PoolSlotUpdate::Refresh => mount
                 .row_needs_portal_admission(tree, store, environment)
                 .then_some(ReconcileAdmission::RowWindow),
@@ -480,6 +486,45 @@ impl MountedBlueprint {
             return false;
         }
         store.is_writable(path) && store.can_set_value(path, value)
+    }
+
+    pub(in crate::patch) fn admit_guarded_row_write(
+        &self,
+        tree: &UiTree,
+        store: &mut DataStore,
+        write: impl FnOnce(&mut DataStore) -> bool,
+    ) -> Result<bool, VirtualRowPoolError> {
+        let mount = self
+            .mounted_bundle
+            .as_ref()
+            .ok_or(VirtualRowPoolError::Detached)?;
+        if !mount.row_has_dynamic_key() {
+            return Ok(write(store));
+        }
+        store.admit_source_write(VirtualRowPoolError::Detached, |store| {
+            if !write(store) {
+                return Ok(false);
+            }
+            let bundle = self
+                .program
+                .bundle()
+                .ok_or(VirtualRowPoolError::IncompatibleTemplate)?;
+            let inherited_row_themes = theme_hashes(&self.row_themes);
+            let options = BundleMountOptions {
+                environment: store.surface_environment(self.tree, self.surface),
+                inherited_row_themes: &inherited_row_themes,
+                ..Default::default()
+            };
+            let prepared =
+                super::bundle::with_options(&self.program, store, options, |store, options| {
+                    mount.prepare_row_identity_check(bundle, &self.template, (tree, store), options)
+                })
+                .map_err(|error| self.bundle_error(error))?;
+            if !mount.row_reload_compatible(&prepared) {
+                return Err(VirtualRowPoolError::IncompatibleTemplate);
+            }
+            Ok(true)
+        })
     }
 
     pub(in crate::patch) fn suspend_pool_slot(&mut self, tree: &mut UiTree, store: &mut DataStore) {

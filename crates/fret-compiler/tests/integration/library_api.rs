@@ -558,6 +558,40 @@ export component Panel(choice: Choice = fallback) { frame }
 }
 
 #[test]
+fn nullable_struct_defaults_distinguish_null_from_zero_bits() {
+    for (ty, value) in [("Int", "0"), ("Bool", "false"), ("Number", "0.0")] {
+        let source = format!(
+            "@fret(1)\nstruct Opt {{ n: {ty}? }}\nexport component Panel(options: Opt = {{ n: null }}) {{ frame }}\n"
+        );
+        let previous = reflect_root(&source);
+        let next = reflect_root(&source.replace("n: null", &format!("n: {value}")));
+        let report = compare(&previous, &next);
+        assert_eq!(report.len(), 1, "{ty}: {report:#?}");
+        assert_eq!(report[0].code, "library_default_changed");
+        assert!(report[0].message.contains("parameter `options`"));
+    }
+}
+
+#[test]
+fn named_struct_defaults_follow_fields_across_declaration_reorder() {
+    let source = r#"@fret(1)
+struct Pair { a: Int; b: Int }
+struct Options { pair: Pair }
+export component Panel(options: Options = { pair: { a: 1, b: 2 } }) { frame }
+"#;
+    let previous = reflect_root(source);
+    let reordered = source.replace("a: Int; b: Int", "b: Int; a: Int");
+    let report = compare(&previous, &reflect_root(&reordered));
+    assert!(report.is_empty(), "{report:#?}");
+
+    let swapped = reordered.replace("a: 1, b: 2", "b: 1, a: 2");
+    let report = compare(&previous, &reflect_root(&swapped));
+    assert_eq!(report.len(), 1, "{report:#?}");
+    assert_eq!(report[0].code, "library_default_changed");
+    assert!(report[0].message.contains("parameter `options`"));
+}
+
+#[test]
 fn deeply_shared_generic_types_are_compared_without_expanding_their_labels() {
     use std::fmt::Write as _;
 
@@ -725,7 +759,7 @@ export component Panel(data: List<(Cell<String>, Int)>?, tone: Choice = .Quiet) 
 fn legacy_type_expansion_over_budget_is_still_incomplete() {
     let legacy = LibraryApiSnapshot::from_json(
         r#"{
-        "schema_version": 2, "package": "widgets", "provenance": {}, "nominal_types": {},
+        "schema_version": 3, "package": "widgets", "provenance": {}, "nominal_types": {},
         "namespaces": {}, "exports": {".": {"Public": {
             "kind": "type_alias", "type_parameters": 0, "ty": "(String, ...)"
         }}}
@@ -742,9 +776,9 @@ fn legacy_type_expansion_over_budget_is_still_incomplete() {
 }
 
 #[test]
-fn dangling_namespace_in_a_schema_v2_snapshot_is_incomplete_on_either_side() {
+fn dangling_namespace_in_a_snapshot_is_incomplete_on_either_side() {
     let source = r#"{
-        "schema_version": 2, "package": "widgets", "provenance": {}, "nominal_types": {},
+        "schema_version": 3, "package": "widgets", "provenance": {}, "nominal_types": {},
         "exports": {".": {"controls": {"kind": "namespace", "module": "widgets/src/controls.fret"}}},
         "namespaces": {}
     }"#;

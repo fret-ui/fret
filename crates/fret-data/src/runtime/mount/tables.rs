@@ -8,9 +8,15 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::patch::configuration::DragConfig;
 
 use super::{
-    MountedBundle, NodeId, UiTree, UiValue, inspection, motion, overlay, portal_binding, resources,
-    style, virtual_window,
+    MountedBundle, NodeId, Retained, UiTree, UiValue, inspection, motion, overlay, portal_binding,
+    resources, style, virtual_window,
 };
+
+impl Retained {
+    pub(super) fn captures_control_properties(&self) -> bool {
+        self.host_container && self.host_slot.is_none() || self.part_name.is_some()
+    }
+}
 
 // The field list drives both bulk and point retirement. The specialized fields
 // below own a tree registration, an exit snapshot, or an occupant stamp.

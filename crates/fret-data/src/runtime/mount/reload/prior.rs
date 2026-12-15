@@ -59,7 +59,8 @@ pub(in crate::runtime::mount) fn loop_identity(
     parent: u64,
     projection: Option<u64>,
     ordinal: u32,
-) -> u64 {
+    duplicate_group: Option<&[u8]>,
+) -> (u64, u64) {
     let mut identity = fret_loader::Blake3Hasher::new();
     identity.update(&instance.to_le_bytes());
     identity.update(&parent.to_le_bytes());
@@ -67,11 +68,18 @@ pub(in crate::runtime::mount) fn loop_identity(
     if let Some(projection) = projection {
         identity.update(&projection.to_le_bytes());
     }
-    if ordinal != 0 {
-        identity.update(&ordinal.to_le_bytes());
-    }
     let [a, b, c, d, e, f, g, h, ..] = identity.finalize();
-    u64::from_le_bytes([a, b, c, d, e, f, g, h])
+    let group = u64::from_le_bytes([a, b, c, d, e, f, g, h]);
+    let Some(correspondence) = duplicate_group else {
+        return (group, group);
+    };
+    let mut identity = fret_loader::Blake3Hasher::new();
+    identity.update(b"loop-group");
+    identity.update(&group.to_le_bytes());
+    identity.update(&ordinal.to_le_bytes());
+    identity.update(correspondence);
+    let [a, b, c, d, e, f, g, h, ..] = identity.finalize();
+    (group, u64::from_le_bytes([a, b, c, d, e, f, g, h]))
 }
 
 impl<'a> PriorOwnershipSnapshot<'a> {

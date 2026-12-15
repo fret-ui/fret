@@ -198,17 +198,10 @@ impl DataStore {
         Some(self.mount_input_role(token, name)?.binding.seat())
     }
 
-    pub(crate) fn mount_input_roles(&self, token: MountToken) -> Vec<(SmolStr, SeatId)> {
-        self.mounts
-            .get(&token)
-            .and_then(|mount| mount.input.as_ref())
-            .into_iter()
-            .flat_map(|input| &input.roles)
-            .map(|role| (role.name.clone(), role.binding.seat()))
-            .collect()
-    }
-
-    pub(crate) fn mount_input_role_stamps(&self, token: MountToken) -> Vec<(SmolStr, SeatId, u64)> {
+    pub(crate) fn mount_input_role_stamps(
+        &self,
+        token: MountToken,
+    ) -> SmallVec<[(SmolStr, SeatId, u64); 4]> {
         self.mounts
             .get(&token)
             .and_then(|mount| mount.input.as_ref())

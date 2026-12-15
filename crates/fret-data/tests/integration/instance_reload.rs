@@ -570,6 +570,74 @@ export component Main() {
 }
 
 #[test]
+fn changed_same_parent_loop_groups_never_reuse_a_sibling_editor() {
+    let document = |rows: &[&str]| {
+        let loops = rows
+            .iter()
+            .map(|name| format!("for item in [7] key item {{ Editor(initial: \"{name}\") }}\n"))
+            .collect::<String>();
+        format!(
+            r#"@fret(1)
+component Editor(initial: String) {{
+    state note: String = initial
+    text_input(value <=> note using .enter)
+}}
+export component Main() {{ col &panel {{ {loops} }} }}
+"#
+        )
+    };
+    for next in [
+        &["second"][..],
+        &["inserted", "first", "second"],
+        &["second", "first"],
+    ] {
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let mut mounted = mount(&document(&["first", "second"]), &mut tree, &mut store);
+        let root = mounted.root();
+        let panel = mounted.named_node("panel").unwrap();
+        let [first, second]: [NodeId; 2] = tree.children(panel).try_into().unwrap();
+        let paths =
+            [first, second].map(|editor| mounted.write_binding(editor, "value").unwrap().path);
+        assert_ne!(paths[0], paths[1]);
+        for (path, value) in paths.into_iter().zip(["saved first", "saved second"]) {
+            assert!(store.set(path, value.into()));
+        }
+        mounted.flush(&mut tree, &mut store).unwrap();
+        assert!(tree.set_focus_in(root, first));
+        for event in [
+            InputEvent::TextCommit(" draft".into()),
+            InputEvent::ImePreedit {
+                text: "入力".into(),
+                selection_utf16: None,
+            },
+        ] {
+            assert!(tree.dispatch(root, event, Default::default()).consumed);
+        }
+        assert_eq!(
+            tree.text_edit(first).unwrap().draft(),
+            "saved first draft入力"
+        );
+        assert!(tree.marked_range_utf16(first).is_some());
+        assert_eq!(tree.text_edit(second).unwrap().draft(), "saved second");
+        assert_eq!(tree.marked_range_utf16(second), None);
+
+        reload(&document(next), &mut tree, &mut store, &mut mounted);
+        assert_eq!(mounted.named_node("panel"), Some(panel));
+        assert_eq!(tree.children(panel).len(), next.len());
+        assert!(!tree.children(panel).contains(&first));
+        assert!(!tree.children(panel).contains(&second));
+        assert_eq!(tree.focused(), None);
+        for (&editor, &initial) in tree.children(panel).iter().zip(next) {
+            let path = mounted.write_binding(editor, "value").unwrap().path;
+            assert_eq!(store.get(path), Some(&initial.into()));
+            assert_eq!(tree.text_edit(editor).unwrap().draft(), initial);
+            assert_eq!(tree.marked_range_utf16(editor), None);
+        }
+    }
+}
+
+#[test]
 fn token_only_entry_mounts_without_visual_nodes() {
     let mut tree = UiTree::new();
     let mut store = DataStore::new();
