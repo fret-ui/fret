@@ -46,6 +46,10 @@ bitflags! {
         const PRESERVE_SHIFT = 1 << 16;
         /// Claims Ctrl plus Up or Down without other shortcut modifiers or Shift.
         const CTRL_VERTICAL = 1 << 17;
+        /// Claims only Page Up, leaving Page Down available for scrolling.
+        const PAGE_UP = 1 << 18;
+        /// Claims only Page Down, leaving Page Up available for scrolling.
+        const PAGE_DOWN = 1 << 19;
     }
 }
 
@@ -83,7 +87,8 @@ impl ControlKeys {
             Arrow(Up | Down) => Self::VERTICAL,
             Enter | NumpadEnter => Self::ENTER,
             Home | End => Self::EDGES,
-            PageUp | PageDown => Self::PAGE,
+            PageUp => return self.intersects(Self::PAGE | Self::PAGE_UP),
+            PageDown => return self.intersects(Self::PAGE | Self::PAGE_DOWN),
             Space => Self::SPACE,
             Function(2) if !modifiers.shift => Self::F2,
             Character(text) if text == "*" && self.contains(Self::ASTERISK) => Self::ASTERISK,

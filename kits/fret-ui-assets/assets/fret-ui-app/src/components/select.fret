@@ -9,7 +9,7 @@ import { FocusSkin } from "./button.fret"
 
 import { Field, FieldSkin } from "./field.fret"
 
-import { OverlaySurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
+import { ElevatedSurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
 
 export struct ChoiceItem {
     id: RowKey
@@ -32,6 +32,7 @@ export(package) fn choice_item<T>(option: SelectOption<T>) -> ChoiceItem = {
 
 export(package) skin OptionSkin {
     ...FocusSkin
+    border: { width: 1px, color: #00000000 }
     h: clamp($AppDensityTokens.control.row_height, .fit, 88dp)
     pad_x: $AppTokens.space.sm
     pad_y: $AppTokens.space.xs
@@ -139,8 +140,8 @@ component SelectControl<K>(
         }
         col(
             key: "select_options",
-            w: 272dp,
-            skin: [OverlaySurfaceSkin, PopupMotionSkin],
+            w: clamp(0dp, 272dp, 100vw),
+            skin: [ElevatedSurfaceSkin, PopupMotionSkin],
             pad_y: $AppTokens.space.xs,
             pad_x: $AppTokens.space.xs,
         ) as export part content: Skin<Paint, Typography> {

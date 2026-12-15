@@ -6,7 +6,7 @@ import { Icon, Icons } from "@fret_ui/icons"
 import { AppTextSkin, AppControl } from "./button.fret"
 
 import {
-    OverlaySurfaceSkin,
+    ElevatedSurfaceSkin,
     OverlayTitleSkin,
     OverlayDescriptionSkin,
     PopupMotionSkin,
@@ -101,8 +101,8 @@ component TooltipPopup(
         }
         text(
             message,
-            w: clamp(0dp, .fit, 272dp),
-            skin: [OverlaySurfaceSkin, PopupMotionSkin],
+            w: clamp(0dp, .fit, min(272dp, 100vw)),
+            skin: [ElevatedSurfaceSkin, PopupMotionSkin],
             pad: $AppTokens.space.sm,
             hit: .none,
             selectable: false,
@@ -141,18 +141,25 @@ export component HoverCard(
         }
         col(
             w: clamp(0dp, 272dp, 100vw),
-            skin: [OverlaySurfaceSkin, PopupMotionSkin],
+            skin: [ElevatedSurfaceSkin, PopupMotionSkin],
+            gap: $AppTokens.space.sm,
             labelled_by: &hover_card_title,
             described_by: &hover_card_description,
         ) as export part content: Skin<Paint, Typography> {
-            scroll_view(w: 100%, h: clamp(0dp, .fit, 320dp), axis: .y, overscroll: .contain) {
-                when 100vh < 384dp { h: clamp(0dp, .fit, max(0px, 100vh - 64dp)) }
-                text &hover_card_title(
-                    title,
-                    key: "hover_card_title",
-                    skin: OverlayTitleSkin,
-                    selectable: false,
-                )
+            text &hover_card_title(
+                title,
+                key: "hover_card_title",
+                skin: OverlayTitleSkin,
+                selectable: false,
+            )
+            scroll_view(
+                w: 100%,
+                h: clamp(0dp, .fit, 320dp),
+                gap: $AppTokens.space.sm,
+                axis: .y,
+                overscroll: .contain,
+            ) {
+                when 100vh < 420dp { h: clamp(0dp, .fit, max(0px, 100vh - 100dp)) }
                 if description != "" && description != title {
                     text &hover_card_description(
                         description,

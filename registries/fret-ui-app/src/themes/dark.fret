@@ -3,6 +3,8 @@ import { AppTokens } from "./light.fret"
 
 export theme dark for AppTokens {
     surface {
+        track = #101318
+        placeholder = #787878
         base = #121212
         raised = #181818
         elevated = #202020
@@ -66,6 +68,8 @@ export theme dark for AppTokens {
         highlight = #6060600A
     }
     shadow {
+        md = 14dp
+        lg = 28dp
         overlay = #00000080
         control = "inset 0 1 #6060600A"
         overlay_recipe = "inset 0 1 #6060600A, 0 12 28 #00000080, 0 2 6 #00000038"

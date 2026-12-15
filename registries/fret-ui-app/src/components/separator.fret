@@ -1,26 +1,32 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
+export enum LayoutOrientation { Horizontal, Vertical }
+
 export component Separator(
-    orientation: String = "horizontal",
+    orientation: LayoutOrientation = .Horizontal,
+    decorative: Bool = false,
     label: String = "",
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
+    let vertical = orientation == .Vertical
     flow(
-        dir: orientation == "vertical" ? .col : .row,
+        dir: vertical ? .col : .row,
         wrap: false,
-        w: orientation == "vertical" ? .fit : 100%,
-        h: orientation == "vertical" ? 100% : .fit,
-        distribute: .center,
+        w: vertical ? .fit : 100%,
+        h: vertical ? 100% : .fit,
+        align_x: .center,
         align_y: .center,
         gap: $AppTokens.space.sm,
         ...root,
         role: .separator,
+        aria_orientation: vertical ? .vertical : .horizontal,
         a11y_label: label,
     ) as export part root: Skin<Paint> {
+        when decorative { a11y: .decorative }
         frame(
-            w: orientation == "vertical" ? 1px : 1fr,
-            h: orientation == "vertical" ? 1fr : 1px,
+            w: vertical ? 1px : 1fr,
+            h: vertical ? 1fr : 1px,
             bg: $AppTokens.border.subtle,
             a11y: .decorative,
         ) as export part line: Skin<Paint>
@@ -32,8 +38,8 @@ export component Separator(
                 selectable: false,
             ) as export part label: Skin<Paint, Typography>
             frame(
-                w: orientation == "vertical" ? 1px : 1fr,
-                h: orientation == "vertical" ? 1fr : 1px,
+                w: vertical ? 1px : 1fr,
+                h: vertical ? 1fr : 1px,
                 bg: $AppTokens.border.subtle,
                 a11y: .decorative,
             ) as export part line: Skin<Paint>

@@ -29,7 +29,7 @@ export component GalleryCommandPalette(show_trigger: Bool = false) {
         matches: palette_results,
         results_height: 160,
         show_close: true,
-        presentation: "modal",
+        presentation: .Modal,
         show_trigger: show_trigger,
         trigger_label: "Commands",
         w: .fit,

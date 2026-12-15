@@ -9,9 +9,13 @@ import { Button, AppControl } from "./button.fret"
 
 import { Kbd } from "./kbd.fret"
 
-import { OverlaySurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
+import { ElevatedSurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
 
 import { Spinner } from "./progress.fret"
+
+export enum ToastPlacement { TopStart, TopCenter, TopEnd, BottomStart, BottomCenter, BottomEnd }
+
+export enum ToastPresentation { Embedded, Floating }
 
 keyframes toast_exit { from { opacity: 1.0 } to { opacity: 0.0 } }
 
@@ -26,7 +30,8 @@ component ToastCard(
         w: 100%,
         h: clamp(48dp, .fit, .unbounded),
         grid_row: row_index,
-        skin: OverlaySurfaceSkin,
+        skin: ElevatedSurfaceSkin,
+        gap: $AppTokens.space.sm,
         align_y: .center,
         bg: status_tint(tone),
         border_color: status_border(tone),
@@ -116,17 +121,19 @@ component ToastPanel(
     title: String,
     tone: StatusTone,
     loading: Bool,
-    ...root: Props<Layout, Paint, Typography, Transform, Motion, A11y>,
+    ...root: Props<Layout, Paint, Composite, Typography, Transform, Motion, A11y>,
 ) {
     row(
         w: 100%,
-        skin: OverlaySurfaceSkin,
+        skin: ElevatedSurfaceSkin,
+        gap: $AppTokens.space.sm,
         bg: status_tint(tone),
         border_color: status_border(tone),
         align_y: .start,
         ...root,
         role: match tone { .Danger => .alert, _ => .status },
-        a11y_label: title,
+        labelled_by: &title,
+        described_by: &message,
     ) as export part panel: Skin<Paint, Typography> {
         frame(w: 16dp, h: 16dp, a11y: .decorative) as export part indicator: Skin<Paint> {
             if loading {
@@ -136,9 +143,11 @@ component ToastPanel(
             }
         }
         col(w: 1fr, gap: $AppTokens.space.xs) as export part content: Skin<Paint, Typography> {
-            text(title, color: status_ink(tone), font_weight: 600, selectable: false)
+            text &title(title, color: status_ink(tone), font_weight: 600, selectable: false)
                 as export part title: Skin<Paint, Typography>
-            slot body
+            col &message(w: 100%, gap: $AppTokens.space.xs) {
+                slot body
+            }
         }
         slot actions
     }
@@ -161,8 +170,8 @@ component ToastDismiss(label: String) {
 
 export component Toast(
     open: Bool = false,
-    presentation: String = "embedded",
-    placement: String = "above-end",
+    presentation: ToastPresentation = .Embedded,
+    placement: ToastPlacement = .BottomEnd,
     title: String = "Notification",
     message: String = "",
     tone: StatusTone = .Info,
@@ -176,35 +185,46 @@ export component Toast(
         as export part root: Skin<Paint>
         @portal_host(space: .local, clip: .surface, modal: .surface) {
         if open {
-            if presentation == "floating" {
-                ToastPanel(
-                    title: title,
-                    tone: tone,
-                    loading: loading,
-                    w: clamp(0dp, 320dp, 100vw),
-                    anchor: placement == "above-start" ? .bottom_start : .bottom_end,
-                    skin: PopupMotionSkin,
-                ) as export part panel = panel @portal(to: &host) {
-                    export part title = title
-                    export part indicator = indicator
-                    export part content = content
-                    fill body(relay: true) {
-                        slot body {
-                            if message != "" {
-                                text(
-                                    message,
-                                    color: $AppTokens.text.secondary,
-                                    overflow_wrap: .anywhere,
-                                    selectable: true,
-                                ) as export part message: Skin<Paint, Typography>
+            if presentation == .Floating {
+                stack(w: 100vw, h: 100vh, pad: $AppTokens.space.lg, hit: .passthrough)
+                    @portal(to: &host) {
+                    ToastPanel(
+                        title: title,
+                        tone: tone,
+                        loading: loading,
+                        w: clamp(0dp, 320dp, 100%),
+                        anchor: match placement {
+                            .TopStart => .top_start,
+                            .TopCenter => .top_center,
+                            .TopEnd => .top_end,
+                            .BottomStart => .bottom_start,
+                            .BottomCenter => .bottom_center,
+                            .BottomEnd => .bottom_end,
+                        },
+                        skin: [ElevatedSurfaceSkin, PopupMotionSkin],
+                    ) as export part panel = panel {
+                        export part title = title
+                        export part indicator = indicator
+                        export part content = content
+                        fill body(relay: true) {
+                            slot body {
+                                if message != "" {
+                                    text(
+                                        message,
+                                        color: $AppTokens.text.secondary,
+                                        overflow_wrap: .anywhere,
+                                        selectable: true,
+                                    ) as export part message: Skin<Paint, Typography>
+                                }
                             }
                         }
-                    }
-                    fill actions(relay: true) {
-                        slot actions {
-                            if show_dismiss {
-                                ToastDismiss(label: dismiss_label) as export part close = close {
-                                    on dismiss => emit self::dismiss()
+                        fill actions(relay: true) {
+                            slot actions {
+                                if show_dismiss {
+                                    ToastDismiss(label: dismiss_label)
+                                        as export part close = close {
+                                        on dismiss => emit self::dismiss()
+                                    }
                                 }
                             }
                         }
@@ -245,8 +265,8 @@ export component Toast(
 
 export component UndoToast(
     open: Bool = true,
-    presentation: String = "embedded",
-    placement: String = "above-end",
+    presentation: ToastPresentation = .Embedded,
+    placement: ToastPlacement = .BottomEnd,
     title: String = "Item archived",
     message: String = "",
     tone: StatusTone = .Neutral,

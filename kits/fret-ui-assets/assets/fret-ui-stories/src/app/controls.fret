@@ -42,14 +42,14 @@ export component Story() {
         }
         app::Toggle(checked <=> enabled, label: "Show guides")
         app::ToggleGroup::<List<RowKey>>(items: choices, selected <=> selected, multiple: true)
-        app::ButtonGroup() {
-            app::Button &save_button(label: "Save") {
+        app::ButtonGroup(attached: true) {
+            app::Button &save_button(label: "Save", skin: app::JoinedButtonSkin) {
                 override part caption {
                     font_weight: 600
                 }
                 on activate => emit save()
             }
-            app::Button(label: "Preview", variant: .Outline) {
+            app::Button(label: "Preview", variant: .Outline, skin: app::JoinedButtonSkin) {
                 override part caption {
                     truncate: true
                 }

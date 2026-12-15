@@ -3,6 +3,8 @@ import { AppTokens } from "./light.fret"
 
 export theme high_contrast for AppTokens {
     surface {
+        track = #000000
+        placeholder = #A2A2A2
         base = #000000
         raised = #0A0A0A
         elevated = #141414
@@ -68,6 +70,8 @@ export theme high_contrast for AppTokens {
         danger_border = $AppTokens.status.danger
     }
     shadow {
+        md = 0dp
+        lg = 0dp
         overlay = #00000000
         control = "none"
         overlay_recipe = "none"

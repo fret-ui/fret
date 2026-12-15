@@ -1,4 +1,6 @@
 @fret(1)
+import { attached_buttons } from "./button_group.fret"
+
 import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens } from "../themes/comfortable.fret"
@@ -300,6 +302,7 @@ export(package) component PressButton(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Button {
     event activate()
+    consume attached_buttons as joined
     stack(
         key: "button",
         skin: [ButtonSkin(variant: variant), ButtonSizeSkin(size: size)],
@@ -321,6 +324,7 @@ export(package) component PressButton(
         },
         test_id: test_id,
     ) as export part trigger: Skin<Paint, Typography> {
+        when joined { radius: 0dp }
         on press => emit self::activate()
         ButtonContent(
             label: label,
@@ -354,6 +358,7 @@ export component HoldButton(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::HoldButton {
     event activate()
+    consume attached_buttons as joined
     stack(
         key: "hold_button",
         skin: [ButtonSkin(variant: variant), ButtonSizeSkin(size: size)],
@@ -376,6 +381,7 @@ export component HoldButton(
         },
         test_id: test_id,
     ) as export part trigger: Skin<Paint, Typography> {
+        when joined { radius: 0dp }
         on press => emit self::activate()
         ButtonContent(
             label: label,

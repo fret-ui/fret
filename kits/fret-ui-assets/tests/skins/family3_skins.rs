@@ -673,9 +673,9 @@ fn app_edge_panel_places_and_slides_from_the_resolved_edge(component: &str, cont
     let module = compile_fixture_with(
         &format!(r#"{component}(open <=> shown, side: panel_side)"#),
         r#"import "@fret_ui/app/core""#,
-        "extern readonly panel_side: String",
+        "extern readonly panel_side: OverlayEdge",
     );
-    for (side, directions) in [
+    for (ordinal, (side, directions)) in [
         (
             "start",
             &[(Direction::Ltr, "left"), (Direction::Rtl, "right")][..],
@@ -685,13 +685,17 @@ fn app_edge_panel_places_and_slides_from_the_resolved_edge(component: &str, cont
             &[(Direction::Ltr, "right"), (Direction::Rtl, "left")][..],
         ),
         ("left", &[(Direction::Rtl, "left")][..]),
+        ("right", &[(Direction::Ltr, "right")][..]),
         ("top", &[(Direction::Ltr, "top")][..]),
         ("bottom", &[(Direction::Ltr, "bottom")][..]),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         for &(direction, edge) in directions {
             let mut store = DataStore::new();
             let panel_side = store.path("panel_side");
-            assert!(store.set(panel_side, side.into()));
+            assert!(store.set(panel_side, (ordinal as u64).into()));
             let mut ui = mount_with_store(Arc::clone(&module), store);
             ui.tree.set_root_language(direction, None);
             pump(&mut ui, 0);

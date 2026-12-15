@@ -59,10 +59,22 @@ export component Pagination(
             }
         }
         if show_pages && last_page > 1 {
-            row(gap: $AppTokens.space.xs, align_y: .center) {
+            flow(
+                dir: .row,
+                wrap: true,
+                w: clamp(0dp, .fit, 100%),
+                gap: $AppTokens.space.xs,
+                align_y: .center,
+            ) {
                 for destination in page_window(current_page, last_page) key destination {
                     if destination < 0 {
-                        text("…", key: "pagination_ellipsis", selectable: false, a11y: .decorative)
+                        text(
+                            "…",
+                            pad_x: $AppTokens.space.sm,
+                            key: "pagination_ellipsis",
+                            selectable: false,
+                            a11y: .decorative,
+                        )
                     } else if destination <= last_page {
                         PressButton(
                             label: f"{destination}",

@@ -593,7 +593,7 @@ import "@fret_ui/app/core"
 extern query: String = "host.query"
 extern readonly matches: List<CommandItem> = "host.matches"
 "#,
-        r#"CommandPalette(presentation: "embedded", open: true, query <=> query, matches: matches)"#,
+        r#"CommandPalette(presentation: .Embedded, open: true, query <=> query, matches: matches)"#,
         store,
     );
     tester.pump(Duration::ZERO).unwrap();
@@ -1072,4 +1072,72 @@ fn breadcrumb_wraps_complete_segments_and_clips_long_links() {
     let caption = ui.tree.children(link)[0];
     let caption = bounds(caption);
     assert!(caption.width > 0.0 && caption.x + caption.width <= second.x + second.width + 0.01);
+}
+
+#[test]
+fn carousel_pages_match_dots_status_and_visible_slides_at_both_limits() {
+    let mut ui = crate::craft_harness::SceneBuilder::new(
+        r#"@fret(1)
+import { Carousel } from "@fret_ui/app/core"
+export component Scene() {
+    state page: Int = 1
+    col(w: 520dp, h: 148dp, pad: 16dp, bg: #FFFFFF) {
+        Carousel(page <=> page, slides_per_page: 2, slides_per_move: 1, slides: [
+            { id: 7u64, label: "Atlas" }, { id: 19u64, label: "Orion" },
+            { id: 4u64, label: "Nova" }, { id: 31u64, label: "Horizon" },
+        ])
+    }
+}"#,
+        [520, 148],
+    )
+    .mount();
+    let previous = part(&ui, "previous");
+    let next = part(&ui, "next");
+    for (step, page) in [1, 2, 3, 2, 1].into_iter().enumerate() {
+        assert_eq!(parts(&ui, "dot").count(), 3);
+        assert_eq!(
+            ui.tree.text_content(part(&ui, "status")).unwrap().as_str(),
+            format!("{page} / 3")
+        );
+        let mut slides = parts(&ui, "slide")
+            .filter(|&node| ui.tree.eligibility(node).is_painted())
+            .collect::<Vec<_>>();
+        slides.sort_by(|&a, &b| {
+            ui.tree
+                .visual_bounds(a)
+                .unwrap()
+                .x
+                .total_cmp(&ui.tree.visual_bounds(b).unwrap().x)
+        });
+        let visible = slides
+            .into_iter()
+            .map(|node| {
+                ui.tree
+                    .authored_semantics(node)
+                    .unwrap()
+                    .label
+                    .as_deref()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            visible,
+            ["Atlas", "Orion", "Nova", "Horizon"][page - 1..page + 1]
+        );
+        for (button, disabled) in [(previous, page == 1), (next, page == 3)] {
+            assert_eq!(
+                ui.tree.pseudo_state(button).contains(PseudoState::DISABLED),
+                disabled
+            );
+        }
+        if step == 0 {
+            capture_projection(&ui, "carousel-3-dots.png");
+        }
+        if step == 4 {
+            break;
+        }
+        let target = if step >= 2 { previous } else { next };
+        ui.click(&Finder::Id(target), true).unwrap();
+        ui.pump(Duration::ZERO).unwrap();
+    }
 }
