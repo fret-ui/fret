@@ -812,7 +812,7 @@ fn initial_environment_survives_pumps_and_viewport_overrides_only_geometry() {
     let mut viewport = ViewportMetrics::new([320.0, 240.0]);
     viewport.safe_area.top = 12.0;
     viewport.root_font_size = 22.0;
-    let surface = SurfaceEnvironment::new(viewport, 2.0, 2.0).with(|env| {
+    let surface = SurfaceEnvironment::new(viewport, 144.0, 2.0).with(|env| {
         env.pointer_coarse = true;
         env.keyboard_inset_bottom = 42.0;
     });
@@ -833,6 +833,15 @@ fn initial_environment_survives_pumps_and_viewport_overrides_only_geometry() {
     )
     .unwrap();
     for frame in 0..4 {
+        if frame == 1 {
+            ui.reload(
+                parse_blueprint(
+                    "@fret(1)\nexport component Test() { frame(w: 100vw, h: 1rem, bg: #123456) }\n",
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        }
         if frame == 2 {
             viewport.size[0] = 280.0;
             viewport.root_font_size = 19.0;
@@ -855,6 +864,7 @@ fn initial_environment_survives_pumps_and_viewport_overrides_only_geometry() {
         for (key, expected) in [
             ("$env.safe-top", UiValue::F64(viewport.safe_area.top.into())),
             ("$env.pointer-coarse", UiValue::Bool(true)),
+            ("$env.dpi", UiValue::F64(144.0)),
             ("$env.scale", UiValue::F64(2.0)),
             (
                 "$env.keyboard-inset-bottom",
@@ -868,4 +878,65 @@ fn initial_environment_survives_pumps_and_viewport_overrides_only_geometry() {
             assert_eq!(ui.store.get(path), Some(&expected));
         }
     }
+    ui.set_scale_factor(2.5).unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    for (key, value) in [("$env.dpi", 144.0), ("$env.scale", 2.5)] {
+        let path = ui
+            .store
+            .surface_environment_path(ui.tree.id(), ui.root(), key)
+            .unwrap();
+        assert_eq!(ui.store.get(path), Some(&UiValue::F64(value)));
+    }
+}
+
+#[test]
+fn initial_environment_keeps_the_system_locale_when_the_catalog_is_removed() {
+    use fret_core::Direction;
+    use fret_data::{
+        SurfaceEnvironment,
+        i18n::{L10nRequest, Localizer},
+        patch::{EnvironmentScope, MountOptions},
+    };
+
+    struct Catalog;
+    impl Localizer for Catalog {
+        fn revision(&self) -> u64 {
+            1
+        }
+        fn locale(&self) -> &str {
+            "ar"
+        }
+        fn direction(&self) -> Direction {
+            Direction::Rtl
+        }
+        fn format(&self, _: &L10nRequest<'_>, _: &mut String) -> bool {
+            false
+        }
+    }
+
+    let mut store = DataStore::new();
+    store.set_system_locale(Some("en-US"), Direction::Ltr);
+    store.set_localizer(Some(Box::new(Catalog)));
+    let surface = SurfaceEnvironment::new(ViewportMetrics::new([96.0, 64.0]), 144.0, 2.0);
+    let mut ui = FretTester::mount_with_options(
+        parse_blueprint(SOURCE).unwrap(),
+        "Test",
+        (96.0, 64.0),
+        &[],
+        store,
+        MountOptions {
+            environment: EnvironmentScope::Initial(surface),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for _ in 0..2 {
+        ui.pump(Duration::ZERO).unwrap();
+        assert_eq!(ui.tree.root_locale(), Some("ar"));
+        assert_eq!(ui.tree.root_direction(), Direction::Rtl);
+    }
+    assert!(ui.store.take_localizer().is_some());
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(ui.tree.root_locale(), Some("en-US"));
+    assert_eq!(ui.tree.root_direction(), Direction::Ltr);
 }

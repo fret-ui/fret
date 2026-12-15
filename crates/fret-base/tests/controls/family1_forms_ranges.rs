@@ -1755,3 +1755,123 @@ fn read_only_and_secret_controls_deny_public_edit_actions() {
         }
     }
 }
+
+#[test]
+fn public_writer_authority_recovers_immediately_without_rebinding() {
+    use fret_data::{PathPrivacy, WriterAuthority};
+
+    let mut ui = Ui::new(
+        r#"@fret(1)
+state amount: Number = 5
+export component Main() { col {
+    slider(key: "live", value <=> amount) {
+        row as export part track { row as export part thumb }
+    }
+    slider(key: "locked", value <=> amount, readonly: true) {
+        row as export part track { row as export part thumb }
+    }
+} }"#,
+    );
+    let path = ui.state("live").port().read_path().unwrap();
+    let authority = |ui: &Ui, key| {
+        let occupant = ui.tree.occupant_id(ui.node(key)).unwrap();
+        ui.base
+            .resolve_writer_authority(&ui.tree, &ui.store, occupant)
+    };
+    assert_eq!(
+        authority(&ui, "live"),
+        WriterAuthority::MountedLocalPath(path)
+    );
+    assert!(ui.store.set_privacy(path, PathPrivacy::Secret));
+    ui.base
+        .flush(&mut ui.tree, &mut ui.store, &mut ui.mount)
+        .unwrap();
+    assert_eq!(authority(&ui, "live"), WriterAuthority::ReadOnly);
+    assert!(ui.store.set_privacy(path, PathPrivacy::Public));
+    assert_eq!(
+        authority(&ui, "live"),
+        WriterAuthority::MountedLocalPath(path)
+    );
+    assert_eq!(authority(&ui, "locked"), WriterAuthority::ReadOnly);
+}
+
+#[test]
+fn both_read_only_spellings_retire_builtin_edits_and_receipts() {
+    use fret_base::DraftPhase;
+
+    for property in ["read_only", "readonly"] {
+        let source = format!(
+            r#"@fret(1)
+extern amount: Number
+extern readonly locked: Bool
+export component Main() {{
+    slider(key: "slider", value <=> amount, {property}: locked, min: 0, max: 10, w: 200px, h: 24px) {{
+        row(w: 200px, h: 24px) as export part track {{
+            row(key: "thumb", w: 12px, h: 24px) as export part thumb
+        }}
+    }}
+}}"#,
+        );
+        let mut store = DataStore::new();
+        let amount = store.path("amount");
+        assert!(store.set(amount, UiValue::F64(5.0)));
+        let mut ui = Ui::with_store(&source, store);
+        let setter = |ui: &mut Ui| {
+            let request = SemanticActionRequest::new(
+                &ui.tree,
+                ui.node("thumb"),
+                SemanticsActions::SET_VALUE,
+                Some(8.0),
+            );
+            ui.base.dispatch_semantic(
+                &mut ui.tree,
+                &mut ui.store,
+                ui.mount.root(),
+                SeatId::PRIMARY,
+                request,
+            )
+        };
+        ui.pointer(
+            PointerPhase::Down(PointerButton::Primary),
+            PointerId::Mouse,
+            ui.center("thumb"),
+        );
+        assert_eq!(
+            ui.state("slider").draft_phase(),
+            Some(DraftPhase::Editing),
+            "{property}"
+        );
+        assert!(ui.tree.controller_capture_token(PointerId::Mouse).is_some());
+        ui.set("locked", true.into());
+        assert_eq!(ui.state("slider").edit_key(), None, "{property}");
+        assert!(ui.tree.controller_capture_token(PointerId::Mouse).is_none());
+        assert!(setter(&mut ui).is_none());
+        ui.dispatch(InputEvent::PointerCancel {
+            id: PointerId::Mouse,
+        });
+
+        ui.set("locked", false.into());
+        let receipt = setter(&mut ui).expect("unlocked slider submits a write");
+        assert_eq!(ui.state("slider").draft_phase(), Some(DraftPhase::Settling));
+        let _ = ui.store.publish_frame(&mut ui.tree, []).unwrap();
+        ui.base.tick(&mut ui.tree, 1);
+        assert_eq!(
+            ui.state("slider").draft_phase(),
+            Some(DraftPhase::AwaitingReceipt)
+        );
+        ui.set("locked", true.into());
+        assert_eq!(ui.state("slider").edit_key(), None, "{property}");
+        assert_eq!(ui.state("slider").accepted_value(), &UiValue::F64(5.0));
+        assert!(!ui.base.acknowledge_write(
+            &mut ui.tree,
+            &mut ui.store,
+            receipt,
+            WriteOutcome::Accepted {
+                canonical: UiValue::F64(8.0),
+                revision: 2
+            },
+        ));
+        ui.set("locked", false.into());
+        assert_ne!(setter(&mut ui).unwrap(), receipt);
+    }
+}

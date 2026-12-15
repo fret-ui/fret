@@ -384,7 +384,7 @@ impl MountedBundle {
             return Ok(None);
         };
         let staged = staging.tree_mut()?;
-        MountCommitPipeline::stage(self, tree, store, staged);
+        MountCommitPipeline::stage_for_root(tree, store, self.root, staged);
         let mut candidate = self.bundle.mount_candidate(
             &self.entry.name,
             staged,
@@ -641,7 +641,11 @@ impl MountedBundle {
                 tree.append_child(parent, node.node).map_err(tree_error)?;
             }
         }
+        let mut removed_host_attachments = FxHashSet::default();
         for &node in &removed {
+            if MountCommitPipeline::has_host_children(self, tree, node) {
+                removed_host_attachments.insert(node);
+            }
             let parent = tree.parent(node);
             structure.record_parent(node, parent, None);
             if let Some(parent) = parent.filter(|parent| !removed.contains(parent)) {
@@ -659,8 +663,7 @@ impl MountedBundle {
         }
         self.control_changes.structure.merge(structure);
         for &node in &removed {
-            let host_children = MountCommitPipeline::has_host_children(self, tree, node);
-            self.remove_scoped_control(node, host_children);
+            self.remove_scoped_control(node, removed_host_attachments.contains(&node));
             self.properties.remove(&node);
             self.preview_properties.remove(&node);
             self.pseudo_previews.remove(&node);

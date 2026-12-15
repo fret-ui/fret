@@ -13,9 +13,29 @@ use smallvec::SmallVec;
 
 use super::{BundleError, DataStore, MountedBundle, NodeId, dirty::Features};
 use crate::{
-    patch::{InstanceId, MountDelta, TagSpec},
+    UiValue,
+    patch::{InstanceId, MountDelta, MountedBlueprint, TagSpec},
+    schema::READ_ONLY_PROPERTY,
     store::next_id,
 };
+
+impl MountedBlueprint {
+    /// Returns the winning authored read-only state, including the `readonly` alias.
+    pub fn is_authored_read_only(&self, store: &DataStore, node: NodeId) -> bool {
+        self.active_prop(store, node, READ_ONLY_PROPERTY)
+            .and_then(|value| value.as_bool())
+            == Some(true)
+    }
+}
+
+impl MountedBundle {
+    /// Returns the winning authored read-only state, including the `readonly` alias.
+    pub fn is_authored_read_only(&self, store: &DataStore, node: NodeId) -> bool {
+        self.active_property(store, node, READ_ONLY_PROPERTY)
+            .and_then(UiValue::as_bool)
+            == Some(true)
+    }
+}
 
 pub(super) struct ControlChanges {
     instance: InstanceId,

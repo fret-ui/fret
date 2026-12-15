@@ -880,7 +880,7 @@ mod parity {
     #[test]
     fn indexed_paint_preserves_cpu_geometry_sampling_and_clip_chains() {
         let list = fixture::scene();
-        let pixels = fixture::cpu_pixels(&list);
+        let pixels = fixture::cpu_pixels(&list, [4, 2], &fixture::TEXELS);
         let fonts = font_resolver(|_| None);
         let bounds = Rect::new(2.25, 2.25, 20., 20.);
         let pixel = |x: usize, y: usize| &pixels[4 * (48 * y + x)..4 * (48 * y + x + 1)];
@@ -925,5 +925,29 @@ mod parity {
             assert_eq!(f32::from_bits(packet.instances[word + 6][0]), i as f32);
             assert_eq!(packet.instances[word + 7][3], 64);
         }
+    }
+
+    #[test]
+    fn background_and_indexed_oklab_use_distinct_packet_flags() {
+        let mut packet = PacketBuilder::default();
+        let fonts = font_resolver(|_| None);
+        let bg = fixture::minified_background();
+        let samples = fixture::mip_base_texels();
+        let cpu = fixture::cpu_pixels(&bg, fixture::MIP_BASE_SIZE, samples.as_flattened());
+        let edge = |x: usize| &cpu[4 * (48 * 10 + x)..][..4];
+        assert_eq!(edge(8), &[255, 0, 0, 255]);
+        assert_eq!(edge(39), &[0, 255, 0, 255]);
+        packet.prepare(&bg, &fonts, [48., 36.], 1.).unwrap();
+        assert_eq!(packet.instances[7][3], 128);
+
+        packet
+            .prepare(&fixture::oklab_over_color(), &fonts, [48., 36.], 1.)
+            .unwrap();
+        let header = |instance: usize| {
+            let record = packet.instances[instance * 8 + 7][2];
+            packet.auxiliary[record as usize + 4]
+        };
+        assert_eq!(header(1), [8, 1, 2 | 2 << 16, 0]);
+        assert_eq!(header(2), [0, 1, 2 | 2 << 16, 0]);
     }
 }

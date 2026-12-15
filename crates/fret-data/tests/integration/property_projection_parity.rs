@@ -2285,3 +2285,53 @@ export component Main() {
         );
     }
 }
+
+#[test]
+fn authored_read_only_aliases_share_one_cascade_slot() {
+    use fret_core::PseudoState;
+    use fret_data::runtime::{BundleMountOptions, FretBundle};
+
+    let source = r#"@fret(1)
+extern readonly override_lock: Bool
+skin Locked { readonly: true }
+export component Main() {
+    frame &inline_wins(skin: Locked, read_only: override_lock)
+    frame &conditional_wins(read_only: true) {
+        when override_lock { readonly: false }
+    }
+}"#;
+    let bundle = FretBundle::compile_single_module(source).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let lock = store.path("override_lock");
+    assert!(store.set(lock, false.into()));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default()
+                .with_extern_paths(&[lock])
+                .with(|o| o.capture_properties = true),
+        )
+        .unwrap();
+    let inline = mount.named_node("inline_wins").unwrap();
+    let conditional = mount.named_node("conditional_wins").unwrap();
+    for state in [false, true, false] {
+        let _ = store.set(lock, state.into());
+        mount.flush(&mut tree, &mut store).unwrap();
+        for (node, expected) in [(inline, state), (conditional, !state)] {
+            assert_eq!(
+                tree.pseudo_state(node).contains(PseudoState::READ_ONLY),
+                expected
+            );
+            assert_eq!(mount.is_authored_read_only(&store, node), expected);
+            for name in ["read_only", "read-only", "readonly"] {
+                assert_eq!(
+                    mount.active_property(&store, node, name),
+                    Some(&UiValue::Bool(expected)),
+                    "{name}"
+                );
+            }
+        }
+    }
+}

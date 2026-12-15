@@ -319,6 +319,164 @@ fn edits(
     edits
 }
 
+fn read_only_scrubber(
+    property: &str,
+    value_arg: &str,
+) -> (UiTree, DataStore, MountedBlueprint, TimelineScrubber) {
+    let source = SOURCE
+        .replace(
+            "extern playback: Number",
+            "extern playback: Number\nextern readonly locked: Bool",
+        )
+        .replace(
+            "value <=> playback",
+            &format!("{value_arg}, {property}: locked"),
+        );
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    for (name, value) in [("playback", UiValue::F64(5.0)), ("locked", false.into())] {
+        let path = store.path(name);
+        assert!(store.set(path, value));
+    }
+    let mount = parse_blueprint_with_tags(&source, TAGS)
+        .unwrap()
+        .compile(TAGS)
+        .unwrap()
+        .mount(
+            &mut tree,
+            &mut store,
+            "Timeline",
+            MountOptions {
+                track_changes: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let root = find_by_key(&tree, &store, &mount, mount.root(), "timeline").unwrap();
+    let scrubber = TimelineScrubber::new(&mut tree, &store, &mount, root);
+    tree.layout(LayoutPass::new(ViewportMetrics::new([200.0, 24.0])));
+    (tree, store, mount, scrubber)
+}
+
+fn local_read_only_roundtrip(active_draft: bool) {
+    for property in ["read_only", "readonly"] {
+        let (mut tree, mut store, mut mount, mut scrubber) =
+            read_only_scrubber(property, "default_value: 5.0");
+        let surface = mount.root();
+        scrubber.sync(&mut tree, &mut store, &mut mount);
+        assert_eq!(scrubber.port.port().mode(), PortMode::Local);
+        assert_eq!(scrubber.port.view().accepted, &UiValue::F64(5.0));
+        let origin = EditOrigin {
+            target: scrubber.parts.part(HANDLE).unwrap(),
+            surface,
+            seat: SeatId::PRIMARY,
+            source: ChangeSource::Keyboard,
+        };
+        let commit =
+            |scrubber: &mut TimelineScrubber, tree: &mut UiTree, store: &mut DataStore, value| {
+                scrubber.port.commit_once(
+                    tree,
+                    store,
+                    &scrubber.parts,
+                    origin,
+                    EditProposal::absolute(
+                        UiValue::F64(value),
+                        EditPhase::Commit,
+                        ChangeReason::Programmatic,
+                    ),
+                )
+            };
+        commit(&mut scrubber, &mut tree, &mut store, 9.0).unwrap();
+        assert_eq!(scrubber.port.edit_key(), None);
+        let revision = scrubber.port.revision();
+        if active_draft {
+            scrubber
+                .event(&mut tree, &mut store, surface, down())
+                .unwrap();
+            assert!(tree.pointer_capture(PointerId::Mouse).is_some());
+            assert_eq!(scrubber.port.view().displayed, &UiValue::F64(20.0));
+        }
+        let lock = store.find_path("locked").unwrap();
+        for locked in [true, false] {
+            assert!(store.set(lock, locked.into()));
+            mount.flush(&mut tree, &mut store).unwrap();
+            scrubber.sync(&mut tree, &mut store, &mut mount);
+            let view = scrubber.port.view();
+            assert_eq!(view.writable, !locked, "{property}");
+            assert_eq!(view.accepted, &UiValue::F64(9.0), "{property}");
+            assert_eq!(view.displayed, view.accepted);
+            assert_eq!(scrubber.port.revision(), revision);
+            assert_eq!(scrubber.port.edit_key(), None);
+            assert_eq!(tree.pointer_capture(PointerId::Mouse), None);
+            assert!(tree.pending_actions().is_empty());
+        }
+        commit(&mut scrubber, &mut tree, &mut store, 11.0).unwrap();
+        assert_eq!(scrubber.port.view().accepted, &UiValue::F64(11.0));
+        assert_eq!(scrubber.port.revision(), revision + 1);
+    }
+}
+
+#[test]
+fn toggling_read_only_preserves_an_accepted_local_value_and_revision() {
+    local_read_only_roundtrip(false);
+}
+
+#[test]
+fn toggling_read_only_cancels_a_local_draft_and_releases_capture() {
+    local_read_only_roundtrip(true);
+}
+
+#[test]
+fn toggling_read_only_retires_an_already_delivered_external_receipt() {
+    for property in ["read_only", "readonly"] {
+        let (mut tree, mut store, mut mount, mut scrubber) =
+            read_only_scrubber(property, "value <=> playback");
+        let surface = mount.root();
+        scrubber.sync(&mut tree, &mut store, &mut mount);
+        let playback = store.find_path("playback").unwrap();
+        let locked = store.find_path("locked").unwrap();
+        let revision = scrubber.port.revision();
+        let key = scrubber
+            .event(&mut tree, &mut store, surface, down())
+            .unwrap();
+        assert_eq!(
+            scrubber.event(&mut tree, &mut store, surface, up()),
+            Some(key)
+        );
+        assert_eq!(
+            scrubber.port.draft_phase(),
+            Some(fret_base::DraftPhase::Settling)
+        );
+        let published = edits(&mut tree, playback, key);
+        assert_eq!(published.last().unwrap().0, EditPhase::Commit);
+        assert!(scrubber.port.tick(1));
+        assert_eq!(
+            scrubber.port.draft_phase(),
+            Some(fret_base::DraftPhase::AwaitingReceipt)
+        );
+        for read_only in [true, false] {
+            assert!(store.set(locked, read_only.into()));
+            mount.flush(&mut tree, &mut store).unwrap();
+            scrubber.sync(&mut tree, &mut store, &mut mount);
+            assert_eq!(scrubber.port.edit_key(), None, "{property}");
+            assert_eq!(scrubber.port.view().writable, !read_only);
+            assert_eq!(scrubber.port.view().accepted, &UiValue::F64(5.0));
+            assert_eq!(scrubber.port.revision(), revision);
+            assert!(!scrubber.port.acknowledge_write(
+                &tree,
+                key,
+                WriteOutcome::Accepted {
+                    canonical: UiValue::F64(8.0),
+                    revision: revision + 1,
+                }
+            ));
+        }
+        let next = scrubber
+            .event(&mut tree, &mut store, surface, down())
+            .unwrap();
+        assert_ne!(next, key);
+    }
+}
+
 #[test]
 fn timeline_scrubber_uses_the_public_mount_projection_and_port_protocol() {
     let mut tree = UiTree::new();

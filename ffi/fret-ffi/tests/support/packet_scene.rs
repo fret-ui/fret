@@ -2,8 +2,8 @@ use fret_cpu::{CpuTarget, CpuTexture, CpuUiRenderer};
 use fret_render::{Affine2d, ClipShape, DrawCmd, DrawList, Rect};
 use fret_render::{
     BorderColors, BorderWidths, Color, Corners, DamageRegion, GpuBgImagePayload,
-    GpuGradientPayload, QuadDecoration, QuadPaint, SnapMode, TextureFit, TextureId, TexturePaint,
-    TextureSampling, UvRect, font_resolver,
+    GpuGradientPayload, Gradient, GradientColorSpace, GradientStop, QuadDecoration, QuadPaint,
+    SnapMode, TextureFit, TextureId, TexturePaint, TextureSampling, UvRect, font_resolver,
 };
 pub const TEXELS: [u8; 32] = [
     255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0,
@@ -94,10 +94,106 @@ pub fn scene() -> DrawList {
     list
 }
 
-pub fn cpu_pixels(list: &DrawList) -> [u8; 48 * 36 * 4] {
+pub const MIP_BASE_SIZE: [u32; 2] = [16, 16];
+
+pub fn mip_base_texels() -> [[u8; 4]; 16 * 16] {
+    // Distinct edge colors expose filtering across the repeat sampler's seam.
+    std::array::from_fn(|index| {
+        if index.is_multiple_of(MIP_BASE_SIZE[0] as usize) {
+            [255, 0, 0, 255]
+        } else {
+            [0, 255, 0, 255]
+        }
+    })
+}
+
+pub fn minified_background() -> DrawList {
+    let mut list = DrawList::new();
+    let index = list
+        .paint_payloads_mut()
+        .push_dynamic_bg_image(GpuBgImagePayload {
+            asset_id: 1,
+            tint_rgba: [1.; 4],
+            ..Default::default()
+        })
+        .unwrap();
+    // Minify vertically to select a lower mip under implicit sampling. Magnify
+    // horizontally so the first and last fragments hit the base-level edge texels.
+    assert!(list.push_bg_image(
+        Rect::new(8., 10., 32., 2.),
+        index,
+        Corners::default(),
+        1.,
+        false
+    ));
+    list
+}
+
+pub fn oklab_over_color() -> DrawList {
+    let mut list = DrawList::new();
+    list.push_quad(
+        Rect::new(0., 0., 48., 36.),
+        Color::from_linear(0.18, 0.12, 0.08, 1.),
+        BorderWidths::default(),
+        1.,
+        QuadPaint::default(),
+    );
+    let mut gradient = GpuGradientPayload {
+        header_packed: 2 << 8 | 1 << 16,
+        ..Default::default()
+    };
+    gradient.stop_colors[0] = [0., 0.5, 0., 0.5];
+    gradient.stop_colors[1] = [0., 0., 0.5, 0.5];
+    gradient.stop_positions[1] = 1.;
+    let index = list
+        .paint_payloads_mut()
+        .push_dynamic_gradient(gradient)
+        .unwrap();
+    let decoration = list.push_decoration(&QuadDecoration::default().with(|quad| {
+        quad.gradient = Some(Gradient::Linear {
+            angle: 0.,
+            color_space: GradientColorSpace::Oklab,
+            stops: [
+                GradientStop {
+                    offset: 0.,
+                    color: Color::from_linear(0., 1., 0., 0.5),
+                },
+                GradientStop {
+                    offset: 1.,
+                    color: Color::from_linear(0., 0., 1., 0.5),
+                },
+            ]
+            .into_iter()
+            .collect(),
+        });
+    }));
+    list.push_gradient_quad(
+        Rect::new(4., 2., 40., 14.),
+        index,
+        BorderWidths::default(),
+        1.,
+        QuadPaint::default(),
+    );
+    list.push_quad(
+        Rect::new(4., 20., 40., 14.),
+        Color::TRANSPARENT,
+        BorderWidths::default(),
+        1.,
+        QuadPaint {
+            decoration: Some(decoration),
+            ..Default::default()
+        },
+    );
+    list
+}
+
+pub fn cpu_pixels(list: &DrawList, [width, height]: [u32; 2], texels: &[u8]) -> [u8; 48 * 36 * 4] {
     let fonts = font_resolver(|_| None);
     let mut cpu = CpuUiRenderer::new();
-    cpu.register_texture(TextureId(1), CpuTexture::from_rgba8(4, 2, &TEXELS).unwrap());
+    cpu.register_texture(
+        TextureId(1),
+        CpuTexture::from_rgba8(width, height, texels).unwrap(),
+    );
     let mut pixels = [0; 48 * 36 * 4];
     cpu.render(
         list,

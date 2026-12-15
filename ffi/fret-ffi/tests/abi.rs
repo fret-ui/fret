@@ -23,6 +23,15 @@ int main(void) {
         return 1;
     }
 #endif
+    FretActionPod action = {0};
+    action.revision = 123;
+    if (fret_action_receipt_id(NULL) != 0 || fret_action_receipt_id(&action) != 0) {
+        return 2;
+    }
+    action.flags = 2u;
+    if (fret_action_receipt_id(&action) != 123) {
+        return 3;
+    }
 "#,
     );
     let mut rust = String::new();

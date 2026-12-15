@@ -2,10 +2,14 @@ use fret_core::behaviors::OpeningId;
 
 use crate::{
     DismissAttempt,
-    runtime::layers::{DismissIntent, can_delegate_dismiss},
+    runtime::layers::{DismissIntent, can_delegate_dismiss, dismiss_allowed},
 };
 
 use super::*;
+
+fn can_close_menu(control: &ControlState, store: &DataStore) -> bool {
+    dismiss_allowed(control, store) && (!control.port.writable() || control.can_write(store))
+}
 
 impl BaseRuntime {
     pub(super) fn close_menu_selection(
@@ -104,9 +108,14 @@ impl BaseRuntime {
             let Some(step) = self.menu_layer(tree, id) else {
                 return MenuCloseResult::Ignored;
             };
-            let Behavior::Menus(menu) = &self.controls[id].behavior else {
+            let control = &self.controls[id];
+            let Behavior::Menus(menu) = &control.behavior else {
                 return MenuCloseResult::Ignored;
             };
+            if !can_close_menu(control, store) {
+                intent.reject(tree);
+                return MenuCloseResult::Handled;
+            }
             if menu.closing {
                 self.retarget_pending_submenu_close(branch_root, &mut close);
                 intent.reject(tree);
@@ -294,7 +303,14 @@ impl BaseRuntime {
             self.abort_menu_close(tree, close);
             return None;
         }
-        if !self.menu_close_is_current(tree, &close) {
+        // Core publishes dismiss events when it accepts a managed close. Recheck
+        // write restrictions after waiting for any receipts in the branch.
+        if !self.menu_close_is_current(tree, &close)
+            || close
+                .steps
+                .iter()
+                .any(|step| !can_close_menu(&self.controls[step.id], store))
+        {
             self.abort_menu_close(tree, close);
             return None;
         }

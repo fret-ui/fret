@@ -367,8 +367,7 @@ impl FretTester {
                 EnvironmentScope::Initial(SurfaceEnvironment::new(viewport, 1.0, 1.0));
         }
         if matches!(environment, EnvironmentScope::Initial(_)) {
-            // Resolve a locale set before the mount, before FrameEnvironment samples it.
-            store.path("$locale.tag");
+            // Resolve the configured language before expanding the initial tree.
             store.flush(&mut tree);
         }
         let track_changes = options.mount.track_changes;
@@ -376,18 +375,6 @@ impl FretTester {
         let mounted = module.mount_with_admission(&mut tree, &mut store, template, options)?;
         let mut tester = Self::from_parts(tree, store, mounted.root(), viewport);
         if let EnvironmentScope::Initial(surface) = environment {
-            let locale = tester.store.path("$locale.tag");
-            if tester
-                .store
-                .get(locale)
-                .and_then(fret_data::UiValue::as_str)
-                .is_none()
-                && let Some(tag) = tester.tree.root_locale()
-            {
-                let _ = tester
-                    .store
-                    .set(locale, fret_data::UiValue::Str(tag.into()));
-            }
             tester.environment = surface;
             tester.explicit_environment = true;
         }
@@ -578,7 +565,9 @@ impl FretTester {
         }
         if self.environment.scale != scale_factor {
             self.environment.scale = scale_factor;
-            self.environment.dpi = scale_factor;
+            if !self.explicit_environment {
+                self.environment.dpi = scale_factor;
+            }
             self.sync_surface_metrics();
             self.force_extract = true;
         }
@@ -954,31 +943,17 @@ impl FretTester {
             dt.as_secs_f32(),
         )
         .for_surface(self.surface())
-        .with_clock(clock);
+        .with_clock(clock)
+        .preserve_system_locale();
         input.force_extract = self.force_extract;
         let surface = self.explicit_environment.then_some(self.environment);
-        let locale = surface.and_then(|_| {
-            let path = self.store.path("$locale.tag");
-            self.store
-                .get(path)
-                .filter(|value| value.as_str().is_some())
-                .cloned()
-                .or_else(|| {
-                    self.tree
-                        .root_locale()
-                        .map(|tag| fret_data::UiValue::from(tag.to_owned()))
-                })
-        });
         let (mut runtime, mounted, pending) = self.surface_runtime();
         runtime.set_frame_metrics(input);
         if let Some(surface) = surface {
             runtime.set_frame_environment(FrameEnvironment {
                 root: input.root,
                 surface,
-                system_locale: locale
-                    .as_ref()
-                    .and_then(fret_data::UiValue::as_str)
-                    .filter(|tag| *tag != "und"),
+                system_locale: None,
             });
         }
         runtime.advance(dt);

@@ -81,14 +81,18 @@ impl FrameMountInputs<'_> {
                 let geometry = input.surface_metrics();
                 root = input.root;
                 surface.viewport = geometry.viewport;
-                surface.dpi = geometry.dpi;
+                if input.mapping.is_some() {
+                    surface.dpi = geometry.dpi;
+                }
                 surface.scale = geometry.scale;
             }
             store.set_surface_environment(tree, root, surface);
-            store.set_system_locale(
-                system_locale,
-                crate::i18n::document_direction(system_locale),
-            );
+            if metrics.is_none_or(|input| !input.preserve_system_locale) {
+                store.set_system_locale(
+                    system_locale,
+                    crate::i18n::document_direction(system_locale),
+                );
+            }
         } else if let Some(input) = metrics {
             input.publish_metrics(tree, store);
         }
@@ -228,6 +232,7 @@ pub struct SurfaceFrameInput {
     frame_epoch: Option<u64>,
     monotonic_ns: Option<u64>,
     wall_clock_motion: bool,
+    preserve_system_locale: bool,
     /// Elapsed time supplied by the host, in seconds.
     pub delta_seconds: f32,
     /// Sizing strategy used by the surface root.
@@ -252,6 +257,7 @@ impl SurfaceFrameInput {
             frame_epoch: None,
             monotonic_ns: None,
             wall_clock_motion: false,
+            preserve_system_locale: false,
             delta_seconds,
             root_sizing: RootSizing::Surface,
             force_extract: false,
@@ -321,6 +327,13 @@ impl SurfaceFrameInput {
         self.viewport.root_font_size = root_font_size;
         self.surface = mapping.render_surface();
         self.mapping = Some(mapping);
+        self
+    }
+
+    /// Keeps the store's system locale when a frame publishes surface preferences.
+    #[must_use]
+    pub fn preserve_system_locale(mut self) -> Self {
+        self.preserve_system_locale = true;
         self
     }
 

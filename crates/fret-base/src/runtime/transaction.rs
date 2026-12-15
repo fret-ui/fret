@@ -26,20 +26,45 @@ use crate::{
     write::{Draft, DraftMode},
 };
 
-/// Cached for projection, refreshed from the store at the write boundary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ControlWritePolicy(WriterAuthority);
-impl ControlWritePolicy {
-    fn resolve(port: &ValuePort, store: &DataStore, private: bool) -> Self {
-        Self(if private {
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct WriteRestrictions {
+    authored_read_only: bool,
+    private_editor: bool,
+}
+
+impl WriteRestrictions {
+    fn apply(self, authority: WriterAuthority) -> WriterAuthority {
+        if self.authored_read_only || self.private_editor {
             WriterAuthority::ReadOnly
         } else {
-            port.writer_authority(store)
-        })
+            authority
+        }
     }
+}
+
+/// Caches the port's authority for projection while keeping authored restrictions independent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ControlWritePolicy {
+    authority: WriterAuthority,
+    restrictions: WriteRestrictions,
+}
+
+impl ControlWritePolicy {
+    fn resolve(port: &ValuePort, store: &DataStore, restrictions: WriteRestrictions) -> Self {
+        Self {
+            authority: port.writer_authority(store),
+            restrictions,
+        }
+    }
+
     fn writable(self) -> bool {
-        self.0 != WriterAuthority::ReadOnly
+        self.restrictions.apply(self.authority) != WriterAuthority::ReadOnly
     }
+}
+
+struct BindingChange {
+    binding_changed: bool,
+    lost_write_eligibility: bool,
 }
 
 #[doc(hidden)]
@@ -73,7 +98,10 @@ impl PortValueState {
             generation: 0,
             initialized: false,
             secret: false,
-            policy: ControlWritePolicy(WriterAuthority::LocalSlot),
+            policy: ControlWritePolicy {
+                authority: WriterAuthority::LocalSlot,
+                restrictions: WriteRestrictions::default(),
+            },
             local_edited: false,
             readbacks: SmallVec::new(),
         }
@@ -151,7 +179,20 @@ impl PortValueState {
     }
 
     pub(crate) fn live_writer(&self, store: &DataStore) -> WriterAuthority {
-        ControlWritePolicy::resolve(&self.port, store, !self.policy.writable()).0
+        self.policy
+            .restrictions
+            .apply(self.port.writer_authority(store))
+    }
+
+    pub(crate) fn is_authored_read_only(&self) -> bool {
+        self.policy.restrictions.authored_read_only
+    }
+
+    fn binding_change(&self, policy: ControlWritePolicy, rebound: bool) -> BindingChange {
+        BindingChange {
+            binding_changed: !self.initialized || rebound,
+            lost_write_eligibility: self.writable() && !policy.writable(),
+        }
     }
 
     fn newer_than(&self, revision: u64) -> bool {
@@ -769,24 +810,28 @@ impl ControlledPort {
         let policy = ControlWritePolicy::resolve(
             &port,
             store,
-            secret
-                || mount
-                    .active_prop(store, self.root, "read-only")
-                    .and_then(|v| v.as_bool())
-                    == Some(true),
+            WriteRestrictions {
+                authored_read_only: mount.is_authored_read_only(store, self.root),
+                private_editor: false,
+            },
         );
-        let changed = self.parts_generation != parts.binding_generation()
-            || !self.state.initialized
-            || port != self.state.port
-            || secret != self.state.secret
-            || self.state.writable() && !policy.writable();
-        if changed && self.state.initialized {
+        let BindingChange {
+            binding_changed,
+            lost_write_eligibility,
+        } = self.state.binding_change(
+            policy,
+            self.parts_generation != parts.binding_generation()
+                || port != self.state.port
+                || secret != self.state.secret,
+        );
+        if (binding_changed || lost_write_eligibility) && self.state.initialized {
             self.cancel(tree, ChangeReason::Programmatic, true);
         } else {
             self.cancel_lost_capture(tree);
         }
         self.parts_generation = parts.binding_generation();
-        let fallback = (changed || !self.state.local_edited).then(|| self.fallback.clone());
+        let fallback = (binding_changed || !lost_write_eligibility && !self.state.local_edited)
+            .then(|| self.fallback.clone());
         let value = authored_read(
             &port,
             ControlMount::Source(mount),
@@ -796,14 +841,14 @@ impl ControlledPort {
             fallback,
         );
         let revision = port.revision(store);
-        self.state.rebind(port, changed, secret, policy);
+        self.state.rebind(port, binding_changed, secret, policy);
         let Some(value) = value else {
             return true;
         };
-        match self.transaction().observe(value, revision, changed) {
+        match self.transaction().observe(value, revision, binding_changed) {
             Observation::Unchanged => {}
             Observation::External { value, revision } => {
-                let reason = if changed {
+                let reason = if binding_changed {
                     ChangeReason::Programmatic
                 } else {
                     ChangeReason::External
@@ -1331,7 +1376,10 @@ impl BaseRuntime {
             control.value_state.policy = ControlWritePolicy::resolve(
                 &control.port,
                 store,
-                self.authored_read_only.contains(&control.root),
+                WriteRestrictions {
+                    authored_read_only: self.authored_read_only.contains(&control.root),
+                    private_editor: false,
+                },
             );
             return;
         };
@@ -1373,7 +1421,22 @@ impl BaseRuntime {
                         .any(|(_, request)| request.tx.0 == draft.key.tx)
             });
         let rebound = port_changed && !keeps_receipt;
-        let changed = initial || rebound || editor_changed || session_reset;
+        let private_editor = self.pin_input_has_private_editor(id);
+        let secret = next.is_secret(store) || private_editor;
+        let policy = ControlWritePolicy::resolve(
+            &next,
+            store,
+            WriteRestrictions {
+                authored_read_only: self.authored_read_only.contains(&root),
+                private_editor,
+            },
+        );
+        let BindingChange {
+            binding_changed,
+            lost_write_eligibility,
+        } = control
+            .value_state
+            .binding_change(policy, rebound || editor_changed || session_reset);
         if port_changed && !initial {
             let previous = &control.port;
             let delta = if previous.mode() == next.mode() {
@@ -1393,34 +1456,27 @@ impl BaseRuntime {
             };
             self.delta.ports.push(delta);
         }
-        if (rebound || editor_changed) && !initial && !session_reset {
+        if binding_changed && !initial && !session_reset
+            || lost_write_eligibility && (!binding_changed || initial)
+        {
             self.cancel(tree, id, true);
         }
         let revision = next.revision(store);
-        let secret = next.is_secret(store) || self.pin_input_has_private_editor(id);
-        let policy = ControlWritePolicy::resolve(
-            &next,
-            store,
-            secret || self.authored_read_only.contains(&root),
-        );
-        if !policy.writable() && self.controls[id].writable() {
-            if !changed || initial {
-                self.cancel(tree, id, true);
-            }
-            if let Some(input) = self.controls[id].part(INPUT) {
-                let _ = tree.cancel_text_editing(input);
-            }
+        if lost_write_eligibility && let Some(input) = self.controls[id].part(INPUT) {
+            let _ = tree.cancel_text_editing(input);
         }
         let control = &mut self.controls[id];
         let privacy_changed = control.secret != secret;
         let value = if unbound_field || secret {
             Some(UiValue::Null)
         } else {
-            let fallback = (changed || !control.value_state.local_edited)
+            let fallback = (binding_changed || !control.value_state.local_edited)
                 .then(|| control.behavior.default_value());
             authored_read(&next, mount, store, root, spec, fallback)
         };
-        control.value_state.rebind(next, changed, secret, policy);
+        control
+            .value_state
+            .rebind(next, binding_changed, secret, policy);
         let Some(value) = value else {
             self.normalize_edited_pin_input(id);
             return;
@@ -1438,7 +1494,7 @@ impl BaseRuntime {
         match self.controlled_port(id).expect("attached control").observe(
             value,
             revision,
-            changed || privacy_changed,
+            binding_changed || privacy_changed,
         ) {
             Observation::Unchanged => {}
             Observation::External { value, revision } => {
@@ -1447,7 +1503,7 @@ impl BaseRuntime {
                     value,
                     revision,
                     ChangeSource::Programmatic,
-                    if initial || changed {
+                    if binding_changed {
                         ChangeReason::Programmatic
                     } else {
                         ChangeReason::External
@@ -2648,4 +2704,110 @@ fn publication_rejection() -> WriteIssue {
         code: "publication-write".into(),
         message: "The write did not settle in this publication".into(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use fret_core::{
+        SeatId,
+        layout::{LayoutPass, ViewportMetrics},
+    };
+    use fret_data::{parse_blueprint, patch::MountOptions};
+
+    use super::*;
+
+    #[test]
+    fn write_eligibility_loss_retires_a_pending_local_draft_without_resetting_the_slot() {
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let locked = store.path("locked");
+        assert!(store.set(locked, false.into()));
+        let mut mount = parse_blueprint(
+            r#"@fret(1)
+extern readonly locked: Bool
+export component Main() {
+    slider(read_only: locked, min: 0, max: 10, w: 100px, h: 24px) {
+        row as export part track { row as export part thumb }
+    }
+}"#,
+        )
+        .unwrap()
+        .compile(crate::CONTROL_TAGS)
+        .unwrap()
+        .mount(
+            &mut tree,
+            &mut store,
+            "Main",
+            MountOptions {
+                track_changes: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let surface = mount.root();
+        let root = tree.children(surface)[0];
+        let tag = crate::CONTROL_TAGS
+            .iter()
+            .find(|tag| tag.tag == "slider")
+            .unwrap();
+        let parts = MountedParts::new(&tree, &mount, root, tag);
+        let mut port = ControlledPort::new(
+            root,
+            ControlPortSpec::value(PortKind::Number),
+            UiValue::F64(5.0),
+        );
+        assert!(port.sync(&mut tree, &store, &mount, &parts));
+        tree.layout(LayoutPass::new(ViewportMetrics::new([100.0, 24.0])));
+        let origin = EditOrigin {
+            target: root,
+            surface,
+            seat: SeatId::PRIMARY,
+            source: ChangeSource::Programmatic,
+        };
+        let proposal = |value, phase| {
+            EditProposal::absolute(UiValue::F64(value), phase, ChangeReason::Programmatic)
+        };
+        port.commit_once(
+            &mut tree,
+            &mut store,
+            &parts,
+            origin,
+            proposal(9.0, EditPhase::Commit),
+        )
+        .unwrap();
+        let revision = port.revision();
+        let key = port
+            .begin(
+                &mut tree,
+                &store,
+                &parts,
+                origin,
+                proposal(7.0, EditPhase::Begin),
+            )
+            .unwrap();
+        // A standalone local commit settles synchronously. Exercise the shared
+        // retirement path with a submitted local draft, as used by grouped edits.
+        assert_eq!(port.state.mark_submitted(0), Some(key));
+        assert_eq!(port.draft_phase(), Some(DraftPhase::Settling));
+        assert!(port.tick(1));
+        assert_eq!(port.draft_phase(), Some(DraftPhase::AwaitingReceipt));
+
+        for locked_now in [true, false] {
+            assert!(store.set(locked, locked_now.into()));
+            mount.flush(&mut tree, &mut store).unwrap();
+            assert!(port.sync(&mut tree, &store, &mount, &parts));
+            assert_eq!(port.edit_key(), None);
+            assert_eq!(port.view().writable, !locked_now);
+            assert_eq!(port.view().accepted, &UiValue::F64(9.0));
+            assert_eq!(port.revision(), revision);
+            assert!(port.state.local_edited);
+            assert!(!port.acknowledge_write(
+                &tree,
+                key,
+                WriteOutcome::Accepted {
+                    canonical: UiValue::F64(7.0),
+                    revision: revision + 1,
+                }
+            ));
+        }
+    }
 }
