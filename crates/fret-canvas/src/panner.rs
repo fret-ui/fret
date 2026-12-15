@@ -238,10 +238,22 @@ impl AxisTransform {
         units_per_domain: f64,
         min_step: f64,
     ) -> AxisTicks {
-        let width = screen.end - screen.start;
         let limit = limit.min(MAX_GRID_LINES);
-        let leading = self.screen_to_domain(screen.start);
-        let trailing = self.screen_to_domain(screen.end);
+        // A finite viewport can extend beyond the representable domain on either side.
+        // Size the grid for the visible intersection and round inverse overflow inward.
+        let screen = if screen.start.is_finite() && screen.end.is_finite() {
+            screen
+                .start
+                .max(self.domain_to_screen(self.orient(f64::MIN)))
+                ..screen.end.min(self.domain_to_screen(self.orient(f64::MAX)))
+        } else {
+            screen
+        };
+        let width = screen.end - screen.start;
+        let leading = self
+            .screen_to_domain(screen.start)
+            .clamp(f64::MIN, f64::MAX);
+        let trailing = self.screen_to_domain(screen.end).clamp(f64::MIN, f64::MAX);
         let desired = min_pixels
             .max(width / limit.saturating_sub(2).max(1) as f64)
             .max(coordinate_spacing(screen.start, screen.end));

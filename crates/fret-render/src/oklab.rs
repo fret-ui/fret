@@ -21,3 +21,15 @@ pub fn oklab_to_linear_srgb([lightness, green_red, blue_yellow]: [f64; 3]) -> [f
         -0.0041960863 * long - 0.7034186147 * medium + 1.7076147010 * short,
     ]
 }
+
+/// Converts a straight linear RGB stop to the Lab coordinates used for polar interpolation.
+/// Classify once in f64, before alpha weighting. Even adjacent f32 inputs at the cutoff
+/// must agree across renderers, so shaders consume exact zero axes for powerless hues.
+pub fn oklch_gradient_stop(rgb: [f32; 3]) -> [f32; 3] {
+    let [l, a, b] = linear_srgb_to_oklab(rgb.map(f64::from));
+    if a.hypot(b) <= 1e-4 {
+        [l as f32, 0.0, 0.0]
+    } else {
+        [l as f32, a as f32, b as f32]
+    }
+}

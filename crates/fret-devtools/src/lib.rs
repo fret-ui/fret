@@ -317,6 +317,14 @@ impl DevTools {
         self.session.is_some()
     }
 
+    /// Validates a host's proposed update before it publishes inputs for the open panel.
+    pub fn check_owner(&self, tree: &UiTree, store: &DataStore) -> Result<(), DevToolsError> {
+        self.session
+            .as_ref()
+            .ok_or(DevToolsError::Closed)?
+            .check_owner(tree, store)
+    }
+
     pub fn view(&self) -> Option<DevToolsView> {
         self.session.as_ref().map(|session| session.view)
     }

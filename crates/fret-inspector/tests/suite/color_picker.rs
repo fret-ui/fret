@@ -3,8 +3,8 @@ use std::borrow::Cow;
 use fret_core::{
     ActiveInputDevice, ChangeReason, ChangeSource, CoreEditProposal, EditPhase, EventKind,
     InputDeviceId, InputEvent, InputResponse, KeyCode, KeyStroke, Modifiers, NavDirection, NodeId,
-    NodeKind, NodeStyle, PointerButton, PointerId, PseudoState, SeatId, TransactionId, UiAction,
-    UiTree, UiValue, WriterAuthority,
+    NodeKind, NodeStyle, PhysicalSequenceId, PointerButton, PointerId, PointerSequenceKey,
+    PseudoState, SeatId, TransactionId, UiAction, UiTree, UiValue, WriterAuthority,
     behaviors::{Layer, LayerKind, OpenPresentation},
     input::{PointerDispatchOptions, PointerPhase},
     layout::{DisplayMode, LayoutPass, Length, Position, ViewportMetrics},
@@ -395,6 +395,16 @@ impl ValueSkin {
         event: InputEvent,
         sample: impl FnOnce(&UiTree, NodeId, [f32; 2]) -> Option<Color>,
     ) -> InputResponse {
+        self.routed_input(device, event, None, sample)
+    }
+
+    fn routed_input(
+        &mut self,
+        device: InputDeviceId,
+        event: InputEvent,
+        sequence: Option<u64>,
+        sample: impl FnOnce(&UiTree, NodeId, [f32; 2]) -> Option<Color>,
+    ) -> InputResponse {
         let root = self.mount.root();
         assert!(
             !self
@@ -409,15 +419,31 @@ impl ValueSkin {
                 )
                 .unwrap()
         );
-        let mut response = self.tree.dispatch_with_pointer_options(
-            root,
-            event.clone(),
-            Default::default(),
-            PointerDispatchOptions {
-                device: Some(device),
-                ..Default::default()
-            },
-        );
+        let options = PointerDispatchOptions {
+            device: Some(device),
+            ..Default::default()
+        };
+        let mut response = if let Some(sequence) = sequence {
+            self.tree.dispatch_with_pointer_sequence(
+                root,
+                event.clone(),
+                Default::default(),
+                options,
+                PointerSequenceKey {
+                    device,
+                    pointer: PointerId::Mouse,
+                    button: PointerButton::Primary,
+                    sequence: PhysicalSequenceId(sequence),
+                },
+            )
+        } else {
+            self.tree.dispatch_with_pointer_options(
+                root,
+                event.clone(),
+                Default::default(),
+                options,
+            )
+        };
         self.session
             .handle_input(
                 &mut self.tree,
@@ -433,6 +459,221 @@ impl ValueSkin {
 
     fn picker(&self) -> &ColorPickerController {
         self.session.controller().unwrap()
+    }
+}
+
+#[test]
+fn stale_release_does_not_finish_the_next_eyedropper_press() {
+    let mut ui = ValueSkin::new(|store, path| assert!(store.set(path, HDR.into())));
+    let device = InputDeviceId::DEFAULT;
+    let point = [700.0, 500.0];
+    let down = PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, point);
+    let up = PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, point);
+    for sequence in [10, 11] {
+        let button = ui.mount.named_node("sample").unwrap();
+        assert!(ui.tree.trigger_for_seat(
+            button,
+            &EventKind::Click,
+            ChangeSource::Mouse,
+            SeatId::PRIMARY
+        ));
+        let batch = ui
+            .store
+            .publish_frame(&mut ui.tree, [&mut ui.mount])
+            .unwrap();
+        assert!(
+            ui.session
+                .handle_action(
+                    &mut ui.tree,
+                    &mut ui.store,
+                    &ui.mount,
+                    &batch.actions[0],
+                    "ink.channel"
+                )
+                .unwrap()
+        );
+        let request = ui.picker().eyedropper_request().unwrap();
+        ui.routed_input(
+            device,
+            down.clone(),
+            Some(sequence),
+            |_, _, _| unreachable!(),
+        );
+        assert_eq!(
+            ui.session.sampling_contact(),
+            Some((device, PointerId::Mouse))
+        );
+        if sequence == 11 {
+            let stale = ui.routed_input(device, up.clone(), Some(10), |_, _, _| unreachable!());
+            assert!(stale.suppressed);
+            assert_eq!(ui.picker().eyedropper_request(), Some(request));
+            assert_eq!(
+                ui.session.sampling_contact(),
+                Some((device, PointerId::Mouse))
+            );
+            for (ime, suppressed) in [(true, false), (false, true)] {
+                let mut response = InputResponse::default();
+                response.ime_owned = ime;
+                response.suppressed = suppressed;
+                ui.session
+                    .handle_input(
+                        &mut ui.tree,
+                        &mut ui.store,
+                        ui.mount.root(),
+                        &InputEvent::Cancel {
+                            seat: SeatId::PRIMARY,
+                            device: ActiveInputDevice::Gamepad,
+                        },
+                        &mut response,
+                        |_, _, _| unreachable!(),
+                    )
+                    .unwrap();
+                assert_eq!(ui.picker().eyedropper_request(), Some(request));
+                assert_eq!(
+                    ui.session.sampling_contact(),
+                    Some((device, PointerId::Mouse))
+                );
+            }
+        }
+        assert!(
+            ui.routed_input(device, up.clone(), Some(sequence), |_, _, _| (sequence
+                == 11)
+                .then_some(Color::WHITE))
+                .consumed
+        );
+        assert!(ui.session.sampling_contact().is_none());
+        ui.session
+            .apply_value_edits(&mut ui.tree, &mut ui.store)
+            .unwrap();
+    }
+    assert_eq!(
+        ui.store.get(ui.path),
+        Some(
+            &Color {
+                a: HDR.a,
+                ..Color::WHITE
+            }
+            .into()
+        )
+    );
+}
+
+#[test]
+fn stale_move_and_release_cannot_edit_the_next_track_preview() {
+    let mut ui = ValueSkin::new(|store, path| assert!(store.set(path, HDR.into())));
+    let device = InputDeviceId::DEFAULT;
+    let bounds = ui
+        .tree
+        .visual_bounds(ui.mount.named_node("sheet").unwrap())
+        .unwrap();
+    let point = |x| [bounds.x + bounds.width * x, bounds.y + bounds.height * 0.7];
+    let send = |ui: &mut ValueSkin, sequence, phase: PointerPhase, x| {
+        let response = ui.routed_input(
+            device,
+            phase.at(PointerId::Mouse, point(x)),
+            Some(sequence),
+            |_, _, _| unreachable!(),
+        );
+        ui.session
+            .apply_value_edits(&mut ui.tree, &mut ui.store)
+            .unwrap();
+        response
+    };
+    let down = PointerPhase::Down(PointerButton::Primary);
+    let up = PointerPhase::Up(PointerButton::Primary);
+    send(&mut ui, 1, down, 0.2);
+    send(&mut ui, 1, up, 0.2);
+    send(&mut ui, 2, down, 0.5);
+    let preview = ui.picker().picker().linear();
+    let revision = ui.store.revision(ui.path);
+    for phase in [PointerPhase::Move([1.0, 0.0]), up] {
+        assert!(send(&mut ui, 1, phase, 0.9).suppressed);
+        assert!(ui.picker().is_previewing());
+        assert_eq!(ui.picker().picker().linear(), preview);
+        assert_eq!(ui.store.revision(ui.path), revision);
+        assert_eq!(ui.store.get(ui.path), Some(&preview.into()));
+    }
+    assert!(send(&mut ui, 2, up, 0.8).consumed);
+    assert!(!ui.picker().is_previewing());
+    assert_ne!(ui.picker().picker().linear(), preview);
+}
+
+#[test]
+fn filtered_cancel_preserves_color_drag_and_armed_eyedropper() {
+    let mut skin = Skin::new();
+    let point = skin.point(skin.node("sheet"), 0.6, 0.7);
+    let cancel = InputEvent::Cancel {
+        seat: SeatId::PRIMARY,
+        device: ActiveInputDevice::Gamepad,
+    };
+    for sampling in [false, true] {
+        let request = if sampling {
+            Some(skin.eyedropper())
+        } else {
+            skin.pointer(PointerPhase::Down(PointerButton::Primary), point);
+            skin.events();
+            None
+        };
+        let preview = skin.color();
+        for (ime, suppressed) in [(true, false), (false, true)] {
+            let mut response = InputResponse::default();
+            response.ime_owned = ime;
+            response.suppressed = suppressed;
+            skin.picker
+                .handle_input(
+                    &mut skin.tree,
+                    &mut skin.store,
+                    skin.mount.root(),
+                    &cancel,
+                    &mut response,
+                )
+                .unwrap();
+            assert_eq!(skin.color(), preview);
+            assert_eq!(skin.picker.eyedropper_request(), request);
+            assert!(skin.picker.is_previewing());
+            assert!(skin.events().is_empty());
+        }
+        skin.send(cancel.clone());
+        assert!(!skin.picker.is_previewing());
+        assert_eq!(skin.events().len(), 1);
+    }
+}
+
+#[test]
+fn value_cancel_restores_the_exact_non_color_baseline() {
+    for baseline in [UiValue::Null, UiValue::Bool(false)] {
+        let mut ui = ValueSkin::new(|store, path| assert!(store.set(path, HDR.into())));
+        assert!(ui.store.set(ui.path, baseline.clone()));
+        ui.session
+            .apply_value_edits(&mut ui.tree, &mut ui.store)
+            .unwrap();
+        let bounds = ui
+            .tree
+            .visual_bounds(ui.mount.named_node("sheet").unwrap())
+            .unwrap();
+        let point = [
+            bounds.x + bounds.width * 0.7,
+            bounds.y + bounds.height * 0.7,
+        ];
+        let id = PointerId::Mouse;
+        ui.input(
+            InputDeviceId::DEFAULT,
+            PointerPhase::Down(PointerButton::Primary).at(id, point),
+            |_, _, _| unreachable!(),
+        );
+        ui.session
+            .apply_value_edits(&mut ui.tree, &mut ui.store)
+            .unwrap();
+        assert!(ui.store.get(ui.path).unwrap().as_color().is_some());
+        ui.input(
+            InputDeviceId::DEFAULT,
+            InputEvent::PointerCancel { id },
+            |_, _, _| unreachable!(),
+        );
+        ui.session
+            .apply_value_edits(&mut ui.tree, &mut ui.store)
+            .unwrap();
+        assert_eq!(ui.store.get(ui.path), Some(&baseline));
     }
 }
 
@@ -923,6 +1164,49 @@ fn multiselect_validation_keeps_the_working_color_and_allows_a_corrected_commit(
     assert!(inspector.draft("tint", None).is_none());
     assert_eq!(skin.color(), corrected[0]);
     assert_eq!(skin.picker.picker().recent_swatches(), [corrected[0]]);
+    assert_eq!(history.undo_len(), 1);
+}
+
+#[test]
+fn accepted_alpha_supersedes_the_rejected_exposure_row() {
+    let mut skin = Skin::new();
+    let mut targets = Tints([Tint(HDR, Some(2.0)), Tint::new(HDR)]);
+    let mut inspector = InspectorController::default();
+    inspector.set_selection(DOCUMENT, [TargetId(0)]);
+    inspector.refresh(&targets);
+    let target = inspector
+        .capture_color_target("tint", &skin.tree, &skin.mount, skin.picker.parts().root())
+        .unwrap();
+    let mut history = EditHistory::<DocumentEdit>::default();
+    for (editor, value) in [("amp", "2"), ("alpha", "0.25")] {
+        skin.draft(editor, value);
+        skin.key(KeyCode::Enter);
+        let result = skin
+            .picker
+            .settle_inspector_edits(
+                &mut skin.tree,
+                &mut skin.store,
+                &skin.mount,
+                &mut inspector,
+                &target,
+                &mut HistorySink::new(&mut history, &mut ReflectedSink(&mut targets)),
+            )
+            .unwrap();
+        let row = &inspector.view().sections[0].fields[0];
+        if editor == "amp" {
+            let issue = result.issue.unwrap();
+            assert_eq!(issue.code, "tint.red_limit");
+            assert_eq!(row.draft.as_ref().unwrap().issue.as_ref(), Some(&issue));
+        } else {
+            assert!(result.changed && result.issue.is_none());
+            assert!(row.draft.is_none());
+            assert!(row.channels.iter().all(|channel| channel.draft.is_none()));
+            let accepted = Color { a: 0.25, ..HDR };
+            assert_eq!(row.value, fret_inspector::Consensus::Same(accepted.into()));
+            assert_eq!(targets.0[0].0, accepted);
+            assert_eq!(skin.color(), accepted);
+        }
+    }
     assert_eq!(history.undo_len(), 1);
 }
 

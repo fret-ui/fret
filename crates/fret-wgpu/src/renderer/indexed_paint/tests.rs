@@ -24,6 +24,26 @@ fn binding_pair(state: &UiPassState) -> [wgpu::BindGroup; 2] {
 }
 
 #[test]
+fn polar_upload_converts_only_used_stops_and_reuses_the_shadow() {
+    let mut polar = gradient(0.5);
+    polar.header_packed = (2 << 8) | (3 << 16);
+    polar.stop_colors[1] = [f32::from_bits(0x3f7fc8d7), 1.0, 1.0, 1.0];
+    let rows = [gradient(0.25), polar, gradient(0.125), polar, gradient(0.5)];
+    let bytes = bytemuck::cast_slice(&rows);
+    let mut scratch = Vec::with_capacity(bytes.len());
+    let storage = scratch.as_ptr();
+    let staged = PaintBuffer::stage_gradients(&mut scratch, bytes);
+    assert_eq!(staged.as_ptr(), storage);
+    assert_eq!(staged.len(), bytes.len());
+    let [l, a, b] = oklch_gradient_stop([1.0, 0.0, 0.0]);
+    polar.stop_colors[0] = [l * 0.5, a * 0.5, b * 0.5, 0.5];
+    polar.stop_colors[1][0] = oklch_gradient_stop([f32::from_bits(0x3f7fc8d7), 1.0, 1.0])[0];
+    polar.stop_colors[1][1..3].fill(0.0);
+    let expected = [rows[0], polar, rows[2], polar, rows[4]];
+    assert_eq!(staged, bytemuck::cast_slice::<_, u8>(&expected));
+}
+
+#[test]
 fn wave3c_keeps_independent_uploads_through_geometry_edits_and_growth() {
     let (mut renderer, queue) = setup(wgpu::Limits::default());
     let mut state = renderer.create_pass_state();

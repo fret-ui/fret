@@ -1576,12 +1576,19 @@ def check_module_path_boundaries(errors: list[str]) -> None:
     def owner(path: Path) -> Path | None:
         return next((parent for parent in (path, *path.parents) if parent in packages), None)
 
-    for source in files:
-        if source.suffix != ".rs" or "path" not in (text := source.read_text(encoding="utf-8")):
+    pending = [(path, path in packages.get(owner(path), ()))
+               for path in files if path.suffix == ".rs"]
+    visited = set()
+    for source, target_root in pending:
+        key = (source.resolve(), target_root)
+        if key in visited:
+            continue
+        visited.add(key)
+        if "path" not in (text := source.read_text(encoding="utf-8")):
             continue
         crate = owner(source)
         for line, base, literal in package_path_inputs(
-            source, text, crate or ROOT, attributes_only=True, target_root=source in packages.get(crate, ()),
+            source, text, crate or ROOT, attributes_only=True, target_root=target_root,
         ):
             location = f"{source.relative_to(ROOT).as_posix()}:{line}"
             if literal is None:
@@ -1601,6 +1608,10 @@ def check_module_path_boundaries(errors: list[str]) -> None:
                 errors.append(f"{location}: #[path] {literal!r} escapes the Cargo package root")
             elif owner(target) != crate:
                 errors.append(f"{location}: #[path] {literal!r} enters another Cargo package")
+            elif target.is_file():
+                # Like a crate root, an explicit module starts inline paths beside the
+                # file, independent of its suffix. The same file may also be a plain mod.
+                pending.append((target, True))
 
 
 def _matches_path_segments(pattern: list[str], parts: tuple[str, ...]) -> bool:

@@ -222,6 +222,25 @@ fn axis_transform_zooms_and_labels_a_reversed_axis_in_screen_order() {
 }
 
 #[test]
+fn axis_ticks_clip_overflowing_viewports_in_screen_order() {
+    let axis = fret_canvas::AxisTransform::new(0.0, 1e-306, 1e-307..=1e-305).unwrap();
+    for (axis, direction) in [(axis, 1.0), (axis.reversed(), -1.0)] {
+        for range in [-200.0..100.0, -100.0..200.0, -1e6..1e6] {
+            let ticks: Vec<_> = axis.nice_ticks(range.clone(), 24.0, 32).collect();
+            assert!((5..=32).contains(&ticks.len()));
+            assert!(ticks.iter().any(|tick| tick.domain == 0.0));
+            assert!(
+                ticks.iter().all(|tick| tick.domain.is_finite()
+                    && (range.start..=range.end).contains(&tick.screen))
+            );
+            assert!(ticks.windows(2).all(|pair| pair[0].screen < pair[1].screen
+                && direction * pair[0].domain < direction * pair[1].domain));
+        }
+        assert_eq!(axis.nice_ticks(-300.0..-200.0, 24.0, 32).next(), None);
+    }
+}
+
+#[test]
 fn axis_transform_recovers_finite_coordinates_after_intermediate_overflow() {
     use fret_canvas::AxisTransform;
 

@@ -47,7 +47,7 @@ pub use homography::Homography2d;
 pub use icon::{
     Icon, IconId, IconMaskIdentity, IconPath, IconStyle, StrokeLineCap, StrokeLineJoin,
 };
-pub use oklab::{linear_srgb_to_oklab, oklab_to_linear_srgb};
+pub use oklab::{linear_srgb_to_oklab, oklab_to_linear_srgb, oklch_gradient_stop};
 pub use paint_payload::{
     BgImagePayloadIndex, BgImageRomTemplate, GpuBgImagePayload, GpuGradientPayload,
     GradientPayloadIndex, GradientRomTemplate, IndexedGradientInterpolation, PaintInkRef,

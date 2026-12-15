@@ -1,4 +1,4 @@
-use fret_core::input::{PointerLease, PointerRoute};
+use fret_core::{InputDeviceId, PointerButton, PointerId};
 use fret_data::frame::PublishedAction;
 
 use super::*;
@@ -257,18 +257,20 @@ impl<T> ColorPickerSession<T> {
             return Ok(());
         }
         if let Some((press, request)) = self.sampling {
-            let route = PointerRoute::new(surface, response.seat, response.pointer_device, event)
-                .with_composing(
-                    response.ime_owned
-                        || response.suppressed
-                        || matches!(event, InputEvent::KeyDown { repeat: true, .. }),
-                );
-            if let InputEvent::PointerUp {
-                button: PointerButton::Primary,
-                point,
-                ..
-            } = *event
-                && press.matches_input(route)
+            let route = PointerRoute::from_response(surface, event, response).with_composing(
+                response.ime_owned
+                    || response.suppressed
+                    || matches!(event, InputEvent::KeyDown { repeat: true, .. }),
+            );
+            if press.is_stale_termination(tree, route) {
+                return Ok(());
+            }
+            if let InputEvent::PointerUp { point, .. } = *event
+                && press.accepts_release(
+                    route,
+                    response.released_pointer_capture(),
+                    press.owner().node,
+                )
             {
                 let color = self.controller().and_then(|controller| {
                     (press.is_pointer_live(tree)
@@ -277,8 +279,6 @@ impl<T> ColorPickerSession<T> {
                                 && sample.seat == press.seat_stamp()
                                 && sample.eligible(tree)
                         })
-                        && !response.suppressed
-                        && response.target == Some(press.owner().node)
                         && tree
                             .pointer_capture_for_device(press.device(), press.pointer())
                             .is_none())
@@ -289,7 +289,11 @@ impl<T> ColorPickerSession<T> {
                 response.consumed = true;
                 return Ok(());
             }
-            if (!matches!(event, InputEvent::PointerLeave { .. }) && press.matches_cancel(route))
+            if (surface == press.surface() && cancel_seat(event, response) == Some(press.seat()))
+                || (matches!(
+                    event,
+                    InputEvent::PointerCancel { .. } | InputEvent::WindowFocus(false)
+                ) && press.matches_cancel(route))
                 || !press.is_pointer_live(tree)
                 || !press.has_capture(tree)
             {
@@ -677,6 +681,7 @@ impl ColorPickerSession<PathId> {
 #[derive(Debug)]
 struct ValueBinding {
     confirmed: Color,
+    baseline: Option<UiValue>,
     baseline_revision: Option<u64>,
     preview: Option<ValuePreview>,
 }
@@ -689,8 +694,13 @@ struct ValuePreview {
 
 impl ValueBinding {
     fn read(store: &DataStore, path: PathId, fallback: Color) -> Self {
+        let baseline = store.public_value(path).cloned();
         Self {
-            confirmed: bound_color(store, path).unwrap_or(fallback),
+            confirmed: baseline
+                .as_ref()
+                .and_then(UiValue::as_color)
+                .unwrap_or(fallback),
+            baseline,
             baseline_revision: store.revision(path),
             preview: None,
         }
@@ -712,7 +722,12 @@ impl ValueBinding {
         if let Some(preview) = self.preview.take()
             && store.revision(path) == Some(preview.revision)
         {
-            write_bound_color(store, path, self.confirmed)?;
+            // The display fallback is never an authoritative rollback value.
+            let baseline = self.baseline.clone().ok_or(ColorSkinError::ValueBinding)?;
+            let _ = store.set(path, baseline);
+            if store.public_value(path) != self.baseline.as_ref() {
+                return Err(ColorSkinError::ValueBinding);
+            }
             self.baseline_revision = store.revision(path);
         }
         Ok(())
@@ -740,6 +755,9 @@ fn write_bound_color(
     path: PathId,
     color: Color,
 ) -> Result<Option<u64>, ColorSkinError> {
+    if store.public_value(path).is_none() {
+        return Err(ColorSkinError::ValueBinding);
+    }
     let changed = store.set(path, color.into());
     if bound_color(store, path) != Some(color) {
         return Err(ColorSkinError::ValueBinding);

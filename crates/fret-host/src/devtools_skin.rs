@@ -26,6 +26,9 @@ pub struct Appearance {
 }
 
 impl Appearance {
+    const THEME: &str = "host.devtools.theme";
+    const HEIGHT: &str = "host.devtools.row_height";
+    const INPUTS: [&str; 3] = [Self::THEME, Self::HEIGHT, Self::BUNDLE_STYLE];
     pub(crate) const BUNDLE_STYLE: &str = "host.devtools.bundle_style";
 
     fn read(tree: &UiTree, store: &DataStore, root: NodeId) -> Self {
@@ -52,11 +55,19 @@ impl Appearance {
         }
     }
 
-    fn publish(self, store: &mut DataStore) {
-        let theme = store.path("host.devtools.theme");
-        let height = store.path("host.devtools.row_height");
+    fn publish(self, store: &mut DataStore) -> Result<(), DevToolsError> {
+        for name in Self::INPUTS {
+            if let Some(path) = store.find_path(name)
+                && store.public_value(path).is_none()
+            {
+                return Err(DevToolsError::InvalidPort(name));
+            }
+        }
+        let theme = store.path(Self::THEME);
+        let height = store.path(Self::HEIGHT);
         let _ = store.set(theme, self.theme.into());
         let _ = store.set(height, UiValue::Length(Length::Px(self.row_height)));
+        Ok(())
     }
 
     fn skin(self) -> Result<DevToolsSkin, BlueprintError> {
@@ -87,12 +98,20 @@ impl Appearance {
         root: NodeId,
         parent: NodeId,
     ) -> Result<(), DevToolsError> {
+        if tools.is_open() {
+            return Err(DevToolsError::AlreadyOpen);
+        }
+        if tree.kind(root).is_none() || tree.kind(parent).is_none() {
+            return Err(fret_core::TreeError::MissingNode.into());
+        }
         let appearance = Self::read(tree, store, root);
         let skin = appearance.skin()?;
-        appearance.publish(store);
-        let bundle_style = store.path(Self::BUNDLE_STYLE);
-        let _ = store.set(bundle_style, UiValue::Null);
-        tools.open(tree, store, root, parent, &skin)?;
+        store.with_mount_inputs(Self::INPUTS, |store| {
+            appearance.publish(store)?;
+            let bundle_style = store.path(Self::BUNDLE_STYLE);
+            let _ = store.set(bundle_style, UiValue::Null);
+            tools.open(tree, store, root, parent, &skin)
+        })?;
         *self = appearance;
         Ok(())
     }
@@ -106,15 +125,15 @@ impl Appearance {
         root: NodeId,
         mounts: &mut [&mut MountedBlueprint],
     ) -> Result<(), DevToolsError> {
+        tools.check_owner(tree, store)?;
         let appearance = Self::read(tree, store, root);
         if *self != appearance {
             let skin = appearance.skin()?;
-            appearance.publish(store);
             // Element rows are separate mounts with a fixed stride and may be idle.
-            if let Err(error) = tools.replace_skin(tree, store, mounts, &skin) {
-                self.publish(store);
-                return Err(error);
-            }
+            store.with_mount_inputs(Self::INPUTS, |store| {
+                appearance.publish(store)?;
+                tools.replace_skin(tree, store, mounts, &skin)
+            })?;
             *self = appearance;
         }
         Ok(())
@@ -184,6 +203,136 @@ impl PaintOverlay for DiagnosticOverlay<'_> {
                 }
             }
             out.push(DrawCmd::PopClip);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fret_core::NodeKind;
+
+    fn surface() -> (UiTree, NodeId) {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, Default::default());
+        (tree, root)
+    }
+
+    fn values(store: &DataStore) -> [Option<UiValue>; 3] {
+        Appearance::INPUTS.map(|name| {
+            store
+                .find_path(name)
+                .and_then(|path| store.get(path))
+                .cloned()
+        })
+    }
+
+    #[test]
+    fn already_open_preserves_the_live_bundle_style() {
+        let (mut tree, root) = surface();
+        let mut store = DataStore::new();
+        let mut tools = DevTools::default();
+        let mut appearance = Appearance::default();
+        appearance
+            .open(&mut tools, &mut tree, &mut store, root, root)
+            .unwrap();
+        let style = store.find_path(Appearance::BUNDLE_STYLE).unwrap();
+        let model = UiValue::Object(Arc::new(
+            [
+                ("available".into(), true.into()),
+                ("properties".into(), UiValue::List([].into())),
+            ]
+            .into(),
+        ));
+        assert!(store.set(style, model));
+        let before = values(&store);
+        let revision = store.value_revision();
+        assert!(matches!(
+            appearance.open(&mut tools, &mut tree, &mut store, root, root),
+            Err(DevToolsError::AlreadyOpen)
+        ));
+        assert_eq!(values(&store), before);
+        assert_eq!(store.value_revision(), revision);
+    }
+
+    #[test]
+    fn failed_open_restores_existing_values_and_removes_new_paths() {
+        let (mut tree, root) = surface();
+        let mut tools = DevTools::default();
+        let mut store = DataStore::new();
+        Appearance::default()
+            .open(&mut tools, &mut tree, &mut store, root, root)
+            .unwrap();
+        let mut candidate = DataStore::new();
+        let theme = candidate.path(Appearance::THEME);
+        assert!(candidate.set(theme, "prior".into()));
+        let style = candidate.path(Appearance::BUNDLE_STYLE);
+        assert!(candidate.set(style, true.into()));
+        let before = values(&candidate);
+        let mut appearance = Appearance::default();
+        assert!(matches!(
+            appearance.open(
+                &mut DevTools::default(),
+                &mut tree,
+                &mut candidate,
+                root,
+                root
+            ),
+            Err(DevToolsError::ObserverInUse)
+        ));
+        assert_eq!(values(&candidate), before);
+        assert_eq!(appearance, Appearance::default());
+    }
+
+    #[test]
+    fn failed_replacement_restores_actual_inputs_even_when_the_cache_differs() {
+        let (mut tree, root) = surface();
+        let parent = tree.spawn(NodeKind::Box, Default::default());
+        tree.append_child(root, parent).unwrap();
+        let mut store = DataStore::new();
+        let mut tools = DevTools::default();
+        Appearance::default()
+            .open(&mut tools, &mut tree, &mut store, root, parent)
+            .unwrap();
+        let theme = store.find_path(Appearance::THEME).unwrap();
+        let height = store.find_path(Appearance::HEIGHT).unwrap();
+        assert!(store.set(theme, "custom".into()));
+        assert!(store.set(height, UiValue::Length(Length::Px(17.0))));
+        assert!(tree.remove_subtree(parent));
+        let before = values(&store);
+        let mut appearance = Appearance::default();
+        assert!(matches!(
+            appearance.refresh(&mut tools, &mut tree, &mut store, root, &mut []),
+            Err(DevToolsError::Tree(fret_core::TreeError::MissingNode))
+        ));
+        assert_eq!(values(&store), before);
+        assert_eq!(appearance, Appearance::default());
+    }
+
+    #[test]
+    fn refresh_rejects_foreign_owners_before_publishing_any_inputs() {
+        let (mut tree, root) = surface();
+        let mut tools = DevTools::default();
+        let mut store = DataStore::new();
+        let mut appearance = Appearance::default();
+        appearance
+            .open(&mut tools, &mut tree, &mut store, root, root)
+            .unwrap();
+        let (mut other, other_root) = surface();
+        let mut foreign = DataStore::new();
+        let theme = foreign.path(Appearance::THEME);
+        assert!(foreign.set(theme, "custom".into()));
+        let before = values(&foreign);
+        let revision = foreign.value_revision();
+        for mut current in [appearance, Appearance::default()] {
+            let prior = current;
+            assert!(matches!(
+                current.refresh(&mut tools, &mut other, &mut foreign, other_root, &mut []),
+                Err(DevToolsError::ForeignOwner)
+            ));
+            assert_eq!(current, prior);
+            assert_eq!(values(&foreign), before);
+            assert_eq!(foreign.value_revision(), revision);
         }
     }
 }

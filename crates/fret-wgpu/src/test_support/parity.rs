@@ -173,7 +173,11 @@ pub fn assert_pixels(
                 i,
                 actual.map(f32::from),
                 expected.map(f32::from),
-                [2.0, 2.0, 2.0, 1.0],
+                if case.is_oklch() {
+                    [1.0; 4]
+                } else {
+                    [2.0, 2.0, 2.0, 1.0]
+                },
             );
         }
         [actual.to_vec(), expected]

@@ -333,13 +333,14 @@ fn premultiplied_srgb(color: vec4<f32>) -> vec4<f32> {
 
 // Interpolate polar hue on the shorter arc while weighting lightness and chroma by alpha.
 fn mix_oklch_lab(left: vec4<f32>, right: vec4<f32>, weight: f32) -> vec4<f32> {
+    // fret_render::oklch_gradient_stop has already zeroed achromatic axes.
     let chroma = vec2<f32>(length(left.yz), length(right.yz));
     var h0 = 0.0;
     var h1 = 0.0;
-    if chroma.x > 1e-6 * left.a { h0 = atan2(left.z, left.y); }
-    if chroma.y > 1e-6 * right.a { h1 = atan2(right.z, right.y); }
-    if chroma.x <= 1e-6 * left.a { h0 = h1; }
-    if chroma.y <= 1e-6 * right.a { h1 = h0; }
+    if chroma.x > 0.0 { h0 = atan2(left.z, left.y); }
+    if chroma.y > 0.0 { h1 = atan2(right.z, right.y); }
+    if chroma.x <= 0.0 { h0 = h1; }
+    if chroma.y <= 0.0 { h1 = h0; }
     let tau = 6.283185307179586;
     let hue = h0 + (fract((h1 - h0) / tau + 0.5) - 0.5) * tau * weight;
     let c = mix(chroma.x, chroma.y, weight);
@@ -385,10 +386,13 @@ fn indexed_gradient_fill(index: u32, p: vec2<f32>, size: vec2<f32>) -> vec4<f32>
         if color.a <= 0.0 { return vec4<f32>(0.0); }
         return vec4<f32>(fret_srgb_to_linear(color.rgb / color.a) * color.a, color.a);
     }
-    let left_lab = premultiplied_oklab(left_color);
-    let right_lab = premultiplied_oklab(right_color);
-    var color = mix(left_lab, right_lab, weight);
-    if interpolation == 3u { color = mix_oklch_lab(left_lab, right_lab, weight); }
+    var color: vec4<f32>;
+    if interpolation == 3u {
+        // Polar stops arrive in premultiplied Lab from the upload path.
+        color = mix_oklch_lab(left_color, right_color, weight);
+    } else {
+        color = mix(premultiplied_oklab(left_color), premultiplied_oklab(right_color), weight);
+    }
     if color.a <= 0.0 { return vec4<f32>(0.0); }
     let rgb = max(oklab_to_linear(color.rgb / color.a), vec3<f32>(0.0));
     return vec4<f32>(rgb * color.a, color.a);
