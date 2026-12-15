@@ -52,6 +52,10 @@ name = "three_kingdoms_menu"
 required-features = ["backend-wgpu"]
 test = true
 
+[[example]]
+name = "table_showcase"
+required-features = ["backend-wgpu"]
+
 [[test]]
 name = "phantom_hud"
 required-features = ["backend-wgpu"]

@@ -19,7 +19,7 @@ Run the standalone headless table showcase ([table_showcase.rs](examples/table_s
 cargo run --manifest-path kits/Cargo.toml -p fret-table --example table_showcase
 ```
 
-For a mounted GPU skin example combining `Tables` and `GridMounts`, see the [component gallery](../../crates/fret-host/examples/gallery.rs) (`cargo run --release -p fret-host --example gallery`).
+For a full interactive GPU workbench showcasing multi-level headers, pinned columns, TreeGrid disclosure, sticky group headers, live facet chips, variable row heights, 10,000-row virtualization, and TSV/CSV clipboard export, run the [DataTable workbench](../../crates/fret-host/examples/table_showcase.rs) (`cargo run --release -p fret-host --example table_showcase`). For a lighter skin combining `Tables` and `GridMounts`, see the [component gallery](../../crates/fret-host/examples/gallery.rs).
 
 ## License
 

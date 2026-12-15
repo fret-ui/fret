@@ -1,0 +1,402 @@
+@fret(1)
+import { AppDensityTokens, AppTokens, dark, high_contrast, light } from "@fret_ui/app"
+
+extern readonly current_theme: String? = "table.theme"
+extern readonly group_mode: String? = "table.group_mode"
+extern readonly status_filter: String? = "table.status_filter"
+extern readonly pin_left_on: Bool? = "table.pin_left"
+extern readonly pin_right_on: Bool? = "table.pin_right"
+extern readonly variable_height_on: Bool? = "table.variable_height"
+extern readonly large_scale_on: Bool? = "table.large_scale"
+
+extern readonly facet_all_label: String? = "table.facet.all"
+extern readonly facet_ready_label: String? = "table.facet.ready"
+extern readonly facet_review_label: String? = "table.facet.review"
+extern readonly facet_draft_label: String? = "table.facet.draft"
+extern readonly facet_blocked_label: String? = "table.facet.blocked"
+
+extern readonly footer_summary: String? = "table.footer.summary"
+extern readonly engine_telemetry: String? = "table.footer.engine"
+extern readonly status_banner: String? = "table.status_banner"
+
+export struct TableColItem {
+    id: String,
+    label: String
+}
+
+extern readonly table_columns: List<TableColItem>? = "table.columns"
+
+action set_theme(String) = "table.action.theme"
+action toggle_dir() = "table.action.dir"
+action set_group(String) = "table.action.group"
+action set_status_filter(String) = "table.action.status_filter"
+action toggle_pin_left() = "table.action.pin_left"
+action toggle_pin_right() = "table.action.pin_right"
+action expand_all() = "table.action.expand_all"
+action collapse_all() = "table.action.collapse_all"
+action toggle_var_height() = "table.action.var_height"
+action toggle_scale() = "table.action.scale"
+action copy_tsv() = "table.action.copy_tsv"
+action copy_csv() = "table.action.copy_csv"
+
+skin PillButtonSkin(active: Bool) {
+    h: 28dp
+    pad_x: $AppTokens.space.sm
+    pad_y: 4dp
+    radius: $AppTokens.radius.sm
+    text_style: $AppTokens.font.body
+    font_size: $AppTokens.font.size_xs
+    font_weight: 500
+    color: active ? $AppTokens.accent.selection : $AppTokens.text.primary
+    bg: active ? $AppTokens.accent.selection_subtle : $AppTokens.surface.elevated
+    border: {
+        width: 1px,
+        color: active ? $AppTokens.accent.selection : $AppTokens.border.subtle,
+    }
+    @transition(prop: .bg, duration: 60ms, curve: .ease_out)
+    when .hover { bg: active ? $AppTokens.accent.selection_subtle : $AppTokens.surface.hover }
+    when .pressed {
+        bg: $AppTokens.surface.pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+    when .focus_visible { outline: { width: 2px, offset: 1px, color: $AppTokens.border.focus } }
+}
+
+component PillButton(
+    label: String,
+    active: Bool = false,
+    test_id: String = "",
+) wraps headless::Button {
+    event activate()
+    row(
+        w: .fit,
+        align_x: .center,
+        align_y: .center,
+        skin: PillButtonSkin(active: active),
+        a11y_label: label,
+        selected: active,
+        test_id: test_id,
+    ) as export part trigger: Skin<Paint, Typography> {
+        on press => emit self::activate()
+        text(label, selectable: false)
+    }
+}
+
+skin ColumnHeaderCellSkin {
+    pad_start: $AppTokens.space.sm
+    pad_end: $AppTokens.space.sm
+    color: $AppTokens.text.primary
+    when .hover { bg: $AppTokens.surface.hover }
+    when .focus_visible { outline: { width: 2px, offset: -2px, color: $AppTokens.border.focus } }
+}
+
+component ShowcaseTableViewport() wraps headless::DataTable {
+    scroll_view(
+        key: "data_table_viewport",
+        w: 100%,
+        h: 1fr,
+        axis: .y,
+        row_height: 32px,
+        overscroll: .contain,
+        role: .box,
+    ) {
+        slot
+    }
+}
+
+export component TableShowcaseRoot() {
+    let group = group_mode ?? "none"
+    let status = status_filter ?? "all"
+    let theme_name = current_theme ?? "dark"
+    col(key: "showcase_root", w: 100vw, h: 100vh, bg: $AppTokens.surface.base)
+        @theme(
+            apply: theme_name == "light" ? light : theme_name == "high-contrast" ? high_contrast : dark,
+        ) {
+        // Top header bar: title + appearance
+        flow(
+            key: "top_bar",
+            dir: .row,
+            wrap: true,
+            w: 100%,
+            align_y: .center,
+            gap: $AppTokens.space.sm,
+            pad_x: $AppTokens.space.lg,
+            pad_y: $AppTokens.space.sm,
+            bg: $AppTokens.surface.raised,
+            border_bottom: { width: 1px, color: $AppTokens.border.subtle },
+        ) {
+            col(w: .fit, gap: 2dp) {
+                text(
+                    "Fret DataTable Workbench  ·  powered by gridloom-core 0.2",
+                    font_size: $AppTokens.font.size_md,
+                    font_weight: 600,
+                    color: $AppTokens.text.primary,
+                    role: .heading,
+                    selectable: false,
+                )
+                text(
+                    status_banner ?? "Click headers to sort · Shift+Click multi-sort · Drag dividers to resize · Wheel / Shift+Wheel to scroll",
+                    font_size: $AppTokens.font.size_xs,
+                    color: $AppTokens.text.secondary,
+                    selectable: false,
+                )
+            }
+            frame(w: 1fr, h: 1px, hit: .none, a11y: .decorative)
+            flow(dir: .row, wrap: true, w: .fit, align_y: .center, gap: $AppTokens.space.xs) {
+                PillButton(label: $view.is_rtl ? "RTL" : "LTR", active: $view.is_rtl, test_id: "dir-toggle") {
+                    on activate => emit toggle_dir()
+                }
+                PillButton(label: "Dark", active: theme_name == "dark", test_id: "theme-dark") {
+                    on activate => emit set_theme("dark")
+                }
+                PillButton(label: "Light", active: theme_name == "light", test_id: "theme-light") {
+                    on activate => emit set_theme("light")
+                }
+                PillButton(label: "High Contrast", active: theme_name == "high-contrast", test_id: "theme-hc") {
+                    on activate => emit set_theme("high-contrast")
+                }
+            }
+        }
+
+        // Feature controls bar
+        col(
+            key: "controls_bar",
+            w: 100%,
+            pad_x: $AppTokens.space.lg,
+            pad_y: $AppTokens.space.sm,
+            gap: $AppTokens.space.xs,
+            bg: $AppTokens.surface.base,
+            border_bottom: { width: 1px, color: $AppTokens.border.subtle },
+        ) {
+            flow(dir: .row, wrap: true, w: 100%, align_y: .center, gap: $AppTokens.space.xs) {
+                text("Group:", font_size: $AppTokens.font.size_xs, font_weight: 600, color: $AppTokens.text.muted, selectable: false)
+                PillButton(label: "None", active: group == "none", test_id: "group-none") {
+                    on activate => emit set_group("none")
+                }
+                PillButton(label: "Category", active: group == "category", test_id: "group-category") {
+                    on activate => emit set_group("category")
+                }
+                PillButton(label: "Owner", active: group == "owner", test_id: "group-owner") {
+                    on activate => emit set_group("owner")
+                }
+                PillButton(label: "Status", active: group == "status", test_id: "group-status") {
+                    on activate => emit set_group("status")
+                }
+
+                frame(w: 8dp, h: 1px, hit: .none, a11y: .decorative)
+                text("Layout:", font_size: $AppTokens.font.size_xs, font_weight: 600, color: $AppTokens.text.muted, selectable: false)
+                PillButton(label: "Pin Left", active: pin_left_on ?? true, test_id: "pin-left") {
+                    on activate => emit toggle_pin_left()
+                }
+                PillButton(label: "Pin Right", active: pin_right_on ?? true, test_id: "pin-right") {
+                    on activate => emit toggle_pin_right()
+                }
+                PillButton(label: "Var Height", active: variable_height_on ?? false, test_id: "var-height") {
+                    on activate => emit toggle_var_height()
+                }
+                PillButton(
+                    label: (large_scale_on ?? false) ? "10,000 Flat Rows" : "TreeGrid (43 Rows)",
+                    active: large_scale_on ?? false,
+                    test_id: "scale-toggle",
+                ) {
+                    on activate => emit toggle_scale()
+                }
+
+                frame(w: 8dp, h: 1px, hit: .none, a11y: .decorative)
+                PillButton(label: "Expand All", test_id: "expand-all") {
+                    on activate => emit expand_all()
+                }
+                PillButton(label: "Collapse All", test_id: "collapse-all") {
+                    on activate => emit collapse_all()
+                }
+                PillButton(label: "Copy TSV", test_id: "copy-tsv") {
+                    on activate => emit copy_tsv()
+                }
+                PillButton(label: "Copy CSV", test_id: "copy-csv") {
+                    on activate => emit copy_csv()
+                }
+            }
+
+            flow(dir: .row, wrap: true, w: 100%, align_y: .center, gap: $AppTokens.space.xs) {
+                text("Status Facets:", font_size: $AppTokens.font.size_xs, font_weight: 600, color: $AppTokens.text.muted, selectable: false)
+                PillButton(label: facet_all_label ?? "All", active: status == "all", test_id: "facet-all") {
+                    on activate => emit set_status_filter("all")
+                }
+                PillButton(label: facet_ready_label ?? "Ready", active: status == "Ready", test_id: "facet-ready") {
+                    on activate => emit set_status_filter("Ready")
+                }
+                PillButton(label: facet_review_label ?? "Review", active: status == "Review", test_id: "facet-review") {
+                    on activate => emit set_status_filter("Review")
+                }
+                PillButton(label: facet_draft_label ?? "Draft", active: status == "Draft", test_id: "facet-draft") {
+                    on activate => emit set_status_filter("Draft")
+                }
+                PillButton(label: facet_blocked_label ?? "Blocked", active: status == "Blocked", test_id: "facet-blocked") {
+                    on activate => emit set_status_filter("Blocked")
+                }
+            }
+        }
+
+        // Main table card area
+        col(w: 100%, h: 1fr, pad: $AppTokens.space.md, gap: $AppTokens.space.xs) {
+            col(
+                key: "table_card",
+                w: 100%,
+                h: 1fr,
+                bg: $AppTokens.surface.raised,
+                radius: $AppTokens.radius.md,
+                border: { width: 1px, color: $AppTokens.border.default },
+                overflow: .clip,
+            ) {
+                // Row + vertical scrollbar split
+                row(w: 100%, h: 1fr) {
+                    col(w: 1fr, h: 100%, overflow: .clip) {
+                        // Tier 0: Multi-level ColumnGroup header strip (positioned from window.header_groups[0])
+                        frame(
+                            key: "table_group_header",
+                            w: 100%,
+                            h: 26px,
+                            bg: $AppTokens.surface.elevated,
+                            border_bottom: { width: 1px, color: $AppTokens.border.subtle },
+                            overflow: .clip,
+                        )
+
+                        // Semantic Table: Tier 1 leaf headers + virtualized viewport
+                        col(
+                            key: "data_table",
+                            w: 100%,
+                            h: 1fr,
+                            role: .table,
+                            a11y_label: "Studio Asset Telemetry Table",
+                        ) {
+                            row(
+                                key: "data_table_columns",
+                                w: 100%,
+                                bg: $AppTokens.surface.elevated,
+                                border_bottom: { width: 1px, color: $AppTokens.border.default },
+                                align_y: .center,
+                                role: .row,
+                            ) {
+                                frame(w: 0px, h: 34px, hit: .none, a11y: .decorative)
+                                if let cols = table_columns {
+                                    for col_item in cols key col_item.id {
+                                        row(
+                                            w: 1fr,
+                                            h: 34px,
+                                            align_y: .center,
+                                            overflow: .clip,
+                                            item_key: col_item.id,
+                                        ) {
+                                            text(
+                                                col_item.label,
+                                                key: col_item.id,
+                                                w: 1fr,
+                                                skin: ColumnHeaderCellSkin,
+                                                font_size: $AppTokens.font.size_xs,
+                                                line_height: 1.3x,
+                                                font_weight: 600,
+                                                item_key: col_item.id,
+                                                role: .columnheader,
+                                                a11y_label: col_item.label,
+                                                selectable: false,
+                                                truncate: true,
+                                            )
+                                            frame(
+                                                key: "data_table_resize",
+                                                w: 8dp,
+                                                h: 100%,
+                                                cursor: .col_resize,
+                                                hit: .opaque,
+                                                item_key: col_item.id,
+                                            ) {
+                                                when .hover || .pressed { bg: $AppTokens.accent.selection }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            ShowcaseTableViewport()
+                        }
+                    }
+
+                    // Vertical scrollbar track
+                    frame(
+                        key: "table_vscroll_track",
+                        w: 12px,
+                        h: 100%,
+                        bg: $AppTokens.surface.elevated,
+                        border_start: { width: 1px, color: $AppTokens.border.subtle },
+                        overflow: .clip,
+                    ) {
+                        frame(
+                            key: "table_vscroll_thumb",
+                            w: 8px,
+                            h: 48px,
+                            radius: 4px,
+                            bg: $AppTokens.border.strong,
+                        )
+                    }
+                }
+
+                // Horizontal scrollbar track
+                frame(
+                    key: "table_hscroll_track",
+                    w: 100%,
+                    h: 12px,
+                    bg: $AppTokens.surface.elevated,
+                    border_top: { width: 1px, color: $AppTokens.border.subtle },
+                    overflow: .clip,
+                ) {
+                    frame(
+                        key: "table_hscroll_thumb",
+                        w: 80px,
+                        h: 8px,
+                        radius: 4px,
+                        bg: $AppTokens.border.strong,
+                    )
+                }
+
+                // Live footer aggregates & gridloom-core telemetry bar
+                row(
+                    key: "table_footer",
+                    w: 100%,
+                    pad_x: $AppTokens.space.md,
+                    pad_y: $AppTokens.space.xs,
+                    gap: $AppTokens.space.md,
+                    align_y: .center,
+                    bg: $AppTokens.surface.elevated,
+                    border_top: { width: 1px, color: $AppTokens.border.default },
+                ) {
+                    text(
+                        footer_summary ?? "Footer aggregates loading...",
+                        w: 1fr,
+                        font_size: $AppTokens.font.size_xs,
+                        font_weight: 600,
+                        color: $AppTokens.text.primary,
+                        selectable: false,
+                        truncate: true,
+                    )
+                    text(
+                        engine_telemetry ?? "",
+                        w: .fit,
+                        text_style: $AppTokens.font.code,
+                        font_size: $AppTokens.font.size_xs,
+                        color: $AppTokens.text.muted,
+                        selectable: false,
+                    )
+                }
+            }
+        }
+
+        // Hidden theme palette probes read by Rust skin binder
+        frame &probe_row(w: 0px, h: 0px, a11y: .decorative, hit: .none, bg: $AppTokens.surface.raised, border_color: $AppTokens.border.subtle, color: $AppTokens.text.primary)
+        frame &probe_row_alt(w: 0px, h: 0px, a11y: .decorative, hit: .none, bg: $AppTokens.surface.base, border_color: $AppTokens.border.default, color: $AppTokens.text.secondary)
+        frame &probe_group(w: 0px, h: 0px, a11y: .decorative, hit: .none, bg: $AppTokens.surface.elevated, border_color: $AppTokens.border.strong, color: $AppTokens.text.primary)
+        frame &probe_selected(w: 0px, h: 0px, a11y: .decorative, hit: .none, bg: $AppTokens.accent.selection_subtle, border_color: $AppTokens.accent.selection, color: $AppTokens.text.primary)
+        frame &probe_pinned(w: 0px, h: 0px, a11y: .decorative, hit: .none, bg: $AppTokens.surface.elevated, border_color: $AppTokens.border.default, color: $AppTokens.text.muted)
+        frame &probe_ready(w: 0px, h: 0px, a11y: .decorative, hit: .none, bg: $AppTokens.status.success_tint, border_color: $AppTokens.status.success_border, color: $AppTokens.status.success_ink)
+        frame &probe_review(w: 0px, h: 0px, a11y: .decorative, hit: .none, bg: $AppTokens.status.info_tint, border_color: $AppTokens.status.info_border, color: $AppTokens.status.info_ink)
+        frame &probe_draft(w: 0px, h: 0px, a11y: .decorative, hit: .none, bg: $AppTokens.status.warning_tint, border_color: $AppTokens.status.warning_border, color: $AppTokens.status.warning_ink)
+        frame &probe_blocked(w: 0px, h: 0px, a11y: .decorative, hit: .none, bg: $AppTokens.status.danger_tint, border_color: $AppTokens.status.danger_border, color: $AppTokens.status.danger_ink)
+    }
+}

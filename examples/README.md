@@ -148,3 +148,19 @@ workspace). Toggle Dark, Light, and High-Contrast palettes and LTR or RTL layout
 try the controls, overlays, resizable `PropertyRow` divider, and clipboard actions. Set
 `FRET_REGISTRIES_DIR` to point to a different copy of `registries/`.
 [App catalog](../registries/fret-ui-app/src/index.fret) · [Studio catalog](../registries/fret-ui-studio/src/index.fret)
+
+## DataTable workbench (`fret-table` + `gridloom-core`)
+
+```bash
+cargo run --release -p fret-host --example table_showcase
+cargo run -p fret-host --example table_showcase -- --headless
+```
+
+Interactive Studio asset table backed by `fret-table` and `gridloom-core 0.2`. Exercise
+multi-level column header groups, pinned left/right columns, click and Shift+click multi-column
+sorting, drag-to-reorder headers, live divider resizing and double-click auto-fit, TreeGrid
+disclosure with `PreserveExpansion`, root grouping with sticky group headers and collapsed-group
+aggregates, live status facet filter chips, variable row heights, 10,000-row dual-axis
+virtualization, marquee cell selection, bounded TSV/CSV clipboard export, Dark/Light/High-Contrast
+themes, and LTR/RTL mirroring.
+[Example source](../crates/fret-host/examples/table_showcase.rs) · [Table kit](../kits/fret-table/README.md)
