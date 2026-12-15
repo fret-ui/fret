@@ -9,8 +9,9 @@ use fret_data::{
     DataStore, FieldKind, UiReflect, UiSchema, blueprint::parse_blueprint_with_tags, fret_schema,
 };
 use fret_inspector::{
-    DocumentEdit, DocumentId, EditReceipt, InspectorAction, InspectorController, InspectorParts,
-    InspectorTargets, ModelInspectorParts, ReflectedSink, TargetId, TargetRef, WriteRejection,
+    DocumentEdit, DocumentId, EditReceipt, InspectorAction, InspectorController, InspectorModel,
+    InspectorParts, InspectorTargets, ModelInspectorParts, ReflectedSink, TargetId, TargetRef,
+    WriteRejection,
 };
 use fret_test::{Finder, FretTester};
 
@@ -272,11 +273,18 @@ fn official_inspector_enum_paints_selection_separately_from_navigation_and_host_
 fn inspector_enum_projects_mixed_values_and_rejects_invalid_or_stale_keys() {
     let minimal_inspector = r##"
 
+extern readonly model: InspectorModel
+extern readonly projected: List<InspectorRow>
 extern inspector_rows: List<InspectorFieldRow>
 
 export component MinimalInspector() {
     state query: String = ""
-    reflection_inspector &property_inspector(key: "property-inspector", rows: inspector_rows) {
+    reflection_inspector &property_inspector(
+        key: "property-inspector",
+        model: model,
+        rows: projected,
+        editors: inspector_rows,
+    ) {
         col {
             text_input &filter(value <=> query, a11y_label: "Filter", h: 30px) as part filter
             col as part sections {
@@ -315,12 +323,28 @@ export component MinimalInspector() {
 
 "##;
     let source = format!(
-        "{}{minimal_inspector}",
-        include_str!("../../../../../crates/fret-inspector/tests/fixtures/inspector_rows.fret")
+        "{}{}{minimal_inspector}",
+        include_str!("../../../../../crates/fret-inspector/tests/fixtures/inspector_rows.fret"),
+        include_str!("../../../../../crates/fret-inspector/tests/fixtures/inspector_model.fret")
+            .strip_prefix("@fret(1)")
+            .unwrap()
     );
     let mut store = DataStore::new();
     let rows = store.path("inspector_rows");
     assert!(store.set(rows, UiValue::List([].into())));
+    let projected = store.path("projected");
+    assert!(store.set(projected, UiValue::List([].into())));
+    let model = store.path("model");
+    assert!(
+        store.set(
+            model,
+            InspectorModel {
+                document: DocumentId(1),
+                targets: vec![TargetId(0), TargetId(1)],
+            }
+            .to_value()
+        )
+    );
     let mut ui = mount_tracked(
         parse_blueprint_with_tags(&source, &tags(InspectorParts::TAG_SPEC)).unwrap(),
         "MinimalInspector",

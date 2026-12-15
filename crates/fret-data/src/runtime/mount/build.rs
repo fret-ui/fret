@@ -2527,14 +2527,31 @@ impl Build<'_> {
                     fields: SmallVec::new(),
                 }
             }
-            OP_LOAD_STATE => WriteChannel {
-                target: WriteTarget::State {
-                    instance: self.mount.instances.get(instance)?.state_scope,
-                    slot,
-                },
-                commit: CommitPolicy::Change,
-                fields: SmallVec::new(),
-            },
+            OP_LOAD_STATE => {
+                let state_scope = self.mount.instances.get(instance)?.state_scope;
+                let is_local = self.mount.instances.get(state_scope).is_some_and(|frame| {
+                    frame.values.contains_key(&slot)
+                        || self
+                            .mount
+                            .rom
+                            .survivor_keys
+                            .contains_key(&(frame.owner, slot))
+                });
+                let target_instance =
+                    if !is_local && self.mount.rom.global_owners.contains_key(&slot) {
+                        usize::MAX
+                    } else {
+                        state_scope
+                    };
+                WriteChannel {
+                    target: WriteTarget::State {
+                        instance: target_instance,
+                        slot,
+                    },
+                    commit: CommitPolicy::Change,
+                    fields: SmallVec::new(),
+                }
+            }
             _ => return None,
         };
         channel.fields.extend(fields);

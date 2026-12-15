@@ -927,7 +927,7 @@ fn fret_storage_eq_22(left: &[::core::option::Option<::std::sync::Arc<::core::pr
 }
 
 #[allow(dead_code)]
-pub const ENGINE_SCHEMA_DIGEST: &::core::primitive::str = "dce7d5738fb16fa94c56a6c804e5d3ca540d806ddceb1dd23a78fe20abe9f499";
+pub const ENGINE_SCHEMA_DIGEST: &::core::primitive::str = "2e049a4fc09bd9b0433e2c7949dbe47856f5e3b4bfa414ba90f576b72a477125";
 
 #[allow(dead_code)]
 pub const HOST_SCHEMA_HASH: HostSchemaHash = [107, 238, 97, 96, 177, 49, 9, 195, 240, 4, 177, 173, 170, 74, 75, 21];

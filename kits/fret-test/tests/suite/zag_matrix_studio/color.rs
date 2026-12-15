@@ -44,6 +44,10 @@ fn picker_view(invalid: Option<&str>, preview: bool) -> UiValue {
                 Color::from_linear(4.0, 0.5, 0.25, 1.0).into(),
             ),
             (
+                "linear_rgba".into(),
+                UiValue::List([4.0, 0.5, 0.25, 1.0].map(UiValue::from).into()),
+            ),
+            (
                 "plane_color".into(),
                 Color::from_linear(1.0, 0.125, 0.0625, 1.0).into(),
             ),

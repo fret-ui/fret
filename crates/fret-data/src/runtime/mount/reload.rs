@@ -3794,22 +3794,33 @@ impl MountedBundle {
             .filter(|(left, right)| left.identity == right.identity);
         match old {
             WriteTarget::State { .. } => {
-                if old_instance == usize::MAX && new_instance == usize::MAX {
-                    return next.rom.global_owners.get(&new_slot).is_some_and(|&owner| {
-                        self.prior_global_slot(next, owner, new_slot) == Some(old_slot)
-                    });
+                let old_local = left
+                    .filter(|left| self.rom.survivor_keys.contains_key(&(left.owner, old_slot)));
+                let new_local = right.filter(|right| {
+                    next.rom
+                        .survivor_keys
+                        .contains_key(&(right.owner, new_slot))
+                });
+                match (old_local, new_local) {
+                    (None, None) => {
+                        self.rom.global_owners.contains_key(&old_slot)
+                            && next.rom.global_owners.get(&new_slot).is_some_and(|&owner| {
+                                self.prior_global_slot(next, owner, new_slot) == Some(old_slot)
+                            })
+                    }
+                    (Some(_), Some(_)) => same_instance.is_some_and(|(left, right)| {
+                        compatible_slot(
+                            self,
+                            &next.bundle,
+                            &next.rom,
+                            left.owner,
+                            right.owner,
+                            old_slot,
+                            new_slot,
+                        )
+                    }),
+                    _ => false,
                 }
-                same_instance.is_some_and(|(left, right)| {
-                    compatible_slot(
-                        self,
-                        &next.bundle,
-                        &next.rom,
-                        left.owner,
-                        right.owner,
-                        old_slot,
-                        new_slot,
-                    )
-                })
             }
             WriteTarget::Backing { .. } => same_instance.is_some_and(|(left, right)| {
                 compatible_backing(self, left.owner, next, right.owner, new_slot) == Some(old_slot)
@@ -4315,4 +4326,62 @@ export component Main() {
         delta
     });
     assert_eq!(deltas[0], deltas[1]);
+}
+
+#[cfg(all(test, feature = "source"))]
+#[test]
+fn global_state_writebacks_preserve_sessions_across_structural_reloads() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly shown: Bool
+state draft: String = "hello"
+export component Main() {
+    col {
+        text_input &editor(value <=> draft, w: 120px, h: 24px)
+        if shown {
+            text("extra")
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    for force in [false, true] {
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let shown = store.path("shown");
+        assert!(store.set(shown, false.into()));
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default().with_extern_paths(&[shown]),
+            )
+            .unwrap();
+        let editor = mount.named_node("editor").unwrap();
+        let epoch = tree.occupant_epoch(editor).unwrap();
+
+        assert!(store.set(shown, true.into()));
+        let prepared = mount
+            .prepare_structure(
+                &mut tree,
+                &mut store,
+                None,
+                None,
+                BundleReconcile {
+                    force,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(prepared.plan.scoped.is_none(), force);
+        assert!(
+            prepared.plan.reset_sessions.is_empty(),
+            "global state writeback must not trigger reset_sessions (force={force})"
+        );
+        mount
+            .publish_reconciliation(*prepared, &mut tree, &mut store)
+            .unwrap();
+        assert_eq!(tree.occupant_epoch(editor), Some(epoch));
+    }
 }
