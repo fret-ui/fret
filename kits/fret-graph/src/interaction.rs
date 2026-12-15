@@ -22,8 +22,8 @@ use crate::{
     PortRef, PortSpec, ResizeGrip, ResizeHandle, ResizeTarget, SnapConfig, WireGeometry,
     bridge::{auto_pan_velocity, screen_distance},
     geometry::{
-        PaneGeometry, group_rect, node_rect, node_visible, port_anchor, screen_rect,
-        screen_to_world, world_to_screen,
+        PaneGeometry, PaneRect, PaneWire, group_rect, node_rect, node_visible, port_anchor,
+        screen_rect, screen_to_world, world_to_screen,
     },
     model::{finite, padded, valid_node_bounds},
     placement::ResizeBaseline,
@@ -87,6 +87,16 @@ pub enum SelectionTool {
     Lasso,
     /// Slash wires instead of starting a selection or moving nodes.
     Knife,
+}
+
+/// Match policy for rectangular selection. Lasso and knife gestures are independent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MarqueeMatch {
+    #[default]
+    Intersects,
+    Contains,
+    /// Drag right to enclose, left to cross.
+    Directional,
 }
 
 /// Input already routed to this pane by the host.
@@ -288,36 +298,56 @@ impl AreaDrag {
 
 #[derive(Debug)]
 enum AreaShape {
-    Rect(SelectionRect),
+    Rect(SelectionRect, SelectionMatch),
     Lasso(SelectionLasso),
 }
 
 impl AreaShape {
-    fn new(view: &ViewPanner, overlay: SelectionOverlay<'_>) -> Option<Self> {
-        let mode = SelectionMatch::Contains;
-        match overlay {
-            SelectionOverlay::Marquee(rect) => {
-                SelectionRect::new(screen_rect(view, rect), mode).map(Self::Rect)
+    fn new(view: &ViewPanner, area: &AreaDrag, policy: MarqueeMatch) -> Option<Self> {
+        let mode = match policy {
+            MarqueeMatch::Contains => SelectionMatch::Contains,
+            MarqueeMatch::Directional if area.points.last()?[0] >= area.points.first()?[0] => {
+                SelectionMatch::Contains
             }
+            _ => SelectionMatch::Intersects,
+        };
+        match area.overlay()? {
+            SelectionOverlay::Marquee(rect) => SelectionRect::new(screen_rect(view, rect), mode)
+                .map(|selection| Self::Rect(selection, mode)),
             SelectionOverlay::Lasso(points) => SelectionLasso::new(
                 points.iter().map(|&point| world_to_screen(view, point)),
-                mode,
+                SelectionMatch::Contains,
             )
             .map(Self::Lasso),
         }
     }
 
-    fn matches(&self, rect: Rect) -> bool {
+    fn matches(&self, rect: &PaneRect) -> bool {
         match self {
-            Self::Rect(selection) => selection.matches_rect(rect),
-            Self::Lasso(selection) => selection.matches_rect(rect),
+            Self::Rect(selection, SelectionMatch::Contains) => selection.matches_rect(rect.bounds),
+            Self::Rect(selection, SelectionMatch::Intersects) => {
+                selection.matches_rect(rect.clipped)
+            }
+            Self::Lasso(selection) => selection.matches_rect(rect.clipped),
         }
     }
 
-    fn intersects(&self, segment: [GraphPoint; 2]) -> bool {
+    fn matches_wire(&self, wire: PaneWire) -> bool {
         match self {
-            Self::Rect(selection) => selection.intersects_polyline(&segment, false),
-            Self::Lasso(selection) => selection.intersects_polyline(&segment, false),
+            Self::Rect(selection, SelectionMatch::Contains) => {
+                let inside = |[x, y]: GraphPoint| selection.matches_rect(Rect::new(x, y, 0.0, 0.0));
+                // The segment visitor clips to the pane and may yield no segments at all.
+                inside(wire.cubic[0])
+                    && inside(wire.cubic[3])
+                    && wire.visible()
+                    && !wire.intersects(|segment| !segment.into_iter().all(inside))
+            }
+            Self::Rect(selection, SelectionMatch::Intersects) => {
+                wire.intersects(|segment| selection.intersects_polyline(&segment, false))
+            }
+            Self::Lasso(selection) => {
+                wire.intersects(|segment| selection.intersects_polyline(&segment, false))
+            }
         }
     }
 }
@@ -443,12 +473,13 @@ pub struct GraphController {
     viewport: Rect,
     config: GraphConfig,
     selection: GraphSelection,
+    marquee_match: MarqueeMatch,
     hover: GraphHit,
     drag: Option<Drag>,
     routed_capture: Option<RoutedCapture>,
     keyboard: Option<KeyboardEdit>,
     keyboard_ports: FxHashMap<SeatId, PortRef>,
-    held_wire_keys: FxHashSet<(KeyboardOwner, KeyCode)>,
+    held_command_keys: FxHashSet<(KeyboardOwner, KeyCode)>,
 }
 
 impl GraphController {
@@ -479,12 +510,13 @@ impl GraphController {
             viewport,
             config,
             selection: GraphSelection::default(),
+            marquee_match: MarqueeMatch::default(),
             hover: GraphHit::Canvas,
             drag: None,
             routed_capture: None,
             keyboard: None,
             keyboard_ports: FxHashMap::default(),
-            held_wire_keys: FxHashSet::default(),
+            held_command_keys: FxHashSet::default(),
         })
     }
 
@@ -501,6 +533,10 @@ impl GraphController {
     pub fn viewport(&self) -> Rect {
         self.viewport
     }
+    pub fn set_marquee_match(&mut self, policy: MarqueeMatch) {
+        self.marquee_match = policy;
+    }
+
     pub fn selection(&self) -> &GraphSelection {
         &self.selection
     }
@@ -723,7 +759,7 @@ impl GraphController {
         &mut self,
         sink: &mut S,
     ) -> Result<bool, S::Rejection> {
-        self.held_wire_keys.clear();
+        self.held_command_keys.clear();
         self.cancel(None, sink)
     }
 
@@ -1620,9 +1656,7 @@ impl GraphController {
     }
 
     fn finish_area(&mut self, seat: SeatId, area: &AreaDrag) {
-        let shape = area
-            .overlay()
-            .and_then(|overlay| AreaShape::new(&self.view, overlay));
+        let shape = AreaShape::new(&self.view, area, self.marquee_match);
         let pane = PaneGeometry {
             view: &self.view,
             geometry: &self.geometry,
@@ -1634,19 +1668,16 @@ impl GraphController {
         let snapshot = &self.snapshot;
         let keys = shape.iter().flat_map(|shape| {
             pane.nodes(snapshot, pane.viewport)
-                .filter(|(_, rect)| shape.matches(rect.clipped))
+                .filter(|(_, rect)| shape.matches(rect))
                 .map(|(node, _)| GraphSelectId::Node(node.id))
                 .chain(
                     pane.wires(snapshot, pane.viewport, 0.0)
-                        .filter(|(_, wire)| {
-                            pane.wire(wire.cubic)
-                                .intersects(|segment| shape.intersects(segment))
-                        })
+                        .filter(|(_, wire)| shape.matches_wire(pane.wire(wire.cubic)))
                         .map(|(edge, _)| GraphSelectId::Edge(edge.id)),
                 )
                 .chain(
                     pane.groups(snapshot, pane.viewport)
-                        .filter(|(_, rect)| shape.matches(rect.clipped))
+                        .filter(|(_, rect)| shape.matches(rect))
                         .map(|(group, _)| GraphSelectId::Group(group.id)),
                 )
         });

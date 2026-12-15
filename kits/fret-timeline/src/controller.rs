@@ -299,6 +299,14 @@ impl TimelineController {
         self.frame_rate
     }
 
+    pub fn snap_enabled(&self) -> bool {
+        match self.snap {
+            TimeSnapMode::None | TimeSnapMode::SubFrame(0) => false,
+            TimeSnapMode::Seconds(step) => step.is_finite() && step > 0.0,
+            _ => true,
+        }
+    }
+
     pub fn set_snap_mode(&mut self, snap: TimeSnapMode) {
         self.snap = snap;
     }
@@ -893,7 +901,7 @@ impl TimelineController {
         if !matches!(self.session.baseline(), Some((_, Gesture::Edit { .. }))) {
             return Ok(None);
         }
-        let Some(((_, Gesture::Edit { kind, tracks }), ())) = self.session.commit(id) else {
+        let Some(((seat, Gesture::Edit { kind, tracks }), ())) = self.session.commit(id) else {
             return Ok(None);
         };
         let edit = kind.into_edit();
@@ -908,7 +916,7 @@ impl TimelineController {
             return Ok(None);
         }
         let changes_keys = edit.changes_key_membership();
-        match sink.apply(TimelineTransaction::new(id, edit, changes)) {
+        match sink.apply(TimelineTransaction::new(id, seat, edit, changes)) {
             Ok(receipt) => {
                 if changes_keys {
                     self.prune_key_selection();

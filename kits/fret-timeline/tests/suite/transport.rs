@@ -366,6 +366,7 @@ fn marker_gestures_and_edits_publish_keyed_views_and_preserve_identity_through_r
     assert!(mount.publish(&timeline, &mut store, PANE));
     let get =
         |store: &DataStore, name: &str| store.get(store.find_path(name).unwrap()).unwrap().clone();
+    assert_eq!(get(&store, "timeline.snap_enabled"), UiValue::Bool(false));
     let range = get(&store, "timeline.range_bar");
     assert_eq!(
         range.as_object().unwrap()["start_fraction"].as_f64(),
@@ -409,6 +410,7 @@ fn marker_gestures_and_edits_publish_keyed_views_and_preserve_identity_through_r
         EditPhase::Live
     );
     assert!(mount.publish(&timeline, &mut store, PANE));
+    assert_eq!(get(&store, "timeline.snap_enabled"), UiValue::Bool(true));
     let rows = marker_rows(&store);
     let bar = rows.as_list().unwrap()[1].as_object().unwrap();
     assert_eq!(bar["time"].as_f64(), Some(2.75));

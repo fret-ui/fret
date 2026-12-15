@@ -265,7 +265,13 @@ fn official_calendar_projects_keyed_days_and_mirrors_navigation() {
         let accessible_grid = live.node(grid).unwrap();
         assert_eq!(accessible_grid.role(), Role::Grid);
         assert_eq!(accessible_grid.data().column_count(), Some(7));
-        assert_eq!(accessible_grid.children().count(), 6);
+        assert_eq!(accessible_grid.children().count(), 7);
+        let header_row = accessible_grid.children().next().unwrap();
+        assert!(
+            header_row
+                .children()
+                .all(|cell| cell.role() == Role::ColumnHeader)
+        );
         let today = live.tree.state().focus().unwrap();
         assert_eq!(
             today.label().as_deref(),
@@ -366,7 +372,7 @@ fn official_calendar_renders_exact_rows_and_range_preview() {
     project_calendar(&mut ui, &calendar, &state, &labels);
     let mut live = LiveAccess::new(&mut ui);
     let grid = part(&calendar, "grid");
-    assert_eq!(live.node(grid).unwrap().children().count(), 5);
+    assert_eq!(live.node(grid).unwrap().children().count(), 6);
     assert!(live.node(grid).unwrap().data().is_multiselectable());
     assert_eq!(
         calendar

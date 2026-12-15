@@ -511,6 +511,8 @@ impl MountedTable {
         if self.eligibility_binding_revision == revision {
             self.snapshot_slot_eligibility(tree);
         } else {
+            self.table.disabled_rows.clear();
+            self.table.disabled_cells.clear();
             self.row_eligibility.clear();
             self.cell_eligibility.clear();
             self.eligibility_binding_revision = revision;
@@ -598,7 +600,9 @@ impl MountedTable {
         self.refresh_gesture_window(tree, window, &columns);
         self.row_targets.clear();
         self.cell_targets.clear();
+        let root_flags = tree.semantic_flags(root);
         for row in slots.rows.iter() {
+            let mut row_flags = root_flags;
             if let Some(node) = self.rows.set_item_semantics(
                 tree,
                 &row.row.key,
@@ -606,6 +610,13 @@ impl MountedTable {
                 Some((row.index + header_count, window.row_count + header_count)),
                 Some(window.column_count),
             ) {
+                row_flags = tree.semantic_flags(node);
+                self.table.record_row(
+                    &mut self.row_eligibility,
+                    &row.row.key,
+                    root_flags,
+                    row_flags,
+                );
                 if let Some(token) = self.rows.slot_token(&row.row.key) {
                     self.row_targets
                         .insert(node, (row.row.key.clone(), token.occupant()));
@@ -654,7 +665,13 @@ impl MountedTable {
                     Some((column.index, window.column_count)),
                     None,
                 ) {
-                    let selected = self.table.selected_cells.contains(&key);
+                    self.table.record_cell(
+                        &mut self.cell_eligibility,
+                        &key,
+                        row_flags,
+                        tree.semantic_flags(node),
+                    );
+                    let selected = self.table.is_cell_selected(&key);
                     tree.set_pseudo_state(node, PseudoState::SELECTED, selected);
                     let mut sem = tree.authored_semantics(node).cloned().unwrap_or_default();
                     sem.flags.set(SemanticsFlags::SELECTED, selected);
@@ -672,7 +689,6 @@ impl MountedTable {
                 }
             }
         }
-        self.snapshot_slot_eligibility(tree);
         self.stage_focus(tree, window, &existing_focus);
         self.commit_ready_focus(tree, false);
         self.resident_measurements = ResidentMeasurements::for_window(window);
@@ -900,6 +916,8 @@ impl MountedTable {
         self.clips.clear();
         self.row_targets.clear();
         self.cell_targets.clear();
+        self.table.disabled_rows.clear();
+        self.table.disabled_cells.clear();
         self.row_eligibility.clear();
         self.cell_eligibility.clear();
         self.resident_measurements = None;

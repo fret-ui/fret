@@ -29,6 +29,7 @@ struct OpenPopup {
     tabs_node: NodeId,
     anchor: LogicalRect,
     scroll_offset: f64,
+    cursor: Option<TabKey>,
 }
 
 /// Solved overflow tab-list popup ready to paint and hit-test.
@@ -158,7 +159,27 @@ impl DockChromeState {
             tabs_node,
             anchor,
             scroll_offset: 0.0,
+            cursor: None,
         });
+    }
+
+    /// Highlighted keyboard target, independent of the committed active tab.
+    pub fn popup_cursor(&self) -> Option<TabKey> {
+        self.open_popup?.cursor
+    }
+
+    pub(crate) fn focus_popup_row(&mut self, menu: &SolvedPopupMenu, index: usize) {
+        let Some(open) = &mut self.open_popup else {
+            return;
+        };
+        let row = &menu.rows[index];
+        open.cursor = Some(row.key);
+        let top = row.bounds.y() - menu.viewport.y() + menu.scroll_offset;
+        let bottom = top + row.bounds.height();
+        open.scroll_offset = open
+            .scroll_offset
+            .clamp((bottom - menu.viewport.height()).min(top), top)
+            .clamp(0.0, menu.max_scroll_offset);
     }
 
     pub fn close_popup(&mut self) -> bool {
@@ -311,7 +332,7 @@ impl DockChromeState {
                     .unwrap_or(open.anchor);
                 open.anchor = anchor;
                 let max_h = (bounds.height() * 0.65).max(120.0);
-                let menu = SolvedPopupMenu::solve_in_direction(
+                let mut menu = SolvedPopupMenu::solve_in_direction(
                     anchor,
                     bounds,
                     &solved_tabs.members,
@@ -323,6 +344,15 @@ impl DockChromeState {
                     direction,
                 );
                 open.scroll_offset = menu.scroll_offset;
+                if let Some(cursor) = open.cursor {
+                    if menu.rows.iter().any(|row| row.key == cursor) {
+                        for row in &mut menu.rows {
+                            row.selected = row.key == cursor;
+                        }
+                    } else {
+                        open.cursor = None;
+                    }
+                }
                 popup = Some(SolvedOpenPopup {
                     tabs_node: open.tabs_node,
                     anchor,

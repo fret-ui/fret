@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use fret_base::{
     ControlProjector, ControlledPort, DraftPhase, EditKey, EditOrigin, EditProposal, MountedParts,
-    PortMode, WriteOutcome,
+    PartId, PortMode, WriteOutcome,
 };
 use fret_core::{
     ChangeReason, ChangeSource, EditPhase, InputEvent, InputResponse, NodeId, RemovalCursor,
@@ -13,7 +13,7 @@ use fret_core::{
 use fret_data::{
     DataStore,
     patch::{CustomPropSpec, CustomTagSpec, MountDelta, MountedBlueprint},
-    schema::{ControlPortSpec, PortKind, PortPhase, PropSpec, PropType},
+    schema::{ControlPortSpec, PartSpec, PortKind, PortPhase, PropSpec, PropType},
     value::ValueKind,
 };
 
@@ -42,6 +42,7 @@ pub const DATA_GRID_TAG: CustomTagSpec = CustomTagSpec::new(
         prop("multiple", ValueKind::Bool),
     ],
 )
+.with_parts(&[PartSpec::optional("empty").with_max_count(1)])
 .with_properties(&[PropSpec::new("selection", PropType::Any)])
 .with_control_metadata(&[SELECTION], &[])
 .with_value_events(&[("select", "Value?")]);
@@ -208,6 +209,21 @@ impl Entry {
         let projector = ControlProjector::with_channel(tree, "fret.grid");
         let previous_port = self.queued.is_some().then(|| self.selection.port().clone());
         let rebound = self.parts.sync(tree, mounted, delta, &projector);
+        let placeholder = self
+            .parts
+            .part(PartId("empty"))
+            .and_then(|node| tree.occupant_id(node));
+        if self.grid.slots.placeholder != placeholder {
+            if let Some(previous) = self
+                .grid
+                .slots
+                .placeholder
+                .filter(|old| old.is_live_in(tree))
+            {
+                tree.set_control_hidden(previous.node, false);
+            }
+            self.grid.slots.placeholder = placeholder;
+        }
         if !self.selection.sync(tree, store, mounted, &self.parts) {
             return;
         }

@@ -380,3 +380,15 @@ fn off_axis_corridor_keeps_the_original_apex_cone() {
         [101.0, 6.0]
     ));
 }
+
+#[test]
+fn horizontal_menubar_slide_does_not_flare_into_sibling_trigger() {
+    let apex = [20.0, 14.0];
+    let mut corridor = SafeCorridor::new(apex);
+    assert!(!corridor.advance(
+        Rect::new(0.0, 30.0, 180.0, 60.0),
+        Some(PlacementSide::Below),
+        apex,
+        [56.0, 14.0]
+    ));
+}

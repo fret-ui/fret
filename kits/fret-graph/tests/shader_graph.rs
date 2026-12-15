@@ -456,6 +456,19 @@ fn compact_connection_feedback_paints_over_neighboring_markers() {
             &ShaderRules,
             &mut host,
         );
+        assert!(
+            !graph
+                .handle_input(
+                    GraphInput::Key {
+                        key: fret_core::KeyCode::Escape,
+                        modifiers: Default::default(),
+                        pressed: false,
+                    },
+                    &ShaderRules,
+                    &mut host
+                )
+                .unwrap()
+        );
     }
 }
 

@@ -135,10 +135,9 @@ impl MountedTable {
         let root_flags = tree.semantic_flags(self.root);
         for (&node, (key, occupant)) in &self.row_targets {
             if occupant.is_live_in(tree) && within(tree, node, self.root) {
-                record_eligibility(
+                self.table.record_row(
                     &mut self.row_eligibility,
                     key,
-                    generation,
                     root_flags,
                     tree.semantic_flags(node),
                 );
@@ -150,10 +149,9 @@ impl MountedTable {
                     .rows
                     .get(&TableRowKey::Data(key.row.clone()))
                     .map_or(root_flags, |row| tree.semantic_flags(row));
-                record_eligibility(
+                self.table.record_cell(
                     &mut self.cell_eligibility,
                     key,
-                    generation,
                     inherited,
                     tree.semantic_flags(node),
                 );
@@ -551,6 +549,9 @@ impl MountedTable {
         key: &CellKey,
         op: SelectionOp,
     ) -> bool {
+        if op == SelectionOp::Extend {
+            self.snapshot_slot_eligibility(access.tree);
+        }
         let (rows, cells, row_eligibility, cell_eligibility) = (
             &self.rows,
             &self.cells,
@@ -674,13 +675,47 @@ impl MountedTable {
     }
 }
 
+impl Table {
+    // Preserve sparse restrictions for lazy selection after a slot is recycled.
+    pub(super) fn record_row(
+        &mut self,
+        cache: &mut CachedEligibility<TableRowKey>,
+        key: &TableRowKey,
+        inherited: SemanticsFlags,
+        flags: SemanticsFlags,
+    ) {
+        let selectable = record_eligibility(cache, key, self.binding_revision, inherited, flags);
+        if let TableRowKey::Data(row) = key {
+            if selectable {
+                self.disabled_rows.remove(row);
+            } else {
+                self.disabled_rows.insert(row.clone());
+            }
+        }
+    }
+
+    pub(super) fn record_cell(
+        &mut self,
+        cache: &mut CachedEligibility<CellKey>,
+        key: &CellKey,
+        inherited: SemanticsFlags,
+        flags: SemanticsFlags,
+    ) {
+        if record_eligibility(cache, key, self.binding_revision, inherited, flags) {
+            self.disabled_cells.remove(key);
+        } else {
+            self.disabled_cells.insert(key.clone());
+        }
+    }
+}
+
 fn record_eligibility<K: Eq + Hash + Clone>(
     cache: &mut CachedEligibility<K>,
     key: &K,
     generation: u64,
     inherited: SemanticsFlags,
     semantics: SemanticsFlags,
-) {
+) -> bool {
     let (mut flags, mut read_only) = cache
         .get(key, generation)
         .unwrap_or((ItemEligibility::all(), false));
@@ -700,6 +735,7 @@ fn record_eligibility<K: Eq + Hash + Clone>(
         read_only = semantics.contains(SemanticsFlags::READ_ONLY);
     }
     cache.record(key, generation, flags, read_only);
+    flags.is_selectable()
 }
 
 fn band_fits_clip(start: f64, size: f64, clip: Range<f64>) -> bool {
