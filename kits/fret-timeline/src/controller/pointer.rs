@@ -1,9 +1,10 @@
 use fret_core::{
     InputEvent, NodeId, PointerButton, SeatId, TransactionId, UiTree,
+    behaviors::SelectionOp,
     input::{PointerCapture, PointerLease, PointerRoute},
 };
 
-use crate::{TimelineCancel, TimelineError};
+use crate::{TimelineCancel, TimelineError, TimelineSelectId};
 
 use super::{Gesture, TimelineController, transport::TransportDrag};
 
@@ -23,10 +24,15 @@ pub(super) struct PointerGesture {
     edit: bool,
 }
 
+#[derive(Debug, Default)]
+pub(super) struct PointerGestureBegin {
+    pub(super) select: Option<(TransactionId, TimelineSelectId)>,
+}
+
 impl TimelineController {
     /// Begins a timeline gesture on a routed primary press. Use `begin` to pick the domain
     /// operation, such as [`Self::begin_scrub_for_seat`] or [`Self::begin_key_drag_for_seat`],
-    /// using the supplied seat. An unavailable capture rolls back the gesture.
+    /// using the supplied seat. A key drag selects its anchor only after capture is acquired.
     pub fn begin_pointer_gesture<T>(
         &mut self,
         tree: &mut UiTree,
@@ -35,6 +41,9 @@ impl TimelineController {
         begin: impl FnOnce(&mut Self, SeatId) -> Result<T, TimelineError>,
     ) -> Result<T, TimelineError> {
         self.ensure_idle()?;
+        if self.pointer_begin.is_some() {
+            return Err(TimelineError::Busy);
+        }
         self.cancel_pointer_gesture(tree);
         if press.is_cleanup_only()
             || !matches!(
@@ -65,7 +74,9 @@ impl TimelineController {
             return Err(TimelineError::Uneditable);
         }
 
+        self.pointer_begin = Some(PointerGestureBegin::default());
         let result = begin(self, lease.seat());
+        let select = self.pointer_begin.take().and_then(|begin| begin.select);
         let Some(id) = self.active_transaction() else {
             return result.and(Err(TimelineError::Uneditable));
         };
@@ -85,6 +96,11 @@ impl TimelineController {
             };
         if claimed {
             self.pointer = Some(PointerGesture { id, lease, edit });
+            if let Some((transaction, key)) = select
+                && transaction == id
+            {
+                self.select_live(lease.seat(), key, SelectionOp::Replace);
+            }
             result
         } else {
             self.cancel(id);
@@ -92,9 +108,10 @@ impl TimelineController {
         }
     }
 
-    /// Routes input after Core dispatch. Supply the capture and its token from before dispatch
-    /// to validate a release. Apply accepted motion and release to the domain operation started
-    /// by [`Self::begin_pointer_gesture`]. Cancellation rolls the timeline back immediately.
+    /// Routes input after Core dispatch. Use [`PointerRoute::from_response`] and
+    /// [`fret_core::InputResponse::released_pointer_capture`] to validate a release. Apply
+    /// accepted motion and release to the operation started by [`Self::begin_pointer_gesture`].
+    /// Cancellation rolls the timeline back immediately.
     pub fn handle_pointer_route(
         &mut self,
         tree: &mut UiTree,
@@ -109,6 +126,10 @@ impl TimelineController {
         } else {
             lease.is_pointer_live(tree)
         };
+        if self.active_transaction() == Some(id) && live && lease.is_stale_termination(tree, route)
+        {
+            return TimelinePointerOutcome::Ignored;
+        }
         if self.active_transaction() != Some(id) || !live || lease.matches_cancel(route) {
             return self.cancel_pointer_gesture(tree).map_or(
                 TimelinePointerOutcome::Ignored,

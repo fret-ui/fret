@@ -532,6 +532,7 @@ impl BaseRuntime {
                     || contact
                         && match *input.event {
                             InputEvent::PointerUp { button, .. } => button == lease.button(),
+                            InputEvent::PointerLeave { .. } => true,
                             InputEvent::PointerMove { point, .. } => {
                                 input.cleanup_only
                                     || input.hit_at(point).is_none_or(|hit| {

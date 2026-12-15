@@ -4,7 +4,7 @@ use fret_core::{
     InputEvent, InputResponse, NodeId, NodeKind, NodeStyle, OccupantId, PointerButton,
     PointerFilter, PointerId, UiTree,
     input::{
-        InputRoutingVerdict, PointerLease, PointerRoute, SlopDragLease,
+        PointerLease, PointerRoute, SlopDragLease,
         edge_scroll::{DEFAULT_EDGE_ZONE, DEFAULT_MAX_SPEED, edge_scroll_velocity},
     },
     layout::{Overflow, OverscrollBehavior},
@@ -65,23 +65,16 @@ impl Grid {
     ) -> Option<bool> {
         let device = response.pointer_device;
         let surface = tree.interaction_root(parent);
-        let route = PointerRoute::new(surface, response.seat, device, event)
-            .with_target(response.target)
-            .with_composing(response.ime_owned)
-            .with_cleanup_only(
-                response.suppressed || response.verdict == InputRoutingVerdict::CleanupOnly,
-            );
+        let route = PointerRoute::from_response(surface, event, response);
         if let InputEvent::PointerDown {
             id,
             point,
             button: PointerButton::Primary,
         } = *event
         {
-            if self
-                .marquee_drag
-                .as_ref()
-                .is_some_and(|drag| !drag.is_live(tree))
-            {
+            if self.marquee_drag.as_ref().is_some_and(|drag| {
+                !drag.is_live(tree) || drag.is_active() && !drag.lease().has_capture(tree)
+            }) {
                 self.reset_marquee_drag(tree);
                 self.publish_selection(tree, parent);
             }
@@ -114,9 +107,17 @@ impl Grid {
         let mut drag = self.marquee_drag.take()?;
         let active = drag.is_active();
         let lease = drag.lease();
-        let owns_pointer = lease.matches_input(route) && !route.is_cleanup_only();
-        let cancel =
-            !drag.is_live(tree) || drag.owner.node != parent || lease.matches_cancel(route);
+        if lease.is_stale_termination(tree, route) {
+            self.marquee_drag = Some(drag);
+            return Some(false);
+        }
+        let owns_pointer = lease.matches_input(route);
+        let released = owns_pointer
+            && matches!(event, InputEvent::PointerUp { button, .. } if *button == lease.button());
+        let cancel = !drag.is_live(tree)
+            || drag.owner.node != parent
+            || lease.matches_cancel(route)
+            || active && !released && !lease.has_capture(tree);
         if cancel {
             self.release_marquee(tree, drag);
             if active {
@@ -126,7 +127,9 @@ impl Grid {
             return None;
         }
         match *event {
-            InputEvent::PointerMove { id, point, .. } if owns_pointer => {
+            InputEvent::PointerMove { id, point, .. }
+                if owns_pointer && !route.is_cleanup_only() =>
+            {
                 if let MarqueeCapture::Armed(pending) = &mut drag.capture {
                     if !pending.update(tree, route) {
                         if pending.is_armed() {
@@ -140,28 +143,22 @@ impl Grid {
                     };
                     drag.capture = MarqueeCapture::Active(scroll);
                     self.take_selection_press(device, id);
-                } else if !lease.has_capture(tree) {
-                    self.release_marquee(tree, drag);
-                    response.consumed = true;
-                    return Some(true);
                 }
                 drag.point = point;
                 self.update_marquee(tree, &mut drag);
                 self.marquee_drag = Some(drag);
             }
-            InputEvent::PointerUp { point, button, .. }
-                if lease.matches_input(route) && button == lease.button() =>
-            {
+            InputEvent::PointerUp { point, .. } if released => {
                 if !active {
                     return None;
                 }
-                // Core removes the capture before returning. This private, non-hittable
-                // node is unique to the capture and only receives pointer-up via capture.
-                if owns_pointer
-                    && route.target() == Some(lease.owner().node)
-                    && tree
-                        .pointer_capture_for_device(lease.device(), lease.pointer())
-                        .is_none()
+                if lease.accepts_release(
+                    route,
+                    response.released_pointer_capture(),
+                    lease.owner().node,
+                ) && tree
+                    .pointer_capture_for_device(lease.device(), lease.pointer())
+                    .is_none()
                 {
                     self.read_marquee_scroll(tree, &mut drag);
                     if let Some(end) = self.marquee_point(tree, parent, point) {

@@ -26,8 +26,8 @@ use crate::{
 };
 
 pub use authoring::{TimelineKeyInput, TimelineKeyOutcome};
-use pointer::PointerGesture;
 pub use pointer::TimelinePointerOutcome;
+use pointer::{PointerGesture, PointerGestureBegin};
 use transport::TransportDrag;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +97,7 @@ pub struct TimelineController {
     selection_delta: SelectionDelta<TimelineSelectId>,
     session: EditSession<(SeatId, Gesture), ()>,
     pointer: Option<PointerGesture>,
+    pointer_begin: Option<PointerGestureBegin>,
     motion: Vec<(usize, [f64; 2])>,
 }
 
@@ -193,6 +194,7 @@ impl TimelineController {
             selection_delta: SelectionDelta::default(),
             session: EditSession::default(),
             pointer: None,
+            pointer_begin: None,
             motion: Vec::new(),
         }
     }
@@ -618,15 +620,26 @@ impl TimelineController {
         if !grab.is_finite() {
             return Err(TimelineError::InvalidPosition);
         }
-        if !self.selection.contains(&id) {
-            self.select_live(seat, id, SelectionOp::Replace);
-        }
+        let select = (!self.selection.contains(&id)).then_some(id);
+        let keys = if select.is_none() {
+            self.selected_keys()
+        } else {
+            vec![target]
+        };
         let transform = DragTransform::Translate {
             anchor: target.before,
             grab,
             value_grab,
         };
-        Ok(self.begin_key_edit(seat, self.selected_keys(), transform))
+        let transaction = self.begin_key_edit(seat, keys, transform);
+        if let Some(key) = select {
+            if let Some(begin) = &mut self.pointer_begin {
+                begin.select = Some((transaction, key));
+            } else {
+                self.select_live(seat, key, SelectionOp::Replace);
+            }
+        }
+        Ok(transaction)
     }
 
     pub fn selected_time_range(&self) -> Option<TimeRange> {

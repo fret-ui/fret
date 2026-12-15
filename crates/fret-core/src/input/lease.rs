@@ -4,8 +4,8 @@ use crate::{NodeId, OccupantId, UiTree, behaviors::Interaction};
 
 use super::{
     ArenaCandidateId, CandidateState, CaptureRequest, GestureId, InputDeviceId, InputEvent,
-    KeyCode, PhysicalSequenceId, PointerButton, PointerCapture, PointerId, PointerLockCursor,
-    SeatId, SeatStamp, SequencePhase, TransactionId,
+    InputResponse, InputRoutingVerdict, KeyCode, PhysicalSequenceId, PointerButton, PointerCapture,
+    PointerId, PointerLockCursor, SeatId, SeatStamp, SequencePhase, TransactionId,
 };
 
 type PointerContact = (InputDeviceId, PointerId);
@@ -43,6 +43,20 @@ impl<'a> PointerRoute<'a> {
             composing: false,
             cleanup_only: false,
         }
+    }
+
+    /// Routes a dispatched event with Core's release credentials and ownership verdict.
+    pub fn from_response(surface: NodeId, event: &'a InputEvent, response: &InputResponse) -> Self {
+        let mut route = Self::new(surface, response.seat, response.pointer_device, event)
+            .with_target(response.target)
+            .with_composing(response.ime_owned)
+            .with_cleanup_only(
+                response.suppressed || response.verdict == InputRoutingVerdict::CleanupOnly,
+            );
+        if let Some(capture) = response.released_capture {
+            route = route.with_capture_before(capture.token, capture.gesture);
+        }
+        route
     }
 
     /// Records the target returned by input dispatch.
@@ -340,23 +354,39 @@ impl PointerLease {
             && input.pointer_contact() == Some(self.contact)
     }
 
-    /// Whether this route cancels the lease, including plain Escape outside IME composition.
+    /// Whether this route cancels the lease. Claimed captures survive pointer leave.
     pub fn matches_cancel(self, input: PointerRoute<'_>) -> bool {
         self.surface == input.surface
             && match input.event {
                 InputEvent::WindowFocus(false) => true,
-                InputEvent::Cancel { seat, .. } => *seat == self.seat(),
-                InputEvent::KeyDown { stroke, .. } => {
+                InputEvent::Cancel { seat, .. } => *seat == self.seat() && !input.composing,
+                InputEvent::KeyDown {
+                    stroke,
+                    repeat: false,
+                } => {
                     input.seat == self.seat()
                         && stroke.key == KeyCode::Escape
                         && !stroke.modifiers.shortcut()
                         && !input.composing
                 }
-                InputEvent::PointerCancel { .. } | InputEvent::PointerLeave { .. } => {
+                InputEvent::PointerCancel { .. } => input.pointer_contact() == Some(self.contact),
+                InputEvent::PointerLeave { .. } if self.capture_token.is_none() => {
                     input.pointer_contact() == Some(self.contact)
                 }
                 _ => false,
             }
+    }
+
+    /// A cleanup-only termination that Core filtered while preserving this capture.
+    pub fn is_stale_termination(self, tree: &UiTree, input: PointerRoute<'_>) -> bool {
+        input.is_cleanup_only()
+            && self.matches_input(input)
+            && match input.event {
+                InputEvent::PointerUp { button, .. } => *button == self.button,
+                InputEvent::PointerCancel { .. } => true,
+                _ => false,
+            }
+            && self.has_capture(tree)
     }
 
     /// Whether the owner, seat, and edit route are still live.
@@ -712,9 +742,10 @@ impl SlopDragLease {
         } else {
             self.armed_press_is_current(tree)
         };
-        if self.lease.matches_cancel(input)
+        let terminated = self.lease.matches_cancel(input)
             || matches
-                && matches!(input.event, InputEvent::PointerUp { button, .. } if *button == self.lease.button)
+                && matches!(input.event, InputEvent::PointerUp { button, .. } if *button == self.lease.button);
+        if (terminated && !self.lease.is_stale_termination(tree, input))
             || !self.lease.is_live(tree)
             || !owns_press
         {
@@ -827,5 +858,51 @@ impl KeyPressLease {
                 self.owner.node,
                 Interaction::Edit,
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ActiveInputDevice, KeyStroke, Modifiers, NodeKind, NodeStyle};
+    use fret_render::Rect;
+
+    #[test]
+    fn cancel_respects_ime_ownership_and_ignores_repeated_escape() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        tree.node_mut(root)
+            .unwrap()
+            .set_bounds(Rect::new(0.0, 0.0, 100.0, 50.0))
+            .unwrap();
+        let pointer = PointerId::Mouse;
+        let down = InputEvent::PointerDown {
+            id: pointer,
+            button: PointerButton::Primary,
+            point: [20.0, 20.0],
+        };
+        let dispatch = tree.dispatch(root, down.clone(), Default::default());
+        let lease = PointerLease::new(
+            &tree,
+            PointerRoute::from_response(root, &down, &dispatch),
+            root,
+        )
+        .unwrap();
+        let route = |event| PointerRoute::new(root, SeatId::PRIMARY, InputDeviceId::DEFAULT, event);
+        let cancel = InputEvent::Cancel {
+            device: ActiveInputDevice::Gamepad,
+            seat: SeatId::PRIMARY,
+        };
+        let escape = |repeat| InputEvent::KeyDown {
+            stroke: KeyStroke::logical(KeyCode::Escape, Modifiers::default()),
+            repeat,
+        };
+        let first_escape = escape(false);
+        let repeated_escape = escape(true);
+        for event in [&cancel, &first_escape] {
+            assert!(lease.matches_cancel(route(event)));
+            assert!(!lease.matches_cancel(route(event).with_composing(true)));
+        }
+        assert!(!lease.matches_cancel(route(&repeated_escape)));
     }
 }

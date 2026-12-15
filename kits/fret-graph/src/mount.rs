@@ -346,7 +346,8 @@ impl GraphMount {
             || !mounted.is_live_node(root)
             || mounted.tag(root) != Some(GRAPH_CANVAS_TAG.tag)
         {
-            graph.cancel_routed_gesture(tree, sink)
+            graph.retire_routed_capture(tree);
+            graph.cancel_gesture(sink)
         } else {
             Ok(false)
         };

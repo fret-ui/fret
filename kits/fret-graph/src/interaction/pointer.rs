@@ -3,7 +3,7 @@ use fret_core::{
     input::{PointerCapture, PointerLease, PointerRoute},
 };
 
-use crate::{EdgeEnd, EdgeId, GraphTransaction, GraphValidator};
+use crate::{EdgeEnd, EdgeId, GraphSnapshot, GraphTransaction, GraphValidator};
 
 use super::{GraphController, GraphInput, GraphPointer, KeyboardOwner, SelectionTool};
 
@@ -25,9 +25,28 @@ pub struct GraphPointerOptions {
 pub(super) struct RoutedCapture {
     lease: PointerLease,
     pan: bool,
+    pub(super) retired: bool,
 }
 
 impl RoutedCapture {
+    fn owner(self) -> GraphPointer {
+        GraphPointer {
+            device: self.lease.device(),
+            pointer: self.lease.pointer(),
+            seat: self.lease.seat(),
+        }
+    }
+
+    pub(super) fn owns_gesture(self, graph: &GraphController) -> bool {
+        let owner = self.owner();
+        !self.retired
+            && if self.pan {
+                graph.view.captured_pointer() == Some(owner.pointer) && graph.owns_pan(owner)
+            } else {
+                graph.drag.as_ref().is_some_and(|drag| drag.owner == owner)
+            }
+    }
+
     fn is_live(self, tree: &UiTree) -> bool {
         if self.pan {
             self.lease.is_pointer_live(tree)
@@ -38,9 +57,21 @@ impl RoutedCapture {
 }
 
 impl GraphController {
+    /// Replaces the authoritative snapshot and retires any routed capture before publishing it.
+    pub fn replace_snapshot_with_tree<S: TransactionSink<GraphTransaction> + ?Sized>(
+        &mut self,
+        tree: &mut UiTree,
+        snapshot: GraphSnapshot,
+        sink: &mut S,
+    ) -> Result<(), S::Rejection> {
+        self.retire_routed_capture(tree);
+        self.replace_snapshot(snapshot, sink)
+    }
+
     /// Routes graph pointer input after Core dispatch. Supply the canvas node and forward
-    /// cancellation events as well as pointer events. Include the pre-dispatch capture and
-    /// its token for a release. The press uses Core's slop for the initiating pointer.
+    /// cancellation events as well as pointer events. For release, use
+    /// [`PointerRoute::from_response`] and [`fret_core::InputResponse::released_pointer_capture`]
+    /// to carry Core's capture credentials. The press uses Core's slop for the initiating pointer.
     pub fn handle_pointer_route<S: TransactionSink<GraphTransaction> + ?Sized>(
         &mut self,
         tree: &mut UiTree,
@@ -56,24 +87,28 @@ impl GraphController {
             reconnect,
             capture_before,
         } = options;
+        if self
+            .routed_capture
+            .is_some_and(|capture| !capture.owns_gesture(self))
+        {
+            self.retire_routed_capture(tree);
+        }
         if let Some(capture) = self.routed_capture {
             let lease = capture.lease;
             let owned = lease.matches_input(route);
-            if !self.is_busy() || !capture.is_live(tree) || lease.matches_cancel(route) {
+            if lease.is_stale_termination(tree, route) {
+                return Ok(false);
+            }
+            if !capture.is_live(tree) || lease.matches_cancel(route) {
                 return self.cancel_routed_gesture(tree, sink);
             }
-            let owner = GraphPointer {
-                device: lease.device(),
-                pointer: lease.pointer(),
-                seat: lease.seat(),
-            };
+            let owner = capture.owner();
             if owned
                 && let InputEvent::PointerUp { button, point, .. } = *route.event()
                 && button == lease.button()
             {
                 if lease.accepts_release(route, capture_before, lease.owner().node) {
-                    self.routed_capture = None;
-                    lease.release(tree);
+                    self.retire_routed_capture(tree);
                     return self.release(owner, button, point, validator, sink);
                 }
                 return self.cancel_routed_gesture(tree, sink);
@@ -87,8 +122,7 @@ impl GraphController {
             {
                 let result = self.move_pointer(owner, point, validator, sink);
                 if result.is_err() {
-                    self.routed_capture = None;
-                    lease.release(tree);
+                    self.retire_routed_capture(tree);
                 }
                 return result;
             }
@@ -180,7 +214,11 @@ impl GraphController {
             sink,
         );
         if matches!(result, Ok(true)) {
-            self.routed_capture = Some(RoutedCapture { lease, pan });
+            self.routed_capture = Some(RoutedCapture {
+                lease,
+                pan,
+                retired: false,
+            });
         } else {
             lease.release(tree);
         }
@@ -198,26 +236,36 @@ impl GraphController {
         let Some(capture) = self.routed_capture else {
             return Ok(false);
         };
-        if !self.is_busy() || !capture.is_live(tree) || !capture.lease.has_capture(tree) {
+        if !capture.owns_gesture(self) || !capture.is_live(tree) || !capture.lease.has_capture(tree)
+        {
             return self.cancel_routed_gesture(tree, sink);
         }
         let result = self.advance_auto_pan(dt_secs, validator, sink);
         if result.is_err() {
-            self.routed_capture = None;
-            capture.lease.release(tree);
+            self.retire_routed_capture(tree);
         }
         result
     }
 
-    /// Cancels the graph gesture and releases its Core capture if it still owns it.
+    /// Releases routed capture and cancels its gesture. A pane without a routed capture
+    /// cancels its current domain gesture.
     pub fn cancel_routed_gesture<S: TransactionSink<GraphTransaction> + ?Sized>(
         &mut self,
         tree: &mut UiTree,
         sink: &mut S,
     ) -> Result<bool, S::Rejection> {
+        let capture = self.routed_capture;
+        self.retire_routed_capture(tree);
+        match capture {
+            Some(capture) if capture.owns_gesture(self) => self.cancel(Some(capture.owner()), sink),
+            Some(_) => Ok(false),
+            None => self.cancel_gesture(sink),
+        }
+    }
+
+    pub(crate) fn retire_routed_capture(&mut self, tree: &mut UiTree) {
         if let Some(capture) = self.routed_capture.take() {
             capture.lease.release(tree);
         }
-        self.cancel_gesture(sink)
     }
 }

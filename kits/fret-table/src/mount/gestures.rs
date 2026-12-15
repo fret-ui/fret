@@ -5,7 +5,7 @@ use fret_core::{
     InputDeviceId, InputEvent, InputResponse, NodeId, NodeKind, NodeStyle, OccupantId,
     PointerButton, PointerFilter, PointerId, TransactionId, UiTree,
     behaviors::Interaction,
-    input::{DropZone, InputRoutingVerdict, PointerLease, PointerRoute, SlopDragLease},
+    input::{DropZone, PointerCapture, PointerLease, PointerRoute, SlopDragLease},
 };
 
 use super::{MountedTable, headers::resize_from_left, position, within};
@@ -215,10 +215,14 @@ impl MountedTable {
         event: &InputEvent,
         response: &mut InputResponse,
     ) -> bool {
-        let route = pointer_route(tree.interaction_root(self.root), event, response);
+        let route = PointerRoute::from_response(tree.interaction_root(self.root), event, response);
         if let Some(mut gesture) = self.gesture.take() {
             let lease = gesture.drag.pointer_lease();
             let active = gesture.drag.is_active();
+            if lease.is_stale_termination(tree, route) {
+                self.gesture = Some(gesture);
+                return false;
+            }
             let cancelled = lease.matches_cancel(route);
             if cancelled || !self.gesture_current(tree, &gesture) {
                 self.end_pointer_gesture(tree, gesture, active, false);
@@ -230,7 +234,8 @@ impl MountedTable {
                 && button == lease.button()
             {
                 if active {
-                    let commit = released_to_owner(tree, lease, route);
+                    let commit =
+                        released_to_owner(tree, lease, route, response.released_pointer_capture());
                     if commit {
                         gesture.point = point;
                         self.update_pointer_gesture(tree, &mut gesture);
@@ -641,11 +646,11 @@ impl MountedTable {
         event: &InputEvent,
         response: &mut InputResponse,
     ) -> bool {
-        let route = pointer_route(tree.interaction_root(self.root), event, response);
+        let route = PointerRoute::from_response(tree.interaction_root(self.root), event, response);
         if let Some(mut resize) = self.resize.take() {
             let lease = resize.lease;
             let owns_pointer = lease.matches_input(route) && !route.is_cleanup_only();
-            let cancelled = lease.matches_cancel(route);
+            let cancelled = lease.matches_cancel(route) && !lease.is_stale_termination(tree, route);
             let released = owns_pointer
                 && matches!(event, InputEvent::PointerUp { button, .. } if *button == lease.button());
             let live_column = self
@@ -673,7 +678,8 @@ impl MountedTable {
                 self.resize = Some(resize);
                 return movement;
             } else {
-                let commit = released && released_to_owner(tree, lease, route);
+                let commit = released
+                    && released_to_owner(tree, lease, route, response.released_pointer_capture());
                 if commit && let InputEvent::PointerUp { point, .. } = *event {
                     resize.update(tree, &mut self.table, self.root, point);
                     if !resize.dragged {
@@ -815,23 +821,13 @@ impl MountedTable {
     }
 }
 
-fn pointer_route<'a>(
-    surface: NodeId,
-    event: &'a InputEvent,
-    response: &InputResponse,
-) -> PointerRoute<'a> {
-    PointerRoute::new(surface, response.seat, response.pointer_device, event)
-        .with_target(response.target)
-        .with_composing(response.ime_owned)
-        .with_cleanup_only(
-            response.suppressed || response.verdict == InputRoutingVerdict::CleanupOnly,
-        )
-}
-
-// The public post-dispatch entry point receives the routed target after Core removes capture.
-fn released_to_owner(tree: &UiTree, lease: PointerLease, route: PointerRoute<'_>) -> bool {
-    !route.is_cleanup_only()
-        && route.target() == Some(lease.owner().node)
+fn released_to_owner(
+    tree: &UiTree,
+    lease: PointerLease,
+    route: PointerRoute<'_>,
+    capture_before: Option<PointerCapture>,
+) -> bool {
+    lease.accepts_release(route, capture_before, lease.owner().node)
         && tree
             .pointer_capture_for_device(lease.device(), lease.pointer())
             .is_none()

@@ -751,7 +751,7 @@ accessors! {
         let (y, height) = axis(rect.y, rect.height, clip.y, clip_y_upper);
         let x_visible = if width > 0.0 {
             true
-        } else if is_caret || rect.width <= 0.0 {
+        } else if is_caret {
             clip.width >= 0.0 && rect.x >= clip.x && rect.x <= clip_x_upper
         } else {
             false
@@ -907,5 +907,43 @@ mod tests {
         let tight = tree.ime_query(id, &mut cache).unwrap();
         assert!(!tight.clipped);
         assert!(tight.cursor_area.height > 0.0);
+    }
+
+    #[test]
+    fn ime_query_clips_a_marked_range_collapsed_by_transform() {
+        let (mut tree, id) = editor("");
+        tree.node_mut(id)
+            .unwrap()
+            .set_bounds(Rect::new(12.0, 18.0, 160.0, 28.0))
+            .unwrap();
+        assert!(preedit(&mut tree, id, "あ", None));
+        let mut cache = TextLayoutCache::new();
+        let visible = tree.ime_query(id, &mut cache).unwrap();
+        assert_eq!(
+            visible.marked_range_utf16,
+            Some(Utf16Range { start: 0, end: 1 })
+        );
+        assert!(!visible.clipped);
+        assert!(visible.cursor_area.width > 0.0 && visible.cursor_area.height > 0.0);
+
+        tree.node_mut(id)
+            .unwrap()
+            .set_transform(crate::Transform2d {
+                scale: [0.0, 1.0],
+                ..Default::default()
+            })
+            .unwrap();
+        let collapsed = tree.ime_query(id, &mut cache).unwrap();
+        assert_eq!(collapsed.marked_range_utf16, visible.marked_range_utf16);
+        assert!(collapsed.clipped);
+        assert_eq!(collapsed.cursor_area.width, 0.0);
+        assert_eq!(collapsed.cursor_area.height, 0.0);
+
+        assert!(tree.discard_text_preedit(id, id));
+        let caret = tree.ime_query(id, &mut cache).unwrap();
+        assert!(caret.marked_range_utf16.is_none());
+        assert!(!caret.clipped);
+        assert_eq!(caret.cursor_area.width, 0.0);
+        assert!(caret.cursor_area.height > 0.0);
     }
 }

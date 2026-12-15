@@ -624,6 +624,13 @@ records! {
         pub primary_paste: Option<NodeId>,
         /// A text editor requested standard clipboard I/O from the presenter.
         pub clipboard: Option<ClipboardRequest>,
+        pub(crate) released_capture: Option<ReleasedPointerCapture>,
+    }
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(crate) struct ReleasedPointerCapture {
+        spec: PointerCapture,
+        token: Option<TransactionId>,
+        gesture: Option<GestureId>,
     }
     #[derive(Clone, PartialEq, Copy, Eq)]
     /// Routes subsequent events from a pointer sequence to a specific node.
@@ -1800,6 +1807,11 @@ impl InputResponse {
     pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {
         edit(&mut self);
         self
+    }
+
+    /// The capture Core removed while routing this pointer release.
+    pub fn released_pointer_capture(&self) -> Option<PointerCapture> {
+        self.released_capture.map(|capture| capture.spec)
     }
 
     accessors! {

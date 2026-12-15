@@ -189,6 +189,19 @@ fn table_reorder_and_marquee_keep_the_starting_physical_pointer() {
         assert_eq!(table.column_drop_slot(), Some(&slot));
         assert!(table.take_column_order_change().is_none());
     }
+    let token = ui.tree.controller_capture_token_for_device(a, id).unwrap();
+    assert!(ui.tree.transfer_pointer_capture_for_device(a, id, node));
+    assert!(ui.tree.transfer_pointer_capture_for_device(a, id, name));
+    assert_ne!(
+        ui.tree.controller_capture_token_for_device(a, id),
+        Some(token)
+    );
+    assert!(send(&mut ui, table, a, up.at(id, end)));
+    assert!(table.take_column_order_change().is_none());
+    assert!(table.column_drop_slot().is_none());
+
+    assert!(!send(&mut ui, table, a, down.at(id, start)));
+    assert!(send(&mut ui, table, a, motion.at(id, end)));
     assert!(send(&mut ui, table, a, up.at(id, end)));
     assert!(table.take_column_order_change().is_some());
     assert!(table.column_drop_slot().is_none());
