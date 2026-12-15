@@ -53,6 +53,7 @@ pub struct ColorPickerSession<T = PathId> {
     previous: Option<ColorPicker>,
     saved_swatches: Vec<Color>,
     sampling: Option<(PointerLease, EyedropperRequest)>,
+    value_binding: Option<ValueBinding>,
 }
 
 #[derive(Debug)]
@@ -88,6 +89,7 @@ impl<T> Default for ColorPickerSession<T> {
             previous: None,
             saved_swatches: Vec::new(),
             sampling: None,
+            value_binding: None,
         }
     }
 }
@@ -202,12 +204,16 @@ impl<T> ColorPickerSession<T> {
             return Ok(false);
         };
         let controller = &active.controller;
+        let seat = tree.pointer_device_seat(device);
         if let InputEvent::PointerDown {
             id,
             button: PointerButton::Primary,
             point,
         } = *event
-            && let Some(request) = controller.eyedropper_request()
+            && let Some(sample) = controller.sample
+            && sample.seat == tree.seat_stamp(seat)
+            && sample.surface.node == surface
+            && sample.eligible(tree)
             && !tree.inspect_hit_test(surface, point).is_some_and(|hit| {
                 successors(Some(hit), |&node| tree.parent(node))
                     .any(|node| node == controller.parts.root)
@@ -217,12 +223,13 @@ impl<T> ColorPickerSession<T> {
                 .is_none()
             && let Some(target) = self.part(tree, mount, "close")
         {
-            let route = PointerRoute::new(surface, tree.pointer_device_seat(device), device, event);
+            let route = PointerRoute::new(surface, seat, device, event);
             if let Some(mut press) =
                 PointerLease::new_pointer_with_button(tree, route, target, PointerButton::Primary)
+                && press.seat_stamp() == sample.seat
                 && press.claim_pointer(tree, true)
             {
-                self.sampling = Some((press, request));
+                self.sampling = Some((press, sample.request));
             }
         }
         Ok(false)
@@ -246,7 +253,7 @@ impl<T> ColorPickerSession<T> {
         {
             return Ok(());
         }
-        if let Some((press, _)) = self.sampling {
+        if let Some((press, request)) = self.sampling {
             let route = PointerRoute::new(surface, response.seat, response.pointer_device, event)
                 .with_composing(
                     response.ime_owned
@@ -254,14 +261,19 @@ impl<T> ColorPickerSession<T> {
                         || matches!(event, InputEvent::KeyDown { repeat: true, .. }),
                 );
             if let InputEvent::PointerUp {
-                id,
                 button: PointerButton::Primary,
                 point,
+                ..
             } = *event
-                && press.contact() == (response.pointer_device, id)
+                && press.matches_input(route)
             {
                 let color = self.controller().and_then(|controller| {
                     (press.is_pointer_live(tree)
+                        && controller.sample.is_some_and(|sample| {
+                            sample.request == request
+                                && sample.seat == press.seat_stamp()
+                                && sample.eligible(tree)
+                        })
                         && !response.suppressed
                         && response.target == Some(press.owner().node)
                         && tree
@@ -279,10 +291,7 @@ impl<T> ColorPickerSession<T> {
                 || !press.has_capture(tree)
             {
                 self.finish_sampling(tree, store, None)?;
-            } else if event
-                .pointer_id()
-                .is_some_and(|id| press.contact() == (response.pointer_device, id))
-            {
+            } else if press.matches_input(route) {
                 response.consumed = true;
                 return Ok(());
             }
@@ -383,10 +392,21 @@ impl<T> ColorPickerSession<T> {
         };
         let controller = &mut active.controller;
         if let UiAction::Trigger {
-            action, payload, ..
+            source,
+            action,
+            payload,
+            tx,
+            ..
         } = &published.action
             && store.action_interner().resolve(*action) == Some(channel_action)
         {
+            if !controller.parts.live(tree, store)
+                || !(controller.parts.owns_channel_source(tree, mount, *source)
+                    || published.edit_phase() == Some(EditPhase::Cancel)
+                        && controller.owns_channel_cancel(*source, *tx))
+            {
+                return Ok(false);
+            }
             if let Some(channel) = payload
                 .as_ref()
                 .and_then(UiValue::as_object)
@@ -404,11 +424,9 @@ impl<T> ColorPickerSession<T> {
                     "exposure" => ColorNumber::Exposure,
                     _ => return Err(ColorSkinError::Channel(channel.to_owned())),
                 };
-                controller.handle_channel_edit(tree, store, mount, published, field)?;
-            } else {
-                controller.handle_studio_channel(tree, store, mount, published)?;
+                return controller.handle_channel_edit(tree, store, mount, published, field);
             }
-            return Ok(true);
+            return controller.handle_studio_channel(tree, store, mount, published);
         }
         controller.handle_action(tree, store, mount, &published.action)
     }
@@ -461,6 +479,7 @@ impl ColorPickerSession<ColorEditTarget> {
     }
 
     /// Cancels the draft and sampling lease, including when the popup has already unmounted.
+    /// Returns true when the picker retired and the inspector rows should be republished.
     pub fn close_inspector(
         &mut self,
         tree: &mut UiTree,
@@ -481,6 +500,7 @@ impl ColorPickerSession<ColorEditTarget> {
         true
     }
 
+    /// Retires a closed or stale picker and signals that the inspector rows need publication.
     pub fn retire_closed_inspector(
         &mut self,
         tree: &mut UiTree,
@@ -558,7 +578,10 @@ impl ColorPickerSession<PathId> {
         color: Color,
     ) -> Result<(), ColorSkinError> {
         self.retire_value(tree, store)?;
-        self.attach(tree, store, mount, popover, (path, color))
+        let binding = ValueBinding::read(store, path, color);
+        self.attach(tree, store, mount, popover, (path, binding.confirmed))?;
+        self.value_binding = Some(binding);
+        Ok(())
     }
 
     /// Cancels previews and detaches from the authored popover, preserving the palette.
@@ -574,7 +597,21 @@ impl ColorPickerSession<PathId> {
                 active.controller.retire_input(tree);
                 Ok(())
             };
-            let settled = apply_value_events(tree, store, &mut active);
+            let settled = self.value_binding.take().map_or(Ok(()), |mut binding| {
+                let result = binding.cancel_preview(store, active.target);
+                let color = bound_color(store, active.target).unwrap_or(binding.confirmed);
+                if color != active.controller.picker.linear() {
+                    result.and(
+                        active
+                            .controller
+                            .picker
+                            .replace_color(color)
+                            .map_err(Into::into),
+                    )
+                } else {
+                    result
+                }
+            });
             self.previous = Some(active.controller.detach(tree));
             closed.and(settled)?;
         }
@@ -588,9 +625,10 @@ impl ColorPickerSession<PathId> {
         store: &mut DataStore,
     ) -> Result<(), ColorSkinError> {
         if let Some(active) = &mut self.active
+            && let Some(binding) = &mut self.value_binding
             && active.belongs_to(tree, store)
         {
-            let result = apply_value_events(tree, store, active);
+            let result = apply_value_events(tree, store, active, binding);
             self.release_retired_sampling(tree);
             return result;
         }
@@ -633,27 +671,135 @@ impl ColorPickerSession<PathId> {
     }
 }
 
+#[derive(Debug)]
+struct ValueBinding {
+    confirmed: Color,
+    baseline_revision: Option<u64>,
+    preview: Option<ValuePreview>,
+}
+
+#[derive(Debug)]
+struct ValuePreview {
+    tx: TransactionId,
+    revision: u64,
+}
+
+impl ValueBinding {
+    fn read(store: &DataStore, path: PathId, fallback: Color) -> Self {
+        Self {
+            confirmed: bound_color(store, path).unwrap_or(fallback),
+            baseline_revision: store.revision(path),
+            preview: None,
+        }
+    }
+
+    fn owns_revision(&self, store: &DataStore, path: PathId) -> bool {
+        store.revision(path)
+            == self
+                .preview
+                .as_ref()
+                .map_or(self.baseline_revision, |preview| Some(preview.revision))
+    }
+
+    fn cancel_preview(
+        &mut self,
+        store: &mut DataStore,
+        path: PathId,
+    ) -> Result<(), ColorSkinError> {
+        if let Some(preview) = self.preview.take()
+            && store.revision(path) == Some(preview.revision)
+        {
+            write_bound_color(store, path, self.confirmed)?;
+            self.baseline_revision = store.revision(path);
+        }
+        Ok(())
+    }
+
+    fn refresh(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        active: &mut OpenPicker<PathId>,
+    ) -> Result<(), ColorSkinError> {
+        *self = Self::read(store, active.target, self.confirmed);
+        let result = active.controller.replace_color(tree, store, self.confirmed);
+        active.controller.events.clear();
+        result
+    }
+}
+
+fn bound_color(store: &DataStore, path: PathId) -> Option<Color> {
+    store.public_value(path).and_then(UiValue::as_color)
+}
+
+fn write_bound_color(
+    store: &mut DataStore,
+    path: PathId,
+    color: Color,
+) -> Result<Option<u64>, ColorSkinError> {
+    let changed = store.set(path, color.into());
+    if bound_color(store, path) != Some(color) {
+        return Err(ColorSkinError::ValueBinding);
+    }
+    if changed {
+        return store
+            .revision(path)
+            .map(Some)
+            .ok_or(ColorSkinError::ValueBinding);
+    }
+    Ok(None)
+}
+
 fn apply_value_events(
     tree: &mut UiTree,
     store: &mut DataStore,
     active: &mut OpenPicker<PathId>,
+    binding: &mut ValueBinding,
 ) -> Result<(), ColorSkinError> {
+    let path = active.target;
+    if !binding.owns_revision(store, path) {
+        let attempted_commit = active.controller.pending_commit.is_some();
+        binding.refresh(tree, store, active)?;
+        if attempted_commit {
+            return Err(ColorSkinError::ValueBinding);
+        }
+        return Ok(());
+    }
     let controller = &mut active.controller;
     let mut events = std::mem::take(&mut controller.events);
     let result = events.drain(..).try_for_each(|event| {
         if let ColorPickerEvent::Edit(edit) = event {
-            let color = if edit.phase == EditPhase::Cancel {
-                edit.before
-            } else {
-                edit.after
-            };
-            let _ = store.set(active.target, color.into());
-            if edit.phase == EditPhase::Commit {
-                controller.accept_edit(tree, store, edit.tx, color)?;
+            match edit.phase {
+                EditPhase::Begin => {}
+                EditPhase::Live => {
+                    if let Some(revision) = write_bound_color(store, path, edit.after)? {
+                        binding.preview = Some(ValuePreview {
+                            tx: edit.tx,
+                            revision,
+                        });
+                    }
+                }
+                EditPhase::Cancel => {
+                    if binding
+                        .preview
+                        .as_ref()
+                        .is_some_and(|preview| preview.tx == edit.tx)
+                    {
+                        binding.cancel_preview(store, path)?;
+                    }
+                }
+                EditPhase::Commit => {
+                    write_bound_color(store, path, edit.after)?;
+                    *binding = ValueBinding::read(store, path, edit.after);
+                    controller.accept_edit(tree, store, edit.tx, binding.confirmed)?;
+                }
             }
         }
         Ok(())
     });
     controller.events = events;
+    if result.is_err() {
+        return result.and(binding.refresh(tree, store, active));
+    }
     result
 }

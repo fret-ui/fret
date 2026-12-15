@@ -321,6 +321,15 @@ impl ColorPickerParts {
                 .any(|node| node == self.root)
     }
 
+    fn owns_channel_source(&self, tree: &UiTree, mount: &MountedBlueprint, source: NodeId) -> bool {
+        mount.tree_id() == self.tree
+            && mount.is_live_node(source)
+            && mount.is_live_node(self.root)
+            && (successors(Some(source), |&node| tree.parent(node)).any(|node| node == self.root)
+                || successors(Some(self.root), |&node| tree.parent(node))
+                    .any(|node| node == source))
+    }
+
     fn keys(&self, tree: &mut UiTree, enabled: bool) {
         for &(track, node) in &self.tracks {
             let keys = if enabled {
@@ -406,6 +415,8 @@ pub enum ColorSkinError {
     TextPort(&'static str),
     #[error("unknown color picker channel `{0}`")]
     Channel(String),
+    #[error("the bound store path did not accept the color picker write")]
+    ValueBinding,
     #[error(transparent)]
     Color(#[from] ColorValueError),
 }
@@ -473,10 +484,11 @@ pub struct ColorPickerController {
     action_floor: u64,
     sample: Option<SamplingSession>,
     gesture: Option<Gesture>,
-    channel: Option<(TransactionId, ColorNumber, WorkingColor)>,
+    channel: Option<ChannelGesture>,
     invalid: Option<TextPort>,
     pending_text_commits: Vec<PendingTextCommit>,
     pending_commit: Option<(TransactionId, OccupantId)>,
+    rejected_commit: Option<ColorEditKind>,
     events: Vec<ColorPickerEvent>,
 }
 
@@ -523,6 +535,14 @@ struct Gesture {
     node: NodeId,
     track: Track,
     tx: TransactionId,
+    before: WorkingColor,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ChannelGesture {
+    source: NodeId,
+    tx: TransactionId,
+    field: ColorNumber,
     before: WorkingColor,
 }
 
@@ -581,6 +601,7 @@ impl ColorPickerController {
             invalid: None,
             pending_text_commits: Vec::new(),
             pending_commit: None,
+            rejected_commit: None,
             events: Vec::new(),
         }
     }
@@ -649,7 +670,7 @@ impl ColorPickerController {
         let mut result = ColorSettlement::default();
         let mut events = std::mem::take(&mut self.events);
         for event in events.drain(..) {
-            let edit = match event {
+            let mut edit = match event {
                 ColorPickerEvent::Edit(edit) => edit,
                 ColorPickerEvent::EyedropperRequested(request)
                 | ColorPickerEvent::EyedropperCancelled(request) => ColorEdit {
@@ -668,6 +689,15 @@ impl ColorPickerController {
                     break;
                 }
             };
+            if let (
+                Some(ColorEditKind::Exposure {
+                    stops: rejected, ..
+                }),
+                ColorEditKind::Exposure { stops, .. },
+            ) = (self.rejected_commit, &mut edit.kind)
+            {
+                *stops += rejected;
+            }
             result.refresh = true;
             let receipt = controller.route_color_edit(target, tree, mount, edit, sink);
             let canonical = controller
@@ -676,18 +706,32 @@ impl ColorPickerController {
             match receipt {
                 Ok(Some(receipt)) => {
                     result.changed |= !receipt.applied.changes.is_empty();
-                    self.accept_edit(tree, store, edit.tx, canonical)?;
+                    if self.accept_edit(tree, store, edit.tx, canonical)? {
+                        result.issue = None;
+                    }
+                }
+                Ok(None) if edit.phase == EditPhase::Cancel => {
+                    self.rejected_commit = None;
+                    if self.picker.linear() != canonical {
+                        self.replace_color(tree, store, canonical)?;
+                    }
                 }
                 Ok(None)
-                    if edit.phase == EditPhase::Cancel && self.picker.linear() != canonical =>
+                    if edit.phase == EditPhase::Commit
+                        && self.pending_commit.is_some_and(|(tx, _)| tx == edit.tx) =>
                 {
-                    self.replace_color(tree, store, canonical)?
+                    self.replace_color(tree, store, canonical)?;
                 }
                 Ok(None) => {}
                 Err(issue) => {
                     result.issue = Some(issue);
-                    self.replace_color(tree, store, canonical)?;
-                    break;
+                    if controller.retains_rejected_color_edit(target, edit) {
+                        self.pending_commit.take_if(|(tx, _)| *tx == edit.tx);
+                        self.rejected_commit = Some(edit.kind);
+                    } else {
+                        self.replace_color(tree, store, canonical)?;
+                        break;
+                    }
                 }
             }
         }
@@ -870,8 +914,8 @@ impl ColorPickerController {
     }
 
     /// Synchronizes a routine document refresh without interrupting an in-flight edit.
-    /// Returns false while the picker owns a draft. Retry on the next refresh, or use
-    /// [`Self::replace_color`] to explicitly roll back a rejected transaction.
+    /// Returns false while the picker owns an active or rejected draft. Use
+    /// [`Self::replace_color`] to explicitly discard a draft.
     pub fn sync_confirmed_color(
         &mut self,
         tree: &mut UiTree,
@@ -882,6 +926,7 @@ impl ColorPickerController {
         validate_color(color)?;
         if self.is_previewing()
             || self.pending_commit.is_some()
+            || self.rejected_commit.is_some()
             || self.invalid.is_some()
             || !self.pending_text_commits.is_empty()
             || self
@@ -967,40 +1012,36 @@ impl ColorPickerController {
             return Ok(false);
         }
         let phase = published.edit_phase().unwrap_or(EditPhase::Commit);
-        if phase == EditPhase::Cancel && self.channel.is_some_and(|(owner, _, _)| owner == *tx) {
-            self.cancel_channel();
-            self.publish(tree, store)?;
-            return Ok(true);
+        if phase == EditPhase::Cancel {
+            if self.owns_channel_cancel(*source, *tx) {
+                self.cancel_channel();
+                self.publish(tree, store)?;
+                return Ok(true);
+            }
+            return Ok(false);
         }
-        let in_scope = successors(Some(*source), |&node| tree.parent(node))
-            .any(|node| node == self.parts.root)
-            || successors(Some(self.parts.root), |&node| tree.parent(node))
-                .any(|node| node == *source);
-        if !mount.is_live_node(*source) || !in_scope {
+        if !self.parts.owns_channel_source(tree, mount, *source) {
             return Ok(false);
         }
         let Some(args) = payload.as_object() else {
             return Ok(false);
         };
         let before = match self.channel {
-            Some((id, axis, start)) if id == *tx && axis == field => start,
-            None if matches!(
-                phase,
-                EditPhase::Begin | EditPhase::Live | EditPhase::Commit
-            ) =>
-            {
-                self.picker.working
-            }
+            Some(gesture) if gesture.tx == *tx && gesture.field == field => gesture.before,
+            None => self.picker.working,
             _ => return Ok(false),
         };
         let session = self.channel.is_some() || matches!(phase, EditPhase::Begin | EditPhase::Live);
         self.picker.working = before;
-        if phase == EditPhase::Begin {
-            self.channel = Some((*tx, field, before));
-        } else {
-            if phase == EditPhase::Live && self.channel.is_none() {
-                self.channel = Some((*tx, field, before));
-            }
+        if session && self.channel.is_none() {
+            self.channel = Some(ChannelGesture {
+                source: *source,
+                tx: *tx,
+                field,
+                before,
+            });
+        }
+        if phase != EditPhase::Begin {
             let value = match published.edit.as_ref().map(|e| &e.mode) {
                 Some(mode @ (EditMode::RelativeDelta(_) | EditMode::ScaleRatio(_))) => mode
                     .apply_to(&UiValue::F64(self.picker.number(field)))
@@ -1025,8 +1066,17 @@ impl ColorPickerController {
         Ok(true)
     }
 
+    /// A cancel can arrive after its source part unmounts.
+    fn owns_channel_cancel(&self, source: NodeId, tx: TransactionId) -> bool {
+        self.channel
+            .is_some_and(|gesture| gesture.tx == tx && gesture.source == source)
+    }
+
     fn cancel_channel(&mut self) {
-        if let Some((tx, field, before)) = self.channel.take() {
+        if let Some(ChannelGesture {
+            tx, field, before, ..
+        }) = self.channel.take()
+        {
             self.picker.working = before;
             self.edit(
                 Track::for_number(field).edit_kind(true, 0.),
@@ -1077,6 +1127,7 @@ impl ColorPickerController {
         self.picker.remember(canonical);
         self.publish_swatches(store)?;
         self.pending_commit = None;
+        self.rejected_commit = None;
         Ok(true)
     }
 
@@ -1607,7 +1658,9 @@ impl ColorPickerController {
         }
         self.queue_unchanged_alpha_commit(tree, store, surface, event, response);
         let was_sampling = self.sample.is_some();
-        let escape = cancel_seat == Some(SeatId::PRIMARY);
+        let escape = self
+            .sample
+            .is_some_and(|sample| cancel_seat == Some(sample.seat.seat));
         if escape || matches!(event, InputEvent::WindowFocus(false)) {
             self.cancel_sample();
             response.consumed |= escape && was_sampling;
@@ -1990,6 +2043,7 @@ impl ColorPickerController {
         self.cancel_text(tree);
         self.pending_text_commits.clear();
         self.pending_commit = None;
+        self.rejected_commit = None;
         self.action_floor = TransactionId::allocate().0;
     }
 

@@ -46,9 +46,12 @@ impl AxisTransform {
     }
 
     /// Shifts the screen coordinate of the domain origin, for example to a pane's center.
+    /// Non-finite coordinates leave the transform unchanged.
     #[must_use]
     pub fn with_screen_origin(mut self, screen: f64) -> Self {
-        self.screen_origin = screen;
+        if screen.is_finite() {
+            self.screen_origin = screen;
+        }
         self
     }
 
@@ -78,12 +81,21 @@ impl AxisTransform {
 
     /// Projects a domain coordinate to logical pixels.
     pub fn domain_to_screen(self, domain: f64) -> f64 {
-        self.screen_origin + self.orient((domain - self.origin) * self.zoom)
+        let offset = self.orient(domain - self.origin);
+        let screen = self.screen_origin + offset * self.zoom;
+        if screen.is_finite() || !domain.is_finite() {
+            screen
+        } else if offset.is_finite() {
+            offset.mul_add(self.zoom, self.screen_origin)
+        } else {
+            let half_offset = self.orient(domain * 0.5 - self.origin * 0.5);
+            half_offset.mul_add(self.zoom, self.screen_origin * 0.5) * 2.0
+        }
     }
 
     /// Projects a logical pixel coordinate to the domain.
     pub fn screen_to_domain(self, screen: f64) -> f64 {
-        self.origin + self.domain_delta(screen - self.screen_origin)
+        self.shift_origin(screen, self.screen_origin, self.zoom, 1.0)
     }
 
     /// Converts a logical pixel displacement to a signed domain displacement.
@@ -93,25 +105,43 @@ impl AxisTransform {
 
     /// Moves content by a signed displacement in logical pixels.
     pub fn pan_by(&mut self, pixels: f64) -> bool {
-        pixels.is_finite() && self.set_view(self.origin - self.domain_delta(pixels), self.zoom)
+        pixels.is_finite()
+            && self.set_view(self.shift_origin(-pixels, 0.0, self.zoom, 1.0), self.zoom)
     }
 
     /// Keeps the domain coordinate at `screen` fixed, subject to the pan limit.
     pub fn zoom_at(&mut self, screen: f64, factor: f64) -> bool {
-        let offset = self.orient(screen - self.screen_origin);
-        if !offset.is_finite() || !factor.is_finite() || factor <= 0.0 {
+        if !screen.is_finite() || !factor.is_finite() || factor <= 0.0 {
             return false;
         }
         let zoom = (self.zoom * factor).clamp(self.min_zoom, self.max_zoom);
         if zoom == self.zoom {
             return true;
         }
-        let delta = if zoom > self.zoom {
-            offset / self.zoom * (1.0 - self.zoom / zoom)
+        let (divisor, gain) = if zoom > self.zoom {
+            (self.zoom, 1.0 - self.zoom / zoom)
         } else {
-            offset / zoom * (zoom / self.zoom - 1.0)
+            (zoom, zoom / self.zoom - 1.0)
         };
-        self.set_view(self.origin + delta, zoom)
+        self.set_view(
+            self.shift_origin(screen, self.screen_origin, divisor, gain),
+            zoom,
+        )
+    }
+
+    fn shift_origin(self, screen: f64, from: f64, zoom: f64, gain: f64) -> f64 {
+        let offset = self.orient(screen - from);
+        let delta = offset / zoom;
+        if delta.is_finite() || !screen.is_finite() {
+            self.origin + delta * gain
+        } else {
+            let half_offset = if offset.is_finite() {
+                offset * 0.5
+            } else {
+                self.orient(screen * 0.5 - from * 0.5)
+            };
+            (self.origin * 0.5 + half_offset * gain / zoom) * 2.0
+        }
     }
 
     /// Fits an increasing domain range inside the specified screen interval, including both
@@ -210,9 +240,14 @@ impl AxisTransform {
     ) -> AxisTicks {
         let width = screen.end - screen.start;
         let limit = limit.min(MAX_GRID_LINES);
-        let desired = min_pixels.max(width / limit.saturating_sub(2).max(1) as f64);
-        let step = nice_step((desired / self.zoom * units_per_domain).max(min_step));
-        let start = self.screen_to_domain(screen.start) / (step / units_per_domain);
+        let leading = self.screen_to_domain(screen.start);
+        let trailing = self.screen_to_domain(screen.end);
+        let desired = min_pixels
+            .max(width / limit.saturating_sub(2).max(1) as f64)
+            .max(coordinate_spacing(screen.start, screen.end));
+        let domain_step = (desired / self.zoom).max(coordinate_spacing(leading, trailing));
+        let step = nice_step((domain_step * units_per_domain).max(min_step));
+        let start = leading / (step / units_per_domain);
         let mut first = if self.reversed {
             start.ceil()
         } else {
@@ -236,6 +271,7 @@ impl AxisTransform {
             units_per_domain,
             first,
             offsets: 0..if valid { limit } else { 0 },
+            previous: None,
         }
     }
 
@@ -278,6 +314,7 @@ pub struct AxisTicks {
     units_per_domain: f64,
     first: f64,
     offsets: Range<usize>,
+    previous: Option<AxisTick>,
 }
 
 impl AxisTicks {
@@ -305,14 +342,21 @@ impl Iterator for AxisTicks {
                 self.offsets = 0..0;
                 return None;
             }
-            if screen >= self.screen.start {
-                return Some(AxisTick {
+            if screen >= self.screen.start
+                && self.previous.is_none_or(|previous| {
+                    screen > previous.screen
+                        && self.axis.orient(domain) > self.axis.orient(previous.domain)
+                })
+            {
+                let tick = AxisTick {
                     domain,
                     screen,
                     units,
                     major: (self.minor_step() * MAJOR_EVERY).is_finite()
                         && index.rem_euclid(MAJOR_EVERY) == 0.0,
-                });
+                };
+                self.previous = Some(tick);
+                return Some(tick);
             }
         }
         None
@@ -863,6 +907,15 @@ fn valid_rect(rect: Rect) -> bool {
 
 fn normalize_zero(value: f64) -> f64 {
     if value == 0.0 { 0.0 } else { value }
+}
+
+fn coordinate_spacing(start: f64, end: f64) -> f64 {
+    let edge = start.abs().max(end.abs()).min(f64::MAX);
+    if edge == f64::MAX {
+        edge - edge.next_down()
+    } else {
+        edge.next_up() - edge
+    }
 }
 
 fn nice_step(desired: f64) -> f64 {

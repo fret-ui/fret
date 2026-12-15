@@ -588,6 +588,22 @@ impl InspectorController {
         });
     }
 
+    pub(crate) fn retains_rejected_color_edit(
+        &self,
+        target: &ColorEditTarget,
+        edit: ColorEdit,
+    ) -> bool {
+        let channel = matches!(edit.kind, ColorEditKind::Alpha { .. }).then_some(VectorChannel::W);
+        self.drafts
+            .get(&(target.path.clone(), channel))
+            .is_some_and(|draft| {
+                draft.draft.issue.is_some()
+                    && draft
+                        .origin
+                        .is_some_and(|origin| origin.tx == edit.tx && target.owns(origin))
+            })
+    }
+
     /// Previews locally, then submits one edit against the baseline captured on Begin.
     /// A session completion without its matching Begin never writes to the document.
     pub fn route_color_edit(
@@ -663,21 +679,23 @@ impl InspectorController {
             tx: proposal.tx,
         };
         let result = match (session, proposal.phase) {
-            (false, EditPhase::Commit) if active.is_none() => {
-                if matches!(proposal.mode, EditMode::RelativeDelta(_)) {
-                    self.route_field_edit(
-                        address,
-                        source,
-                        &CoreEditProposal {
-                            phase: EditPhase::Begin,
-                            ..proposal.clone()
-                        },
-                        sink,
-                    )?;
-                }
-                self.route_field_edit_with_channels(address, source, proposal, rgb_only, sink)
+            (false, EditPhase::Commit)
+                if active.is_none() && matches!(proposal.mode, EditMode::RelativeDelta(_)) =>
+            {
+                self.route_field_edit(
+                    address,
+                    source,
+                    &CoreEditProposal {
+                        phase: EditPhase::Begin,
+                        ..proposal.clone()
+                    },
+                    sink,
+                )
+                .and_then(|_| {
+                    self.route_field_edit_with_channels(address, source, proposal, rgb_only, sink)
+                })
             }
-            (true, EditPhase::Begin) if active.is_none() => {
+            (false, EditPhase::Commit) | (true, EditPhase::Begin) if active.is_none() => {
                 self.route_field_edit_with_channels(address, source, proposal, rgb_only, sink)
             }
             (true, _)
@@ -690,8 +708,20 @@ impl InspectorController {
             }
             _ => return Ok(None),
         };
-        if result.is_err() {
-            self.drafts.remove(&key);
+        if let Err(issue) = &result {
+            if matches!(
+                issue.code.as_str(),
+                "edit.conflict"
+                    | "target.unavailable"
+                    | "field.unavailable"
+                    | "field.read_only"
+                    | "field.channel"
+                    | "edit.rollback_failed"
+            ) {
+                self.drafts.remove(&key);
+            } else if let Some(draft) = self.drafts.get_mut(&key) {
+                draft.origin = Some(owner);
+            }
         }
         result
     }
@@ -1442,7 +1472,7 @@ fn fuzzy_matches(haystack: &str, query_lower: &str) -> bool {
 
 /// Applies relative exposure (`RelativeDelta` in EV stops) or linear scale (`ScaleRatio`)
 /// to a linear RGBA color while preserving alpha.
-fn apply_color_exposure(mode: &EditMode, value: &UiValue) -> Option<UiValue> {
+pub(crate) fn apply_color_exposure(mode: &EditMode, value: &UiValue) -> Option<UiValue> {
     let color = value.as_color()?;
     let gain = match *mode {
         EditMode::RelativeDelta(ev) if ev.is_finite() => 2.0_f64.powf(ev.clamp(-24.0, 24.0)) as f32,

@@ -15,7 +15,7 @@ use fret_data::{
 use fret_host::session::HostedSurface;
 use fret_inspector::{
     ColorEditTarget, ColorPickerSession, InspectorAction, InspectorController, InspectorParts,
-    InspectorPin, InspectorSession, TargetId,
+    InspectorPin, InspectorSession, InspectorSkinError, TargetId,
     asset::ASSET_PICKER_TAG,
     color::{ColorPickerParts, ColorPickerPopover},
 };
@@ -138,9 +138,24 @@ impl WorkbenchInspector {
         Ok(())
     }
 
-    pub fn retire_closed_color(&mut self, tree: &mut UiTree, store: &mut DataStore) {
-        self.color
+    pub fn retire_closed_color(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+    ) -> std::result::Result<bool, BlueprintError> {
+        let retired = self
+            .color
             .retire_closed_inspector(tree, store, &mut self.session);
+        if retired {
+            self.session
+                .publish(tree, store)
+                .map_err(|error| match error {
+                    InspectorSkinError::Blueprint(error) => error,
+                    error => BlueprintError::new(Default::default(), error.to_string()),
+                })?;
+            tree.request_anim_frame(tree.interaction_root(self.session.mount().root()));
+        }
+        Ok(retired)
     }
 
     pub fn capture_color_text_commits(&mut self, tree: &UiTree, store: &DataStore) {
@@ -157,7 +172,8 @@ impl WorkbenchInspector {
         let previous = controller.targets().to_vec();
         controller.set_selection(DOCUMENT, selected.iter().copied());
         if previous != controller.targets() {
-            self.cancel_color(ui)?;
+            self.color
+                .close_inspector(&mut ui.tree, &mut ui.store, &mut self.session);
             self.feedback(ui, "");
         }
         self.refresh(ui, document)
@@ -187,7 +203,8 @@ impl WorkbenchInspector {
             .color
             .close_inspector(&mut ui.tree, &mut ui.store, &mut self.session)
         {
-            self.flush(ui)?;
+            self.session.publish(&mut ui.tree, &mut ui.store)?;
+            self.flush_mount(ui)?;
         }
         Ok(())
     }
@@ -198,7 +215,7 @@ impl WorkbenchInspector {
         device: InputDeviceId,
         event: &InputEvent,
     ) -> Result<Option<InputResponse>> {
-        self.retire_closed_color(&mut ui.tree, &mut ui.store);
+        self.retire_closed_color(&mut ui.tree, &mut ui.store)?;
         let consumed = self.color.pre_dispatch(
             &mut ui.tree,
             &mut ui.store,
@@ -227,7 +244,7 @@ impl WorkbenchInspector {
         event: &InputEvent,
         response: &mut InputResponse,
     ) -> Result<()> {
-        self.retire_closed_color(&mut ui.tree, &mut ui.store);
+        self.retire_closed_color(&mut ui.tree, &mut ui.store)?;
         self.session
             .sync_relative_draft(&mut ui.tree, &ui.controls, event, response)?;
         let surface = ui.root;
@@ -302,7 +319,8 @@ impl WorkbenchInspector {
     }
 
     fn toggle_pin(&mut self, ui: &mut HostedSurface, document: &Document) -> Result<()> {
-        self.cancel_color(ui)?;
+        self.color
+            .close_inspector(&mut ui.tree, &mut ui.store, &mut self.session);
         let controller = self.session.controller_mut();
         match controller.pin() {
             InspectorPin::FollowSelection => {
@@ -318,11 +336,19 @@ impl WorkbenchInspector {
 
     fn flush(&mut self, ui: &mut HostedSurface) -> Result<()> {
         // Retire a tree-closed popover before the mount can reapply its open binding.
-        self.retire_closed_color(&mut ui.tree, &mut ui.store);
+        self.retire_closed_color(&mut ui.tree, &mut ui.store)?;
         self.flush_mount(ui)
     }
 
     fn flush_mount(&mut self, ui: &mut HostedSurface) -> Result<()> {
+        self.flush_controls(ui)?;
+        if self.retire_closed_color(&mut ui.tree, &mut ui.store)? {
+            self.flush_controls(ui)?;
+        }
+        Ok(())
+    }
+
+    fn flush_controls(&mut self, ui: &mut HostedSurface) -> Result<()> {
         ui.controls.flush_with_mount_deltas(
             &mut ui.tree,
             &mut ui.store,
@@ -339,7 +365,6 @@ impl WorkbenchInspector {
                 }
             },
         )?;
-        self.retire_closed_color(&mut ui.tree, &mut ui.store);
         Ok(())
     }
 
@@ -444,11 +469,8 @@ impl WorkbenchInspector {
         ui: &mut HostedSurface,
         document: &mut Document,
     ) -> Result<bool> {
-        if self
-            .color
-            .retire_closed_inspector(&mut ui.tree, &mut ui.store, &mut self.session)
-        {
-            self.flush(ui)?;
+        if self.retire_closed_color(&mut ui.tree, &mut ui.store)? {
+            self.flush_mount(ui)?;
         }
         let settled_text =
             self.color
@@ -466,15 +488,16 @@ impl WorkbenchInspector {
             self.feedback(ui, "");
         }
         if result.closed {
-            self.cancel_color(ui)?;
+            self.color
+                .close_inspector(&mut ui.tree, &mut ui.store, &mut self.session);
         }
         if result.changed {
             self.refresh(ui, document)?;
         } else if result.refresh || result.closed {
             self.session.publish(&mut ui.tree, &mut ui.store)?;
-            self.retire_closed_color(&mut ui.tree, &mut ui.store);
+            self.retire_closed_color(&mut ui.tree, &mut ui.store)?;
         }
-        if settled_text {
+        if settled_text || result.closed {
             self.flush(ui)?;
         }
         Ok(result.changed)
@@ -604,6 +627,140 @@ mod tests {
             bounds.x + bounds.width * 0.5,
             bounds.y + bounds.height * 0.5,
         ]
+    }
+
+    fn published_tint(store: &DataStore) -> Color {
+        let rows = store.find_path("editor.inspector_rows").unwrap();
+        let row = store
+            .get(rows)
+            .and_then(UiValue::as_list)
+            .unwrap()
+            .iter()
+            .filter_map(UiValue::as_object)
+            .find(|row| row["role"].as_str() == Some("field") && row["path"].as_str() == Some(TINT))
+            .unwrap();
+        row.get("color_value")
+            .and_then(UiValue::as_color)
+            .expect("published tint swatch")
+    }
+
+    #[test]
+    fn exposure_live_cancel_and_commit_project_the_tint_swatch() -> Result<()> {
+        let (mut ui, mut inspector, mut document) = opened();
+        let baseline = document.targets.objects[0].tint;
+        let track = inspector
+            .color
+            .part(&ui.tree, inspector.session.mount(), "exposure_track")
+            .unwrap();
+        let bounds = ui.tree.visual_bounds(track).unwrap();
+        let start = center(&ui.tree, track);
+        let end = [start[0] + bounds.width * 0.2, start[1]];
+        let id = PointerId::Mouse;
+        let button = PointerButton::Primary;
+
+        assert_eq!(published_tint(&ui.store), baseline);
+        for commit in [false, true] {
+            assert!(
+                pointer(
+                    &mut ui,
+                    &mut inspector,
+                    InputEvent::PointerDown {
+                        id,
+                        button,
+                        point: start
+                    }
+                )
+                .consumed
+            );
+            assert!(!inspector.drain_actions(&mut ui, &mut document, [])?.0);
+            assert!(
+                pointer(
+                    &mut ui,
+                    &mut inspector,
+                    InputEvent::PointerMove {
+                        id,
+                        point: end,
+                        delta: [end[0] - start[0], 0.0],
+                    }
+                )
+                .consumed
+            );
+            assert!(!inspector.drain_actions(&mut ui, &mut document, [])?.0);
+            let preview = published_tint(&ui.store);
+            let picker = inspector.color.controller().unwrap().picker().linear();
+            assert_ne!(preview, baseline);
+            assert_eq!(preview.a, baseline.a);
+            for (actual, expected) in preview.to_array().into_iter().zip(picker.to_array()) {
+                assert!((actual - expected).abs() < 1e-5, "{actual} vs {expected}");
+            }
+            assert_eq!(document.targets.objects[0].tint, baseline);
+            let terminal = if commit {
+                InputEvent::PointerUp {
+                    id,
+                    button,
+                    point: end,
+                }
+            } else {
+                InputEvent::PointerCancel { id }
+            };
+            pointer(&mut ui, &mut inspector, terminal);
+            assert_eq!(
+                inspector.drain_actions(&mut ui, &mut document, [])?.0,
+                commit
+            );
+            let expected = if commit { preview } else { baseline };
+            assert_eq!(published_tint(&ui.store), expected);
+            assert_eq!(document.targets.objects[0].tint, expected);
+            assert!(inspector.session.controller().draft(TINT, None).is_none());
+        }
+        assert_eq!(document.history.undo_len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn closing_or_unmounting_a_preview_republishes_the_tint_swatch() -> Result<()> {
+        for dismissal in ["cancel", "close layer", "unmount"] {
+            let (mut ui, mut inspector, mut document) = opened();
+            let baseline = document.targets.objects[0].tint;
+            let panel = inspector.color.popover().unwrap().panel();
+            let plane = inspector
+                .color
+                .part(&ui.tree, inspector.session.mount(), "plane")
+                .unwrap();
+            let point = center(&ui.tree, plane);
+            assert!(
+                pointer(
+                    &mut ui,
+                    &mut inspector,
+                    InputEvent::PointerDown {
+                        id: PointerId::Mouse,
+                        button: PointerButton::Primary,
+                        point,
+                    }
+                )
+                .consumed
+            );
+            assert!(!inspector.drain_actions(&mut ui, &mut document, [])?.0);
+            assert_ne!(published_tint(&ui.store), baseline);
+            match dismissal {
+                "cancel" => inspector.cancel_color(&mut ui)?,
+                "close layer" => {
+                    assert!(ui.tree.close_layer(panel));
+                    inspector.flush(&mut ui)?;
+                }
+                "unmount" => {
+                    assert!(ui.tree.remove_subtree(panel));
+                    assert!(!inspector.drain_actions(&mut ui, &mut document, [])?.0);
+                }
+                _ => unreachable!(),
+            }
+            assert_eq!(published_tint(&ui.store), baseline, "{dismissal}");
+            assert!(inspector.color.popover().is_none());
+            assert!(inspector.session.controller().draft(TINT, None).is_none());
+            assert_eq!(document.targets.objects[0].tint, baseline);
+            assert_eq!(document.history.undo_len(), 0);
+        }
+        Ok(())
     }
 
     #[test]

@@ -220,3 +220,66 @@ fn axis_transform_zooms_and_labels_a_reversed_axis_in_screen_order() {
         .collect();
     assert_eq!(major, ["5", "0", "-5"]);
 }
+
+#[test]
+fn axis_transform_recovers_finite_coordinates_after_intermediate_overflow() {
+    use fret_canvas::AxisTransform;
+
+    let mut axis = AxisTransform::new(-1e308, 1e-306, 1e-307..=1e-305).unwrap();
+    assert!((axis.domain_to_screen(1e308) - 200.0).abs() < 1e-12);
+    assert!((axis.screen_to_domain(200.0) / 1e308 - 1.0).abs() < 1e-14);
+    assert!(axis.zoom_at(200.0, 1.25));
+    assert!((axis.domain_to_screen(1e308) - 200.0).abs() < 1e-12);
+
+    let axis = AxisTransform::new(0.0, 4.0, 4.0..=4.0)
+        .unwrap()
+        .reversed()
+        .with_screen_origin(1e308);
+    assert_eq!(axis.domain_to_screen(5e307), -1e308);
+    assert_eq!(axis.screen_to_domain(-1e308), 5e307);
+
+    let axis = AxisTransform::new(-1e308, 1e-306, 1e-306..=1e-306)
+        .unwrap()
+        .with_screen_origin(f64::MAX);
+    assert_eq!(axis.domain_to_screen(1e308), f64::MAX);
+}
+
+#[test]
+fn axis_transform_keeps_its_screen_origin_when_given_a_non_finite_origin() {
+    use fret_canvas::AxisTransform;
+
+    let axis = AxisTransform::new(4.0, 2.0, 1.0..=4.0)
+        .unwrap()
+        .with_screen_origin(10.0);
+    for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(axis.with_screen_origin(invalid), axis);
+    }
+}
+
+#[test]
+fn axis_ticks_stay_strictly_ordered_near_domain_and_screen_precision_limits() {
+    use fret_canvas::AxisTransform;
+
+    let origin: f64 = 281_474_976_710_656.0;
+    let axis = AxisTransform::new(origin, 1.0, 1.0..=1.0).unwrap();
+    for (axis, direction) in [(axis, 1.0), (axis.reversed(), -1.0)] {
+        for screen_origin in [0.0, origin] {
+            let range = screen_origin - 1.0..screen_origin + 1.0;
+            let ticks = axis
+                .with_screen_origin(screen_origin)
+                .nice_ticks(range.clone(), 0.05, 128);
+            assert!(ticks.minor_step() >= origin.next_up() - origin);
+            let ticks: Vec<_> = ticks.collect();
+            assert!(ticks.len() >= 10);
+            assert!(
+                ticks
+                    .iter()
+                    .all(|tick| (range.start..=range.end).contains(&tick.screen))
+            );
+            assert!(ticks.windows(2).all(|pair| {
+                pair[0].screen < pair[1].screen
+                    && direction * pair[0].domain < direction * pair[1].domain
+            }));
+        }
+    }
+}

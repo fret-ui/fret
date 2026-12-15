@@ -25,7 +25,7 @@ pub use fret_driver::surface;
 pub use surface::DisplayColor;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use app_host::{ActionContext, AppHost};
+pub use app_host::{ActionCommands, ActionContext, ActionContextParts, AppHost};
 #[cfg(all(
     target_arch = "wasm32",
     any(feature = "backend-cpu", feature = "backend-wgpu")

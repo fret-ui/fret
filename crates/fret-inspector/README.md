@@ -47,6 +47,9 @@ Use `pre_dispatch` and supply a pixel sampler to `handle_input` when the skin en
 sampling. Capture text commits before frame publication and settle them with the picker events.
 Use `sync_inspector` after a reflected value changes externally so the picker can retain any active
 draft. Retiring a picker cancels its active preview and keeps its palette for the next opening.
+Value-bound sessions restore a preview baseline while they still own the path revision. An
+external write replaces the draft. A value commit records a Recent swatch after Store readback
+confirms the color.
 
 - The component declares `state query: String = ""`. Use
   `text_input(value <=> query using .change) as part filter` for its filter field.
@@ -97,8 +100,11 @@ Route asset picker or drag assignments through `InspectorController::assign_asse
 edits through `InspectorController::route_color_edit` or the application's own color sink.
 After a successful Commit, call `ColorPickerController::accept_edit` with the edit's transaction ID
 and the canonical color of the displayed target. Read back that target for no-op receipts and
-multi-selection edits with per-target values. This acceptance records the Recent swatch. After
-rejection, call `ColorPickerController::replace_color` with the authoritative value to restore
-the picker. `commit_curve` and `commit_gradient` submit one edit per completed canvas gesture.
+multi-selection edits with per-target values. This acceptance records the Recent swatch.
+`ColorPickerSession::settle_inspector` keeps the working color and the row's draft and diagnostics
+after a validation rejection so the user can correct the color and retry. A stale target or edit
+conflict retires the draft and restores the authoritative color. Hosts that settle picker events
+themselves can use `ColorPickerController::replace_color` to discard a stale draft.
+`commit_curve` and `commit_gradient` submit one edit per completed canvas gesture.
 The host supplies a codec for its reflected curve and ramp representation. The field widget
 registry maps kinds and custom tags to the skin's `widget` port.

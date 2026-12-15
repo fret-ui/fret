@@ -972,7 +972,10 @@ fn display_value(value: &Consensus<UiValue>, draft: Option<&FieldDraft>) -> UiVa
         (
             Consensus::Same(value),
             Some(mode @ (EditMode::RelativeDelta(_) | EditMode::ScaleRatio(_))),
-        ) => mode.apply_to(value).unwrap_or(UiValue::Null),
+        ) => mode
+            .apply_to(value)
+            .or_else(|| crate::inspector::apply_color_exposure(mode, value))
+            .unwrap_or(UiValue::Null),
         (Consensus::Same(value), None) => value.clone(),
         _ => UiValue::Null,
     }
