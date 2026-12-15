@@ -17,6 +17,9 @@ const MAX_CELLS: usize = COLUMNS * MAX_WEEKS_PER_MONTH;
 /// A day view can display up to one year of consecutive months.
 pub const MAX_VISIBLE_MONTHS: usize = 12;
 const MAX_FOCUS_STEPS: usize = 366;
+// Page availability also runs during projection. Bound searches even for an opaque
+// predicate that rejects every date and supplies no civil bounds.
+const MAX_PAGE_PROBES: usize = 24;
 const SECONDS_PER_DAY: u64 = 86_400;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -323,7 +326,7 @@ impl MonthGrid {
         self.cells().as_chunks::<COLUMNS>().0.iter()
     }
 
-    /// The focused date if its cell is in this grid and can be activated.
+    /// The focused date if visible and enabled, including a pending range start.
     pub fn active_date(&self) -> Option<Date> {
         self.cells()
             .iter()
@@ -480,10 +483,13 @@ impl CalendarState {
         }
         if let CalendarSelection::RangePending(anchor) = self.selection {
             for cell in visible.iter_mut().flatten() {
-                cell.is_disabled |= !self
-                    .options
-                    .constraint
-                    .allows_span(DateRange::new(anchor, cell.date));
+                // The selected start remains the focus owner even when a zero-night
+                // range is invalid. Activation still goes through allows_endpoint.
+                cell.is_disabled |= !cell.is_range_start
+                    && !self
+                        .options
+                        .constraint
+                        .allows_span(DateRange::new(anchor, cell.date));
             }
         }
         MonthGrid {
@@ -698,9 +704,10 @@ impl CalendarState {
         if self.view != CalendarView::Day || months == 0 {
             return CalendarKeyAction::Unchanged;
         }
-        let Some(month) = self.shifted_viewport(months) else {
-            return CalendarKeyAction::Unchanged;
-        };
+        self.apply_page(months)
+    }
+
+    fn day_page_focus(&self, month: Date, months: i32) -> Option<Date> {
         // Shift the day before clamping the viewport so a year jump past a bound
         // lands on the bound itself, even when its month has earlier valid days.
         let date = add_months(self.focus_month(), self.focused.day(), months)
@@ -711,17 +718,14 @@ impl CalendarState {
             && self.date_on_page(self.focused, month)
             && self.allows_endpoint(self.focused)
         {
-            return self.move_focus(self.focused, month);
+            return Some(self.focused);
         }
         let date = self.options.constraint.bound_date(date);
-        let target = self.enabled_in_month(date, direction).or_else(|| {
+        self.enabled_in_month(date, direction).or_else(|| {
             if self.date_on_page(self.focused, month) && self.allows_endpoint(self.focused) {
                 return Some(self.focused);
             }
             self.enabled_on_day_page(month, direction)
-        });
-        target.map_or(CalendarKeyAction::Unchanged, |target| {
-            self.move_focus(target, month)
         })
     }
 
@@ -837,14 +841,14 @@ impl CalendarState {
         if start > end {
             return None;
         }
-        if let Some(preferred) = preferred
-            .filter(|date| (start..=end).contains(date) && self.options.constraint.allows(*date))
+        if let Some(preferred) =
+            preferred.filter(|date| (start..=end).contains(date) && self.allows_endpoint(*date))
         {
             return Some(preferred);
         }
         successors(Some(start), |date| date.tomorrow().ok())
             .take_while(|date| *date <= end)
-            .find(|date| self.options.constraint.allows(*date))
+            .find(|date| self.allows_endpoint(*date))
     }
 
     pub fn click_period(&mut self, date: Date) -> CalendarKeyAction {
@@ -867,25 +871,46 @@ impl CalendarState {
     /// Previous/Next navigation for the active grid. A larger step advances one year in day view.
     pub fn navigate_page(&mut self, forward: bool, larger: bool) -> CalendarKeyAction {
         let step = self.page_step(larger) * if forward { 1 } else { -1 };
-        if self.view == CalendarView::Day {
-            return self.navigate_months(step);
-        }
-        let Some(target) = self.period_page_target(step) else {
-            return CalendarKeyAction::Unchanged;
-        };
-        self.enabled_on_period_page(target)
-            .map_or(CalendarKeyAction::Unchanged, |date| {
-                self.move_focus(date, self.month)
-            })
+        self.apply_page(step)
     }
 
     pub fn can_navigate_page(&self, forward: bool, larger: bool) -> bool {
         let step = self.page_step(larger) * if forward { 1 } else { -1 };
-        if self.view == CalendarView::Day {
-            self.shifted_viewport(step).is_some()
-        } else {
-            self.period_page_target(step).is_some()
+        self.resolve_page(step).is_some()
+    }
+
+    fn apply_page(&mut self, step: i32) -> CalendarKeyAction {
+        let Some((date, month)) = self.resolve_page(step) else {
+            return CalendarKeyAction::Unchanged;
+        };
+        self.move_focus(date, month)
+    }
+
+    fn resolve_page(&self, mut step: i32) -> Option<(Date, Date)> {
+        let stride = self.page_step(false) * step.signum();
+        let mut previous = None;
+        for _ in 0..MAX_PAGE_PROBES {
+            let day_view = self.view == CalendarView::Day;
+            let target = if day_view {
+                self.shifted_viewport(step)?
+            } else {
+                self.period_page_target(step)?
+            };
+            // Clamping to the same boundary twice exhausts this direction.
+            if previous == Some(target) {
+                break;
+            }
+            previous = Some(target);
+            if day_view {
+                if let Some(date) = self.day_page_focus(target, step) {
+                    return Some((date, target));
+                }
+            } else if let Some(date) = self.enabled_on_period_page(target) {
+                return Some((date, self.month));
+            }
+            step = step.checked_add(stride)?;
         }
+        None
     }
 
     fn period_page_target(&self, step: i32) -> Option<Date> {

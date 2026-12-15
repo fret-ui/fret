@@ -179,7 +179,7 @@ impl DateTimePickerState {
         let mut update = PickerUpdate::ignored();
         update.handled = self.edit.cancel(&mut update)
             || self.date.has_pending_digits()
-            || self.time.has_pending_digits();
+            || self.time.has_pending_input();
         self.restore();
         update
     }
