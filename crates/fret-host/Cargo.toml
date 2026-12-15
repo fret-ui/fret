@@ -55,6 +55,7 @@ test = true
 [[example]]
 name = "table_showcase"
 required-features = ["backend-wgpu"]
+test = true
 
 [[test]]
 name = "phantom_hud"

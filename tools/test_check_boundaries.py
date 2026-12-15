@@ -1278,6 +1278,49 @@ class BoundaryReportTests(unittest.TestCase):
         self.assertTrue(any("crates/fret-loader/src/old.rs:1:" in e for e in bad))
         self.assertTrue(any("docs/note.md:1:" in e for e in bad))
 
+    def test_official_library_externs_rejects_reusable_modules_and_allows_galleries(self):
+        clean: list[str] = []
+        check_boundaries.check_official_library_externs(
+            clean,
+            {
+                check_boundaries.ROOT / "registries/fret-ui-app/src/components/button.fret": (
+                    "@fret(1)\n"
+                    "// extern readonly ignored_comment: String = \"a.b\"\n"
+                    "/* extern readonly ignored_block: String = \"a.b\" */\n"
+                    "export component Button(label: String = \"extern\") {}\n"
+                ),
+                check_boundaries.ROOT / "registries/fret-ui-app/src/gallery.fret": (
+                    "@fret(1)\nextern readonly demo_key: String? = \"showcase.demo\"\n"
+                ),
+                check_boundaries.ROOT / "kits/fret-ui-assets/assets/fret-ui-studio/src/gallery.fret": (
+                    "@fret(1)\nextern readonly studio_key: String? = \"studio.demo\"\n"
+                ),
+            },
+        )
+        self.assertEqual(clean, [])
+
+        bad: list[str] = []
+        check_boundaries.check_official_library_externs(
+            bad,
+            {
+                check_boundaries.ROOT / "registries/fret-ui-app/src/components/widget.fret": (
+                    "@fret(1)\n"
+                    "extern readonly leaked: String? = \"app.secret\"\n"
+                    "export(package) extern mut_key: Int = \"app.count\"\n"
+                ),
+                check_boundaries.ROOT / "kits/fret-ui-assets/assets/fret-ui-studio/src/components/panel.fret": (
+                    "@fret(1)\n"
+                    "export extern panel_flag: Bool = \"studio.flag\"\n"
+                ),
+            },
+        )
+        self.assertEqual(len(bad), 3, bad)
+        self.assertTrue(any("registries/fret-ui-app/src/components/widget.fret:2:" in e for e in bad))
+        self.assertTrue(any("registries/fret-ui-app/src/components/widget.fret:3:" in e for e in bad))
+        self.assertTrue(
+            any("kits/fret-ui-assets/assets/fret-ui-studio/src/components/panel.fret:2:" in e for e in bad)
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4992,4 +4992,24 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn catalog_index_and_all_story_shells_compile_without_errors() -> Result<()> {
+        let catalog = StoryCatalog::discover()?;
+        assert!(
+            catalog.iter().next().is_some(),
+            "expected at least one discovered gallery story"
+        );
+        compile_catalog_index(&catalog)?;
+        for story in catalog.iter() {
+            compile_story(story).map_err(|error| {
+                format!(
+                    "story `{}` ({}) shell failed to compile: {error}",
+                    story.header.id,
+                    story.uri.as_str()
+                )
+            })?;
+        }
+        Ok(())
+    }
 }

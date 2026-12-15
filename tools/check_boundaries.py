@@ -864,6 +864,108 @@ def read_manifest(path: Path) -> dict:
         return tomllib.load(file)
 
 
+OFFICIAL_LIBRARY_EXTERN_ALLOWLIST = frozenset({
+    "registries/fret-ui-app/src/gallery.fret",
+    "kits/fret-ui-assets/assets/fret-ui-app/src/gallery.fret",
+    "registries/fret-ui-studio/src/gallery.fret",
+    "kits/fret-ui-assets/assets/fret-ui-studio/src/gallery.fret",
+})
+
+LIBRARY_EXTERN_DECL_RE = re.compile(
+    r"^\s*(?:export(?:\s*\(\s*package\s*\))?\s+)?extern\b",
+)
+
+
+def strip_fret_comments_and_strings(source: str) -> str:
+    """Replace comments and string contents with spaces while preserving line numbers."""
+    out: list[str] = []
+    i = 0
+    n = len(source)
+    block_depth = 0
+    in_string = False
+    while i < n:
+        ch = source[i]
+        nxt = source[i + 1] if i + 1 < n else ""
+        if block_depth > 0:
+            if ch == "/" and nxt == "*":
+                block_depth += 1
+                out.append("  ")
+                i += 2
+            elif ch == "*" and nxt == "/":
+                block_depth -= 1
+                out.append("  ")
+                i += 2
+            elif ch == "\n":
+                out.append("\n")
+                i += 1
+            else:
+                out.append(" ")
+                i += 1
+        elif in_string:
+            if ch == "\\" and i + 1 < n:
+                out.append("\n" if nxt == "\n" else "  ")
+                i += 2
+            elif ch == '"':
+                in_string = False
+                out.append('"')
+                i += 1
+            elif ch == "\n":
+                out.append("\n")
+                i += 1
+            else:
+                out.append(" ")
+                i += 1
+        elif ch == "/" and nxt == "/":
+            out.append("  ")
+            i += 2
+            while i < n and source[i] != "\n":
+                out.append(" ")
+                i += 1
+        elif ch == "/" and nxt == "*":
+            block_depth = 1
+            out.append("  ")
+            i += 2
+        elif ch == '"':
+            in_string = True
+            out.append('"')
+            i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def check_official_library_externs(
+    errors: list[str],
+    sources: dict[Path, str] | None = None,
+) -> None:
+    """Forbid global `extern` host-key bindings in reusable official library modules.
+
+    Library components must accept data through props rather than binding global
+    host keys directly; otherwise downstream app modules hit E207 host-key
+    collisions without being able to import the library's `extern` (E109).
+    """
+    if sources is None:
+        sources = {}
+        for source_manifest, mirror_manifest, _ in OFFICIAL_LIBRARY_FACADES:
+            for manifest_rel in (source_manifest, mirror_manifest):
+                src_dir = (ROOT / manifest_rel).parent / "src"
+                if src_dir.is_dir():
+                    for path in sorted(src_dir.rglob("*.fret")):
+                        sources[path] = path.read_text(encoding="utf-8")
+    for path, content in sorted(sources.items()):
+        rel = path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else path.as_posix()
+        if rel in OFFICIAL_LIBRARY_EXTERN_ALLOWLIST:
+            continue
+        cleaned = strip_fret_comments_and_strings(content)
+        for lineno, line in enumerate(cleaned.splitlines(), start=1):
+            if LIBRARY_EXTERN_DECL_RE.match(line):
+                errors.append(
+                    f"{rel}:{lineno}: reusable library module declares global `extern` host binding "
+                    "(cross-package E207 collision hazard); pass data through component props instead"
+                )
+
+
 def check_official_library_facades(errors: list[str]) -> None:
     for source_manifest, mirror_manifest, expected in OFFICIAL_LIBRARY_FACADES:
         for relative in (source_manifest, mirror_manifest):
@@ -1942,6 +2044,7 @@ def main() -> int:
     check_base_floating(base_sources, errors)
     check_taffy_workspace(errors)
     check_official_library_facades(errors)
+    check_official_library_externs(errors)
     legacy_sources = collect_legacy_sources()
     check_hardened_seams(legacy_sources, errors)
     check_public_dependency_types(legacy_sources, errors)
