@@ -96,6 +96,14 @@ impl TextEditState {
         self.sync_authoritative(changed);
     }
 
+    pub(crate) fn sync_external_authoritative_str(&mut self, text: &str) {
+        self.document.share_source = false;
+        self.document.draft.protect();
+        let len = self.draft().len();
+        let changed = self.document.draft.replace(0..len, text);
+        self.sync_authoritative(changed);
+    }
+
     fn sync_authoritative(&mut self, changed: bool) {
         let ime_state = match self.ime_commit {
             ImeCommitState::Retired => Some(ImeCommitState::Retired),
@@ -465,13 +473,20 @@ impl UiTree {
             self.refresh_text_occupant(id);
             self.materialize_cached_text_for_editor(id);
             let epoch = self.occupant_epoch(id)?;
-            let share_source = !self.secret_text(id);
-            let text = match self.kinds.get(id)? {
-                NodeKind::Text(text) => text,
-                NodeKind::RichText(rich) => &rich.text,
+            let secret = self.secret_text(id);
+            let share_source = !secret;
+            let initial = match self.kinds.get(id)? {
+                NodeKind::Text(text) => text.clone(),
+                NodeKind::RichText(rich) => rich.text.clone(),
                 _ => return None,
             };
-            Some(self.text_edits.entry(id)?.or_insert_with(|| TextEditState::new(epoch, text.clone(), share_source)))
+            if secret
+                && let Some(NodeKind::Text(authored)) = self.kinds.get_mut(id)
+                && !authored.is_empty()
+            {
+                *authored = SmolStr::default();
+            }
+            Some(self.text_edits.entry(id)?.or_insert_with(|| TextEditState::new(epoch, initial, share_source)))
         };
         pub(crate) fn current_text_edit(&self, id: NodeId) -> Option<&TextEditState> = {
             let edit = self.text_edit(id)?;
@@ -925,20 +940,84 @@ impl UiTree {
     }
 
     pub(crate) fn sync_text_draft_from(&mut self, id: NodeId, source: Option<&SmolStr>) {
-        let draft = self.text_edits[id].draft();
-        let changed = match self.kinds.get_mut(id) {
-            Some(NodeKind::Text(text)) if text.as_str() != draft => {
-                *text = source
-                    .filter(|source| source.as_str() == draft)
-                    .map_or_else(|| draft.into(), SmolStr::clone);
-                true
+        let secret = self.secret_text(id);
+        let changed = if secret {
+            let had_cached = self.kinds.clear_cached_text(id);
+            let cleared_plain = match self.kinds.get_mut(id) {
+                Some(NodeKind::Text(text)) if !text.is_empty() => {
+                    *text = SmolStr::default();
+                    true
+                }
+                _ => false,
+            };
+            had_cached || cleared_plain
+        } else {
+            let draft = self.text_edits[id].draft();
+            match self.kinds.get_mut(id) {
+                Some(NodeKind::Text(text)) if text.as_str() != draft => {
+                    *text = source
+                        .filter(|source| source.as_str() == draft)
+                        .map_or_else(|| draft.into(), SmolStr::clone);
+                    true
+                }
+                _ => false,
             }
-            _ => false,
         };
         let mut dirty = DirtyFlags::PAINT | DirtyFlags::A11Y;
-        dirty.set(DirtyFlags::LAYOUT, changed || self.secret_text(id));
+        dirty.set(DirtyFlags::LAYOUT, changed || secret);
         self.mark_dirty(id, dirty);
         self.reset_caret_blink(id);
+    }
+
+    /// Updates a masked text editor's authoritative draft directly in its zeroized
+    /// buffer without copying plaintext into `NodeKind::Text` or creating an `Arc<str>`.
+    /// Respects live deferred-commit edit sessions the same way as declarative `"value"` updates.
+    pub fn set_secret_editor_text(
+        &mut self,
+        id: NodeId,
+        text: &str,
+    ) -> Result<bool, crate::TreeError> {
+        self.links.get(id).ok_or(crate::TreeError::MissingNode)?;
+        self.refresh_text_occupant(id);
+        if !matches!(self.kinds.get(id), Some(NodeKind::Text(_))) {
+            return Ok(false);
+        }
+        if !self.text_edits.contains_key(id) {
+            self.set_text_authoritative(id, text)?;
+            return Ok(true);
+        }
+        let editing = self.text_edits[id].is_editing();
+        if !editing {
+            if self.text_edits[id].draft() == text {
+                if self.secret_text(id) {
+                    self.sync_text_draft(id);
+                }
+                return Ok(false);
+            }
+        } else {
+            let edit = &self.text_edits[id];
+            let accepts_update = self.write_binding(id, "value").map_or_else(
+                || edit.config().is_some() && !edit.composing() && edit.is_draft_unmodified(),
+                |binding| binding.commit == crate::CommitPolicy::Change,
+            );
+            if !accepts_update {
+                return Ok(false);
+            }
+            if self.text_edits[id].consume_controlled_text_echo(text) {
+                return Ok(false);
+            }
+        }
+        let secret = self.secret_text(id);
+        let edit = &mut self.text_edits[id];
+        if secret {
+            edit.sync_external_authoritative_str(text);
+            self.sync_text_draft(id);
+        } else {
+            let next = SmolStr::new(text);
+            edit.sync_external_authoritative(next.clone());
+            self.sync_text_draft_from(id, Some(&next));
+        }
+        Ok(true)
     }
 
     pub(super) fn replace_draft(
@@ -998,7 +1077,7 @@ impl UiTree {
         pub(super) fn active_text_edit(&self, id: NodeId) -> Option<&TextEditState> = self.current_text_edit(id).filter(|edit| edit.is_editing());
         pub(crate) fn selection_edit(&self, id: NodeId) -> Option<&TextEditState> = self.current_text_edit(id).filter(|edit|
             edit.is_editing() || edit.selectable || edit.config.is_some() && self.has_presentation_flag(id, SemanticsFlags::READ_ONLY));
-        pub(super) fn secret_text(&self, id: NodeId) -> bool = self.text_presentation(id).is_masked();
+        pub(crate) fn secret_text(&self, id: NodeId) -> bool = self.text_presentation(id).is_masked();
         fn clipboard_selection(&self, root: NodeId, seat: SeatId) -> Option<(NodeId, Range<usize>, &str)> = {
             let id = self.focused_for_seat(seat)?;
             if self.visible_text_seat(root, id) != Some(seat) { return None; }
@@ -1848,5 +1927,56 @@ pub(super) mod tests {
         assert!(tree.edit_history_key(id, id, &undo));
         assert_eq!(tree.text_edit(id).unwrap().draft(), "é");
         assert_eq!(tree.pending_actions().len(), actions + 1);
+    }
+
+    #[test]
+    fn masked_editor_never_mirrors_plaintext_into_node_kind_text() {
+        use crate::semantics::SemanticsNode;
+
+        let (mut tree, id) = editor("initial-secret-plaintext-123456");
+        tree.node_mut(id)
+            .unwrap()
+            .set_semantics(Some(
+                SemanticsNode::default().with(|node| node.flags = SemanticsFlags::SECRET),
+            ))
+            .unwrap();
+        assert_eq!(tree.kind(id), Some(&NodeKind::Text(SmolStr::default())));
+        assert_eq!(tree.text_content(id).map(|c| c.as_str()), Some(""));
+        assert_eq!(
+            tree.shaping_text_content(id).map(|c| c.as_str()),
+            Some("initial-secret-plaintext-123456")
+        );
+
+        assert!(tree.insert_text(id, id, "-typed", ChangeSource::Keyboard));
+        assert_eq!(tree.kind(id), Some(&NodeKind::Text(SmolStr::default())));
+        assert_eq!(tree.text_content(id).map(|c| c.as_str()), Some(""));
+        assert_eq!(
+            tree.text_edit(id).unwrap().draft(),
+            "initial-secret-plaintext-123456-typed"
+        );
+        assert_eq!(
+            tree.shaping_text_content(id).map(|c| c.as_str()),
+            Some("initial-secret-plaintext-123456-typed")
+        );
+
+        tree.set_text_authoritative(id, "replaced-secret-value-987654321")
+            .unwrap();
+        assert_eq!(tree.kind(id), Some(&NodeKind::Text(SmolStr::default())));
+        assert_eq!(tree.text_content(id).map(|c| c.as_str()), Some(""));
+        assert_eq!(
+            tree.text_edit(id).unwrap().draft(),
+            "replaced-secret-value-987654321"
+        );
+
+        assert!(
+            tree.set_secret_editor_text(id, "direct-zeroized-secret-00000000")
+                .unwrap()
+        );
+        assert_eq!(tree.kind(id), Some(&NodeKind::Text(SmolStr::default())));
+        assert_eq!(tree.text_content(id).map(|c| c.as_str()), Some(""));
+        assert_eq!(
+            tree.text_edit(id).unwrap().draft(),
+            "direct-zeroized-secret-00000000"
+        );
     }
 }

@@ -33,7 +33,7 @@ pub(super) fn editor_provenance(
         return None;
     }
     let edit = tree.text_edit(editor.node)?;
-    if store.get(path)?.as_str()? != edit.draft() {
+    if store.secret_str(path)? != edit.draft() {
         return None;
     }
     Some(EditorSubmitProvenance {

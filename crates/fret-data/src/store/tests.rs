@@ -148,3 +148,56 @@ fn mount_churn_reuses_dense_slots_without_reusing_ids() {
         previous = Some(path);
     }
 }
+
+#[test]
+fn secret_string_channel_avoids_legacy_arc_and_zeroizes_on_transition() {
+    let mut store = DataStore::new();
+    let path = store.path("auth.password");
+    assert!(store.set_privacy(path, PathPrivacy::Secret));
+    assert!(store.set_secret_str(path, "correct-horse-battery-staple"));
+    assert_eq!(store.secret_str(path), Some("correct-horse-battery-staple"));
+    assert_eq!(store.public_value(path), None);
+
+    let key = store.key::<String>("auth.password");
+    assert_eq!(
+        store.get_typed_ref(key),
+        Some("correct-horse-battery-staple")
+    );
+    let idx = store.state.interner.index(path).unwrap();
+    assert!(
+        !store.state.paths[idx]
+            .secret
+            .as_ref()
+            .unwrap()
+            .has_legacy_view()
+    );
+
+    assert!(!store.set_secret_str(path, "correct-horse-battery-staple"));
+    assert!(store.set_secret_str(path, "rotated-secret-value"));
+    assert_eq!(store.secret_str(path), Some("rotated-secret-value"));
+    assert!(
+        !store.state.paths[idx]
+            .secret
+            .as_ref()
+            .unwrap()
+            .has_legacy_view()
+    );
+    // Calling legacy DataStore::get() still works on demand.
+    assert_eq!(store.get(path), Some(&UiValue::from("rotated-secret-value")));
+    assert!(
+        store.state.paths[idx]
+            .secret
+            .as_ref()
+            .unwrap()
+            .has_legacy_view()
+    );
+    // Subsequent secret writes clear the legacy view.
+    assert!(store.set_secret_str(path, "next-secret-value"));
+    assert!(
+        !store.state.paths[idx]
+            .secret
+            .as_ref()
+            .unwrap()
+            .has_legacy_view()
+    );
+}

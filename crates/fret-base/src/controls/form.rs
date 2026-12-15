@@ -503,7 +503,14 @@ fn pin_byte_at_utf16(text: &str, index: usize) -> usize {
 }
 
 fn set_pin_text(tree: &mut UiTree, node: NodeId, value: &str) {
-    if matches!(tree.text_content(node), Some(TextContent::Plain(current)) if current != value) {
+    let current = tree
+        .text_edit(node)
+        .map(fret_core::text::TextEditState::draft)
+        .or_else(|| match tree.text_content(node) {
+            Some(TextContent::Plain(current)) => Some(current),
+            _ => None,
+        });
+    if current.is_some_and(|current| current != value) {
         let _ = tree.set_text_authoritative(node, value);
     }
 }

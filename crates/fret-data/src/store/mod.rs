@@ -36,7 +36,7 @@ pub(crate) use journal::{OverlayRelease, StagedWrites};
 pub(crate) use mounts::DroppedMounts;
 pub(crate) use projections::{RowWatches, ValueField};
 pub(crate) use subscriptions::in_closing_layer;
-pub(crate) use types::{Extern, MountToken, PathState, next_id};
+pub(crate) use types::{Extern, MountToken, PathState, SecretSlot, next_id};
 
 use edits::{LocalAddress, LocalEdit};
 use eval::{ParkedReaders, Topology};
@@ -363,8 +363,13 @@ impl DataStore {
         }
         match (privacy, slot.secret.as_ref()) {
             (PathPrivacy::Secret, None) => {
-                let Some(value) = self.state.values.owned(index) else {
-                    return false;
+                let secret = if let Some(formatted) = self.state.values.take_formatted_text(index) {
+                    SecretSlot::from_string(formatted)
+                } else {
+                    let Some(value) = self.state.values.owned(index) else {
+                        return false;
+                    };
+                    SecretSlot::from_value(value)
                 };
                 self.touch(path);
                 if !self.write(path, Null) {
@@ -372,13 +377,16 @@ impl DataStore {
                     slot.revision = slot.revision.wrapping_add(1);
                     self.value_revision = self.value_revision.wrapping_add(1);
                 }
-                self.state.paths[index].secret = Some(value);
+                self.state.paths[index].secret = Some(secret);
                 let dependents = self.path_dependents(path).collect();
                 self.clear_derived_cache(dependents);
             }
             (PathPrivacy::Public, Some(_)) => {
                 self.touch(path);
-                let value = self.state.paths[index].secret.take().unwrap_or_default();
+                let value = self.state.paths[index]
+                    .secret
+                    .take()
+                    .map_or_else(UiValue::default, SecretSlot::into_ui_value);
                 if !self.write(path, value) {
                     let slot = &mut self.state.paths[index];
                     slot.revision = slot.revision.wrapping_add(1);
@@ -447,7 +455,51 @@ impl DataStore {
                 }
             }
             let index = self.state.interner.index(path)?;
-            self.state.paths[index].secret.as_ref().or_else(|| self.state.values.get(index))
+            self.state.paths[index]
+                .secret
+                .as_ref()
+                .map(SecretSlot::as_ui_value)
+                .or_else(|| self.state.values.get(index))
+        };
+        /// Borrows a secret string directly from its zeroized storage without materializing
+        /// an unzeroized `UiValue::Str(Arc<str>)` copy.
+        pub fn secret_str(&self, path: PathId) -> Option<&str> = {
+            let index = self.state.interner.index(path)?;
+            self.state.paths[index].secret.as_ref()?.as_str()
+        };
+        /// Updates a `PathPrivacy::Secret` path directly in its zeroized string buffer
+        /// without allocating an intermediate `Arc<str>`. Returns whether the value changed.
+        #[must_use]
+        pub fn set_secret_str(&mut self, path: PathId, text: &str) -> bool = {
+            self.reap_dropped_mounts();
+            let Some(index) = self.state.interner.index(path) else { return false; };
+            let slot = &self.state.paths[index];
+            if path == PathId::LOCALE_REV
+                || slot.computed.is_some()
+                || slot.bundle_readback
+                || slot.secret.is_none()
+                || !self.accepts(path, ValueKind::Str)
+            {
+                return false;
+            }
+            let initialized = slot.initialized;
+            if slot.secret.as_ref().and_then(SecretSlot::as_str) == Some(text) {
+                if !initialized {
+                    self.touch(path);
+                    self.state.paths[index].initialized = true;
+                }
+                return false;
+            }
+            self.touch(path);
+            let slot = &mut self.state.paths[index];
+            slot.initialized = true;
+            slot.revision = slot.revision.wrapping_add(1);
+            if let Some(secret) = &mut slot.secret {
+                let _ = secret.replace_str(text);
+            }
+            self.value_revision = self.value_revision.wrapping_add(1);
+            self.mark_bundle_change(path);
+            true
         };
         /// Reads a path through the same privacy boundary as a declarative binding.
         pub fn public_value(&self, path: PathId) -> Option<&UiValue> = {
@@ -508,14 +560,19 @@ impl DataStore {
         /// Reads a host value and decodes it with the key's codec.
         pub fn get_typed<T: UiValueCodec>(&self, key: PathKey<T>) -> Option<T> = {
             let index = self.state.interner.index(key.id())?;
-            if let Some(secret) = &self.state.paths[index].secret { return T::decode(secret); }
+            if let Some(secret) = &self.state.paths[index].secret { return T::decode(secret.as_ui_value()); }
             if let Some(value) = self.state.values.unboxed(index) { return T::decode(&value); }
             T::decode(self.state.values.get(index)?)
         };
         /// Reads through a typed key without cloning or allocating an owned value.
         pub fn get_typed_ref<T: UiValueCodec>(&self, key: PathKey<T>) -> Option<T::Borrowed<'_>> = {
             let index = self.state.interner.index(key.id())?;
-            if let Some(secret) = &self.state.paths[index].secret { return T::borrow(secret); }
+            if let Some(secret) = &self.state.paths[index].secret {
+                return match secret.as_str() {
+                    Some(text) => borrow_stored_text::<T>(text),
+                    None => T::borrow(secret.as_ui_value()),
+                };
+            }
             let values = &self.state.values;
             if let Some(value) = values.unboxed(index) { return borrow_stored_scalar::<T>(value); }
             match values.text(index) {
@@ -766,7 +823,7 @@ impl DataStore {
         let slot = &self.state.paths[idx];
         if slot.secret.as_ref().map_or_else(
             || self.state.value_equals_at(idx, &value),
-            |secret| slot.values_equal(secret, &value),
+            |secret| secret.equals_value(&value, |left, right| slot.values_equal(left, right)),
         ) {
             return None;
         }
@@ -774,7 +831,7 @@ impl DataStore {
         let slot = &mut self.state.paths[idx];
         slot.revision = slot.revision.wrapping_add(1);
         if let Some(secret) = &mut slot.secret {
-            *secret = value;
+            secret.replace_value(value);
             self.value_revision = self.value_revision.wrapping_add(1);
             self.mark_bundle_change(path);
             return Some(None);

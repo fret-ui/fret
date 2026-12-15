@@ -1,6 +1,135 @@
 //! Identifiers and path contracts shared by the reactive store.
 
 use super::*;
+use std::sync::OnceLock;
+use zeroize::{Zeroize, Zeroizing};
+
+/// Zeroize-backed storage for `PathPrivacy::Secret` values.
+/// String secrets live in `Zeroizing<String>` without materializing an unzeroized `Arc<str>`
+/// unless a legacy `DataStore::get()` caller explicitly asks for `&UiValue`.
+pub(crate) struct SecretSlot(SecretPayload);
+
+enum SecretPayload {
+    Text {
+        bytes: Zeroizing<String>,
+        legacy_view: OnceLock<UiValue>,
+    },
+    Value(UiValue),
+}
+
+impl fmt::Debug for SecretSlot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretSlot(<redacted>)")
+    }
+}
+
+impl Clone for SecretSlot {
+    fn clone(&self) -> Self {
+        match &self.0 {
+            SecretPayload::Text { bytes, .. } => Self::from_str(bytes.as_str()),
+            SecretPayload::Value(value) => Self(SecretPayload::Value(value.clone())),
+        }
+    }
+}
+
+impl SecretSlot {
+    pub(crate) fn from_str(text: &str) -> Self {
+        Self(SecretPayload::Text {
+            bytes: Zeroizing::new(text.to_owned()),
+            legacy_view: OnceLock::new(),
+        })
+    }
+
+    pub(crate) fn from_string(text: String) -> Self {
+        Self(SecretPayload::Text {
+            bytes: Zeroizing::new(text),
+            legacy_view: OnceLock::new(),
+        })
+    }
+
+    pub(crate) fn from_value(value: UiValue) -> Self {
+        match value {
+            UiValue::Str(text) => Self::from_str(text.as_ref()),
+            other => Self(SecretPayload::Value(other)),
+        }
+    }
+
+    pub(crate) fn as_str(&self) -> Option<&str> {
+        match &self.0 {
+            SecretPayload::Text { bytes, .. } => Some(bytes.as_str()),
+            SecretPayload::Value(_) => None,
+        }
+    }
+
+    pub(crate) fn as_ui_value(&self) -> &UiValue {
+        match &self.0 {
+            SecretPayload::Text { bytes, legacy_view } => {
+                legacy_view.get_or_init(|| UiValue::Str(Arc::from(bytes.as_str())))
+            }
+            SecretPayload::Value(value) => value,
+        }
+    }
+
+    pub(crate) fn equals_value(
+        &self,
+        other: &UiValue,
+        compare: impl FnOnce(&UiValue, &UiValue) -> bool,
+    ) -> bool {
+        match (&self.0, other) {
+            (SecretPayload::Text { bytes, .. }, UiValue::Str(text)) => {
+                bytes.as_str() == text.as_ref()
+            }
+            (SecretPayload::Text { .. }, _) => false,
+            (SecretPayload::Value(current), other) => compare(current, other),
+        }
+    }
+
+    pub(crate) fn replace_str(&mut self, text: &str) -> bool {
+        match &mut self.0 {
+            SecretPayload::Text { bytes, legacy_view } => {
+                if bytes.as_str() == text {
+                    return false;
+                }
+                bytes.zeroize();
+                bytes.push_str(text);
+                legacy_view.take();
+                true
+            }
+            SecretPayload::Value(_) => {
+                *self = Self::from_str(text);
+                true
+            }
+        }
+    }
+
+    pub(crate) fn replace_value(&mut self, value: UiValue) {
+        match value {
+            UiValue::Str(text) => {
+                let _ = self.replace_str(text.as_ref());
+            }
+            other => {
+                *self = Self(SecretPayload::Value(other));
+            }
+        }
+    }
+
+    pub(crate) fn into_ui_value(self) -> UiValue {
+        match self.0 {
+            SecretPayload::Text { bytes, legacy_view } => legacy_view
+                .into_inner()
+                .unwrap_or_else(|| UiValue::Str(Arc::from(bytes.as_str()))),
+            SecretPayload::Value(value) => value,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_legacy_view(&self) -> bool {
+        matches!(
+            &self.0,
+            SecretPayload::Text { legacy_view, .. } if legacy_view.get().is_some()
+        )
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
@@ -30,7 +159,7 @@ data_records! {
     }
     [Clone, Default] pub(crate) struct PathState {
         pub(super) computed: Option<Arc<Computed>>, pub(super) revision: u64, pub(super) rank_index: u32, pub(super) origin: PathOrigin,
-        pub(super) initialized: bool, pub(super) queued: bool, pub(super) secret: Option<UiValue>, pub(super) extern_refs: Option<(Extern, u32)>,
+        pub(super) initialized: bool, pub(super) queued: bool, pub(super) secret: Option<SecretSlot>, pub(super) extern_refs: Option<(Extern, u32)>,
         pub(super) bundle_readback: bool, pub(super) input_generation: u64, pub(crate) fault: Option<crate::expr::EvalFault>,
     }
 }

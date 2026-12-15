@@ -1388,10 +1388,17 @@ impl LeafSources<'_> {
         measure: &mut impl FnMut(LeafMeasureInput<'_>) -> LeafMeasurement,
     ) -> taffy::LayoutOutput {
         let kind = &self.kinds[id];
-        let text = self.kinds.text_content(id);
+        let edit = self.edits.get(id);
+        let text = if matches!(kind, NodeKind::Text(_))
+            && let Some(edit) = edit
+        {
+            Some(crate::text::TextContent::Plain(edit.draft()))
+        } else {
+            self.kinds.text_content(id)
+        };
         let is_text = text.is_some();
         let (edit, semantic) = if is_text {
-            (self.edits.get(id), self.semantics.get(id))
+            (edit, self.semantics.get(id))
         } else {
             (None, None)
         };

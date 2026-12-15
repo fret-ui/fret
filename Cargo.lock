@@ -1241,6 +1241,7 @@ dependencies = [
  "smallvec",
  "smol_str",
  "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]

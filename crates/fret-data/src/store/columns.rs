@@ -4,6 +4,7 @@ use std::{
 };
 
 use fret_render::Color;
+use zeroize::Zeroize;
 
 use crate::value::{UiValue, ValueKind};
 
@@ -57,6 +58,15 @@ impl<T: Default> Column<T> {
 struct Formatted {
     text: String,
     view: OnceLock<UiValue>,
+}
+
+impl Drop for Formatted {
+    fn drop(&mut self) {
+        let mut bytes = mem::take(&mut self.text).into_bytes();
+        let cap = bytes.capacity();
+        bytes.resize(cap, 0);
+        bytes.as_mut_slice().zeroize();
+    }
 }
 
 impl Formatted {
@@ -210,10 +220,10 @@ impl ValueColumns {
             Location::Color(slot) => UiValue::Color(self.colors.remove(slot)),
             Location::Value(slot) => self.values.remove(slot),
             Location::Format(slot) => {
-                let text = self.formats.remove(slot);
+                let mut text = self.formats.remove(slot);
                 text.view
-                    .into_inner()
-                    .unwrap_or_else(|| UiValue::Str(Arc::from(text.text)))
+                    .take()
+                    .unwrap_or_else(|| UiValue::Str(Arc::from(text.text.as_str())))
             }
         }
     }
@@ -251,6 +261,16 @@ impl ValueColumns {
                 old
             }
         }
+    }
+
+    pub(super) fn take_formatted_text(&mut self, index: usize) -> Option<String> {
+        let Location::Format(slot) = *self.locations.get(index)? else {
+            return None;
+        };
+        self.invalidate_view(index);
+        self.locations[index] = Location::Null;
+        let mut formatted = self.formats.remove(slot);
+        Some(mem::take(&mut formatted.text))
     }
 
     pub(super) fn set_text(&mut self, index: usize, text: &str) {

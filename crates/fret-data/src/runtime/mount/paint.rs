@@ -187,9 +187,11 @@ pub(super) fn set_text(
     if let Some(text) = value.as_text() {
         if is_editor || tree.text_edit(node).is_some() {
             if let Some(resolved) = text.resolve(tree, bundle.text_bytes()) {
-                let (hash, next) = changed_editor_text(tree, node, resolved, previous_hash);
-                if let Some(text) = next {
-                    if set_editor_text(tree, node, text)? {
+                let (hash, changed) =
+                    secret_editor_text_changed(tree, node, resolved, previous_hash);
+                if changed {
+                    let owned = zeroize::Zeroizing::new(resolved.to_owned());
+                    if set_secret_editor_text(tree, node, &owned)? {
                         *projected_hash = Some(hash);
                     }
                 } else {
@@ -305,39 +307,29 @@ pub(super) fn set_text(
     Ok(())
 }
 
-pub(super) fn changed_editor_text(
+pub(super) fn secret_editor_text_changed(
     tree: &UiTree,
     node: NodeId,
     text: &str,
     previous_hash: Option<u64>,
-) -> (u64, Option<smol_str::SmolStr>) {
+) -> (u64, bool) {
     let hash = fret_loader::blake3_64(text.as_bytes());
     if previous_hash == Some(hash) {
-        return (hash, None);
+        return (hash, false);
     }
-    let next = tree
-        .text_content(node)
-        .is_none_or(|current| current.as_str() != text)
-        .then(|| text.into());
-    (hash, next)
+    let current = tree
+        .text_edit(node)
+        .map(fret_core::text::TextEditState::draft)
+        .or_else(|| tree.text_content(node).map(|content| content.as_str()));
+    (hash, current != Some(text))
 }
 
-pub(super) fn set_editor_text(
+pub(super) fn set_secret_editor_text(
     tree: &mut UiTree,
     node: NodeId,
-    text: smol_str::SmolStr,
+    text: &str,
 ) -> Result<bool, BundleError> {
-    if tree.text_edit(node).is_none() {
-        tree.set_text_authoritative(node, text)
-            .map_err(tree_error)?;
-        return Ok(true);
-    }
-    // The editor owns its draft, including deferred commits and IME composition.
-    let applied = tree
-        .node_mut(node)
-        .map_err(tree_error)?
-        .apply_property("value", &fret_core::UiValue::from(text.as_str()));
-    Ok(applied)
+    tree.set_secret_editor_text(node, text).map_err(tree_error)
 }
 
 fn matches_rich<'a>(

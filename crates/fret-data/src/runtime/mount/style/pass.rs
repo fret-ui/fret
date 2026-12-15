@@ -1743,17 +1743,18 @@ impl<'a> Projection<'a> {
                         else {
                             return Ok(());
                         };
-                        let (hash, next) = paint::changed_editor_text(
+                        let (hash, changed) = paint::secret_editor_text_changed(
                             tree.tree(),
                             node.node,
                             resolved,
                             node.projected_text_hash,
                         );
-                        if let Some(text) = next {
-                            if paint::set_editor_text(
+                        if changed {
+                            let owned = zeroize::Zeroizing::new(resolved.to_owned());
+                            if paint::set_secret_editor_text(
                                 tree.live().ok_or(rom::INVALID)?,
                                 node.node,
-                                text,
+                                &owned,
                             )? {
                                 next_hash = Some(hash);
                             }

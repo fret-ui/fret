@@ -184,11 +184,22 @@ impl CachedLeafText {
         {
             return false;
         }
-        text.clear();
+        text.zeroize();
         text.push_str(next);
         if self.text.is_none() {
             self.text = Some(new);
         }
         true
+    }
+}
+
+impl Drop for CachedLeafText {
+    fn drop(&mut self) {
+        if let Some(text) = self.text.take() {
+            let mut bytes = text.into_bytes();
+            let cap = bytes.capacity();
+            bytes.resize(cap, 0);
+            bytes.as_mut_slice().zeroize();
+        }
     }
 }

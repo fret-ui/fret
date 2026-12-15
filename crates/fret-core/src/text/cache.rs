@@ -1804,7 +1804,7 @@ impl TextLayoutCache {
         id: NodeId,
         for_inline_boxes: bool,
     ) -> Option<(&CachedTextLayout, Rect)> {
-        let content = tree.text_content(id)?;
+        let content = tree.shaping_text_content(id)?;
         let key = (tree.id(), id);
         let scale = tree
             .text_raster_scale(id)
@@ -2024,7 +2024,7 @@ impl TextLayoutCache {
         id: NodeId,
     ) -> impl Iterator<Item = (u64, Rect)> + '_ {
         let preserve_text = tree.text_edit(id).is_some();
-        let reveal = tree.text_content(id).and_then(|content| {
+        let reveal = tree.shaping_text_content(id).and_then(|content| {
             after_shape_limit(
                 tree.text_layout_inputs(id).1,
                 tree.text_presentation(id),
@@ -2188,7 +2188,7 @@ impl TextLayoutCache {
         pub(crate) fn may_paint(&self, tree: &UiTree, (id, outer): (NodeId, Rect), offset: [f32; 2], clip: Rect,
             (scale, root_font_size, snap): (f32, f32, Option<PixelSnap>),
         ) -> bool = {
-            let Some(TextContent::Plain(value)) = tree.text_content(id) else { return true; };
+            let Some(TextContent::Plain(value)) = tree.shaping_text_content(id) else { return true; };
             let (bounds, style) = tree.text_layout_inputs_at(id, outer, root_font_size);
             let y = bounds.y + offset[1];
             let margin = 2.0 * style.font_size.max(DEFAULT_ROOT_FONT_SIZE)

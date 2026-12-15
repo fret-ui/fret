@@ -44,7 +44,7 @@ impl KindColumn {
             .is_some_and(|leaf| leaf.payload.cached_text.retained().is_some())
     }
 
-    pub(super) fn clear_cached_text(&mut self, id: NodeId) -> bool {
+    pub(crate) fn clear_cached_text(&mut self, id: NodeId) -> bool {
         let Some(leaf) = self.text_leaves.get_mut(id) else {
             return false;
         };
@@ -178,7 +178,21 @@ impl UiTree {
 
     /// Borrows the live text used for measurement, painting, and semantics.
     /// Frame-backed display text is retained here independently of the authored `NodeKind`.
+    /// Masked editors keep plaintext exclusively in their zeroized `EditBuffer` rather than
+    /// duplicating it into `NodeKind::Text`.
     pub fn text_content(&self, id: NodeId) -> Option<TextContent<'_>> {
+        self.kinds.text_content(id)
+    }
+
+    /// Borrows the live text source for internal shaping, layout, and masked rendering.
+    /// For editable or selectable plain text nodes, reads directly from `TextEditState`'s
+    /// zeroized `EditBuffer` so masked fields never mirror plaintext into `NodeKind::Text`.
+    pub(crate) fn shaping_text_content(&self, id: NodeId) -> Option<TextContent<'_>> {
+        if matches!(self.kinds.get(id), Some(NodeKind::Text(_)))
+            && let Some(edit) = self.text_edits.get(id)
+        {
+            return Some(TextContent::Plain(edit.draft()));
+        }
         self.kinds.text_content(id)
     }
 

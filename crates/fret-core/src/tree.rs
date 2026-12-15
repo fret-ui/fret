@@ -1023,10 +1023,28 @@ impl UiTree {
             let mut pending: SmallVec<[NodeId; 16]> = smallvec::smallvec![root];
             while let Some(id) = pending.pop() {
                 if self.kinds[id].text_content().is_some() {
-                    let secret = self.text_edits.contains_key(id) && self.text_presentation(id).is_masked();
+                    let secret = self.text_presentation(id).is_masked();
+                    let has_edit = self.text_edits.contains_key(id);
                     if let Some(edit) = self.text_edits.get_mut(id) {
                         if secret { edit.protect_shared_text(); }
                         edit.invalidate_geometry();
+                    }
+                    if has_edit {
+                        if secret {
+                            self.kinds.clear_cached_text(id);
+                            if let Some(NodeKind::Text(text)) = self.kinds.get_mut(id)
+                                && !text.is_empty()
+                            {
+                                *text = SmolStr::default();
+                            }
+                        } else {
+                            let draft = self.text_edits[id].draft();
+                            if let Some(NodeKind::Text(text)) = self.kinds.get_mut(id)
+                                && text.as_str() != draft
+                            {
+                                *text = SmolStr::new(draft);
+                            }
+                        }
                     }
                     self.mark_dirty(id, TEXT_LAYOUT);
                 }
@@ -1675,6 +1693,19 @@ impl UiTree {
     pub(crate) fn set_kind(&mut self, id: NodeId, kind: NodeKind) -> Result<(), TreeError> {
         self.refresh_text_occupant(id);
         if let NodeKind::Text(text) = &kind {
+            if self.text_edits.contains_key(id) && self.secret_text(id) {
+                self.kinds.clear_cached_text(id);
+                if let Some(NodeKind::Text(current)) = self.kinds.get_mut(id)
+                    && !current.is_empty()
+                {
+                    *current = SmolStr::default();
+                }
+                if let Some(edit) = self.text_edits.get_mut(id) {
+                    edit.sync_external_authoritative_str(text.as_str());
+                }
+                self.sync_text_draft(id);
+                return Ok(());
+            }
             if !self.kinds.has_cached_text(id) && self.kind(id) == Some(&kind) {
                 if let Some(edit) = self.text_edits.get_mut(id) {
                     edit.sync_external_authoritative(text.clone());
@@ -1934,17 +1965,34 @@ impl UiTree {
         if !accepts_update {
             return false;
         }
+        if self.secret_text(id)
+            && let UiValue::Str(text) = value
+        {
+            let edit = &mut self.text_edits[id];
+            if edit.consume_controlled_text_echo(text) {
+                return false;
+            }
+            edit.sync_external_authoritative_str(text);
+            self.sync_text_draft(id);
+            return true;
+        }
         let mut next = NodeKind::Text(SmolStr::default());
         let _ = next.update_property("value", value);
         let NodeKind::Text(next) = next else {
             return false;
         };
+        let secret = self.secret_text(id);
         let edit = &mut self.text_edits[id];
         if edit.consume_controlled_text_echo(&next) {
             return false;
         }
-        edit.sync_external_authoritative(next.clone());
-        self.sync_text_draft_from(id, Some(&next));
+        if secret {
+            edit.sync_external_authoritative_str(&next);
+            self.sync_text_draft(id);
+        } else {
+            edit.sync_external_authoritative(next.clone());
+            self.sync_text_draft_from(id, Some(&next));
+        }
         true
     }
 
@@ -1983,6 +2031,21 @@ impl UiTree {
             self.refresh_text_occupant(id);
             if self.is_text_editing(id) {
                 return self.apply_live_text_value(id, value);
+            }
+            if self.text_edits.contains_key(id) && self.secret_text(id) {
+                return match value {
+                    UiValue::Str(text) => self.set_secret_editor_text(id, text).unwrap_or(false),
+                    _ => {
+                        let mut next = NodeKind::Text(SmolStr::default());
+                        if next.update_property("value", value).is_none() {
+                            return false;
+                        }
+                        let NodeKind::Text(next) = next else {
+                            return false;
+                        };
+                        self.set_secret_editor_text(id, &next).unwrap_or(false)
+                    }
+                };
             }
         }
         if prop == "material"

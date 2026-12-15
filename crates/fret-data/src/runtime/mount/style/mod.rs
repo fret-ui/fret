@@ -320,14 +320,20 @@ impl vm::VmInputs for Inputs<'_> {
                 {
                     return None;
                 }
-                match self.store.get(external.path) {
-                    Some(value) => vm::Input::Ui(value),
-                    None if ty & fret_loader::NULLABLE_TYPE_BIT != 0
-                        && expected == TAINT_PUBLIC =>
-                    {
-                        vm::Input::Ui(&UiValue::Null)
+                if expected != TAINT_PUBLIC
+                    && let Some(text) = self.store.secret_str(external.path)
+                {
+                    vm::Input::Text(text)
+                } else {
+                    match self.store.get(external.path) {
+                        Some(value) => vm::Input::Ui(value),
+                        None if ty & fret_loader::NULLABLE_TYPE_BIT != 0
+                            && expected == TAINT_PUBLIC =>
+                        {
+                            vm::Input::Ui(&UiValue::Null)
+                        }
+                        None => return None,
                     }
-                    None => return None,
                 }
             }
             OP_LOAD_PARAM => {

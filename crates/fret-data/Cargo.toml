@@ -37,6 +37,7 @@ slotmap = { workspace = true }
 smallvec = { workspace = true }
 smol_str = { workspace = true, features = ["serde"] }
 thiserror = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 allocation-counter = { workspace = true }

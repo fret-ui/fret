@@ -269,7 +269,7 @@ fn self_paint(tree: &UiTree, id: NodeId, sample: ProjectedBox) -> [Footprint; 4]
 }
 
 fn text_footprint(tree: &UiTree, id: NodeId, bounds: Rect) -> Option<Rect> {
-    let text = tree.text_content(id)?;
+    let text = tree.shaping_text_content(id)?;
     if text.as_str().is_empty() && tree.text_edit(id).is_none() {
         return None;
     }

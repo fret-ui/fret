@@ -1177,7 +1177,7 @@ fn extract_impl<const PUBLIC: bool>(
                             opacity,
                         });
                     }
-                    if text_allowed && let Some(content) = tree.text_content(id) {
+                    if text_allowed && let Some(content) = tree.shaping_text_content(id) {
                         text_cache.paint(
                             tree,
                             root,
@@ -2052,7 +2052,7 @@ fn paint_node(
         }
     };
     let kind = &tree.kinds[id];
-    if text_allowed && let Some(content) = tree.text_content(id) {
+    if text_allowed && let Some(content) = tree.shaping_text_content(id) {
         text_cache.paint(
             tree,
             root,

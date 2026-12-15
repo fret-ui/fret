@@ -348,7 +348,7 @@ impl UiTree {
         if (animated_only && !effect.animated()) || !self.has_painted_text_branch(id) {
             return false;
         }
-        let Some(content) = self.text_content(id) else {
+        let Some(content) = self.shaping_text_content(id) else {
             return false;
         };
         let (text, rich) = match content {

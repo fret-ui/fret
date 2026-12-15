@@ -232,7 +232,7 @@ impl DataStore {
             PathState {
                 origin: Local,
                 initialized: true,
-                secret: Some(value),
+                secret: Some(SecretSlot::from_value(value)),
                 ..Default::default()
             },
             UiValue::Null,
