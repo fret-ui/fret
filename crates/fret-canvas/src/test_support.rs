@@ -367,6 +367,18 @@ pub mod fixture {
     }
 }
 
+impl std::fmt::Debug for Timeline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Timeline").finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for fixture::Scene {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Scene").finish_non_exhaustive()
+    }
+}
+
 #[cfg(test)]
 mod regression {
     use super::{
@@ -485,17 +497,5 @@ mod regression {
         assert!(scene.tree.remove_subtree(scene.track));
         scene.timeline.prune_removals(&mut scene.tree).unwrap();
         assert!(scene.timeline.views.is_empty());
-    }
-}
-
-impl std::fmt::Debug for Timeline {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Timeline").finish_non_exhaustive()
-    }
-}
-
-impl std::fmt::Debug for fixture::Scene {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Scene").finish_non_exhaustive()
     }
 }

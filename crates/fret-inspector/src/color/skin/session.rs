@@ -234,7 +234,6 @@ impl<T> ColorPickerSession<T> {
                 debug_assert_eq!(press.seat_stamp(), sample.seat);
                 self.sampling = Some((press, sample.request));
             }
-            }
         }
         Ok(false)
     }
