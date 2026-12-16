@@ -1,6 +1,6 @@
 # Plan 27: Engine Integration Foundations, Core Orthogonality Slimming & Pre-1.0 Facade
 
-> **Status**: In Progress (branched from `main` after Plan 26 completion)
+> **Status**: Completed (All 3 waves `P27-A`, `P27-B`, and `P27-C` merged to `main`)
 > **Scope**: Promote the workbench primitives proven in Plan 26 into hostless core abstractions (`EditHistory` grouping/timed coalescing/`SaveTicket`, `Keymap` token-scoped unbinding, single-source `CommandDescriptor` projection, zero-cost `ProfilerSink`), execute Rust-grade core slimming across `fret-data` (unified mount/reload reconciler) and `fret-base` (composable `ControlledChannel<T>` & `TypedProps`), and close Track 1 + Track 8 foundations with the Downstream Engine Embedding Contract Suite, thin `fret` umbrella facade crate, and pre-1.0 public API stability guards.
 
 ---
@@ -20,7 +20,7 @@
 | --- | --- | --- | --- | --- |
 | **P27-A** | Hostless Command/History Foundations & Zero-Cost Profiling | `crates/fret-render/src/**`, `crates/fret-core/src/{behaviors/history.rs,input/commands.rs,input/keymap.rs,tree.rs,layout/**}`, `crates/fret-wgpu/src/**`, `crates/fret-host/src/**` | `ProfilerSink` zero-cost frame spans (`flush`/`layout`/`extract`/`prepare`/`record`), `EditHistory<T>` transaction groups + injected-clock coalescing + ABA-safe `SaveTicket`, `KeymapBindingToken` exact unbinding, single-source `CommandDescriptor` projection | Completed |
 | **P27-B** | Rust-Grade Core Slimming & Orthogonality | `crates/fret-data/src/runtime/mount/**`, `crates/fret-base/src/controls/**` | Unified Mount & Reload reconciliation core (`fret-data`), composable `ControlledChannel<T>` & `TypedProps` slimming (`fret-base`) | Completed |
-| **P27-C** | Engine Embedding Contract Suite, `fret` Facade & Pre-1.0 API Gate | `crates/fret/**` (new umbrella facade), `crates/fret-host/tests/**`, `crates/fret-host/examples/editor/**`, `tools/check_boundaries.py`, `tools/check_package.py` | End-to-end 3D engine embedding contract suite (shared `wgpu::Device`/`Queue`, dual-size HUD + Studio viewport + App surface, mid-input hot-reload, Mod quarantine, HDR + multi-seat, rejected save modal), thin `fret` umbrella crate, `#[non_exhaustive]` + `compile_fail` stability gate, editor dogfooding | In Progress |
+| **P27-C** | Engine Embedding Contract Suite, `fret` Facade & Pre-1.0 API Gate | `crates/fret/**` (new umbrella facade), `crates/fret-host/tests/**`, `crates/fret-host/examples/editor/**`, `tools/check_boundaries.py`, `tools/check_package.py` | End-to-end 3D engine embedding contract suite (shared `wgpu::Device`/`Queue`, dual-size HUD + Studio viewport + App surface, mid-input hot-reload, Mod quarantine, HDR + multi-seat, rejected save modal), thin `fret` umbrella crate, `#[non_exhaustive]` + `compile_fail` stability gate, editor dogfooding | Completed |
 
 ---
 
