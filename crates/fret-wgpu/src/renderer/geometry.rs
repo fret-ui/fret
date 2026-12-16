@@ -153,6 +153,10 @@ impl WgpuUiRenderer {
         geometry.sandbox_flux = pass.signature.sandbox.map(|_| 0);
         geometry.sandbox_scale = scale;
         geometry.sandbox_samples = pass.signature.target.sample_count();
+        geometry.sandbox_exact_screen = !pass.signature.world_space
+            && geometry.sandbox_samples == 1
+            && [width, height].map(|edge| f64::from(edge) * f64::from(scale))
+                == pass.pixel_extent.map(f64::from);
         let surface_bounds = Bounds::from_rect(Rect::new(0.0, 0.0, width, height));
         geometry.world_bounds = pass.signature.world_space.then_some(surface_bounds);
         let font_scope = list.font_scope();
@@ -989,7 +993,23 @@ impl Geometry {
                 .max
                 .map(|edge| (f64::from(edge) * scale).ceil() as u32);
             let [width, height] = [right.saturating_sub(x), bottom.saturating_sub(y)];
-            if self.world_bounds.is_none() {
+            // The restricted root pass enforces the prepared projection and viewport.
+            // Unpadded identity image and glyph vertices are already inside
+            // the outward-rounded rectangle (and clipped by the root viewport).
+            // Keep charging the same flux, including for the unclipped fast path.
+            let exact_rect = self.sandbox_exact_screen
+                && self.layers.scope() == 0
+                && key.transform == 0
+                && clip.chain == 0
+                && matches!(
+                    key.pipeline,
+                    Pipeline::Glyph(_)
+                        | Pipeline::PrivateGlyph(_)
+                        | Pipeline::Sprite(_)
+                        | Pipeline::External(_)
+                        | Pipeline::BgImage(_)
+                );
+            if self.world_bounds.is_none() && !exact_rect {
                 key.scissor = Some([x, y, width, height]);
             }
             *flux = flux.saturating_add(

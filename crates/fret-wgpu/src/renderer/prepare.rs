@@ -910,6 +910,8 @@ impl WgpuUiRenderer {
                 }
             }
             state.last_stats.glyph_evictions = atlas.evictions;
+            state.last_stats.reclaimed_tiles = 0;
+            (state.last_stats.atlas_pages, state.last_stats.atlas_bytes) = atlas.usage();
             state.last_stats.deferred_glyph_rasters = 0;
             state.last_stats.reset_prepasses();
             state.frame_buffers.observe_reuse();
@@ -1127,6 +1129,8 @@ impl WgpuUiRenderer {
             .atlas(&device, atlas)
             .inspect_err(|_| pins.clear())?;
         stats.deferred_glyph_rasters = atlas.deferred;
+        stats.reclaimed_tiles = atlas.reclaimed_tiles;
+        (stats.atlas_pages, stats.atlas_bytes) = atlas.usage();
         pass.glyph_pressure = atlas.pressure;
         if let Some(private) = private {
             uploads

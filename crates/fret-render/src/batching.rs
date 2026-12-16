@@ -33,3 +33,31 @@ impl BatchBreakCounts {
         self.0[reason as usize] += 1;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_boundary_has_an_independent_counter() {
+        use BatchBreakReason::*;
+        let reasons = [
+            PipelineKind,
+            TextureOrAtlasPage,
+            OverlapOrder,
+            TransformChange,
+            Barrier,
+            HardwareScissor,
+        ];
+        let mut counts = BatchBreakCounts::default();
+        for (i, reason) in reasons.into_iter().enumerate() {
+            for _ in 0..=i {
+                counts.record(reason);
+            }
+        }
+        assert_eq!(
+            reasons.map(|reason| counts.count(reason)),
+            [1, 2, 3, 4, 5, 6]
+        );
+    }
+}

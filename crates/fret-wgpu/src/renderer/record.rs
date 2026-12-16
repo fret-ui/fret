@@ -100,6 +100,62 @@ type RenderSlotCallback<'callback, 'encoder> =
 pub(super) type CaptureSlots<'a> =
     dyn for<'pass> FnMut(RenderSlotCall, &mut wgpu::RenderPass<'pass>) + 'a;
 
+/// Commands issued by Fret in one caller-owned pass, excluding render-slot callbacks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RecordStats {
+    /// Actual draws, including second blend passes and excluding culled batches.
+    pub draw_calls: u64,
+    /// Bind-group writes by group index, including dynamic uniform offsets.
+    pub bind_group_updates: [u64; 4],
+    /// Render pipeline changes.
+    pub pipeline_updates: u64,
+    /// Hardware scissor writes, including restoration of caller state.
+    pub scissor_updates: u64,
+}
+
+struct DrawCommands<'a, 'encoder> {
+    pass: &'a mut wgpu::RenderPass<'encoder>,
+    stats: &'a mut RecordStats,
+    pipeline: Option<&'a wgpu::RenderPipeline>,
+    texture: Option<wgpu::BindGroup>,
+}
+
+impl<'a> DrawCommands<'a, '_> {
+    fn set_pipeline(&mut self, pipeline: &'a wgpu::RenderPipeline) {
+        if self.pipeline != Some(pipeline) {
+            self.pass.set_pipeline(pipeline);
+            self.stats.pipeline_updates += 1;
+            self.pipeline = Some(pipeline);
+        }
+    }
+
+    fn set_bind_group(&mut self, index: u32, binding: &wgpu::BindGroup, offsets: &[u32]) {
+        if index == 1 {
+            self.texture = None;
+        }
+        self.pass.set_bind_group(index, binding, offsets);
+        self.stats.bind_group_updates[index as usize] += 1;
+    }
+
+    fn set_texture(&mut self, group: wgpu::BindGroup) {
+        if self.texture.as_ref() != Some(&group) {
+            self.set_bind_group(1, &group, &[]);
+            self.texture = Some(group);
+        }
+    }
+
+    fn set_scissor_rect(&mut self, x: u32, y: u32, width: u32, height: u32) {
+        self.pass.set_scissor_rect(x, y, width, height);
+        self.stats.scissor_updates += 1;
+    }
+
+    fn draw(&mut self, vertices: std::ops::Range<u32>, instances: std::ops::Range<u32>) {
+        self.pass.draw(vertices, instances);
+        self.stats.draw_calls += 1;
+    }
+}
+
 /// Records one or more surfaces into a caller-owned pass and retains their resources together.
 /// Keep one wrapper alive for the whole pass. Rebind engine draw state after dropping it.
 #[derive(Debug)]
@@ -111,6 +167,7 @@ pub struct UiRenderPass<'pass, 'encoder> {
     blend_constant: wgpu::Color,
     stencil_reference: u32,
     retained: PassResources,
+    stats: RecordStats,
     #[cfg(test)]
     completed_fences: Option<Arc<std::sync::atomic::AtomicUsize>>,
 }
@@ -250,9 +307,15 @@ impl<'pass, 'encoder> UiRenderPass<'pass, 'encoder> {
             blend_constant: wgpu::Color::TRANSPARENT,
             stencil_reference: 0,
             retained: PassResources::default(),
+            stats: RecordStats::default(),
             #[cfg(test)]
             completed_fences: None,
         }
+    }
+
+    /// Cumulative Fret commands recorded through this wrapper across all surfaces.
+    pub fn stats(&self) -> RecordStats {
+        self.stats
     }
 
     /// Supplies the scissor already set by the caller. Fret intersects with and restores it.
@@ -489,6 +552,7 @@ impl WgpuUiRenderer {
             pass.pass.set_viewport(x, y, width, height, min, max);
             let [x, y, width, height] = pass.scissor;
             pass.pass.set_scissor_rect(x, y, width, height);
+            pass.stats.scissor_updates += 1;
         }
         let target = RecordTarget::root(state, frame, attachment_size, projection);
         self.record_batches_with_slots(state, pass, target, 0..state.resources.len(), callback)
@@ -636,7 +700,12 @@ impl WgpuUiRenderer {
         if batches.is_empty() {
             return Ok(());
         }
-        let pass = &mut *recording.pass;
+        let mut pass = DrawCommands {
+            pass: recording.pass,
+            stats: &mut recording.stats,
+            pipeline: None,
+            texture: None,
+        };
         let retained = &mut recording.retained;
         let viewport = recording.viewport;
         let frame = state
@@ -669,8 +738,10 @@ impl WgpuUiRenderer {
                 else {
                     continue;
                 };
-                let [x, y, width, height] = scissor;
-                pass.set_scissor_rect(x, y, width, height);
+                if active_scissor != scissor {
+                    let [x, y, width, height] = scissor;
+                    pass.set_scissor_rect(x, y, width, height);
+                }
                 callback(
                     RenderSlotCall {
                         id: entry.id,
@@ -679,14 +750,17 @@ impl WgpuUiRenderer {
                         target: target.key,
                         backdrop_prefix: target.backdrop_prefix,
                     },
-                    pass,
+                    pass.pass,
                 );
                 let [x, y, width, height, min_depth, max_depth] = viewport;
-                pass.set_viewport(x, y, width, height, min_depth, max_depth);
+                pass.pass
+                    .set_viewport(x, y, width, height, min_depth, max_depth);
                 let [x, y, width, height] = recording.scissor;
                 pass.set_scissor_rect(x, y, width, height);
-                pass.set_blend_constant(recording.blend_constant);
-                pass.set_stencil_reference(recording.stencil_reference);
+                pass.pass.set_blend_constant(recording.blend_constant);
+                pass.pass.set_stencil_reference(recording.stencil_reference);
+                pass.pipeline = None;
+                pass.texture = None;
                 active_transform = None;
                 active_pipeline = None;
                 active_scissor = recording.scissor;
@@ -800,7 +874,7 @@ impl WgpuUiRenderer {
                         if let Some(owner) = binding.owner {
                             retained.retain(owner, &self.pass_pin_pool);
                         }
-                        pass.set_bind_group(1, &binding.group, &[]);
+                        pass.set_texture(binding.group);
                         pass.set_pipeline(match pipeline {
                             Pipeline::Sprite(_) => &pipelines.sprite,
                             Pipeline::BgImage(_) => {
@@ -910,6 +984,7 @@ impl WgpuUiRenderer {
             );
             if let Some(second) = layer_blend.and_then(|blend| blend.second.as_ref()) {
                 pass.set_pipeline(second);
+                active_pipeline = None;
                 pass.draw(
                     0..vertex_count,
                     state
@@ -1164,6 +1239,16 @@ mod tests {
                 .render_with_projection(&state, &mut ui, projection)
                 .unwrap();
             assert_eq!(ui.retained.len(), 7);
+            let RecordStats {
+                draw_calls,
+                bind_group_updates,
+                pipeline_updates,
+                scissor_updates,
+            } = ui.stats();
+            assert_eq!(draw_calls, 10);
+            assert_eq!(bind_group_updates, [2, 10, 0, 0]);
+            assert_eq!(pipeline_updates, 4);
+            assert_eq!(scissor_updates, 0);
         }
         for id in ids {
             assert!(renderer.unregister_external_texture(id));
