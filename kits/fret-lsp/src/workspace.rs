@@ -803,6 +803,9 @@ impl Workspace {
         let (project, uri, _, byte) = self
             .at(params)
             .ok_or_else(|| Error::invalid_params("invalid document or position"))?;
+        if project.index.rename_desynced(&uri, byte) {
+            return Err(Error::content_modified());
+        }
         if let Some((target, _)) = project.index.import_at(&uri, byte) {
             return self.rename_file(project, target, name);
         }
@@ -1294,6 +1297,12 @@ mod incremental_tests {
         assert!(source.text().contains("value_999: Int = 3"));
         assert_eq!(project.index.reparses, 1);
         let next = project.index.semantic(&id).unwrap();
+        let stats = next.parse().reparse_stats();
+        assert!(
+            stats.local_reparses > 0 && stats.full_fallbacks == 0,
+            "{stats:?}"
+        );
+        assert!((1..100).contains(&stats.scanned_bytes), "{stats:?}");
         let fresh = DocumentIndex::new(id.as_str(), source.text());
         assert!(fresh.parse().is_ok());
         assert_eq!(next.parse().root().green(), fresh.parse().root().green());

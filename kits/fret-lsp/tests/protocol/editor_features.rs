@@ -230,6 +230,9 @@ export component Main() {
         row(bg: oklch(0.5, 0.0, 90deg))
         row(bg: mix_color(#000, #fff, 0.5))
         row(bg: with_alpha($theme.color, 0.25))
+        row(bg: with_alpha(#ff000000, 1.0))
+        row(bg: mix_color(linear_rgba(2.0, 0.0, 0.0, 1.0), #000, 0.25))
+        row(bg: oklch(0.5_0, 0.0, 1_20deg))
     }
 }
 "#;
@@ -241,12 +244,26 @@ export component Main() {
             json!({"textDocument":{"uri":path}}),
         )
         .await;
-    assert_eq!(colors.as_array().unwrap().len(), 11, "{colors}");
+    assert_eq!(colors.as_array().unwrap().len(), 14, "{colors}");
     assert_eq!(colors[0]["color"], colors[1]["color"]);
     assert_eq!(colors[0]["color"], colors[2]["color"]);
     assert_eq!(colors[6]["color"]["alpha"], 0.5);
     assert_eq!(colors[7]["color"]["green"], 1.0);
     assert!((colors[9]["color"]["red"].as_f64().unwrap() - 0.73536).abs() < 0.0001);
+    assert_eq!(colors[11]["color"]["red"], 0.0);
+    assert_eq!(colors[11]["color"]["alpha"], 1.0);
+    assert_eq!(colors[12]["color"]["red"], 1.0);
+    assert_eq!(colors[13]["color"], colors[8]["color"]);
+    let name = text.find("Main").unwrap();
+    let invalid = json!({"start":position(text,name),"end":position(text,name+4)});
+    assert_eq!(
+        lsp.request(
+            "textDocument/colorPresentation",
+            json!({"textDocument":{"uri":path},"range":invalid,"color":colors[4]["color"]})
+        )
+        .await,
+        json!([])
+    );
     assert_eq!(colors[10]["color"]["alpha"], 0.25);
     let start = text.find("$theme.color").unwrap();
     let range = json!({"start":position(text,start),"end":position(text,start+12)});

@@ -12,6 +12,23 @@ fn territory_extension_and_override_drive_rows_and_week_edges() {
     let anchor = Date::new(2026, 12, 16).unwrap();
     for (tag, day) in [
         ("en-US", Sunday),
+        ("en-AE", Monday),
+        ("ar-SA", Sunday),
+        ("ar-YE", Sunday),
+        ("en-IS", Sunday),
+        ("en-001", Monday),
+        ("en-419", Monday),
+        ("en-AO", Monday),
+        ("ar-MA", Monday),
+        ("x-gb", Sunday),
+        ("x-u-fw-mon", Sunday),
+        ("en-1901-GB", Sunday),
+        ("en-1901-u-fw-mon", Monday),
+        ("en-12-u-fw-mon", Sunday),
+        ("en-Latn-GB-x-u-fw-sun", Monday),
+        ("en-u-fw-mon-extra", Sunday),
+        ("en-a-fw-mon", Sunday),
+        ("zh-cmn-Hant-GB", Monday),
         ("en-GB", Monday),
         ("en-AU", Monday),
         ("ar-EG", Saturday),
@@ -331,4 +348,164 @@ component Clock() wraps headless::TimePicker {
     );
     assert_eq!(state.displayed(), Some(date));
     assert_eq!(tester.tree.focused(), Some(day));
+}
+
+#[test]
+fn pages_use_whole_ticks_before_applying_bounds() {
+    for (segment, step, minutes, seconds) in [
+        (TimeSegment::Minute, 30, 30, 0),
+        (TimeSegment::Minute, 7, 21, 0),
+        (TimeSegment::Second, 20, 0, 20),
+        (TimeSegment::Second, 4, 0, 16),
+    ] {
+        let start = Time::new(10, 0, 0, 0).unwrap();
+        let end = Time::new(10, minutes, seconds, 0).unwrap();
+        for step_policy in [TimeStepPolicy::Clamp, TimeStepPolicy::Wrap] {
+            let mut state = TimePickerState::new(
+                start,
+                TimePickerOptions {
+                    format: TimeFormatSpec {
+                        hour_cycle: HourCycle::Hour24,
+                        show_seconds: true,
+                    },
+                    step_minutes: step,
+                    step_seconds: step,
+                    step_policy,
+                    min_time: Some(start),
+                    max_time: Some(end),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            state.set_active_segment(segment);
+            for (key, expected) in [
+                (KeyCode::PageUp, end),
+                (KeyCode::PageDown, start),
+                (
+                    KeyCode::PageDown,
+                    if step_policy == TimeStepPolicy::Wrap {
+                        end
+                    } else {
+                        start
+                    },
+                ),
+            ] {
+                state.handle_key(&key, Modifiers::default(), false);
+                assert_eq!(state.displayed(), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn combined_segments_only_claim_pages_when_editable() {
+    use fret_core::PseudoState;
+    let skin = r#"@fret(1)
+export component Form() {
+    scroll_view(w: 200px, h: 80px, axis: .y) {
+        col {
+            Combined()
+            frame(w: 120px, h: 300px)
+        }
+    }
+}
+component Combined() wraps headless::DateTimePicker {
+    row {
+        frame(w: 30px, h: 24px) as part year
+        frame(w: 30px, h: 24px) as part month
+        frame(w: 30px, h: 24px) as part date_day
+        frame(w: 30px, h: 24px) as part hour
+        frame(w: 30px, h: 24px) as part minute
+        frame(w: 20px, h: 24px) as part grid
+    }
+}
+"#;
+    for (flags, focusable) in [
+        (PseudoState::empty(), true),
+        (PseudoState::READ_ONLY, true),
+        (PseudoState::DISABLED, true),
+        (PseudoState::DISABLED, false),
+    ] {
+        let mut tester = FretTester::mount(
+            fret_data::blueprint::parse_blueprint_with_tags(skin, DATETIME_TAGS).unwrap(),
+            "Form",
+            (200., 80.),
+            DATETIME_TAGS,
+        )
+        .unwrap();
+        let mut state = DateTimePickerState::new(
+            DateTime::new(2024, 5, 1, 9, 10, 0, 0).unwrap(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap();
+        let mounted = tester
+            .with_mount(|tree, store, _, mount| {
+                let root = mount
+                    .live_nodes()
+                    .find(|&n| mount.tag(n) == Some("date_time_picker"))
+                    .unwrap();
+                let mounted = DateTimeMount::bind(tree, mount, root).unwrap();
+                mounted
+                    .bind_date_time_picker_edits(tree, &mut state)
+                    .unwrap();
+                if flags == PseudoState::DISABLED {
+                    for node in [
+                        mounted.date_segment_node(DateSegment::Day).unwrap(),
+                        mounted.time_segment_node(TimeSegment::Minute).unwrap(),
+                    ] {
+                        tree.set_pseudo_state(node, flags, true);
+                    }
+                } else {
+                    tree.set_pseudo_state(root, flags, true);
+                }
+                assert!(mounted.project_date_time_picker(
+                    tree,
+                    store,
+                    mount,
+                    &state,
+                    &Default::default()
+                ));
+                mounted
+            })
+            .unwrap();
+        let root = tester.root();
+        for node in [
+            mounted.date_segment_node(DateSegment::Day).unwrap(),
+            mounted.time_segment_node(TimeSegment::Minute).unwrap(),
+        ] {
+            if focusable && flags == PseudoState::DISABLED {
+                let mut semantics = tester.tree.control_semantics(node).unwrap().clone();
+                semantics.focus_when_disabled = true;
+                tester.tree.set_control_semantics(node, Some(semantics));
+            }
+            let _ = tester.tree.set_focus_in(root, node);
+            assert_eq!(
+                tester.tree.focused() == Some(node),
+                focusable,
+                "{flags:?} {node:?}"
+            );
+            for key in [KeyCode::PageDown, KeyCode::PageUp] {
+                let stroke = KeyStroke::logical(key, Modifiers::default());
+                tester.dispatch_raw(InputEvent::KeyDown {
+                    stroke: stroke.clone(),
+                    repeat: false,
+                });
+                assert_eq!(
+                    tester.tree.input_control_key() == Some(node),
+                    flags.is_empty()
+                );
+                let update = mounted.date_time_picker_key(
+                    &mut tester.tree,
+                    &mut state,
+                    node,
+                    &stroke,
+                    false,
+                );
+                assert_eq!(update.handled, flags.is_empty());
+                tester.dispatch_raw(InputEvent::KeyUp { stroke });
+            }
+        }
+    }
 }

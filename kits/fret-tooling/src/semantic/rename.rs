@@ -114,7 +114,7 @@ impl Resolver<'_> {
         let index = self.projections[document].index;
         if matches!(
             reference.kind,
-            R::Param | R::PublicPart | R::PartExport | R::Event | R::Slot | R::SlotField
+            R::Param | R::PublicPart | R::PartExport | R::Event | R::Slot
         ) && let Some(owner) = reference.owner.as_deref()
             && matches!(
                 self.tag(document, offset, owner)?,
@@ -318,8 +318,9 @@ pub fn plan_rename_with_catalog(
         }
     }
     let declaration = &target_index.symbols[target.1];
+    let members = target_index.contract_members(target.1)?;
     if target_index.symbols.iter().enumerate().any(|(id, other)| {
-        id != target.1
+        !members.contains(&id)
             && other.name == declaration.name
             && other.scope == declaration.scope
             && same_namespace(other.kind, declaration.kind)
@@ -408,7 +409,7 @@ pub fn plan_rename_with_catalog(
                 id != target.1
                     && other.name == renamed
                     && same_namespace(declaration.kind, other.kind)
-                    && if declaration.kind == S::Field {
+                    && if matches!(declaration.kind, S::Field | S::SlotBinding) {
                         declaration.scope == other.scope
                     } else {
                         covers(declaration.scope, other.scope.start)
@@ -417,17 +418,21 @@ pub fn plan_rename_with_catalog(
             }) {
                 return Err(RenameError::Conflict);
             }
-            edits.push(rename_edit(
-                index,
-                declaration.span.bytes,
-                declaration.kind,
-                new_name,
-            ));
+            for &id in &members {
+                edits.push(rename_edit(
+                    index,
+                    index.symbols[id].span.bytes,
+                    declaration.kind,
+                    new_name,
+                ));
+            }
         }
         for reference in &index.references {
             if reference.name == declaration.name
                 && let Some(resolved) = resolver.resolve(document_id, reference)?
-                && resolver.same(target, resolved)
+                && members
+                    .iter()
+                    .any(|&id| resolver.same((target.0, id), resolved))
             {
                 let original = spelling(index, reference.span.bytes);
                 if original != declaration.name && declaration.kind != S::Token {
@@ -491,6 +496,47 @@ pub fn plan_rename_with_catalog(
         scopes,
     };
     if declaration.kind == S::Template {
+        // Compiler module bindings share one namespace, including unused imports.
+        for (id, projection) in candidates.iter().enumerate() {
+            let index = projection.index;
+            if !connected.contains(index.uri()) {
+                continue;
+            }
+            let visible =
+                index.imported_symbols(0, |from, path| candidate.imported(id, from, path));
+            let binds_target = |item: &ImportedSymbol<'_>| {
+                item.binding.index.uri() == target_index.uri() && item.binding.id == target.1
+            };
+            let local = index.uri() == target_index.uri();
+            if !local
+                && !visible
+                    .iter()
+                    .any(|item| item.spelling == new_name && binds_target(item))
+            {
+                continue;
+            }
+            if index.symbols.iter().enumerate().any(|(i, s)| {
+                !(local && i == target.1)
+                    && s.name == new_name
+                    && (s.kind.module_symbol()
+                        || matches!(s.kind, S::ImportAlias | S::SelectiveAlias))
+            }) || visible
+                .iter()
+                .any(|item| item.spelling == new_name && !binds_target(item))
+                || index
+                    .imports
+                    .iter()
+                    .flat_map(|import| import.selection.iter().flatten())
+                    .filter(|item| item.alias.is_none() && item.name == new_name)
+                    .count()
+                    > 1
+            {
+                return Err(RenameError::Conflict);
+            }
+            candidate
+                .tag(id, 0, new_name)
+                .map_err(|_| RenameError::Conflict)?;
+        }
         candidate
             .tag(target.0, declaration.span.bytes.start, new_name)
             .map_err(|_| RenameError::Conflict)?;

@@ -1156,3 +1156,156 @@ export component Main() {
         .compile(&[])
         .unwrap();
 }
+
+#[test]
+fn branch_outlets_and_shadowed_fill_binders_recompile_atomically() {
+    let source = r#"@fret(1)
+component Field(flag: Bool = true) {
+    col {
+        if flag { slot editor(label: "First") } else { slot editor(label: "Second") }
+    }
+}
+export component Main() {
+    Field() { fill editor(label: outer) {
+        col {
+            text(outer)
+            Field() { fill editor(label: inner) { text(inner) } }
+        }
+    } }
+}
+"#;
+    let index = DocumentIndex::new("main.fret", source);
+    for (word, name, count) in [
+        ("editor(label: \"Second", "body", 4),
+        ("label: \"Second", "caption", 4),
+        ("outer)", "inner", 2),
+    ] {
+        let plan = plan_rename(
+            &[projection(&index)],
+            index.uri(),
+            index.revision(),
+            at(&index, word),
+            name,
+        )
+        .unwrap();
+        assert_eq!(plan[0].edits.len(), count);
+        let next = Source::new(index.uri(), source)
+            .apply(index.revision(), &plan[0].edits)
+            .unwrap();
+        fret_data::parse_blueprint(next.text())
+            .unwrap()
+            .compile(&[])
+            .unwrap();
+    }
+    for damaged in [
+        source.replace("label: \"Second", "other: \"Second"),
+        source.replace("text(inner)", "text(outer)"),
+    ] {
+        let index = DocumentIndex::new("main.fret", &damaged);
+        let (word, name) = if damaged.contains("other:") {
+            ("editor(", "body")
+        } else {
+            ("outer)", "inner")
+        };
+        assert!(
+            plan_rename(
+                &[projection(&index)],
+                index.uri(),
+                index.revision(),
+                at(&index, word),
+                name
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn component_rename_checks_unused_module_bindings() {
+    for definition in [
+        "struct Thing { n: Int }",
+        "enum Thing { A, B }",
+        "tokens Thing { n: Int = 1 }",
+        "component Thing() { row() }",
+    ] {
+        let index = DocumentIndex::new(
+            "leaf.fret",
+            &format!("@fret(1)\n{definition}\nexport component Card() {{ row() }}"),
+        );
+        assert!(index.parse().is_ok(), "{definition}");
+        assert!(matches!(
+            plan_rename(
+                &[projection(&index)],
+                index.uri(),
+                index.revision(),
+                at(&index, "Card"),
+                "Thing"
+            ),
+            Err(RenameError::Conflict)
+        ));
+    }
+    let leaf = DocumentIndex::new("leaf.fret", "@fret(1)\nexport component Card() { row() }");
+    for import in ["import { Card } from", "export { Card } from"] {
+        let main = DocumentIndex::new(
+            "main.fret",
+            &format!("@fret(1)\n{import} \"./leaf.fret\"\ncomponent Widget() {{ row() }}"),
+        );
+        assert!(main.parse().is_ok());
+        let docs = [
+            projection(&leaf),
+            Projection {
+                index: &main,
+                imports: BTreeMap::from([("./leaf.fret".into(), leaf.uri().into())]),
+            },
+        ];
+        assert!(matches!(
+            plan_rename(
+                &docs,
+                leaf.uri(),
+                leaf.revision(),
+                at(&leaf, "Card"),
+                "Widget"
+            ),
+            Err(RenameError::Conflict)
+        ));
+    }
+}
+
+#[test]
+fn slot_payload_preserves_the_exhaustive_reference_api() {
+    use fret_tooling::semantic::ReferenceKind as R;
+    let doc = DocumentIndex::new(
+        "main.fret",
+        r#"@fret(1)
+component Field() { col { slot editor(label: "Label") } }
+component Main() { Field() { fill editor(label: item) { text(item) } } }
+"#,
+    );
+    let payload = doc.references().iter().find(|r| r.name == "label").unwrap();
+    match payload.kind {
+        R::Param => {}
+        R::ImportAlias
+        | R::ImportItem
+        | R::Node
+        | R::Value
+        | R::Constant
+        | R::Write
+        | R::Call
+        | R::Action
+        | R::Handle
+        | R::TokenRoot
+        | R::Token
+        | R::Type
+        | R::TypeQualifier
+        | R::Context
+        | R::EnumCase
+        | R::Skin
+        | R::Theme
+        | R::Keyframes
+        | R::Event
+        | R::Output
+        | R::Slot
+        | R::PublicPart
+        | R::PartExport => panic!("unexpected payload kind"),
+    }
+}

@@ -252,6 +252,7 @@ pub(super) struct DockTitles {
     pub(super) hover: Option<ChromeHit>,
     pub(super) pressed: Option<ChromeHit>,
     pub(super) focus: Option<ChromeHit>,
+    pub(super) splitter_focus: Option<dockspace::SplitterId>,
     pub(super) popup: Option<dockspace::NodeId>,
     pub(super) highlight: Option<TabKey>,
 }
@@ -284,7 +285,23 @@ fn policy() -> DockPolicy {
     }
 }
 
+#[derive(Default)]
+struct DockSolveCache {
+    items: Vec<ItemId>,
+    version: Option<u64>,
+    metrics: fret_dockspace::PaneMetrics,
+    solved: Option<CachedSurface>,
+}
+struct CachedSurface {
+    frame: SolvedSurface,
+    chrome: DockChromeState,
+    config: dockspace::LayoutConfig,
+    policy: DockPolicy,
+    scale: f32,
+}
+
 pub(super) struct DockContainer {
+    solve_cache: DockSolveCache,
     slots: ChromeBindings,
     pending_slots: ChromeBindings,
     pub(super) dock: Dockspace,
@@ -305,7 +322,8 @@ pub(super) struct DockContainer {
     pub(super) titles: DockTitles,
     metrics: DockMetrics,
     pub(super) swallowed_release: HashSet<DockContact>,
-    pub(super) resize_keys: HashSet<fret_core::KeyCode>,
+    pub(super) resize_keys: HashSet<Result<fret_core::input::PhysicalKey, fret_core::KeyCode>>,
+    pub(super) saved_focus: Option<(SurfaceId, fret_core::OccupantId)>,
     pub(super) hovered: HashMap<DockContact, ItemId>,
     pub(super) captures: HashMap<DockContact, DockPaneCapture>,
     pub(super) dock_presses: HashSet<DockContact>,
@@ -367,6 +385,7 @@ impl DockContainer {
         dock.config_mut().overflow_policy = dockspace::PaneOverflowPolicy::Compress;
         Ok(Self {
             dock,
+            solve_cache: DockSolveCache::default(),
             slots: ChromeBindings::default(),
             pending_slots: ChromeBindings::default(),
             chrome: DockChromeState::new(),
@@ -386,6 +405,7 @@ impl DockContainer {
             metrics: DockMetrics::default(),
             swallowed_release: HashSet::new(),
             resize_keys: HashSet::new(),
+            saved_focus: None,
             hovered: HashMap::new(),
             captures: HashMap::new(),
             dock_presses: HashSet::new(),
@@ -820,6 +840,7 @@ impl DockContainer {
             return Err(HostError::Dock);
         }
         if self.titles.metrics != environment {
+            self.solve_cache.solved = None;
             self.titles.clear(text);
             self.titles.metrics = environment;
             self.chrome = DockChromeState::new();
@@ -835,17 +856,50 @@ impl DockContainer {
         }
         self.titles.popup = self.chrome.open_popup_node();
         self.titles.highlight = self.popup_highlight;
-        let mut metrics = fret_dockspace::PaneMetrics::new(dock_metrics().pane_sizing);
-        for item in self.dock.all_items() {
-            if self.is_primary_item(item) {
-                let surface = self.surface(item);
-                if let Some(sizing) = app.pane_sizing(surface) {
-                    metrics.set(item, sizing);
-                }
-                let title = app.pane_title(surface).unwrap_or("Pane");
-                self.titles.set_title(item, title);
-            }
+        let fallback = dock_metrics().pane_sizing;
+        if self.solve_cache.version != Some(self.dock.version()) {
+            self.solve_cache = DockSolveCache {
+                items: self.dock.all_items(),
+                version: Some(self.dock.version()),
+                metrics: fret_dockspace::PaneMetrics::new(fallback),
+                solved: None,
+            };
         }
+        for &item in &self.solve_cache.items {
+            let sizing = if self.is_primary_item(item) {
+                let surface = self.surface(item);
+                let title = app.pane_title(surface).unwrap_or("Pane");
+                if !self.titles.has_title(item, title) {
+                    self.solve_cache.solved = None;
+                    self.titles.set_title(item, title);
+                }
+                app.pane_sizing(surface).unwrap_or(fallback)
+            } else {
+                fallback
+            };
+            self.solve_cache.metrics.set(item, sizing);
+        }
+        let metrics = self.solve_cache.metrics.clone();
+        let idle = !self.dock.has_active_gesture();
+        if idle
+            && self.pending_reveal.is_none()
+            && !self.reveal_popup_highlight
+            && let Some(cache) = &self.solve_cache.solved
+            && cache.frame.layout().bounds == bounds
+            && cache.frame.layout().direction == environment.direction
+            && cache.frame.pane_metrics() == &metrics
+            && cache.scale == scale
+            && cache.chrome == self.chrome
+            && &cache.config == self.dock.config()
+            && &cache.policy == self.dock.policy()
+        {
+            return Ok(SolvedWindow {
+                dock: cache.frame.clone(),
+                bars,
+                slots: self.pending_slots,
+            });
+        }
+        self.solve_cache.solved = None;
         let mut measurer =
             TabLabelMeasurer::new(text, &mut self.titles, environment.style(), scale);
         let mut solved = self.chrome.solve_panes(
@@ -896,6 +950,15 @@ impl DockContainer {
                 &mut measurer,
             )?;
         }
+        if idle {
+            self.solve_cache.solved = Some(CachedSurface {
+                frame: solved.clone(),
+                chrome: self.chrome.clone(),
+                config: self.dock.config().clone(),
+                policy: self.dock.policy().clone(),
+                scale,
+            });
+        }
         Ok(SolvedWindow {
             dock: solved,
             bars,
@@ -924,12 +987,21 @@ impl DockContainer {
     ) -> Result<[Option<SurfaceId>; 2], HostError> {
         // Dock gestures use the bounds of the frame the user can interact with.
         let layout = surface.layout();
-        self.dock.solve_frame(
-            layout.surface,
-            layout.bounds,
-            layout.direction,
-            surface.pane_metrics(),
-        )?;
+        // An idle cache hit shares the exact layout already admitted. Re-solving
+        // it would allocate a second tree just to record the same viewport.
+        if self.dock.has_active_gesture()
+            || self
+                .presented
+                .as_ref()
+                .is_none_or(|old| !std::ptr::eq(old.surface.layout(), layout))
+        {
+            self.dock.solve_frame(
+                layout.surface,
+                layout.bounds,
+                layout.direction,
+                surface.pane_metrics(),
+            )?;
+        }
         Ok(self.presented.as_ref().map_or([None; 2], |old| {
             old.surface.bars.map(|bar| {
                 let id = self.slots.surface(bar?.item)?;
@@ -1165,6 +1237,7 @@ pub(super) struct DockAccessibility {
     pub(super) active: bool,
     pub(super) next_scroll_update: Option<Instant>,
     projection_dirty: bool,
+    splitter_focus: Option<dockspace::SplitterId>,
     modal_scope: DockModalScope,
     window_nodes: Vec<(accesskit::NodeId, accesskit::Node)>,
     focus: Option<(accesskit::NodeId, accesskit::TreeId)>,
@@ -1250,9 +1323,15 @@ impl DockAccessibility {
         *self = Self {
             active,
             projection_dirty: active,
+            splitter_focus: self.splitter_focus,
             modal_scope: self.modal_scope,
             ..Default::default()
         };
+    }
+
+    pub(super) fn focus_splitter(&mut self, focus: Option<dockspace::SplitterId>) {
+        self.projection_dirty |= self.active && focus != self.splitter_focus;
+        self.splitter_focus = focus;
     }
 
     pub(super) fn set_modal_scope(&mut self, scope: DockModalScope) -> bool {
@@ -1345,6 +1424,44 @@ impl DockAccessibility {
             bindings,
         }) = chrome.filter(|_| !scope.blocks(None))
         {
+            let layout = dock_surface.layout();
+            for split in layout.all_splitters() {
+                let mut hash = std::collections::hash_map::DefaultHasher::new();
+                std::hash::Hash::hash(&split.id, &mut hash);
+                let id = NodeId(
+                    (1 << 62) | (5 << 56) | (std::hash::Hasher::finish(&hash) & ((1 << 54) - 1)),
+                );
+                let mut node = Node::new(Role::Splitter);
+                node.set_label("Resize panes");
+                node.set_bounds(dock_rect(split.hit_bounds, mapping));
+                node.set_orientation(match split.axis {
+                    dockspace::Axis::Horizontal => accesskit::Orientation::Vertical,
+                    dockspace::Axis::Vertical => accesskit::Orientation::Horizontal,
+                });
+                if split.operable
+                    && let Ok(range) = dock.splitter_range(
+                        layout.surface,
+                        split.id,
+                        layout.bounds,
+                        layout.direction,
+                        dock_surface.pane_metrics(),
+                    )
+                {
+                    node.set_numeric_value(range.current);
+                    node.set_min_numeric_value(range.min);
+                    node.set_max_numeric_value(range.max);
+                    node.add_action(accesskit::Action::Focus);
+                    node.add_action(accesskit::Action::Increment);
+                    node.add_action(accesskit::Action::Decrement);
+                    if self.splitter_focus == Some(split.id) {
+                        focus = Some((id, TreeId::ROOT));
+                    }
+                } else {
+                    node.set_disabled();
+                }
+                children.push(id);
+                nodes.push((id, node));
+            }
             for solved_tabs in dock_surface.layout().all_tabs() {
                 let Some(strip) = dock_surface.strip(solved_tabs.node) else {
                     continue;
@@ -1479,7 +1596,7 @@ impl DockAccessibility {
             graft.set_transform(Affine::new([scale, 0.0, 0.0, scale, x, y]));
             children.push(graft_id);
             nodes.push((graft_id, graft));
-            if focused == Some(surface) {
+            if focus.is_none() && focused == Some(surface) {
                 focus = Some((graft_id, published_tree));
             }
             if !ready {
@@ -1524,9 +1641,9 @@ impl DockAccessibility {
         if self.window_nodes != nodes {
             let initial = self.window_nodes.is_empty();
             self.focus = self.focus.filter(|(id, tree)| {
-                nodes
-                    .iter()
-                    .any(|(node_id, node)| id == node_id && node.tree_id() == Some(*tree))
+                nodes.iter().any(|(node_id, node)| {
+                    id == node_id && node.tree_id().unwrap_or(TreeId::ROOT) == *tree
+                })
             });
             deliver(TreeUpdate {
                 nodes: nodes.clone(),
@@ -1811,6 +1928,96 @@ mod chrome_tests {
                 .width();
             assert!((width - min).abs() < 0.01);
         }
+    }
+
+    #[test]
+    fn splitter_publishes_accessible_bounds_range_actions_and_focus() {
+        use accesskit::{Action, Orientation, Role};
+        for (axis, orientation) in [
+            (dockspace::Axis::Horizontal, Orientation::Vertical),
+            (dockspace::Axis::Vertical, Orientation::Horizontal),
+        ] {
+            let pair = DockNode::split(
+                axis,
+                [ItemId::const_new::<1>(), ItemId::const_new::<2>()]
+                    .map(|id| (DockNode::pane(id), 1.)),
+            )
+            .unwrap();
+            let mut dock = DockContainer::new(
+                Dockspace::from_layout(DockLayout::single(pair), policy()).unwrap(),
+                None,
+                HashMap::new(),
+            )
+            .unwrap();
+            let mut text = TextLayoutCache::new();
+            let frame = dock.prepare(&(), &mut text, [1000., 600.], 1.).unwrap();
+            let split = frame.layout().all_splitters().next().unwrap();
+            let mapping = super::super::SurfaceCoordinates::new([1000, 600], 1., 1.).mapping();
+            dock.a11y.set_active(true);
+            dock.a11y.focus_splitter(Some(split.id));
+            let mut updates = Vec::new();
+            dock.a11y.publish_with_chrome(
+                (
+                    &[],
+                    Some(DockA11yChrome {
+                        surface: &frame,
+                        dock: &dock.dock,
+                        bindings: &dock.bindings,
+                    }),
+                    |_| true,
+                ),
+                None,
+                mapping,
+                (&mut Surfaces::default(), &mut text, &mut ()),
+                Instant::now(),
+                |u| updates.push(u),
+            );
+            let (id, node) = updates
+                .iter()
+                .flat_map(|u| &u.nodes)
+                .find(|(_, n)| n.role() == Role::Splitter)
+                .unwrap();
+            assert_eq!(*id, updates.last().unwrap().focus);
+            assert_eq!(node.orientation(), Some(orientation));
+            assert_eq!(node.bounds(), Some(dock_rect(split.hit_bounds, mapping)));
+            let value = node.numeric_value().unwrap();
+            assert!(
+                node.min_numeric_value().unwrap() < value
+                    && value < node.max_numeric_value().unwrap()
+            );
+            for action in [Action::Focus, Action::Increment, Action::Decrement] {
+                assert!(node.supports_action(action));
+            }
+        }
+    }
+
+    #[test]
+    fn warm_native_solve_reuses_constraints_titles_and_frame() {
+        struct App;
+        impl HostApp for App {
+            fn pane_sizing(&self, _: SurfaceId) -> Option<dockspace::PaneSizing> {
+                Some(
+                    dockspace::PaneSizing::builder()
+                        .min_width(128.)
+                        .build()
+                        .unwrap(),
+                )
+            }
+        }
+        let mut dock = floats();
+        let mut text = TextLayoutCache::new();
+        let warm = dock.prepare(&App, &mut text, [1200., 800.], 1.).unwrap();
+        let metrics = warm.pane_metrics().clone();
+        let mapping = super::super::SurfaceCoordinates::new([1200, 800], 1., 1.).mapping();
+        dock.present_for_test(warm, mapping).unwrap();
+        let allocations = allocation_counter::measure(|| {
+            for _ in 0..32 {
+                let frame = dock.prepare(&App, &mut text, [1200., 800.], 1.).unwrap();
+                assert_eq!(frame.pane_metrics(), &metrics);
+                dock.present_for_test(frame, mapping).unwrap();
+            }
+        });
+        assert_eq!(allocations.count_total, 0);
     }
 
     #[test]

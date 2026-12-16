@@ -1891,3 +1891,213 @@ fn keyboard_cycles_nested_and_contained_vertical_dividers() {
     }
     assert_eq!(moved, 2);
 }
+
+#[test]
+fn splitter_reanchors_on_constraint_window_and_direction_changes() {
+    use LayoutDirection::{Ltr, Rtl};
+    use fret_core::KeyStroke;
+    for keyboard in [true, false] {
+        let mut dock = three_panes();
+        let mut chrome = DockChromeState::new();
+        let mut input = DockInputController::new();
+        let initial = constrained_frame(&dock, 1120., Ltr, 280.);
+        let selected = initial.layout().all_splitters().next().unwrap();
+        let mut point = center(selected.hit_bounds);
+        // RTL reverses physical enumeration, while the controlled divider keeps its id.
+        let x = |frame: &SolvedSurface| {
+            frame
+                .layout()
+                .all_splitters()
+                .find(|s| s.id == selected.id)
+                .unwrap()
+                .draw_bounds
+                .x()
+        };
+        let key = |input: &mut DockInputController,
+                   dock: &mut Dockspace,
+                   chrome: &mut DockChromeState,
+                   frame: &SolvedSurface,
+                   key| {
+            assert!(
+                input
+                    .handle_stroke(
+                        dock,
+                        chrome,
+                        frame,
+                        SeatId::PRIMARY,
+                        &KeyStroke::logical(key, Default::default())
+                    )
+                    .unwrap()
+                    .is_some()
+            );
+        };
+        if keyboard {
+            key(
+                &mut input,
+                &mut dock,
+                &mut chrome,
+                &initial,
+                KeyCode::Function(6),
+            );
+        } else {
+            input
+                .pointer_down(
+                    &mut dock,
+                    &mut chrome,
+                    &initial,
+                    point,
+                    PointerButton::Primary,
+                    CLEAR,
+                    initial.pane_metrics(),
+                )
+                .unwrap();
+        }
+        for (width, direction, min, delta) in [
+            (1120., Ltr, 280., 8.),
+            (1120., Ltr, 420., 8.),
+            (1160., Ltr, 420., 8.),
+            (1160., Rtl, 420., -8.),
+        ] {
+            let frame = constrained_frame(&dock, width, direction, min);
+            if keyboard {
+                let arrow = if delta > 0. {
+                    NavDirection::Right
+                } else {
+                    NavDirection::Left
+                };
+                key(
+                    &mut input,
+                    &mut dock,
+                    &mut chrome,
+                    &frame,
+                    KeyCode::Arrow(arrow),
+                );
+            } else {
+                point = LogicalPoint::new(point.x() + delta, point.y()).unwrap();
+                input
+                    .pointer_move(
+                        &mut dock,
+                        &mut chrome,
+                        &frame,
+                        point,
+                        Default::default(),
+                        PointerButton::Primary,
+                        frame.pane_metrics(),
+                    )
+                    .unwrap();
+            }
+            let actual = x(&constrained_frame(&dock, width, direction, min)) - x(&frame);
+            assert!(
+                (actual - delta).abs() < 0.01,
+                "keyboard={keyboard} {width} {direction:?} {min} {actual}"
+            );
+        }
+        if keyboard {
+            key(
+                &mut input,
+                &mut dock,
+                &mut chrome,
+                &initial,
+                KeyCode::Escape,
+            );
+        } else {
+            assert!(input.cancel(&mut dock, &mut chrome));
+        }
+        assert_eq!(
+            constrained_frame(&dock, 1120., Ltr, 280.).layout(),
+            initial.layout()
+        );
+    }
+}
+
+#[test]
+fn floating_splitter_uses_presented_title_and_container_chrome() {
+    use fret_dockspace::dockspace::{
+        ChromeInsets, ContainerChromeQuery, FloatingChromeQuery, LayoutConfig, LayoutMetrics,
+    };
+    struct Custom(f64);
+    impl LayoutMetrics for Custom {
+        fn chrome_insets(&self, _: ContainerChromeQuery, _: &LayoutConfig) -> ChromeInsets {
+            ChromeInsets {
+                header_height: self.0,
+                ..ChromeInsets::ZERO
+            }
+        }
+        fn floating_title_height(&self, _: FloatingChromeQuery<'_>, _: &LayoutConfig) -> f64 {
+            self.0 + 10.
+        }
+    }
+    let pair = DockNode::split(
+        Axis::Vertical,
+        [(DockNode::pane(FLOAT), 1.), (DockNode::pane(FRONT), 1.)],
+    )
+    .unwrap();
+    let mut dock = make_dock([FloatingSpec::new(
+        FloatingId::const_new::<1>(),
+        DockRoot::new(RootId::const_new::<2>(), pair),
+        LogicalRect::new(20., 20., 400., 530.).unwrap(),
+    )]);
+    let solve = |dock: &Dockspace, height| {
+        DockChromeState::new()
+            .solve(
+                dock,
+                SURFACE,
+                LogicalRect::new(0., 0., 900., 650.).unwrap(),
+                LayoutDirection::Ltr,
+                &Custom(height),
+                &mut TabLabelMeasurer::new(
+                    &mut TextLayoutCache::new(),
+                    &mut TabTextNodes::new(),
+                    TextStyle::default().resolve(Direction::Ltr, None, 13.),
+                    1.,
+                ),
+            )
+            .unwrap()
+    };
+    let y = |frame: &SolvedSurface| {
+        frame
+            .layout()
+            .all_splitters()
+            .next()
+            .unwrap()
+            .draw_bounds
+            .y()
+    };
+    let mut input = DockInputController::new();
+    let mut chrome = DockChromeState::new();
+    let original = solve(&dock, 40.);
+    for (height, key) in [
+        (40., KeyCode::Function(6)),
+        (40., KeyCode::Arrow(NavDirection::Down)),
+        (64., KeyCode::Arrow(NavDirection::Down)),
+        (64., KeyCode::Escape),
+    ] {
+        let frame = solve(&dock, height);
+        assert_eq!(
+            &dock
+                .solve(
+                    SURFACE,
+                    frame.layout().bounds,
+                    LayoutDirection::Ltr,
+                    frame.pane_metrics()
+                )
+                .unwrap(),
+            frame.layout()
+        );
+        let arrow = matches!(key, KeyCode::Arrow(_));
+        input
+            .handle_stroke(
+                &mut dock,
+                &mut chrome,
+                &frame,
+                SeatId::PRIMARY,
+                &fret_core::KeyStroke::logical(key, Default::default()),
+            )
+            .unwrap()
+            .unwrap();
+        if arrow {
+            assert!((y(&solve(&dock, height)) - y(&frame) - 8.).abs() < 0.01);
+        }
+    }
+    assert_eq!(original.layout(), solve(&dock, 40.).layout());
+}

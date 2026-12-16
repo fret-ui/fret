@@ -14,7 +14,7 @@ use fret_tooling::{
 };
 use tower_lsp_server::ls_types::{Color, ColorInformation, ColorPresentation, Range, TextEdit};
 
-fn hex(raw: &str) -> Option<Color> {
+fn hex(raw: &str) -> Option<Linear> {
     let digits = raw.strip_prefix('#')?;
     let mut lanes = [255; 4];
     match digits.len() {
@@ -30,13 +30,8 @@ fn hex(raw: &str) -> Option<Color> {
         }
         _ => return None,
     }
-    let [red, green, blue, alpha] = lanes.map(|v| f32::from(v) / 255.);
-    Some(Color {
-        red,
-        green,
-        blue,
-        alpha,
-    })
+    let [r, g, b, a] = lanes.map(|v| f32::from(v) / 255.);
+    Some(Linear::new([r, g, b].map(decode), a))
 }
 
 fn label(color: Color) -> String {
@@ -70,44 +65,58 @@ fn encode(linear: f64) -> f32 {
     }
 }
 
-fn mix(a: Color, b: Color, t: f64) -> Color {
-    let linear = |v: f32| {
-        let v = f64::from(v);
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    let t = t.clamp(0., 1.);
-    let left = f64::from(a.alpha) * (1. - t);
-    let right = f64::from(b.alpha) * t;
-    let alpha = left + right;
-    let channel = |a, b| {
-        if alpha == 0. {
-            0.
-        } else {
-            encode((left * linear(a) + right * linear(b)) / alpha)
-        }
-    };
-    Color {
-        red: channel(a.red, b.red),
-        green: channel(a.green, b.green),
-        blue: channel(a.blue, b.blue),
-        alpha: alpha as f32,
+fn decode(v: f32) -> f32 {
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
     }
+}
+
+// Keep compiler-style premultiplied HDR lanes until the protocol boundary.
+struct Linear([f32; 4]);
+impl Linear {
+    fn new([r, g, b]: [f32; 3], a: f32) -> Self {
+        Self([r * a, g * a, b * a, a])
+    }
+    fn rgb(&self) -> [f32; 3] {
+        let [r, g, b, a] = self.0;
+        if a > 0. {
+            [r / a, g / a, b / a]
+        } else {
+            [0.; 3]
+        }
+    }
+    fn display(&self) -> Color {
+        let [red, green, blue] = self.rgb().map(|v| encode(v.into()));
+        Color {
+            red,
+            green,
+            blue,
+            alpha: self.0[3],
+        }
+    }
+}
+fn mix(a: Linear, b: Linear, t: f64) -> Linear {
+    let t = t.clamp(0., 1.);
+    Linear(std::array::from_fn(|i| {
+        let (x, y) = (f64::from(a.0[i]), f64::from(b.0[i]));
+        (x + (y - x) * t) as f32
+    }))
 }
 
 fn number(arg: ast::Arg) -> Option<f64> {
     let value = arg.value()?;
-    let text = value.syntax().text().trim();
+    let digits = value.syntax().text().trim().replace('_', "");
+    let text = digits.as_str();
     let number: f64 = text.parse().ok()?;
     number.is_finite().then_some(number)
 }
 
 fn hue(arg: ast::Arg) -> Option<f64> {
     let value = arg.value()?;
-    let text = value.syntax().text().trim();
+    let digits = value.syntax().text().trim().replace('_', "");
+    let text = digits.as_str();
     let h = if let Some(n) = text.strip_suffix("deg") {
         n.parse::<f64>().ok()?.to_radians()
     } else if let Some(n) = text.strip_suffix("turn") {
@@ -123,7 +132,7 @@ fn evaluate(
     doc: &DocumentIndex,
     node: &SyntaxNode,
     remaining: &mut u8,
-) -> Option<Color> {
+) -> Option<Linear> {
     // Share the work limit across branches as well as token alias chains.
     *remaining = remaining.checked_sub(1)?;
     match Expr::cast(node.clone())? {
@@ -156,17 +165,12 @@ fn evaluate(
                         number(args.next()?)?,
                         number(args.next()?)?,
                     ];
-                    let [red, green, blue] = if name.syntax().text().trim() == "srgba" {
-                        rgb.map(unit)
+                    let rgb = if name.syntax().text().trim() == "srgba" {
+                        rgb.map(unit).map(decode)
                     } else {
-                        rgb.map(encode)
+                        rgb.map(|v| v.max(0.) as f32)
                     };
-                    Color {
-                        red,
-                        green,
-                        blue,
-                        alpha: unit(number(args.next()?)?),
-                    }
+                    Linear::new(rgb, unit(number(args.next()?)?))
                 }
                 "mix_color" => {
                     let left = evaluate(index, doc, args.next()?.value()?.syntax(), remaining)?;
@@ -175,10 +179,7 @@ fn evaluate(
                 }
                 "with_alpha" => {
                     let base = evaluate(index, doc, args.next()?.value()?.syntax(), remaining)?;
-                    Color {
-                        alpha: unit(number(args.next()?)?),
-                        ..base
-                    }
+                    Linear::new(base.rgb(), unit(number(args.next()?)?))
                 }
                 "oklch" => {
                     let (l, c, h) = (
@@ -198,17 +199,11 @@ fn evaluate(
                     if !rgb.into_iter().all(f64::is_finite) {
                         return None;
                     }
-                    let [red, green, blue] = rgb.map(encode);
-                    Color {
-                        red,
-                        green,
-                        blue,
-                        alpha: 1.,
-                    }
+                    Linear::new(rgb.map(|v| v.max(0.) as f32), 1.)
                 }
                 _ => return None,
             };
-            args.next().is_none().then_some(color)
+            (args.next().is_none() && color.0.iter().all(|v| v.is_finite())).then_some(color)
         }
         _ => None,
     }
@@ -224,7 +219,10 @@ pub(crate) fn colors(index: &Index, doc: &DocumentIndex, source: &Source) -> Vec
         {
             let (_, span) = spelling(&node);
             if let Some(range) = range(source, span) {
-                colors.push(ColorInformation { range, color });
+                colors.push(ColorInformation {
+                    range,
+                    color: color.display(),
+                });
                 until = span.end;
             }
         }
@@ -238,7 +236,7 @@ pub(crate) fn hover(index: &Index, doc: &DocumentIndex, byte: usize) -> Option<(
         .filter_map(|node| {
             let color = evaluate(index, doc, node, &mut 32)?;
             let (text, span) = spelling(node);
-            Some((span, format!("{} → {}", text, label(color))))
+            Some((span, format!("{} → {}", text, label(color.display()))))
         })
         .last()
 }

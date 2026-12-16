@@ -261,6 +261,7 @@ impl Default for CalendarLocaleLabels {
 
 impl CalendarLocaleLabels {
     /// Looks up Gregorian labels for the locale's primary language, with `en-US` fallback.
+    /// Territory week data is independent of label features. Unicode fw takes precedence.
     pub fn for_locale(locale: &str) -> Self {
         let data = CalendarData::for_locale(locale);
         Self {

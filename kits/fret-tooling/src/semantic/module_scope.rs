@@ -75,7 +75,7 @@ impl SymbolKind {
         )
     }
 
-    fn module_symbol(self) -> bool {
+    pub(super) fn module_symbol(self) -> bool {
         matches!(
             self,
             Self::Template
@@ -121,7 +121,6 @@ impl ReferenceKind {
             Self::Event => symbol == S::Event,
             Self::Output => symbol == S::Output,
             Self::Slot => symbol == S::Slot,
-            Self::SlotField => symbol == S::Field,
             Self::PublicPart | Self::PartExport => symbol == S::PublicPart,
         }
     }
@@ -297,13 +296,7 @@ impl DocumentIndex {
         if let Some(owner) = reference.owner.as_deref()
             && matches!(
                 reference.kind,
-                R::Param
-                    | R::Event
-                    | R::Output
-                    | R::Slot
-                    | R::SlotField
-                    | R::PublicPart
-                    | R::PartExport
+                R::Param | R::Event | R::Output | R::Slot | R::PublicPart | R::PartExport
             )
         {
             let handle_owner;
@@ -330,7 +323,7 @@ impl DocumentIndex {
                 target = lookup(R::Skin, prefix, name)?;
             }
             return target.map_or(Ok(None), |(site, _)| {
-                let site = if reference.kind == R::SlotField
+                let site = if reference.slot_payload
                     && let Some(slot) = qualifier
                 {
                     let Some((slot, _)) = member_of(site, R::Slot, slot)? else {
@@ -340,7 +333,11 @@ impl DocumentIndex {
                 } else {
                     site
                 };
-                member_of(site, reference.kind, &reference.name)
+                if reference.slot_payload {
+                    member_matching(site, &reference.name, |kind| kind == SymbolKind::Field)
+                } else {
+                    member_of(site, reference.kind, &reference.name)
+                }
             });
         }
         if reference.kind != R::EnumCase
@@ -534,19 +531,25 @@ fn member_of<'a>(
     kind: ReferenceKind,
     name: &str,
 ) -> Result<Option<(SymbolSite<'a>, SymbolSite<'a>)>, RenameError> {
+    member_matching(site, name, |symbol| kind.accepts(symbol))
+}
+
+fn member_matching<'a>(
+    site: SymbolSite<'a>,
+    name: &str,
+    accepts: impl Fn(SymbolKind) -> bool,
+) -> Result<Option<(SymbolSite<'a>, SymbolSite<'a>)>, RenameError> {
     let scope = site.symbol().declaration.bytes;
     let mut candidates = site
         .index
         .symbols()
         .iter()
         .enumerate()
-        .filter(|(_, symbol)| {
-            symbol.name == name && kind.accepts(symbol.kind) && symbol.scope == scope
-        });
+        .filter(|(_, symbol)| symbol.name == name && accepts(symbol.kind) && symbol.scope == scope);
     let Some((id, _)) = candidates.next() else {
         return Ok(None);
     };
-    if candidates.next().is_some() {
+    if candidates.next().is_some() && site.index.contract_members(id)?.len() == 1 {
         return Err(RenameError::Ambiguous);
     }
     let member = SymbolSite {
@@ -577,4 +580,96 @@ fn same_package(from: &str, target: &str) -> bool {
         .ok()
         .zip(AssetUri::new(target).ok())
         .is_some_and(|(from, target)| scope(&from) == scope(&target))
+}
+
+// Mutually exclusive outlets share a component API. Keep physical declarations
+// for navigation and edits, with the first outlet as the lookup representative.
+impl DocumentIndex {
+    pub(super) fn contract_members(&self, id: usize) -> Result<Vec<usize>, RenameError> {
+        use SymbolKind as S;
+        use fret_syntax::SyntaxKind as K;
+        let symbol = &self.symbols[id];
+        if !matches!(symbol.kind, S::Slot | S::Field) {
+            return Ok(vec![id]);
+        }
+        let syntax = |id| {
+            SymbolSite { index: self, id }
+                .syntax()
+                .ok_or(RenameError::Missing)
+        };
+        let node = syntax(id)?;
+        if symbol.kind == S::Field && node.kind() != K::SlotHeadArg {
+            return Ok(vec![id]);
+        }
+        let slot = if symbol.kind == S::Slot {
+            &node
+        } else {
+            super::index::ancestor(&node, K::Slot).ok_or(RenameError::Missing)?
+        };
+        let component = super::index::ancestor(slot, K::Component).ok_or(RenameError::Missing)?;
+        let key = |slot: &fret_syntax::SyntaxNode| {
+            super::index::key(slot).map(|key| key.text().trim().to_owned())
+        };
+        let name = key(slot);
+        let mut outlets = Vec::new();
+        let mut members = Vec::new();
+        let mut contract = None;
+        for outlet in component
+            .descendants()
+            .filter(|n| n.kind() == K::Slot && key(n) == name)
+        {
+            let range = bytes(outlet.range());
+            let branches = std::iter::successors(outlet.parent(), |p| p.parent())
+                .filter(|p| p.kind() == K::IfNode)
+                .map(|p| {
+                    let second = p
+                        .children()
+                        .any(|c| c.kind() == K::ElseNode && covers(bytes(c.range()), range.start));
+                    (p.range(), second)
+                })
+                .collect::<Vec<_>>();
+            if outlets.iter().any(|previous: &Vec<_>| {
+                !branches
+                    .iter()
+                    .any(|(parent, side)| previous.contains(&(*parent, !*side)))
+            }) {
+                return Err(RenameError::Ambiguous);
+            }
+            outlets.push(branches);
+            let mut keys = std::collections::BTreeSet::new();
+            for (i, member) in self
+                .symbols
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| covers(range, s.span.bytes.start))
+            {
+                if member.kind == S::Field
+                    && super::index::ancestor(&syntax(i)?, K::Slot)
+                        .is_some_and(|n| n.range() == outlet.range())
+                {
+                    if !keys.insert(&member.name) {
+                        return Err(RenameError::Ambiguous);
+                    }
+                    if symbol.kind == S::Field && member.name == symbol.name {
+                        members.push(i);
+                    }
+                } else if symbol.kind == S::Slot
+                    && member.kind == S::Slot
+                    && member.declaration.bytes == range
+                {
+                    members.push(i);
+                }
+            }
+            if contract
+                .replace(keys.clone())
+                .is_some_and(|old| old != keys)
+            {
+                return Err(RenameError::Conflict);
+            }
+        }
+        if !members.contains(&id) {
+            return Err(RenameError::Missing);
+        }
+        Ok(members)
+    }
 }

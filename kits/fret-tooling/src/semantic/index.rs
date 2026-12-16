@@ -355,12 +355,15 @@ impl DocumentIndex {
                         .and_then(key)
                         .and_then(|key| identifier(&key, 0));
                     self.reference(
-                        R::SlotField,
+                        R::Param,
                         field.text(),
                         slot.map(|s| s.text().to_owned()),
                         field.range(),
                         ancestor(node, K::Node).and_then(name),
                     );
+                    if let Some(reference) = self.references.last_mut() {
+                        reference.slot_payload = true;
+                    }
                 }
             }
             K::FillSlot => {
@@ -822,6 +825,7 @@ impl DocumentIndex {
                 kind,
                 span,
                 owner,
+                slot_payload: false,
             });
         }
     }

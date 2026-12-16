@@ -28,6 +28,7 @@ pub(crate) struct Index {
     pub(crate) reparses: usize,
     roots: PackageRoots,
     documents: BTreeMap<AssetUri, Document>,
+    desynced: BTreeSet<AssetUri>,
     dependents: BTreeMap<AssetUri, BTreeSet<AssetUri>>,
 }
 
@@ -44,11 +45,15 @@ impl Index {
             reparses: 0,
             roots,
             documents: BTreeMap::new(),
+            desynced: BTreeSet::new(),
             dependents: BTreeMap::new(),
         }
     }
 
     pub(crate) fn source(&self, uri: &AssetUri) -> Option<&Source> {
+        if self.desynced.contains(uri) {
+            return None;
+        }
         Some(&self.documents.get(uri)?.source)
     }
 
@@ -58,6 +63,9 @@ impl Index {
     }
 
     pub(crate) fn document(&self, uri: &AssetUri) -> Option<&DocumentIndex> {
+        if self.desynced.contains(uri) {
+            return None;
+        }
         Some(&self.documents.get(uri)?.index)
     }
 
@@ -84,13 +92,24 @@ impl Index {
         if incremental.is_some() {
             self.reparses += 1;
         }
-        self.remove(&uri);
         let index = incremental.unwrap_or_else(|| DocumentIndex::new(uri.as_str(), source.text()));
-        let imports: BTreeMap<_, _> = index
+        let mut imports: BTreeMap<_, _> = index
             .imports()
             .iter()
             .filter_map(|import| Some((import.path.clone(), resolve(&uri, &import.path)?)))
             .collect();
+        // Recovery may omit an entire import. Keep its edge until a clean snapshot
+        // establishes that the dependency really disappeared.
+        if !index.parse().is_ok()
+            && let Some(old) = self.documents.get(&uri)
+        {
+            for (path, target) in &old.imports {
+                imports
+                    .entry(path.clone())
+                    .or_insert_with(|| target.clone());
+            }
+        }
+        self.remove(&uri);
         for target in imports.values() {
             self.dependents
                 .entry(target.clone())
@@ -107,7 +126,27 @@ impl Index {
         );
     }
 
+    pub(crate) fn desync(&mut self, uri: &AssetUri) {
+        self.desynced.insert(uri.clone());
+    }
+
+    pub(crate) fn rename_desynced(&self, uri: &AssetUri, byte: usize) -> bool {
+        if self.desynced.is_empty() {
+            return false;
+        }
+        let site = self.symbol_at_site(uri, byte, false);
+        let target = self
+            .import_at(uri, byte)
+            .map(|(target, _)| target)
+            .or_else(|| site.as_ref().map(|s| &s.uri))
+            .unwrap_or(uri);
+        !self
+            .dependency_closure(&self.affected_by(target))
+            .is_disjoint(&self.desynced)
+    }
+
     pub(crate) fn remove(&mut self, uri: &AssetUri) {
+        self.desynced.remove(uri);
         if let Some(previous) = self.documents.remove(uri) {
             for target in previous.imports.into_values() {
                 if let Some(importers) = self.dependents.get_mut(&target) {
@@ -229,13 +268,14 @@ impl Index {
 
     pub(crate) fn projection(&self, uri: &AssetUri) -> Option<Projection<'_>> {
         let index = self.document(uri)?;
-        let imports = index
-            .imports()
+        let imports = self
+            .documents
+            .get(uri)?
+            .imports
             .iter()
-            .filter_map(|import| {
-                let target = self.resolve(uri, &import.path)?;
+            .filter_map(|(path, target)| {
                 let target = self.document(target)?;
-                Some((import.path.clone(), target.uri().to_owned()))
+                Some((path.clone(), target.uri().to_owned()))
             })
             .collect();
         Some(Projection { index, imports })
@@ -244,7 +284,6 @@ impl Index {
     pub(crate) fn projections(&self) -> impl Iterator<Item = (&AssetUri, Projection<'_>)> {
         self.documents
             .keys()
-            .filter(|uri| self.semantic(uri).is_some())
             .filter_map(|uri| Some((uri, self.projection(uri)?)))
     }
 

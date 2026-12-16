@@ -870,3 +870,37 @@ fn unfinished_nested_body_preserves_the_next_component() {
         );
     }
 }
+
+#[test]
+fn package_component_survives_unclosed_nested_blocks() {
+    let source = "@fret(1)\ncomponent Broken() { col { row {\nexport(package) component Next() { text(\"ok\") }";
+    let parsed = parse(source);
+    assert!(!parsed.is_ok());
+    assert_lossless(&parsed, source);
+    assert!(
+        parsed
+            .root()
+            .children()
+            .any(|n| n.kind() == SyntaxKind::Component
+                && n.text().starts_with("export(package) component Next"))
+    );
+}
+
+#[test]
+fn incremental_telemetry_counts_lexer_work_even_when_falling_back() {
+    let source = format!("@fret(1)\n{}", "state value: Int = 0\n".repeat(1000));
+    let original = parse(&source);
+    assert!(original.is_ok());
+    let start = source.rfind('0').unwrap();
+    let local = check_edit(&original, start, start + 1, "2");
+    let stats = local.reparse_stats();
+    assert_eq!(stats.local_reparses, 1);
+    assert_eq!(stats.full_fallbacks, 0);
+    assert!((1..64).contains(&stats.scanned_bytes));
+    let fallback = check_edit(&local, 0, 0, " ");
+    assert_eq!(fallback.reparse_stats().full_fallbacks, 1);
+    assert_eq!(
+        fallback.reparse_stats().scanned_bytes,
+        fallback.source().len()
+    );
+}

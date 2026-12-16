@@ -324,6 +324,8 @@ impl Project {
                         overlay.and_then(|(_, doc)| doc.change.as_ref()),
                         |from, path| self.files.resolve_import(from, path),
                     );
+                } else if overlay.is_some() {
+                    self.index.desync(&uri);
                 } else {
                     self.index.remove(&uri);
                 }

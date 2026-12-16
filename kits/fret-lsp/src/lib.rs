@@ -525,11 +525,20 @@ impl LanguageServer for Backend {
         params: ColorPresentationParams,
     ) -> Result<Vec<ColorPresentation>> {
         self.work(move |workspace| {
-            let Some((_, _, source)) = workspace.document(&params.text_document.uri) else {
+            let Some((project, uri, source)) = workspace.document(&params.text_document.uri) else {
                 return Vec::new();
             };
             if positions::span(source, params.range).and_then(|s| range(source, s))
                 != Some(params.range)
+            {
+                return Vec::new();
+            }
+            let Some(doc) = project.index.semantic(&uri) else {
+                return Vec::new();
+            };
+            if !color::colors(&project.index, doc, source)
+                .iter()
+                .any(|item| item.range == params.range)
             {
                 return Vec::new();
             }

@@ -136,7 +136,6 @@ pub enum ReferenceKind {
     Event,
     Output,
     Slot,
-    SlotField,
     PublicPart,
     PartExport,
 }
@@ -148,6 +147,7 @@ pub struct Reference {
     pub kind: ReferenceKind,
     pub span: Span,
     pub(crate) owner: Option<String>,
+    slot_payload: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

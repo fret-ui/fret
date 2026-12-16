@@ -735,3 +735,69 @@ async fn local_navigation_survives_incomplete_delimiters_literals_and_paths() {
         );
     }
 }
+
+#[tokio::test]
+async fn rename_keeps_damaged_and_desynced_reverse_edges_until_resync() {
+    for (middle, main) in [
+        ("", "import \"./leaf.fret\" as ui"),
+        (
+            "export { Card } from \"./leaf.fret\"",
+            "import \"./middle.fret\" as ui",
+        ),
+        (
+            "export { Card } from \"./leaf.fret\"",
+            "import \"./middle.fret\" as ui\nimport \"./leaf.fret\" as other",
+        ),
+    ] {
+        let (_dir, root) = temp_workspace();
+        let leaf = "@fret(1)\nexport component Card() { row() }";
+        let caller = format!("@fret(1)\n{main}\nexport component Main() {{ ui::Card() }}");
+        let bridge = format!("@fret(1)\n{middle}\n");
+        for (file, source) in [
+            ("leaf.fret", leaf),
+            ("middle.fret", &bridge),
+            ("main.fret", &caller),
+        ] {
+            fs::write(root.join(file), source).unwrap();
+        }
+        let target = uri(&root.join("leaf.fret"));
+        let (file, text) = if middle.is_empty() {
+            ("main.fret", caller)
+        } else {
+            ("middle.fret", bridge)
+        };
+        let dependent = uri(&root.join(file));
+        let mut lsp = Session::new(&root).await;
+        lsp.open(&target, 1, leaf).await;
+        lsp.open(&dependent, 1, &text).await;
+        let mut params = at(&target, leaf, leaf.find("Card").unwrap());
+        params["newName"] = json!("Tile");
+        let broken = if middle.is_empty() {
+            text.replacen("import ", "impor ", 1)
+        } else {
+            text.replacen("export ", "expor ", 1)
+        };
+        lsp.replace_text(&dependent, 2, &broken).await;
+        assert!(lsp.response("textDocument/rename", params.clone()).await["error"].is_object());
+        lsp.replace_text(&dependent, 3, &text).await;
+        let bad = json!({"line":500,"character":3});
+        lsp.change(
+            &dependent,
+            4,
+            json!([{"range":{"start":bad,"end":bad},"text":"x"}]),
+        )
+        .await;
+        assert_eq!(
+            lsp.response("textDocument/rename", params.clone()).await["error"]["code"],
+            -32801
+        );
+        lsp.replace_text(&dependent, 5, &text).await;
+        assert!(
+            lsp.request("textDocument/rename", params).await["documentChanges"]
+                .as_array()
+                .unwrap()
+                .len()
+                >= 2
+        );
+    }
+}

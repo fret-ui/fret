@@ -177,6 +177,24 @@ pub(super) fn language(locale: &str) -> &str {
 '''
 
 
+def territory_days(first_day):
+    # Alternate variants are not territory codes. Unlisted regions inherit 001.
+    default = first_day["001"]
+    arms = []
+    for index, day in enumerate(WEEKDAYS):
+        if day == default:
+            continue
+        codes = [f'b"{code}"' for code in sorted(first_day)
+                 if "-" not in code and first_day[code] == day]
+        if codes:
+            arms.append(" | ".join(codes) + f" => {index},")
+    arms.append(f"_ => {WEEKDAYS.index(default)},")
+    return ("impl CalendarData {\n"
+            "/// CLDR first day (Monday = 0) for an uppercase territory, including the world default.\n"
+            "pub fn territory_first_day(region: &[u8]) -> u8 { match region {\n"
+            + "\n".join(arms) + "\n} } }\n")
+
+
 def format_rust(source):
     return subprocess.run(
         ["rustfmt", "--edition", "2024", "--emit", "stdout"],
@@ -229,7 +247,7 @@ def generate(source):
         "use super::{ListPatterns, LocaleData, NumberSymbols, PluralPatterns, RelativeTimePatterns};\n\n"
         "pub(super) static LOCALES: &[LocaleData] = &" + rust_array(locales) + ";\n"
     )
-    calendar = format_rust(CALENDAR_HEADER + "\nstatic CALENDARS: &[CalendarData] = &"
+    calendar = format_rust(CALENDAR_HEADER + "\n" + territory_days(week_starts) + "\nstatic CALENDARS: &[CalendarData] = &"
                            + rust_array(calendars) + ";\n")
     license_text = (source / "LICENSE").read_text(encoding="utf-8")
     return {

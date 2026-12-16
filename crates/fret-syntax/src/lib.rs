@@ -60,9 +60,23 @@ impl ParseLimits {
         self.token_budget().min(1 << 19)
     }
 }
+/// Work performed by the most recent incremental edit. Cold parses have zero counters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ReparseStats {
+    /// Successful reparses at the smallest candidate.
+    pub local_reparses: usize,
+    /// Successful reparses after widening to an enclosing item.
+    pub expanded_reparses: usize,
+    pub full_fallbacks: usize,
+    /// Bytes submitted to the lexer, including unsuccessful attempts.
+    pub scanned_bytes: usize,
+}
+
 /// Immutable syntax snapshot, including recovery diagnostics.
 #[derive(Clone, Debug)]
 pub struct Parse {
+    stats: ReparseStats,
     source: Source,
     green: Arc<GreenNode>,
     diagnostics: Vec<Diagnostic>,
@@ -73,6 +87,9 @@ pub struct Parse {
     delimiter_depth: usize,
 }
 impl Parse {
+    pub fn reparse_stats(&self) -> ReparseStats {
+        self.stats
+    }
     pub fn root(&self) -> SyntaxNode {
         SyntaxNode::root(self.source.clone(), self.green.clone())
     }
@@ -108,6 +125,7 @@ fn parse_entry(source: &str, limits: ParseLimits, entry: Entry) -> Parse {
 }
 fn byte_limit_parse(limits: ParseLimits, entry: Entry) -> Parse {
     Parse {
+        stats: ReparseStats::default(),
         source: Source::Shared(Arc::from("")),
         green: GreenNode::new(entry.root_kind(), Vec::new()),
         diagnostics: vec![Diagnostic::new(
@@ -193,6 +211,7 @@ fn parse_snapshot(source: Source, limits: ParseLimits, entry: Entry) -> Parse {
         revision,
     } = parse_parts(&source, limits, entry, true);
     Parse {
+        stats: ReparseStats::default(),
         source,
         green,
         diagnostics,
@@ -340,10 +359,14 @@ pub fn reparse_incremental(prev: &Parse, edit: TextEdit) -> Parse {
     source.push_str(&edit.replacement);
     source.push_str(&prev.source[b..]);
     let source = Source::Edited(Arc::new(source));
-    if let Some(result) = reparse_item(prev, &source, &edit) {
+    let mut stats = ReparseStats::default();
+    if let Some(result) = reparse_item(prev, &source, &edit, &mut stats) {
         return result;
     }
     let mut result = parse_snapshot(source, prev.limits, prev.entry);
+    stats.scanned_bytes += new_len;
+    stats.full_fallbacks += 1;
+    result.stats = stats;
     // Reuse equal, unaffected green subtrees from the previous snapshot.
     let old = prev.green.children();
     let new = result.green.children();
@@ -383,6 +406,7 @@ fn rejected_edit(prev: &Parse, mut offset: u32, code: DiagnosticCode, message: S
         offset -= 1;
     }
     let mut result = prev.clone();
+    result.stats = ReparseStats::default();
     result
         .diagnostics
         .truncate(prev.limits.max_errors.max(1) - 1);
@@ -397,15 +421,23 @@ fn rejected_edit(prev: &Parse, mut offset: u32, code: DiagnosticCode, message: S
 /// Try the innermost independently restartable declaration, then its enclosing
 /// top-level item. Dirty boundaries and ambiguous entry/exit conditions widen
 /// to the full module.
-fn reparse_item(prev: &Parse, source: &Source, edit: &TextEdit) -> Option<Parse> {
+fn reparse_item(
+    prev: &Parse,
+    source: &Source,
+    edit: &TextEdit,
+    stats: &mut ReparseStats,
+) -> Option<Parse> {
     if prev.entry != Entry::Module || prev.revision() != Some("1") || !prev.is_ok() {
         return None;
     }
     let mut candidates = Vec::new();
     let mut path = Vec::new();
     find_regions(&prev.green, 0, 0, edit.range, &mut path, &mut candidates);
-    for region in candidates.iter().rev() {
-        if let Some(result) = reparse_region(prev, source, edit, region) {
+    for (attempt, region) in candidates.iter().rev().enumerate() {
+        if let Some(mut result) = reparse_region(prev, source, edit, region, stats) {
+            stats.local_reparses = usize::from(attempt == 0);
+            stats.expanded_reparses = usize::from(attempt != 0);
+            result.stats = *stats;
             return Some(result);
         }
     }
@@ -497,6 +529,7 @@ fn reparse_region(
     source: &Source,
     edit: &TextEdit,
     region: &Region,
+    stats: &mut ReparseStats,
 ) -> Option<Parse> {
     let Region {
         start,
@@ -526,6 +559,7 @@ fn reparse_region(
         .checkpoints
         .binary_search_by_key(&end, |c| c.offset)
         .ok()?;
+    stats.scanned_bytes += (new_end - start) as usize;
     // Both endpoints are normal-mode checkpoints. The unchanged source
     // suffix and a complete locally parsed declaration establish convergence.
     let ParsedParts {
@@ -587,6 +621,7 @@ fn reparse_region(
         token_index: token_end + (c.token_index - old_token_end),
     }));
     Some(Parse {
+        stats: *stats,
         source: source.clone(),
         green: replace_green(&prev.green, path, new_node),
         diagnostics: Vec::new(),

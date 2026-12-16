@@ -122,21 +122,47 @@ impl SurfaceHit {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 struct TabStripState {
     scroll_offset: f64,
     selected: Option<TabKey>,
 }
 
 /// Per-surface retained chrome state (tab-strip scroll offsets and overflow popup).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct DockChromeState {
+    captured: PaneMetrics,
+    items: Option<(u64, Vec<ItemId>)>,
     tab_strips: BTreeMap<NodeId, TabStripState>,
     open_popup: Option<OpenPopup>,
     pub strip_config: TabStripConfig,
 }
 
 impl DockChromeState {
+    fn capture<'a>(
+        &'a mut self,
+        dock: &Dockspace,
+        metrics: &'a dyn LayoutMetrics,
+    ) -> crate::measure::FrameMetrics<'a> {
+        if self
+            .items
+            .as_ref()
+            .is_none_or(|(version, _)| *version != dock.version())
+        {
+            self.items = Some((dock.version(), dock.all_items()));
+            self.captured = PaneMetrics::default();
+        }
+        if let Some((_, items)) = &self.items {
+            for &item in items {
+                self.captured.set(item, metrics.pane_sizing(item));
+            }
+        }
+        crate::measure::FrameMetrics {
+            panes: std::cell::RefCell::new(&mut self.captured),
+            chrome: metrics,
+        }
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -240,9 +266,8 @@ impl DockChromeState {
         metrics: &dyn LayoutMetrics,
         measurer: &mut TabLabelMeasurer<'_>,
     ) -> Result<SolvedSurface, DockError> {
-        let panes = PaneMetrics::capture(dock, metrics);
-        let layout = dock.solve(surface, bounds, direction, &panes.with_chrome(metrics))?;
-        Ok(self.solve_chrome(dock, layout, measurer, panes))
+        let layout = dock.solve(surface, bounds, direction, &self.capture(dock, metrics))?;
+        Ok(self.solve_chrome(dock, layout, measurer, self.captured.clone()))
     }
 
     /// Solves and retains the exact pane constraints for presentation and input.
@@ -269,9 +294,8 @@ impl DockChromeState {
         metrics: &dyn LayoutMetrics,
         measurer: &mut TabLabelMeasurer<'_>,
     ) -> Result<SolvedSurface, DockError> {
-        let panes = PaneMetrics::capture(dock, metrics);
-        let layout = dock.solve_frame(surface, bounds, direction, &panes.with_chrome(metrics))?;
-        Ok(self.solve_chrome(dock, layout, measurer, panes))
+        let layout = dock.solve_frame(surface, bounds, direction, &self.capture(dock, metrics))?;
+        Ok(self.solve_chrome(dock, layout, measurer, self.captured.clone()))
     }
 
     fn solve_chrome(
@@ -401,8 +425,9 @@ impl DockChromeState {
             }
         }
 
-        SolvedSurface {
+        SolvedSurface(std::sync::Arc::new(SurfaceSnapshot {
             pane_metrics,
+            config: dock.config().clone(),
             surface,
             version: dock.version(),
             active_drag_source: dock.active_drag_source(),
@@ -412,7 +437,7 @@ impl DockChromeState {
             panes,
             tabs,
             background_contained,
-        }
+        }))
     }
 }
 
@@ -440,7 +465,11 @@ fn collect_tree_panes(surface: SurfaceId, tree: &SolvedTree, out: &mut Vec<PaneP
 
 /// Complete solved surface snapshot (layout, tab strips, popup, and back-to-front panes).
 #[derive(Debug, Clone, PartialEq)]
-pub struct SolvedSurface {
+pub struct SolvedSurface(std::sync::Arc<SurfaceSnapshot>);
+
+#[derive(Debug, PartialEq)]
+struct SurfaceSnapshot {
+    config: dockspace::LayoutConfig,
     pane_metrics: PaneMetrics,
     surface: SurfaceId,
     version: u64,
@@ -454,53 +483,59 @@ pub struct SolvedSurface {
 }
 
 impl SolvedSurface {
+    pub(crate) fn geometry_matches(&self, other: &Self) -> bool {
+        self.layout().direction == other.layout().direction
+            && self.layout().bounds == other.layout().bounds
+            && self.0.config == other.0.config
+            && self.pane_metrics() == other.pane_metrics()
+    }
     /// Pane sizing captured when solving this surface, including hidden tabs.
     pub fn pane_metrics(&self) -> &PaneMetrics {
-        &self.pane_metrics
+        &self.0.pane_metrics
     }
 
     pub fn surface(&self) -> SurfaceId {
-        self.surface
+        self.0.surface
     }
 
     pub fn version(&self) -> u64 {
-        self.version
+        self.0.version
     }
 
     pub fn active_drag_source(&self) -> Option<DragSource> {
-        self.active_drag_source
+        self.0.active_drag_source
     }
 
     pub fn matches(&self, dock: &Dockspace) -> bool {
-        dock.version() == self.version
+        dock.version() == self.0.version
     }
 
     pub fn layout(&self) -> &SurfaceLayout {
-        &self.layout
+        &self.0.layout
     }
 
     pub fn strips(&self) -> &BTreeMap<NodeId, SolvedTabStrip> {
-        &self.strips
+        &self.0.strips
     }
 
     pub fn strip(&self, tabs_node: NodeId) -> Option<&SolvedTabStrip> {
-        self.strips.get(&tabs_node)
+        self.0.strips.get(&tabs_node)
     }
 
     pub fn popup(&self) -> Option<&SolvedOpenPopup> {
-        self.popup.as_ref()
+        self.0.popup.as_ref()
     }
 
     pub fn panes(&self) -> &[PanePlacement] {
-        &self.panes
+        &self.0.panes
     }
 
     pub fn tabs(&self) -> &[PresentedTab] {
-        &self.tabs
+        &self.0.tabs
     }
 
     pub fn placement(&self, item: ItemId) -> Option<PanePlacement> {
-        self.panes.iter().rfind(|pane| pane.item == item).copied()
+        self.0.panes.iter().rfind(|pane| pane.item == item).copied()
     }
 
     pub fn tab_at(&self, point: [f32; 2]) -> Option<PresentedTab> {
@@ -513,19 +548,20 @@ impl SolvedSurface {
         else {
             return None;
         };
-        self.tabs
+        self.0
+            .tabs
             .iter()
             .find(|tab| tab.tabs_node == tabs_node && tab.key == key)
             .copied()
     }
 
     pub fn background_floating_for(&self, item: ItemId) -> Option<FloatingId> {
-        self.background_contained.get(&item).copied()
+        self.0.background_contained.get(&item).copied()
     }
 
     /// Hit-tests `point` in exact front-to-back Z-order matching [`crate::paint_surface`].
     pub fn hit_test(&self, point: LogicalPoint) -> Option<SurfaceHit> {
-        if let Some(popup) = &self.popup {
+        if let Some(popup) = &self.0.popup {
             if popup.menu.bounds.contains(point) {
                 for row in &popup.menu.rows {
                     if row.visible_bounds.is_some_and(|vis| vis.contains(point)) {
@@ -539,14 +575,14 @@ impl SolvedSurface {
                     tabs_node: popup.tabs_node,
                 });
             }
-            if self.layout.bounds.contains(point) {
+            if self.0.layout.bounds.contains(point) {
                 return Some(SurfaceHit::PopupBackdrop);
             }
             return None;
         }
 
         // 1. Contained floating frames in front-to-back Z-order.
-        for fl in self.layout.contained.iter().rev() {
+        for fl in self.0.layout.contained.iter().rev() {
             for slot in &fl.resize_edges {
                 if slot.operable && slot.hit_bounds.contains(point) {
                     return Some(SurfaceHit::FloatingResize {
@@ -572,7 +608,7 @@ impl SolvedSurface {
         }
 
         // 2. Edge docks (resize handles, collapsed strips, open trees).
-        for dock in &self.layout.edge_docks {
+        for dock in &self.0.layout.edge_docks {
             if dock.resize_handle.is_some_and(|r| r.contains(point)) {
                 return Some(SurfaceHit::EdgeDockResize { side: dock.side });
             }
@@ -594,7 +630,7 @@ impl SolvedSurface {
         }
 
         // 3. Main tree.
-        if let Some(main) = &self.layout.main
+        if let Some(main) = &self.0.layout.main
             && let Some(hit) = self.hit_test_tree(main, point, None)
         {
             return Some(hit);
@@ -629,7 +665,7 @@ impl SolvedSurface {
             }
         }
         for tabs in tree.tabs.iter().rev() {
-            if let Some(strip) = self.strips.get(&tabs.node)
+            if let Some(strip) = self.0.strips.get(&tabs.node)
                 && let Some(hit) = strip.hit_test(point)
             {
                 return Some(SurfaceHit::TabStrip {
@@ -641,7 +677,7 @@ impl SolvedSurface {
         }
         let raw = [point.x() as f32, point.y() as f32];
         for pane in tree.panes.iter().rev() {
-            let placement = PanePlacement::from_solved(self.surface, pane);
+            let placement = PanePlacement::from_solved(self.0.surface, pane);
             if let Some(local) = placement.hit_point(raw) {
                 return Some(SurfaceHit::Pane {
                     placement,
@@ -697,19 +733,19 @@ impl SolvedSurface {
 
     /// Resolves a [`TabDropSlot`] when `point` hovers any visible tab bar header, respecting Z-order.
     pub fn tab_drop_slot_at(&self, point: LogicalPoint) -> Option<TabDropSlot> {
-        for fl in self.layout.contained.iter().rev() {
+        for fl in self.0.layout.contained.iter().rev() {
             if fl.clip_bounds.contains(point) {
                 return self.tree_tab_drop_slot(&fl.tree, point);
             }
         }
-        for dock in &self.layout.edge_docks {
+        for dock in &self.0.layout.edge_docks {
             if let Some(tree) = &dock.tree
                 && let Some(slot) = self.tree_tab_drop_slot(tree, point)
             {
                 return Some(slot);
             }
         }
-        if let Some(main) = &self.layout.main {
+        if let Some(main) = &self.0.layout.main {
             return self.tree_tab_drop_slot(main, point);
         }
         None
@@ -717,7 +753,7 @@ impl SolvedSurface {
 
     fn tree_tab_drop_slot(&self, tree: &SolvedTree, point: LogicalPoint) -> Option<TabDropSlot> {
         for tabs in tree.tabs.iter().rev() {
-            let Some(strip) = self.strips.get(&tabs.node) else {
+            let Some(strip) = self.0.strips.get(&tabs.node) else {
                 continue;
             };
             if !strip.header_bounds.contains(point) {
@@ -728,7 +764,7 @@ impl SolvedSurface {
                 _ => None,
             };
             return Some(TabDropSlot {
-                surface: self.surface,
+                surface: self.0.surface,
                 tabs_node: tabs.node,
                 index: strip.drop_index_at(point),
                 hovered_tab,

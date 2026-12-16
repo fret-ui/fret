@@ -375,13 +375,20 @@ impl TimePickerState {
         if !wrap && !(min..=max).contains(&time) {
             return self.stage(time.clamp(min, max), commit);
         }
+        // Round the nominal 15-unit page up to a whole number of ticks.
+        let ticks = |step: u16| {
+            let step = u64::from(step);
+            if page {
+                15_u64.div_ceil(step) * step
+            } else {
+                step
+            }
+        };
         let seconds = match segment {
             TimeSegment::Hour if page => 7_200,
-            TimeSegment::Minute if page => 900,
-            TimeSegment::Second if page => 15,
             TimeSegment::Hour => 3_600,
-            TimeSegment::Minute => 60 * u64::from(self.options.step_minutes),
-            TimeSegment::Second => u64::from(self.options.step_seconds),
+            TimeSegment::Minute => 60 * ticks(self.options.step_minutes),
+            TimeSegment::Second => ticks(self.options.step_seconds),
             TimeSegment::Meridiem => {
                 if wrap {
                     return self.apply_segment(time, segment, i8::from(time.hour() < 12), commit);

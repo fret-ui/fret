@@ -609,7 +609,15 @@ impl<'a> Parser<'a> {
                 // An unfinished body must not swallow the following component.
                 // Require a declaration head so contextual tag names stay legal.
                 if !paired {
-                    let head = usize::from(p.at("export"));
+                    let head = if p.at("export")
+                        && p.peek(1).kind == K::LParen
+                        && p.text(p.peek(2)) == "package"
+                        && p.peek(3).kind == K::RParen
+                    {
+                        4
+                    } else {
+                        usize::from(p.at("export"))
+                    };
                     if p.text(p.peek(head)) == "component"
                         && p.peek(head + 1).kind == K::Ident
                         && matches!(p.peek(head + 2).kind, K::LParen | K::Lt)

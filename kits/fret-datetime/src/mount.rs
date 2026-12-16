@@ -1405,7 +1405,6 @@ impl DateTimeMount {
                 node,
                 part,
                 semantics,
-                TIME_KEYS,
                 state.active_segment() == segment,
             );
         }
@@ -1453,7 +1452,6 @@ impl DateTimeMount {
                 node,
                 part,
                 semantics,
-                TIME_KEYS,
                 state.active_segment() == segment,
             );
         }
@@ -1465,9 +1463,18 @@ impl DateTimeMount {
         node: NodeId,
         part: PartId,
         semantics: ControlSemantics,
-        keys: ControlKeys,
         active: bool,
     ) {
+        let keys = if tree.can_interact_for_seat(
+            tree.interaction_root(node),
+            SeatId::PRIMARY,
+            node,
+            Interaction::Edit,
+        ) {
+            TIME_KEYS
+        } else {
+            ControlKeys::HORIZONTAL
+        };
         self.projector
             .configure_activation(tree, &self.parts, node, FocusMode::All, keys);
         self.projector.project_part(
