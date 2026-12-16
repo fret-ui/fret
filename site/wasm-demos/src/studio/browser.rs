@@ -13,7 +13,7 @@ use web_sys::HtmlCanvasElement;
 #[path = "docking.rs"]
 mod docking;
 #[allow(dead_code)]
-#[path = "../../../../crates/fret-host/examples/editor/model.rs"]
+#[path = "../../../../crates/fret-host/examples/editor/model/mod.rs"]
 mod model;
 #[allow(dead_code)]
 mod scene {
@@ -21,12 +21,6 @@ mod scene {
 }
 #[path = "../gpu_canvas.rs"]
 mod gpu_canvas;
-
-// The shared document can also record native hierarchy edits. Browser rows are selection-only.
-mod lists {
-    pub(super) enum TreeReparent {}
-    pub(super) enum DeletedRows {}
-}
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -328,10 +322,7 @@ impl StudioWorkbench {
         } else {
             HistoryDirection::Undo
         };
-        let changed = self
-            .document
-            .replay(direction, |_edit| Ok(()))
-            .map_err(error)?;
+        let changed = self.document.replay(direction).map_err(error)?;
         if changed {
             self.refresh();
         }

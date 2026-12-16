@@ -71,7 +71,7 @@ fn t05_batch_links_flags_and_history_replay_preserve_tree_order() -> Result<()> 
     let workspace = &mut editor.app.workspace;
     let document = &mut workspace.document;
     let id = document.create(Some(0), 1, "Lens")?;
-    assert!(document.reparent(&[3, 6, 9], 1, model::Destination::Inside)?);
+    assert!(document.reparent(&[3, 6, 9], 1, model::hierarchy::Destination::Inside)?);
     assert!(document.toggle_lock(id)?);
     assert!(document.toggle_visibility(4)?);
     assert!(document.next_layer(4)?.is_some());

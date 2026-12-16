@@ -22,8 +22,8 @@ use std::{
 
 use super::{HistoryDirection, Result};
 
-mod hierarchy;
-pub(super) use hierarchy::{Destination, RowChange};
+pub(super) mod hierarchy;
+pub(super) use hierarchy::RowChange;
 
 pub(super) const GROUPS: usize = 1_000;
 pub(super) const GROUP_SIZE: usize = 10;

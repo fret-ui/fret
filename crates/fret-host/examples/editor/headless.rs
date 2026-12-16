@@ -1651,9 +1651,9 @@ mod tests {
         assert!(!doc.rename(1, "Rejected")?);
         assert!(!doc.delete(&[1, 8])?);
         assert_eq!(doc.next_layer(1)?, None);
-        assert!(!doc.reparent(&[1], 8, model::Destination::Inside)?);
-        assert!(!doc.reparent(&[8], 1, model::Destination::Inside)?);
-        assert!(!doc.reparent(&[8], 2, model::Destination::Before)?);
+        assert!(!doc.reparent(&[1], 8, model::hierarchy::Destination::Inside)?);
+        assert!(!doc.reparent(&[8], 1, model::hierarchy::Destination::Inside)?);
+        assert!(!doc.reparent(&[8], 2, model::hierarchy::Destination::Before)?);
         assert_eq!(doc.history.undo_len(), 1);
         let row = editor.app.workspace.hierarchy.row(1).unwrap();
         let layer = scene.tree.find_by_key(row, "outline-layer").unwrap();
@@ -1817,7 +1817,7 @@ mod tests {
         let mut document = model::Document::default();
         let id = document.create(None, 0, "Root")?;
         document.rename(id, "New parent")?;
-        document.reparent(&[1], id, model::Destination::Inside)?;
+        document.reparent(&[1], id, model::hierarchy::Destination::Inside)?;
         document.delete(&[0])?;
         let sources = super::super::load_editor_sources()?;
         let mut text = super::super::editor_fonts(false);

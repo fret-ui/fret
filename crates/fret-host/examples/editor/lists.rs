@@ -19,7 +19,7 @@ use fret_data::{
 use fret_host::session::HostedSurface;
 use fret_render::{Color, DrawList, Rect};
 
-use super::model::{Destination, Document, RowChange};
+use super::model::{Document, RowChange, hierarchy::Destination};
 use super::{Result, output_color};
 use fret_inspector::TargetId;
 
