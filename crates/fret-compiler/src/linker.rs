@@ -110,6 +110,10 @@ impl Visibility {
 }
 
 impl LinkedProgram {
+    pub(crate) fn dependencies(&self, package: usize) -> &BTreeMap<String, usize> {
+        &self.dependencies[package]
+    }
+
     pub(crate) fn check_mod_declaration(
         &self,
         module: usize,

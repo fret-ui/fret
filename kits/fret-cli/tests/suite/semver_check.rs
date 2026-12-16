@@ -895,6 +895,11 @@ fn semver_check_rejects_duplicate_snapshot_contract_keys() {
     );
     for (field, duplicates, path) in [
         (
+            "entry_parameter_types",
+            r#"{"roots":[],"shapes":{"42":{"kind":1,"members":[]},"42":{"kind":2,"members":[]}}}"#,
+            "42",
+        ),
+        (
             "exported_tokens",
             r#"{"Palette.ink":{"slot_type_tag":1,"type_abi_hash":0},"Palette.ink":{"slot_type_tag":2,"type_abi_hash":0}}"#,
             "Palette.ink",

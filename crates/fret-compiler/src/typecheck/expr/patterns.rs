@@ -215,8 +215,14 @@ impl Checker<'_> {
         if let Some(literal) = case.literal() {
             let negative = if case.is_negative() { "-" } else { "" };
             let parse = fret_syntax::parse_expr(&format!("{negative}{}", literal.text()));
+            let start = self.diagnostics.len();
             let candidate = ast::child::<ast::Expr>(&parse.root())
-                .and_then(|a| self.expr(site, env, a, Some(value.ty)))?;
+                .and_then(|a| self.expr(site, env, a, Some(value.ty)));
+            // The reparsed scalar has its own zero-based source range.
+            for diagnostic in self.diagnostics.iter_mut().skip(start) {
+                diagnostic.span = Some((syntax.range().start, literal.range().end));
+            }
+            let candidate = candidate?;
             let ExprKind::Constant(literal) = &candidate.kind else {
                 self.error(
                     site,

@@ -315,6 +315,9 @@ impl Checker<'_> {
                 },
             ),
             ast::Expr::DotEnum(dot) => self.dot(site, env, &dot, ty),
+            ast::Expr::Prefix(prefix) if ty == Some(TY_NUMBER_ID) => {
+                self.prefix(site, env, &prefix, ty)
+            }
             ast::Expr::Binary(binary) => self.binary_expr(site, env, &binary, ty),
             ast::Expr::Group(group) => self.contextual_expr(site, env, group.expression()?, hint),
             ast::Expr::Record(record) => self.record(site, env, &record, ty, false),
@@ -352,10 +355,15 @@ impl Checker<'_> {
     }
 
     fn check_int_promotion(&mut self, site: Site, node: &SyntaxNode, value: &Expr) {
-        if value.ty == TY_INT_ID
-            && let Some(bits) = scalar(value)
+        if self
+            .checked
+            .types
+            .secret_inner(value.ty)
+            .unwrap_or(value.ty)
+            == TY_INT_ID
+            && let Some(magnitude) = self.static_values().promoted_magnitude(value)
         {
-            self.check_number_precision(site, node, (bits as i64).unsigned_abs());
+            self.check_number_precision(site, node, magnitude);
         }
     }
 
@@ -551,8 +559,8 @@ impl Checker<'_> {
             }
             "" if want == Some(TY_NUMBER_ID) || number.contains('.') => {
                 // Compare the source magnitude before binary64 rounding can erase the low bit.
-                if let Some(magnitude) = integer(false) {
-                    self.check_number_precision(site, node, magnitude);
+                if magnitude.bytes().all(|byte| byte.is_ascii_digit()) {
+                    self.check_number_precision(site, node, integer(false).unwrap_or(u64::MAX));
                 }
                 constant(TY_NUMBER_ID, v.to_bits())
             }

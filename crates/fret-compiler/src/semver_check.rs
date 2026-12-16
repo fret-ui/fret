@@ -14,13 +14,17 @@ use std::{
 };
 
 use fret_loader::{
-    NominalTypeKind, SLOT_TYPE_TAG_DISCRETE_ENUM, TY_NUMBER_ID, TY_RATIO_ID, is_valid_builtin_base,
+    NominalTypeKind, SLOT_TYPE_TAG_DISCRETE_ENUM, TY_ANGLE_ID, TY_ASSET_CUE_ID, TY_ASSET_CURSOR_ID,
+    TY_ASSET_FONT_ID, TY_ASSET_ICON_ID, TY_ASSET_IMAGE_ID, TY_DURATION_ID, TY_LENGTH_ID,
+    TY_NUMBER_ID, TY_RATIO_ID, TY_RATIO_SCALE_ID, TY_SIZE_SPEC_ID, TY_U64_ID,
+    is_valid_builtin_base,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
     MaterialAbi, PublicInterfaceModel,
     diagnostics::{CompilerDiagnostic, ResolvedLintConfig},
+    public_interface::Origin,
     typecheck::types::{Ty, Types, base, optional},
 };
 
@@ -32,7 +36,17 @@ type EntryFacades = BTreeMap<String, EntryAliases>;
 pub struct EntryParameterTypes {
     #[serde(with = "pair_entries")]
     roots: BTreeMap<(String, String), Ty>,
+    #[serde(deserialize_with = "deserialize_unique_map")]
     shapes: BTreeMap<Ty, InputShape>,
+    #[serde(default, with = "pair_entries")]
+    facades: BTreeMap<(String, String), FacadeInputs>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct FacadeInputs {
+    mount: bool,
+    #[serde(deserialize_with = "deserialize_unique_map")]
+    parameters: BTreeMap<String, Ty>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +70,46 @@ impl InputShape {
 impl EntryParameterTypes {
     pub(crate) fn record(&mut self, key: (String, String), ty: Ty, types: &Types) {
         self.roots.insert(key, ty);
+        self.record_shape(ty, types);
+    }
+
+    pub(crate) fn record_facades(
+        &mut self,
+        model: &PublicInterfaceModel,
+        inputs: &BTreeMap<Origin, BTreeMap<String, Ty>>,
+        types: &Types,
+    ) {
+        let Some(facades) = model.facade_components() else {
+            return;
+        };
+        for (path, entries) in facades
+            .exports
+            .iter()
+            .map(|(path, entries)| (path.as_str(), entries))
+            .chain([(".", &facades.app_entry)])
+        {
+            for (name, origin) in entries {
+                let key = (path.to_owned(), name.clone());
+                // Explicit root exports take precedence over entry-file fallbacks.
+                if self.facades.contains_key(&key) {
+                    continue;
+                }
+                let parameters = inputs.get(origin).cloned().unwrap_or_default();
+                for &ty in parameters.values() {
+                    self.record_shape(ty, types);
+                }
+                self.facades.insert(
+                    key,
+                    FacadeInputs {
+                        mount: model.mounts.get(name) == Some(origin),
+                        parameters,
+                    },
+                );
+            }
+        }
+    }
+
+    fn record_shape(&mut self, ty: Ty, types: &Types) {
         let mut pending = vec![ty];
         while let Some(ty) = pending.pop() {
             let Some(shape) = types.get(ty) else { continue };
@@ -79,20 +133,56 @@ impl EntryParameterTypes {
 
     // Check inclusion of old UiValue inputs. Only built-in IDs are stable across
     // compilations. Visiting pairs also bounds shared and recursive list graphs.
-    fn accepts_previous(&self, old: &Self, key: &(String, String)) -> Option<bool> {
-        let mut pending = vec![(*old.roots.get(key)?, *self.roots.get(key)?)];
+    fn accepts_previous(&self, old: &Self, before: Ty, after: Ty) -> Option<InputCompatibility> {
+        use InputCompatibility::*;
+        let mut pending = vec![(before, after)];
         let mut seen = BTreeSet::new();
         while let Some((before, after)) = pending.pop() {
             if optional(before) && !optional(after) {
-                return Some(false);
+                return Some(Narrowed);
             }
             let pair = (base(before), base(after));
             if !seen.insert(pair) {
                 continue;
             }
+            let is_secret = |graph: &Self, id| {
+                graph
+                    .shapes
+                    .get(&id)
+                    .is_some_and(|s| s.kind == NominalTypeKind::SecretWrap as u8)
+            };
+            if is_secret(old, pair.0) != is_secret(self, pair.1) {
+                return Some(SecrecyChanged);
+            }
             if is_valid_builtin_base(pair.0) || is_valid_builtin_base(pair.1) {
-                if pair.0 != pair.1 && pair != (TY_RATIO_ID, TY_NUMBER_ID) {
-                    return Some(false);
+                // VM admission is by UiValue representation. Only Ratio constrains finite
+                // floats. Asset handles and unit discriminants are subsets of U64.
+                let widening = matches!(
+                    pair,
+                    (TY_LENGTH_ID, TY_SIZE_SPEC_ID)
+                        | (
+                            TY_RATIO_ID
+                                | TY_NUMBER_ID
+                                | TY_RATIO_SCALE_ID
+                                | TY_ANGLE_ID
+                                | TY_DURATION_ID,
+                            TY_NUMBER_ID | TY_RATIO_SCALE_ID | TY_ANGLE_ID | TY_DURATION_ID
+                        )
+                        | (
+                            TY_ASSET_ICON_ID
+                                | TY_ASSET_IMAGE_ID
+                                | TY_ASSET_CUE_ID
+                                | TY_ASSET_FONT_ID
+                                | TY_ASSET_CURSOR_ID,
+                            TY_U64_ID
+                        )
+                ) || (pair.1 == TY_U64_ID
+                    && old.shapes.get(&pair.0).is_some_and(|s| {
+                        s.kind == NominalTypeKind::Enum as u8
+                            && s.members.iter().all(|(_, payload)| payload.is_none())
+                    }));
+                if pair.0 != pair.1 && !widening {
+                    return Some(Narrowed);
                 }
                 continue;
             }
@@ -103,21 +193,27 @@ impl EntryParameterTypes {
                 || a.members.len() > b.members.len()
                 || (a.kind != NominalTypeKind::Enum as u8 && a.members.len() != b.members.len())
             {
-                return Some(false);
+                return Some(Narrowed);
             }
             for ((name, left), (next, right)) in a.members.iter().zip(&b.members) {
                 if name != next {
-                    return Some(false);
+                    return Some(Narrowed);
                 }
                 match (left, right) {
                     (Some(left), Some(right)) => pending.push((*left, *right)),
                     (None, None) => {}
-                    _ => return Some(false),
+                    _ => return Some(Narrowed),
                 }
             }
         }
-        Some(true)
+        Some(Compatible)
     }
+}
+
+enum InputCompatibility {
+    Compatible,
+    Narrowed,
+    SecrecyChanged,
 }
 
 /// Host-to-Mod and host FFI contracts recorded by an App build.
@@ -346,20 +442,29 @@ fn deserialize_optional_unique_map<'de, D: serde::Deserializer<'de>, T: Deserial
     Option::<UniqueMap<T>>::deserialize(deserializer).map(|map| map.map(|map| map.0))
 }
 
-fn deserialize_unique_map<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+fn deserialize_unique_map<
+    'de,
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+    K: Deserialize<'de> + Ord + fmt::Display,
+>(
     deserializer: D,
-) -> Result<BTreeMap<String, T>, D::Error> {
+) -> Result<BTreeMap<K, T>, D::Error> {
     UniqueMap::deserialize(deserializer).map(|map| map.0)
 }
 
-struct UniqueMap<T>(BTreeMap<String, T>);
+struct UniqueMap<T, K = String>(BTreeMap<K, T>);
 
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for UniqueMap<T> {
+impl<'de, T: Deserialize<'de>, K: Deserialize<'de> + Ord + fmt::Display> Deserialize<'de>
+    for UniqueMap<T, K>
+{
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct MapVisitor<T>(PhantomData<T>);
+        struct MapVisitor<T, K>(PhantomData<(T, K)>);
 
-        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for MapVisitor<T> {
-            type Value = UniqueMap<T>;
+        impl<'de, T: Deserialize<'de>, K: Deserialize<'de> + Ord + fmt::Display>
+            serde::de::Visitor<'de> for MapVisitor<T, K>
+        {
+            type Value = UniqueMap<T, K>;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
                 formatter.write_str("an ABI snapshot object with unique keys")
@@ -391,6 +496,92 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for UniqueMap<T> {
     }
 }
 
+struct ParameterDiff<'a> {
+    types: Option<(&'a EntryParameterTypes, &'a EntryParameterTypes)>,
+    lints: &'a ResolvedLintConfig,
+    manifest_path: &'a str,
+    missing_types: bool,
+    diagnostics: Vec<CompilerDiagnostic>,
+}
+
+impl ParameterDiff<'_> {
+    fn compare(
+        &mut self,
+        path: Option<&str>,
+        entry: &str,
+        before: &BTreeMap<String, bool>,
+        after: &BTreeMap<String, bool>,
+    ) {
+        let subject = match path {
+            Some(path) => format!("public export `{path}` entry `{entry}`"),
+            None => format!("public mount entry `{entry}`"),
+        };
+        let mut emit = |rule, change, name: &str| {
+            self.diagnostics.extend(CompilerDiagnostic::from_lint(
+                self.lints,
+                rule,
+                self.manifest_path,
+                None,
+                format!("{subject} {change} parameter `{name}`"),
+            ))
+        };
+        for name in before.keys() {
+            if !after.contains_key(name) {
+                emit(
+                    "app_breaking_entry_param_removed",
+                    "removed or renamed",
+                    name,
+                );
+                continue;
+            }
+            let compatibility = self.types.and_then(|(old, new)| {
+                let root = |types: &EntryParameterTypes| match path {
+                    Some(path) => types
+                        .facades
+                        .get(&(path.to_owned(), entry.to_owned()))?
+                        .parameters
+                        .get(name)
+                        .copied(),
+                    None => types.roots.get(&(entry.to_owned(), name.clone())).copied(),
+                };
+                new.accepts_previous(old, root(old)?, root(new)?)
+            });
+            let message = match compatibility {
+                Some(InputCompatibility::Compatible) => continue,
+                Some(InputCompatibility::Narrowed) => "narrowed the accepted values of",
+                Some(InputCompatibility::SecrecyChanged) => "changed the secrecy contract of",
+                None => {
+                    self.missing_types = true;
+                    continue;
+                }
+            };
+            emit("app_breaking_entry_param_type_changed", message, name);
+        }
+        for (name, required) in after {
+            if *required && before.get(name) != Some(&true) {
+                emit("app_breaking_entry_param_required", "now requires", name);
+            }
+        }
+    }
+}
+
+fn mount_parameters(
+    parameters: &BTreeMap<(String, String), bool>,
+    entries: Option<&BTreeSet<String>>,
+) -> EntryAliases {
+    let mut result = EntryAliases::new();
+    for name in entries.into_iter().flatten() {
+        result.entry(name.clone()).or_default();
+    }
+    for ((entry, name), required) in parameters {
+        result
+            .entry(entry.clone())
+            .or_default()
+            .insert(name.clone(), *required);
+    }
+    result
+}
+
 /// Reports the impact of evolving an App from `old` to `new` using the resolved lint levels.
 /// Presentation hash changes alone are compatible.
 pub fn diff_app_abi(
@@ -407,59 +598,26 @@ pub fn diff_app_abi(
         .zip(new.entry_parameters.as_ref());
     let facades = old.entry_facades.as_ref().zip(new.entry_facades.as_ref());
     let legacy_root = old.has_legacy_root_facade() || new.has_legacy_root_facade();
-    let mut missing_types = false;
-    if let (Some((previous, current)), Some(entries)) = (parameters, &new.public_entries) {
-        let types = old
+    let mut checker = ParameterDiff {
+        types: old
             .entry_parameter_types
             .as_ref()
-            .zip(new.entry_parameter_types.as_ref());
-        for key @ (entry, name) in previous.keys() {
-            if !entries.contains(entry) {
-                continue;
+            .zip(new.entry_parameter_types.as_ref()),
+        lints,
+        manifest_path,
+        missing_types: false,
+        diagnostics: Vec::new(),
+    };
+    let mut compared_mounts = BTreeSet::new();
+    if let Some((previous, current)) = parameters {
+        let previous = mount_parameters(previous, old.public_entries.as_ref());
+        let current = mount_parameters(current, new.public_entries.as_ref());
+        for (entry, before) in previous {
+            if let Some(after) = current.get(&entry) {
+                checker.compare(None, &entry, &before, after);
+                compared_mounts.insert(entry);
             }
-            let (rule, change) = if !current.contains_key(key) {
-                ("app_breaking_entry_param_removed", "removed or renamed")
-            } else {
-                match types.and_then(|(old, new)| new.accepts_previous(old, key)) {
-                    Some(true) => continue,
-                    Some(false) => (
-                        "app_breaking_entry_param_type_changed",
-                        "narrowed the accepted values of",
-                    ),
-                    None => {
-                        missing_types = true;
-                        continue;
-                    }
-                }
-            };
-            diagnostics.extend(CompilerDiagnostic::from_lint(
-                lints,
-                rule,
-                manifest_path,
-                None,
-                format!("public mount entry `{entry}` {change} parameter `{name}`"),
-            ));
         }
-    }
-    let missing: Vec<_> = [
-        (entry_lists.is_none(), "entry lists"),
-        (parameters.is_none(), "entry parameter metadata"),
-        (missing_types, "entry parameter type metadata"),
-        (facades.is_none(), "entry facade metadata"),
-        (legacy_root, "explicit root export metadata"),
-    ]
-    .into_iter()
-    .filter_map(|(missing, name)| missing.then_some(name))
-    .collect();
-    if !missing.is_empty() {
-        let missing = missing.join(", ");
-        diagnostics.extend(CompilerDiagnostic::from_lint(
-            lints,
-            "app_entry_snapshot_incomplete",
-            manifest_path,
-            None,
-            format!("Public entry comparison is incomplete. Regenerate missing {missing} from the original revision. Facades that exceed the expansion budget are omitted."),
-        ));
     }
     if let Some((previous, current)) = entry_lists {
         for entry in previous.difference(current) {
@@ -470,28 +628,6 @@ pub fn diff_app_abi(
                 None,
                 format!("public mount entry `{entry}` was removed or renamed"),
             ));
-        }
-    }
-    let mut newly_required = BTreeSet::new();
-    if let Some((previous, current)) = parameters {
-        let fallback;
-        let old_entries = if let Some(entries) = &old.public_entries {
-            entries
-        } else {
-            fallback = previous.keys().map(|(entry, _)| entry.clone()).collect();
-            &fallback
-        };
-        for (key @ (entry, name), &required) in current {
-            if required && old_entries.contains(entry) && previous.get(key) != Some(&true) {
-                newly_required.insert((entry.as_str(), name.as_str()));
-                diagnostics.extend(CompilerDiagnostic::from_lint(
-                    lints,
-                    "app_breaking_entry_param_required",
-                    manifest_path,
-                    None,
-                    format!("public mount entry `{entry}` now requires parameter `{name}`"),
-                ));
-            }
         }
     }
     if let Some((previous, current)) = facades {
@@ -541,16 +677,15 @@ pub fn diff_app_abi(
         });
         for (path, entry, params, after) in exports.chain(app_entry) {
             if let Some(after) = after {
-                for (name, &required) in after {
-                    if required
-                        && params.get(name) != Some(&true)
-                        && !newly_required.contains(&(entry.as_str(), name.as_str()))
-                    {
-                        diagnostics.extend(CompilerDiagnostic::from_lint(
-                            lints, "app_breaking_entry_param_required", manifest_path, None,
-                            format!("public export `{path}` entry `{entry}` now requires parameter `{name}`"),
-                        ));
-                    }
+                let key = (path.to_owned(), entry.clone());
+                let same_mount = compared_mounts.contains(entry)
+                    && checker.types.is_some_and(|(old, new)| {
+                        [old, new]
+                            .iter()
+                            .all(|types| types.facades.get(&key).is_some_and(|inputs| inputs.mount))
+                    });
+                if !same_mount {
+                    checker.compare(Some(path), entry, params, after);
                 }
             } else if !entry_lists
                 .is_some_and(|(old, new)| old.contains(entry) && !new.contains(entry))
@@ -564,6 +699,27 @@ pub fn diff_app_abi(
                 ));
             }
         }
+    }
+    diagnostics.append(&mut checker.diagnostics);
+    let missing: Vec<_> = [
+        (entry_lists.is_none(), "entry lists"),
+        (parameters.is_none(), "entry parameter metadata"),
+        (checker.missing_types, "entry parameter type metadata"),
+        (facades.is_none(), "entry facade metadata"),
+        (legacy_root, "explicit root export metadata"),
+    ]
+    .into_iter()
+    .filter_map(|(missing, name)| missing.then_some(name))
+    .collect();
+    if !missing.is_empty() {
+        let missing = missing.join(", ");
+        diagnostics.extend(CompilerDiagnostic::from_lint(
+            lints,
+            "app_entry_snapshot_incomplete",
+            manifest_path,
+            None,
+            format!("Public entry comparison is incomplete. Regenerate missing {missing} from the original revision. Facades that exceed the expansion budget are omitted."),
+        ));
     }
     for (key, &old_caps) in &old.export_parts {
         let (component, part) = key;

@@ -169,6 +169,35 @@ impl<'a> StaticValues<'a> {
         })
     }
 
+    // Only precision analysis may look through secret envelopes. Never expose the
+    // inner scalar to general constant folding or use it to select a branch.
+    pub(super) fn promoted_magnitude(&self, value: &'a Expr) -> Option<u64> {
+        let mut pending = vec![value];
+        let mut seen = BTreeSet::new();
+        let mut largest = None;
+        while let Some(value) = pending.pop() {
+            if !seen.insert(std::ptr::from_ref(value)) {
+                continue;
+            }
+            for origin in self.origins(value).flatten() {
+                match &origin.kind {
+                    ExprKind::Wrap(inner)
+                    | ExprKind::Unary {
+                        opcode: OP_PURE_ARITH,
+                        mode: crate::emit::dag::ARITH_NEG,
+                        value: inner,
+                    } => pending.push(inner),
+                    _ => {
+                        if let Some(bits) = scalar(origin) {
+                            largest = largest.max(Some((bits as i64).unsigned_abs()));
+                        }
+                    }
+                }
+            }
+        }
+        largest
+    }
+
     pub(super) fn known<T: PartialEq>(
         &self,
         value: &'a Expr,

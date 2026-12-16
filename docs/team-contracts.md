@@ -63,6 +63,10 @@ default, including zero-port entries and re-export aliases. Keep the old name
 during a migration. Hosts can still supply optional arguments. Removing or renaming
 one triggers `app_breaking_entry_param_removed`. Narrowing its type, rejecting null,
 or removing an enum variant triggers `app_breaking_entry_param_type_changed`.
+The VM admits `UiValue::Length` for both `Length` and `Size`. A `Number` accepts
+finite `F64` values, including `Ratio` values, and rejects `I64`. Changing a
+`Secret` envelope also breaks the confidentiality contract, even when the same
+host value can still be supplied. Check each qualified export independently.
 Preserve field order for positional records and append new enum variants to keep
 existing discriminants stable. `app_entry_snapshot_incomplete` flags missing entry
 or parameter metadata. Rebuild that baseline from the released source revision.

@@ -14,15 +14,26 @@ const INCOMPLETE: &str = "library_snapshot_incomplete: missing or unsupported de
 const TRUNCATED: &str =
     "library_snapshot_incomplete: public type expansion exceeded the snapshot budget";
 
-type DependencyNames = BTreeSet<(String, String, String)>;
-pub(crate) type DependencyExports = BTreeMap<String, DependencyNames>;
-
-fn binding_label(names: Option<&DependencyNames>) -> String {
-    match names.and_then(BTreeSet::first) {
-        Some((pkg, path, name)) => format!("`{pkg}` export `{path}` name `{name}`"),
-        None => "a local declaration".into(),
-    }
+/// A dependency graph node. Routes contain only manifest dependency names.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DependencyPackage {
+    pub(crate) name: String,
+    pub(crate) major: u16,
+    pub(crate) route: String,
+    pub(crate) namespace: Option<String>,
 }
+
+// Provider index, manifest export path, qualified name, and optional alias arity and type ID.
+pub(crate) type DependencyBinding = (usize, String, String, Option<(usize, String)>);
+
+/// A completed external declaration index. Private declarations have no bindings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DependencyIdentity {
+    pub(crate) owner: usize,
+    pub(crate) bindings: BTreeSet<DependencyBinding>,
+}
+
+pub(crate) type DependencyExports = BTreeMap<String, DependencyIdentity>;
 
 /// A checked library's public source API, indexed by manifest export path and visible name.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,7 +52,13 @@ pub struct LibraryApiSnapshot {
     pub namespaces: BTreeMap<String, BTreeMap<String, LibrarySymbol>>,
     /// Nominal declarations reachable from public signatures, including private definitions.
     pub nominal_types: BTreeMap<String, LibrarySymbol>,
-    /// Importable (package, facade path, qualified name) bindings per external declaration.
+    /// Linked packages used by the external declaration index.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependency_packages: Vec<DependencyPackage>,
+    /// Whether dependency facade expansion exhausted its shared visit budget.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated_dependency_exports: bool,
+    /// Importable bindings per external declaration, including indexed private types.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dependency_exports: DependencyExports,
     /// Structured types indexed by the type IDs in the signatures.
@@ -53,16 +70,23 @@ pub struct LibraryApiSnapshot {
 }
 
 impl LibraryApiSnapshot {
-    fn dependency_identity(&self, id: &str) -> Result<Option<&DependencyNames>, ()> {
-        if let Some(names) = self.dependency_exports.get(id) {
-            if names.is_empty()
-                || names
-                    .iter()
-                    .any(|(pkg, path, name)| pkg.is_empty() || path.is_empty() || name.is_empty())
+    fn dependency_identity(&self, id: &str) -> Result<Option<&DependencyIdentity>, ()> {
+        if let Some(identity) = self.dependency_exports.get(id) {
+            let valid = |i| {
+                self.dependency_packages
+                    .get(i)
+                    .is_some_and(|package: &DependencyPackage| {
+                        !package.name.is_empty() && !package.route.is_empty()
+                    })
+            };
+            if !valid(identity.owner)
+                || identity.bindings.iter().any(|(provider, path, name, _)| {
+                    !valid(*provider) || path.is_empty() || name.is_empty()
+                })
             {
                 return Err(());
             }
-            return Ok(Some(names));
+            return Ok(Some(identity));
         }
         // Older graphs have no binding table. Only use provenance to recognize
         // local declarations, never to match declaration locations across builds.
@@ -82,6 +106,16 @@ impl LibraryApiSnapshot {
             && (!fields.contains_key("schema_version")
                 || !fields.contains_key("provenance")
                 || !fields.contains_key("nominal_types"))
+        {
+            return Err(INCOMPLETE.into());
+        }
+        if let crate::json::JsonValue::Object(fields) = &value
+            && fields.contains_key("dependency_exports")
+            && !fields.contains_key("dependency_packages")
+            && !matches!(
+                fields.get("truncated_dependency_exports"),
+                Some(crate::json::JsonValue::Bool(true))
+            )
         {
             return Err(INCOMPLETE.into());
         }
@@ -285,6 +319,7 @@ pub fn diff_library_api(
         diagnostics: Vec::new(),
         old,
         new,
+        providers: match_packages(&old.dependency_packages, &new.dependency_packages),
         forward: BTreeMap::new(),
         reverse: BTreeMap::new(),
         pending: Vec::new(),
@@ -295,6 +330,14 @@ pub fn diff_library_api(
     };
     if old.schema_version != VERSION || new.schema_version != VERSION {
         diff.emit("library_breaking_signature", INCOMPLETE.into());
+        return diff.diagnostics;
+    }
+    if old.truncated_dependency_exports || new.truncated_dependency_exports {
+        diff.emit(
+            "library_breaking_signature",
+            "library_snapshot_incomplete: dependency facade expansion exceeded the snapshot budget"
+                .into(),
+        );
         return diff.diagnostics;
     }
     if old.truncated_types || new.truncated_types {
@@ -337,6 +380,7 @@ pub fn diff_library_api(
             diff.emit("library_breaking_signature", INCOMPLETE.into());
             continue;
         };
+        diff.check_dependency(&usage, &left, &right);
         diff.symbol(
             &format!("{usage} reachable type `{origin}`"),
             previous,
@@ -354,12 +398,65 @@ pub fn diff_library_api(
     diff.diagnostics
 }
 
+// Prefer surviving dependency edges. A unique package can move, and a renamed
+// intermediary can still be identified by a stable exported namespace. Never
+// pair ambiguous siblings by iteration order or by their declaration bodies.
+fn match_packages(old: &[DependencyPackage], new: &[DependencyPackage]) -> BTreeMap<usize, usize> {
+    fn unique_names(packages: &[DependencyPackage]) -> BTreeMap<(&str, u16), Option<usize>> {
+        let mut names = BTreeMap::new();
+        for (i, p) in packages.iter().enumerate() {
+            names
+                .entry((p.name.as_str(), p.major))
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(i));
+        }
+        names
+    }
+    let previous = unique_names(old);
+    let current = unique_names(new);
+    let routes: BTreeMap<_, _> = new.iter().enumerate().map(|(i, p)| (&p.route, i)).collect();
+    let namespaces: BTreeMap<_, _> = new
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| Some((p.namespace.as_ref()?, i)))
+        .collect();
+    let mut matched = BTreeMap::new();
+    let mut used = BTreeSet::new();
+    for (i, p) in old.iter().enumerate().filter(|(_, p)| !p.route.is_empty()) {
+        let key = (p.name.as_str(), p.major);
+        let candidate = routes
+            .get(&p.route)
+            .copied()
+            .filter(|&j| new[j].name == p.name && new[j].major == p.major)
+            .or_else(|| {
+                previous.get(&key).copied().flatten()?;
+                current.get(&key).copied().flatten()
+            });
+        if let Some(j) = candidate {
+            matched.insert(i, j);
+            used.insert(j);
+        }
+    }
+    for (i, p) in old.iter().enumerate() {
+        if !matched.contains_key(&i)
+            && let Some(&j) = p.namespace.as_ref().and_then(|name| namespaces.get(name))
+            && new[j].major == p.major
+            && (new[j].name == p.name || !current.contains_key(&(p.name.as_str(), p.major)))
+            && used.insert(j)
+        {
+            matched.insert(i, j);
+        }
+    }
+    matched
+}
+
 struct Diff<'a> {
     lints: &'a ResolvedLintConfig,
     manifest_path: &'a str,
     diagnostics: Vec<CompilerDiagnostic>,
     old: &'a LibraryApiSnapshot,
     new: &'a LibraryApiSnapshot,
+    providers: BTreeMap<usize, usize>,
     forward: BTreeMap<String, (String, String)>,
     reverse: BTreeMap<String, (String, String)>,
     pending: Vec<(String, String, String)>,
@@ -373,30 +470,6 @@ impl Diff<'_> {
     // A bijection on surviving uses doubles as the visited-pair guard. Queue
     // declaration bodies so recursive or very deep graphs never recurse here.
     fn correlate(&mut self, subject: &str, old: &str, new: &str) {
-        // A consumer can import these names independently of this library.
-        // Check them before inferring any correspondence from surviving uses.
-        match (
-            self.old.dependency_identity(old),
-            self.new.dependency_identity(new),
-        ) {
-            (Ok(None), Ok(None)) => {}
-            (Ok(Some(before)), Ok(Some(after))) if before.is_subset(after) => {}
-            (Err(()), _) | (_, Err(())) => {
-                self.emit("library_breaking_signature", format!("library_snapshot_incomplete: {subject} lacks a public dependency type identity. Regenerate the snapshot from its original revision."));
-                return;
-            }
-            (Ok(before), Ok(after)) => {
-                self.emit(
-                    "library_breaking_signature",
-                    format!(
-                        "{subject} changed nominal type from {} to {}",
-                        binding_label(before),
-                        binding_label(after)
-                    ),
-                );
-                return;
-            }
-        }
         if let Some((target, previous)) = self.forward.get(old) {
             if target != new {
                 self.emit(
@@ -417,6 +490,64 @@ impl Diff<'_> {
             self.reverse
                 .insert(new.into(), (old.into(), subject.into()));
             self.pending.push((old.into(), new.into(), subject.into()));
+        }
+    }
+
+    // Run after establishing the public-use bijection. Alias types can point
+    // back to the same declaration and must share its visited-pair guard.
+    fn check_dependency(&mut self, subject: &str, old: &str, new: &str) {
+        let (before, after) = match (
+            self.old.dependency_identity(old),
+            self.new.dependency_identity(new),
+        ) {
+            (Ok(None), Ok(None)) => return,
+            (Ok(Some(before)), Ok(Some(after))) => (before, after),
+            (Err(()), _) | (_, Err(())) => {
+                self.emit("library_breaking_signature", format!("library_snapshot_incomplete: {subject} lacks a dependency type identity. Regenerate the snapshot from its original revision."));
+                return;
+            }
+            _ => {
+                self.emit(
+                    "library_breaking_signature",
+                    format!("{subject} changed between local and dependency declarations"),
+                );
+                return;
+            }
+        };
+        let left = &self.old.dependency_packages[before.owner];
+        let right = &self.new.dependency_packages[after.owner];
+        if self.providers.get(&before.owner) != Some(&after.owner) || left.name != right.name {
+            self.emit("library_breaking_signature", format!("{subject} changed dependency identity from `{}@{}` via `{}` to `{}@{}` via `{}`", left.name,left.major,left.route,right.name,right.major,right.route));
+            return;
+        }
+        let current: BTreeMap<_, _> = after
+            .bindings
+            .iter()
+            .map(|(provider, path, name, alias)| ((*provider, path, name), alias))
+            .collect();
+        for (provider, path, name, alias) in &before.bindings {
+            let package = &self.old.dependency_packages[*provider];
+            let next = self
+                .providers
+                .get(provider)
+                .and_then(|&p| current.get(&(p, path, name)).copied());
+            let change = match (alias, next) {
+                (None, Some(None)) => continue,
+                (Some((arity, ty)), Some(Some((count, next))))
+                    if arity == count && self.same_type(subject, ty, next) =>
+                {
+                    continue;
+                }
+                (_, None) => "lost",
+                _ => "changed the type of",
+            };
+            self.emit(
+                "library_breaking_signature",
+                format!(
+                    "{subject} {change} dependency `{}@{}` export `{path}` name `{name}`",
+                    package.name, package.major
+                ),
+            );
         }
     }
 

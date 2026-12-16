@@ -336,3 +336,60 @@ fn facade_relocation_and_alias_retargeting_match_the_saved_graph() {
     assert!(!failure.status.success());
     assert!(String::from_utf8_lossy(&failure.stdout).contains("library_snapshot_incomplete"));
 }
+
+#[test]
+fn dependency_index_round_trips_private_types_aliases_and_truncation() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    for (name, deps, source) in [
+        (
+            "model",
+            "",
+            "enum Kind { Human, Robot }\nexport struct Actor<T> { kind: Kind; value: T }\nexport type Item = Actor<Int>",
+        ),
+        (
+            "widgets",
+            "[dependencies]\nmodel = { path = '../model' }",
+            "import { Item } from \"model\"\nexport component Panel(value: Item) { frame }",
+        ),
+    ] {
+        fs::create_dir(root.join(name)).unwrap();
+        fs::write(root.join(name).join("fret.toml"), format!("[package]\nname = '{name}'\nrole = 'library'\nversion = '1.0.0'\n[exports]\n'.' = 'index.fret'\n{deps}\n")).unwrap();
+        fs::write(
+            root.join(name).join("index.fret"),
+            format!("@fret(1)\n{source}\n"),
+        )
+        .unwrap();
+    }
+    let mut snapshot = json_output(
+        fret("api-check", root)
+            .args(["widgets", "--emit-snapshot"])
+            .output()
+            .unwrap(),
+        true,
+    );
+    let compare = |snapshot: &Value, success| {
+        fs::write(root.join("api.json"), snapshot.to_string()).unwrap();
+        json_output(
+            fret("api-check", root)
+                .args(["widgets", "--baseline", "api.json", "--format", "json"])
+                .output()
+                .unwrap(),
+            success,
+        )
+    };
+    assert_eq!(compare(&snapshot, true), json!([]));
+    snapshot["truncated_dependency_exports"] = json!(true);
+    snapshot
+        .as_object_mut()
+        .unwrap()
+        .remove("dependency_packages");
+    let report = compare(&snapshot, false);
+    assert!(
+        report[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("dependency facade expansion exceeded"),
+        "{report}"
+    );
+}

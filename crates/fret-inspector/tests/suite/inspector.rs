@@ -2204,6 +2204,58 @@ mod drag_history {
     }
 
     #[test]
+    fn malformed_custom_receipts_never_enter_history() {
+        use fret_inspector::EditReceipt;
+        struct Custom;
+        impl TransactionSink<DocumentEdit> for Custom {
+            type Receipt = EditReceipt;
+            type Rejection = WriteRejection;
+            fn apply(&mut self, applied: DocumentEdit) -> Result<EditReceipt, WriteRejection> {
+                Ok(EditReceipt { applied })
+            }
+        }
+        let duplicate = change(&[(A, 1, 2), (A, 2, 3)]);
+        let mut invalid = change(&[(A, 1, 2)]);
+        invalid.changes[0].after = EditValue::Override(None);
+        let valid = change(&[(A, 0, 1)]);
+        let mut history = EditHistory::default();
+        {
+            let mut drag = GestureEditCoalescer::new(&mut history);
+            for edit in [duplicate.clone(), valid.clone(), duplicate, invalid] {
+                drag.push(1, 1, Custom.apply(edit).unwrap());
+            }
+        }
+        assert_eq!(history.undo_len(), 1);
+        assert_eq!(history.undo_entry().unwrap().commands(), [valid]);
+    }
+
+    #[test]
+    fn alternating_target_order_preserves_each_endpoint() {
+        let mut history = EditHistory::default();
+        {
+            let mut drag = GestureEditCoalescer::new(&mut history);
+            for i in 0..256 {
+                let mut applied = change(&[(A, i, i + 1), (B, 10 + i, 11 + i)]);
+                if i % 2 != 0 {
+                    applied.changes.reverse();
+                }
+                let receipt = fret_inspector::EditReceipt { applied };
+                if i == 0 {
+                    drag.push(1, 42, receipt);
+                } else {
+                    let allocations = allocation_counter::measure(|| drag.push(1, 42, receipt));
+                    assert_eq!(allocations.bytes_total, 0);
+                }
+            }
+        }
+        assert_eq!(history.undo_len(), 1);
+        assert_eq!(
+            history.undo_entry().unwrap().commands(),
+            [change(&[(A, 0, 256), (B, 10, 266)])]
+        );
+    }
+
+    #[test]
     fn gesture_boundaries_leave_separate_unmodified_entries() {
         use fret_inspector::EditReceipt;
         let first = change(&[(A, 0, 1), (B, 10, 11)]);

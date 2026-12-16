@@ -24,4 +24,5 @@ smol_str.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+allocation-counter.workspace = true
 fret-data = { workspace = true, features = ["hot-reload"] }

@@ -1351,3 +1351,239 @@ fn internal_module_move() {
         "library_snapshot_incomplete",
     );
 }
+
+fn dependency_snapshot(
+    model: &str,
+    version: &str,
+    extra_paths: &str,
+    bridge: &str,
+    input: &str,
+) -> LibraryApiSnapshot {
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "model/fret.toml",
+        format!(
+            "{}{extra_paths}",
+            ROOT_EXPORT
+                .replace("widgets", "model")
+                .replace("1.0.0", version)
+        ),
+    );
+    fs.insert_text("model/src/public.fret", format!("@fret(1)\n{model}\n"));
+    fs.insert_text(
+        "model/src/types.fret",
+        "@fret(1)\nexport { Actor } from \"./public.fret\"\n",
+    );
+    fs.insert_text(
+        "bridge/fret.toml",
+        format!(
+            "{}[dependencies]\nmodel = {{ path = '../model' }}\n",
+            ROOT_EXPORT.replace("widgets", "bridge")
+        ),
+    );
+    fs.insert_text("bridge/src/public.fret", format!("@fret(1)\n{bridge}\n"));
+    fs.insert_text("widgets/fret.toml", format!("{ROOT_EXPORT}[dependencies]\nmodel = {{ path = '../model' }}\nbridge = {{ path = '../bridge' }}\n"));
+    fs.insert_text("widgets/src/public.fret", format!("@fret(1)\nimport \"model\" as model\nimport \"bridge\" as bridge\nexport component Panel(value: {input}) {{ frame }}\n"));
+    let output = compile_package_with_contracts(&fs, "widgets", None, &Default::default());
+    assert!(output.diagnostics.is_empty(), "{:#?}", output.diagnostics);
+    output.library_api_snapshot.unwrap()
+}
+
+const ACTOR: &str = "export struct Actor { id: Int }";
+const PERSON: &str = "export { Actor as Person } from \"model\"";
+
+#[test]
+fn dependency_private_types_are_complete_and_compared_by_public_use() {
+    let snap = |nested: &str, ty: &str| {
+        dependency_snapshot(
+            &format!("{nested}\nexport struct Actor {{ kind: {ty} }}"),
+            "1.0.0",
+            "",
+            PERSON,
+            "model::Actor",
+        )
+    };
+    for (decl, ty) in [
+        ("struct Kind { code: Int }", "Kind"),
+        ("enum Kind { Human, Robot }", "Kind"),
+        ("struct Kind { children: List<Kind> }", "Kind"),
+        (
+            "struct Kind<T> { item: T; children: List<Kind<T>> }",
+            "Kind<Int>",
+        ),
+    ] {
+        let snapshot = snap(decl, ty);
+        assert_eq!(snapshot.dependency_exports.len(), 2);
+        let diagnostics = compare(&snapshot, &snapshot);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+    breaking(
+        &snap("enum Kind { Human, Robot }", "Kind"),
+        &snap("enum Kind { Human }", "Kind"),
+        "library_breaking_type",
+        "Robot",
+    );
+}
+
+#[test]
+fn dependency_major_and_each_manifest_path_are_part_of_identity() {
+    let snap = |version, paths| dependency_snapshot(ACTOR, version, paths, PERSON, "model::Actor");
+    let old = snap("1.0.0", "");
+    assert!(compare(&old, &snap("1.3.0", "")).is_empty());
+    breaking(
+        &old,
+        &snap("2.0.0", ""),
+        "library_breaking_signature",
+        "model@2",
+    );
+    breaking(
+        &snap("1.0.0", "'./types' = 'src/types.fret'\n"),
+        &old,
+        "library_breaking_signature",
+        "./types",
+    );
+}
+
+#[test]
+fn single_public_use_cannot_swap_same_major_instances() {
+    let snap = |side: &str| {
+        let mut fs = MemoryPackageFs::new();
+        fs.insert_text("widgets/fret.toml",format!("{ROOT_EXPORT}[dependencies]\nleft = {{ path = '../left' }}\nright = {{ path = '../right' }}\n"));
+        fs.insert_text("widgets/src/public.fret",format!("@fret(1)\nimport \"left\" as left\nimport \"right\" as right\nexport component Panel(value: {side}::Actor) {{ frame }}\n"));
+        for branch in ["left", "right"] {
+            fs.insert_text(
+                format!("{branch}/fret.toml"),
+                format!(
+                    "{}[dependencies]\ncommon = {{ path = 'common' }}\n",
+                    ROOT_EXPORT.replace("widgets", branch)
+                ),
+            );
+            fs.insert_text(
+                format!("{branch}/src/public.fret"),
+                "@fret(1)\nexport { Actor } from \"common\"\n",
+            );
+            fs.insert_text(
+                format!("{branch}/common/fret.toml"),
+                ROOT_EXPORT.replace("widgets", "common"),
+            );
+            fs.insert_text(
+                format!("{branch}/common/src/public.fret"),
+                format!("@fret(1)\n{ACTOR}\n"),
+            );
+        }
+        let output = compile_package_with_contracts(&fs, "widgets", None, &Default::default());
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+        output.library_api_snapshot.unwrap()
+    };
+    let left = snap("left");
+    assert!(compare(&left, &left).is_empty());
+    breaking(
+        &left,
+        &snap("right"),
+        "library_breaking_signature",
+        "dependency identity",
+    );
+}
+
+#[test]
+fn transitive_bindings_must_keep_resolving_to_the_original_type() {
+    let snap = |bridge, input| {
+        dependency_snapshot(
+            "export struct Actor { id: Int }\nexport struct Other { id: Int }",
+            "1.0.0",
+            "",
+            bridge,
+            input,
+        )
+    };
+    let old = snap(PERSON, "bridge::Person");
+    assert!(compare(&old, &snap(PERSON, "model::Actor")).is_empty());
+    for bridge in [
+        "export { Actor } from \"model\"",
+        "export { Other as Person } from \"model\"",
+    ] {
+        breaking(
+            &old,
+            &snap(bridge, "model::Actor"),
+            "library_breaking_signature",
+            "Person",
+        );
+    }
+    let namespace = "export import \"model\" as types";
+    let old = snap(namespace, "bridge::types::Actor");
+    assert!(compare(&old, &snap(namespace, "model::Actor")).is_empty());
+    breaking(
+        &old,
+        &snap(PERSON, "model::Actor"),
+        "library_breaking_signature",
+        "types::Actor",
+    );
+}
+
+#[test]
+fn dependency_aliases_preserve_parameters_specializations_and_wrappers() {
+    let snap = |alias: &str| {
+        dependency_snapshot(
+            &format!("{ACTOR}\nexport struct Box<T> {{ value: T }}\n{alias}"),
+            "1.0.0",
+            "",
+            PERSON,
+            "model::Box<model::Actor>",
+        )
+    };
+    for (before, after, name) in [
+        ("export type Wrapped<T> = Box<T>", "", "Wrapped"),
+        (
+            "export type Wrapped<T> = Box<T>",
+            "export type Wrapped<T> = Box<List<T>>",
+            "Wrapped",
+        ),
+        (
+            "export type Item = Box<Int>",
+            "export type Item = Box<String>",
+            "Item",
+        ),
+        (
+            "export type Item = Actor",
+            "export type Item = Actor?",
+            "Item",
+        ),
+    ] {
+        let old = snap(before);
+        assert!(compare(&old, &old).is_empty());
+        breaking(&old, &snap(after), "library_breaking_signature", name);
+    }
+}
+
+#[test]
+fn dependency_budget_exhaustion_is_distinct_from_legacy_metadata() {
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "widgets/fret.toml",
+        format!("{ROOT_EXPORT}[dependencies]\nmodel = {{ path = '../model' }}\n"),
+    );
+    fs.insert_text("widgets/src/public.fret","@fret(1)\nimport { Actor } from \"model\"\nexport component Panel(value: Actor) { frame }\n");
+    fs.insert_text("model/fret.toml", ROOT_EXPORT.replace("widgets", "model"));
+    fs.insert_text(
+        "model/src/public.fret",
+        format!("@fret(1)\n{ACTOR}\nexport import \"./layer0.fret\" as nested\n"),
+    );
+    for layer in 0..18 {
+        let child = layer + 1;
+        fs.insert_text(format!("model/src/layer{layer}.fret"),format!("@fret(1)\nexport import \"./layer{child}.fret\" as a\nexport import \"./layer{child}.fret\" as b\n"));
+    }
+    fs.insert_text(
+        "model/src/layer18.fret",
+        "@fret(1)\nexport const x: Int = 1\n",
+    );
+    let output = compile_package_with_contracts(&fs, "widgets", None, &Default::default());
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let snapshot = output.library_api_snapshot.unwrap();
+    assert!(snapshot.truncated_dependency_exports);
+    breaking(
+        &snapshot,
+        &snapshot,
+        "library_breaking_signature",
+        "dependency facade expansion exceeded",
+    );
+}

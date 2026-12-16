@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use fret_base::WriteRejection;
 pub use fret_core::behaviors::edit_session::TransactionSink;
@@ -142,13 +142,25 @@ impl DocumentEdit {
         }
     }
 
-    fn preflight(&self, targets: &dyn InspectorTargets) -> Result<(), WriteRejection> {
-        let path = self.path.as_str();
-        let mut seen = HashSet::with_capacity(self.changes.len());
-        for change in &self.changes {
-            if !seen.insert(change.target) || !change.before.same_location(&change.after) {
+    fn index_targets(
+        &self,
+        positions: &mut HashMap<TargetRef, usize>,
+    ) -> Result<(), WriteRejection> {
+        positions.clear();
+        for (i, change) in self.changes.iter().enumerate() {
+            if !change.before.same_location(&change.after)
+                || positions.insert(change.target, i).is_some()
+            {
                 return Err(rejection("edit.invalid", "Invalid document edit"));
             }
+        }
+        Ok(())
+    }
+
+    fn preflight(&self, targets: &dyn InspectorTargets) -> Result<(), WriteRejection> {
+        let path = self.path.as_str();
+        self.index_targets(&mut HashMap::with_capacity(self.changes.len()))?;
+        for change in &self.changes {
             let object = targets
                 .resolve(change.target)
                 .ok_or_else(target_unavailable)?;
@@ -176,6 +188,7 @@ impl DocumentEdit {
 pub struct GestureEditCoalescer<'a> {
     history: &'a mut EditHistory<DocumentEdit>,
     pending: Option<((u64, u64), DocumentEdit)>,
+    positions: HashMap<TargetRef, usize>,
 }
 
 impl<'a> GestureEditCoalescer<'a> {
@@ -183,16 +196,22 @@ impl<'a> GestureEditCoalescer<'a> {
         Self {
             history,
             pending: None,
+            positions: HashMap::new(),
         }
     }
 
     /// A changed identity, field, target set or value chain starts a separate entry.
+    /// Invalid receipts from custom sinks end the gesture and are discarded.
     pub fn push(&mut self, selection_epoch: u64, gesture: u64, receipt: EditReceipt) {
         let key = (selection_epoch, gesture);
         let mut next = receipt.applied;
+        if next.index_targets(&mut self.positions).is_err() {
+            self.flush();
+            return;
+        }
         if let Some((previous, edit)) = &mut self.pending
             && *previous == key
-            && edit.extend_contiguous(&mut next)
+            && edit.extend_contiguous(&mut next, &self.positions)
         {
             return;
         }
@@ -221,7 +240,11 @@ impl Drop for GestureEditCoalescer<'_> {
 }
 
 impl DocumentEdit {
-    fn extend_contiguous(&mut self, next: &mut Self) -> bool {
+    fn extend_contiguous(
+        &mut self,
+        next: &mut Self,
+        positions: &HashMap<TargetRef, usize>,
+    ) -> bool {
         if self.path != next.path {
             return false;
         }
@@ -234,35 +257,16 @@ impl DocumentEdit {
         }
         // TargetRef includes the document. Check the entire set before updating any
         // endpoint, even when the selection was enumerated in a different order.
-        let mut pairs = self.changes.iter().zip(&next.changes);
-        if pairs.clone().all(|(a, b)| a.target == b.target) {
-            if !pairs.all(|(a, b)| a.after == b.before && b.before.same_location(&b.after)) {
-                return false;
-            }
-            for (a, b) in self.changes.iter_mut().zip(&mut next.changes) {
-                std::mem::swap(&mut a.after, &mut b.after);
-            }
-            return true;
+        if !self.changes.iter().all(|change| {
+            positions
+                .get(&change.target)
+                .is_some_and(|&i| next.changes[i].before == change.after)
+        }) {
+            return false;
         }
-        let mut positions = HashMap::with_capacity(self.changes.len());
-        for (i, change) in self.changes.iter().enumerate() {
-            if positions.insert(change.target, i).is_some() {
-                return false;
-            }
-        }
-        let mut order = Vec::with_capacity(next.changes.len());
-        for change in &next.changes {
-            let Some(i) = positions.remove(&change.target) else {
-                return false;
-            };
-            if self.changes[i].after != change.before || !change.before.same_location(&change.after)
-            {
-                return false;
-            }
-            order.push(i);
-        }
-        for (i, change) in order.into_iter().zip(&mut next.changes) {
-            std::mem::swap(&mut self.changes[i].after, &mut change.after);
+        for change in &mut self.changes {
+            let i = positions[&change.target];
+            std::mem::swap(&mut change.after, &mut next.changes[i].after);
         }
         true
     }
@@ -378,6 +382,7 @@ impl<T: From<DocumentEdit>> TransactionSink<DocumentEdit> for HistorySink<'_, T>
 
     fn apply(&mut self, edit: DocumentEdit) -> Result<EditReceipt, WriteRejection> {
         let receipt = self.sink.apply(edit)?;
+        receipt.applied.index_targets(&mut HashMap::new())?;
         if !receipt.applied.changes.is_empty() {
             self.history.push_with(
                 receipt.applied.label.clone(),
