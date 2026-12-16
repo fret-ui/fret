@@ -107,7 +107,20 @@ impl MountedBundle {
         store: &DataStore,
     ) -> Result<(), BundleError> {
         self.refresh_values(tree, store)?;
-        self.publish_nodes(tree, store)
+        self.publish_nodes(tree, store)?;
+        // Before subscriptions are installed, component arguments and live bindings
+        // can only see their lexical direction and theme after the first projection.
+        // Settle both cold and staged trees before installing portals and queries.
+        if self.invalidation.is_none()
+            && self
+                .instances
+                .iter()
+                .any(|frame| !frame.actuals.is_empty() || !frame.live_bindings.is_empty())
+        {
+            self.refresh_values(tree, store)?;
+            self.publish_nodes(tree, store)?;
+        }
+        Ok(())
     }
 
     pub(in crate::runtime::mount) fn refresh_values(

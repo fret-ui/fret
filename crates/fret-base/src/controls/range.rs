@@ -1782,6 +1782,20 @@ impl Range {
         })
     }
 
+    fn logical_values(&self, value: &UiValue) -> Values {
+        if let Model::Slider(slider) = &self.model {
+            return slider.values(value);
+        }
+        scalar(value)
+            .map(|v| match &self.model {
+                Model::Split(split) => split.numeric(self.step, v).value,
+                Model::Bar(bar) => bar.current.domain(self.step).numeric(v).value,
+                _ => v,
+            })
+            .into_iter()
+            .collect()
+    }
+
     fn adjust(
         &self,
         control: &ControlState,
@@ -3059,6 +3073,8 @@ impl BaseRuntime {
         if !self.value_edit_allowed(tree, store, id, origin, Some(&value)) {
             return None;
         }
+        // Collision handling can move peers, so compare the whole range.
+        control.admit_discrete(store, &value, |value| range.logical_values(value))?;
         self.commit_atomic_edit_with(
             tree,
             store,

@@ -773,7 +773,22 @@ impl<'a> Build<'a> {
         prior: Option<&'a super::reload::PriorState<'a>>,
         reconcile: Option<super::BundleReconcile<'a>>,
     ) -> Self {
-        let reconcile = reconcile.unwrap_or_default();
+        let super::BundleReconcile {
+            replacement: _,
+            reset,
+            force: _,
+            inherited_themes: _,
+            dormant_children: _,
+            retained_output: _,
+            controller_outputs: _,
+            input_seats: _,
+            admission: _,
+            restricted_interaction: _,
+            edit_pins,
+            window_only: _,
+            prior_tree,
+            scopes,
+        } = reconcile.unwrap_or_default();
         Self {
             mount,
             tree,
@@ -788,10 +803,10 @@ impl<'a> Build<'a> {
             slot_theme_roots: BTreeMap::new(),
             public_parts: BTreeMap::new(),
             settled_branches: BTreeMap::new(),
-            edit_pins: reconcile.edit_pins,
-            prior_state: prior.filter(|_| !reconcile.reset),
-            prior_layout: prior.zip(reconcile.prior_tree),
-            seeded_entry: reconcile.scopes.is_some(),
+            edit_pins,
+            prior_state: prior.filter(|_| !reset),
+            prior_layout: prior.zip(prior_tree),
+            seeded_entry: scopes.is_some(),
         }
     }
 

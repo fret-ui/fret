@@ -104,6 +104,36 @@ pub(crate) struct BundleReconcile<'a> {
     pub(crate) scopes: Option<super::build::ScopeSelection<'a>>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum MissingHandle {
+    // Scoped candidates can carry handles outside the published range.
+    Remove,
+    // A newly published row must own every staged handle.
+    Error,
+}
+
+pub(super) fn remap_handles(
+    instances: &mut [Instance],
+    ids: &rustc_hash::FxHashMap<NodeId, NodeId>,
+    missing: MissingHandle,
+) -> Result<(), BundleError> {
+    for instance in instances {
+        let remap = |node: &mut NodeId| -> Result<(), BundleError> {
+            *node = *ids.get(node).ok_or(rom::INVALID)?;
+            Ok(())
+        };
+        match missing {
+            MissingHandle::Remove => instance.handles.retain(|_, (_, node)| remap(node).is_ok()),
+            MissingHandle::Error => {
+                for (_, node) in instance.handles.values_mut() {
+                    remap(node)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 type StagedAnchors = std::sync::Mutex<BTreeMap<NodeId, Arc<std::sync::OnceLock<NodeId>>>>;
 
 pub(crate) struct PreparedReload {
@@ -1076,8 +1106,8 @@ impl MountedBundle {
                 prior_ids.push((id, layer.id));
             }
         }
-        // mount_candidate already projected the template. Only restored windows
-        // and re-admitted Mods can have changed that projection since expansion.
+        // The initial refresh settled lexical inputs. Restored geometry and Mods
+        // can still change that projection before admission.
         if !candidate.virtual_windows.is_empty() || !prior_ids.is_empty() {
             candidate.refresh(staged, store)?;
             candidate.link_choreography(staged, store)?;

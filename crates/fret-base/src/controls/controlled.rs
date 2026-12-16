@@ -58,6 +58,24 @@ impl ControlState {
         ControlledChannel::bind(self.writer_authority(store), accepted, pending)
     }
 
+    /// Compare discrete proposals in the control's logical domain. A live edit
+    /// still needs a Commit even when it confirms the current preview.
+    pub(crate) fn admit_discrete<T: PartialEq>(
+        &self,
+        store: &DataStore,
+        next: &UiValue,
+        normalize: impl Fn(&UiValue) -> T,
+    ) -> Option<()> {
+        if self.draft_phase() == Some(crate::DraftPhase::Editing) {
+            return self.can_write(store).then_some(());
+        }
+        let accepted = normalize(self.accepted_value());
+        let pending = self.draft_value().map(&normalize);
+        self.edit_channel(store, &accepted, pending.as_ref())
+            .propose(&normalize(next))?;
+        Some(())
+    }
+
     // Local normalization also applies while interaction is disabled.
     pub(crate) fn self_backed(&self) -> bool {
         matches!(self.port(), ValuePort::Local(_))

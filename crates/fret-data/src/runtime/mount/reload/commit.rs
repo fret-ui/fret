@@ -134,16 +134,7 @@ impl MountedBundle {
                 let _ = anchor.set(live);
             }
         }
-        for instance in &mut self.instances {
-            instance.handles.retain(|_, (_, node)| {
-                if let Some(&live) = ids.get(node) {
-                    *node = live;
-                    true
-                } else {
-                    false
-                }
-            });
-        }
+        super::remap_handles(&mut self.instances, &ids, super::MissingHandle::Remove)?;
         Ok(ids)
     }
 }

@@ -458,7 +458,8 @@ impl MountedBundle {
         staging: &UiTree,
         tree: &mut UiTree,
     ) -> Result<(), BundleError> {
-        let mut ids = BTreeMap::new();
+        let mut ids = rustc_hash::FxHashMap::default();
+        ids.reserve(self.nodes.len());
         for index in 0..self.nodes.len() {
             let parent = self.nodes[index]
                 .parent
@@ -482,11 +483,11 @@ impl MountedBundle {
             node.restore_projection(tree, None, None, false, None);
             ids.insert(staged, node.node);
         }
-        for instance in &mut self.instances {
-            for (_, id) in instance.handles.values_mut() {
-                *id = *ids.get(id).ok_or(rom::INVALID)?;
-            }
-        }
+        super::reload::remap_handles(
+            &mut self.instances,
+            &ids,
+            super::reload::MissingHandle::Error,
+        )?;
         self.clear_staged_node_tables();
         self.queries.clear_staged_extents();
         self.clear_control_nodes();

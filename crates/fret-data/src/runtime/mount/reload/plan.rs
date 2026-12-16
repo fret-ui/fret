@@ -370,6 +370,7 @@ impl MountedBundle {
                 let old = &self.nodes[index];
                 !node_key_changed
                     && old.tag == node.tag
+                    && old.defaults.semantics == node.defaults.semantics
                     && old.secret == node.secret
                     && tree.kind(old.node).is_some_and(|live| {
                         let live = if old.material {

@@ -615,3 +615,240 @@ fn cold_and_reloaded_controls_project_the_same_parts_values_and_outputs() {
     assert_eq!(cold, sample(Some(&original)));
     assert_eq!(cold, sample(Some(&empty)));
 }
+
+#[test]
+fn controlled_slider_receipts_and_mode_switches_retire_only_the_matching_draft() {
+    use fret_base::{DraftPhase, PortDelta, PortMode, ValuePort, WriteOutcome, WriteRejection};
+    use fret_core::{EditPhase, UiAction};
+    let compile = |port: &str, handler: &str| {
+        FretBundle::compile_single_module_with_tags(
+            &format!(
+                r#"@fret(1)
+extern reading: Number
+action request(Number) = "request"
+component Dial() wraps headless::Slider {{
+    event change(Number)
+    slider(key: "dial", {port}, min: 0, max: 100, step: 5) {{
+        row(w: 240px, h: 24px) as export part track {{
+            row(key: "peg", w: 12px, h: 18px) as export part thumb
+        }}
+    }}
+}}
+export component Main() {{ Dial &dial {{ {handler} }} }}
+"#
+            ),
+            CONTROL_TAGS,
+        )
+        .unwrap()
+    };
+    let controlled = compile("value: reading", "on change(value) => emit request(value)");
+    let readonly = compile("value: reading", "");
+    let local = compile("default_value: 10", "");
+    let (mut tree, mut store, mut base) = (UiTree::new(), DataStore::new(), BaseRuntime::default());
+    let paths = [store.path("reading")];
+    assert!(store.set(paths[0], UiValue::F64(20.0)));
+    let options = BundleMountOptions::default()
+        .with_tags(CONTROL_TAGS)
+        .with_extern_paths(&paths)
+        .with_actions(&["request"])
+        .with(|o| o.capture_properties = true);
+    let mut mount = controlled
+        .mount("Main", &mut tree, &mut store, options)
+        .unwrap();
+    base.attach_bundle(&mut tree, &mut store, &mount).unwrap();
+    base.flush_bundle(&mut tree, &mut store, &mut mount)
+        .unwrap();
+    let root = mount.root();
+    let target = tree.find_by_key(root, "peg").unwrap();
+    let id = base
+        .control(tree.find_by_key(root, "dial").unwrap())
+        .unwrap();
+    let send = |base: &mut BaseRuntime, tree: &mut UiTree, store: &mut DataStore, event| {
+        base.handle(
+            tree,
+            store,
+            root,
+            ControlInput {
+                target,
+                seat: SeatId::PRIMARY,
+                source: ChangeSource::Keyboard,
+                event,
+            },
+        )
+    };
+    let commit = |base: &mut BaseRuntime,
+                  tree: &mut UiTree,
+                  store: &mut DataStore,
+                  mount: &mut MountedBundle,
+                  value| {
+        let proposal = UiValue::F64(value);
+        let key = send(base, tree, store, ControlEvent::Commit(proposal.clone())).unwrap();
+        let batch = store.publish_frame_with_bundles(tree, [], [mount]).unwrap();
+        let commits: Vec<_> = batch
+            .actions
+            .iter()
+            .filter(|item| item.edit_phase() == Some(EditPhase::Commit))
+            .collect();
+        let [request] = commits.as_slice() else {
+            panic!("{:?}", batch.actions)
+        };
+        assert_eq!(base.edit_key_for_action(&request.action), Some(key));
+        assert!(
+            matches!(&request.action, UiAction::Trigger {payload: Some(v), ..} if v == &proposal)
+        );
+        assert_eq!(base.state(id).unwrap().draft_value(), Some(&proposal));
+        key
+    };
+    let _ = base.take_delta();
+    assert!(matches!(
+        base.state(id).unwrap().port(),
+        ValuePort::AuthoredControlled { .. }
+    ));
+    let first = commit(&mut base, &mut tree, &mut store, &mut mount, 40.0);
+    assert_eq!(
+        base.state(id).unwrap().accepted_value(),
+        &UiValue::F64(20.0)
+    );
+    assert!(store.set(paths[0], UiValue::F64(40.0)));
+    base.flush_bundle(&mut tree, &mut store, &mut mount)
+        .unwrap();
+    assert_eq!(base.state(id).unwrap().edit_key(), None);
+    assert_eq!(base.state(id).unwrap().draft_value(), None);
+    assert_eq!(
+        base.state(id).unwrap().accepted_value(),
+        &UiValue::F64(40.0)
+    );
+    assert!(matches!(
+        base.take_delta().ports.as_slice(),
+        [PortDelta::ValueChanged {
+            current: UiValue::F64(40.0),
+            ..
+        }]
+    ));
+
+    let second = commit(&mut base, &mut tree, &mut store, &mut mount, 60.0);
+    let override_value = WriteOutcome::Accepted {
+        canonical: UiValue::F64(55.0),
+        revision: 10,
+    };
+    assert!(!base.acknowledge_write(&mut tree, &mut store, first, override_value.clone()));
+    assert_eq!(base.state(id).unwrap().edit_key(), Some(second));
+    assert!(base.acknowledge_write(&mut tree, &mut store, second, override_value));
+    assert_eq!(
+        base.state(id).unwrap().accepted_value(),
+        &UiValue::F64(55.0)
+    );
+    assert_eq!(base.state(id).unwrap().draft_value(), None);
+    let rejected = commit(&mut base, &mut tree, &mut store, &mut mount, 70.0);
+    let rejection = || {
+        WriteOutcome::Rejected(WriteRejection {
+            code: "busy".into(),
+            message: "Try again".into(),
+        })
+    };
+    assert!(base.acknowledge_write(&mut tree, &mut store, rejected, rejection()));
+    let reopened = base.state(id).unwrap().edit_key().unwrap();
+    assert_ne!(reopened, rejected);
+    assert_eq!(
+        base.state(id).unwrap().draft_phase(),
+        Some(DraftPhase::Editing)
+    );
+    assert_eq!(
+        base.state(id).unwrap().draft_value(),
+        Some(&UiValue::F64(70.0))
+    );
+    assert!(!base.acknowledge_write(&mut tree, &mut store, rejected, rejection()));
+    assert_eq!(
+        base.state(id).unwrap().accepted_value(),
+        &UiValue::F64(55.0)
+    );
+    let retry = commit(&mut base, &mut tree, &mut store, &mut mount, 70.0);
+    assert_eq!(reopened, retry);
+    assert!(base.acknowledge_write(
+        &mut tree,
+        &mut store,
+        retry,
+        WriteOutcome::Accepted {
+            canonical: UiValue::F64(70.0),
+            revision: 11
+        }
+    ));
+    assert_eq!(
+        base.state(id).unwrap().accepted_value(),
+        &UiValue::F64(70.0)
+    );
+
+    let draft = send(
+        &mut base,
+        &mut tree,
+        &mut store,
+        ControlEvent::Preview(UiValue::F64(80.0)),
+    )
+    .unwrap();
+    assert_eq!(
+        base.state(id).unwrap().draft_phase(),
+        Some(DraftPhase::Editing)
+    );
+    let _ = base.take_delta();
+    base.reload_bundle(
+        &mut tree, &mut store, &mut mount, &readonly, "Main", options,
+    )
+    .unwrap();
+    assert!(base.take_delta().cancelled.contains(&draft));
+    assert!(matches!(
+        base.state(id).unwrap().port(),
+        ValuePort::Controlled { .. }
+    ));
+    assert_eq!(base.state(id).unwrap().draft_value(), None);
+    assert!(!base.acknowledge_write(&mut tree, &mut store, draft, rejection()));
+    assert!(
+        send(
+            &mut base,
+            &mut tree,
+            &mut store,
+            ControlEvent::Commit(UiValue::F64(85.0))
+        )
+        .is_none()
+    );
+    assert_eq!(base.state(id).unwrap().edit_key(), None);
+    assert!(store.set(paths[0], UiValue::F64(25.0)));
+    base.flush_bundle(&mut tree, &mut store, &mut mount)
+        .unwrap();
+    assert_eq!(
+        base.state(id).unwrap().accepted_value(),
+        &UiValue::F64(25.0)
+    );
+    base.reload_bundle(&mut tree, &mut store, &mut mount, &local, "Main", options)
+        .unwrap();
+    assert_eq!(base.state(id).unwrap().port().mode(), PortMode::Local);
+    assert!(
+        send(
+            &mut base,
+            &mut tree,
+            &mut store,
+            ControlEvent::Commit(UiValue::F64(30.0))
+        )
+        .is_some()
+    );
+    assert_eq!(
+        base.state(id).unwrap().accepted_value(),
+        &UiValue::F64(30.0)
+    );
+    base.reload_bundle(
+        &mut tree,
+        &mut store,
+        &mut mount,
+        &controlled,
+        "Main",
+        options,
+    )
+    .unwrap();
+    assert_eq!(
+        base.state(id).unwrap().accepted_value(),
+        &UiValue::F64(25.0)
+    );
+    assert!(matches!(
+        base.state(id).unwrap().port(),
+        ValuePort::AuthoredControlled { .. }
+    ));
+}

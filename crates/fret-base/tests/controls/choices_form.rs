@@ -1955,3 +1955,57 @@ export component Main() {
     ui.key(KeyCode::Tab);
     assert_eq!(ui.tree.focused(), Some(ui.node("go")));
 }
+
+#[test]
+fn toggle_group_keeps_the_scalar_selection_when_multiple_turns_on() {
+    let source = r#"@fret(1)
+extern selected: String
+extern many: Bool
+action update(List<String>) = "update"
+component Marks() wraps headless::ToggleGroup {
+    event change(List<String>)
+    toggle_group(key: "marks", multiple: many, value: selected, allow_empty: true) {
+        text("A", key: "first", item_key: "a") as export part item
+        text("B", key: "second", item_key: "b") as export part item
+    }
+}
+export component Main() { Marks { on change(value) => emit update(value) } }
+"#;
+    for (target, expected) in [("second", list(&["a", "b"])), ("first", list(&[]))] {
+        let mut ui = Harness::with_externs(
+            source,
+            "Main",
+            [("selected", "a".into()), ("many", false.into())],
+        );
+        assert!(
+            ui.semantics("first")
+                .flags
+                .contains(SemanticsFlags::CHECKED)
+        );
+        ui.set("many", true.into());
+        assert!(
+            ui.semantics("first")
+                .flags
+                .contains(SemanticsFlags::CHECKED)
+        );
+        assert!(
+            !ui.semantics("second")
+                .flags
+                .contains(SemanticsFlags::CHECKED)
+        );
+        let key = ui.activate(target).unwrap();
+        let batch = ui
+            .store
+            .publish_frame(&mut ui.tree, [&mut ui.mount])
+            .unwrap();
+        let [request] = batch.actions.as_slice() else {
+            panic!("{:?}", batch.actions)
+        };
+        assert_eq!(ui.runtime.edit_key_for_action(&request.action), Some(key));
+        assert!(
+            matches!(&request.action, UiAction::Trigger { payload: Some(value), .. } if value == &expected),
+            "{request:?}"
+        );
+        assert_eq!(ui.control("marks").accepted_value().as_str(), Some("a"));
+    }
+}

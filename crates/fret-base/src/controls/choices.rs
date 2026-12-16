@@ -706,7 +706,8 @@ impl Choices {
         match self.kind {
             ControlKind::Switch => matches!(value, UiValue::Bool(_)),
             ControlKind::Checkbox => matches!(value, UiValue::Bool(_) | UiValue::Null),
-            ControlKind::ToggleGroup if self.multiple => value.as_list().is_some_and(|items| {
+            ControlKind::ToggleGroup if self.multiple => {
+                let items = crate::controls::props::list_or_single(value);
                 let mut previous = None;
                 (self.allow_empty || !items.is_empty() || self.item_keys.is_empty())
                     && items.iter().all(|item| {
@@ -719,7 +720,7 @@ impl Choices {
                         previous = Some(index);
                         ordered
                     })
-            }),
+            }
             _ if self.multiple => value
                 .as_list()
                 .is_some_and(|items| items.iter().all(|item| RowKey::from_value(item).is_some())),
@@ -842,9 +843,7 @@ impl Choices {
         }
         if self.kind == ControlKind::ToggleGroup && self.multiple {
             let key = item_key(self, control, target)?;
-            let keys = current
-                .as_list()
-                .unwrap_or_default()
+            let keys = crate::controls::props::list_or_single(current)
                 .iter()
                 .filter_map(RowKey::from_value);
             let remove = keys.clone().any(|selected| selected == *key);

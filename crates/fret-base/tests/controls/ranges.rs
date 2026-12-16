@@ -2584,3 +2584,59 @@ fn scrollbar_lease_follows_the_dispatch_seat_and_device() {
     ui.tree.retire_input_seat(b);
     assert!(!ui.tree.write_leased_scroll(lease, 50.0));
 }
+
+#[test]
+fn controlled_slider_endpoint_keys_do_not_submit_duplicate_edits() {
+    let source = r#"@fret(1)
+extern reading: Number
+action request(Number) = "request"
+component Dial() wraps headless::Slider {
+    event change(Number)
+    slider(key: "beam", value: reading, min: 0, max: 100, step: 5) {
+        row(w: 240px, h: 24px) as export part track {
+            row(key: "peg", w: 12px, h: 18px) as export part thumb
+        }
+    }
+}
+export component Orrery() { Dial { on change(value) => emit request(value) } }
+"#;
+    for (endpoint, edge, direction) in [
+        (100.0, KeyCode::End, NavDirection::Right),
+        (0.0, KeyCode::Home, NavDirection::Left),
+    ] {
+        let mut ui = Surface::new(source, &[("reading", UiValue::F64(endpoint))]);
+        ui.focus("peg");
+        let _ = ui.runtime.take_delta();
+        for key in [edge, KeyCode::Arrow(direction)] {
+            ui.key(key, Modifiers::default());
+            assert!(ui.actions().is_empty());
+            assert_eq!(ui.state("beam").edit_key(), None);
+            assert_eq!(ui.state("beam").draft_value(), None);
+            assert_eq!(ui.state("beam").accepted_value(), &UiValue::F64(endpoint));
+            let delta = ui.runtime.take_delta();
+            assert!(delta.ports.is_empty() && delta.parts.is_empty() && delta.cancelled.is_empty());
+        }
+        assert!(ui.key(
+            if endpoint == 0.0 {
+                KeyCode::End
+            } else {
+                KeyCode::Home
+            },
+            Modifiers::default()
+        ));
+        let edit = ui.state("beam").edit_key().unwrap();
+        let draft = UiValue::F64(100.0 - endpoint);
+        assert_eq!(ui.state("beam").draft_value(), Some(&draft));
+        ui.key(
+            if endpoint == 0.0 {
+                KeyCode::End
+            } else {
+                KeyCode::Home
+            },
+            Modifiers::default(),
+        );
+        assert_eq!(ui.state("beam").edit_key(), Some(edit));
+        assert_eq!(ui.state("beam").draft_value(), Some(&draft));
+        assert_eq!(ui.actions().len(), 1);
+    }
+}

@@ -170,10 +170,16 @@ pub(crate) fn list_or_single(value: &UiValue) -> &[UiValue] {
 }
 
 pub(crate) fn scalar(value: &UiValue) -> Option<f64> {
-    value
-        .as_f64()
-        .or_else(|| value.as_i64().map(|value| value as f64))
-        .filter(|value| value.is_finite())
+    match *value {
+        UiValue::F64(number) => number.is_finite().then_some(number),
+        UiValue::U64(_) => value.as_f64(),
+        UiValue::I64(integer) => {
+            let number = integer as f64;
+            // Widen before comparing so a rounded i64::MAX cannot saturate back.
+            (number as i128 == i128::from(integer)).then_some(number)
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn length_px_or_scalar(value: &UiValue) -> Option<f64> {
@@ -196,6 +202,26 @@ pub(crate) fn scaled_pixels(step: f32, count: usize) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integer_scalars_require_an_exact_float_round_trip() {
+        let boundary = 1_i64 << 53;
+        for n in [boundary - 1, boundary, boundary + 2] {
+            assert_eq!(scalar(&UiValue::U64(n as u64)), Some(n as f64));
+            assert_eq!(scalar(&UiValue::I64(n)), Some(n as f64));
+            assert_eq!(scalar(&UiValue::I64(-n)), Some(-n as f64));
+        }
+        assert_eq!(scalar(&UiValue::I64(i64::MIN)), Some(i64::MIN as f64));
+        for value in [
+            UiValue::U64((boundary + 1) as u64),
+            UiValue::I64(boundary + 1),
+            UiValue::I64(-boundary - 1),
+            UiValue::I64(i64::MAX),
+            UiValue::U64(u64::MAX),
+        ] {
+            assert_eq!(scalar(&value), None, "{value:?}");
+        }
+    }
 
     #[test]
     fn numeric_props_reject_nonfinite_values_and_narrowing_overflow() {
