@@ -59,7 +59,7 @@ Distilled from real downstream 3D engine integration audits and Bevy/wgpu embedd
     Superluminal with zero mandatory runtime dependencies when disabled.
 - **`[DONE]` Optional `hot-reload` Feature on `fret-host`**
   - The default-enabled feature gates `notify`. Hosts with their own watchers can omit it.
-- **`[NEXT]` Zero-Upload Static UI Regression Gate on 3D Viewport Refresh**
+- **`[DONE]` Zero-Upload Static UI Regression Gate on 3D Viewport Refresh**
   - Warm `editor --headless`, then redraw only the scene texture. Assert changed scene pixels,
     no UI re-extraction, and zero `instance_upload_bytes` and `atlas_upload_bytes`. Exercise
     resize and view replacement to show the test sees fresh scene output.
@@ -68,7 +68,7 @@ Distilled from real downstream 3D engine integration audits and Bevy/wgpu embedd
     device, queue, and HDR/MSAA targets without readback, and bridge asset reload and reflection.
   - Publish a compatibility matrix for adjacent `wgpu` versions that makes explicit
     which pairings share an actual device and queue.
-- **`[NEXT]` Downstream Editor Embedding Ergonomics & Stack-Budget Hardening (`fret-compiler`, `fret-data`, `fret-core`, `fret-host`, `fret-ui-assets`, `@fret_ui/studio`)**
+- **`[DONE]` Downstream Editor Embedding Ergonomics & Stack-Budget Hardening (`fret-compiler`, `fret-data`, `fret-core`, `fret-host`, `fret-ui-assets`, `@fret_ui/studio`)**
   - **Debug 1 MiB stack-frame audit**: box large recursive compiler/mount/layout frames across `fret-compiler`, `fret-data`, and `fret-core` so unoptimized Windows debug binaries with the default 1 MiB main-thread stack compile and mount full Studio workbenches without requiring custom thread stack sizes.
   - **Window chrome slots & offscreen dock composite helper (`fret-host`)**: add typed `WindowChromeSlots` (top MenuBar/Play Bar + bottom StatusBar surrounding a non-zero dock `work_rect`) and a single-call `HostSession::capture_dock_composite(...)` helper for deterministic multi-pane visual regression tests.
   - **Shared read-only `DataStore` fallback across dock panes (`fret-host`, `fret-data`)**: let docked panes read shared host-published state cleanly without duplicating stores per pane.

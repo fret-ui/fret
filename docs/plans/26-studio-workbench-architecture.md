@@ -1,6 +1,6 @@
 # Plan 26: Studio Workbench, Multi-Document Architecture & Editor Foundations
 
-> **Status**: In Progress (branched from `main` after Plan 25 completion)
+> **Status**: Completed (Merged to `main`)
 > **Scope**: First-principles framework upgrades across `fret-base`, `fret-inspector`, `fret-data`, `fret-host`, `kits/fret-dockspace`, `kits/fret-ui-assets`, `@fret_ui/studio`, and the reference `examples/editor` workbench to make Fret's Studio stack production-ready for multi-document, multi-panel, plugin-extensible 3D editors.
 > **Acceptance Matrix**: 25 end-to-end verification invariants spanning Outliner geometry & delta scaling (`T01`–`T05`), document causal edit ordering & save versioning (`D01`–`D05`), multi-document/multi-instance panels & plugin layout preservation (`P01`–`P05`), versioned asset catalog & selection coherence (`A01`–`A03`), viewport rotation & zero-upload parity (`V01`–`V03`), unified curve/timeline transactions (`C01`–`C02`), graph durability (`G01`), and extension lifecycle (`X01`).
 
@@ -19,9 +19,9 @@
 
 | Wave | Focus Area | Primary Crates / Files | Key Invariants | Status |
 | --- | --- | --- | --- | --- |
-| **S1-A** | Core & Kit Editor Foundations | `fret-base`, `fret-inspector`, `fret-data`, `kits/fret-dockspace`, `kits/fret-ui-assets`, `@fret_ui/studio` | `T04`, `T05`, `A01`, `D03`, `P03`, borrowed `PackageSourceProvider`, `compile_app_with_tags`, `studio::ToolStrip` desktop ergonomics | In Progress |
-| **S1-B** | Reference Studio Workbench Overhaul & Visual Craft | `crates/fret-host/examples/editor/**`, `examples/editor.fret` | `D01`, `D02`, `D04`, `T01`, `T02`, `A01`, `A02`, `C01`, `V01` rotation + 4 visual fixes (`X/Y/Z` alignment, `Visible` checkbox contrast, narrow `280px` Inspector, CommandPalette/Preview polish) | In Progress |
-| **S2** | Multi-Doc Panel Instances, Host Chrome & 1 MiB Unoptimized Stack Audit | `fret-host`, `fret-compiler`, `fret-data`, `fret-core`, `examples/editor` | `P01`, `P03`, `P04`, `X01`, `T04` wired in editor, `WindowChromeSlots` + `capture_dock_composite`, shared read-only `DataStore` fallback, 1 MiB `opt-level = 0` stack verification | Planned |
+| **S1-A** | Core & Kit Editor Foundations | `fret-base`, `fret-inspector`, `fret-data`, `kits/fret-dockspace`, `kits/fret-ui-assets`, `@fret_ui/studio` | `T04`, `T05`, `A01`, `D03`, `P03`, borrowed `PackageSourceProvider`, `compile_app_with_tags`, `studio::ToolStrip` desktop ergonomics | Completed |
+| **S1-B** | Reference Studio Workbench Overhaul & Visual Craft | `crates/fret-host/examples/editor/**`, `examples/editor.fret` | `D01`, `D02`, `D04`, `T01`, `T02`, `A01`, `A02`, `C01`, `V01` rotation + 4 visual fixes (`X/Y/Z` alignment, `Visible` checkbox contrast, narrow `280px` Inspector, CommandPalette/Preview polish) | Completed |
+| **S2** | Multi-Doc Panel Instances, Host Chrome & 1 MiB Unoptimized Stack Audit | `fret-host`, `fret-compiler`, `fret-data`, `fret-core`, `examples/editor` | `P01`, `P03`, `P04`, `X01`, `T04` wired in editor, `WindowChromeSlots` + `capture_dock_composite`, shared read-only `DataStore` fallback, 1 MiB `opt-level = 0` stack verification | Completed |
 
 ---
 
