@@ -243,13 +243,27 @@ impl HostSession {
         Ok(())
     }
 
+    fn resolved_surface_role(&self, app: &impl HostApp, surface: SurfaceId) -> SurfaceRole {
+        match app.surface_role(surface) {
+            SurfaceRole::Automatic
+                if self
+                    .dock
+                    .as_ref()
+                    .is_some_and(|dock| dock.is_window_chrome(surface)) =>
+            {
+                SurfaceRole::Utility
+            }
+            SurfaceRole::Automatic => SurfaceRole::Document,
+            explicit => explicit,
+        }
+    }
+
     fn dock_modal_pane(&self) -> Option<SurfaceId> {
         let dock = self.dock.as_ref()?;
         let frame = dock.presented.as_ref()?;
         frame
             .surface
-            .panes()
-            .iter()
+            .all_panes()
             .filter(|pane| dock.is_primary_item(pane.item))
             .filter_map(|pane| {
                 let surface = dock.surface(pane.item);
@@ -372,7 +386,7 @@ impl HostSession {
                     || id == HostWindowId::PRIMARY
                         && self.dock.as_ref().is_some_and(|dock| {
                             dock.presented.as_ref().is_some_and(|frame| {
-                                frame.surface.panes().iter().any(|pane| {
+                                frame.surface.all_panes().any(|pane| {
                                     dock.is_primary_item(pane.item)
                                         && has_modal(dock.surface(pane.item))
                                 })
@@ -834,6 +848,9 @@ impl<A: HostApp> Driver<A> {
                     WindowOptions::from(&config),
                 )?;
             }
+            SetWindowChromeSlots(config) => {
+                self.session.set_window_chrome_slots(config)?;
+            }
             FloatPane(surface) => {
                 host.check_pane_transfer(surface)?;
                 host.dock.as_mut().ok_or(HostError::Dock)?.float(surface)?;
@@ -1246,7 +1263,7 @@ impl<A: HostApp> Driver<A> {
         {
             return;
         }
-        if self.app.surface_role(surface) == SurfaceRole::Document {
+        if host.resolved_surface_role(&self.app, surface) == SurfaceRole::Document {
             let document = ActiveDocumentPane { window, surface };
             host.documents.retain(|stored| *stored != document);
             host.documents.push(document);

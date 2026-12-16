@@ -7,6 +7,7 @@ mod computed;
 mod diagnostics;
 mod edits;
 mod eval;
+mod fallback;
 mod format;
 mod gpu;
 mod ingress;
@@ -24,6 +25,7 @@ mod tests;
 pub use attribution::{WriteAttribution, WriteSource};
 pub(crate) use columns::ValueColumns;
 pub use diagnostics::{BindingSubscriber, InspectedValue, InspectionWriteError, PathInspection};
+pub use fallback::SharedReadStore;
 pub use ingress::StoreIngressQueue;
 pub use snapshot::DataSnapshot;
 
@@ -165,6 +167,7 @@ pub struct DataStore {
     formatted: String,
     parked_readers: ParkedReaders,
     projection_work: ProjectionUpdates,
+    fallback: Option<Box<fallback::Fallback>>,
     ingress: Option<Ingress>,
     attributions: Option<Attributions>,
     journal: Option<Journal>,
@@ -185,7 +188,7 @@ impl Default for DataStore {
     accessors! {
         fn default() -> Self = Self {
             id: StoreId(next_id()), value_revision: 0, privacy_generation: 0, evaluation_faults: EvaluationFaultCounts::default(), trees: FxHashMap::default(), surface_env: BTreeMap::new(), surface_removals: FxHashMap::default(), scratch: EvalScratch::default(),
-            formatted: String::new(), parked_readers: ParkedReaders::default(), projection_work: SmallVec::new(), ingress: None, attributions: None, bundle_changes: Default::default(), compiled_texture_inputs: FxHashMap::default(),
+            formatted: String::new(), parked_readers: ParkedReaders::default(), projection_work: SmallVec::new(), fallback: None, ingress: None, attributions: None, bundle_changes: Default::default(), compiled_texture_inputs: FxHashMap::default(),
             journal: None, batch: None, retired_deltas: FxHashMap::default(), mounts: FxHashMap::default(), mount_roots: FxHashMap::default(), watches: FxHashMap::default(),
             row_watches: FxHashMap::default(), dropped_mounts: Arc::default(), local_edits: FxHashMap::default(), value_lenses: FxHashMap::default(), nested_vector_readers: FxHashMap::default(),
             retiring_projections: FxHashMap::default(), events: FxHashMap::default(),
@@ -363,6 +366,7 @@ impl DataStore {
         }
         match (privacy, slot.secret.as_ref()) {
             (PathPrivacy::Secret, None) => {
+                let inherited = self.state.values.shared(index).is_some();
                 let secret = if let Some(formatted) = self.state.values.take_formatted_text(index) {
                     SecretSlot::from_string(formatted)
                 } else {
@@ -377,6 +381,10 @@ impl DataStore {
                     slot.revision = slot.revision.wrapping_add(1);
                     self.value_revision = self.value_revision.wrapping_add(1);
                 }
+                if inherited {
+                    self.state.values.replace(index, Null);
+                    self.state.paths[index].initialized = false;
+                }
                 self.state.paths[index].secret = Some(secret);
                 let dependents = self.path_dependents(path).collect();
                 self.clear_derived_cache(dependents);
@@ -387,6 +395,11 @@ impl DataStore {
                     .secret
                     .take()
                     .map_or_else(UiValue::default, SecretSlot::into_ui_value);
+                let value = if self.state.paths[index].initialized {
+                    value
+                } else {
+                    Null
+                };
                 if !self.write(path, value) {
                     let slot = &mut self.state.paths[index];
                     slot.revision = slot.revision.wrapping_add(1);
@@ -395,6 +408,7 @@ impl DataStore {
             }
             _ => return false,
         }
+        self.subscribe_fallback(path);
         self.privacy_generation = self.privacy_generation.wrapping_add(1);
         let mut affected: FxHashSet<PathId> = FxHashSet::default();
         affected.insert(path);
@@ -627,15 +641,18 @@ impl DataStore {
             let Some(index) = self.state.interner.index(path) else { return; };
             self.touch(path);
             let external = &mut self.state.paths[index].extern_refs;
-            if let Some((_, refs)) = external { *refs -= 1; if *refs == 0 { *external = None; } }
+            let Some((_, refs)) = external else { return; };
+            *refs -= 1;
+            if *refs == 0 {
+                *external = None;
+                if self.fallback.is_some() { self.subscribe_fallback(path); }
+            }
         };
         fn accepts(&self, path: PathId, kind: ValueKind) -> bool = self.slot(path).is_some_and(|slot|
             slot.extern_refs.as_ref().is_none_or(|(contract, _)| contract.accepts_kind(kind)));
         fn accepts_value(&self, path: PathId, value: &UiValue) -> bool =
-            (!fret_core::layout::CalcLengths::has_expression_tag(value) || fret_core::layout::CalcLengths::is_expression(value))
-            && !matches!(value, UiValue::Length(fret_core::layout::Length::Calc(_)))
-            && self.slot(path).is_some_and(|slot|
-            slot.extern_refs.as_ref().is_none_or(|(contract, _)| contract.accepts_value(value)));
+            valid_host_value(value) && self.slot(path).is_some_and(|slot|
+                slot.extern_refs.as_ref().is_none_or(|(contract, _)| contract.accepts_value(value)));
         /// Interns a fully qualified path and declares its origin.
         pub fn path_with_origin(&mut self, path: &str, origin: PathOrigin) -> PathId = {
             self.reap_dropped_mounts();
@@ -646,6 +663,7 @@ impl DataStore {
                     .is_some_and(|mount| mount.namespace.contains(path));
             let (id, index) = self.state.interner.insert(path, temporary);
             self.init_path_slot(id, index, PathState { origin, ..PathState::default() }, Null);
+            if origin == Host && self.fallback.is_some() { self.subscribe_fallback(id); }
             id
         };
     }
@@ -660,23 +678,31 @@ impl DataStore {
         mount: impl FnOnce(&mut Self) -> Result<T, E>,
     ) -> Result<T, E> {
         let previous = names.map(|name| {
-            self.find_path(name).map(|path| {
-                (
-                    path,
-                    self.is_initialized(path),
-                    self.public_value(path).cloned(),
-                )
-            })
+            let path = self.find_path(name)?;
+            let index = self.state.interner.index(path)?;
+            let slot = &self.state.paths[index];
+            let saved = (slot.origin == Host && slot.secret.is_none())
+                .then(|| self.state.values.save(index))
+                .flatten();
+            Some((path, slot.initialized, saved))
         });
         let result = mount(self);
         if result.is_err() {
             for (name, prior) in names.into_iter().zip(previous) {
                 match prior {
-                    Some((path, initialized, Some(value))) if self.origin(path) == Some(Host) => {
-                        if initialized {
-                            let _ = self.set(path, value);
-                        } else if self.is_initialized(path) {
-                            self.reset_source(path);
+                    Some((path, initialized, Some(saved))) if self.origin(path) == Some(Host) => {
+                        let Some(index) = self.state.interner.index(path) else {
+                            continue;
+                        };
+                        self.touch(path);
+                        let old = self.state.values.owned(index);
+                        let changed = !self.state.value_equals_at(index, &saved.value);
+                        self.state.values.restore(index, saved);
+                        let slot = &mut self.state.paths[index];
+                        slot.initialized = initialized;
+                        if changed {
+                            slot.revision = slot.revision.wrapping_add(1);
+                            self.value_changed(path, old.as_ref(), None);
                         }
                     }
                     None => {
@@ -847,6 +873,12 @@ impl DataStore {
         value: UiValue,
         cause: Option<WriteAttribution>,
     ) -> bool {
+        // An equal write still claims the local slot without waking readers.
+        if self.state.values.shared(index).is_some() && self.state.value_equals_at(index, &value) {
+            self.touch(path);
+            self.state.values.replace(index, value);
+            return false;
+        }
         if !self.state.paths[index].initialized {
             self.touch(path);
             self.state.paths[index].initialized = true;
@@ -892,6 +924,12 @@ impl DataStore {
         }
         Some(Some(self.state.values.replace(idx, value)))
     }
+}
+
+fn valid_host_value(value: &UiValue) -> bool {
+    (!fret_core::layout::CalcLengths::has_expression_tag(value)
+        || fret_core::layout::CalcLengths::is_expression(value))
+        && !matches!(value, UiValue::Length(fret_core::layout::Length::Calc(_)))
 }
 
 fn resolve_material(

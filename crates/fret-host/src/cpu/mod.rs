@@ -40,6 +40,16 @@ pub(crate) struct PresentFrame<'a> {
     pub(crate) fonts: &'a dyn FontResolver,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn render_rgba(
+    renderer: &mut CpuUiRenderer,
+    frame: PresentFrame<'_>,
+) -> Result<Vec<u8>, CpuPresentError> {
+    let mut buffer = Framebuffer::default();
+    buffer.render(renderer, &frame)?;
+    Ok(buffer.rgba)
+}
+
 impl Framebuffer {
     fn required_damage(&self, size: [u32; 2], scale: f32, damage: DamageRegion) -> DamageRegion {
         if self.presented == Some((size, scale)) {

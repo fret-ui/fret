@@ -144,7 +144,7 @@ fn single_tab_floating_pane_paints_its_title_and_offers_close() {
             if bounds.contains(close.x() as f32, close.y() as f32)
     )));
 
-    dock.commit_presentation(frame, mapping).unwrap();
+    dock.present_for_test(frame, mapping).unwrap();
     dock.a11y.set_active(true);
     publish_accessibility(&mut host, SIBLING);
     let dock = host.dock.as_mut().unwrap();
@@ -204,13 +204,13 @@ fn floating_resize_uses_the_last_presented_viewport() {
             .prepare(&(), &mut host.text, before.logical_size(), before.scale())
             .unwrap();
         let original_x = frame.layout().contained[0].outer_bounds.x();
-        dock.commit_presentation(frame, before).unwrap();
+        dock.present_for_test(frame, before).unwrap();
         let candidate = dock
             .prepare(&(), &mut host.text, after.logical_size(), after.scale())
             .unwrap();
         assert!(candidate.layout().contained[0].outer_bounds.x() < original_x);
         if present_shrink {
-            dock.commit_presentation(candidate, after).unwrap();
+            dock.present_for_test(candidate, after).unwrap();
         }
 
         let frame = &dock.presented.as_ref().unwrap().surface;
@@ -278,7 +278,7 @@ fn dropped_candidate_preserves_published_pane_routes_and_defers_focus() {
         .prepare(&(), &mut host.text, mapping.logical_size(), 1.0)
         .unwrap();
     let tabs_node = first.layout().all_tabs().next().unwrap().node;
-    dock.commit_presentation(first, mapping).unwrap();
+    dock.present_for_test(first, mapping).unwrap();
     dock.a11y.set_active(true);
     publish_accessibility(&mut host, SURFACE);
 
@@ -316,7 +316,7 @@ fn dropped_candidate_preserves_published_pane_routes_and_defers_focus() {
     let next = dock
         .prepare(&(), &mut host.text, mapping.logical_size(), 1.0)
         .unwrap();
-    dock.commit_presentation(next, mapping).unwrap();
+    dock.present_for_test(next, mapping).unwrap();
     assert_eq!(dock.presented_focus_request(), Some(SIBLING));
     assert_eq!(dock.published_pane(old_tree, &host.surfaces), None);
     assert_eq!(dock.published_pane(new_tree, &host.surfaces), None);
@@ -338,7 +338,7 @@ fn middle_pane_capture_survives_primary_and_other_device_releases() {
         .unwrap();
     let placement = frame.placement(origin).unwrap();
     let adjacent_bounds = frame.placement(adjacent).unwrap().layout_bounds;
-    dock.commit_presentation(frame, mapping).unwrap();
+    dock.present_for_test(frame, mapping).unwrap();
     let contact = (InputDeviceId(1), PointerId::Mouse);
     let other_device = (InputDeviceId(2), PointerId::Mouse);
     let primary = Some(PointerButton::Primary);
@@ -442,7 +442,7 @@ fn workspace_restore_rebinds_panes_and_keeps_the_default_layout_on_legacy_json()
         .prepare(&App, &mut restored.text, [800.0, 600.0], 1.0)
         .unwrap();
     let mapping = crate::session::SurfaceCoordinates::new([800, 600], 1.0, 1.0).mapping();
-    dock.commit_presentation(solved, mapping).unwrap();
+    dock.present_for_test(solved, mapping).unwrap();
     assert_eq!(dock.open_surfaces(), [SURFACE, preview]);
     assert!(dock.placement(preview).is_some());
     assert!(dock.placement(old_preview).is_none());
@@ -876,4 +876,66 @@ fn dock_accessibility_keeps_the_failed_pane_and_publishes_the_healthy_pane() {
     );
     publish(&mut host.surfaces, None, &mut consumer);
     assert_eq!(labels(&consumer), ["Recovered update", "Healthy update"]);
+}
+
+#[test]
+fn dropped_chrome_candidate_keeps_modal_fence_until_visibility_commit() {
+    use crate::{SurfaceRole, WindowChromeSlots};
+    use fret_core::behaviors::{Layer, LayerKind, OpenPresentation};
+    struct DocumentBar;
+    impl HostApp for DocumentBar {
+        fn surface_role(&self, _: SurfaceId) -> SurfaceRole {
+            SurfaceRole::Document
+        }
+    }
+    let mut host = session(DockNode::pane(ItemId::try_new(SURFACE.0).unwrap()));
+    host.set_window_chrome_slots(WindowChromeSlots::default().with_bottom(SIBLING, 36.))
+        .unwrap();
+    let mapping = SurfaceCoordinates::new([800, 400], 1., 1.).mapping();
+    let dock = host.dock.as_mut().unwrap();
+    let frame = dock
+        .prepare(&(), &mut host.text, mapping.logical_size(), 1.)
+        .unwrap();
+    dock.present_for_test(frame, mapping).unwrap();
+    assert_eq!(
+        host.resolved_surface_role(&(), SIBLING),
+        SurfaceRole::Utility
+    );
+    assert_eq!(
+        host.resolved_surface_role(&DocumentBar, SIBLING),
+        SurfaceRole::Document
+    );
+    let ui = host.surface_mut(SIBLING).unwrap();
+    let panel = ui.tree.spawn(NodeKind::Box, NodeStyle::default());
+    ui.tree
+        .open_presentation(OpenPresentation::surface(
+            ui.root,
+            Layer::new(panel, LayerKind::Modal),
+        ))
+        .unwrap();
+    assert_eq!(host.dock_modal_pane(), Some(SIBLING));
+    for config in [
+        WindowChromeSlots::default(),
+        WindowChromeSlots::default().with_bottom(SIBLING, 0.),
+    ] {
+        host.set_window_chrome_slots(config).unwrap();
+        let dock = host.dock.as_mut().unwrap();
+        let candidate = dock
+            .prepare(&(), &mut host.text, mapping.logical_size(), 1.)
+            .unwrap();
+        assert!(candidate.bars.iter().all(Option::is_none));
+        drop(candidate);
+        assert_eq!(host.dock_modal_pane(), Some(SIBLING));
+    }
+    let dock = host.dock.as_mut().unwrap();
+    let frame = dock
+        .prepare(&(), &mut host.text, mapping.logical_size(), 1.)
+        .unwrap();
+    assert_eq!(
+        dock.admit_presentation(&frame).unwrap(),
+        [None, Some(SIBLING)]
+    );
+    dock.commit_presentation(frame, mapping);
+    assert!(host.dock_modal_pane().is_none());
+    assert!(host.dock.as_ref().unwrap().placement(SIBLING).is_none());
 }

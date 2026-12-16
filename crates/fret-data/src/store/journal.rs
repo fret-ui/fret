@@ -141,6 +141,7 @@ impl DataStore {
             });
         }
         self.reap_dropped_mounts();
+        self.sync_fallback();
         let mut batch = mem::take(&mut self.batch_buffer);
         batch.id = PublishBatchId(next_id());
         batch.stage = PublicationStage::PhaseAStaging;
@@ -602,6 +603,7 @@ impl DataStore {
     pub fn has_pending_publication(&self, tree: &UiTree) -> bool {
         tree.has_input_output()
             || self.has_pending_ingress()
+            || self.has_pending_fallback()
             || self.deferred_frame_actions.contains_key(&tree.id())
             || self
                 .confirmation_decisions
@@ -1005,6 +1007,11 @@ impl DataStore {
         self.evaluation_faults = journal.evaluation_faults;
         let bundle_changes = mem::take(&mut journal.bundle_changes);
         self.recycle_bundle_changes(bundle_changes);
+        if self.fallback.is_some() {
+            for &path in &journal.added {
+                self.unsubscribe_fallback(path);
+            }
+        }
         let touched = journal.rollback(&mut self.state, self.attributions.as_mut());
         self.recycle_touched_paths(touched);
     }

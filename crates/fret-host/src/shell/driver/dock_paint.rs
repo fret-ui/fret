@@ -578,6 +578,37 @@ fn line_icon(path: &'static str) -> fret_render::Icon {
     )])
 }
 
+/// Native CPU, GPU and offscreen rendering share the same clips and paint order.
+pub(super) fn paint_window<F>(
+    surface: &super::super::docking::SolvedWindow,
+    painter: &mut Painter<'_, F>,
+) -> Result<(), HostError>
+where
+    F: FnMut(PanePlacement, &mut DrawList, &mut TextLayoutCache) -> Result<(), HostError>,
+{
+    if let Some(top) = surface.bars[0] {
+        painter.paint_pane(top)?;
+    }
+    let work = rect(surface.layout().bounds);
+    if surface.has_work_area() {
+        let clip = surface.bars.iter().any(Option::is_some);
+        if clip {
+            painter
+                .list
+                .push(DrawCmd::PushClip(ClipShape::host_rect(work)));
+        }
+        let result = fret_dockspace::paint_surface(surface, painter);
+        if clip {
+            painter.list.push(DrawCmd::PopClip);
+        }
+        result?;
+    }
+    if let Some(bottom) = surface.bars[1] {
+        painter.paint_pane(bottom)?;
+    }
+    Ok(())
+}
+
 pub(super) fn compose_surface(
     list: &mut DrawList,
     mapping: SurfaceMapping,

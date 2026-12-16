@@ -19,6 +19,7 @@ enum Location {
     Float(u32),
     Color(u32),
     Value(u32),
+    Shared(u32),
     Format(u32),
 }
 
@@ -79,6 +80,7 @@ impl Formatted {
 pub(super) struct SavedValue {
     pub(super) value: UiValue,
     formatted: bool,
+    shared: Option<Arc<UiValue>>,
 }
 
 #[derive(Default)]
@@ -89,6 +91,7 @@ pub(crate) struct ValueColumns {
     floats: Column<f64>,
     colors: Column<Color>,
     values: Column<UiValue>,
+    shared: Column<Option<Arc<UiValue>>>,
     formats: Column<Formatted>,
     // The borrowed UiValue API materializes scalar views only for pages with legacy readers.
     views: Vec<OnceLock<Box<ScalarViews>>>,
@@ -130,7 +133,9 @@ impl ValueColumns {
             Location::Int(index) => UiValue::I64(*self.ints.get(index)),
             Location::Float(index) => UiValue::F64(*self.floats.get(index)),
             Location::Color(index) => UiValue::Color(*self.colors.get(index)),
-            Location::Null | Location::Value(_) | Location::Format(_) => return None,
+            Location::Null | Location::Value(_) | Location::Shared(_) | Location::Format(_) => {
+                return None;
+            }
         })
     }
 
@@ -138,6 +143,7 @@ impl ValueColumns {
         Some(match *self.locations.get(index)? {
             Location::Null => &UiValue::Null,
             Location::Value(slot) => self.values.get(slot),
+            Location::Shared(slot) => self.shared.get(slot).as_deref()?,
             Location::Format(slot) => self.formats.get(slot).view(),
             scalar => self.views[index / VIEW_PAGE]
                 .get_or_init(|| Box::new(ScalarViews::default()))[index % VIEW_PAGE]
@@ -154,6 +160,7 @@ impl ValueColumns {
         match self.locations[index] {
             Location::Format(slot) => Some(&self.formats.get(slot).text),
             Location::Value(slot) => self.values.get(slot).as_str(),
+            Location::Shared(slot) => self.shared.get(slot).as_deref()?.as_str(),
             _ => None,
         }
     }
@@ -167,6 +174,11 @@ impl ValueColumns {
             Location::Color(_) => ValueKind::Color,
             Location::Format(_) => ValueKind::Str,
             Location::Value(slot) => crate::expr::value_kind(self.values.get(slot)),
+            Location::Shared(slot) => self
+                .shared
+                .get(slot)
+                .as_deref()
+                .map_or(ValueKind::Null, crate::expr::value_kind),
         }
     }
 
@@ -194,11 +206,41 @@ impl ValueColumns {
                 self.formats.get(slot).text == value.as_ref()
             }
             (Location::Value(slot), value) => compare(self.values.get(slot), value),
+            (Location::Shared(slot), value) => self
+                .shared
+                .get(slot)
+                .as_deref()
+                .is_some_and(|old| compare(old, value)),
             _ => false,
         }
     }
 
+    pub(super) fn shared(&self, index: usize) -> Option<&Arc<UiValue>> {
+        let Location::Shared(slot) = self.locations[index] else {
+            return None;
+        };
+        self.shared.get(slot).as_ref()
+    }
+
+    pub(super) fn inherit(&mut self, index: usize, value: Arc<UiValue>) -> UiValue {
+        self.invalidate_view(index);
+        if let Location::Shared(slot) = self.locations[index] {
+            return self
+                .shared
+                .get_mut(slot)
+                .replace(value)
+                .map(Arc::unwrap_or_clone)
+                .unwrap_or_default();
+        }
+        let old = self.remove(self.locations[index]);
+        self.locations[index] = Location::Shared(self.shared.insert(Some(value)));
+        old
+    }
+
     pub(super) fn dynamic_mut(&mut self, index: usize) -> Option<&mut UiValue> {
+        if let Some(value) = self.shared(index) {
+            self.replace(index, value.as_ref().clone());
+        }
         let Location::Value(slot) = self.locations[index] else {
             return None;
         };
@@ -219,6 +261,11 @@ impl ValueColumns {
             Location::Float(slot) => UiValue::F64(self.floats.remove(slot)),
             Location::Color(slot) => UiValue::Color(self.colors.remove(slot)),
             Location::Value(slot) => self.values.remove(slot),
+            Location::Shared(slot) => self
+                .shared
+                .remove(slot)
+                .map(Arc::unwrap_or_clone)
+                .unwrap_or_default(),
             Location::Format(slot) => {
                 let mut text = self.formats.remove(slot);
                 text.view
@@ -298,12 +345,15 @@ impl ValueColumns {
     pub(super) fn save(&self, index: usize) -> Option<SavedValue> {
         Some(SavedValue {
             value: self.owned(index)?,
+            shared: self.shared(index).cloned(),
             formatted: matches!(self.locations[index], Location::Format(_)),
         })
     }
 
     pub(super) fn restore(&mut self, index: usize, saved: SavedValue) {
-        if saved.formatted
+        if let Some(value) = saved.shared {
+            self.inherit(index, value);
+        } else if saved.formatted
             && let Some(text) = saved.value.as_str()
         {
             let stored = self.write_text(index, text);

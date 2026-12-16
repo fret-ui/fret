@@ -2,14 +2,14 @@
 
 use std::time::{Duration, Instant};
 
+#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+use super::super::docking::SolvedWindow;
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 use fret_core::FrameClockSample;
 use fret_core::text::TextLayoutCache;
 use fret_core::{InputResponse, WakeDemand};
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 use fret_data::frame::{SurfaceFrameInput, SurfaceFrameResult};
-#[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
-use fret_dockspace::SolvedSurface;
 #[cfg(feature = "backend-cpu")]
 use fret_render::DamageRegion;
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
@@ -87,6 +87,106 @@ struct FrameLatency {
 }
 
 impl HostSession {
+    /// Renders a docked frame at a fixed clock via the CPU backend. The coordinates
+    /// specify physical dimensions, DPI and zoom. Native input retains its presented frame.
+    /// After preflight, rendering advances the live surfaces' mount, layout, frame and paint
+    /// state and invokes app hooks, even if a later pane or render fails. Use a dedicated
+    /// session when this advancement is undesirable.
+    #[cfg(feature = "backend-cpu")]
+    pub fn capture_dock_composite(
+        &mut self,
+        app: &mut impl HostApp,
+        coordinates: super::super::SurfaceCoordinates,
+    ) -> Result<super::super::DockComposite, HostError> {
+        self.capture_dock_composite_with_limits(app, coordinates, Default::default())
+    }
+
+    /// Like [Self::capture_dock_composite], with tighter output limits. Preflight errors
+    /// leave the session and application untouched.
+    #[cfg(feature = "backend-cpu")]
+    pub fn capture_dock_composite_with_limits(
+        &mut self,
+        app: &mut impl HostApp,
+        coordinates: super::super::SurfaceCoordinates,
+        limits: super::super::DockCaptureLimits,
+    ) -> Result<super::super::DockComposite, HostError> {
+        let size = coordinates.pixels;
+        limits.validate(size, coordinates.scale())?;
+        let mapping = coordinates.mapping();
+        let mut dock = self.dock.as_ref().ok_or(HostError::Dock)?.capture_copy()?;
+        let environment = super::super::HostEnvironment {
+            theme: self.config.theme,
+            ..Default::default()
+        };
+        app.dock_environment(&environment);
+        let solved = dock.prepare(app, &mut self.text, mapping.logical_size(), mapping.scale());
+        let solved = solved.inspect_err(|_| dock.titles.clear(&mut self.text))?;
+        let palette = dock.chrome_theme(app, &environment);
+        let mut list = DrawList::new();
+        list.set_font_scope(self.text.font_scope());
+        let cpu = self.rendering.cpu.get_or_insert_with(Default::default);
+        let mut titles = std::mem::take(&mut dock.titles);
+        let result = compose_surface(&mut list, mapping, |list| {
+            super::dock_paint::paint_window(
+                &solved,
+                &mut Painter {
+                    list,
+                    text: &mut self.text,
+                    titles: &mut titles,
+                    strips: solved.strips(),
+                    floating: &solved.layout().contained,
+                    scale: mapping.scale(),
+                    palette,
+                    chrome: None,
+                    pane: |pane: fret_dockspace::PanePlacement,
+                           list: &mut DrawList,
+                           text: &mut TextLayoutCache| {
+                        let id = solved.surface_id(&dock, pane.item);
+                        let (ui, _) = self
+                            .surfaces
+                            .get_mut(&id)
+                            .ok_or(HostError::MissingSurface(id))?;
+                        let mut input =
+                            super::super::window::pane_frame_input(pane, ui, 0., mapping);
+                        let clock = FrameClockSample {
+                            frame_epoch: ui.next_native_frame_epoch(),
+                            dt_seconds: 0.,
+                            monotonic_ns: 0,
+                        };
+                        environment.sync(id, ui, app, &mut input, coordinates);
+                        input.force_extract = true;
+                        ui.with_redraw_epoch(|ui| {
+                            ui.flush_mounts_with_app(id, Some(input.with_clock(clock)), text, app)?;
+                            layout_for_redraw(ui, id, input, text, app)?;
+                            let revision = ui.store.value_revision();
+                            let _ = app.before_cpu_frame(id, ui, cpu, input, text);
+                            ui.request_publication_after(revision);
+                            finish_surface_frame(ui, id, input, clock, text, app)?;
+                            list.set_font_scope(ui.list.font_scope());
+                            compose_pane(list, &ui.list, pane, |slot| slot)
+                        })
+                    },
+                },
+            )
+        });
+        titles.clear(&mut self.text);
+        result?;
+        list.set_font_scope(self.text.font_scope());
+        cpu.sync_uploads(&self.rendering.uploads)?;
+        cpu.renderer.set_clear_color(self.config.clear_color);
+        let rgba = crate::cpu::render_rgba(
+            &mut cpu.renderer,
+            PresentFrame {
+                list: &list,
+                size,
+                scale_factor: mapping.scale(),
+                damage: DamageRegion::FULL,
+                fonts: &self.text,
+            },
+        )?;
+        Ok(super::super::DockComposite { size, rgba })
+    }
+
     pub(super) fn wake_texture_consumers(&mut self) {
         let uploads = &self.rendering.uploads;
         let revision = uploads.revision();
@@ -171,7 +271,7 @@ impl RedrawActions<'_> {
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
 fn compose_dock<A: HostApp>(
     dock: &mut DockContainer,
-    surface: &SolvedSurface,
+    surface: &SolvedWindow,
     window: &mut NativeWindow,
     (surfaces, app): (&mut Surfaces, &mut A),
     text: &mut TextLayoutCache,
@@ -205,7 +305,7 @@ fn compose_dock<A: HostApp>(
     let mut siblings = Vec::new();
     let palette = dock.chrome_theme(app, &window.environment);
     let result = compose_surface(&mut list, mapping, |list| {
-        fret_dockspace::paint_surface(
+        super::dock_paint::paint_window(
             surface,
             &mut Painter {
                 list,
@@ -220,7 +320,7 @@ fn compose_dock<A: HostApp>(
                 pane: |pane: fret_dockspace::PanePlacement,
                        list: &mut DrawList,
                        text: &mut TextLayoutCache| {
-                    let surface = dock.surface(pane.item);
+                    let surface = surface.surface_id(dock, pane.item);
                     let (ui, _) = surfaces
                         .get_mut(&surface)
                         .ok_or(HostError::MissingSurface(surface))?;
@@ -730,7 +830,7 @@ fn control_timer_redraw<'a>(
         .into_iter()
         .filter_map(|ui| {
             let demand = ui.wake_demand(ui.control_clock_ns(now)).demand;
-            if demand == WakeDemand::ContinuousFrame {
+            if demand == WakeDemand::ContinuousFrame || ui.store.has_pending_fallback() {
                 continuous = true;
                 return None;
             }
@@ -1520,8 +1620,10 @@ impl<A: HostApp> Driver<A> {
                     window.active.unwrap_or(SurfaceId::ROOT),
                 );
                 #[cfg(feature = "devtools")]
-                for pane in display.panes() {
-                    if let Some((ui, _)) = host.surfaces.get_mut(&dock.surface(pane.item)) {
+                for pane in display.all_panes() {
+                    if let Some((ui, _)) =
+                        host.surfaces.get_mut(&display.surface_id(dock, pane.item))
+                    {
                         ui.inspector.record_presented(
                             upload,
                             presented_at.saturating_duration_since(latency.started),
@@ -1668,8 +1770,8 @@ impl<A: HostApp> Driver<A> {
                 window.active.unwrap_or(SurfaceId::ROOT),
             );
             #[cfg(feature = "devtools")]
-            for pane in display.panes() {
-                if let Some((ui, _)) = host.surfaces.get_mut(&dock.surface(pane.item)) {
+            for pane in display.all_panes() {
+                if let Some((ui, _)) = host.surfaces.get_mut(&display.surface_id(dock, pane.item)) {
                     ui.inspector.record_presented(
                         upload + submitted.upload,
                         presented_at.saturating_duration_since(latency.started),
@@ -1692,7 +1794,7 @@ impl<A: HostApp> Driver<A> {
         render: impl FnOnce(
             &mut super::super::HostSession,
             &mut A,
-            &SolvedSurface,
+            &SolvedWindow,
         ) -> Result<Option<(PresentedFrame, Vec<SurfaceId>)>, HostError>,
     ) -> Result<(), HostError> {
         let id = HostWindowId::PRIMARY;
@@ -1713,8 +1815,8 @@ impl<A: HostApp> Driver<A> {
         let result = render(host, &mut self.app, &solved);
         #[cfg(feature = "devtools")]
         if let Some(dock) = &host.dock {
-            for pane in solved.panes() {
-                if let Some((ui, _)) = host.surfaces.get_mut(&dock.surface(pane.item)) {
+            for pane in solved.all_panes() {
+                if let Some((ui, _)) = host.surfaces.get_mut(&solved.surface_id(dock, pane.item)) {
                     ui.inspector.abandon_frame();
                 }
             }
@@ -1723,7 +1825,18 @@ impl<A: HostApp> Driver<A> {
             return Ok(());
         };
         let dock = self.session.dock.as_mut().ok_or(HostError::Dock)?;
-        dock.commit_presentation(solved, mapping)?;
+        // All fallible admission is complete before retiring old input routes.
+        // Dispatch terminal events while the old keyed bindings still resolve.
+        let retired = dock.admit_presentation(&solved)?;
+        for surface in retired.into_iter().flatten() {
+            self.cancel_pane_captures(event_loop, surface);
+            self.settle_surface_drag(event_loop, surface);
+            if let Some((ui, _)) = self.session.surfaces.get_mut(&surface) {
+                ui.tree.invalidate_drop_destinations();
+            }
+        }
+        let dock = self.session.dock.as_mut().ok_or(HostError::Dock)?;
+        dock.commit_presentation(solved, mapping);
         let closing: Vec<_> = dock.closing.iter().copied().collect();
         let Some(window) = live_window(&mut self.session.windows, id) else {
             return Ok(());
@@ -1802,8 +1915,8 @@ impl<A: HostApp> Driver<A> {
                     dock.presented
                         .as_ref()?
                         .surface
-                        .panes()
-                        .first()
+                        .all_panes()
+                        .next()
                         .map(|pane| dock.surface(pane.item))
                 })
         };
@@ -1865,8 +1978,7 @@ impl<A: HostApp> Driver<A> {
         };
         let panes: Vec<_> = frame
             .surface
-            .panes()
-            .iter()
+            .all_panes()
             .filter(|pane| dock.is_primary_item(pane.item))
             .map(|&pane| (dock.surface(pane.item), pane))
             .collect();
@@ -2367,7 +2479,7 @@ impl<A: HostApp> Driver<A> {
                 let visible = dock
                     .presented
                     .iter()
-                    .flat_map(|frame| frame.surface.panes());
+                    .flat_map(|frame| frame.surface.all_panes());
                 control_timer_redraw(
                     visible.filter_map(|pane| surface(dock.surface(pane.item))),
                     now,

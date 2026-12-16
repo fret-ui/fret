@@ -500,7 +500,7 @@ impl MountedBlueprint {
             mounted.bind_event_input(tree, store, self.token);
             mounted.changed_properties.clear();
             tree.set_command_scope_owner(self.root, Arc::downgrade(&self.lifetime));
-            self.mounted_bundle = Some(mounted);
+            self.mounted_bundle = Some(Box::new(mounted));
             self.track_bundle_nodes(store);
             self.record_bundle_updates(store);
             if let Some(mount) = &mut self.mounted_bundle {
@@ -733,7 +733,7 @@ impl MountedBlueprint {
 
     /// The retained binary mount for runtime inspection, if still live.
     pub fn mounted_bundle(&self) -> Option<&MountedBundle> {
-        self.mounted_bundle.as_ref()
+        self.mounted_bundle.as_deref()
     }
 
     /// The host ABI fingerprint of the mounted image, if still live.

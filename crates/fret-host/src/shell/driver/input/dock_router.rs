@@ -508,7 +508,7 @@ impl<A: HostApp> Driver<A> {
             }
             _ => return None,
         };
-        let desktop = (source == PointerId::Mouse
+        let mut desktop = (source == PointerId::Mouse
             && matches!(phase, Mouse::Move(_) | Mouse::Up(PointerButton::Primary))
             && dock.dock_presses.contains(&contact)
             && dock.has_active_manipulation())
@@ -547,6 +547,13 @@ impl<A: HostApp> Driver<A> {
         let position =
             dock_pointer_position(phase, point, desktop.as_ref(), window.input_mapping());
         if let Some(position) = position {
+            if let Some(desktop) = &mut desktop
+                && dock.presented.as_ref()?.surface.classify_drag(position).1
+            {
+                desktop.hovered_surface = None;
+                desktop.hovered_local_pos = None;
+                desktop.over_own_chrome = true;
+            }
             point = [position.x() as f32, position.y() as f32];
             if let InputEvent::PointerUp {
                 point: released, ..
@@ -609,7 +616,7 @@ impl<A: HostApp> Driver<A> {
                 }
                 Some(ScrollReceiver::Pane(capture)) => {
                     let item = capture.placement.item;
-                    let placement = frame.surface.placement(item).unwrap_or(capture.placement);
+                    let placement = frame.surface.placement(item)?;
                     let local = position.map_or(capture.local, |_| placement.captured_point(point));
                     PointerRoute::Pane {
                         item,
@@ -620,7 +627,7 @@ impl<A: HostApp> Driver<A> {
                 Some(ScrollReceiver::Blocked) => PointerRoute::Blocked,
                 None => {
                     if let Some(pos) = position {
-                        if chrome_blocked {
+                        if chrome_blocked || frame.surface.bar_hit(pos).is_some() {
                             match frame.surface.pane_hit(pos) {
                                 Some((placement, local))
                                     if clearance == PointerClearance::Unobstructed =>
@@ -811,7 +818,7 @@ impl<A: HostApp> Driver<A> {
         } else if let Some(cap) = capture {
             let frame = dock.presented.as_ref()?;
             let item = cap.placement.item;
-            let placement = frame.surface.placement(item).unwrap_or(cap.placement);
+            let placement = frame.surface.placement(item)?;
             let local = position.map_or(cap.local, |_| placement.captured_point(point));
             PointerRoute::Pane {
                 item,
@@ -838,6 +845,20 @@ impl<A: HostApp> Driver<A> {
             };
             if modal_blocks_down {
                 PointerRoute::Blocked
+            } else if let Some((bar, local)) = dock.presented.as_ref()?.surface.bar_hit(pos) {
+                if clearance != PointerClearance::Unobstructed {
+                    PointerRoute::Blocked
+                } else if dock.chrome.open_popup_node().is_some() {
+                    dock.dismiss_overflow();
+                    outcome.repaint = true;
+                    PointerRoute::Blocked
+                } else {
+                    PointerRoute::Pane {
+                        item: bar.item,
+                        local,
+                        raise_floating: None,
+                    }
+                }
             } else {
                 let frame = dock.presented.as_ref()?;
                 let input = if button == PointerButton::Middle {
@@ -1114,6 +1135,12 @@ impl<A: HostApp> Driver<A> {
         if file_leave {
             dock.file_target = None;
         }
+        // PointerCancel also clears hover bookkeeping. Retain the leave recipients first.
+        let hovered: Vec<_> = dock
+            .hovered
+            .extract_if(|_, hovered| *hovered == item)
+            .map(|(contact, _)| contact)
+            .collect();
         for ((device, pointer), press) in captures {
             self.dispatch_native_sample(
                 event_loop,
@@ -1122,14 +1149,6 @@ impl<A: HostApp> Driver<A> {
                 InputStamp::Pointer(device, press),
             );
         }
-        let hovered: Vec<_> = self
-            .session
-            .dock
-            .as_mut()
-            .into_iter()
-            .flat_map(|dock| dock.hovered.extract_if(|_, hovered| *hovered == item))
-            .map(|(contact, _)| contact)
-            .collect();
         for contact in hovered {
             self.leave_pointer_surface(event_loop, id, surface, contact);
         }

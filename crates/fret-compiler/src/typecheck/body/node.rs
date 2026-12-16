@@ -7,11 +7,123 @@ use tags::TagResolution;
 
 pub(in crate::typecheck) mod tags;
 
+struct CheckedNode {
+    name: String,
+    properties: NodeProperties,
+    inputs: NativeInputs,
+    seen: BTreeMap<String, Expr>,
+    attached_component: Option<u16>,
+    secret_sink_node: Option<&'static str>,
+    check_secret: bool,
+    one_line: bool,
+    axes: Axes,
+}
+
 impl Checker<'_> {
     pub(super) fn node(&mut self, site: Site, env: &Env, node: &ast::Node) {
-        let Some(path) = node.name() else {
+        let Some(CheckedNode {
+            name: n,
+            properties: node_properties,
+            mut inputs,
+            seen,
+            attached_component,
+            secret_sink_node,
+            check_secret,
+            one_line,
+            axes: (width, height),
+        }) = self.check_node_inputs(site, env, node)
+        else {
             return;
         };
+        let start = node.syntax().range().start;
+        let controller = node_properties.controller;
+        let custom = node_properties.custom.and_then(|id| self.catalogs.get(id));
+        if let Some(body) = node.body() {
+            let mut events = BTreeSet::new();
+            for handler in body.syntax().children().filter_map(ast::On::cast) {
+                if let Some(event) = handler.event().and_then(|event| event.identifier())
+                    && !events.insert(event.text().to_owned())
+                {
+                    self.error(
+                        site,
+                        handler.syntax(),
+                        "E207",
+                        format!("duplicate event handler `{}`", event.text()),
+                    );
+                }
+            }
+            let mut env = env.clone();
+            env.node_properties = Some(node_properties);
+            env.secret_sink_node = secret_sink_node;
+            env.native_events = NativeEvents::default();
+            env.catalog_control = node_properties.custom;
+            env.attached_component = attached_component.map(|owner| (owner, env.parent_axes));
+            env.edited_input = if events.iter().any(|event| is_value_event(event)) {
+                edited_input(&seen)
+            } else {
+                None
+            };
+            env.parent_axes = if let Some((owner, parent)) = env.attached_component {
+                self.slot_parent_axes(owner, String::new(), parent)
+            } else if seen.get("display").and_then(scalar) == Some(blake3_64(b"contents")) {
+                env.parent_axes
+            } else {
+                child_axes(&n, &seen, (width, height))
+            };
+            let native = controller.filter(|_| attached_component.is_none() && !events.is_empty());
+            let mut handlers = Vec::new();
+            let first = self.checked.bindings.len();
+            self.body_with_handlers(site, &mut env, body.syntax(), native.map(|_| &mut handlers));
+            if check_secret
+                && secret_sink_node.is_some()
+                && self.checked.bindings[first..].iter().any(|binding| {
+                    binding.owner == site.owner
+                        && matches!(
+                            binding.name.as_str(),
+                            "text" | "rich_text" | "value" | "content"
+                        )
+                        && self
+                            .checked
+                            .dags
+                            .get(binding.dag as usize)
+                            .is_some_and(|dag| {
+                                self.checked.types.taint(dag.root.ty) == Taint::OuterSecret
+                            })
+                })
+            {
+                let height = if one_line { Axis::Extrinsic } else { height };
+                if self.require_secret_axes(site, node.syntax(), (width, height)) {
+                    self.checked.secret_hosts.insert((site.owner, start));
+                }
+            }
+            self.body_native_inputs(&mut inputs, body.syntax(), &self.checked.bindings[first..]);
+            if let Some(controller) = native {
+                let events = self.native_events(site.owner, controller, &inputs, body.syntax());
+                for (handler, mut env) in handlers {
+                    env.native_events = events;
+                    self.on(site, &env, &handler);
+                }
+            }
+        }
+        if attached_component.is_none()
+            && let Some(control) = custom
+        {
+            self.check_catalog_parts(site, node, control);
+            self.check_catalog_required_properties(site, node, control, &seen);
+        }
+        if !inputs.is_empty() {
+            self.native_node_inputs.insert((site.owner, start), inputs);
+        }
+    }
+
+    // Finish argument inference before recursing into the child scope.
+    fn check_node_inputs(
+        &mut self,
+        site: Site,
+        env: &Env,
+        node: &ast::Node,
+    ) -> Option<CheckedNode> {
+        let path = node.name()?;
         let n = name(&path);
         let start = node.syntax().range().start;
         let delegated = env
@@ -23,7 +135,7 @@ impl Checker<'_> {
             TagResolution::Catalog(control) => (None, Some(control)),
             TagResolution::Unresolved => {
                 self.unknown_node_tag(site, &path, &n);
-                return;
+                return None;
             }
             TagResolution::Builtin | TagResolution::Native | TagResolution::DeferredHost => {
                 (None, None)
@@ -52,10 +164,7 @@ impl Checker<'_> {
         };
         let mut callee_env = Env::default();
         if callee.is_some() {
-            let Some(subst) = self.explicit_type_arguments(site, env, &path, &generics) else {
-                return;
-            };
-            callee_env.subst = subst;
+            callee_env.subst = self.explicit_type_arguments(site, env, &path, &generics)?;
         }
         let params: BTreeMap<_, _> = callee
             .as_ref()
@@ -448,83 +557,17 @@ impl Checker<'_> {
         for directive in node.directives() {
             self.directive(site, env, &directive);
         }
-        if let Some(body) = node.body() {
-            let mut events = BTreeSet::new();
-            for handler in body.syntax().children().filter_map(ast::On::cast) {
-                if let Some(event) = handler.event().and_then(|event| event.identifier())
-                    && !events.insert(event.text().to_owned())
-                {
-                    self.error(
-                        site,
-                        handler.syntax(),
-                        "E207",
-                        format!("duplicate event handler `{}`", event.text()),
-                    );
-                }
-            }
-            let mut env = env.clone();
-            env.node_properties = Some(node_properties);
-            env.secret_sink_node = secret_sink_node;
-            env.native_events = NativeEvents::default();
-            env.catalog_control = node_properties.custom;
-            env.attached_component = attached_component.map(|owner| (owner, env.parent_axes));
-            env.edited_input = if events.iter().any(|event| is_value_event(event)) {
-                edited_input(&seen)
-            } else {
-                None
-            };
-            env.parent_axes = if let Some((owner, parent)) = env.attached_component {
-                self.slot_parent_axes(owner, String::new(), parent)
-            } else if seen.get("display").and_then(scalar) == Some(blake3_64(b"contents")) {
-                env.parent_axes
-            } else {
-                child_axes(&n, &seen, (width, height))
-            };
-            let native = controller.filter(|_| attached_component.is_none() && !events.is_empty());
-            let mut handlers = Vec::new();
-            let first = self.checked.bindings.len();
-            self.body_with_handlers(site, &mut env, body.syntax(), native.map(|_| &mut handlers));
-            if !text_secret
-                && wrapped.is_none()
-                && secret_sink_node.is_some()
-                && self.checked.bindings[first..].iter().any(|binding| {
-                    binding.owner == site.owner
-                        && matches!(
-                            binding.name.as_str(),
-                            "text" | "rich_text" | "value" | "content"
-                        )
-                        && self
-                            .checked
-                            .dags
-                            .get(binding.dag as usize)
-                            .is_some_and(|dag| {
-                                self.checked.types.taint(dag.root.ty) == Taint::OuterSecret
-                            })
-                })
-            {
-                let height = if one_line { Axis::Extrinsic } else { height };
-                if self.require_secret_axes(site, node.syntax(), (width, height)) {
-                    self.checked.secret_hosts.insert((site.owner, start));
-                }
-            }
-            self.body_native_inputs(&mut inputs, body.syntax(), &self.checked.bindings[first..]);
-            if let Some(controller) = native {
-                let events = self.native_events(site.owner, controller, &inputs, body.syntax());
-                for (handler, mut env) in handlers {
-                    env.native_events = events;
-                    self.on(site, &env, &handler);
-                }
-            }
-        }
-        if attached_component.is_none()
-            && let Some(control) = custom
-        {
-            self.check_catalog_parts(site, node, control);
-            self.check_catalog_required_properties(site, node, control, &seen);
-        }
-        if !inputs.is_empty() {
-            self.native_node_inputs.insert((site.owner, start), inputs);
-        }
+        Some(CheckedNode {
+            name: n,
+            properties: node_properties,
+            inputs,
+            seen,
+            attached_component,
+            secret_sink_node,
+            check_secret: !text_secret && wrapped.is_none(),
+            one_line,
+            axes: (width, height),
+        })
     }
 
     fn body_native_inputs(

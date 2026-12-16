@@ -1634,6 +1634,11 @@ impl UiTree {
         self.input.pending_drop_targets.remove(&node);
     }
 
+    /// Revokes deferred drops when this entire receiving surface leaves presentation.
+    pub fn invalidate_drop_destinations(&mut self) {
+        self.input.pending_drop_targets.clear();
+    }
+
     /// Whether a detached or transferred drag completed since the last drain.
     pub fn has_pending_drag_events(&self) -> bool {
         self.input

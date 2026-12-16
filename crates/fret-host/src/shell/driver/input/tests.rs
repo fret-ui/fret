@@ -39,7 +39,7 @@ fn overflow_keyboard_visits_visible_members_and_reveals_clipped_rows() {
         let frame = dock
             .prepare(&(), &mut driver.session.text, mapping.logical_size(), 1.)
             .unwrap();
-        dock.commit_presentation(frame, mapping).unwrap();
+        dock.present_for_test(frame, mapping).unwrap();
     };
     present(&mut driver);
     let dock = driver.session.dock.as_mut().unwrap();

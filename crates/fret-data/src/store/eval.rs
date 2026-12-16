@@ -175,6 +175,7 @@ impl DataStore {
                 let slot = &mut self.state.paths[index];
                 slot.computed = None;
                 slot.queued = false;
+                if self.fallback.is_some() { self.subscribe_fallback(path); }
                 if let Some(attributions) = &mut self.attributions {
                     attributions.take_pending(path, self.privacy_generation, self.journal.as_mut().map(|journal| &mut journal.attributions));
                 }
@@ -191,6 +192,7 @@ impl DataStore {
         pub(crate) fn evaluate_derived(&mut self, tree: &mut UiTree) -> usize = {
             self.reap_dropped_mounts();
             if self.batch.is_none() {
+                self.sync_fallback();
                 self.release_delivered_projections(tree);
             }
             self.prune_surface_environments(tree);
@@ -470,12 +472,7 @@ impl DataStore {
                 state.derived_work.set(slot.rank_index as usize, true);
             }
         }
-        pending.extend(
-            self.state
-                .projected_values(path, row_index)
-                .into_iter()
-                .map(|(id, value)| (id, value, path)),
-        );
+        self.state.projected_values(path, row_index, pending);
         if let Some(readers) = self.state.channel_readers.get(&path) {
             let value = value_at(self.state.value_slots(), path);
             pending.extend(
