@@ -82,7 +82,7 @@ pub(super) struct SubtreeCache {
     ranges: ranges::ScrollRanges,
     inputs: Option<FrameInputs>,
     invalidated: Option<SubtreeMissReason>,
-    slices: FxHashMap<usize, Slice>,
+    slices: FxHashMap<NodeId, Slice>,
     samples: Vec<BoxSample>,
     commands: Vec<DrawCmd>,
     pub(super) rich: RichCache,
@@ -100,6 +100,8 @@ struct Slice {
     anchor: [u32; 4],
     origin: Option<[u32; 2]>,
     offset: usize,
+    len: usize,
+    capacity: usize,
     count: Option<usize>,
 }
 
@@ -200,13 +202,22 @@ impl SubtreeCache {
         stats: &mut PaintExtractionStats,
     ) -> Outcome {
         let root = nodes[0];
-        let start = root.end - nodes.len();
+
         let revision = tree.subtree_paint_revision(root.id);
         let Some(anchor) = root.rect(tree, origin).map(rect_bits) else {
             return Outcome::Unsupported;
         };
         let origin_bits = origin.map(|origin| origin.map(f32::to_bits));
-        let previous = self.slices.get(&start).copied();
+        // Compaction rewrites every following end index. Only the generational
+        // root key identifies this allocation across filtered and full frames.
+        let previous = self.slices.get(&root.id).copied().filter(|s| {
+            s.len == nodes.len()
+                && s.capacity >= s.len
+                && s.offset
+                    .checked_add(s.capacity)
+                    .is_some_and(|end| end <= self.samples.len() && end <= self.commands.len())
+                && s.count.is_none_or(|n| n <= s.len)
+        });
         if let Some(slice) = previous
             && let Some(count) = slice.count
             && (slice.revision, slice.anchor, slice.origin) == (revision, anchor, origin_bits)
@@ -221,7 +232,7 @@ impl SubtreeCache {
         })
         .is_none()
         {
-            if let Some(slice) = self.slices.get_mut(&start) {
+            if let Some(slice) = self.slices.get_mut(&root.id) {
                 slice.count = None;
             }
             return Outcome::Unsupported;
@@ -267,8 +278,10 @@ impl SubtreeCache {
         }
         let count = cursor - offset;
         self.slices.insert(
-            start,
+            root.id,
             Slice {
+                len: nodes.len(),
+                capacity: nodes.len(),
                 revision,
                 anchor,
                 origin: origin_bits,

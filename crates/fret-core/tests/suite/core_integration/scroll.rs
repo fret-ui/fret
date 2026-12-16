@@ -447,6 +447,58 @@ fn trackpad(phase: ScrollPhase, delta: f32, point: [f32; 2]) -> InputEvent {
 }
 
 #[test]
+fn virtual_offset_retirement_matches_clean_layout_across_box_generation_changes() {
+    use fret_core::layout::Display;
+    let make = |display| {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, box_size(200., 200.));
+        let row = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                box_size(80., 30.).with(|s| {
+                    s.display = display;
+                    s.position = Position::Absolute;
+                    s.inset.top = Length::Px(12.);
+                }),
+            )
+            .unwrap();
+        let child = tree
+            .spawn_child(row, NodeKind::Box, box_size(10., 10.))
+            .unwrap();
+        layout(&mut tree);
+        (tree, [row, child])
+    };
+    let (mut tree, nodes) = make(Display::Flex);
+    let row = nodes[0];
+    for display in [Display::Contents, Display::None] {
+        assert!(tree.set_virtual_offset(row, [7., 11.]));
+        for next in [display, Display::Flex] {
+            tree.node_mut(row)
+                .unwrap()
+                .edit_style(|s| s.display = next)
+                .unwrap();
+            if next != Display::Flex {
+                assert!(!tree.set_virtual_offset(row, [8., 12.]));
+            }
+            layout(&mut tree);
+            let (fresh, ids) = make(next);
+            assert_eq!(nodes.map(|n| tree.bounds(n)), ids.map(|n| fresh.bounds(n)));
+        }
+    }
+    assert!(tree.reserve_exit_snapshots(1));
+    assert!(tree.set_virtual_offset(row, [3., 9.]));
+    let frozen = tree.bounds(row);
+    let exit = tree.begin_exit_snapshot(row, 1).unwrap();
+    assert!(!tree.set_virtual_offset(row, [1., 2.]));
+    assert_eq!(tree.bounds(row), frozen);
+    assert!(tree.cancel_exit_snapshot(exit));
+    layout(&mut tree);
+    let (fresh, ids) = make(Display::Flex);
+    assert_eq!(nodes.map(|n| tree.bounds(n)), ids.map(|n| fresh.bounds(n)));
+}
+
+#[test]
 fn nested_scroll_and_virtual_offsets_preserve_ancestor_layout_caches() {
     let (mut tree, root, inner, row) = nested_viewports(OverscrollBehavior::Auto);
     let item = tree

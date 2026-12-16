@@ -115,6 +115,18 @@ impl Tables {
             }
         }
         tree.reset_interactive_subtrees(reset);
+        tree.with_virtual_offsets(|tree| {
+            for table in self.tables.values_mut() {
+                let reset = delta.sessions_reset.contains(&table.root);
+                table
+                    .header_scratch
+                    .retain_offsets(tree, table.semantic_root, |column| {
+                        !reset
+                            && !delta.removed.contains(&column)
+                            && !delta.parts_changed.contains(&column)
+                    });
+            }
+        });
         let Some(mounted) = mounted else { return };
         for (&id, refresh) in delta
             .spawned
@@ -458,6 +470,15 @@ impl MountedTable {
     /// Reconciles absolute, clipped row and cell slots. The callback binds content and subscriptions.
     /// Recycled cells move to their new row before they receive a bind notification.
     pub fn reconcile_nodes(
+        &mut self,
+        tree: &mut UiTree,
+        window: &TableWindow,
+        change: impl FnMut(&mut UiTree, TableNodeChange<'_>),
+    ) -> Result<(), TreeError> {
+        tree.with_virtual_offsets(|tree| self.reconcile_batch(tree, window, change))
+    }
+
+    fn reconcile_batch(
         &mut self,
         tree: &mut UiTree,
         window: &TableWindow,
@@ -915,6 +936,7 @@ impl MountedTable {
     }
 
     fn clear_collection_semantics(&mut self, tree: &mut UiTree, keep_role: bool) {
+        tree.with_virtual_offsets(|tree| self.header_scratch.retain_offsets(tree, None, |_| false));
         self.header_scratch.restore_sorts(tree).unwrap_or_default();
         self.restore_header_height(tree).unwrap_or_default();
         for node in self

@@ -611,6 +611,9 @@ struct TouchPan {
 
 #[derive(Debug, Default)]
 pub(crate) struct ScrollMotion {
+    pub(super) virtual_batch: Option<smallvec::SmallVec<[NodeId; 2]>>,
+    #[cfg(test)]
+    pub(super) sticky_visits: FxHashMap<NodeId, usize>,
     #[cfg(test)]
     pub(super) sticky_passes: usize,
     tracks: FxHashMap<NodeId, ScrollTrack>,
@@ -1661,8 +1664,9 @@ impl UiTree {
     }
 
     pub(crate) fn scroll_geometry_changed(&mut self, id: NodeId, changed: bool) -> bool {
-        if self.spatial_changed(id, changed) {
-            self.refresh_sticky_offsets();
+        if self.spatial_changed(id, changed) && self.has_sticky_nodes() {
+            let surface = self.layout_surface_root(id);
+            self.refresh_surface_sticky_offsets(surface);
         }
         changed
     }
@@ -3112,6 +3116,63 @@ mod tests {
             panic!("expected wheel glide, got {:?}", axis.mode);
         };
         velocity
+    }
+
+    #[test]
+    fn virtual_rows_publish_once_and_only_refresh_sticky_on_their_surface() {
+        use super::super::Position;
+        let mut tree = UiTree::new();
+        let [root, other] = std::array::from_fn(|_| tree.spawn(NodeKind::Box, sized(100., 100.)));
+        let [local, remote] = [root, other].map(|parent| {
+            tree.spawn_child(
+                parent,
+                NodeKind::Box,
+                sized(50., 20.).with(|s| s.position = Position::Sticky),
+            )
+            .unwrap()
+        });
+        let rows: Vec<_> = (0..40)
+            .map(|_| {
+                tree.spawn_child(
+                    root,
+                    NodeKind::Box,
+                    sized(50., 20.).with(|s| s.position = Position::Absolute),
+                )
+                .unwrap()
+            })
+            .collect();
+        let cell = tree
+            .spawn_child(rows[0], NodeKind::Box, sized(30., 20.))
+            .unwrap();
+        let label = tree
+            .spawn_child(cell, NodeKind::Box, sized(10., 10.))
+            .unwrap();
+        tree.track_layout_solves(true);
+        layout(&mut tree);
+        let solves = tree.layout_solve_count();
+        let before = [cell, label].map(|id| {
+            tree.set_resize_observer(id, true).unwrap();
+            tree.bounds(id).unwrap()
+        });
+        tree.scroll_motion.sticky_visits.clear();
+        let passes = tree.scroll_motion.sticky_passes;
+        tree.with_virtual_offsets(|tree| {
+            for &row in &rows {
+                assert!(tree.set_virtual_offset(row, [0., -1.]));
+            }
+            tree.with_virtual_offsets(|tree| assert!(tree.drain_resized_nodes().is_empty()));
+        });
+        let changes = tree.drain_resized_nodes();
+        assert_eq!(changes.len(), 2);
+        for (node, old) in [cell, label].into_iter().zip(before) {
+            assert!(changes.contains(&(node, old.translated([0., -1.]))));
+        }
+        layout(&mut tree);
+        assert_eq!(tree.layout_solve_count(), solves);
+        assert!(tree.drain_resized_nodes().is_empty());
+        assert_eq!(tree.scroll_motion.sticky_passes - passes, 1);
+        assert_eq!(tree.scroll_motion.sticky_visits.get(&local), Some(&1));
+        assert!(!tree.scroll_motion.sticky_visits.contains_key(&remote));
     }
 
     #[test]

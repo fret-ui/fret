@@ -99,6 +99,22 @@ impl Drop for PublicationGuard<'_> {
     }
 }
 
+struct VirtualBatch<'a> {
+    tree: &'a mut UiTree,
+    deferred: bool,
+}
+
+impl Drop for VirtualBatch<'_> {
+    fn drop(&mut self) {
+        self.tree.layout.deferring_sticky_offsets = self.deferred;
+        if let Some(surfaces) = self.tree.scroll_motion.virtual_batch.take() {
+            for surface in surfaces {
+                self.tree.commit_virtual_geometry(surface);
+            }
+        }
+    }
+}
+
 struct FeedbackGuard<'a> {
     tree: &'a mut UiTree,
     previous: bool,
@@ -244,6 +260,61 @@ impl UiTree {
         apply(guard.tree)
     }
 
+    /// Publishes virtual placement changes once per affected surface when the outer
+    /// scope ends. Local bounds are available immediately, including in nested scopes.
+    pub fn with_virtual_offsets<T>(&mut self, apply: impl FnOnce(&mut Self) -> T) -> T {
+        if self.scroll_motion.virtual_batch.is_some() {
+            return apply(self);
+        }
+        self.scroll_motion.virtual_batch = Some(SmallVec::new());
+        let deferred = std::mem::replace(&mut self.layout.deferring_sticky_offsets, true);
+        let guard = VirtualBatch {
+            tree: self,
+            deferred,
+        };
+        apply(guard.tree)
+    }
+
+    pub(super) fn virtual_geometry_changed(&mut self, id: NodeId) {
+        let surface = self.layout_surface_root(id);
+        if !self.defer_surface_geometry(surface) {
+            self.commit_virtual_geometry(surface);
+        }
+    }
+
+    fn defer_surface_geometry(&mut self, surface: NodeId) -> bool {
+        let Some(surfaces) = &mut self.scroll_motion.virtual_batch else {
+            return false;
+        };
+        if !surfaces.contains(&surface) {
+            surfaces.push(surface);
+        }
+        true
+    }
+
+    fn commit_virtual_geometry(&mut self, surface: NodeId) {
+        if self.kind(surface).is_none() {
+            return;
+        }
+        self.publish_manual_geometry(surface);
+        self.spatial_changed(surface, true);
+        self.refresh_surface_sticky_offsets(surface);
+        if !self.layout.resize_observers.is_empty() {
+            self.publish_resizes(&LayoutScope::new(self, Some(surface)));
+        }
+    }
+
+    pub(super) fn refresh_surface_sticky_offsets(&mut self, surface: NodeId) {
+        if !self.defer_surface_geometry(surface) && !self.layout.deferring_sticky_offsets {
+            self.refresh_sticky_offsets_in(
+                |tree, root| tree.layout_surface_root(root) == surface,
+                |tree, node| {
+                    tree.spatial_changed(node, true);
+                },
+            );
+        }
+    }
+
     /// Observes changes to the node's untransformed border box in surface layout coordinates.
     pub fn set_resize_observer(&mut self, id: NodeId, enabled: bool) -> Result<(), TreeError> {
         self.kind(id).ok_or(TreeError::MissingNode)?;
@@ -369,6 +440,10 @@ impl UiTree {
         }));
         ordered.sort_unstable();
         for (_, id) in ordered.drain(..) {
+            #[cfg(test)]
+            {
+                *self.scroll_motion.sticky_visits.entry(id).or_default() += 1;
+            }
             let next = self.compute_sticky_offset(id).unwrap_or_default();
             if next != self.layout.sticky_nodes[id] {
                 self.layout.sticky_nodes[id] = next;

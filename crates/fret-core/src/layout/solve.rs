@@ -823,15 +823,30 @@ fn translated(base: taffy::Point<f32>, [x, y]: [f32; 2]) -> taffy::Point<f32> {
 }
 
 impl crate::UiTree {
+    pub(crate) fn virtual_slot_eligible(&self, id: NodeId) -> bool {
+        self.kind(id).is_some()
+            && self.styles.layout[id].position == super::Position::Absolute
+            && !matches!(
+                self.styles.flags[id].display(),
+                super::Display::Contents | super::Display::None
+            )
+            && !self.is_exiting_snapshot(id)
+    }
+
+    pub(crate) fn retire_virtual_offset(&mut self, id: NodeId) {
+        if self.styles.sizing.virtual_offsets.remove(id).is_some()
+            && let Some(base) = self.layout.nodes.origins.remove(id)
+        {
+            self.layout.nodes[id].measured.location = base;
+        }
+    }
+
     /// Translates an absolute virtual slot relative to its solved position, in logical pixels.
     /// This changes published bounds (including descendants), never sizing or scroll extents.
     /// The viewport owner supplies the absolute offset each frame and zero to release it.
     /// Returns false for an invalid or unchanged offset or a non-absolute slot.
     pub fn set_virtual_offset(&mut self, id: NodeId, offset: [f32; 2]) -> bool {
-        if self.kind(id).is_none()
-            || !offset.into_iter().all(f32::is_finite)
-            || self.styles.layout[id].position != super::Position::Absolute
-        {
+        if !self.virtual_slot_eligible(id) || !offset.into_iter().all(f32::is_finite) {
             return false;
         }
         let offsets = &mut self.styles.sizing.virtual_offsets;
@@ -861,8 +876,7 @@ impl crate::UiTree {
         measured.location = location;
         let bounds = super::layout_rect(*measured);
         if self.write_local_bounds(id, bounds) {
-            self.publish_manual_geometry(id);
-            self.scroll_geometry_changed(id, true);
+            self.virtual_geometry_changed(id);
         }
         true
     }

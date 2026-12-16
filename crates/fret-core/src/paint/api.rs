@@ -15,7 +15,7 @@ pub fn extract_profiled(
     out: &mut DrawList,
     profiler: Option<&mut dyn fret_render::ProfilerSink>,
 ) {
-    cache.with_visible_order(tree, root, |cache| {
+    cache.with_visible_order(tree, root, true, |cache| {
         walk::extract_profiled(tree, root, text, cache, scale, out, profiler);
     });
 }
@@ -29,7 +29,7 @@ pub fn extract_draw_list(
     scale: f32,
     out: &mut DrawList,
 ) {
-    cache.with_visible_order(tree, root, |cache| {
+    cache.with_visible_order(tree, root, true, |cache| {
         walk::extract_draw_list(tree, root, text, cache, scale, out);
     });
 }
@@ -43,7 +43,7 @@ pub fn extract_draw_list_unobserved(
     scale: f32,
     out: &mut DrawList,
 ) {
-    cache.with_visible_order(tree, root, |cache| {
+    cache.with_visible_order(tree, root, true, |cache| {
         walk::extract_draw_list_unobserved(tree, root, text, cache, scale, out);
     });
 }
@@ -57,7 +57,7 @@ pub fn extract_draw_list_with_damage(
     scale: f32,
     out: &mut DrawList,
 ) -> DamageRegion {
-    cache.with_visible_order(tree, root, |cache| {
+    cache.with_visible_order(tree, root, true, |cache| {
         walk::extract_draw_list_with_damage(tree, root, text, cache, scale, out);
     });
     cache.damage_region()
@@ -75,8 +75,35 @@ pub fn extract_scroll_draw_list<'a>(
     out: &'a mut DrawList,
     update: ScrollPaintUpdate,
 ) -> ScrollDrawList<'a> {
-    if cache.try_scroll_ranges(tree, root, text, surface, out, update) {
-        return cache.range_stream(root, tree, out);
-    }
-    walk::extract_scroll_draw_list(tree, root, text, cache, surface, out, update)
+    cache.extract_scroll(tree, root, text, surface, out, update)
+}
+
+/// Extracts with a borrowed overlay. Overlay footprints may extend beyond indexed ink.
+pub fn extract_draw_list_with_overlay(
+    tree: &UiTree,
+    root: NodeId,
+    text: &mut TextLayoutCache,
+    cache: &mut PaintCache,
+    scale: f32,
+    out: &mut DrawList,
+    overlay: &mut dyn PaintOverlay,
+) {
+    cache.with_visible_order(tree, root, false, |cache| {
+        walk::extract_draw_list_with_overlay(tree, root, text, cache, scale, out, overlay);
+    });
+}
+
+/// Extracts a public capture without secret text or private overlays.
+/// Use a separate paint cache and draw list from the live surface.
+pub fn extract_public_draw_list(
+    tree: &UiTree,
+    root: NodeId,
+    text: &mut TextLayoutCache,
+    cache: &mut PaintCache,
+    scale: f32,
+    out: &mut DrawList,
+) {
+    cache.with_visible_order(tree, root, false, |cache| {
+        walk::extract_public_draw_list(tree, root, text, cache, scale, out);
+    });
 }

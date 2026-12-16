@@ -723,3 +723,64 @@ export component Main() {
         [fret_core::UiAction::Trigger { .. }]
     ));
 }
+
+#[test]
+fn header_offsets_release_on_reparent_reload_and_table_removal() {
+    use fret_data::patch::MountDelta;
+    let (mut ui, mut tables) = mount(
+        "light",
+        r#"DataTable(w: 180px, columns: [{ id: 1u64, label: "Name" }, { id: 2u64, label: "Qty" }])"#,
+    );
+    let viewport = keyed(&ui, "data_table_viewport");
+    let column = heading(&ui, 2);
+    let clip = ui.tree.parent(column).unwrap();
+    let divider = ui.tree.find_by_key(clip, "data_table_resize").unwrap();
+    let table = tables.get_mut(viewport).unwrap();
+    table
+        .table
+        .set_columns([1, 2].map(|id| ColumnDef::new(column_key(id), 100.)).into())
+        .unwrap();
+    let window = table.window(
+        &ui.tree,
+        WindowRequest {
+            viewport: [180., 100.],
+            scroll: [10., 0.],
+            ..Default::default()
+        },
+    );
+    for phase in 0..3 {
+        let table = tables.get_mut(viewport).unwrap();
+        table
+            .reconcile_nodes(&mut ui.tree, &window, |_, _| {})
+            .unwrap();
+        ui.layout();
+        assert!(ui.tree.local_bounds(clip).unwrap().x > 0.);
+        assert!(ui.tree.local_bounds(divider).unwrap().x > 0.);
+        if phase == 0 {
+            let root = ui.root();
+            ui.tree.append_child(root, divider).unwrap();
+            table
+                .reconcile_nodes(&mut ui.tree, &window, |_, _| {})
+                .unwrap();
+        } else {
+            let mut delta = MountDelta::default();
+            if phase == 1 {
+                delta.sessions_reset.push(viewport);
+            } else {
+                delta.removed.push(viewport);
+            }
+            tables.apply_delta(&mut ui.tree, &ui.store, None, &delta, |_, _| {});
+        }
+        for part in [clip, column, divider] {
+            assert!(ui.tree.kind(part).is_some());
+            assert!(
+                !ui.tree.set_virtual_offset(part, [0.; 2]),
+                "phase={phase} {part:?}"
+            );
+        }
+        if phase == 0 {
+            ui.tree.append_child(clip, divider).unwrap();
+        }
+    }
+    assert!(tables.get(viewport).is_none());
+}

@@ -56,6 +56,10 @@ impl Default for PaintDamage {
 }
 
 impl PaintDamage {
+    pub(super) fn has_visible_snapshot(&self, key: (TreeId, NodeId)) -> bool {
+        self.surfaces.contains_key(&key)
+    }
+
     pub(super) fn scroll_frame(
         &mut self,
         key: (TreeId, NodeId),

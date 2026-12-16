@@ -36,6 +36,7 @@ impl ManagedSort {
 
 #[derive(Debug, Default)]
 pub(super) struct HeaderScratch {
+    offsets: HashMap<NodeId, [NodeId; 3]>,
     managed_sort: HashMap<NodeId, ManagedSort>,
     columns: Vec<NodeId>,
     pending: Vec<NodeId>,
@@ -45,7 +46,35 @@ pub(super) struct HeaderScratch {
     ranked: Vec<(usize, usize, NodeId)>,
 }
 
+fn release_offsets(tree: &mut UiTree, [clip, column, divider]: [NodeId; 3]) {
+    for node in [clip, column, divider] {
+        tree.set_virtual_offset(node, [0.0; 2]);
+    }
+}
+
 impl HeaderScratch {
+    pub(super) fn retain_offsets(
+        &mut self,
+        tree: &mut UiTree,
+        root: Option<NodeId>,
+        keep: impl Fn(NodeId) -> bool,
+    ) {
+        self.offsets
+            .retain(|&column, &mut [header, clip, divider]| {
+                if keep(column)
+                    && root.is_some()
+                    && tree.parent(header) == root
+                    && has_role(tree, header, SemanticsRole::Row)
+                    && has_role(tree, column, SemanticsRole::ColumnHeader)
+                    && header_divider(tree, header, column) == Some((clip, divider))
+                {
+                    return true;
+                }
+                release_offsets(tree, [clip, column, divider]);
+                false
+            });
+    }
+
     pub(super) fn restore_sorts(&mut self, tree: &mut UiTree) -> Result<(), TreeError> {
         for (node, sort) in self.managed_sort.drain() {
             sort.restore(tree, node)?;
@@ -62,29 +91,38 @@ impl MountedTable {
         tree: &mut UiTree,
         window: &TableWindow,
     ) -> Result<(), TreeError> {
-        for (&column, key) in &self.header_targets {
-            let Some(header) = tree.parent(column).and_then(|clip| tree.parent(clip)) else {
-                continue;
-            };
-            let Some((clip, divider)) = header_divider(tree, header, column) else {
-                continue;
-            };
-            let Some(geometry) = window.columns.iter().find(|geometry| &geometry.key == key) else {
-                continue;
-            };
-            let mut geometry = geometry.clone();
-            geometry.x = column_x(window, &geometry, self.table.direction);
-            position_header(
-                tree,
-                window.column_clip(geometry.pin),
-                &geometry,
-                clip,
-                column,
-                divider,
-                resize_from_left(geometry.pin, self.table.direction),
-            )?;
-        }
-        Ok(())
+        tree.with_virtual_offsets(|tree| {
+            for (&column, key) in &self.header_targets {
+                let Some(&[header, clip, divider]) = self.header_scratch.offsets.get(&column)
+                else {
+                    continue;
+                };
+                if tree.parent(header) != self.semantic_root
+                    || !has_role(tree, header, SemanticsRole::Row)
+                    || !has_role(tree, column, SemanticsRole::ColumnHeader)
+                    || header_divider(tree, header, column) != Some((clip, divider))
+                {
+                    release_offsets(tree, [clip, column, divider]);
+                    continue;
+                }
+                let Some(geometry) = window.columns.iter().find(|geometry| &geometry.key == key)
+                else {
+                    continue;
+                };
+                let mut geometry = geometry.clone();
+                geometry.x = column_x(window, &geometry, self.table.direction);
+                position_header(
+                    tree,
+                    window.column_clip(geometry.pin),
+                    &geometry,
+                    clip,
+                    column,
+                    divider,
+                    resize_from_left(geometry.pin, self.table.direction),
+                )?;
+            }
+            Ok(())
+        })
     }
 
     pub(super) fn publish_header_semantics(
@@ -93,10 +131,13 @@ impl MountedTable {
         window: &TableWindow,
         window_columns: &[VisibleColumn],
     ) -> Result<usize, TreeError> {
+        self.header_scratch
+            .retain_offsets(tree, self.semantic_root, |_| true);
         let Some(root) = self.semantic_root else {
             return Ok(0);
         };
         let HeaderScratch {
+            offsets,
             managed_sort,
             columns,
             pending,
@@ -149,6 +190,9 @@ impl MountedTable {
         std::mem::swap(&mut self.previous_hidden_headers, &mut self.hidden_headers);
         self.resize_targets.clear();
         let Some(header) = header else {
+            for (column, [_, clip, divider]) in offsets.drain() {
+                release_offsets(tree, [clip, column, divider]);
+            }
             for (node, _) in previous.drain() {
                 clear_header_activation(tree, node);
             }
@@ -201,6 +245,7 @@ impl MountedTable {
                     .map(|&i| &window_columns[i]);
                 tree.set_control_hidden(clip, geometry.is_none());
                 if let Some(geometry) = geometry {
+                    offsets.insert(column, [header, clip, divider]);
                     position_header(
                         tree,
                         window.column_clip(geometry.pin),
@@ -281,6 +326,10 @@ impl MountedTable {
         if keyed {
             order_header_columns(tree, header, ranks, ranked, &mut self.slot_order)?;
         }
+        self.header_scratch
+            .retain_offsets(tree, self.semantic_root, |node| {
+                self.header_targets.contains_key(&node)
+            });
         self.fit_header_to_positioned_clips(tree, header, clip_height)?;
         if root != self.root {
             reorder_slots(tree, root, &[header, self.root])?;

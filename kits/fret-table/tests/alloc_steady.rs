@@ -262,6 +262,56 @@ fn pixel_scroll_preserves_layout_across_table_scales() {
 }
 
 #[test]
+fn mounted_pixel_step_including_binding_and_surface_layout_allocates_nothing() {
+    use fret_core::{
+        NodeKind, NodeStyle,
+        layout::{Position, RootSizing},
+    };
+    with_mount(false, |tree, table, header| {
+        let mut root = header;
+        while let Some(parent) = tree.parent(root) {
+            root = parent;
+        }
+        let other = tree.spawn(NodeKind::Box, NodeStyle::default());
+        for parent in [root, other] {
+            tree.spawn_child(
+                parent,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| s.position = Position::Sticky),
+            )
+            .unwrap();
+        }
+        let mut buffers = TableWindowBuffers::default();
+        tree.track_layout_solves(true);
+        let mut frame = |tree: &mut UiTree, y| {
+            let request = WindowRequest {
+                viewport: [160., 960.],
+                ..request(y)
+            };
+            let window = table
+                .sync_window_into(tree, request, &mut buffers, |_, _| {})
+                .unwrap();
+            assert!(window.rows.len() >= 40);
+            tree.layout(
+                LayoutPass::new(ViewportMetrics::new([160., 1000.]))
+                    .for_root(root, RootSizing::Surface),
+            );
+        };
+        for y in 241..245 {
+            frame(tree, f64::from(y));
+        }
+        let solves = tree.layout_solve_count();
+        let info = measure(|| {
+            for y in 245..260 {
+                frame(tree, f64::from(y));
+            }
+        });
+        assert_eq!((info.count_total, info.bytes_total), (0, 0));
+        assert_eq!(tree.layout_solve_count(), solves);
+    });
+}
+
+#[test]
 fn mounted_steady_and_recycling_frames() {
     for grouped in [false, true] {
         with_mount(grouped, |tree, table, _| {

@@ -157,6 +157,7 @@ pub struct PaintExtractionStats {
     visited: usize,
     culled: usize,
     skipped_replay: usize,
+    pub(super) scroll_groups: usize,
     indexed: usize,
     #[cfg(any(test, feature = "test-support"))]
     probed_nodes: u32,
@@ -175,7 +176,7 @@ impl PaintExtractionStats {
 
     /// Number of cached subtrees replayed, including offset-only scroll groups.
     pub fn replayed_subtrees(self) -> usize {
-        self.subtree_hits as usize + usize::from(self.scroll == ScrollPaintPath::Hit)
+        self.subtree_hits as usize + self.scroll_groups
     }
 
     /// Nodes inspected to rebuild the retained scroll index, separate from paint visits.
@@ -187,6 +188,17 @@ impl PaintExtractionStats {
         self.visited = visited;
         self.culled = culled;
         self.indexed = indexed;
+    }
+
+    pub(super) fn include_visible(&mut self, visible: Self) {
+        self.damage = visible.damage;
+        self.visited += visible.visited_nodes();
+        self.subtree_hits += visible.subtree_hits;
+        self.misses = visible.misses;
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.probed_nodes += visible.probed_nodes;
+        }
     }
 
     pub(super) fn reused(&mut self, nodes: usize) {
