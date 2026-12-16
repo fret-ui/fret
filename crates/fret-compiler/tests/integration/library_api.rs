@@ -1238,3 +1238,116 @@ fn library_api_accepts_additions_and_warns_on_same_type_slot_reordering() {
                 && item.severity == Severity::Warning)
     );
 }
+
+fn split_packages(
+    file: &str,
+    input: &str,
+    asset_id: &str,
+    reexport: bool,
+) -> (LibraryApiSnapshot, fret_compiler::CompileOutput) {
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text("model/fret.toml", ROOT_EXPORT.replace("widgets", "model"));
+    fs.insert_text(
+        "model/src/public.fret",
+        format!("@fret(1)\nexport {{ Actor, Actor as Person, Asset }} from \"./{file}.fret\"\n"),
+    );
+    fs.insert_text(format!("model/src/{file}.fret"), format!("@fret(1)\nexport struct Actor {{ id: Int }}\nexport struct Asset {{ id: {asset_id} }}\n"));
+    let model = "[dependencies]\nmodel = { path = '../model' }\n";
+    fs.insert_text("widgets/fret.toml", format!("{ROOT_EXPORT}{model}"));
+    let export = if reexport {
+        "export { Actor } from \"model\""
+    } else {
+        ""
+    };
+    fs.insert_text(
+        "widgets/src/public.fret",
+        format!(
+            r#"@fret(1)
+import {{ {input} as Item }} from "model"
+{export}
+export component Panel(value: Item) {{ text(f"{{value.id}}") }}
+"#
+        ),
+    );
+    fs.insert_text("app/fret.toml", format!("[package]\nname = 'app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'main.fret'\n{model}widgets = {{ path = '../widgets' }}\n"));
+    fs.insert_text(
+        "app/main.fret",
+        r#"@fret(1)
+import { Actor } from "model"
+import { Panel } from "widgets"
+const actor: Actor = { id: 7 }
+export component Main() { Panel(value: actor) }
+"#,
+    );
+    let widgets = compile_package_with_contracts(&fs, "widgets", None, &Default::default());
+    assert!(widgets.diagnostics.is_empty(), "{:#?}", widgets.diagnostics);
+    (
+        widgets.library_api_snapshot.unwrap(),
+        fret_compiler::compile_package(&fs, "app", None, &Default::default()),
+    )
+}
+
+fn assert_split_package_break(asset_id: &str, reexport: bool) {
+    let (old, app) = split_packages("a", "Actor", asset_id, reexport);
+    assert!(app.fretb.is_some(), "{:?}", app.diagnostics);
+    let (new, app) = split_packages("a", "Asset", asset_id, reexport);
+    breaking(&old, &new, "library_breaking_signature", "Panel");
+    assert!(app.fretb.is_none());
+    assert!(
+        app.diagnostics
+            .iter()
+            .any(|d| d.code == "E205" && d.severity == Severity::Error),
+        "{:?}",
+        app.diagnostics
+    );
+}
+
+#[test]
+fn split_package_nominal() {
+    assert_split_package_break("Int", false);
+}
+
+#[test]
+fn split_package_reexport_control() {
+    assert_split_package_break("Int", true);
+}
+
+#[test]
+fn split_package_different_shape_control() {
+    assert_split_package_break("String", false);
+}
+
+#[test]
+fn internal_module_move() {
+    let local = |file: &str| {
+        reflect(
+            ROOT_EXPORT,
+            &[
+                (
+                    "src/public.fret",
+                    &format!("@fret(1)\nexport {{ Actor, Panel }} from \"./{file}.fret\"\n"),
+                ),
+                (
+                    &format!("src/{file}.fret"),
+                    "@fret(1)\nexport struct Actor { id: Int }\nexport component Panel(value: Actor) { text(f\"{value.id}\") }\n",
+                ),
+            ],
+        )
+    };
+    assert!(compare(&local("a"), &local("b")).is_empty());
+    let (old, _) = split_packages("a", "Actor", "Int", false);
+    for name in ["Actor", "Person"] {
+        let (new, app) = split_packages("b", name, "Int", false);
+        assert!(app.fretb.is_some(), "{:?}", app.diagnostics);
+        let diagnostics = compare(&old, &new);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+    let mut legacy = old.clone();
+    legacy.dependency_exports.clear();
+    breaking(
+        &legacy,
+        &old,
+        "library_breaking_signature",
+        "library_snapshot_incomplete",
+    );
+}

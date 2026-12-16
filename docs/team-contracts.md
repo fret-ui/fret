@@ -38,6 +38,9 @@ namespaces. It covers component bindings, outputs, events, flow roots, slot
 fields, fill constraints, part capabilities, function and context signatures,
 constant types, and exported types, tokens, themes, and skins. It also checks
 the struct and enum definitions reachable through public signatures.
+Consumers can import a dependency's types directly. Keep the dependency package,
+export path, and public type names stable even when the library only mentions the
+local alias in a parameter. Regenerate older baselines that lack these bindings.
 Removing a public name, default, or fallback and tightening a binding or fill
 contract fail by default. Adding a defaulted parameter, widening a read-only
 parameter to nullable, or adding a slot field for named fills is compatible.
@@ -57,9 +60,12 @@ Save the released App snapshot with `fret semver-check <app> --write-baseline <p
 Compare the candidate with `fret semver-check <new> --baseline <path>`. Removing
 a public mount name from the App entry or an `[exports]` subpath fails by
 default, including zero-port entries and re-export aliases. Keep the old name
-during a migration. `app_entry_snapshot_incomplete`
-flags a missing `public_entries` list. Rebuild that baseline from the released
-source revision.
+during a migration. Hosts can still supply optional arguments. Removing or renaming
+one triggers `app_breaking_entry_param_removed`. Narrowing its type, rejecting null,
+or removing an enum variant triggers `app_breaking_entry_param_type_changed`.
+Preserve field order for positional records and append new enum variants to keep
+existing discriminants stable. `app_entry_snapshot_incomplete` flags missing entry
+or parameter metadata. Rebuild that baseline from the released source revision.
 
 Keep a table of the actual host calls and plugin attachments. Each row should
 specify an entry, arguments, and any UI state required to find its attachment.
@@ -91,7 +97,10 @@ with its owner, or commit it to its original target before retargeting. An
 stable handles on the same object across refresh and reload. Check the captured
 target and generation when applying an async result or late edit receipt. Test
 same-name objects and A → B → A. Resolve undo and drag completion against the
-targets captured at the start of each operation.
+targets captured at the start of each operation. For incremental reflected edits,
+pass the applied receipts to `fret_inspector::GestureEditCoalescer` with the
+selection epoch and gesture token. Flush the coalescer when the gesture ends so
+undo and redo can check the complete transition against the live values.
 [Editor example](../crates/fret-host/examples/editor/inspector.rs)
 
 Drive reorderable menus from data and emit a typed `RowKey` with a shared action

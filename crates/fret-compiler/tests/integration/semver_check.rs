@@ -862,3 +862,88 @@ fn parameter_metadata_identifies_existing_entries_when_the_entry_list_is_missing
         );
     }
 }
+
+#[track_caller]
+fn assert_entry_errors(old: &CompiledApp, new: &CompiledApp, expected: &[&str]) {
+    let diagnostics = diff(old, new);
+    let errors: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| d.code.as_str())
+        .collect();
+    assert_eq!(errors, expected, "{diagnostics:#?}");
+}
+
+#[test]
+fn optional_entry_inputs_preserve_supplied_values_and_names() {
+    let main = |params: &str| {
+        compile_app(&format!(
+            "@fret(1)\nexport component Main({params}) {{ frame }}\n"
+        ))
+    };
+    let old = main("title: String = \"Info\"");
+    let empty = main("");
+    let nullable = main("title: String? = null");
+    let removed = &["app_breaking_entry_param_removed"];
+    let changed = &["app_breaking_entry_param_type_changed"];
+    assert_entry_errors(&old, &empty, removed);
+    assert_entry_errors(&old, &main("caption: String = \"Info\""), removed);
+    assert_entry_errors(&old, &main("title: Int = 1"), changed);
+    assert_entry_errors(&nullable, &old, changed);
+    assert_entry_errors(&old, &nullable, &[]);
+    assert_entry_errors(&empty, &old, &[]);
+    assert_entry_errors(&old, &main("title: String = \"Details\""), &[]);
+    let gone = compile_app("@fret(1)\nexport component Other() { frame }\n");
+    assert_entry_errors(&old, &gone, &["app_breaking_entry_removed"]);
+    let mut legacy = main("title: String = \"Info\"");
+    legacy.snapshot.entry_parameter_types = None;
+    assert_diagnostic(
+        &legacy,
+        &old,
+        "app_entry_snapshot_incomplete",
+        Severity::Warning,
+        "parameter type metadata",
+    );
+}
+
+#[test]
+fn entry_input_shapes_preserve_enum_ordinals_and_nested_host_values() {
+    let app = |variants: &str, field: &str| {
+        compile_app(&format!(
+            r#"@fret(1)
+enum Choice {{ {variants} }}
+struct Row {{ value: {field} }}
+export component Main(rows: List<Row>) {{ frame }}
+"#
+        ))
+    };
+    let old = app("Idle, Data(Int)", "Choice");
+    for next in [
+        app("Idle", "Choice"),
+        app("Idle, Data(String)", "Choice"),
+        app("Data(Int), Idle", "Choice"),
+        app("Idle, Data(Int)", "String"),
+    ] {
+        assert_entry_errors(&old, &next, &["app_breaking_entry_param_type_changed"]);
+    }
+    assert_entry_errors(&old, &app("Idle, Data(Int), More", "Choice?"), &[]);
+}
+
+#[test]
+fn entry_input_widening_must_preserve_every_host_representation() {
+    let app = |ty: &str| {
+        compile_app(&format!(
+            "@fret(1)\nexport component Main(value: {ty}) {{ frame }}\n"
+        ))
+    };
+    assert_entry_errors(&app("Ratio"), &app("Number"), &[]);
+    let changed = &["app_breaking_entry_param_type_changed"];
+    assert_entry_errors(&app("Number"), &app("Ratio"), changed);
+    assert_entry_errors(&app("Int"), &app("Number"), changed);
+    let point = |x: &str| {
+        compile_app(&format!(
+            "@fret(1)\nstruct Point {{ x: {x}, y: Number }}\nexport component Main(point: Point) {{ frame }}\n"
+        ))
+    };
+    assert_entry_errors(&point("Number"), &point("Number?"), changed);
+}

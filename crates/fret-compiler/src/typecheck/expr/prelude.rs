@@ -171,6 +171,11 @@ impl Checker<'_> {
                 "clamp expects minimum, value, maximum",
             );
         }
+        if ty == TY_NUMBER_ID || matches!(n, "atan2" | "lerp" | "remap") {
+            for (arg, value) in args.iter().zip(&values) {
+                self.check_int_promotion(site, arg.syntax(), value);
+            }
+        }
         let secret = if opcode == OP_LIST_LEN {
             first.is_some_and(|v| self.checked.types.taint(v.ty) == Taint::OuterSecret)
         } else {

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use fret_base::WriteRejection;
 pub use fret_core::behaviors::edit_session::TransactionSink;
@@ -165,6 +165,106 @@ impl DocumentEdit {
             }
         }
         Ok(())
+    }
+}
+
+/// Records contiguous, already applied [`EditReceipt`]s as one undoable command per gesture.
+/// Pass each receipt from the document sink directly to [`Self::push`]. Use a fresh gesture
+/// token on pointer down and advance the selection epoch whenever the selection changes.
+/// The last entry is recorded on [`Self::flush`] or drop, before the history can be reused.
+#[derive(Debug)]
+pub struct GestureEditCoalescer<'a> {
+    history: &'a mut EditHistory<DocumentEdit>,
+    pending: Option<((u64, u64), DocumentEdit)>,
+}
+
+impl<'a> GestureEditCoalescer<'a> {
+    pub fn new(history: &'a mut EditHistory<DocumentEdit>) -> Self {
+        Self {
+            history,
+            pending: None,
+        }
+    }
+
+    /// A changed identity, field, target set or value chain starts a separate entry.
+    pub fn push(&mut self, selection_epoch: u64, gesture: u64, receipt: EditReceipt) {
+        let key = (selection_epoch, gesture);
+        let mut next = receipt.applied;
+        if let Some((previous, edit)) = &mut self.pending
+            && *previous == key
+            && edit.extend_contiguous(&mut next)
+        {
+            return;
+        }
+        self.flush();
+        if !next.changes.is_empty() {
+            self.pending = Some((key, next));
+        }
+    }
+
+    /// Ends the gesture, discarding any changes that returned to their starting value.
+    pub fn flush(&mut self) {
+        if let Some((_, mut edit)) = self.pending.take() {
+            edit.changes.retain(|change| change.before != change.after);
+            if !edit.changes.is_empty() {
+                self.history
+                    .push_with(edit.label.clone(), [edit], MergeMode::Disable, true);
+            }
+        }
+    }
+}
+
+impl Drop for GestureEditCoalescer<'_> {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
+impl DocumentEdit {
+    fn extend_contiguous(&mut self, next: &mut Self) -> bool {
+        if self.path != next.path {
+            return false;
+        }
+        // A canonical no-op carries no target changes, e.g. a clamped drag sample.
+        if next.changes.is_empty() {
+            return true;
+        }
+        if self.changes.len() != next.changes.len() {
+            return false;
+        }
+        // TargetRef includes the document. Check the entire set before updating any
+        // endpoint, even when the selection was enumerated in a different order.
+        let mut pairs = self.changes.iter().zip(&next.changes);
+        if pairs.clone().all(|(a, b)| a.target == b.target) {
+            if !pairs.all(|(a, b)| a.after == b.before && b.before.same_location(&b.after)) {
+                return false;
+            }
+            for (a, b) in self.changes.iter_mut().zip(&mut next.changes) {
+                std::mem::swap(&mut a.after, &mut b.after);
+            }
+            return true;
+        }
+        let mut positions = HashMap::with_capacity(self.changes.len());
+        for (i, change) in self.changes.iter().enumerate() {
+            if positions.insert(change.target, i).is_some() {
+                return false;
+            }
+        }
+        let mut order = Vec::with_capacity(next.changes.len());
+        for change in &next.changes {
+            let Some(i) = positions.remove(&change.target) else {
+                return false;
+            };
+            if self.changes[i].after != change.before || !change.before.same_location(&change.after)
+            {
+                return false;
+            }
+            order.push(i);
+        }
+        for (i, change) in order.into_iter().zip(&mut next.changes) {
+            std::mem::swap(&mut self.changes[i].after, &mut change.after);
+        }
+        true
     }
 }
 

@@ -253,6 +253,17 @@ impl Checker<'_> {
             else {
                 continue;
             };
+            if let Some(names) = self.checked.structure.entries.get(&origin) {
+                for entry in names.iter().filter(|name| model.mounts.contains_key(*name)) {
+                    for (name, parameter) in &parameters {
+                        model.entry_parameter_types.record(
+                            (entry.clone(), name.clone()),
+                            parameter.ty,
+                            &self.checked.types,
+                        );
+                    }
+                }
+            }
             if let Some(names) = self.checked.structure.root_entry_names.get(&origin) {
                 for (port, kind) in port_order {
                     let (ty, flags) = match kind {
@@ -334,6 +345,7 @@ impl Checker<'_> {
         model.record_forwarding(self.program, &self.checked.structure);
         // A declaration can refer back to itself through a list or a nominal argument.
         // Remove the pending ID before visiting its definition and publish each body once.
+        let mut external = BTreeMap::new();
         let mut visited = BTreeSet::new();
         while let Some((origin, id)) = contracts.types.declarations.pop_first() {
             if !visited.insert(origin) {
@@ -347,11 +359,79 @@ impl Checker<'_> {
                 model
                     .provenance
                     .insert(id.clone(), format!("{identity}::{}", decl_name(&node)));
+                if self.role == PackageRole::Library
+                    && self.program.modules[origin.0].package != self.program.root
+                {
+                    external.insert(origin, id.clone());
+                }
                 model.nominal_types.insert(id, symbol);
             }
         }
+        if !external.is_empty() {
+            model.dependency_exports = self.dependency_exports(&external).unwrap_or_default();
+        }
         model.types = contracts.types.graph;
         model
+    }
+
+    // Walk the defining packages' facades, including names the current library
+    // never re-exports. A namespace DAG can expand exponentially, so discard an
+    // incomplete index on budget exhaustion and let comparison report it.
+    fn dependency_exports(
+        &mut self,
+        external: &BTreeMap<Origin, String>,
+    ) -> Option<crate::library_api::DependencyExports> {
+        let mut exports = crate::library_api::DependencyExports::new();
+        let mut budget = crate::public_interface::MAX_FACADE_NAME_BYTES;
+        let owners: BTreeSet<_> = external
+            .keys()
+            .map(|origin| self.program.modules[origin.0].package)
+            .collect();
+        for owner in owners {
+            let package = &self.program.packages[owner].manifest;
+            for path in package.exports.keys() {
+                let mut pending = vec![(self.program.exported_module(owner, path)?, String::new())];
+                while let Some((module, prefix)) = pending.pop() {
+                    for (alias, binding) in self.program.public_bindings(module) {
+                        budget = budget.checked_sub(
+                            prefix.len() + alias.len() + path.len() + package.name.len(),
+                        )?;
+                        let origin = match binding {
+                            BindingValue::Namespace(child) => {
+                                if self.program.modules[*child].package == owner {
+                                    pending.push((*child, format!("{prefix}{alias}::")));
+                                }
+                                continue;
+                            }
+                            BindingValue::Symbol(symbol) if symbol.node.kind() == K::TypeAlias => {
+                                let types = &mut self.checked.types;
+                                let Some(origin) = types
+                                    .declaration(self.program, symbol.module, &symbol.node, &[])
+                                    .ok()
+                                    .and_then(|ty| types.get(ty)?.origin)
+                                else {
+                                    continue;
+                                };
+                                origin
+                            }
+                            BindingValue::Symbol(symbol) => {
+                                (symbol.module, symbol.node.range().start)
+                            }
+                        };
+                        if self.program.modules[origin.0].package == owner
+                            && let Some(id) = external.get(&origin)
+                        {
+                            exports.entry(id.clone()).or_default().insert((
+                                package.name.clone(),
+                                path.clone(),
+                                format!("{prefix}{alias}"),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        Some(exports)
     }
 
     fn component_signature(

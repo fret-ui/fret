@@ -32,9 +32,9 @@ pub use model::{InspectorModel, ModelInspectorParts};
 pub use session::InspectorSession;
 pub use skin::{InspectorAction, InspectorParts, InspectorSkinError};
 pub use transaction::{
-    DocumentEdit, DocumentEditSink, DocumentId, EditHistory, EditReceipt, EditValue, HistoryEntry,
-    HistorySink, InspectorTargets, MergeMode, ReflectedSink, TargetEdit, TargetId, TargetRef,
-    TransactionSink,
+    DocumentEdit, DocumentEditSink, DocumentId, EditHistory, EditReceipt, EditValue,
+    GestureEditCoalescer, HistoryEntry, HistorySink, InspectorTargets, MergeMode, ReflectedSink,
+    TargetEdit, TargetId, TargetRef, TransactionSink,
 };
 pub use view::{
     ChannelView, Consensus, FieldDraft, FieldView, GroupId, InspectorView, KeyframeMark,

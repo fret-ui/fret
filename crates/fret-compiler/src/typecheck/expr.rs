@@ -340,6 +340,25 @@ impl Checker<'_> {
         }
     }
 
+    fn check_number_precision(&mut self, site: Site, node: &SyntaxNode, magnitude: u64) {
+        if magnitude > (1 << 53) {
+            self.lint(
+                site,
+                node,
+                "int_to_number_precision_loss",
+                "integer outside the exact range of Number (±2^53) may round during promotion",
+            );
+        }
+    }
+
+    fn check_int_promotion(&mut self, site: Site, node: &SyntaxNode, value: &Expr) {
+        if value.ty == TY_INT_ID
+            && let Some(bits) = scalar(value)
+        {
+            self.check_number_precision(site, node, (bits as i64).unsigned_abs());
+        }
+    }
+
     pub(super) fn assign(
         &mut self,
         site: Site,
@@ -378,6 +397,9 @@ impl Checker<'_> {
                 _ => (0, false),
             };
             if can_convert && (source == inner || destination != target) {
+                if mode == ARITH_NUMBER {
+                    self.check_int_promotion(site, node, &value);
+                }
                 if source == inner && destination != target {
                     let value = unary(target, OP_PURE_ARITH, mode, value);
                     return Some(Expr {
@@ -528,6 +550,10 @@ impl Checker<'_> {
                 constant(TY_U64_ID, self.integer_literal(site, node, integer(false))?)
             }
             "" if want == Some(TY_NUMBER_ID) || number.contains('.') => {
+                // Compare the source magnitude before binary64 rounding can erase the low bit.
+                if let Some(magnitude) = integer(false) {
+                    self.check_number_precision(site, node, magnitude);
+                }
                 constant(TY_NUMBER_ID, v.to_bits())
             }
             "" if v == 0.0

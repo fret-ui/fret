@@ -11,8 +11,10 @@ pub enum MergeMode {
     /// Keep each transaction as a separate undo entry.
     #[default]
     Disable,
-    /// Keep the first set of commands for undo and the last set for redo. Both sets must
-    /// cover the entire merged edit, such as repeated edits to the same fields and targets.
+    /// Keep the first commands for undo and the last commands for redo. Each must be a
+    /// self-contained snapshot that can replay across the entire gesture. Incremental deltas
+    /// with preflight checks require contiguous endpoints. For reflected `DocumentEdit`
+    /// receipts use `fret_inspector::GestureEditCoalescer`.
     Ends,
     /// Replay every command, forward for redo and in reverse for undo.
     All,

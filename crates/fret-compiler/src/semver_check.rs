@@ -13,16 +13,112 @@ use std::{
     marker::PhantomData,
 };
 
-use fret_loader::SLOT_TYPE_TAG_DISCRETE_ENUM;
+use fret_loader::{
+    NominalTypeKind, SLOT_TYPE_TAG_DISCRETE_ENUM, TY_NUMBER_ID, TY_RATIO_ID, is_valid_builtin_base,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     MaterialAbi, PublicInterfaceModel,
     diagnostics::{CompilerDiagnostic, ResolvedLintConfig},
+    typecheck::types::{Ty, Types, base, optional},
 };
 
 type EntryAliases = BTreeMap<String, BTreeMap<String, bool>>;
 type EntryFacades = BTreeMap<String, EntryAliases>;
+
+/// Concrete host input types, with nullable edges and shared, snapshot-local definitions.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryParameterTypes {
+    #[serde(with = "pair_entries")]
+    roots: BTreeMap<(String, String), Ty>,
+    shapes: BTreeMap<Ty, InputShape>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct InputShape {
+    kind: u8,
+    // Hosts can supply positional fields and numeric enum discriminants.
+    // A unit variant has no payload, even when its wire slot has a placeholder type.
+    members: Vec<(String, Option<Ty>)>,
+}
+
+impl InputShape {
+    // Mirrors the VM's UiValue::Vec2/3/4 admission rule. Making a lane nullable
+    // widens positional lists but loses the packed vector representation.
+    fn accepts_vector(&self) -> bool {
+        self.kind == NominalTypeKind::Struct as u8
+            && (2..=4).contains(&self.members.len())
+            && self.members.iter().all(|(_, ty)| *ty == Some(TY_NUMBER_ID))
+    }
+}
+
+impl EntryParameterTypes {
+    pub(crate) fn record(&mut self, key: (String, String), ty: Ty, types: &Types) {
+        self.roots.insert(key, ty);
+        let mut pending = vec![ty];
+        while let Some(ty) = pending.pop() {
+            let Some(shape) = types.get(ty) else { continue };
+            self.shapes.entry(base(ty)).or_insert_with(|| InputShape {
+                kind: shape.kind as u8,
+                members: shape
+                    .members
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (name, ty))| {
+                        let unit = u16::try_from(index).is_ok_and(|i| shape.units.contains(&i));
+                        if !unit {
+                            pending.push(*ty);
+                        }
+                        (name.clone(), (!unit).then_some(*ty))
+                    })
+                    .collect(),
+            });
+        }
+    }
+
+    // Check inclusion of old UiValue inputs. Only built-in IDs are stable across
+    // compilations. Visiting pairs also bounds shared and recursive list graphs.
+    fn accepts_previous(&self, old: &Self, key: &(String, String)) -> Option<bool> {
+        let mut pending = vec![(*old.roots.get(key)?, *self.roots.get(key)?)];
+        let mut seen = BTreeSet::new();
+        while let Some((before, after)) = pending.pop() {
+            if optional(before) && !optional(after) {
+                return Some(false);
+            }
+            let pair = (base(before), base(after));
+            if !seen.insert(pair) {
+                continue;
+            }
+            if is_valid_builtin_base(pair.0) || is_valid_builtin_base(pair.1) {
+                if pair.0 != pair.1 && pair != (TY_RATIO_ID, TY_NUMBER_ID) {
+                    return Some(false);
+                }
+                continue;
+            }
+            let a = old.shapes.get(&pair.0)?;
+            let b = self.shapes.get(&pair.1)?;
+            if a.kind != b.kind
+                || (a.accepts_vector() && !b.accepts_vector())
+                || a.members.len() > b.members.len()
+                || (a.kind != NominalTypeKind::Enum as u8 && a.members.len() != b.members.len())
+            {
+                return Some(false);
+            }
+            for ((name, left), (next, right)) in a.members.iter().zip(&b.members) {
+                if name != next {
+                    return Some(false);
+                }
+                match (left, right) {
+                    (Some(left), Some(right)) => pending.push((*left, *right)),
+                    (None, None) => {}
+                    _ => return Some(false),
+                }
+            }
+        }
+        Some(true)
+    }
+}
 
 /// Host-to-Mod and host FFI contracts recorded by an App build.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +145,9 @@ pub struct AbiSnapshot {
         deserialize_with = "pair_entries::deserialize_optional"
     )]
     pub entry_parameters: Option<BTreeMap<(String, String), bool>>,
+    /// Accepted host input shapes for public mounts. Earlier snapshots only recorded requiredness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_parameter_types: Option<EntryParameterTypes>,
     /// Component aliases by explicit manifest export path. Absent when expansion exceeds budget.
     #[serde(
         default,
@@ -85,6 +184,7 @@ impl AbiSnapshot {
                     .map(|(name, _)| name.to_owned())
                     .collect(),
             );
+            self.entry_parameter_types = Some(interface.entry_parameter_types.clone());
             self.entry_parameters = Some(
                 interface
                     .mounts()
@@ -307,9 +407,44 @@ pub fn diff_app_abi(
         .zip(new.entry_parameters.as_ref());
     let facades = old.entry_facades.as_ref().zip(new.entry_facades.as_ref());
     let legacy_root = old.has_legacy_root_facade() || new.has_legacy_root_facade();
+    let mut missing_types = false;
+    if let (Some((previous, current)), Some(entries)) = (parameters, &new.public_entries) {
+        let types = old
+            .entry_parameter_types
+            .as_ref()
+            .zip(new.entry_parameter_types.as_ref());
+        for key @ (entry, name) in previous.keys() {
+            if !entries.contains(entry) {
+                continue;
+            }
+            let (rule, change) = if !current.contains_key(key) {
+                ("app_breaking_entry_param_removed", "removed or renamed")
+            } else {
+                match types.and_then(|(old, new)| new.accepts_previous(old, key)) {
+                    Some(true) => continue,
+                    Some(false) => (
+                        "app_breaking_entry_param_type_changed",
+                        "narrowed the accepted values of",
+                    ),
+                    None => {
+                        missing_types = true;
+                        continue;
+                    }
+                }
+            };
+            diagnostics.extend(CompilerDiagnostic::from_lint(
+                lints,
+                rule,
+                manifest_path,
+                None,
+                format!("public mount entry `{entry}` {change} parameter `{name}`"),
+            ));
+        }
+    }
     let missing: Vec<_> = [
         (entry_lists.is_none(), "entry lists"),
         (parameters.is_none(), "entry parameter metadata"),
+        (missing_types, "entry parameter type metadata"),
         (facades.is_none(), "entry facade metadata"),
         (legacy_root, "explicit root export metadata"),
     ]

@@ -976,3 +976,102 @@ fn losing_an_entry_default_fails_without_strict_host_schema_hashes() {
             .any(|d| d["code"] == "app_breaking_entry_param_required")
     );
 }
+
+#[test]
+fn snapshot_rejects_removed_and_narrowed_optional_mount_inputs() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    let baseline = temp.path().join("baseline.json");
+    let write = |params: &str| {
+        write_app(
+            &app,
+            &format!("@fret(1)\nexport component Main({params}) {{ frame }}\n"),
+            "",
+        )
+    };
+    write("title: String = \"Info\"");
+    let saved = fret()
+        .arg(&app)
+        .arg("--write-baseline")
+        .arg(&baseline)
+        .output()
+        .unwrap();
+    assert!(saved.status.success(), "{saved:?}");
+    for (params, code) in [
+        ("", "app_breaking_entry_param_removed"),
+        (
+            "caption: String = \"Info\"",
+            "app_breaking_entry_param_removed",
+        ),
+        ("title: Int = 1", "app_breaking_entry_param_type_changed"),
+    ] {
+        write(params);
+        let result = fret()
+            .arg(&app)
+            .arg("--baseline")
+            .arg(&baseline)
+            .args(["--format", "json"])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        let diagnostics = json_output(&result, false);
+        assert!(
+            diagnostics
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["code"] == code && d["message"].as_str().unwrap().contains("title")),
+            "{diagnostics}"
+        );
+    }
+}
+
+#[test]
+fn snapshot_round_trips_nested_entry_type_metadata_and_warns_when_absent() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    let baseline = temp.path().join("baseline.json");
+    let source = "@fret(1)\nenum Item { Empty, Label(String) }\nexport component Main(rows: List<Item>) { frame }\n";
+    write_app(&app, source, "");
+    let mut snapshot = json_output(
+        &fret().arg(&app).arg("--emit-snapshot").output().unwrap(),
+        true,
+    );
+    let compare = |snapshot: &Value, success| {
+        fs::write(&baseline, serde_json::to_vec(snapshot).unwrap()).unwrap();
+        let result = fret()
+            .arg(&app)
+            .arg("--baseline")
+            .arg(&baseline)
+            .args(["--format", "json"])
+            .output()
+            .unwrap();
+        json_output(&result, success)
+    };
+    assert_eq!(compare(&snapshot, true), json!([]));
+    write_app(&app, &source.replace("Label(String)", "Label(Int)"), "");
+    let report = compare(&snapshot, false);
+    assert!(
+        report
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "app_breaking_entry_param_type_changed"
+                && d["severity"] == "error"),
+        "{report}"
+    );
+    snapshot
+        .as_object_mut()
+        .unwrap()
+        .remove("entry_parameter_types")
+        .unwrap();
+    let report = compare(&snapshot, true);
+    assert!(
+        report
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "app_entry_snapshot_incomplete" && d["severity"] == "warning"),
+        "{report}"
+    );
+}

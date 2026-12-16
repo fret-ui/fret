@@ -2441,3 +2441,35 @@ fn interactive_nodes_retain_their_own_pointer_and_keyboard_feedback() {
 }
 
 mod craft;
+
+#[test]
+fn int_to_number_precision_loss_checks_the_integer_before_rounding() {
+    let rule = "int_to_number_precision_loss";
+    let app =
+        |ty: &str, value: &str| format!("export component Main(n: {ty} = {value}) {{ frame }}");
+    for value in [
+        "9007199254740993",
+        "-9_007_199_254_740_993",
+        "9007199254740993 + 1.0",
+        "9007199254740993 / 2",
+    ] {
+        let output = check(&app("Number", value), "");
+        assert!(output.fretb.is_some(), "{:?}", output.diagnostics);
+        assert_eq!(lint(&output, rule), Some(Severity::Warning), "{value}");
+        assert_eq!(output.diagnostics.len(), 1, "{:?}", output.diagnostics);
+    }
+    for (ty, value) in [
+        ("Number", "9007199254740992"),
+        ("Number", "-9007199254740992"),
+        ("Int", "9007199254740993"),
+        ("Number", "9007199254740993.0"),
+    ] {
+        let output = check(&app(ty, value), "");
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    }
+    let denied = check(
+        &app("Number", "9007199254740993"),
+        "int_to_number_precision_loss = 'deny'",
+    );
+    assert_eq!(lint(&denied, rule), Some(Severity::Error));
+}

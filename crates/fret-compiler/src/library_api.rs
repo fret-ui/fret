@@ -14,6 +14,16 @@ const INCOMPLETE: &str = "library_snapshot_incomplete: missing or unsupported de
 const TRUNCATED: &str =
     "library_snapshot_incomplete: public type expansion exceeded the snapshot budget";
 
+type DependencyNames = BTreeSet<(String, String, String)>;
+pub(crate) type DependencyExports = BTreeMap<String, DependencyNames>;
+
+fn binding_label(names: Option<&DependencyNames>) -> String {
+    match names.and_then(BTreeSet::first) {
+        Some((pkg, path, name)) => format!("`{pkg}` export `{path}` name `{name}`"),
+        None => "a local declaration".into(),
+    }
+}
+
 /// A checked library's public source API, indexed by manifest export path and visible name.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -31,6 +41,9 @@ pub struct LibraryApiSnapshot {
     pub namespaces: BTreeMap<String, BTreeMap<String, LibrarySymbol>>,
     /// Nominal declarations reachable from public signatures, including private definitions.
     pub nominal_types: BTreeMap<String, LibrarySymbol>,
+    /// Importable (package, facade path, qualified name) bindings per external declaration.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dependency_exports: DependencyExports,
     /// Structured types indexed by the type IDs in the signatures.
     #[serde(default, skip_serializing_if = "PublicTypeGraph::is_empty")]
     pub type_graph: PublicTypeGraph,
@@ -40,6 +53,27 @@ pub struct LibraryApiSnapshot {
 }
 
 impl LibraryApiSnapshot {
+    fn dependency_identity(&self, id: &str) -> Result<Option<&DependencyNames>, ()> {
+        if let Some(names) = self.dependency_exports.get(id) {
+            if names.is_empty()
+                || names
+                    .iter()
+                    .any(|(pkg, path, name)| pkg.is_empty() || path.is_empty() || name.is_empty())
+            {
+                return Err(());
+            }
+            return Ok(Some(names));
+        }
+        // Older graphs have no binding table. Only use provenance to recognize
+        // local declarations, never to match declaration locations across builds.
+        self.provenance
+            .get(id)
+            .and_then(|origin| origin.strip_prefix(&self.package))
+            .filter(|suffix| suffix.starts_with('/'))
+            .map(|_| None)
+            .ok_or(())
+    }
+
     /// Reads a JSON baseline and rejects duplicate keys at every depth.
     pub fn from_json(source: &str) -> Result<Self, String> {
         let value = crate::json::parse(source).map_err(|error| error.to_string())?;
@@ -339,6 +373,30 @@ impl Diff<'_> {
     // A bijection on surviving uses doubles as the visited-pair guard. Queue
     // declaration bodies so recursive or very deep graphs never recurse here.
     fn correlate(&mut self, subject: &str, old: &str, new: &str) {
+        // A consumer can import these names independently of this library.
+        // Check them before inferring any correspondence from surviving uses.
+        match (
+            self.old.dependency_identity(old),
+            self.new.dependency_identity(new),
+        ) {
+            (Ok(None), Ok(None)) => {}
+            (Ok(Some(before)), Ok(Some(after))) if before.is_subset(after) => {}
+            (Err(()), _) | (_, Err(())) => {
+                self.emit("library_breaking_signature", format!("library_snapshot_incomplete: {subject} lacks a public dependency type identity. Regenerate the snapshot from its original revision."));
+                return;
+            }
+            (Ok(before), Ok(after)) => {
+                self.emit(
+                    "library_breaking_signature",
+                    format!(
+                        "{subject} changed nominal type from {} to {}",
+                        binding_label(before),
+                        binding_label(after)
+                    ),
+                );
+                return;
+            }
+        }
         if let Some((target, previous)) = self.forward.get(old) {
             if target != new {
                 self.emit(
