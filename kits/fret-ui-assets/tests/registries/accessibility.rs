@@ -140,7 +140,7 @@ fn radio_group_tabs_to_the_checked_item_and_arrows_commit_the_next_enabled_item(
         r#"
 col() {
     button &before(key: "before", a11y_label: "Before")
-    RadioGroup(items: options, selected <=> selected, orientation: axis, label: "Quality")
+    RadioGroup(items: options, selected <=> selected, orientation: axis == "vertical" ? .Vertical : .Horizontal, label: "Quality")
     button &after(key: "after", a11y_label: "After")
     frame &pressed_color(key: "pressed_color", bg: $AppTokens.accent.subtle)
 }
@@ -328,6 +328,7 @@ fn search_clear_returns_focus_and_escape_gives_ime_first_refusal() {
     let count = part(&ui, "count");
     let mut a11y = bridge();
     let update = project(&mut a11y, &ui);
+    assert_eq!(published(&update, &a11y, input).role(), Role::SearchInput);
     assert!(published(&update, &a11y, clear).supports_action(Action::Click));
     let count = published(&update, &a11y, count);
     assert_eq!(count.role(), Role::Status);

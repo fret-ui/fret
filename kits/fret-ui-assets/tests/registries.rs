@@ -64,8 +64,6 @@ use fixtures::{keyed, mount_registry_fixture, tags};
 
 #[path = "pixel_goldens/cpu.rs"]
 mod cpu_goldens;
-#[path = "craft_oracle/mod.rs"]
-mod craft_oracle_sweep;
 #[path = "pixel_goldens/fixture.rs"]
 mod pixel_fixture;
 mod skins;

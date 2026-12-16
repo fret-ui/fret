@@ -1,7 +1,9 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { FocusSkin } from "./button.fret"
+import { FocusOutlineSkin } from "./button.fret"
+
+export enum ScrollOrientation { Horizontal, Vertical, Both }
 
 skin ScrollTrackSkin {
     radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill)
@@ -9,7 +11,7 @@ skin ScrollTrackSkin {
 }
 
 skin ScrollThumbSkin {
-    ...FocusSkin
+    ...FocusOutlineSkin
     bg: $AppTokens.text.muted
     radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill)
     when .hover { bg: $AppTokens.text.secondary }
@@ -18,7 +20,7 @@ skin ScrollThumbSkin {
 
 export component ScrollArea(
     label: String = "Scroll area",
-    orientation: String = "vertical",
+    orientation: ScrollOrientation = .Vertical,
     visibility: String = "scrolling",
     reverse: Bool = false,
     content_padding: String = "none",
@@ -38,17 +40,17 @@ export component ScrollArea(
             key: "scroll_area_viewport",
             w: 100%,
             h: 100%,
-            skin: FocusSkin,
-            axis: orientation == "both" ? .both : orientation == "horizontal" ? .x : .y,
+            skin: FocusOutlineSkin,
+            axis: orientation == .Both ? .both : orientation == .Horizontal ? .x : .y,
             overscroll: overscroll == "contain" ? .contain : .propagate,
             align_x: .stretch,
             pad: padding,
             a11y_label: label,
         ) as export part viewport: Skin<Paint> {
             flow(
-                w: orientation == "vertical" ? 100% : .fit,
-                h: orientation == "horizontal" ? 100% : .fit,
-                dir: orientation == "horizontal" ? .row : .col,
+                w: orientation == .Vertical ? 100% : .fit,
+                h: orientation == .Horizontal ? 100% : .fit,
+                dir: orientation == .Horizontal ? .row : .col,
                 wrap: false,
                 reverse: reverse,
                 cross_stretch: true,
@@ -56,11 +58,11 @@ export component ScrollArea(
                 slot
             }
         }
-        if orientation != "horizontal" {
+        if orientation != .Horizontal {
             frame(
                 key: "scroll_area_track",
                 w: 8dp,
-                h: orientation == "both" ? 100% - 8dp : 100%,
+                h: orientation == .Both ? 100% - 8dp : 100%,
                 anchor: .top_end,
                 hit: .opaque,
                 skin: ScrollTrackSkin,
@@ -75,10 +77,10 @@ export component ScrollArea(
                 ) as export part vertical_thumb: Skin<Paint>
             }
         }
-        if orientation != "vertical" {
+        if orientation != .Vertical {
             frame(
                 key: "scroll_area_horizontal_track",
-                w: orientation == "both" ? 100% - 8dp : 100%,
+                w: orientation == .Both ? 100% - 8dp : 100%,
                 h: 8dp,
                 anchor: .bottom_start,
                 hit: .opaque,

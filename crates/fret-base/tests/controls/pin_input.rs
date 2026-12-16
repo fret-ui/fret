@@ -1081,7 +1081,7 @@ fn changing_bounds_normalizes_the_edited_local_pin() {
     assert_eq!(ui.draft(), "12");
     assert_eq!(ui.slot_text(), ["1", "2", ""]);
     assert!(ui.type_text("8").consumed);
-    assert_eq!(ui.draft(), "12");
+    assert_eq!(ui.draft(), "18");
     assert_eq!(ui.tree.focused(), Some(editor));
     assert!(ui.completions().is_empty());
 }
@@ -1280,10 +1280,10 @@ fn secret_editor_never_publishes_a_pin_or_derived_slot_state() {
         }
         assert_eq!(ui.tree.semantic_node(editor), semantic);
     }
-    assert_eq!(ui.draft(), "123");
+    assert_eq!(ui.draft(), "124");
     ui.select([1, 2]);
     assert!(ui.paste_through_host("x8y"));
-    assert_eq!(ui.draft(), "183");
+    assert_eq!(ui.draft(), "184");
     assert_eq!(ui.slot_text(), ["•"; 3]);
     assert!(ui.actions().is_empty());
 }
@@ -1305,4 +1305,85 @@ fn read_only_and_disabled_pins_retain_their_accepted_value() {
         assert_eq!(ui.slot_text(), ["1", "2", ""]);
         assert!(ui.actions().is_empty());
     }
+}
+
+#[test]
+fn full_clipboard_code_replaces_partial_and_full_pins_in_one_edit() {
+    let mut ui = PinUi::new(r#"length: 6, pattern: "numeric""#, INLINE_SLOTS);
+    ui.focus();
+    ui.type_text("138");
+    for text in ["654-321", "１２３４５６"] {
+        assert!(ui.paste_through_host(text));
+        assert_eq!(
+            ui.draft(),
+            if text.starts_with('6') {
+                "654321"
+            } else {
+                "123456"
+            }
+        );
+    }
+    assert!(ui.shortcut("z").consumed);
+    assert_eq!(ui.draft(), "654321");
+    assert!(ui.shortcut("z").consumed);
+    assert_eq!(ui.draft(), "138");
+}
+
+#[test]
+fn secondary_seat_can_replace_a_pin_without_moving_primary_focus() {
+    let mut ui = PinUi::new(
+        r#"length: 3, pattern: "numeric", default_value: "123""#,
+        INLINE_SLOTS,
+    );
+    let editor = ui.node("editor");
+    let next = ui.node("next");
+    let root = ui.mount.root();
+    let seat = SeatId(2);
+    let device = InputDeviceId(42);
+    assert!(ui.tree.set_focus_in(root, next));
+    assert!(ui.tree.set_focus_for_seat(root, seat, editor));
+    ui.tree.set_pointer_device_seat(device, seat);
+    let event = key_down(
+        KeyCode::Character("v".into()),
+        ui.tree.shortcut_platform().primary_modifiers(),
+    );
+    let response = ui.base.dispatch_for_pointer(
+        &mut ui.tree,
+        &mut ui.store,
+        root,
+        event,
+        Default::default(),
+        (Some(device), None),
+    );
+    let request = response.clipboard.unwrap();
+    assert!(
+        ui.base
+            .apply_clipboard_paste(&mut ui.tree, request, "９８７")
+    );
+    assert_eq!(ui.draft(), "987");
+    assert!(!ui.base.apply_clipboard_paste(&mut ui.tree, request, "321"));
+    assert_eq!(ui.tree.focused(), Some(next));
+}
+
+#[test]
+fn pending_ime_and_paste_replace_a_complete_code_atomically() {
+    let mut ui = PinUi::new(r#"length: 6, pattern: "numeric""#, INLINE_SLOTS);
+    let editor = ui.focus();
+    for text in ["１２３４５６", ""] {
+        ui.dispatch(InputEvent::ImePreedit {
+            text: text.into(),
+            selection_utf16: None,
+        });
+        assert!(ui.tree.text_commit_is_ime(editor));
+    }
+    assert!(ui.type_text("１２３４５６").consumed);
+    assert_eq!(ui.draft(), "123456");
+    ui.select([2, 4]);
+    assert!(ui.paste_through_host("９８-７６５４"));
+    assert_eq!(ui.draft(), "987654");
+    ui.shortcut("z");
+    assert_eq!(ui.draft(), "123456");
+    ui.select([2, 4]);
+    assert!(ui.paste_through_host("98"));
+    assert_eq!(ui.draft(), "129856");
 }

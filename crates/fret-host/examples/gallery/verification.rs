@@ -656,7 +656,7 @@ pub(super) fn verify_staples(
         click_node(gallery, surface, ui, node, screen)?;
         step_headless(gallery, surface, ui, screen)
     };
-    let search = by_role_label(ui, SemanticsRole::TextInput, "Find exports")?;
+    let search = by_role_label(ui, SemanticsRole::SearchBox, "Find exports")?;
     assert_eq!(ui.tree.text_edit(search).map(|edit| edit.draft()), Some(""));
     click(gallery, ui, search)?;
     assert!(

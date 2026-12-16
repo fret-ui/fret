@@ -189,6 +189,24 @@ fn is_false(expression: Option<Expr>) -> bool {
         .is_some_and(|value| value.text() == "false")
 }
 
+fn relation_string(expr: Expr) -> bool {
+    match ungroup(expr) {
+        Some(Expr::Format(_)) => true,
+        Some(Expr::Ternary(condition)) => condition.operands().skip(1).any(relation_string),
+        Some(Expr::Match(choice)) => choice
+            .arms()
+            .filter_map(|arm| arm.value())
+            .any(relation_string),
+        Some(expr) => {
+            literal(&expr).is_some_and(|token| matches!(token.kind(), K::String | K::Raw))
+        }
+        None => false,
+    }
+}
+
+const RELATION_RULE: &str = "invalid_a11y_relation_ref";
+const RELATION_MESSAGE: &str = "accessibility relations require a scoped &handle reference";
+
 fn is_a11y_relation_prop(name: &str) -> bool {
     matches!(
         name,
@@ -202,24 +220,26 @@ fn is_a11y_relation_prop(name: &str) -> bool {
     )
 }
 
-fn expr_produces_string_literal(expression: &Expr) -> bool {
-    let Some(expression) = ungroup(expression.clone()) else {
-        return false;
-    };
-    match expression {
-        Expr::Literal(lit) => lit
-            .value()
-            .is_some_and(|token| matches!(token.kind(), K::String | K::Raw)),
-        Expr::Format(_) => true,
-        Expr::Ternary(ternary) => ternary
-            .operands()
-            .skip(1)
-            .any(|branch| expr_produces_string_literal(&branch)),
-        Expr::Match(matched) => matched
-            .arms()
-            .filter_map(|arm| arm.value())
-            .any(|branch| expr_produces_string_literal(&branch)),
-        _ => false,
+impl crate::typecheck::Checker<'_> {
+    pub(in crate::typecheck) fn lint_relation_type(
+        &mut self,
+        site: crate::typecheck::Site,
+        node: &SyntaxNode,
+        property: &str,
+        ty: crate::typecheck::Ty,
+    ) {
+        if is_a11y_relation_prop(property)
+            && crate::typecheck::types::base(ty) == crate::typecheck::TY_STRING_ID
+        {
+            let range = node.range();
+            if !self.diagnostics.iter().any(|d| {
+                d.code == RELATION_RULE
+                    && d.path == self.path(site.module)
+                    && d.span == Some((range.start, range.end))
+            }) {
+                self.lint(site, node, RELATION_RULE, RELATION_MESSAGE);
+            }
+        }
     }
 }
 
@@ -974,6 +994,22 @@ impl Lints<'_, '_> {
     }
 
     fn node<'a>(&mut self, node: &'a ast::Node, mut layout: Layout<'a>) {
+        for arg in node.actuals().iter().flat_map(ast::Actuals::arguments) {
+            if key(arg.key()).as_deref().is_some_and(is_a11y_relation_prop)
+                && let Some(expr) = actual_value(&arg)
+                && relation_string(expr.clone())
+            {
+                let site = expr.syntax();
+                let range = site.range();
+                if !self.diagnostics.iter().any(|d| {
+                    d.code == RELATION_RULE
+                        && d.path == self.path
+                        && d.span == Some((range.start, range.end))
+                }) {
+                    self.emit(RELATION_RULE, site, RELATION_MESSAGE);
+                }
+            }
+        }
         let is_portal = has_directive(node, BuiltinDirective::Portal);
         if is_portal {
             layout.parent = None;
@@ -1012,35 +1048,6 @@ impl Lints<'_, '_> {
                 site,
                 "SplitPane requires a non-wrapping linear layout instead of wrap: true",
             );
-        }
-        for arg in node.actuals().iter().flat_map(ast::Actuals::arguments) {
-            if let (Some(prop_key), Some(expr)) = (key(arg.key()), actual_value(&arg))
-                && is_a11y_relation_prop(&prop_key)
-                && expr_produces_string_literal(&expr)
-            {
-                self.emit(
-                    "invalid_a11y_relation_ref",
-                    arg.syntax(),
-                    "accessibility relation properties expect a scoped &handle reference rather than a string literal",
-                );
-            }
-        }
-        for item in node
-            .items()
-            .filter(|item| item.syntax().kind() == K::WhenBlock)
-        {
-            for property in item.syntax().descendants().filter_map(ast::Property::cast) {
-                if let (Some(prop_key), Some(expr)) = (key(property.key()), property.value())
-                    && is_a11y_relation_prop(&prop_key)
-                    && expr_produces_string_literal(&expr)
-                {
-                    self.emit(
-                        "invalid_a11y_relation_ref",
-                        property.syntax(),
-                        "accessibility relation properties expect a scoped &handle reference rather than a string literal",
-                    );
-                }
-            }
         }
         if is_portal && !layout.component_has_open_dismiss {
             let open_arg = node

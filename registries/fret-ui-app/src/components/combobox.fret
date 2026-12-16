@@ -5,7 +5,9 @@ import { AppDensityTokens } from "../themes/comfortable.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
 
-import { AppControl, AppTextSkin } from "./button.fret"
+import { TagBorder } from "./tag.fret"
+
+import { AppTextSkin } from "./button.fret"
 
 import { EditorInk, FieldSkin } from "./field.fret"
 
@@ -13,14 +15,16 @@ import { ChoiceItem, ChoiceRow, SelectOption } from "./select.fret"
 
 import { ElevatedSurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
 
-skin ChipCloseSkin(high_contrast: Bool = false) {
-    ...AppControl(high_contrast: high_contrast)
-    w: 20dp
-    h: 20dp
-    pad: 0dp
+skin ChipCloseSkin {
     align_x: .center
     align_y: .center
-    radius: max(0px, $AppTokens.radius.xs - $AppTokens.space.xs)
+    radius: $AppTokens.radius.xs
+    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+    when .hover && !.disabled { bg: $AppTokens.surface.hover }
+    when .pressed && !.disabled {
+        bg: $AppTokens.surface.pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
 }
 
 export component Combobox(
@@ -145,29 +149,98 @@ export component TagInput(
     results_height: Length? = null,
     inout open: Bool? = null,
     disabled: Bool = false,
+    required: Bool = false,
+    loading: Bool = false,
+    local_filter: Bool = true,
+    close_on_select: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Field {
+    event dismiss()
+    event create(String)
+    col(w: 100%, ...root, disabled: disabled, required: required, error: error, a11y_label: label) {
+        TagEditor(
+            items: items,
+            value <=>? value,
+            label: label,
+            description: description,
+            error: error,
+            placeholder: placeholder,
+            empty_label: empty_label,
+            results_height: results_height,
+            open <=>? open,
+            disabled: disabled,
+            required: required,
+            loading: loading,
+            local_filter: local_filter,
+            close_on_select: close_on_select,
+        ) as part input = host {
+            on dismiss => emit self::dismiss()
+            on create(query) => emit self::create(query)
+            export part frame = frame
+            export part chip = chip
+            export part chip_remove = chip_remove
+            export part input = input
+            export part content = content
+            export part option = option
+            export part option_label = option_label
+            export part empty = empty
+        }
+    }
+}
+
+component TagEditor(
+    items: List<ChoiceItem>,
+    inout value: List<RowKey> = [],
+    label: String = "Tags",
+    description: String = "",
+    error: String = "",
+    placeholder: String = "Find tags",
+    empty_label: String = "No matching tags",
+    results_height: Length? = null,
+    inout open: Bool? = null,
+    disabled: Bool = false,
+    required: Bool = false,
+    loading: Bool = false,
+    local_filter: Bool = true,
+    close_on_select: Bool = false,
 ) wraps headless::Combobox {
     event dismiss()
+    event create(String)
+    let close_size = $env.pointer_coarse ? 44dp : 32dp
     col &host(
         w: 100%,
         gap: $AppTokens.space.xs,
         skin: AppTextSkin,
         text_style: $AppTokens.font.body,
-        ...root,
         multiple: true,
+        loading: loading,
+        local_filter: local_filter,
+        close_on_select: close_on_select,
         value <=>? value,
         open <=>? open,
         placement_gap: 4,
         disabled: disabled,
         aria_invalid: error != "",
         a11y_label: label,
-    ) @portal_host(space: .local, clip: .surface, modal: .surface) {
-        text(label, selectable: false)
+    )
+        as export part host: Skin<Paint>
+        @portal_host(space: .local, clip: .surface, modal: .surface) {
+        on create(query) => emit self::create(query)
+        if label != "" {
+            text &tag_label(label, font_weight: 500, overflow_wrap: .anywhere, selectable: false)
+                @visual_from(&host, .invalid, .disabled) {
+                when .invalid { color: $AppTokens.status.danger_ink }
+                when .disabled { color: $AppTokens.text.disabled }
+            }
+        }
         flow &trigger(
             dir: .row,
             wrap: true,
+            align_y: .center,
+            focus_mode: .click,
+            forward_focus: &input,
             w: 100%,
-            gap: $AppTokens.space.xs,
+            gap: $AppTokens.space.sm,
             skin: FieldSkin(invalid: error != "", high_contrast: $env.prefers_high_contrast),
             h: clamp($AppDensityTokens.control.height, .fit, .unbounded),
             aria_invalid: error != "",
@@ -178,21 +251,27 @@ export component TagInput(
                         let label = item.label
                         row(
                             w: clamp(0dp, .fit, 100%),
-                            pad: $AppTokens.space.xs,
+                            skin: TagBorder(high_contrast: $env.prefers_high_contrast),
+                            pad_start: $AppTokens.space.sm,
                             gap: $AppTokens.space.xs,
                             align_y: .center,
                             bg: $AppTokens.accent.subtle,
                             radius: $AppTokens.radius.xs,
                             item_key: tag,
                         ) as export part chip: Skin<Paint, Typography> {
+                            when .active && !.disabled {
+                                border_color: $AppTokens.border.focus
+                                outline: { width: 2px, color: $AppTokens.border.focus }
+                            }
                             text(
                                 label,
-                                w: clamp(0dp, .fit, 100%),
+                                w: clamp(0dp, .fit, 100% - close_size - $AppTokens.space.xs),
                                 truncate: true,
                                 selectable: false,
                             )
                             frame &remove_chip(
-                                skin: ChipCloseSkin(high_contrast: $env.prefers_high_contrast),
+                                skin: ChipCloseSkin,
+                                size: close_size,
                                 item_key: tag,
                                 a11y_label: f"Remove {label}",
                             ) as export part chip_remove: Skin<Paint> {
@@ -210,27 +289,37 @@ export component TagInput(
                 }
             }
             text_input &input(
-                w: clamp(96dp, 1fr, 272dp),
+                w: clamp(96dp, 1fr, .unbounded),
                 skin: EditorInk,
                 placeholder: placeholder,
                 a11y_label: label,
                 aria_invalid: error != "",
-                described_by: error != "" ? &tag_error : (description != "" ? &tag_hint : null),
+                aria_required: required,
+                labelled_by: label != "" ? &tag_label : null,
+                described_by: description != "" ? &tag_hint : null,
                 aria_errormessage: error != "" ? &tag_error : null,
-            ) as export part input: Skin<Paint, Typography>
+            ) as export part input: Skin<Paint, Typography> {
+                when .active { caret_color: #00000000 }
+            }
         }
         if description != "" {
             text &tag_hint(
                 description,
+                font_size: $AppTokens.font.size_sm,
                 color: $AppTokens.text.secondary,
                 overflow_wrap: .anywhere,
                 selectable: true,
-            )
+            ) @visual_from(&host, .invalid, .disabled) {
+                when .invalid { color: $AppTokens.status.danger_ink }
+                when .disabled { color: $AppTokens.text.disabled }
+            }
         }
         if error != "" {
             text &tag_error(
                 error,
                 role: .alert,
+                font_size: $AppTokens.font.size_sm,
+                line_height: 1.2x,
                 color: $AppTokens.status.danger_ink,
                 overflow_wrap: .anywhere,
                 selectable: true,

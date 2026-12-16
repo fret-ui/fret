@@ -681,7 +681,19 @@ fn watcher_survives_a_panicking_wake_callback() {
     wait_for_change(&mut assets, Some(&wake), "asset.fret");
     assert_eq!(ready(&mut assets, "asset.fret", b"first"), revision + 1);
 
-    fs::write(&path, b"second").unwrap();
+    // A duplicate first-write notification can still be reading the pinned file on
+    // Windows. Give the fixture writer the same bounded backoff as the reader.
+    let mut delays = RETRY_DELAYS_MS.iter();
+    while let Err(error) = fs::write(&path, b"second") {
+        if cfg!(windows)
+            && error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+            && let Some(&delay) = delays.next()
+        {
+            thread::sleep(Duration::from_millis(delay));
+        } else {
+            panic!("failed to write the second asset revision: {error}");
+        }
+    }
     wait_for_change(&mut assets, Some(&wake), "asset.fret");
     assert_eq!(ready(&mut assets, "asset.fret", b"second"), revision + 2);
 }

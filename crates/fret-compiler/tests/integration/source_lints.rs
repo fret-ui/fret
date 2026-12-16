@@ -1085,6 +1085,18 @@ fn new_authoring_lints_catch_real_traps_and_stay_quiet_on_valid_patterns() {
         lint(&bad_ternary, "invalid_a11y_relation_ref"),
         Some(Severity::Warning)
     );
+    for ty in ["String", "String?"] {
+        let bad = check(
+            &format!(
+                "export component App(label: {ty}) {{ col {{ let name = label; row(labelled_by: name) }} }}\n"
+            ),
+            "",
+        );
+        assert_eq!(
+            lint(&bad, "invalid_a11y_relation_ref"),
+            Some(Severity::Warning)
+        );
+    }
     let good_handle = check(
         "export component App(label: String) { col { text &lbl(label); row(labelled_by: label == \"\" ? null : &lbl) } }\n",
         "",
@@ -2563,4 +2575,28 @@ fn integer_clamp_order_is_exact_above_two_to_the_53rd() {
         "",
     );
     assert_eq!(lint(&output, "E215"), Some(Severity::Error));
+}
+
+#[test]
+fn relation_strings_are_checked_once_even_in_unused_generic_bodies() {
+    for expr in [r#""bad""#, r#"f"{label}""#, r#"label == "" ? null : "bad""#] {
+        let output = check(
+            &format!(
+                r#"component Unused<T>(value: T, label: String) {{ row(labelled_by: {expr}) }}
+export component App() {{ row(described_by: "bad") }}
+"#
+            ),
+            "",
+        );
+        assert_eq!(
+            output
+                .diagnostics
+                .iter()
+                .filter(|d| d.code == "invalid_a11y_relation_ref")
+                .count(),
+            2,
+            "{:?}",
+            output.diagnostics
+        );
+    }
 }

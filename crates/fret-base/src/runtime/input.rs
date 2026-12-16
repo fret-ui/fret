@@ -86,6 +86,7 @@ pub struct ControlInputSnapshot {
     seat: SeatId,
     focus: Option<NodeId>,
     pin_paste: Option<PinPasteSnapshot>,
+    editor_at_start: bool,
     composing: bool,
     ime_commit: bool,
     capture: Option<PointerCapture>,
@@ -122,6 +123,7 @@ pub(super) struct RoutedInput<'a> {
     pub seat: SeatId,
     pub before: Option<NodeId>,
     pub target: Option<NodeId>,
+    pub editor_at_start: bool,
     pub composing: bool,
     pub ime_commit: bool,
     pub confirmed_field_edit: bool,
@@ -433,6 +435,10 @@ impl BaseRuntime {
             physical_pointer: origin == InputOrigin::Real,
             pointer_device: device,
             pointer_sequence: sequence,
+            editor_at_start: matches!(event, InputEvent::KeyDown { .. })
+                && focus
+                    .and_then(|node| tree.text_edit(node))
+                    .is_some_and(|edit| edit.selection() == (0..0)),
             composing: focus.is_some_and(|node| tree.marked_range_utf16(node).is_some()),
             ime_commit: matches!(event, InputEvent::TextCommit(_))
                 && focus.is_some_and(|node| tree.text_commit_is_ime(node)),
@@ -909,10 +915,10 @@ impl BaseRuntime {
                 self.collect_context_hold(collector, store);
             }
         };
-        tree.dispatch_input_with_context(
+        tree.dispatch_input_with_options(
             context,
             sample,
-            options.drop_allowed,
+            options,
             collect_primary.then_some(&mut collect),
             snapshot.pointer_sequence,
         )
@@ -1157,6 +1163,7 @@ impl BaseRuntime {
             seat: _,
             focus: before,
             pin_paste,
+            editor_at_start,
             composing,
             ime_commit,
             capture: capture_before,
@@ -1241,6 +1248,7 @@ impl BaseRuntime {
             target: response
                 .target
                 .or_else(|| gamepad_axis_for_ui.then_some(before).flatten()),
+            editor_at_start,
             composing,
             ime_commit,
             confirmed_field_edit,
@@ -1439,6 +1447,7 @@ impl BaseRuntime {
             seat,
             before: snapshot.focus,
             target: None,
+            editor_at_start: snapshot.editor_at_start,
             composing: snapshot.composing,
             ime_commit: snapshot.ime_commit,
             confirmed_field_edit: false,

@@ -360,7 +360,7 @@ import "@fret_ui/app/core"
 
 extern slider_level: Number = "host.level"
 "#,
-        r#"Slider(value <=> slider_level, orientation: "vertical")"#,
+        r#"Slider(value <=> slider_level, orientation: .Vertical)"#,
         store,
     );
     tester.pump(Duration::ZERO).unwrap();

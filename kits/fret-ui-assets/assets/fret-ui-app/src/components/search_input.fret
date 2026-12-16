@@ -5,62 +5,75 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 import { FieldSkin, SingleLineEditorInk } from "./field.fret"
 
+import { FocusSkin } from "./button.fret"
+
 export component SearchInput(
     inout query: String = "",
     label: String = "Search",
     placeholder: String = "Search…",
+    match_label: String? = null,
+    read_only: Bool = false,
     match_count: Int? = null,
     clear_label: String = "Clear search",
     disabled: Bool = false,
     autofocus: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
+    event submit()
     row(
         key: "search_frame",
+        read_only: read_only,
         w: 100%,
         skin: FieldSkin(high_contrast: $env.prefers_high_contrast),
         gap: $AppTokens.space.xs,
         align_y: .center,
         pad_end: $AppTokens.space.xs,
-        pad_y: 0dp,
+        pad_y: $AppTokens.space.xs,
         focus_mode: .click,
         forward_focus: &editor,
         ...root,
         disabled: disabled,
-    ) as export part frame: Skin<Paint> @visual_from(&editor, .focused, .invalid, .disabled) {
-        Icon(
-            glyph: $Icons.search,
-            color: disabled ? $AppTokens.text.disabled : $AppTokens.text.muted,
-            hit: .none,
-            a11y: .decorative,
-        )
+    )
+        as export part frame: Skin<Paint>
+        @visual_from(&editor, .focused, .invalid, .readonly, .disabled) {
+        Icon(glyph: $Icons.search, color: $AppTokens.text.muted, hit: .none, a11y: .decorative)
+            @visual_from(&editor, .disabled) {
+            when .disabled { color: $AppTokens.text.disabled }
+        }
         text_input &editor(
             key: "search_input",
             w: 1fr,
             skin: SingleLineEditorInk,
-            value <=>? query using .change,
             placeholder: placeholder,
             a11y_label: label,
             autofocus: autofocus,
             disabled: disabled,
+            value <=>? query using .change,
+            ime_purpose: .search,
+            enter_key_hint: .search,
             clear_on_escape: true,
-        ) as export part input: Skin<Paint, Typography>
+        ) as export part input: Skin<Paint, Typography> {
+            on submit => emit self::submit()
+        }
         if let count = match_count {
             text(
                 f"{count}",
                 font_numeric: .tabular,
-                color: disabled ? $AppTokens.text.disabled : $AppTokens.text.muted,
+                color: $AppTokens.text.muted,
                 role: .status,
                 a11y_live: .polite,
-                a11y_label: count == 1 ? "1 match" : f"{count} matches",
+                a11y_label: match_label ?? (count == 1 ? "1 match" : f"{count} matches"),
                 selectable: false,
-            ) as export part count: Skin<Paint, Typography>
+            ) as export part count: Skin<Paint, Typography> @visual_from(&editor, .disabled) {
+                when .disabled { color: $AppTokens.text.disabled }
+            }
         }
-        if query != "" {
+        if !read_only {
             button(
                 key: "search_clear",
-                w: 24dp,
-                h: 24dp,
+                skin: FocusSkin(validates: false),
+                border: { width: 1px, color: #00000000 },
+                size: $env.pointer_coarse ? 44dp : 24dp,
                 align_x: .center,
                 align_y: .center,
                 radius: $AppTokens.radius.xs,
@@ -68,18 +81,29 @@ export component SearchInput(
                 a11y_label: clear_label,
                 disabled: disabled,
                 clear_text: &editor,
-            ) as export part clear: Skin<Paint> {
-                when .hover && !.disabled { bg: $AppTokens.surface.elevated }
-                when .pressed && !.disabled { bg: $AppTokens.accent.subtle }
-                when .focus_visible {
-                    box_shadow: { color: $AppTokens.border.focus, spread: 2px, inset: true }
+            )
+                as export part clear: Skin<Paint>
+                @visual_from(&editor, .active, .readonly, .disabled) {
+                when !.active || .readonly { display: .none }
+                @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+                when .hover && !.disabled { bg: $AppTokens.surface.hover }
+                when (.hover || .pressed) && !.disabled {
+                    when $env.prefers_high_contrast || $AppTokens.border.strong == $AppTokens.text.primary {
+                        border_color: $AppTokens.text.primary
+                    }
+                }
+                when .pressed && !.disabled {
+                    bg: $AppTokens.surface.pressed
+                    @transition(prop: .bg, duration: 0ms, curve: .linear)
                 }
                 Icon(
                     glyph: $Icons.close,
                     size: 14dp,
-                    color: disabled ? $AppTokens.text.disabled : $AppTokens.text.secondary,
+                    color: $AppTokens.text.secondary,
                     a11y: .decorative,
-                )
+                ) @visual_from(&editor, .disabled) {
+                    when .disabled { color: $AppTokens.text.disabled }
+                }
             }
         }
     }

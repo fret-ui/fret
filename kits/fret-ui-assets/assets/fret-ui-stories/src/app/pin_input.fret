@@ -1,12 +1,13 @@
-// fret-story {"schema": 1, "title": "Verification code", "symbols": ["PinInput"], "viewport": [560, 544]}
+// fret-story {"schema": 1, "title": "Verification code", "symbols": ["PinInput", "SecretPinInput"], "viewport": [560, 656]}
 @fret(1)
 @story("app.pin-input")
 
-import { AppTokens, PinInput } from "@fret_ui/app/core"
+import { AppTokens, PinInput, SecretPinInput } from "@fret_ui/app/core"
 
 export import "./support/themes/index.fret"
 
 export component Story() {
+    state secret: Secret<String> = ""
     state sample: String = "28"
     state retry: String = "138"
     state inactive: String = "4729"
@@ -47,6 +48,12 @@ export component Story() {
             length: 4,
             disabled: true,
             test_id: "disabled-code",
+        )
+        SecretPinInput(
+            value <=> secret,
+            label: "Private code",
+            separator_at: 3,
+            test_id: "secret-code",
         )
     }
 }

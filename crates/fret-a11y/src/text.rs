@@ -17,45 +17,25 @@ pub(super) fn without_inline_objects(text: &str) -> Cow<'_, str> {
 }
 
 /// Applies the mounted PIN editor's replacement policy before Core's length limit.
-pub(super) fn pin_replacement<'a>(tree: &UiTree, id: NodeId, text: &'a str) -> Cow<'a, str> {
-    let accepts: fn(char) -> bool = match tree.state_attr(id, "data-pin-pattern") {
-        Some("numeric") => |ch| ch.is_ascii_digit(),
-        Some("alphanumeric") => |ch| ch.is_ascii_alphanumeric(),
-        Some("any") => |ch| {
-            !matches!(
-                ch,
-                '\n' | '\r' | '\u{2028}' | '\u{2029}' | '\u{85}' | '\u{b}' | '\u{c}'
-            )
-        },
-        _ => return Cow::Borrowed(text),
+pub(super) fn pin_replacement<'a>(
+    tree: &UiTree,
+    id: NodeId,
+    text: &'a str,
+) -> (Cow<'a, str>, Option<[usize; 2]>) {
+    use fret_core::text::PinPattern;
+    let pattern = match tree.state_attr(id, "data-pin-pattern") {
+        Some("numeric") => PinPattern::Numeric,
+        Some("alphanumeric") => PinPattern::Alphanumeric,
+        Some("any") => PinPattern::Any,
+        _ => return (Cow::Borrowed(text), None),
     };
-    let Some(length) = tree
+    let length = tree
         .state_attr(id, "data-pin-length")
-        .and_then(|length| length.parse::<usize>().ok())
-    else {
-        return Cow::Borrowed(text);
-    };
-    let Some(edit) = tree.text_edit(id) else {
-        return Cow::Borrowed(text);
-    };
-    let maximum = edit
-        .config()
-        .and_then(|config| config.max_length)
-        .map_or(length, |maximum| maximum.min(length));
-    let draft = edit.draft();
-    let range = edit.selection();
-    let retained = draft[..range.start]
-        .chars()
-        .chain(draft[range.end..].chars())
-        .take(maximum)
-        .count();
-    let capacity = maximum - retained;
-    Cow::Owned(
-        text.chars()
-            .filter(|&ch| accepts(ch))
-            .take(capacity)
-            .collect(),
-    )
+        .and_then(|v| v.parse().ok());
+    match length.zip(tree.text_edit(id)) {
+        Some((length, edit)) => pattern.replacement(length, edit, text, false),
+        None => (Cow::Borrowed(text), None),
+    }
 }
 
 #[derive(Debug)]

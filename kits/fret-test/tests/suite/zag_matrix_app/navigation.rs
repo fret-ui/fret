@@ -21,7 +21,7 @@ import { Tabs } from "@fret_ui/app/core"
 
 extern picked: RowKey?
 
-extern activation: String
+extern manual: Bool
 
 extern rtl: Bool
 
@@ -29,7 +29,7 @@ export component Main() {
     col(w: 100%, h: 100%, pad: 8px, direction: rtl ? .rtl : .ltr) @theme(apply: high_contrast) {
         Tabs(
             selected <=> picked,
-            activation: activation,
+            activation: manual ? .Manual : .Automatic,
             label: "Workspace",
             items: [
             { id: 1u64, label: "Architecture and workspace dependencies", content: "Architecture" },
@@ -75,7 +75,7 @@ fn narrow_two_x_tabs_roam_and_distinguish_the_pending_preview_from_selection() {
             TABS,
             &[
                 ("picked", 1_u64.into()),
-                ("activation", activation.into()),
+                ("manual", (activation == "manual").into()),
                 ("rtl", (direction == "rtl").into()),
             ],
             (320.0, 320.0),

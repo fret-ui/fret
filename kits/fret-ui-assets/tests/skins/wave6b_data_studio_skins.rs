@@ -95,7 +95,7 @@ fn hovered_scroll_track_keeps_three_to_one_contrast_with_idle_thumb() {
     let mut ui = mount(
         HC_APP,
         r#"
-ScrollArea(orientation: "both", visibility: "always", w: 180px, h: 96px) @theme(apply: high_contrast) {
+ScrollArea(orientation: .Both, visibility: "always", w: 180px, h: 96px) @theme(apply: high_contrast) {
     override part viewport { bg: #000000 }
     frame(w: 540px, h: 320px)
 }

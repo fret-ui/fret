@@ -23,7 +23,7 @@ import { ScrollArea } from "@fret_ui/app/core"
 
 extern values: List<Number>
 
-extern axis: String
+extern vertical: Bool
 
 extern collision: String
 
@@ -37,7 +37,7 @@ export component Main() {
                 RangeSlider(
                     value <=> values,
                     step: 5,
-                    orientation: axis,
+                    orientation: vertical ? .Vertical : .Horizontal,
                     collision: collision,
                     min_steps_between_values: 1,
                 )
@@ -69,7 +69,7 @@ fn track_drag_across_range_thumbs_keeps_active_paint_on_the_captured_thumb() {
                 RANGE_SLIDER,
                 &[
                     ("values", baseline.clone()),
-                    ("axis", axis.into()),
+                    ("vertical", (axis == "vertical").into()),
                     ("collision", collision.into()),
                     ("rtl", (direction == "rtl").into()),
                 ],
@@ -342,20 +342,20 @@ extern reading: Number
 
 extern locked: Bool
 
-extern axis: String
+extern vertical: Bool
 
 extern rtl: Bool
 
 export component Main() {
     col(w: 100%, h: 100%, pad: 24px, direction: rtl ? .rtl : .ltr, disabled: locked) {
-        Slider(value <=> reading, step: 5, orientation: axis, w: 280px)
+        Slider(value <=> reading, step: 5, orientation: vertical ? .Vertical : .Horizontal, w: 280px)
     }
 }
 "#,
             &[
                 ("reading", 25.0.into()),
                 ("locked", false.into()),
-                ("axis", axis.into()),
+                ("vertical", (axis == "vertical").into()),
                 ("rtl", (direction == "rtl").into()),
             ],
         );

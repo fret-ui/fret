@@ -3,7 +3,7 @@ import { AppDensityTokens } from "../themes/comfortable.fret"
 
 import { AppTokens } from "../themes/light.fret"
 
-import { FocusSkin } from "./button.fret"
+import { FocusSkin, FocusOutlineSkin } from "./button.fret"
 
 import { Skeleton } from "./skeleton.fret"
 
@@ -32,7 +32,7 @@ export skin TableRowSkin {
 }
 
 export skin TableCellSkin {
-    ...FocusSkin
+    ...FocusOutlineSkin
     pad_start: $AppTokens.space.sm
     pad_end: $AppTokens.space.sm
     color: $AppTokens.text.primary

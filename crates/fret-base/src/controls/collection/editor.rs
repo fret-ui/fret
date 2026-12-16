@@ -30,6 +30,31 @@ impl Collection {
         self.kind == ControlKind::Combobox && self.multiple
     }
 
+    pub(super) fn mounted_chip(&self, tree: &UiTree, key: &RowKey) -> Option<NodeId> {
+        let node = *self.parts.chips.get(key)?;
+        (self.selection.contains(key)
+            && tree.is_painted(node)
+            && !tree.is_exiting_snapshot(node)
+            && !tree
+                .pseudo_state(node)
+                .intersects(P::DISABLED | P::READ_ONLY))
+        .then_some(node)
+    }
+
+    pub(super) fn repair_chip_cursor(&mut self, tree: &UiTree) {
+        if self.parts.chip_cursor.is_some() && self.active_chip(tree).is_none() {
+            self.parts.chip_cursor = None;
+        }
+    }
+
+    pub(super) fn active_chip(&self, tree: &UiTree) -> Option<NodeId> {
+        let (seat, key) = self.parts.chip_cursor.as_ref()?;
+        if tree.focused_for_seat(*seat) != self.parts.input {
+            return None;
+        }
+        self.mounted_chip(tree, key)
+    }
+
     pub(super) fn composing(&self, tree: &UiTree) -> bool {
         self.parts
             .input
@@ -163,7 +188,15 @@ impl BaseRuntime {
             return None;
         }
         let value = without_key(keys, key);
-        self.submit_collection_value(tree, store, id, origin, value, None)
+        let input = collection.parts.input;
+        let edit = self.submit_collection_value(tree, store, id, origin, value, None)?;
+        if let Some(input) = input
+            && tree.is_painted(input)
+            && tree.focused_for_seat(origin.seat) != Some(input)
+        {
+            let _ = tree.set_focus_for_seat(origin.surface, origin.seat, input);
+        }
+        Some(edit)
     }
 
     pub(in crate::runtime) fn sync_collection_editor_text(

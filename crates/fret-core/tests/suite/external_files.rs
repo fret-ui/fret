@@ -41,6 +41,24 @@ fn external_file_hover_moves_and_clears_and_drop_rechecks_the_live_target() {
         PathBuf::from("第一张.png"),
         PathBuf::from("animated scene.fret"),
     ];
+    let mut messages = tree.subscribe_a11y_announcements(root);
+    for _ in 0..2 {
+        assert_eq!(tree.external_file_target(root, [5.0, 5.0]), Some(first));
+        assert!(!tree.pseudo_state(first).contains(PseudoState::DRAG_OVER));
+        assert!(messages.pull(&tree).is_empty());
+    }
+    for (path, rejected) in [("photos.png", None), ("photos.png/", Some("true"))] {
+        let event = InputEvent::ExternalFileHover {
+            paths: vec![path.into()],
+            point: [5.0, 5.0],
+        };
+        assert_eq!(
+            tree.dispatch(root, event, Default::default()).target,
+            Some(first)
+        );
+        assert_eq!(tree.state_attr(first, "data-drop-rejected"), rejected);
+        assert_eq!(messages.pull(&tree).len(), 1);
+    }
     let hover = || InputEvent::ExternalFileHover {
         paths: paths.to_vec(),
         point: [5.0, 5.0],
@@ -50,6 +68,13 @@ fn external_file_hover_moves_and_clears_and_drop_rechecks_the_live_target() {
         Some(first)
     );
     assert!(tree.pseudo_state(first).contains(PseudoState::DRAG_OVER));
+    assert_eq!(messages.pull(&tree).len(), 1);
+    assert_eq!(
+        tree.external_file_target(root, [60.0, 5.0]),
+        Some(final_zone)
+    );
+    assert!(tree.pseudo_state(first).contains(PseudoState::DRAG_OVER));
+    assert!(messages.pull(&tree).is_empty());
     assert!(tree.pending_actions().is_empty());
     assert!(
         tree.dispatch(root, InputEvent::ExternalFileLeave, Default::default())

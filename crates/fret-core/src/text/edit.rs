@@ -462,6 +462,8 @@ impl UiTree {
             self.refresh_text_occupant(id);
             if self.text_edit(id).and_then(TextEditState::config) == config { return; }
             if config.is_some() && !matches!(self.kind(id), Some(NodeKind::Text(_))) { return; }
+            let was_search = self.text_edit(id).and_then(TextEditState::config)
+                .is_some_and(|config| config.ime_purpose == crate::ImePurpose::Search);
             if self.is_text_input(id) { let _ = self.cancel_text_editing(id); }
             if config.is_some() || self.is_text_selectable(id) {
                 let reconfigure = self.text_edit(id).is_some();
@@ -476,6 +478,12 @@ impl UiTree {
                 self.text_edits.remove(id);
             }
             self.refresh_text_pseudo(id);
+            if was_search && !config.is_some_and(|config| config.ime_purpose == crate::ImePurpose::Search) {
+                let channel = self.intern_state_attr_channel("search-query");
+                self.clear_state_attr_channel(id, channel);
+            } else {
+                self.project_search_query(id);
+            }
             let focused = self.focused_seats().find(|&(_, target)| target == id);
             if config.is_some() && let Some((seat, _)) = focused {
                 let surface = self.focus_surface(seat).unwrap_or_else(|| self.interaction_root(id));
@@ -948,6 +956,18 @@ impl UiTree {
             );
         }
     }
+    fn project_search_query(&mut self, id: NodeId) {
+        if let Some(edit) = self.text_edit(id)
+            && edit
+                .config()
+                .is_some_and(|config| config.ime_purpose == crate::ImePurpose::Search)
+        {
+            let active = !self.secret_text(id) && !edit.draft().is_empty();
+            let channel = self.intern_state_attr_channel("search-query");
+            self.set_state_attr(id, channel, "data-active", active.then_some("true"));
+        }
+    }
+
     /// Publishes the same invalidation for each accepted mutation of a masked draft.
     pub(crate) fn sync_text_draft(&mut self, id: NodeId) {
         self.sync_text_draft_from(id, None);
@@ -978,6 +998,7 @@ impl UiTree {
             }
         };
         let mut dirty = DirtyFlags::PAINT | DirtyFlags::A11Y;
+        self.project_search_query(id);
         dirty.set(DirtyFlags::LAYOUT, changed || secret);
         self.mark_dirty(id, dirty);
         self.reset_caret_blink(id);
@@ -1132,6 +1153,11 @@ impl UiTree {
     }
 
     accessors! {
+        /// Returns only the live, immediate write channel of a protected editor.
+        pub fn secret_change_path(&self, id: NodeId) -> Option<crate::PathId> = {
+            let binding = self.write_binding(id, "value")?;
+            (self.secret_text(id) && binding.commit == CommitPolicy::Change && !self.text_commit_is_ime(id)).then_some(binding.path)
+        };
         /// Reports whether the editor has active marked text or a pending IME-owned commit range.
         pub fn text_commit_is_ime(&self, id: NodeId) -> bool = self.active_text_edit(id)
             .is_some_and(|edit| edit.marked_range().is_some() || edit.pending_ime_range().is_some());

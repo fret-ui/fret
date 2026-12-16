@@ -52,7 +52,7 @@ export component Main() {
                 }
             }
         }
-        ScrollArea(orientation: "both", visibility: "always", w: 220px, h: 95px) {
+        ScrollArea(orientation: .Both, visibility: "always", w: 220px, h: 95px) {
             frame(w: 460px, h: 280px)
         }
         studio::SplitPanel(key: "split_panel", label: "Primary pane", value <=> split_ratio, reset_ratio: 0, w: 220px, h: 50px) {

@@ -147,6 +147,7 @@ struct Readers {
     handles: Edges,
     direction_writers: FxHashSet<usize>,
     pseudo: FxHashMap<NodeId, Edges>,
+    editor_readers: FxHashMap<NodeId, Edges>,
     outputs: Vec<Edges>,
     parameters: FxHashMap<(usize, u16), Edges>,
 }
@@ -721,6 +722,13 @@ impl Link<'_> {
         push(self.readers.pseudo.entry(node.node).or_default(), target);
         if projected {
             for source in &node.visual_sources {
+                if let Some(editor) = source.editor {
+                    push(self.readers.pseudo.entry(editor).or_default(), target);
+                    push(
+                        self.readers.editor_readers.entry(editor).or_default(),
+                        target,
+                    );
+                }
                 if let Some(id) = self.mount.scoped_handle(source.instance, source.target) {
                     push(self.readers.pseudo.entry(id).or_default(), target);
                 }
@@ -2651,6 +2659,28 @@ impl Invalidation {
             self.work.extend(&self.readers.outputs[index]);
             next = index + 1;
         }
+    }
+
+    // A group or prefix can precede its editor in document order. Consume only
+    // earlier readers invalidated by this editor, without restarting the cascade.
+    pub(super) fn take_editor_readers(
+        &mut self,
+        editor: NodeId,
+        before: usize,
+    ) -> SmallVec<[usize; 2]> {
+        let mut readers = SmallVec::new();
+        if let Some(targets) = self.readers.editor_readers.get(&editor) {
+            for &target in targets {
+                if let Some(index) = (target as usize).checked_sub(self.work.value_count)
+                    && index < before
+                    && self.work.nodes.first(0, index) == Some(index)
+                {
+                    self.work.nodes.pop_from(index);
+                    readers.push(index);
+                }
+            }
+        }
+        readers
     }
 
     pub(super) fn next_node(&mut self, start: usize) -> Option<usize> {

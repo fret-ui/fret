@@ -222,7 +222,9 @@ fn a_file_drop_survives_distant_layout_changes_but_cannot_fall_back_to_an_ancest
     assert!(target.is_current_in(&mut ui));
     drop(owner);
     assert!(target.destination.is_valid_in(&ui.tree));
-    assert_eq!(FileDropTarget::receiver(&mut ui, point), Some(ui.root));
+    let mut announcements = ui.tree.subscribe_a11y_announcements(ui.root);
+    assert_eq!(FileDropTarget::receiver(&ui, point), Some(ui.root));
+    assert!(announcements.pull(&ui.tree).is_empty());
     assert!(!target.is_current_in(&mut ui));
 }
 

@@ -422,7 +422,7 @@ export component Main() {{
             let entry = ui.id("entry");
             let input = lookup(&consumer, entry).unwrap();
             assert_eq!(input.role(), Role::EditableComboBox);
-            assert_eq!(input.value().as_deref(), Some("Be"));
+            assert_eq!(input.value().as_deref(), Some(""));
             assert_eq!(input.active_descendant().unwrap().locate().0, beta);
             assert_eq!(focus(&consumer), entry);
             assert_eq!(consumer.state().focus().unwrap().locate().0, beta);
@@ -602,6 +602,55 @@ export component Main() {
         ui.base.state(pin).unwrap().accepted_value().as_str(),
         Some("14")
     );
+}
+
+#[test]
+fn native_pin_replacement_normalizes_and_overwrites_full_codes() {
+    let mut ui = Ui::new(
+        r#"@fret(1)
+export component Main() {
+    pin_input(key: "pin", length: 6, pattern: "numeric", default_value: "123456") {
+        text_input(key: "entry", max_length: 6, w: 140px, h: 30px) as export part input
+    }
+}
+"#,
+    );
+    ui.layout();
+    ui.focus("entry");
+    let editor = ui.node("entry");
+    let pin = ui.base.control(ui.node("pin")).unwrap();
+    assert!(ui.tree.set_text_selection_utf16(editor, [1, 3]));
+    let mut consumer = ui.consumer();
+    let replace = |ui: &mut Ui, value: &str| {
+        let request = ActionRequest {
+            action: Action::ReplaceSelectedText,
+            target_node: ui.id("entry"),
+            target_tree: TreeId::ROOT,
+            data: Some(ActionData::Value(value.into())),
+        };
+        let result = ui.bridge.action(&mut ui.tree, request);
+        if let ActionResult::TextEdited(target) = result {
+            assert_eq!(target, editor);
+            ui.base.notify_text_edited(
+                &mut ui.tree,
+                &mut ui.store,
+                ui.mount.root(),
+                target,
+                ChangeSource::Programmatic,
+            );
+        }
+        result
+    };
+
+    for (value, expected) in [("９８７６５４", "987654"), ("１２３４５６", "123456")] {
+        assert_eq!(replace(&mut ui, value), ActionResult::TextEdited(editor));
+        assert_eq!(ui.tree.text_edit(editor).unwrap().draft(), expected);
+        assert_eq!(
+            ui.base.state(pin).unwrap().accepted_value().as_str(),
+            Some(expected)
+        );
+        ui.refresh(&mut consumer);
+    }
 }
 
 #[test]

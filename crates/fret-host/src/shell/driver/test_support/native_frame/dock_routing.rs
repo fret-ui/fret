@@ -166,7 +166,21 @@ fn single_tab_floating_pane_paints_its_title_and_offers_close() {
         )
         .unwrap();
     assert_eq!(route, PointerRoute::Dock);
-    let Some(CloseOutcome::Pending(plan)) = press.close_outcome else {
+    assert!(press.manipulating);
+    assert!(press.close_outcome.is_none());
+    assert!(dock.is_item_open(floating));
+    let release = dock
+        .input
+        .pointer_up(
+            &mut dock.dock,
+            &mut dock.chrome,
+            frame,
+            close,
+            PointerButton::Primary,
+            &dock_metrics(),
+        )
+        .unwrap();
+    let Some(CloseOutcome::Pending(plan)) = release.close_outcome else {
         panic!("the close button must request approval");
     };
     assert_eq!(plan.scope, CloseScope::Item(floating));

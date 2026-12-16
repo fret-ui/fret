@@ -1,4 +1,8 @@
 @fret(1)
+import { LayoutOrientation } from "./separator.fret"
+
+import { ActivationMode } from "./tabs.fret"
+
 import { AppTokens } from "../themes/light.fret"
 
 import { AppTextSkin } from "./button.fret"
@@ -11,8 +15,8 @@ export component RadioGroup(
     items: List<ChoiceItem>,
     inout selected: RowKey? = null,
     label: String = "Options",
-    orientation: String = "vertical",
-    activation: String = "automatic",
+    orientation: LayoutOrientation = .Vertical,
+    activation: ActivationMode = .Automatic,
     enter_activates: Bool = false,
     disabled: Bool = false,
     aria_invalid: Bool = false,
@@ -26,8 +30,8 @@ export component RadioGroup(
         skin: AppTextSkin,
         ...root,
         value <=>? selected,
-        orientation: orientation,
-        activation: activation,
+        orientation: orientation == .Vertical ? "vertical" : "horizontal",
+        activation: activation == .Manual ? "manual" : "automatic",
         enter_activates: enter_activates,
         disabled: disabled,
         aria_invalid: aria_invalid,
@@ -43,14 +47,14 @@ export component RadioGroup(
             as export part label: Skin<Paint, Typography>
         flow(
             w: 100%,
-            dir: orientation == "vertical" ? .col : .row,
-            wrap: orientation != "vertical",
+            dir: orientation == .Vertical ? .col : .row,
+            wrap: orientation != .Vertical,
             gap: $AppTokens.space.xs,
         ) {
             for item in items key item.id {
                 row &option(
                     key: "radio_option",
-                    w: orientation == "vertical" ? 100% : clamp(0px, .fit, 100%),
+                    w: orientation == .Vertical ? 100% : clamp(0px, .fit, 100%),
                     skin: ChoiceControlSkin(invalid: aria_invalid),
                     item_key: item.id,
                     a11y_label: item.label,
@@ -106,7 +110,7 @@ export component RadioGroup(
                     text(
                         item.label,
                         key: "radio_caption",
-                        w: orientation == "vertical" ? 1fr : .fit,
+                        w: orientation == .Vertical ? 1fr : .fit,
                         overflow_wrap: .anywhere,
                         selectable: false,
                     )

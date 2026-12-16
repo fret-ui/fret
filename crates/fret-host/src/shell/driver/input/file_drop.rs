@@ -102,24 +102,8 @@ impl FileDropTarget {
             .find_map(|node| Some((node, ui.tree.layer_open_generation(node)?)))
     }
 
-    fn receiver(ui: &mut HostedSurface, point: [f32; 2]) -> Option<NodeId> {
-        // Core's file hover route checks the registration's live owner and
-        // resolves the same receiver as a drop, even before paths are ready.
-        let target = ui
-            .tree
-            .dispatch(
-                ui.root,
-                InputEvent::ExternalFileHover {
-                    paths: vec![PathBuf::new()],
-                    point,
-                },
-                Default::default(),
-            )
-            .target;
-        let _ = ui
-            .tree
-            .dispatch(ui.root, InputEvent::ExternalFileLeave, Default::default());
-        target
+    fn receiver(ui: &HostedSurface, point: [f32; 2]) -> Option<NodeId> {
+        ui.tree.external_file_target(ui.root, point)
     }
 
     fn capture(

@@ -1325,7 +1325,7 @@ impl Checker<'_> {
             | (InputCapture, "cancel")
             | (Button | HoldButton, "press")
             | (Typewriter, "complete" | "advance")
-            | (Form, "submit") => &[],
+            | (Form, "submit" | "reset") => &[],
             (
                 Overlay | Menu | Collapsible | Select | Combobox | Autocomplete | CommandPalette,
                 "open_change",

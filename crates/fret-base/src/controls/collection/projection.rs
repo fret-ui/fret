@@ -43,11 +43,13 @@ impl Collection {
         if let Some(loading) = control.part(LOADING) {
             tree.set_control_hidden(loading, !self.loading);
         }
-        for part in control
-            .parts
-            .iter()
-            .filter(|part| matches!(part.owner.part, GROUP | CONTENT | RESULTS | CHIP_REMOVE))
-        {
+        let chip = self.active_chip(tree);
+        for part in control.parts.iter().filter(|part| {
+            matches!(
+                part.owner.part,
+                GROUP | CONTENT | RESULTS | CHIP | CHIP_REMOVE
+            )
+        }) {
             let mut projection = Projection::default();
             match part.owner.part {
                 GROUP | CONTENT | RESULTS => {
@@ -59,6 +61,15 @@ impl Collection {
                             self.parts.labels.get(&part.node).copied();
                     }
                 }
+                CHIP => {
+                    tree.set_state_attr(
+                        part.node,
+                        projector.channel(),
+                        "data-active",
+                        (chip == Some(part.node)).then_some("true"),
+                    );
+                    continue;
+                }
                 CHIP_REMOVE => {
                     let enabled = self.multi_combobox()
                         && self.selection_writable(tree, control)
@@ -69,16 +80,7 @@ impl Collection {
                         && !tree
                             .pseudo_state(part.node)
                             .intersects(P::DISABLED | P::READ_ONLY);
-                    activation(
-                        tree,
-                        part.node,
-                        if enabled {
-                            FocusMode::All
-                        } else {
-                            FocusMode::None
-                        },
-                        ControlKeys::empty(),
-                    );
+                    activation(tree, part.node, FocusMode::None, ControlKeys::empty());
                     tree.set_focus_on_pointer(part.node, FocusOnPointer::KeepPrior);
                     projection.semantics.actions = activatable(enabled);
                 }
@@ -155,24 +157,8 @@ impl Collection {
         projection.attr("data-query", self.filter_query.clone());
     }
 
-    pub(in crate::runtime) fn project_owner(
-        &self,
-        projector: &ControlProjector,
-        tree: &mut UiTree,
-        control: &ControlState,
-    ) {
-        let open = self.open.presented;
-        let mut root = Projection {
-            pseudo: control.projected_state(),
-            ..Default::default()
-        };
-        self.project_status(tree, &mut root);
-        root.pseudo
-            .set(P::READ_ONLY, !self.editable() && !control.writable());
-        if let Some(value) = control.accepted.as_str() {
-            root.attr("data-value", value);
-        }
-        let active = if self.popup() && !open {
+    fn projected_option(&self, tree: &UiTree, control: &ControlState) -> Option<NodeId> {
+        if self.active_chip(tree).is_some() || self.popup() && !self.open.presented {
             None
         } else if self
             .focus
@@ -183,7 +169,70 @@ impl Collection {
                 .and_then(|index| self.eligible_bound_node(tree, index))
         } else {
             self.active_node(tree)
+        }
+    }
+
+    // Roving between chips changes only the navigation target. Never reinitialize the
+    // input or publish a cached query over a native edit in progress.
+    pub(super) fn project_chip_navigation(
+        &self,
+        projector: &ControlProjector,
+        tree: &mut UiTree,
+        control: &ControlState,
+    ) {
+        let Some(input) = self.parts.input else {
+            return;
         };
+        let chip = self.active_chip(tree);
+        for part in control.parts.iter().filter(|part| part.owner.part == CHIP) {
+            tree.set_state_attr(
+                part.node,
+                projector.channel(),
+                "data-active",
+                (chip == Some(part.node)).then_some("true"),
+            );
+        }
+        if self.open.presented && !self.exiting {
+            for &row in &self.rows {
+                if self.active == Some(self.row_index(row))
+                    && (!self.external || self.live_row(tree, row))
+                {
+                    self.project_row(projector, tree, control, Some(input), row);
+                }
+            }
+        }
+        let mut keys = self.keys();
+        if chip.is_some() {
+            keys |= ControlKeys::HORIZONTAL | ControlKeys::DELETE;
+        }
+        activation(tree, input, FocusMode::All, keys);
+        self.project_opener(
+            projector,
+            tree,
+            control,
+            input,
+            INPUT,
+            chip.or_else(|| self.projected_option(tree, control)),
+        );
+    }
+
+    pub(in crate::runtime) fn project_owner(
+        &self,
+        projector: &ControlProjector,
+        tree: &mut UiTree,
+        control: &ControlState,
+    ) {
+        let mut root = Projection {
+            pseudo: control.projected_state(),
+            ..Default::default()
+        };
+        self.project_status(tree, &mut root);
+        root.pseudo
+            .set(P::READ_ONLY, !self.editable() && !control.writable());
+        if let Some(value) = control.accepted.as_str() {
+            root.attr("data-value", value);
+        }
+        let active = self.projected_option(tree, control);
         if self.external
             && let Some(owner) = self.editor_owner(control)
         {
@@ -243,17 +292,32 @@ impl Collection {
             if !self.palette() {
                 tree.set_write_bindings(input, &[]);
             }
-            activation(tree, input, FocusMode::All, self.keys());
+            let chip = self.active_chip(tree);
+            let mut keys = self.keys();
+            if chip.is_some() {
+                keys |= ControlKeys::HORIZONTAL | ControlKeys::DELETE;
+            }
+            activation(tree, input, FocusMode::All, keys);
             if !tree.text_commit_is_ime(input) {
                 set_text(tree, input, self.inline_input_value.as_str());
             }
-            self.project_opener(projector, tree, control, input, INPUT, active);
+            self.project_opener(projector, tree, control, input, INPUT, chip.or(active));
             if tree.focused() == Some(input) && !tree.is_text_editing(input) {
                 tree.set_text_editing(input, true);
             }
         }
         if let Some(trigger) = self.parts.trigger {
-            activation(tree, trigger, FocusMode::All, self.navigation_keys());
+            let mode = if self.multi_combobox()
+                && self
+                    .parts
+                    .input
+                    .is_some_and(|input| within(tree, input, trigger))
+            {
+                FocusMode::Click
+            } else {
+                FocusMode::All
+            };
+            activation(tree, trigger, mode, self.navigation_keys());
             self.project_opener(
                 projector,
                 tree,
@@ -279,6 +343,8 @@ impl Collection {
             ..Default::default()
         };
         self.project_status(tree, &mut projection);
+        projection.active =
+            part == INPUT && self.multi_combobox() && self.active_chip(tree).is_some();
         projection.pseudo.set(
             P::READ_ONLY,
             part != INPUT && !self.palette() && !control.writable(),
@@ -344,7 +410,9 @@ impl Collection {
         tree.set_control_hidden(row.node, !visible);
         activation(tree, row.node, FocusMode::None, ControlKeys::empty());
         tree.set_control_pointer_focus(row.node, owner);
-        let highlighted = (!self.popup() || self.open.presented) && self.active == Some(index);
+        let highlighted = self.active_chip(tree).is_none()
+            && (!self.popup() || self.open.presented)
+            && self.active == Some(index);
         let eligibility = self.eligibility(tree, index);
         let enabled = eligibility.is_selectable();
         let selected = if self.palette() {

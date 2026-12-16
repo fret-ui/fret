@@ -149,6 +149,7 @@ impl Checker<'_> {
             }
             (_, ast) => self.expr(site, env, ast, hint)?,
         };
+        self.lint_relation_type(site, &node, n, value.ty);
         if restrict && !self.public(site, &node, &value, n, true) {
             return None;
         }

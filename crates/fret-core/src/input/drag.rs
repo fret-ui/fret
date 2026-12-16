@@ -2214,6 +2214,7 @@ impl UiTree {
                 event.phase,
                 event.point,
                 DispatchOptions {
+                    files: filters.files,
                     hit_filter: filters.hit,
                     drop_allowed: filters.drop,
                 },

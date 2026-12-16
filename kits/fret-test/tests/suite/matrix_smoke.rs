@@ -1741,7 +1741,7 @@ official::PinInput(value <=> code, length: 4) { on complete(next) => emit comple
         )
         .park_editor(
             "@fret_ui/app/src/components/pin_input.fret",
-            "text_input &pin_editor(",
+            "text_input &pin_editor(\n                w: 100%,",
         ),
         r#"
 pin_input(length: 4, pattern: "numeric") {

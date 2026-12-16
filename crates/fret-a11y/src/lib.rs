@@ -1730,7 +1730,9 @@ impl Accessibility {
                     }
                 } else {
                     let range = tree.selected_range_utf16(id)?;
-                    let replacement = text::pin_replacement(tree, id, &value);
+                    let (replacement, selection) = text::pin_replacement(tree, id, &value);
+                    let range = selection
+                        .map_or(range, |[start, end]| fret_core::Utf16Range::new(start, end));
                     if !value.is_empty() && replacement.is_empty() {
                         return Some(ActionResult::Handled);
                     }
@@ -2065,10 +2067,13 @@ fn role(semantic: &SemanticsNode, editable: bool) -> Role {
         R::Auto | R::Box if semantic.flags.contains(F::MODAL) => Role::Dialog,
         R::Auto | R::Box => Role::GenericContainer,
         R::Text => Role::Label,
-        R::TextInput | R::MultilineTextInput if semantic.flags.contains(F::SECRET) => {
+        R::TextInput | R::SearchBox | R::MultilineTextInput
+            if semantic.flags.contains(F::SECRET) =>
+        {
             Role::PasswordInput
         }
         R::TextInput => Role::TextInput,
+        R::SearchBox => Role::SearchInput,
         R::MultilineTextInput => Role::MultilineTextInput,
         R::Button => Role::Button,
         R::Image => Role::Image,
@@ -2215,6 +2220,7 @@ fn project_node(tree: &UiTree, id: NodeId, semantic: &SemanticsNode) -> Node {
                         role,
                         Role::Label
                             | Role::TextInput
+                            | Role::SearchInput
                             | Role::MultilineTextInput
                             | Role::PasswordInput
                     )

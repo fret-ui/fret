@@ -533,6 +533,21 @@ impl BaseRuntime {
             && (!collection.multiple || cursor.is_some())
             && !query_changed
             && !collection.has_active_ime(tree);
+        if collection.multi_combobox()
+            && cursor.is_some()
+            && !query_changed
+            && !collection.has_active_ime(tree)
+        {
+            // Keep the accepted option as the accessible active descendant while
+            // restoring the unfiltered list for the next query.
+            collection.inline_input_value = SmolStr::default();
+            collection.filter_query = SmolStr::default();
+            collection.filter_options();
+            collection.querying = false;
+            collection.editor_edited = false;
+            collection.last_announced_filter = None;
+            collection.parts.chip_cursor = None;
+        }
         if let Some((_, cursor)) = cursor {
             collection.selection.set_cursor(key.seat, cursor);
         }
@@ -547,7 +562,7 @@ impl BaseRuntime {
             collection.free_text = free_text
                 .filter(|text| control.value_state.accepted.as_str() == Some(text.as_str()));
         }
-        collection.sync_selection(&control.value_state.accepted);
+        collection.sync_selection(tree, &control.value_state.accepted);
         if close {
             self.close_collection(
                 tree,

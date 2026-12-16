@@ -5,7 +5,7 @@ import { AppDensityTokens } from "../themes/comfortable.fret"
 
 import { Icons } from "@fret_ui/icons"
 
-import { AppTextSkin, FocusSkin } from "./button.fret"
+import { AppTextSkin, FocusOutlineSkin } from "./button.fret"
 
 export(package) skin EditorInk {
     color: $AppTokens.text.primary
@@ -76,7 +76,7 @@ export component Field(
         required: required,
         required_message: required_message,
         error: error,
-        labelled_by: &field_label,
+        labelled_by: label != "" ? &field_label : null,
         described_by: description != "" ? &field_hint : (error != "" ? &field_error_text : null),
         aria_errormessage: error != "" ? &field_error_text : null,
         aria_invalid: error != "",
@@ -152,16 +152,26 @@ export component InputGroup(
         align_y: .center,
         ...root,
         aria_invalid: invalid,
-    ) as export part frame: Skin<Paint, Typography> @visual_from(&group_content, .focused) {
-        row &group_content(w: 1fr, align_y: .center, gap: $AppTokens.space.sm) {
+    )
+        as export part frame: Skin<Paint, Typography>
+        @visual_from(&group_content, .focused, .invalid, .readonly, .disabled) {
+        row &group_content(
+            overflow: .clip,
+            w: 1fr,
+            aria_invalid: invalid,
+            align_y: .center,
+            gap: $AppTokens.space.sm,
+        ) {
             slot prefix {
                 if prefix_text != "" {
                     text(
                         prefix_text,
-                        overflow: .clip,
+                        truncate: true,
                         color: $AppTokens.text.secondary,
                         selectable: false,
-                    ) @visual_from(&input_group, .disabled) {
+                    ) @visual_from(&group_content, .invalid, .readonly, .disabled) {
+                        when .readonly { color: $AppTokens.text.muted }
+                        when .invalid { color: $AppTokens.status.danger_ink }
                         when .disabled { color: $AppTokens.text.disabled }
                     }
                 }
@@ -171,10 +181,12 @@ export component InputGroup(
                 if suffix_text != "" {
                     text(
                         suffix_text,
-                        overflow: .clip,
+                        truncate: true,
                         color: $AppTokens.text.secondary,
                         selectable: false,
-                    ) @visual_from(&input_group, .disabled) {
+                    ) @visual_from(&group_content, .invalid, .readonly, .disabled) {
+                        when .readonly { color: $AppTokens.text.muted }
+                        when .invalid { color: $AppTokens.status.danger_ink }
                         when .disabled { color: $AppTokens.text.disabled }
                     }
                 }
@@ -250,6 +262,7 @@ component NumberEditor(
     label: String,
     invalid: Bool,
     disabled: Bool,
+    read_only: Bool,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::DragNumber {
     row &number(
@@ -268,6 +281,7 @@ component NumberEditor(
         unit: unit,
         precision: precision,
         allow_empty: allow_empty,
+        read_only: read_only,
         disabled: disabled,
     ) @visual_from(&editor, .focused, .readonly) {
         slot prefix
@@ -309,7 +323,7 @@ component NumberEditor(
 }
 
 skin NumberStepSkin {
-    ...FocusSkin
+    ...FocusOutlineSkin
     w: 24dp
     h: 24dp
     align_x: .center
@@ -330,6 +344,9 @@ export component NumberField(
     description: String = "",
     error: String = "",
     disabled: Bool = false,
+    required: Bool = false,
+    required_message: String = "",
+    read_only: Bool = false,
     inout value: Number? = null,
     min: Number = 0,
     max: Number = 100,
@@ -340,6 +357,8 @@ export component NumberField(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     Field &number_field(
+        required: required,
+        required_message: required_message,
         label: label,
         description: description,
         error: error,
@@ -348,6 +367,7 @@ export component NumberField(
     ) {
         fill(invalid) {
             NumberEditor(
+                read_only: read_only,
                 value <=>? value,
                 min: min,
                 max: max,

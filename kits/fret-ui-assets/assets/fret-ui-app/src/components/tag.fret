@@ -1,12 +1,25 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
+export(package) skin TagBorder(high_contrast: Bool) {
+    let contrast = high_contrast || $AppTokens.border.strong == $AppTokens.text.primary
+    border: { width: 1px, color: $AppTokens.border.subtle }
+    when contrast { border_color: $AppTokens.border.strong }
+    when .disabled {
+        color: $AppTokens.text.disabled
+        when contrast { border_style: .dashed }
+    }
+}
+
 export component Tag(
+    disabled: Bool = false,
     label: String = "Tag",
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     row(
-        w: .fit,
+        w: clamp(0dp, .fit, 100%),
+        skin: TagBorder(high_contrast: $env.prefers_high_contrast),
+        disabled: disabled,
         align_y: .center,
         gap: $AppTokens.space.xs,
         pad_x: $AppTokens.space.sm,
@@ -19,6 +32,6 @@ export component Tag(
         ...root,
     ) as export part root: Skin<Paint, Typography> {
         slot prefix
-        text(label, selectable: false) as export part label: Skin<Paint, Typography>
+        text(label, truncate: true, selectable: false) as export part label: Skin<Paint, Typography>
     }
 }

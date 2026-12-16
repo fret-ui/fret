@@ -12,6 +12,8 @@ pub(super) struct CollectionParts {
     pub(super) value_label: Option<NodeId>,
     pub(super) close: Option<NodeId>,
     pub(super) authored_chips: bool,
+    pub(super) chips: FxHashMap<RowKey, NodeId>,
+    pub(super) chip_cursor: Option<(SeatId, RowKey)>,
     pub(super) labels: FxHashMap<NodeId, NodeId>,
 }
 
@@ -98,7 +100,11 @@ impl BaseRuntime {
             return;
         };
         let mut parts = CollectionParts {
-            authored_chips: mount.wrapped_controller(control.root).is_some(),
+            authored_chips: control
+                .parts
+                .iter()
+                .any(|part| matches!(part.owner.part, CHIP | CHIP_REMOVE)),
+            chip_cursor: collection.parts.chip_cursor.take(),
             ..Default::default()
         };
         for binding in &control.parts {
@@ -114,6 +120,8 @@ impl BaseRuntime {
             };
             slot.get_or_insert(binding.node);
         }
+        parts.chips = std::mem::take(&mut collection.parts.chips);
+        parts.chips.clear();
         parts.labels = std::mem::take(&mut collection.parts.labels);
         parts.index_labels(tree, control.parts.iter().map(|p| (p.node, p.owner.part)));
         collection.parts = parts;
@@ -146,6 +154,14 @@ impl BaseRuntime {
                     })
                     .as_ref()
                     .and_then(RowKey::from_value);
+                // Prefer the chip itself, including when its remove affordance is hidden.
+                if let Some(key) = &key {
+                    if binding.owner.part == CHIP {
+                        collection.parts.chips.insert(key.clone(), node);
+                    } else {
+                        collection.parts.chips.entry(key.clone()).or_insert(node);
+                    }
+                }
                 if collection.chip_keys.get(&node) == key.as_ref() {
                     continue;
                 }
@@ -159,6 +175,7 @@ impl BaseRuntime {
                 }
             }
         }
+        collection.repair_chip_cursor(tree);
         if let Some((port, writer)) = open_port {
             // Optional two-way bindings can have a destination before their first value.
             if matches!(port, ValuePort::TwoWay { .. }) && collection.authored_open.is_none() {
@@ -521,7 +538,7 @@ impl BaseRuntime {
             .as_ref()
             .is_none_or(|old| !same_selection(old, &control.value_state.accepted))
         {
-            collection.sync_selection(&control.value_state.accepted);
+            collection.sync_selection(tree, &control.value_state.accepted);
         }
         if !collection.palette() && !collection.querying && !collection.has_active_ime(tree) {
             collection.inline_input_value = if collection.editable()

@@ -597,3 +597,24 @@ fn toast_enter_and_confirm_do_not_close_a_just_promoted_toast() {
         assert_eq!(toast_ids(&scene), [next]);
     }
 }
+
+#[test]
+fn pin_overwrites_caret_and_replaces_partial_or_full_codes() {
+    let mut scene = pin_form(false, false);
+    focus(&mut scene, "editor");
+    let node = scene.node("editor");
+    for (text, expected) in [
+        ("１３８", "138"),
+        ("654-321", "654321"),
+        ("123456", "123456"),
+        ("9", "123459"),
+    ] {
+        scene.send(InputEvent::TextCommit(text.into()));
+        assert_eq!(scene.tree.text_edit(node).unwrap().draft(), expected);
+    }
+    assert!(scene.tree.set_text_selection_utf16(node, [2, 2]));
+    scene.send(InputEvent::TextCommit("8".into()));
+    let edit = scene.tree.text_edit(node).unwrap();
+    assert_eq!(edit.draft(), "128459");
+    assert_eq!(edit.caret_utf16(), 3);
+}

@@ -67,7 +67,7 @@ export component Scene() {
             }
         }
         row(w: 100%, gap: 12dp) {
-            Tabs(w: 360dp, orientation: "vertical", items: [
+            Tabs(w: 360dp, orientation: .Vertical, items: [
                 { id: 1u64, label: "Tab 1" }, { id: 2u64, label: "Tab 2" },
                 { id: 3u64, label: "Tab 3" }, { id: 4u64, label: "Tab 4" },
                 { id: 5u64, label: "Tab 5" }, { id: 6u64, label: "Tab 6" },
@@ -106,12 +106,12 @@ export component Scene() {
 
 #[test]
 fn scroll_area_keeps_horizontal_and_two_axis_overflow() {
-    for orientation in ["horizontal", "both"] {
+    for orientation in ["Horizontal", "Both"] {
         let source = format!(
             r#"@fret(1)
 import {{ ScrollArea }} from "@fret_ui/app"
 export component Scene() {{
-    ScrollArea(w: 144dp, h: 80dp, orientation: "{orientation}") {{
+    ScrollArea(w: 144dp, h: 80dp, orientation: .{orientation}) {{
         row(w: 160dp, h: 48dp) {{ text("First") }}
         row(w: 280dp, h: 72dp) {{ text("Last", w: 100%, text_align: .end) }}
     }}
@@ -124,7 +124,7 @@ export component Scene() {{
         let range = ui.tree.scroll_limit(viewport);
         assert_eq!(ui.tree.style(content).unwrap().w, Some(AxisSizing::Fit));
         assert!(range[0] > 100.0, "{orientation}: {range:?}");
-        if orientation == "both" {
+        if orientation == "Both" {
             let last = find_plain_text(&ui.tree, "Last").unwrap();
             assert_reaches_scroll_end(&mut ui, viewport, last, 1);
         }
@@ -295,7 +295,10 @@ export component Scene() {
         let bounds = ui.tree.bounds(node).unwrap();
         let content = ui.tree.content_bounds(node).unwrap();
         let metrics = text.full_text_metrics(&ui.tree, node).unwrap();
-        assert!(bounds.x >= right - 0.5 && bounds.x + bounds.width <= 286.0);
+        assert!(
+            bounds.x >= right - 0.5 && bounds.x + bounds.width <= 286.0,
+            "{label} {bounds:?} {right}"
+        );
         assert!(metrics.size[0] <= content.width + 0.5 && metrics.size[1] <= content.height + 0.5);
         right = bounds.x + bounds.width;
     }
@@ -466,7 +469,8 @@ export component Scene() {
         assert!(bounds.y >= frame_bounds.y - 0.5);
         assert!(bounds.y + bounds.height <= frame_bounds.y + frame_bounds.height + 0.5);
         let close = ui.tree.bounds(close).unwrap();
-        assert_eq!([close.width, close.height], [20.0, 20.0]);
+        assert_eq!([close.width, close.height], [32.0, 32.0]);
+        assert!(close.x + close.width <= bounds.x + bounds.width + 0.5);
     }
     capture_fixture(&mut ui, "d2-tag-input-2x.png");
 }

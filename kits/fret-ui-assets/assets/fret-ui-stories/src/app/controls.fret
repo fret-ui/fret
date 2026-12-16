@@ -30,7 +30,9 @@ export component Story() {
         text_style: $app::AppTokens.font.body,
     ) {
         app::Input(label: "Project name", value <=> name)
-        app::InputGroup(prefix_text: "Workspace")
+        app::InputGroup(prefix_text: "Workspace") {
+            text_input(w: 1fr, a11y_label: "Workspace name", placeholder: "Project name")
+        }
         app::Autocomplete(items: choices, value <=> workspace, label: "Workspace")
         app::CheckboxGroup(items: choices, selected <=> checked)
         app::RangeSlider(value <=> range)

@@ -4529,11 +4529,11 @@ mod tests {
     fn workspace_export_filter_can_be_seen_and_cleared_in_collections() -> Result<()> {
         let (mut gallery, [(id, mut ui), _, _]) = HeadlessGallery::new()?;
         step_headless(&mut gallery, id, &mut ui, SCREEN)?;
-        let search = verification::by_role_label(&ui, SemanticsRole::TextInput, "Find exports")?;
+        let search = verification::by_role_label(&ui, SemanticsRole::SearchBox, "Find exports")?;
         replace_text(&mut gallery, id, &mut ui, search, "png")?;
         step_headless(&mut gallery, id, &mut ui, SCREEN)?;
         select_page(&mut gallery, &mut ui, SCREEN, "Collections")?;
-        let search = verification::by_role_label(&ui, SemanticsRole::TextInput, "Find exports")?;
+        let search = verification::by_role_label(&ui, SemanticsRole::SearchBox, "Find exports")?;
         assert_eq!(ui.tree.text_edit(search).unwrap().draft(), "png");
         verification::text_node(&ui, "Review.png")?;
         assert!(verification::text_node(&ui, "Draft.jpeg").is_err());

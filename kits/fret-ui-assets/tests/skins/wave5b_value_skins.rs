@@ -280,7 +280,7 @@ Toggle(label: "Checked toggle", checked: true)
 Toggle(label: "Unchecked toggle", checked: false)
 SegmentedControl(
     selected <=> segment,
-    activation: "manual",
+    activation: .Manual,
     items: [
                 { id: 1u64, label: "Selected segment" },
                 { id: 2u64, label: "Unselected segment" },

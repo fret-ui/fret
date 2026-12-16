@@ -53,14 +53,19 @@ export component EmptyState(
             col(
                 w: 100%,
                 role: .status,
-                a11y_label: title,
+                labelled_by: &status_title,
+                described_by: description != "" ? &status_description : null,
                 align_x: .center,
                 gap: $AppTokens.space.xs,
             ) {
-                text(title, font_weight: 600, color: $AppTokens.text.primary, selectable: false)
-                    as export part title: Skin<Paint, Typography>
+                text &status_title(
+                    title,
+                    font_weight: 600,
+                    color: $AppTokens.text.primary,
+                    selectable: false,
+                ) as export part title: Skin<Paint, Typography>
                 if description != "" {
-                    text(
+                    text &status_description(
                         description,
                         color: $AppTokens.text.secondary,
                         text_align: .center,

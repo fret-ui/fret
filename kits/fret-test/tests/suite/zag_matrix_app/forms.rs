@@ -578,7 +578,7 @@ fn masked_pin_rtl_slot_clicks_and_delayed_receipt_keep_the_code_private() {
     let first = ui.tree.visual_bounds(slots[0]).unwrap();
     for (slot, point, caret) in [
         (slots[0], [first.x + 1.0, first.y + first.height * 0.5], 0),
-        (slots[5], center(&ui, slots[5]), 6),
+        (slots[5], center(&ui, slots[5]), 5),
     ] {
         for phase in [
             PointerPhase::Down(PointerButton::Primary),
@@ -620,7 +620,8 @@ export component Main() {
 "#,
         &[("query", "png".into())],
     );
-    let editor = one(&ui, Finder::Role(SemanticsRole::TextInput));
+    let editor = one(&ui, Finder::Role(SemanticsRole::SearchBox));
+    assert_eq!(Projection::new(&ui).node(editor).role(), Role::SearchInput);
     super::focus(&mut ui, editor);
     let key = KeyStroke::logical(KeyCode::End, Default::default());
     ui.dispatch(InputEvent::KeyDown {
@@ -817,4 +818,471 @@ export component Main() {
     }
     assert_eq!(ui.tree.text_edit(area).unwrap().draft(), draft);
     assert!(ui.take_output().actions.is_empty());
+}
+
+#[test]
+fn secret_pin_has_constant_slots_and_only_a_payload_free_completion() {
+    let mut ui = mount(
+        r#"@fret(1)
+import { SecretPinInput } from "@fret_ui/app"
+action complete() = "pin.complete"
+export component Main() {
+    state code: Secret<String> = ""
+    SecretPinInput(value <=> code, length: 6) { on complete => emit complete() }
+}
+"#,
+        &[],
+    );
+    let editor = part(&ui, "pin_input", "input");
+    focus(&mut ui, editor);
+    let slots = parts(control(&ui, "pin_input"), "slot").collect::<Vec<_>>();
+    assert_eq!(slots.len(), 6);
+    let geometry = slots
+        .iter()
+        .map(|&node| ui.tree.bounds(node))
+        .collect::<Vec<_>>();
+    for (piece, expected) in [("824", "824"), ("691", "824691")] {
+        paste(&mut ui, editor, piece);
+        assert_eq!(ui.tree.text_edit(editor).unwrap().draft(), expected);
+        assert_masked_without_trace(&ui, editor, expected);
+        let path = ui.tree.secret_change_path(editor).unwrap();
+        assert_eq!(ui.store.secret_str(path), Some(expected));
+        assert_eq!(
+            ui.mounted()
+                .unwrap()
+                .write_binding(editor, "value")
+                .unwrap()
+                .path,
+            path
+        );
+        assert_eq!(
+            Projection::new(&ui).node(editor).role(),
+            Role::PasswordInput
+        );
+        for (i, &slot) in slots.iter().enumerate() {
+            assert_eq!(ui.tree.bounds(slot), geometry[i]);
+            for attr in ["data-active", "data-caret", "data-filled"] {
+                assert_eq!(ui.tree.state_attr(slot, attr), None);
+            }
+            assert!(ui.tree.children(slot).iter().any(|&node| matches!(ui.tree.text_content(node),Some(fret_core::text::TextContent::Plain(text)) if text=="•")));
+        }
+        let actions = ui.take_output().actions;
+        if expected.len() == 6 {
+            let pin = control(&ui, "pin_input").node();
+            let provenance = ui
+                .with_mount(|tree, store, _, mount| {
+                    mount.grant_editor_submit(
+                        tree,
+                        store,
+                        (pin, fret_core::EventKind::named("complete")),
+                        (editor, path),
+                        "pin.complete",
+                    )
+                })
+                .unwrap()
+                .unwrap()
+                .editor_provenance()
+                .unwrap();
+            assert_eq!(provenance.editor.node, editor);
+            assert_eq!(
+                provenance.draft_revision,
+                ui.tree.text_edit(editor).unwrap().content_revision()
+            );
+            assert_eq!(Some(provenance.path_revision), ui.store.revision(path));
+            assert!(
+                matches!(actions.as_slice(),[UiAction::Trigger {action,payload:None,..}] if ui.store.action_interner().resolve(*action)==Some("pin.complete"))
+            );
+        } else {
+            assert!(actions.is_empty());
+        }
+    }
+}
+
+#[test]
+fn form_forwards_scoped_label_without_an_empty_label_part() {
+    let ui = mount(
+        r#"@fret(1)
+import { Form } from "@fret_ui/app"
+export component Main() {
+    col { text &heading("Preferences",key: "heading"); Form(show_label: false, labelled_by: &heading) { text("Body") } }
+}
+"#,
+        &[],
+    );
+    let form = control(&ui, "form");
+    assert_eq!(
+        ui.tree.semantic_node(form.node()).unwrap().labelled_by,
+        Some(node(&ui, "heading"))
+    );
+    assert_eq!(parts(form, "label").count(), 0);
+}
+
+#[test]
+fn scrolled_pin_click_uses_surface_coordinates() {
+    let mut ui = mount(
+        r#"@fret(1)
+import { PinInput } from "@fret_ui/app"
+export component Main() {
+    state code: String = "123456"
+    scroll_view(key: "scroll", w: 380px, h: 180px, axis: .y) {
+        col(w: 100%, h: .fit) { frame(h: 120px); PinInput(value <=> code); frame(h: 200px) }
+    }
+}"#,
+        &[],
+    );
+    let scroll = node(&ui, "scroll");
+    assert!(ui.tree.set_scroll_offset(scroll, [0.0, 100.0]));
+    frame(&mut ui);
+    let slot = parts(control(&ui, "pin_input"), "slot").nth(2).unwrap();
+    let point = center(&ui, slot);
+    assert!(!ui.tree.bounds(slot).unwrap().contains(point[0], point[1]));
+    for phase in [
+        PointerPhase::Down(PointerButton::Primary),
+        PointerPhase::Up(PointerButton::Primary),
+    ] {
+        ui.dispatch(phase.at(PointerId::Mouse, point));
+    }
+    frame(&mut ui);
+    assert_eq!(
+        ui.tree
+            .text_edit(part(&ui, "pin_input", "input"))
+            .unwrap()
+            .caret(),
+        2
+    );
+}
+
+#[test]
+fn search_enter_reaches_only_a_subscribed_submit_handler_or_the_form() {
+    for (subscribed, field) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (start, end) = if field {
+            ("Field(label: \"Lookup\") {", "}")
+        } else {
+            ("", "")
+        };
+        let listener = if subscribed {
+            "{ on submit => emit search() }"
+        } else {
+            ""
+        };
+        let mut ui = mount(
+            &format!(
+                r#"@fret(1)
+import {{ Form, Field, SearchInput }} from "@fret_ui/app"
+action save() = "save"
+action search() = "search"
+export component Main() {{
+    Form(show_submit: true) {{
+        on submit => emit save()
+        {start} SearchInput() {listener} {end}
+    }}
+}}"#
+            ),
+            &[],
+        );
+        let editor = node(&ui, "search_input");
+        focus(&mut ui, editor);
+        press(&mut ui, KeyCode::Enter);
+        let actions = ui.take_output().actions;
+        let expected = if subscribed { "search" } else { "save" };
+        assert!(
+            matches!(actions.as_slice(), [UiAction::Trigger {action,..}] if ui.store.action_interner().resolve(*action) == Some(expected)),
+            "{expected} {actions:?}"
+        );
+    }
+}
+
+#[test]
+fn tag_form_validates_the_selection_and_focuses_the_combobox_editor() {
+    let mut ui = mount(
+        r#"@fret(1)
+import { Form, TagInput } from "@fret_ui/app"
+extern tags: List<RowKey>
+extern issue: String
+action save() = "save"
+export component Main() {
+    Form(show_submit: true) {
+        on submit => emit save()
+        TagInput(value <=> tags, error: issue, required: true, items: [{id: 1u64, label: "Design"}])
+    }
+}"#,
+        &[("tags", UiValue::List([].into())), ("issue", "".into())],
+    );
+    let editor = part(&ui, "combobox", "input");
+    for issue in ["", "Already used"] {
+        if !issue.is_empty() {
+            set(&mut ui, "tags", UiValue::List([UiValue::U64(1)].into()));
+            set(&mut ui, "issue", issue);
+        }
+        click_submit(&mut ui);
+        assert_eq!(ui.tree.focused(), Some(editor));
+        assert!(ui.take_output().actions.is_empty());
+        assert_eq!(
+            ui.tree
+                .state_attr(control(&ui, "field").node(), "data-invalid"),
+            Some("true")
+        );
+    }
+    set(&mut ui, "issue", "");
+    click_submit(&mut ui);
+    assert!(
+        matches!(ui.take_output().actions.as_slice(), [UiAction::Trigger {action,..}] if ui.store.action_interner().resolve(*action)==Some("save"))
+    );
+}
+
+#[test]
+fn form_uses_only_nonempty_fallback_labels_and_declarative_reset() {
+    for (label, external) in [
+        ("", false),
+        ("fill label { text(\"Options\") }", false),
+        ("fill label { text(\"Options\") }", true),
+    ] {
+        let relation = if external { "labelled_by: &title," } else { "" };
+        let mut ui = mount(
+            &format!(
+                r#"@fret(1)
+import {{ Form, Input }} from "@fret_ui/app"
+action reset_done() = "reset.done"
+export component Main() {{
+    state title_value: String = "Draft"
+    col {{
+        text &title("Settings", key: "title")
+        Form({relation} show_reset: true) {{
+            on reset => emit reset_done()
+            {label}
+            Input(value <=> title_value)
+        }}
+    }}
+}}"#
+            ),
+            &[],
+        );
+        let form = control(&ui, "form");
+        let expected = if external {
+            Some(node(&ui, "title"))
+        } else if label.is_empty() {
+            None
+        } else {
+            Some(part(&ui, "form", "label"))
+        };
+        assert_eq!(
+            ui.tree.semantic_node(form.node()).unwrap().labelled_by,
+            expected
+        );
+        let editor = one(&ui, Finder::Role(SemanticsRole::TextInput));
+        focus(&mut ui, editor);
+        ui.dispatch(InputEvent::TextCommit("!".into()));
+        frame(&mut ui);
+        assert_ne!(ui.tree.text_edit(editor).unwrap().draft(), "Draft");
+        let reset = part(&ui, "form", "reset");
+        Projection::new(&ui).invoke(&mut ui, reset);
+        frame(&mut ui);
+        assert_eq!(ui.tree.text_edit(editor).unwrap().draft(), "Draft");
+        assert!(
+            matches!(ui.take_output().actions.as_slice(), [UiAction::Trigger {action,..}] if ui.store.action_interner().resolve(*action)==Some("reset.done"))
+        );
+    }
+}
+
+#[test]
+fn declarative_reset_preserves_secret_editors_and_proposes_controlled_initial_values() {
+    let mut ui = mount(
+        r#"@fret(1)
+import { Form, SecretPinInput } from "@fret_ui/app"
+extern amount: Number
+action reset_done() = "reset.done"
+export component Main() {
+    state code: Secret<String> = ""
+    Form(show_reset: true) {
+        on reset => emit reset_done()
+        field() {
+            frame() as part input {
+                drag_number(value <=> amount, min: 0, max: 10) {
+                    text_input(key: "amount-editor", w: 120px, h: 24px) as part input
+                }
+            }
+        }
+        SecretPinInput(value <=> code)
+    }
+}"#,
+        &[("amount", 2.0.into())],
+    );
+    let secret = part(&ui, "pin_input", "input");
+    focus(&mut ui, secret);
+    paste(&mut ui, secret, "824");
+    let path = ui.tree.secret_change_path(secret).unwrap();
+    assert_eq!(ui.store.secret_str(path), Some("824"));
+    set(&mut ui, "amount", 7.0);
+    assert_eq!(
+        control(&ui, "drag_number").accepted_value().as_f64(),
+        Some(7.0)
+    );
+    let reset = part(&ui, "form", "reset");
+    Projection::new(&ui).invoke(&mut ui, reset);
+    frame(&mut ui);
+    let actions = ui.take_output().actions;
+    let [
+        UiAction::SetPath {
+            mode: fret_core::EditMode::Absolute(UiValue::F64(7.0)),
+            phase: fret_core::EditPhase::Begin,
+            tx: begin,
+            ..
+        },
+        proposal @ UiAction::SetPath {
+            mode: fret_core::EditMode::Absolute(UiValue::F64(2.0)),
+            phase: fret_core::EditPhase::Commit,
+            tx: commit,
+            ..
+        },
+        UiAction::Trigger {
+            action,
+            payload: None,
+            ..
+        },
+    ] = actions.as_slice()
+    else {
+        panic!("expected a controlled reset transaction followed by the reset event");
+    };
+    assert_eq!(begin, commit);
+    assert_eq!(
+        ui.store.action_interner().resolve(*action),
+        Some("reset.done")
+    );
+    accept(&mut ui, proposal, 2.0.into());
+    frame(&mut ui);
+    assert_eq!(
+        control(&ui, "drag_number").accepted_value().as_f64(),
+        Some(2.0)
+    );
+    assert_eq!(ui.store.secret_str(path), Some("824"));
+    assert_eq!(ui.tree.text_edit(secret).unwrap().draft(), "824");
+    assert_masked_without_trace(&ui, secret, "824");
+}
+
+const TAG_EDITOR: &str = r#"@fret(1)
+import { TagInput } from "@fret_ui/app"
+extern mounted: Bool
+extern rtl: Bool
+export component Main() {
+    state tags: List<RowKey> = [1u64]
+    col(w: 100%, h: 100%, direction: rtl ? .rtl : .ltr) {
+        TagInput(value <=> tags, items: mounted ? [{id: 1u64, label: "Aster"}, {id: 2u64, label: "Birch"}] : [{id: 2u64, label: "Birch"}])
+    }
+}"#;
+
+fn tag_editor(rtl: bool) -> (FretTester, NodeId, NodeId) {
+    let mut ui = mount(TAG_EDITOR, &[("mounted", true.into()), ("rtl", rtl.into())]);
+    let editor = part(&ui, "combobox", "input");
+    let chip = part(&ui, "combobox", "chip");
+    focus(&mut ui, editor);
+    (ui, editor, chip)
+}
+
+#[test]
+fn tag_input_chip_yields_to_text_paste_and_ime_without_replacing_the_draft() {
+    for method in ["text", "paste", "ime"] {
+        let (mut ui, editor, chip) = tag_editor(false);
+        press(&mut ui, KeyCode::Arrow(NavDirection::Left));
+        assert_eq!(ui.tree.state_attr(chip, "data-active"), Some("true"));
+        if method == "ime" {
+            ui.dispatch(InputEvent::ImePreedit {
+                text: "ab".into(),
+                selection_utf16: None,
+            });
+            frame(&mut ui);
+            assert_eq!(ui.tree.state_attr(chip, "data-active"), None);
+            assert!(ui.tree.text_commit_is_ime(editor));
+        }
+        if method == "paste" {
+            paste(&mut ui, editor, "abc");
+        } else {
+            ui.dispatch(InputEvent::TextCommit("abc".into()));
+        }
+        frame(&mut ui);
+        assert_eq!(
+            ui.tree.text_edit(editor).unwrap().draft(),
+            "abc",
+            "{method}"
+        );
+        assert_eq!(ui.tree.state_attr(chip, "data-active"), None);
+        assert_ne!(
+            ui.tree.semantic_node(editor).unwrap().active_descendant,
+            Some(chip)
+        );
+        let stroke = KeyStroke::logical(
+            KeyCode::Character("z".into()),
+            ui.tree.shortcut_platform().primary_modifiers(),
+        );
+        ui.dispatch(InputEvent::KeyDown {
+            stroke,
+            repeat: false,
+        });
+        frame(&mut ui);
+        assert_eq!(ui.tree.text_edit(editor).unwrap().draft(), "");
+    }
+}
+
+#[test]
+fn tag_input_arrow_movement_cannot_also_enter_a_chip() {
+    let (mut ui, editor, chip) = tag_editor(false);
+    ui.dispatch(InputEvent::TextCommit("a".into()));
+    frame(&mut ui);
+    assert_eq!(ui.tree.text_edit(editor).unwrap().caret(), 1);
+    press(&mut ui, KeyCode::Arrow(NavDirection::Left));
+    assert_eq!(ui.tree.text_edit(editor).unwrap().caret(), 0);
+    assert_eq!(ui.tree.state_attr(chip, "data-active"), None);
+    press(&mut ui, KeyCode::Delete);
+    assert_eq!(ui.tree.text_edit(editor).unwrap().draft(), "");
+    assert_eq!(part(&ui, "combobox", "chip"), chip);
+}
+
+#[test]
+fn tag_input_chip_owns_enter_and_relinquishes_popup_highlight_in_both_directions() {
+    for rtl in [false, true] {
+        let (mut ui, editor, chip) = tag_editor(rtl);
+        let (back, forward) = if rtl {
+            (NavDirection::Right, NavDirection::Left)
+        } else {
+            (NavDirection::Left, NavDirection::Right)
+        };
+        press(&mut ui, KeyCode::Arrow(NavDirection::Down));
+        let birch = one(
+            &ui,
+            Finder::Role(SemanticsRole::Option).and(Finder::Label("Birch")),
+        );
+        if ui.tree.semantic_node(editor).unwrap().active_descendant != Some(birch) {
+            press(&mut ui, KeyCode::Arrow(NavDirection::Down));
+        }
+        assert_eq!(ui.tree.state_attr(birch, "data-active"), Some("true"));
+        press(&mut ui, KeyCode::Arrow(back));
+        assert_eq!(
+            ui.tree.semantic_node(editor).unwrap().active_descendant,
+            Some(chip)
+        );
+        assert_ne!(ui.tree.state_attr(birch, "data-active"), Some("true"));
+        press(&mut ui, KeyCode::Enter);
+        assert_eq!(part(&ui, "combobox", "chip"), chip);
+        assert_eq!(parts(control(&ui, "combobox"), "chip").count(), 1);
+        press(&mut ui, KeyCode::Arrow(forward));
+        assert_eq!(
+            ui.tree.semantic_node(editor).unwrap().active_descendant,
+            Some(birch)
+        );
+        assert_eq!(ui.tree.state_attr(birch, "data-active"), Some("true"));
+        press(&mut ui, KeyCode::Arrow(back));
+        assert_eq!(
+            ui.tree.semantic_node(editor).unwrap().active_descendant,
+            Some(chip)
+        );
+        set(&mut ui, "mounted", false);
+        assert_eq!(parts(control(&ui, "combobox"), "chip").count(), 0);
+        set(&mut ui, "mounted", true);
+        let chip = part(&ui, "combobox", "chip");
+        assert_eq!(ui.tree.focused(), Some(editor));
+        assert_ne!(
+            ui.tree.semantic_node(editor).unwrap().active_descendant,
+            Some(chip)
+        );
+        assert_eq!(ui.tree.state_attr(chip, "data-active"), None);
+    }
 }

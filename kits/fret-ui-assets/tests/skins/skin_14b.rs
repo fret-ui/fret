@@ -262,7 +262,7 @@ fn pressing_a_pin_digit_places_the_highlight_on_that_digit() {
 #[test]
 fn tag_input_removes_chips_with_backspace_and_pointer() {
     let mut ui = story("@fret_ui/stories/src/app/tag_input.fret", (560.0, 420.0));
-    let editor = part(&ui, "input");
+    let editor = crate::package_fixtures::field_editor(&ui);
     let control = control_for_part(&ui, editor);
     let design = Finder::Label("Remove Design").and(Finder::Role(SemanticsRole::Button));
     let qa = Finder::Label("Remove QA").and(Finder::Role(SemanticsRole::Button));
@@ -296,7 +296,7 @@ fn tag_input_shows_selected_marks_and_all_story_results_at_double_text_scale() {
     viewport.root_font_size *= 2.0;
     ui.set_viewport(viewport);
     ui.tree.set_root_language(Direction::Rtl, None);
-    let editor = part(&ui, "input");
+    let editor = crate::package_fixtures::field_editor(&ui);
     focus(&mut ui, editor);
     key(&mut ui, KeyCode::Arrow(NavDirection::Down));
 

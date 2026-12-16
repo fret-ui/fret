@@ -43,6 +43,23 @@ pub(super) fn editor_provenance(
     })
 }
 
+impl DataStore {
+    /// Publishes a protected native change without routing the draft through public actions.
+    pub fn commit_secret_editor(
+        &mut self,
+        tree: &UiTree,
+        node: NodeId,
+    ) -> Option<EditorSubmitProvenance> {
+        let path = tree.secret_change_path(node)?;
+        let editor = tree.occupant_id(node)?;
+        if !is_secret_editor(tree, node) || self.privacy(path) != Some(PathPrivacy::Secret) {
+            return None;
+        }
+        let _ = self.set_secret_str(path, tree.text_edit(node)?.draft());
+        editor_provenance(tree, self, editor, path)
+    }
+}
+
 impl MountedBlueprint {
     /// Issues an explicit host authorization for a single derived public attribute.
     /// The grant follows the editor and projection target's current occupants.

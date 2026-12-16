@@ -169,6 +169,8 @@ records! {
         Main,
         /// Landmark identifying a distinct section of content.
         Region,
+        /// Single-line editor for a search query.
+        SearchBox,
     }
     #[derive(Clone, Copy, Eq, PartialEq, Hash)]
     /// Priority hint for announcing changes in a live region.
@@ -1446,6 +1448,12 @@ impl UiTree {
                 _ if click => R::Button,
                 NodeKind::Box if self.styles.flags.get(id)?.scrolls() => R::ScrollView,
                 NodeKind::Box => R::Box,
+                NodeKind::Text(_)
+                    if config
+                        .is_some_and(|config| config.ime_purpose == crate::ImePurpose::Search) =>
+                {
+                    R::SearchBox
+                }
                 NodeKind::Text(_) if input => R::TextInput,
                 NodeKind::Text(_) | NodeKind::RichText(_) => R::Text,
                 NodeKind::Icon(_) => {

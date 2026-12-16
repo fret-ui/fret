@@ -276,8 +276,12 @@ fn optional_parts_paint_when_filled_and_leave_no_empty_gap() {
         if component == "EmptyState" {
             let status = only(&ui, Finder::Role(SemanticsRole::Status));
             assert_eq!(
-                ui.tree.semantic_node(status).unwrap().label.as_deref(),
-                Some("Status")
+                ui.tree.semantic_node(status).unwrap().labelled_by,
+                Some(part(&ui, "title"))
+            );
+            assert_eq!(
+                crate::craft_harness::find_plain_text(&ui.tree, "Status"),
+                Some(part(&ui, "title"))
             );
             let button = only(&ui, Finder::Role(SemanticsRole::Button));
             assert!(

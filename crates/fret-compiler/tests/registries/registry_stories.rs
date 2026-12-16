@@ -166,8 +166,8 @@ const STORIES: [Story; 24] = [
         id: "app.pin-input",
         alias: "AppPinInput",
         title: "Verification code",
-        symbols: &["PinInput"],
-        viewport: [560, 544],
+        symbols: &["PinInput", "SecretPinInput"],
+        viewport: [560, 656],
         fixture: None,
     },
     Story {
