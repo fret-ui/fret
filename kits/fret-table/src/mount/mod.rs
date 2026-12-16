@@ -36,7 +36,7 @@ use fret_data::{
 
 use crate::{
     CellKey, ColumnKey, ColumnPin, DEFAULT_ROW_HEIGHT, RowKey, Table, TableRowKey, TableWindow,
-    VisibleColumn, VisibleRow, WindowRequest, finite, selection_op,
+    TableWindowBuffers, VisibleColumn, VisibleRow, WindowRequest, finite, selection_op,
 };
 
 const ROW_HEIGHT_PROP: &str = "row_height";
@@ -239,6 +239,12 @@ pub struct MountedTable {
     resize_targets: HashMap<NodeId, ColumnKey>,
     rows: NodePool<TableRowKey>,
     cells: NodePool<CellKey>,
+    header_scratch: headers::HeaderScratch,
+    row_bands: HashMap<TableRowKey, usize>,
+    band_order: [Vec<NodeId>; 3],
+    cell_order: [Vec<(usize, NodeId)>; 3],
+    slot_order: Vec<NodeId>,
+    existing_focus: Vec<(SeatId, OccupantId)>,
     pending_cells: Vec<(CellKey, NodeId, Option<CellKey>)>,
     bands: [Option<NodeId>; 3],
     clips: HashMap<NodeId, [Option<NodeId>; 3]>,
@@ -285,6 +291,12 @@ impl MountedTable {
             resize_targets: HashMap::new(),
             rows: NodePool::default(),
             cells: NodePool::default(),
+            header_scratch: Default::default(),
+            row_bands: HashMap::new(),
+            band_order: Default::default(),
+            cell_order: Default::default(),
+            slot_order: Vec::new(),
+            existing_focus: Vec::new(),
             pending_cells: Vec::new(),
             bands: [None; 3],
             clips: HashMap::new(),
@@ -327,13 +339,27 @@ impl MountedTable {
     /// back to the table's scroll owner and reconcile the returned window.
     pub fn window(&mut self, tree: &UiTree, request: WindowRequest<'_>) -> TableWindow {
         let explicit = self.table.scroll_was_requested(finite(request.scroll[1]));
-        self.plan_window(tree, request, explicit)
+        self.plan_window(tree, request, explicit, None)
     }
 
     /// Plans an explicit scroll, including a user gesture that resolves to the previous
     /// offset. The user scroll supersedes any pending reveal and reading-anchor compensation.
     pub fn window_at(&mut self, tree: &UiTree, request: WindowRequest<'_>) -> TableWindow {
-        self.plan_window(tree, request, true)
+        self.plan_window(tree, request, true, None)
+    }
+
+    /// Plan and reconcile in one pass, borrowing the result only from the caller's storage.
+    pub fn sync_window_into<'b>(
+        &mut self,
+        tree: &mut UiTree,
+        request: WindowRequest<'_>,
+        buffers: &'b mut TableWindowBuffers,
+        change: impl FnMut(&mut UiTree, TableNodeChange<'_>),
+    ) -> Result<&'b TableWindow, TreeError> {
+        let explicit = self.table.scroll_was_requested(finite(request.scroll[1]));
+        let window = buffers.update(|previous| self.plan_window(tree, request, explicit, previous));
+        self.reconcile_nodes(tree, window, change)?;
+        Ok(window)
     }
 
     fn plan_window(
@@ -341,6 +367,7 @@ impl MountedTable {
         tree: &UiTree,
         request: WindowRequest<'_>,
         explicit: bool,
+        previous: Option<TableWindow>,
     ) -> TableWindow {
         self.sync_direction(tree);
         let size = request
@@ -351,7 +378,7 @@ impl MountedTable {
         if explicit {
             self.focus.retain(|request| !request.key.reveal);
             self.validate_focus_requests(tree);
-            return self.table.window_at(request);
+            return self.table.plan_window(request, true, previous);
         }
         let viewport = RevealViewport {
             scroll: request.scroll.map(finite),
@@ -359,12 +386,14 @@ impl MountedTable {
             sticky_groups: request.sticky_groups,
         };
         if let Some(scroll) = self.take_scroll_offsets(Some(tree), Some(viewport)) {
-            let mut window = self.table.window_at(WindowRequest { scroll, ..request });
+            let mut window =
+                self.table
+                    .plan_window(WindowRequest { scroll, ..request }, true, previous);
             window.scroll_delta =
                 std::array::from_fn(|axis| window.scroll[axis] - viewport.scroll[axis]);
             window
         } else {
-            self.table.window(request)
+            self.table.plan_window(request, false, previous)
         }
     }
 
@@ -451,16 +480,14 @@ impl MountedTable {
         };
         self.resident_measurements = None;
         self.validate_focus_requests(tree);
-        let existing_focus: Vec<_> = self
-            .focus
-            .iter()
-            .filter_map(|request| {
-                Some((
-                    request.seat,
-                    request.key.target().occupant(&self.rows, &self.cells)?,
-                ))
-            })
-            .collect();
+        let mut existing_focus = std::mem::take(&mut self.existing_focus);
+        existing_focus.clear();
+        existing_focus.extend(self.focus.iter().filter_map(|request| {
+            Some((
+                request.seat,
+                request.key.target().occupant(&self.rows, &self.cells)?,
+            ))
+        }));
         self.park_recycled_focus(tree, window);
         let pins = self.editing_pins(tree, window, &columns);
         let slots = ResidentSlots::new(window, &columns, pins);
@@ -486,20 +513,6 @@ impl MountedTable {
         } else {
             body
         };
-        let row_bands: HashMap<_, _> = slots
-            .rows
-            .iter()
-            .map(|row| {
-                let parent = if row.sticky {
-                    sticky
-                } else if sticky_row.is_some_and(|sticky| row.index > sticky.index) {
-                    body_after
-                } else {
-                    body
-                };
-                (&row.row.key, parent)
-            })
-            .collect();
         let mut error = None;
         let cells = slots.rows.iter().flat_map(|row| {
             slots.columns(row).map(move |(key, column)| CellKey {
@@ -517,6 +530,19 @@ impl MountedTable {
             self.cell_eligibility.clear();
             self.eligibility_binding_revision = revision;
         }
+        let row_bands = &mut self.row_bands;
+        row_bands.clear();
+        let parents = [body, sticky, body_after];
+        row_bands.extend(slots.rows.iter().map(|row| {
+            let band = if row.sticky {
+                1
+            } else if sticky_row.is_some_and(|sticky| row.index > sticky.index) {
+                2
+            } else {
+                0
+            };
+            (row.row.key.clone(), band)
+        }));
         let pending = &mut self.pending_cells;
         pending.clear();
         self.cells
@@ -547,8 +573,8 @@ impl MountedTable {
                         previous,
                     } = event
                     {
-                        if let Some(&parent) = row_bands.get(key)
-                            && let Err(err) = attach(tree, parent, node)
+                        if let Some(&band) = row_bands.get(key)
+                            && let Err(err) = attach(tree, parents[band], node)
                         {
                             error = Some(err);
                         }
@@ -568,7 +594,7 @@ impl MountedTable {
             );
         }
         if error.is_none() {
-            error = self.position_nodes(tree, &slots, &row_bands, header).err();
+            error = self.position_nodes(tree, &slots, header).err();
         }
         let pending = &mut self.pending_cells;
         if error.is_none() {
@@ -690,6 +716,7 @@ impl MountedTable {
             }
         }
         self.stage_focus(tree, window, &existing_focus);
+        self.existing_focus = existing_focus;
         self.commit_ready_focus(tree, false);
         self.resident_measurements = ResidentMeasurements::for_window(window);
         Ok(())
@@ -699,7 +726,6 @@ impl MountedTable {
         &mut self,
         tree: &mut UiTree,
         slots: &ResidentSlots<'_>,
-        row_bands: &HashMap<&TableRowKey, NodeId>,
         header: f64,
     ) -> Result<(), TreeError> {
         self.clips.retain(|row, _| tree.kind(*row).is_some());
@@ -707,19 +733,21 @@ impl MountedTable {
         let width = window.viewport[0];
         let regions =
             [ColumnPin::Left, ColumnPin::None, ColumnPin::Right].map(|pin| window.column_clip(pin));
-        let mut bands = HashMap::<_, Vec<_>>::new();
-        let mut cell_order = [Vec::new(), Vec::new(), Vec::new()];
+        for band in &mut self.band_order {
+            band.clear();
+        }
         for row in slots.rows.iter() {
             let node = self.rows.get(&row.row.key).ok_or(TreeError::MissingNode)?;
-            let parent = row_bands[&row.row.key];
+            let band = self.row_bands[&row.row.key];
+            let parent = self.bands[band].ok_or(TreeError::MissingNode)?;
             let offset = if row.sticky { row.y } else { row.y - header };
             attach(tree, parent, node)?;
             position(tree, node, [0.0, offset, width, row.height])?;
-            bands.entry(parent).or_default().push(node);
+            self.band_order[band].push(node);
             if !matches!(&row.row.key, TableRowKey::Data(_)) {
                 continue;
             }
-            for order in &mut cell_order {
+            for order in &mut self.cell_order {
                 order.clear();
             }
             let clips = self.clips.entry(node).or_default();
@@ -753,7 +781,7 @@ impl MountedTable {
                 };
                 let cell = self.cells.get(&key).ok_or(TreeError::MissingNode)?;
                 attach(tree, parent, cell)?;
-                cell_order[index].push((column.index, cell));
+                self.cell_order[index].push((column.index, cell));
                 position_slot(
                     tree,
                     cell,
@@ -766,16 +794,24 @@ impl MountedTable {
                     window.measurement_revision.is_some(),
                 )?;
             }
-            for (clip, order) in clips.iter().zip(&mut cell_order) {
+            for (clip, order) in clips.iter().zip(&mut self.cell_order) {
                 if let Some(clip) = clip {
                     order.sort_unstable_by_key(|&(index, _)| index);
-                    reorder_slots(tree, *clip, order.iter().map(|&(_, node)| node).collect())?;
+                    self.slot_order.clear();
+                    self.slot_order.extend(order.iter().map(|&(_, node)| node));
+                    reorder_slots(tree, *clip, &self.slot_order)?;
                 }
             }
-            reorder_slots(tree, node, clips.iter().flatten().copied().collect())?;
+            self.slot_order.clear();
+            self.slot_order.extend(clips.iter().flatten().copied());
+            reorder_slots(tree, node, &self.slot_order)?;
         }
-        for (band, order) in bands {
-            reorder_slots(tree, band, order)?;
+        for (band, order) in self.bands.iter().zip(&self.band_order) {
+            if let Some(band) = band
+                && !order.is_empty()
+            {
+                reorder_slots(tree, *band, order)?;
+            }
         }
         Ok(())
     }
@@ -1005,10 +1041,17 @@ fn slot_target<'a, K>(targets: &'a SlotTargets<K>, tree: &UiTree, node: NodeId) 
     occupant.is_live_in(tree).then_some(key)
 }
 
-fn reorder_slots(tree: &mut UiTree, parent: NodeId, order: Vec<NodeId>) -> Result<(), TreeError> {
+fn reorder_slots(tree: &mut UiTree, parent: NodeId, order: &[NodeId]) -> Result<(), TreeError> {
     let children = tree.children(parent);
     if children.len() == order.len() {
-        return tree.reorder_children(parent, &order);
+        return tree.reorder_children(parent, order);
+    }
+    if children
+        .iter()
+        .filter(|child| order.contains(child))
+        .eq(order)
+    {
+        return Ok(());
     }
     let mut ordered_slots = order.iter().copied();
     let children: Vec<_> = children

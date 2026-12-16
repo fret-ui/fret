@@ -22,6 +22,7 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+allocation-counter.workspace = true
 fret-data = { workspace = true, features = ["source"] }
 fret-test = { workspace = true, features = ["surface-audit"] }
 fret-tooling.workspace = true

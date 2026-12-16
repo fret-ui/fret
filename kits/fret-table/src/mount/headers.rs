@@ -16,6 +16,16 @@ use crate::{ColumnKey, ColumnPin, SortDirection, TableWindow, VisibleColumn, col
 
 const RESIZE_DIVIDER_KEY: &str = "data_table_resize";
 
+#[derive(Debug, Default)]
+pub(super) struct HeaderScratch {
+    columns: Vec<NodeId>,
+    pending: Vec<NodeId>,
+    previous: HashMap<NodeId, ColumnKey>,
+    ranks: HashMap<NodeId, usize>,
+    visible: HashMap<ColumnKey, usize>,
+    ranked: Vec<(usize, usize, NodeId)>,
+}
+
 impl MountedTable {
     /// Reapplies positioned header parts after authored styles have been projected.
     /// Use the window that configured the current headers through `reconcile_nodes`.
@@ -58,12 +68,22 @@ impl MountedTable {
         let Some(root) = self.semantic_root else {
             return Ok(0);
         };
-        let mut columns = Vec::new();
+        let HeaderScratch {
+            columns,
+            pending,
+            previous,
+            ranks,
+            visible,
+            ranked,
+        } = &mut self.header_scratch;
+        columns.clear();
+        ranks.clear();
+        ranked.clear();
         let header = tree.children(root).iter().copied().find(|&node| {
             if node == self.root || !has_role(tree, node, SemanticsRole::Row) {
                 return false;
             }
-            collect_column_headers(tree, node, &mut columns);
+            collect_column_headers(tree, node, columns, pending);
             !columns.is_empty()
         });
         self.header_keys
@@ -88,33 +108,36 @@ impl MountedTable {
         let mut sem = tree.authored_semantics(root).cloned().unwrap_or_default();
         sem.size_of_set = Some(count);
         tree.node_mut(root)?.set_semantics(Some(sem))?;
-        let previous_targets = std::mem::take(&mut self.header_targets);
+        previous.clear();
+        std::mem::swap(previous, &mut self.header_targets);
         self.hidden_headers
             .extend(self.previous_hidden_headers.drain());
         std::mem::swap(&mut self.previous_hidden_headers, &mut self.hidden_headers);
         self.resize_targets.clear();
         let Some(header) = header else {
-            self.restore_header_height(tree)?;
-            for node in previous_targets.into_keys() {
+            for (node, _) in previous.drain() {
                 clear_header_activation(tree, node);
             }
             for node in self.previous_hidden_headers.drain() {
                 tree.set_control_hidden(node, false);
             }
+            self.restore_header_height(tree)?;
             return Ok(0);
         };
         let mut sem = tree.authored_semantics(header).cloned().unwrap_or_default();
         sem.position_in_set = Some(1);
         sem.size_of_set = Some(column_count);
         tree.node_mut(header)?.set_semantics(Some(sem))?;
-        let mut ranks = HashMap::new();
-        let visible: HashMap<_, _> = window_columns
-            .iter()
-            .filter(|column| column.visible)
-            .map(|column| (column.key.as_str(), column))
-            .collect();
+        visible.clear();
+        visible.extend(
+            window_columns
+                .iter()
+                .enumerate()
+                .filter(|(_, column)| column.visible)
+                .map(|(i, column)| (column.key.clone(), i)),
+        );
         let mut clip_height: f32 = 0.0;
-        for (index, column) in columns.into_iter().enumerate() {
+        for (index, column) in columns.iter().copied().enumerate() {
             let key = self
                 .header_keys
                 .get(&column)
@@ -138,7 +161,10 @@ impl MountedTable {
                 {
                     clip_height = clip_height.max(height);
                 }
-                let geometry = key.as_ref().and_then(|key| visible.get(key.as_str()));
+                let geometry = key
+                    .as_ref()
+                    .and_then(|k| visible.get(k))
+                    .map(|&i| &window_columns[i]);
                 tree.set_control_hidden(clip, geometry.is_none());
                 if let Some(geometry) = geometry {
                     position_header(
@@ -194,8 +220,7 @@ impl MountedTable {
             tree.node_mut(column)?.set_semantics(Some(sem))?;
             ranks.insert(column, rank.unwrap_or(usize::MAX));
         }
-        self.fit_header_to_positioned_clips(tree, header, clip_height)?;
-        for node in previous_targets.into_keys() {
+        for (node, _) in previous.drain() {
             if !self.header_targets.contains_key(&node) {
                 clear_header_activation(tree, node);
             }
@@ -205,15 +230,16 @@ impl MountedTable {
         }
         self.previous_hidden_headers.clear();
         if keyed {
-            order_header_columns(tree, header, &ranks)?;
+            order_header_columns(tree, header, ranks, ranked, &mut self.slot_order)?;
         }
+        self.fit_header_to_positioned_clips(tree, header, clip_height)?;
         if root != self.root {
-            reorder_slots(tree, root, vec![header, self.root])?;
+            reorder_slots(tree, root, &[header, self.root])?;
         } else {
-            let parts = std::iter::once(header)
-                .chain(self.bands.iter().flatten().copied())
-                .collect();
-            reorder_slots(tree, root, parts)?;
+            self.slot_order.clear();
+            self.slot_order.push(header);
+            self.slot_order.extend(self.bands.iter().flatten().copied());
+            reorder_slots(tree, root, &self.slot_order)?;
         }
         Ok(1)
     }
@@ -308,8 +334,13 @@ pub(super) fn has_role(tree: &UiTree, node: NodeId, role: SemanticsRole) -> bool
         .is_some_and(|sem| sem.role == role)
 }
 
-fn collect_column_headers(tree: &UiTree, row: NodeId, columns: &mut Vec<NodeId>) {
-    let mut pending: Vec<_> = tree.children(row).iter().copied().rev().collect();
+fn collect_column_headers(
+    tree: &UiTree,
+    row: NodeId,
+    columns: &mut Vec<NodeId>,
+    pending: &mut Vec<NodeId>,
+) {
+    pending.extend(tree.children(row).iter().copied().rev());
     while let Some(node) = pending.pop() {
         match tree
             .authored_semantics(node)
@@ -400,25 +431,30 @@ fn order_header_columns(
     tree: &mut UiTree,
     node: NodeId,
     ranks: &HashMap<NodeId, usize>,
+    ranked: &mut Vec<(usize, usize, NodeId)>,
+    order: &mut Vec<NodeId>,
 ) -> Result<Option<usize>, TreeError> {
     if let Some(&rank) = ranks.get(&node) {
         return Ok(Some(rank));
     }
-    let mut children = Vec::new();
-    for child in tree.children(node).to_vec() {
-        if let Some(rank) = order_header_columns(tree, child, ranks)? {
-            children.push((rank, child));
+    // Descendants can reorder their own children, never this node's list.
+    let start = ranked.len();
+    for index in 0..tree.children(node).len() {
+        let child = tree.children(node)[index];
+        if let Some(rank) = order_header_columns(tree, child, ranks, ranked, order)? {
+            ranked.push((rank, index, child));
         }
     }
-    children.sort_by_key(|(rank, _)| *rank);
-    if children.len() > 1 {
-        reorder_slots(
-            tree,
-            node,
-            children.iter().map(|(_, child)| *child).collect(),
-        )?;
+    let children = &mut ranked[start..];
+    if !children.is_sorted_by_key(|entry| entry.0) {
+        children.sort_unstable_by_key(|&(rank, index, _)| (rank, index));
+        order.clear();
+        order.extend(children.iter().map(|entry| entry.2));
+        reorder_slots(tree, node, order)?;
     }
-    Ok(children.first().map(|(rank, _)| *rank))
+    let first = children.first().map(|entry| entry.0);
+    ranked.truncate(start);
+    Ok(first)
 }
 
 fn position_inline(

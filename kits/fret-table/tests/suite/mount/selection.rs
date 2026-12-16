@@ -1013,3 +1013,215 @@ fn virtual_ctrl_a_and_shift_to_last_cell_are_bounded_on_a_hundred_million_cells(
     assert!(table.table.selected_cells().next().is_none());
     assert!(start.elapsed() < Duration::from_secs(2));
 }
+
+#[test]
+fn measured_middle_cell_anchor_survives_sort_filter_collapse_recycle_and_shift_page() {
+    for sticky_groups in [false, true] {
+        let mut ui = Fixture::new();
+        let surface = ui.mounted.root();
+        let table = ui.tables.get_mut(ui.id).unwrap();
+        set_columns(table, [("left", 40.), ("middle", 40.), ("right", 40.)]);
+        table
+            .table
+            .set_selection_mode(SelectionMode::Multiple, SelectionMode::Multiple);
+        table.table.set_row_height(20.);
+        table.table.set_measure_row_heights(true);
+        table
+            .table
+            .set_rows(
+                ('a'..='z')
+                    .map(|letter| {
+                        let mut record = Row::new(letter.to_string());
+                        record
+                            .cells
+                            .insert("group".into(), UiValue::Bool(letter > 'b'));
+                        record
+                            .cells
+                            .insert("keep".into(), UiValue::Bool(!matches!(letter, 'b' | 'f')));
+                        record.cells.insert(
+                            "middle".into(),
+                            UiValue::I64(if letter == 'c' { 999 } else { letter as i64 }),
+                        );
+                        record
+                    })
+                    .collect(),
+            )
+            .unwrap();
+        table.table.set_group_by(Some("group".into()));
+        let request = WindowRequest {
+            viewport: [120., 60.],
+            sticky_groups,
+            ..Default::default()
+        };
+        // A measured cell has natural height. Give its focus target content even
+        // when an explicit whole-row report supplies the final band height.
+        let bind = |tree: &mut UiTree, table: &mut MountedTable, window: &TableWindow| {
+            table
+                .reconcile_nodes(tree, window, |tree, event| {
+                    if let TableNodeChange::Cell(PoolChange::Bind { node, .. }) = event {
+                        tree.node_mut(node)
+                            .unwrap()
+                            .edit_style(|style| {
+                                style.min_height = fret_core::layout::Length::Px(10.)
+                            })
+                            .unwrap();
+                    }
+                })
+                .unwrap();
+        };
+        let initial = table.table.window(WindowRequest {
+            overscan: [0, 12],
+            ..request
+        });
+        bind(&mut ui.tree, table, &initial);
+        let first_group = initial.rows[0].row.key.clone();
+        for (key, height) in [("a", 42.), ("e", 30.), ("g", 10.), ("h", 18.)] {
+            let token = table.row_measurement_token(&row(key)).unwrap();
+            assert!(table.report_row_height(&ui.tree, token, height));
+        }
+        let show = |tree: &mut UiTree, table: &mut MountedTable, key: &str| {
+            let index = table
+                .table
+                .row_order()
+                .iter()
+                .position(|r| r.key == row(key))
+                .unwrap();
+            let y = table
+                .table
+                .engine()
+                .row_axis()
+                .prefix(index as u64)
+                .unwrap()
+                .to_logical_f64();
+            let scroll = [0., y - if sticky_groups { 20. } else { 0. }];
+            let window = table.table.window_at(WindowRequest { scroll, ..request });
+            bind(tree, table, &window);
+            layout_and_settle(tree, table);
+            assert_eq!(window.columns[1].index, 1);
+            assert_eq!(window.columns[1].key, "middle");
+            window
+        };
+        let first = show(&mut ui.tree, table, "a");
+        assert_eq!(
+            first
+                .rows
+                .iter()
+                .find(|r| r.row.key == row("a"))
+                .unwrap()
+                .height,
+            42.
+        );
+        show(&mut ui.tree, table, "e");
+        assert!(
+            ui.tree
+                .set_focus_in(surface, table.cell_node(&cell("e", "middle")).unwrap())
+        );
+        // A different anchor prevents silently reseeding the range from focus.
+        assert!(table.table.select_cell("d", "middle", false, false));
+        let check = |tree: &UiTree, table: &MountedTable, key: &str| {
+            let target = table.cell_node(&cell(key, "middle")).unwrap();
+            assert_eq!(tree.focused(), Some(target));
+            assert_eq!(
+                table.table.cell_selection_anchor(SeatId::PRIMARY),
+                Some(&cell("d", "middle"))
+            );
+        };
+        check(&ui.tree, table, "e");
+        let mut rebuilds = Vec::new();
+        for (step, rank) in [5, 4, 3].into_iter().enumerate() {
+            let cost = allocation_counter::measure(|| {
+                match step {
+                    0 => table.table.set_sort(vec![SortColumn {
+                        column: "middle".into(),
+                        direction: SortDirection::Ascending,
+                    }]),
+                    1 => table.table.set_filters(vec![Filter::Equals {
+                        column: "keep".into(),
+                        value: UiValue::Bool(true),
+                    }]),
+                    _ => assert!(table.table.set_expanded(first_group.clone(), false)),
+                }
+                assert_eq!(table.table.row_order()[rank].key, row("e"));
+            });
+            rebuilds.push(cost.count_total);
+            let window = show(&mut ui.tree, table, "e");
+            assert_eq!(
+                window
+                    .rows
+                    .iter()
+                    .find(|r| r.row.key == row("e"))
+                    .unwrap()
+                    .height,
+                30.
+            );
+            check(&ui.tree, table, "e");
+            assert_eq!(
+                table.table.selected_cells().collect::<Vec<_>>(),
+                [("d", "middle")]
+            );
+        }
+        let token = table.row_slot_token(&row("e")).unwrap();
+        let away = show(&mut ui.tree, table, "s");
+        assert!(table.resolve_row_slot(&ui.tree, &row("e"), token).is_none());
+        assert!(table.cell_node(&cell("e", "middle")).is_none());
+        assert_eq!(ui.tree.focused(), Some(ui.id));
+        assert_eq!(
+            table.table.cell_selection_anchor(SeatId::PRIMARY),
+            Some(&cell("d", "middle"))
+        );
+        let event = InputEvent::KeyDown {
+            stroke: KeyStroke::logical(
+                KeyCode::PageDown,
+                Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+            ),
+            repeat: false,
+        };
+        assert!(table.handle_row_key(&mut ui.tree, &away, &event));
+        let scroll = table.take_scroll_offsets_in(&ui.tree).unwrap();
+        let page = table.table.window_at(WindowRequest { scroll, ..request });
+        bind(&mut ui.tree, table, &page);
+        layout_and_settle(&mut ui.tree, table);
+        let target = if sticky_groups { "h" } else { "i" };
+        check(&ui.tree, table, target);
+        let selected = |table: &MountedTable| {
+            let mut keys = table.table.selected_cells().collect::<Vec<_>>();
+            keys.sort_unstable();
+            let mut expected = vec![
+                ("d", "middle"),
+                ("e", "middle"),
+                ("g", "middle"),
+                ("h", "middle"),
+            ];
+            if !sticky_groups {
+                expected.push(("i", "middle"));
+            }
+            assert_eq!(keys, expected);
+        };
+        selected(table);
+        table.table.set_filters(vec![]);
+        show(&mut ui.tree, table, target);
+        check(&ui.tree, table, target);
+        selected(table);
+        assert!(!table.table.cell_selected("f", "middle"));
+        let mut buffers = fret_table::TableWindowBuffers::default();
+        let mut plan = |offset| {
+            table.table.window_at_into(
+                WindowRequest {
+                    scroll: [0., offset],
+                    ..request
+                },
+                &mut buffers,
+            );
+        };
+        plan(101.);
+        let steady = allocation_counter::measure(|| {
+            plan(101.);
+            plan(102.);
+        });
+        assert_eq!(steady.count_total, 0, "{steady:?}, rebuilds={rebuilds:?}");
+        assert!(rebuilds.iter().all(|&cost| cost > steady.count_total));
+    }
+}

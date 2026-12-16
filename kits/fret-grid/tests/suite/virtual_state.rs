@@ -878,3 +878,190 @@ fn pointer_marquee_keeps_extending_across_both_virtual_axes_on_frame_ticks() {
     assert!(tree.pointer_capture(pointer).is_none());
     assert!(tree.kind(scroll).is_none());
 }
+
+fn populated_grid(flow: bool) -> Grid {
+    let mut grid = Grid::new(if flow {
+        GridLayout::Responsive {
+            tile_width: 20.,
+            tile_height: 20.,
+            header_height: 10.,
+        }
+    } else {
+        GridLayout::Matrix {
+            row_heights: vec![20.; 20],
+            column_widths: vec![20.; 4],
+        }
+    })
+    .unwrap();
+    grid.set_options(GridOptions::default().with_overscan(0));
+    grid.set_viewport([80., 60.]).unwrap();
+    let items = (0..80).map(|i| item(&format!("k{i:02}")));
+    if flow {
+        grid.set_sections(vec![GridSection {
+            items: items.collect(),
+            ..Default::default()
+        }])
+        .unwrap();
+    } else {
+        for (i, item) in items.enumerate() {
+            grid.insert_cell(Cell::new(i / 4, i % 4), item).unwrap();
+        }
+    }
+    grid
+}
+
+#[test]
+fn resize_preserves_keyed_range_and_focus_in_flow_and_matrix() {
+    for flow in [true, false] {
+        let mut grid = populated_grid(flow);
+        let (mut tree, surface, owner) = tree_with_owner();
+        let show = |grid: &mut Grid, tree: &mut UiTree, width| {
+            grid.set_viewport([width, 60.]).unwrap();
+            grid.sync_nodes_borrowed(tree, owner, &[], |_, _| {})
+                .unwrap();
+            tree.layout(LayoutPass::new(ViewportMetrics::new([width as f32, 60.])));
+            grid.settle_focus(tree);
+        };
+        show(&mut grid, &mut tree, 80.);
+        assert!(tree.set_focus_in(surface, owner));
+        assert!(grid.select_item(&"k02".into(), Modifiers::default()));
+        assert!(grid.select_item(&"k05".into(), shift()));
+        show(&mut grid, &mut tree, 80.);
+        assert_cursor(&grid, &tree, owner, "k05");
+        assert_selected(&grid, &["k02", "k03", "k04", "k05"]);
+        if !flow {
+            grid.set_layout(GridLayout::Matrix {
+                row_heights: vec![20.; 20],
+                column_widths: vec![20.; 6],
+            })
+            .unwrap();
+        }
+        show(&mut grid, &mut tree, 60.);
+        assert_eq!(grid.lanes(), if flow { 3 } else { 6 });
+        assert_eq!(
+            grid.cell_of(&"k05".into()),
+            Some(Cell::new(1, if flow { 2 } else { 1 }))
+        );
+        assert_cursor(&grid, &tree, owner, "k05");
+        assert_selected(&grid, &["k02", "k03", "k04", "k05"]);
+        assert!(grid.select_item(&"k06".into(), shift()));
+        assert_selected(&grid, &["k02", "k03", "k04", "k05", "k06"]);
+        assert_eq!(
+            grid.selected().cursor(SeatId::PRIMARY).unwrap().anchor,
+            Some("k02".into())
+        );
+    }
+}
+
+#[test]
+fn scrolling_marquee_recycles_origin_and_rejects_reassigned_device_in_flow_and_matrix() {
+    use fret_core::layout::{Length, Overflow};
+    for flow in [true, false] {
+        for reassign in [false, true] {
+            let mut grid = populated_grid(flow);
+            grid.set_drag_payload_mapper(|_| None);
+            let mut tree = UiTree::new();
+            let owner = tree.spawn(
+                NodeKind::Box,
+                NodeStyle::default().with(|style| {
+                    style.width = Length::Px(80.);
+                    style.height = Length::Px(60.);
+                    style.overflow_x = Overflow::Clip;
+                    style.overflow_y = Overflow::Clip;
+                    style.focus_mode = FocusMode::All;
+                }),
+            );
+            let show = |grid: &mut Grid, tree: &mut UiTree| {
+                grid.sync_nodes_borrowed(tree, owner, &[], |_, _| {})
+                    .unwrap();
+                tree.layout(LayoutPass::new(ViewportMetrics::new([80., 60.])));
+                grid.settle_focus(tree);
+            };
+            let device = InputDeviceId(37);
+            let pointer = PointerId::Mouse;
+            let other = SeatId(7);
+            let send = |grid: &mut Grid, tree: &mut UiTree, event: InputEvent| {
+                let mut response = tree.dispatch_with_pointer_options(
+                    owner,
+                    event.clone(),
+                    Default::default(),
+                    fret_core::PointerDispatchOptions {
+                        device: Some(device),
+                        ..Default::default()
+                    },
+                );
+                grid.handle_selection_input(tree, &event, &mut response)
+            };
+            show(&mut grid, &mut tree);
+            assert!(grid.focus_item(&mut tree, owner, other, &"k03".into()));
+            show(&mut grid, &mut tree);
+            assert_eq!(grid.selection_cursor_for_seat(other), Some(&"k03".into()));
+            assert!(grid.select_item(&"k02".into(), Modifiers::default()));
+            show(&mut grid, &mut tree);
+            let origin = grid.node(&GridSlot::Item("k00".into())).unwrap();
+            let epoch = tree.occupant_epoch(origin).unwrap();
+            let button = PointerButton::Primary;
+            send(
+                &mut grid,
+                &mut tree,
+                PointerPhase::Down(button).at(pointer, [5., 5.]),
+            );
+            assert!(send(
+                &mut grid,
+                &mut tree,
+                PointerPhase::Move([30., 30.]).at(pointer, [35., 35.])
+            ));
+            show(&mut grid, &mut tree);
+            let capture = tree
+                .pointer_capture_for_device(device, pointer)
+                .unwrap()
+                .target;
+            grid.scroll_to([0., 80.]);
+            show(&mut grid, &mut tree);
+            assert_eq!(grid.scroll_offset(), [0., 80.]);
+            assert!(grid.node(&GridSlot::Item("k00".into())).is_none());
+            assert_ne!(tree.occupant_epoch(origin), Some(epoch));
+            let preview = grid.node(&GridSlot::Item("k21".into())).unwrap();
+            assert!(tree.pseudo_state(preview).contains(PseudoState::SELECTED));
+            assert_selected(&grid, &["k02"]);
+            if reassign {
+                tree.set_pointer_device_seat(device, other);
+            }
+            send(
+                &mut grid,
+                &mut tree,
+                PointerPhase::Up(button).at(pointer, [35., 35.]),
+            );
+            show(&mut grid, &mut tree);
+            assert!(tree.pointer_capture_for_device(device, pointer).is_none());
+            assert!(tree.kind(capture).is_none());
+            assert_eq!(
+                tree.pseudo_state(preview).contains(PseudoState::SELECTED),
+                !reassign
+            );
+            if reassign {
+                assert_selected(&grid, &["k02"]);
+                assert_eq!(
+                    grid.selected().cursor(SeatId::PRIMARY).unwrap().anchor,
+                    Some("k02".into())
+                );
+            } else {
+                assert_selected(
+                    &grid,
+                    &[
+                        "k00", "k01", "k04", "k05", "k08", "k09", "k12", "k13", "k16", "k17",
+                        "k20", "k21",
+                    ],
+                );
+            }
+            assert_eq!(grid.selection_cursor_for_seat(other), Some(&"k03".into()));
+            for seat in [SeatId::PRIMARY, other] {
+                let key = grid.selection_cursor_for_seat(seat).unwrap();
+                assert_eq!(&grid.item_at(grid.cell_of(key).unwrap()).unwrap().key, key);
+            }
+            grid.scroll_to([0.; 2]);
+            show(&mut grid, &mut tree);
+            assert!(grid.node(&GridSlot::Item("k03".into())).is_some());
+        }
+    }
+}

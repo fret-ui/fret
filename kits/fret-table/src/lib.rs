@@ -38,6 +38,7 @@ use thiserror::Error;
 pub use fret_base::{PoolChange, ScrollAnchor};
 pub use fret_core::behaviors::{RowKey, SelectionMode, SelectionOp};
 pub use gridloom_core;
+pub use viewport::{TableProjection, TableWindowBuffers, VisibleRowRef};
 
 pub use analytics::{Aggregation, ColumnFacets, Filter, RowPredicate};
 pub use auto_fit::{AUTO_FIT_SAMPLE_LIMIT, AutoFitRequest};
