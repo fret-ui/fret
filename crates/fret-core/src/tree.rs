@@ -690,6 +690,7 @@ macro_rules! tree_columns {
         impl UiTree {
             $($(#[doc = $doc] pub fn $get(&self, id: NodeId) -> $out { self.$map.get(id)$($(.$method())+)? })?)*
             fn clear_columns(&mut self, id: NodeId) {
+                self.styles.sizing.virtual_offsets.remove(id);
                 self.styles.remove(id);
                 self.remove_key_index(id);
                 $(self.$map.remove(id);)*
@@ -775,6 +776,7 @@ tree_columns! {
         paint_mutation_rev: u64,
         paint_rev_observed: std::sync::atomic::AtomicBool,
         global_paint_rev: u64,
+        pub(crate) paint_content_rev: u64,
         pub(crate) state_attr_names: crate::state::StateAttrNames,
         pub(crate) visual_links: crate::state::VisualLinks,
         paint_order_revision: u64,
@@ -2181,6 +2183,11 @@ impl UiTree {
             self.update_focus_candidate(id);
         }
         if flags.contains(DirtyFlags::LAYOUT) {
+            if !self.styles.sizing.virtual_offsets.is_empty()
+                && self.styles.layout[id].position != crate::layout::Position::Absolute
+            {
+                self.styles.sizing.virtual_offsets.remove(id);
+            }
             self.sync_sticky_node(id);
         }
         self.invalidate(id, flags, InvalidationCause::Property);
@@ -2198,6 +2205,11 @@ impl UiTree {
             }
             entry.insert(flags);
             if flags.intersects(Dirty::STYLE | TEXT_LAYOUT) {
+                // An ordinary scroll moves the clip over unchanged local ink. Transform
+                // admission is checked separately when reading the scroll range index.
+                if !matches!(cause, InvalidationCause::Transform) {
+                    self.paint_content_rev = self.paint_content_rev.wrapping_add(1);
+                }
                 self.mark_subtree_paint(id);
             }
             if flags.intersects(TEXT_LAYOUT) {

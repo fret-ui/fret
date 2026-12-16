@@ -6,6 +6,7 @@ use super::{PaintDamage, PaintExtractionStats, PaintKey, PaintNode, SubtreeMissR
 use crate::{NodeId, SurfaceMapping, UiTree, layout::ViewportMetrics, spatial::PixelGrid};
 
 mod inputs;
+mod ranges;
 mod replay;
 pub(super) use inputs::{InheritedPaint, ProbeContext, supports_rich};
 pub(super) use replay::{Capture, RichCache, Stamp};
@@ -78,6 +79,7 @@ impl FrameInputs {
 /// Each subtree overwrites its own slice when its paint revision changes.
 #[derive(Debug, Default)]
 pub(super) struct SubtreeCache {
+    ranges: ranges::ScrollRanges,
     inputs: Option<FrameInputs>,
     invalidated: Option<SubtreeMissReason>,
     slices: FxHashMap<usize, Slice>,
@@ -210,6 +212,7 @@ impl SubtreeCache {
             && (slice.revision, slice.anchor, slice.origin) == (revision, anchor, origin_bits)
         {
             self.emit_slice(out, damage, nodes, slice.offset, count);
+            stats.reused(nodes.len());
             return Outcome::Hit;
         }
         let mut sampled = SmallVec::<[(BoxSample, Rect); MAX_NODES]>::new();

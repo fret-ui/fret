@@ -154,11 +154,45 @@ pub struct PaintExtractionStats {
     /// Damage tracking outcome.
     pub damage: PaintDamagePath,
     misses: [u32; SubtreeMissReason::ALL.len()],
+    visited: usize,
+    culled: usize,
+    skipped_replay: usize,
+    indexed: usize,
     #[cfg(any(test, feature = "test-support"))]
     probed_nodes: u32,
 }
 
 impl PaintExtractionStats {
+    /// Nodes submitted for extraction after range culling and subtree replay.
+    pub fn visited_nodes(self) -> usize {
+        self.visited.saturating_sub(self.skipped_replay)
+    }
+
+    /// Disjoint offscreen subtrees excluded by the scroll index.
+    pub fn culled_subtrees(self) -> usize {
+        self.culled
+    }
+
+    /// Number of cached subtrees replayed, including offset-only scroll groups.
+    pub fn replayed_subtrees(self) -> usize {
+        self.subtree_hits as usize + usize::from(self.scroll == ScrollPaintPath::Hit)
+    }
+
+    /// Nodes inspected to rebuild the retained scroll index, separate from paint visits.
+    pub fn indexed_nodes(self) -> usize {
+        self.indexed
+    }
+
+    pub(super) fn account(&mut self, visited: usize, culled: usize, indexed: usize) {
+        self.visited = visited;
+        self.culled = culled;
+        self.indexed = indexed;
+    }
+
+    pub(super) fn reused(&mut self, nodes: usize) {
+        self.skipped_replay += nodes.saturating_sub(1);
+    }
+
     /// Returns the number of misses for an individual reason.
     pub fn subtree_misses(self, reason: SubtreeMissReason) -> u32 {
         self.misses[reason as usize]

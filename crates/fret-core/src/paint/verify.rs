@@ -110,6 +110,20 @@ impl Verifier {
         );
         self.check_lists(tree, root, scale, cached);
 
+        self.check_live(tree, root, text, surface, cached, &scroll.offsets);
+    }
+
+    pub(super) fn check_live(
+        &mut self,
+        tree: &UiTree,
+        root: NodeId,
+        text: &mut TextLayoutCache,
+        surface: UiSurface,
+        cached: &DrawList,
+        offsets: &[(usize, [f32; 2])],
+    ) {
+        let scale = surface.scale_factor();
+        let context = (tree.id(), root, scale);
         extract_impl::<false>(
             tree,
             root,
@@ -125,7 +139,7 @@ impl Verifier {
         let (width, height) = surface.logical_size();
         let viewport = Rect::new(0.0, 0.0, width, height);
         let grid = tree.screen_snap(root);
-        let cached = scroll::visible(cached, &scroll.offsets, grid, viewport);
+        let cached = scroll::visible(cached, offsets, grid, viewport);
         let fresh = scroll::visible(&self.scratch, &[], grid, viewport);
         assert!(
             cached.is_some() && fresh.is_some(),

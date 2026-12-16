@@ -809,31 +809,93 @@ impl LayoutCaches {
 /// Slot-indexed mirror with bounded capacity growth. Scratch layouts can contain just
 /// part of the tree, so each populated row keeps its owner for membership and iteration.
 #[derive(Debug, Default)]
-pub(super) struct LayoutNodes(DenseColumn<(NodeId, LayoutNode)>);
+pub(super) struct LayoutNodes {
+    rows: DenseColumn<(NodeId, LayoutNode)>,
+    // Keep the unshifted origin so fractional steps never accumulate rounding errors.
+    origins: SparseSecondaryMap<NodeId, taffy::Point<f32>>,
+}
+
+fn translated(base: taffy::Point<f32>, [x, y]: [f32; 2]) -> taffy::Point<f32> {
+    taffy::Point {
+        x: base.x + x,
+        y: base.y + y,
+    }
+}
+
+impl crate::UiTree {
+    /// Translates an absolute virtual slot relative to its solved position, in logical pixels.
+    /// This changes published bounds (including descendants), never sizing or scroll extents.
+    /// The viewport owner supplies the absolute offset each frame and zero to release it.
+    /// Returns false for an invalid or unchanged offset or a non-absolute slot.
+    pub fn set_virtual_offset(&mut self, id: NodeId, offset: [f32; 2]) -> bool {
+        if self.kind(id).is_none()
+            || !offset.into_iter().all(f32::is_finite)
+            || self.styles.layout[id].position != super::Position::Absolute
+        {
+            return false;
+        }
+        let offsets = &mut self.styles.sizing.virtual_offsets;
+        if offsets.get(id).copied().unwrap_or_default() == offset {
+            return false;
+        }
+        let nodes = &mut self.layout.nodes;
+        let base = nodes
+            .origins
+            .get(id)
+            .copied()
+            .unwrap_or(nodes[id].measured.location);
+        let location = translated(base, offset);
+        if !location.x.is_finite() || !location.y.is_finite() {
+            return false;
+        }
+        if offset == [0.0; 2] {
+            offsets.remove(id);
+            nodes.origins.remove(id);
+        } else {
+            offsets.insert(id, offset);
+            if !nodes.origins.contains_key(id) {
+                nodes.origins.insert(id, base);
+            }
+        }
+        let measured = &mut nodes[id].measured;
+        measured.location = location;
+        let bounds = super::layout_rect(*measured);
+        if self.write_local_bounds(id, bounds) {
+            self.publish_manual_geometry(id);
+            self.scroll_geometry_changed(id, true);
+        }
+        true
+    }
+}
 
 impl LayoutNodes {
     pub(super) fn insert(&mut self, id: NodeId, value: LayoutNode) {
-        self.0.insert_with_fill(id, (id, value), Default::default());
+        self.rows
+            .insert_with_fill(id, (id, value), Default::default());
     }
 
     pub(super) fn get(&self, id: NodeId) -> Option<&LayoutNode> {
-        let (owner, row) = self.0.get(id)?;
+        let (owner, row) = self.rows.get(id)?;
         (*owner == id).then_some(row)
     }
 
     pub(super) fn get_mut(&mut self, id: NodeId) -> Option<&mut LayoutNode> {
-        let (owner, row) = self.0.get_mut(id)?;
+        let (owner, row) = self.rows.get_mut(id)?;
         (*owner == id).then_some(row)
     }
 
     pub(super) fn remove(&mut self, id: NodeId) -> Option<LayoutNode> {
-        let row = self.0.get_mut(id)?;
+        self.origins.remove(id);
+        let row = self.rows.get_mut(id)?;
         (row.0 == id).then(|| std::mem::take(row).1)
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn keys(&self) -> impl Iterator<Item = NodeId> {
-        self.0.iter().map(|(id, _)| *id).filter(|id| !id.is_null())
+        self.rows
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| !id.is_null())
     }
 }
 
@@ -841,7 +903,7 @@ impl Index<NodeId> for LayoutNodes {
     type Output = LayoutNode;
 
     fn index(&self, id: NodeId) -> &LayoutNode {
-        let (owner, row) = &self.0[id];
+        let (owner, row) = &self.rows[id];
         assert_eq!(
             *owner, id,
             "layout node must belong to the current occupant"
@@ -852,7 +914,7 @@ impl Index<NodeId> for LayoutNodes {
 
 impl IndexMut<NodeId> for LayoutNodes {
     fn index_mut(&mut self, id: NodeId) -> &mut LayoutNode {
-        let (owner, row) = &mut self.0[id];
+        let (owner, row) = &mut self.rows[id];
         assert_eq!(
             *owner, id,
             "layout node must belong to the current occupant"
@@ -1540,7 +1602,10 @@ impl Solve<'_> {
     pub(super) fn compute_contained(&mut self, node: NodeId, input: LayoutInput) -> bool {
         let id = taffy_id(node);
         let output = self.compute_child_layout(id, input);
-        let old = self.nodes[node].measured;
+        let mut old = self.nodes[node].measured;
+        if let Some(&base) = self.nodes.origins.get(node) {
+            old.location = base;
+        }
         let style = self.outer_style(node);
         let overflow = |layout: Layout| {
             if style.contain.contains_scrollable_overflow()
@@ -1679,6 +1744,17 @@ impl LayoutPartialTree for Solve<'_> {
         }
         let mut layout = *layout;
         layout.location = layout.location.map(|value| solver_length(value, false));
+        // Placement is applied only to the published result. Both cached and clean
+        // solves read the same offset without feeding it into Taffy constraints.
+        let offsets = &self.authored.sizing.virtual_offsets;
+        if !offsets.is_empty()
+            && let Some(&offset) = offsets.get(id)
+        {
+            self.nodes.origins.insert(id, layout.location);
+            layout.location = translated(layout.location, offset);
+        } else if !self.nodes.origins.is_empty() {
+            self.nodes.origins.remove(id);
+        }
         layout.size = layout.size.map(|value| solver_length(value, true));
         layout.scrollable_overflow_rect = sanitize_overflow(layout.scrollable_overflow_rect);
         if layout.size != Size::ZERO

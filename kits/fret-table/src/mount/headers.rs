@@ -513,7 +513,7 @@ fn position_inline(
     width: f64,
     fill_height: bool,
 ) -> Result<(), TreeError> {
-    let left = Length::Px(x as f32);
+    let left = Length::Px(0.0);
     let width = Length::Px(width as f32);
     let style = tree.style(node).ok_or(TreeError::MissingNode)?;
     let stretch = fill_height && style.height == Length::Auto && style.h.is_none();
@@ -537,5 +537,6 @@ fn position_inline(
             style.inset = inset;
         }))?;
     }
+    tree.set_virtual_offset(node, [x as f32, 0.0]);
     Ok(())
 }

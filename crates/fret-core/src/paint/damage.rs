@@ -56,6 +56,32 @@ impl Default for PaintDamage {
 }
 
 impl PaintDamage {
+    pub(super) fn scroll_frame(
+        &mut self,
+        key: (TreeId, NodeId),
+        reason: Option<super::ScrollPaintFallback>,
+        moved: bool,
+        clip: Option<Rect>,
+    ) -> PaintDamagePath {
+        // A visible snapshot predating live transform updates cannot be used to
+        // compare individual records when the caller returns to ordinary paint.
+        if let Some(reason) = reason {
+            self.surfaces.remove(&key);
+            self.forgotten.insert(key);
+            self.region = DamageRegion::FULL;
+            return PaintDamagePath::Full(match reason {
+                super::ScrollPaintFallback::ScaleOrSurfaceChanged => FullDamageReason::ScaleChanged,
+                super::ScrollPaintFallback::FirstExtraction => FullDamageReason::FirstFrame,
+                _ => FullDamageReason::UnboundedOrScanFallback,
+            });
+        }
+        self.region = DamageRegion::EMPTY;
+        if moved && let Some(clip) = clip {
+            self.region.add(clip);
+        }
+        PaintDamagePath::Incremental
+    }
+
     pub(super) fn region(&self) -> DamageRegion {
         self.region
     }

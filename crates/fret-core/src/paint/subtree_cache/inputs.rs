@@ -1,17 +1,17 @@
+use super::super::{PaintContext, PaintExtractionStats, PaintNode};
 use fret_render::{MAX_BOX_SHADOWS, MAX_GRADIENT_STOPS};
 use smallvec::SmallVec;
 
 use super::{MAX_NODES, rect_bits};
 use crate::{
     NodeKind, UiTree,
-    paint::{PaintContext, PaintExtractionStats, PaintNode},
     spatial::{ProjectionDomain, ProjectionSpace, TransformSpace},
     text::{ResolvedTextStyle, TextContent, TextDirection},
 };
 
 /// The inputs inherited across a paint subtree boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::paint) struct InheritedPaint {
+pub(in super::super) struct InheritedPaint {
     anchor: [u32; 4],
     clip: Option<[u32; 4]>,
     layout_origin: Option<[u32; 2]>,
@@ -20,7 +20,7 @@ pub(in crate::paint) struct InheritedPaint {
 }
 
 impl InheritedPaint {
-    pub(in crate::paint) fn new(
+    pub(in super::super) fn new(
         tree: &UiTree,
         node: PaintNode,
         parent: PaintContext,
@@ -42,13 +42,13 @@ impl InheritedPaint {
     }
 }
 
-pub(in crate::paint) struct ProbeContext {
-    pub(in crate::paint) parent_origin: Option<[f32; 2]>,
-    pub(in crate::paint) transforms: bool,
-    pub(in crate::paint) root_font_size: f32,
+pub(in super::super) struct ProbeContext {
+    pub(in super::super) parent_origin: Option<[f32; 2]>,
+    pub(in super::super) transforms: bool,
+    pub(in super::super) root_font_size: f32,
 }
 
-pub(in crate::paint) fn supports_rich(
+pub(in super::super) fn supports_rich(
     tree: &UiTree,
     nodes: &[PaintNode],
     context: ProbeContext,

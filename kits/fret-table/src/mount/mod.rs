@@ -1141,12 +1141,13 @@ fn position_slot(
     rect: [f64; 4],
     natural_height: bool,
 ) -> Result<(), TreeError> {
-    let [left, top, width, height] = rect.map(|value| Length::Px(value as f32));
+    let [left, top, width, height] = rect.map(|value| value as f32);
+    let [width, height] = [width, height].map(Length::Px);
     let height = if natural_height { Length::Auto } else { height };
     let style = tree.style(node).ok_or(TreeError::MissingNode)?;
     let inset = EdgeInsets {
-        left: Some(left),
-        top,
+        left: Some(Length::Px(0.0)),
+        top: Length::Px(0.0),
         ..Default::default()
     };
     if (style.position, style.width, style.height, style.inset)
@@ -1159,6 +1160,7 @@ fn position_slot(
             style.inset = inset;
         }))?;
     }
+    tree.set_virtual_offset(node, [left, top]);
     Ok(())
 }
 

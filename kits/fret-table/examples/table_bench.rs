@@ -166,6 +166,7 @@ export component Main() { View() }
     }));
     let (mut tree, _store, _mounted, mut tables, id, mut scratch) = ui.unwrap();
     let state = tables.get_mut(id).unwrap();
+    tree.track_layout_solves(true);
     let shape = if grouped { "tree" } else { "flat" };
     for workload in ["idle", "pixel", "row", "sort", "filter", "group"] {
         if workload == "group" && !grouped {
@@ -227,11 +228,20 @@ export component Main() { View() }
             assert_eq!(&snapshot, window);
             // The comparison snapshot is transient. Count its release outside the timers.
             pipeline_heap.record(measure(|| drop(snapshot)));
+            let solves = tree.layout_solve_count();
             let (_, info) =
                 binding.record(|| state.reconcile_nodes(&mut tree, window, |_, _| {}).unwrap());
             pipeline_heap.record(info);
             let (_, info) =
                 layout.record(|| tree.layout(LayoutPass::new(ViewportMetrics::new([480., 240.]))));
+            if workload == "pixel" && i >= warm {
+                assert_eq!(tree.layout_solve_count(), solves, "{n} {shape} frame {i}");
+                assert_eq!(
+                    (info.count_total, info.bytes_total),
+                    (0, 0),
+                    "{n} {shape} frame {i}"
+                );
+            }
             pipeline_heap.record(info);
         }
         let label = format!("{n},{shape},{workload}");

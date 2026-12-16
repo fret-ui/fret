@@ -52,14 +52,16 @@ The command above ran on Windows x86-64 with 1,000 steady frames and six rebuild
 
 | Rows | Shape | Idle bind (µs) | Pixel stages (µs) | Row bind (µs) | Rebuilds (ms) | Projection (MiB) | Pipeline (MiB) |
 | ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 10,000 | flat | 53.2 | 1.7 / 0.4 / 57.2 / 26.1 | 70.5 | 9.33 / 0.53 / - | 7.35 / 7.89 | 7.60 / 8.15 |
-| 10,000 | tree | 50.0 | 1.8 / 0.4 / 57.9 / 25.0 | 70.2 | 14.73 / 4.90 / 5.54 | 11.70 / 17.07 | 11.99 / 17.35 |
-| 100,000 | flat | 51.6 | 1.5 / 0.4 / 57.1 / 25.2 | 65.0 | 236.33 / 14.07 / - | 71.87 / 77.06 | 72.12 / 77.32 |
-| 100,000 | tree | 47.8 | 1.7 / 0.4 / 56.5 / 24.9 | 63.7 | 341.82 / 79.25 / 67.09 | 109.94 / 155.11 | 110.22 / 155.39 |
-| 1,000,000 | flat | 92.5 | 2.7 / 0.5 / 97.2 / 45.7 | 115.5 | 5518.55 / 324.25 / - | 756.13 / 806.09 | 756.39 / 806.35 |
-| 1,000,000 | tree | 51.3 | 4.0 / 0.7 / 136.6 / 56.6 | 156.6 | 5677.86 / 825.96 / 807.87 | 1093.21 / 1500.84 | 1093.50 / 1501.13 |
+| 10,000 | flat | 47.4 | 0.8 / 0.3 / 47.2 / 0.2 | 55.9 | 7.99 / 0.57 / - | 7.35 / 7.89 | 7.59 / 8.14 |
+| 10,000 | tree | 51.6 | 1.9 / 0.4 / 87.6 / 0.4 | 61.7 | 14.06 / 4.52 / 4.55 | 11.70 / 17.07 | 11.97 / 17.33 |
+| 100,000 | flat | 45.8 | 1.0 / 0.3 / 47.0 / 0.3 | 55.4 | 210.02 / 11.59 / - | 71.87 / 77.06 | 72.11 / 77.31 |
+| 100,000 | tree | 49.2 | 1.2 / 0.3 / 50.6 / 0.3 | 63.3 | 251.44 / 61.60 / 59.09 | 109.93 / 155.10 | 110.20 / 155.37 |
+| 1,000,000 | flat | 46.6 | 0.9 / 0.3 / 47.4 / 0.2 | 54.9 | 4061.99 / 250.14 / - | 756.13 / 806.09 | 756.38 / 806.34 |
+| 1,000,000 | tree | 50.1 | 1.1 / 0.3 / 49.3 / 0.3 | 58.7 | 4957.67 / 797.23 / 754.58 | 1093.22 / 1500.86 | 1093.49 / 1501.12 |
 
-Across all six cases, pixel scrolling allocated zero bytes in projection, reusable assembly and binding. Layout averaged 86 allocations (8,512 bytes) per pixel step. Whole-row binding averaged 3 allocations (156 bytes) for flat rows and 3.056 (178.084 bytes) for grouped trees.
+Across all six cases, each 1 px step used **0 allocations, 0 bytes and 0 additional layout solves** in the layout stage. The previous layout baseline was 86 allocations and 8,512 bytes per step. Projection, reusable assembly and binding also allocated zero bytes. The benchmark checks both allocation totals and the solver counter on each sampled pixel frame.
+
+The mount publishes the position of each absolute slot relative to its solved origin. Resident rows and cells keep their layout constraints while scrolling. Changes to row height, column width, viewport size or mounted children still enter layout. Whole-row recycling is measured separately. Binding averaged 3.001–3.002 allocations (158.192–166.528 bytes) per flat frame and 3.057 allocations (180.276 bytes) per grouped tree frame.
 
 ## License
 

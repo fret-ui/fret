@@ -1,4 +1,52 @@
 #[test]
+fn one_pixel_moves_the_hit_boundary_and_published_cell_without_relayout() {
+    for rtl in [false, true] {
+        let (mut ui, mut tables, id) = Fixture::new().into_tester((120.0, 120.0));
+        if rtl {
+            assert!(
+                ui.tree
+                    .node_mut(id)
+                    .unwrap()
+                    .apply_property("direction", &UiValue::from("rtl"))
+            );
+        }
+        let table = tables.get_mut(id).unwrap();
+        set_columns(table, [("name", 120.0)]);
+        table.table.set_row_height(20.0);
+        table
+            .table
+            .set_rows((0..30).map(|i| Row::new(format!("row{i}"))).collect())
+            .unwrap();
+        assert!(table.table.resize_row("row2", Some(22.5)));
+        let request = |offset| WindowRequest {
+            scroll: [0., offset],
+            overscan: [0, 2],
+            ..window_request([120., 120.])
+        };
+        let window = table.window(&ui.tree, request(1.));
+        reconcile(&mut ui.tree, table, &window);
+        ui.tree.track_layout_solves(true);
+        settle_and_audit(&mut ui, table);
+        let solves = ui.tree.layout_solve_count();
+        let a = table.cell_node(&cell("row2", "name")).unwrap();
+        let b = table.cell_node(&cell("row3", "name")).unwrap();
+        let bounds = ui.tree.bounds(a).unwrap();
+        let point = [bounds.x + 60., bounds.y + bounds.height - 0.5];
+        assert_eq!(ui.tree.hit_test(ui.root(), point), Some(a));
+        let window = table.window(&ui.tree, request(2.));
+        reconcile(&mut ui.tree, table, &window);
+        settle_and_audit(&mut ui, table);
+        assert_eq!(ui.tree.layout_solve_count(), solves);
+        assert_eq!(ui.tree.hit_test(ui.root(), point), Some(b));
+        let moved = bounds.translated([0., -1.]);
+        assert_eq!(ui.tree.bounds(a), Some(moved));
+        assert_eq!(ui.tree.paint_bounds(a), Some(moved));
+        assert_eq!(ui.tree.visual_bounds(a), Some(moved));
+        ui.assert_layout_equivalent();
+    }
+}
+
+#[test]
 fn cancelled_seat_scroll_request_falls_back_to_the_remaining_reveal() {
     let mut ui = Fixture::new();
     let surface = ui.mounted.root();
