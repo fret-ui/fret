@@ -237,6 +237,7 @@ impl BaseRuntime {
         let Some(rename) = view.rename.take() else {
             return;
         };
+        view.release_draft_pin(tree);
         view.invalidate_rows();
         let live = view.rename_binding_is_live(tree, &rename);
         if live {

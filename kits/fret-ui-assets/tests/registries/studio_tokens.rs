@@ -141,7 +141,8 @@ export component Fixture() {
     assert_eq!(ui.tree.bounds(inspector_header).unwrap().height, 26.0);
     assert_eq!(ui.tree.bounds(keyed(&ui, "outer")).unwrap().height, 34.0);
     assert_eq!(ui.tree.bounds(keyed(&ui, "menu_bar")).unwrap().height, 28.0);
-    for (parent, height) in [("tools", 28.0), ("status", 22.0)] {
+    // Tool targets have a 32dp minimum even when adjacent chrome is 28dp.
+    for (parent, height) in [("tools", 32.0), ("status", 22.0)] {
         let [component] = ui.tree.children(keyed(&ui, parent)) else {
             panic!("expected one component in {parent}");
         };

@@ -197,7 +197,7 @@ fn scan_sources(fs: &dyn PackageFs, root: &str, linked: &BTreeSet<&str>) -> Opti
                 continue;
             };
             if relative.ends_with(".fret") && !linked.contains(path.as_str()) {
-                let bytes = fs.read_bytes(&path)?;
+                let bytes = fs.source_bytes(&path)?;
                 remaining_bytes = remaining_bytes.checked_sub(bytes.len())?;
                 let Ok(text) = std::str::from_utf8(&bytes) else {
                     continue;

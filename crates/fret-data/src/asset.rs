@@ -1,5 +1,7 @@
 //! Logical asset names and synchronous provider polling for `.fret` imports.
 
+#[cfg(feature = "source")]
+mod borrowed;
 mod discovery;
 #[cfg(feature = "source")]
 mod loader;
@@ -7,6 +9,8 @@ pub mod material;
 mod package;
 mod provider;
 mod resource;
+#[cfg(feature = "source")]
+pub use borrowed::PackageSourceProvider;
 mod visibility;
 
 pub use discovery::{AssetDirectory, AssetDiscovery, AssetWatches};

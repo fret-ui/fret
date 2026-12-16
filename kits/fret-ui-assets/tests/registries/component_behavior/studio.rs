@@ -1469,3 +1469,42 @@ Vec4Row(label: "Rotation", reason: "Local axes")
         }
     }
 }
+
+#[test]
+fn tool_strip_compact_focus_exposes_shortcut_and_touch_target() {
+    let mut ui = mount(
+        "studio",
+        "high-contrast",
+        r#"import "@fret_ui/studio"
+import { touch } from "@fret_ui/studio/themes"
+import { Icons } from "@fret_ui/icons""#,
+        r#"
+ToolStrip(compact: true, separator_before: [2u64], tools: [
+    {id: 1u64, label: "Save", icon: $Icons.file, shortcut: primary_shortcut("S", false), checked: null},
+    {id: 2u64, label: "Copy", icon: $Icons.copy, shortcut: primary_shortcut("C", false), checked: null},
+]) @theme(apply: touch)
+button &after(key: "after", w: 70px, h: 44px, a11y_label: "After")
+"#,
+        DataStore::new(),
+    );
+    ui.pump(Duration::ZERO).unwrap();
+    let save = only(
+        &ui,
+        Finder::Label("Save").and(Finder::Role(SemanticsRole::Button)),
+    );
+    let bounds = ui.tree.bounds(save).unwrap();
+    assert!(bounds.width >= 44. && bounds.height >= 44., "{bounds:?}");
+    key(&mut ui, KeyCode::Tab);
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(ui.tree.focused(), Some(save));
+    let hint = ui.tree.surface_layers(ui.root()).next().unwrap();
+    let words: Vec<_> = ui
+        .tree
+        .children(hint.root)
+        .iter()
+        .filter_map(|&node| ui.tree.text_content(node).map(|text| text.as_str()))
+        .collect();
+    assert_eq!(words, ["Save", "Ctrl+S"]);
+    key(&mut ui, KeyCode::Tab);
+    assert_eq!(ui.tree.focused(), Some(keyed(&ui, "after")));
+}

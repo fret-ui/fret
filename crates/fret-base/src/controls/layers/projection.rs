@@ -8,7 +8,7 @@ use crate::{
 use super::*;
 
 impl Layers {
-    pub(super) fn find_wrapped_trigger(
+    pub(in crate::runtime) fn find_wrapped_trigger(
         &self,
         tree: &UiTree,
         wrapper: Option<NodeId>,

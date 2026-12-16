@@ -1,3 +1,6 @@
+#[path = "delta.rs"]
+pub(super) mod delta;
+
 use std::{marker::PhantomData, ops::Deref};
 
 use fret_core::{CollectionTopology, ItemEligibility, NavDelegate};
@@ -39,7 +42,10 @@ pub(super) struct Entry {
     pub(super) children: Vec<usize>,
     pub(super) depth: usize,
     preorder: usize,
+    subtree_len: usize,
+    matches: usize,
     matched: Option<FuzzyMatch>,
+    hidden: bool,
     kept: bool,
     pub(super) visible: Option<Visible>,
 }
@@ -50,6 +56,8 @@ pub(super) struct Model {
     pub(super) indices: FxHashMap<RowKey, usize>,
     pub(super) roots: Vec<usize>,
     preorder: Vec<usize>,
+    free: Vec<usize>,
+    draft_pin: Option<usize>,
     pub(super) visible: Vec<usize>,
     pub(super) query: SmolStr,
     pub(super) locked_rows: FxHashSet<RowKey>,
@@ -85,7 +93,10 @@ impl Model {
                 children: Vec::new(),
                 depth: 0,
                 preorder: 0,
+                subtree_len: 1,
+                matches: 0,
                 matched: None,
+                hidden: false,
                 kept: true,
                 visible: None,
             });
@@ -104,18 +115,14 @@ impl Model {
                 model.roots.push(index);
             }
         }
-        let mut pending: Vec<_> = model.roots.iter().rev().copied().collect();
-        while let Some(index) = pending.pop() {
-            let entries = &mut model.entries;
-            entries[index].depth = entries[index]
-                .parent
-                .map_or(0, |parent| entries[parent].depth + 1);
-            entries[index].preorder = model.preorder.len();
-            pending.extend(entries[index].children.iter().rev().copied());
-            model.preorder.push(index);
-        }
+        model.index_order();
         if model.preorder.len() != model.entries.len() {
             return Err(TreeViewError::Cycle);
+        }
+        for &i in model.preorder.iter().rev() {
+            if let Some(parent) = model.entries[i].parent {
+                model.entries[parent].subtree_len += model.entries[i].subtree_len;
+            }
         }
         model.rebuild();
         Ok(model)
@@ -134,22 +141,45 @@ impl Model {
         Some(entry.visible?.index)
     }
 
+    fn index_order(&mut self) {
+        self.preorder.clear();
+        let mut pending: Vec<_> = self.roots.iter().rev().copied().collect();
+        while let Some(index) = pending.pop() {
+            let entries = &mut self.entries;
+            entries[index].depth = entries[index]
+                .parent
+                .map_or(0, |parent| entries[parent].depth + 1);
+            entries[index].preorder = self.preorder.len();
+            pending.extend(entries[index].children.iter().rev().copied());
+            self.preorder.push(index);
+        }
+    }
+
+    fn recover_order(&mut self) {
+        self.index_order();
+        self.rebuild();
+    }
+
     fn rebuild(&mut self) {
         let filtering = !self.query.is_empty();
         self.visible.clear();
-        for entry in &mut self.entries {
+        self.draft_pin = None;
+        for &i in &self.preorder {
+            let entry = &mut self.entries[i];
             entry.visible = None;
             entry.matched = filtering
                 .then(|| fuzzy_match(&entry.row.label, &self.query))
                 .flatten();
-            entry.kept = !filtering || entry.matched.is_some();
+            entry.matches = usize::from(entry.matched.is_some());
+            entry.kept = !entry.hidden && (!filtering || entry.matched.is_some());
         }
         if filtering {
             for &index in self.preorder.iter().rev() {
                 if self.entries[index].kept
                     && let Some(parent) = self.entries[index].parent
                 {
-                    self.entries[parent].kept = true;
+                    self.entries[parent].matches += self.entries[index].matches;
+                    self.entries[parent].kept = !self.entries[parent].hidden;
                 }
             }
         }
@@ -616,7 +646,11 @@ impl TreeView {
 
     fn model_position(&self, tree: &UiTree) -> (Vec<RowKey>, Option<(ReadingAnchor<RowKey>, f64)>) {
         let order: Vec<_> = self.visible_typed_keys().cloned().collect();
-        let reading = self.rows.as_ref().and_then(|rows| {
+        (order, self.reading_anchor(tree))
+    }
+
+    fn reading_anchor(&self, tree: &UiTree) -> Option<(ReadingAnchor<RowKey>, f64)> {
+        self.rows.as_ref().and_then(|rows| {
             let axis = self.axis().ok()?;
             let viewport = rows.viewport(tree, self.row_height);
             let native = rows.pending_scroll.unwrap_or(viewport.offset);
@@ -639,8 +673,7 @@ impl TreeView {
                 self.model.key(band)?.clone(),
             );
             Some((anchor, (offset - native).max(0.0)))
-        });
-        (order, reading)
+        })
     }
 
     fn check_model_position(

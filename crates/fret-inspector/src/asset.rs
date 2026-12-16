@@ -132,14 +132,28 @@ struct Entry {
     search: [String; 3],
 }
 
+/// Borrowed resolution status, including incompatible references.
+pub type AssetRefStatus<'a> = AssetReference<'a>;
+
 /// In-memory inventory for one project. Picks and drag handles resolve against the live inventory.
 #[derive(Debug, Default)]
 pub struct AssetCatalog {
+    revision: u64,
+    identity: std::sync::Arc<()>,
     assets: BTreeMap<AssetId, Entry>,
     references: HashMap<SmolStr, AssetId>,
 }
 
 impl AssetCatalog {
+    /// Changes once per successful inventory mutation.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub(crate) fn identity(&self) -> &std::sync::Arc<()> {
+        &self.identity
+    }
+
     /// Builds a catalog from records with unique IDs and nonempty, unique references.
     pub fn new(assets: impl IntoIterator<Item = AssetInfo>) -> Result<Self, AssetCatalogError> {
         let mut catalog = Self::default();
@@ -151,27 +165,52 @@ impl AssetCatalog {
 
     /// Adds a record after checking the ID and persisted reference for duplicates.
     pub fn insert(&mut self, info: AssetInfo) -> Result<(), AssetCatalogError> {
+        self.put(info, false)
+    }
+
+    /// Replaces a record by ID, rejecting collisions before changing either index.
+    pub fn upsert(&mut self, info: AssetInfo) -> Result<(), AssetCatalogError> {
+        self.put(info, true)
+    }
+
+    fn put(&mut self, info: AssetInfo, replace: bool) -> Result<(), AssetCatalogError> {
         if info.reference.is_empty() {
             return Err(AssetCatalogError::EmptyReference);
         }
-        if self.assets.contains_key(&info.id) {
+        if !replace && self.assets.contains_key(&info.id) {
             return Err(AssetCatalogError::DuplicateId(info.id));
         }
-        if self.references.contains_key(&info.reference) {
+        if self
+            .references
+            .get(&info.reference)
+            .is_some_and(|id| *id != info.id)
+        {
             return Err(AssetCatalogError::DuplicateReference(info.reference));
         }
         let search =
             [&info.name, &info.reference, &info.asset_type].map(|text| text.to_lowercase());
         let key = info.id.0.to_string().into();
+        if let Some(old) = self.assets.get(&info.id) {
+            self.references.remove(&old.info.reference);
+        }
         self.references.insert(info.reference.clone(), info.id);
         self.assets.insert(info.id, Entry { info, key, search });
+        self.revision = self.revision.saturating_add(1);
         Ok(())
+    }
+
+    /// Removes all records while retaining the catalog identity.
+    pub fn clear(&mut self) {
+        self.assets.clear();
+        self.references.clear();
+        self.revision = self.revision.saturating_add(1);
     }
 
     /// Removes an inventory record and frees its reference for a later insertion.
     pub fn remove(&mut self, id: AssetId) -> Option<AssetInfo> {
         let info = self.assets.remove(&id)?.info;
         self.references.remove(&info.reference);
+        self.revision = self.revision.saturating_add(1);
         Some(info)
     }
 
@@ -208,6 +247,15 @@ impl AssetCatalog {
         })
     }
 
+    /// Resolves a stable reference without imposing a destination type.
+    pub fn reference_status<'a>(&'a self, reference: &'a str) -> AssetRefStatus<'a> {
+        if reference.is_empty() {
+            return AssetReference::Empty;
+        }
+        self.by_reference(reference)
+            .map_or(AssetReference::Missing(reference), AssetReference::Resolved)
+    }
+
     /// Classifies a persisted reference without changing it. An unresolved ID can be restored
     /// by the host later while the original reference remains visible.
     pub fn reference_state<'a>(
@@ -215,13 +263,11 @@ impl AssetCatalog {
         field: &FieldKind,
         reference: &'a str,
     ) -> AssetReference<'a> {
-        if reference.is_empty() {
-            return AssetReference::Empty;
-        }
-        match self.by_reference(reference) {
-            Some(info) if accepts_type(field, &info.asset_type) => AssetReference::Resolved(info),
-            Some(info) => AssetReference::Incompatible(info),
-            None => AssetReference::Missing(reference),
+        match self.reference_status(reference) {
+            AssetReference::Resolved(info) if !accepts_type(field, &info.asset_type) => {
+                AssetReference::Incompatible(info)
+            }
+            status => status,
         }
     }
 

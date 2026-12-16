@@ -180,7 +180,7 @@ pub(super) struct Rows {
     binding_layout: FxHashMap<RowKey, (SlotToken, u64)>,
     pub(super) string_row_key: bool,
     pub(super) had_drop_zone: bool,
-    sticky: Option<StickyParent>,
+    pub(super) sticky: Option<StickyParent>,
 }
 
 #[derive(Debug)]

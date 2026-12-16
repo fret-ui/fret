@@ -896,3 +896,193 @@ fn immediate_f2_keeps_the_pending_shift_end_range_and_renames_the_revealed_row()
     let editor = scene.tree.focused().unwrap();
     assert_eq!(scene.tree.text_edit(editor).unwrap().draft(), "Row 9");
 }
+
+#[test]
+fn t04_one_leaf_publication_is_independent_of_model_size() {
+    for size in [10_000, 100_000] {
+        let mut s = Scene::new(
+            100.,
+            6,
+            None,
+            (0..size).map(|i| TreeRow::new_typed(i.to_string(), "old")),
+        );
+        let node = s.view().row_node("2").unwrap();
+        s.click(node);
+        let before = s.view().slot_token(&"3".into()).unwrap();
+        let anchor = s.tree.scroll_offset(s.viewport);
+        let stats = s
+            .runtime
+            .update_row_label(&mut s.tree, &mut s.store, s.id, "2", "renamed")
+            .unwrap();
+        assert_eq!((stats.touched(), stats.projected()), (1, 1));
+        assert_eq!(s.view().row("2").unwrap().label, "renamed");
+        let label = s.view().row_path(&"2".into(), "label").unwrap();
+        assert_eq!(s.store.get(label).unwrap().as_str(), Some("renamed"));
+        assert_eq!(
+            s.tree.control_semantics(node).unwrap().label.as_deref(),
+            Some("renamed")
+        );
+        assert_eq!(
+            s.tree
+                .control_semantics(s.outline)
+                .unwrap()
+                .active_descendant,
+            Some(node)
+        );
+        assert_eq!(s.tree.scroll_offset(s.viewport), anchor);
+        assert_eq!(s.selection(), [UiValue::from("2")]);
+        assert!(s.view().accepts_slot_token(before));
+        let stats = s
+            .runtime
+            .update_row_label(
+                &mut s.tree,
+                &mut s.store,
+                s.id,
+                (size - 1).to_string(),
+                "distant",
+            )
+            .unwrap();
+        assert_eq!((stats.touched(), stats.projected()), (1, 0));
+        let mut flags = fret_base::TreeRowFlags::default();
+        flags.locked = true;
+        flags.disabled = true;
+        s.runtime
+            .update_row_flags(&mut s.tree, &mut s.store, s.id, "3", flags)
+            .unwrap();
+        assert_eq!(s.view().row_flags(&"3".into()), Some(flags));
+    }
+}
+
+fn child(key: impl Into<RowKey>, parent: &str, label: &str) -> TreeRow<RowKey> {
+    let mut row = TreeRow::new_typed(key, label);
+    row.parent = Some(parent.into());
+    row
+}
+
+#[test]
+fn t05_thousand_siblings_round_trip_in_order_with_stable_selection() {
+    use fret_base::TreeDelta;
+    let mut root = TreeRow::new_typed("root", "Root");
+    root.expanded = true;
+    let rows = || (0..1000).map(|i| child(i.to_string(), "root", "Leaf"));
+    let mut s = Scene::new(
+        100.,
+        6,
+        None,
+        std::iter::once(root)
+            .chain(rows())
+            .chain([TreeRow::new_typed("last", "Last")]),
+    );
+    let expected = s.view().visible_typed_keys().cloned().collect::<Vec<_>>();
+    s.click(s.view().row_node("1").unwrap());
+    s.runtime
+        .commit_tree_deltas(
+            &mut s.tree,
+            &mut s.store,
+            s.id,
+            rows().map(|row| TreeDelta::Remove(row.key)),
+        )
+        .unwrap();
+    assert_eq!(s.view().visible_keys().len(), 2);
+    assert_eq!(s.selection(), [UiValue::from("1")]);
+    s.runtime
+        .commit_tree_deltas(
+            &mut s.tree,
+            &mut s.store,
+            s.id,
+            rows().enumerate().map(|(i, row)| TreeDelta::Insert(row, i)),
+        )
+        .unwrap();
+    assert!(s.view().visible_typed_keys().eq(expected.iter()));
+    assert_eq!(s.view().row_info("999").unwrap().position_in_set, 1000);
+    assert_eq!(s.selection(), [UiValue::from("1")]);
+    assert!(
+        s.runtime
+            .commit_tree_deltas(
+                &mut s.tree,
+                &mut s.store,
+                s.id,
+                [
+                    TreeDelta::Remove("2".into()),
+                    TreeDelta::Move("root".into(), Some("1".into()), 0)
+                ]
+            )
+            .is_err()
+    );
+    assert!(s.view().visible_typed_keys().eq(expected.iter()));
+}
+
+#[test]
+fn t05_filtered_subtree_keeps_draft_selection_and_reading_anchor() {
+    let mut s = Scene::new(
+        100.,
+        7,
+        None,
+        [
+            TreeRow::new_typed("a", "First"),
+            child("branch", "a", "Branch"),
+            child("leaf", "branch", "Match"),
+            TreeRow::new_typed("b", "Second"),
+        ]
+        .into_iter()
+        .chain((0..30).map(|i| TreeRow::new_typed(i.to_string(), "Match"))),
+    );
+    s.runtime
+        .set_tree_view_filter(&mut s.tree, &mut s.store, s.id, "match")
+        .unwrap();
+    s.layout();
+    s.refresh();
+    s.click(s.view().row_node("leaf").unwrap());
+    s.key(KeyCode::Function(2), false);
+    let editor = s.tree.focused().unwrap();
+    s.dispatch(InputEvent::TextCommit("draft".into()));
+    let draft = s.tree.text_edit(editor).unwrap().draft().to_owned();
+    assert!(draft.contains("draft"));
+    let _ = s.tree.set_scroll_offset(s.viewport, [0., 203.]);
+    s.refresh();
+    let anchor = s.view().visible_keys().nth(10).unwrap().clone();
+    s.runtime
+        .move_subtree(
+            &mut s.tree,
+            &mut s.store,
+            s.id,
+            "branch",
+            (Some("b".into()), 0),
+        )
+        .unwrap();
+    assert!(s.view().row_info("a").is_none());
+    assert_eq!(s.view().row_info("leaf").unwrap().depth, 2);
+    assert_eq!(s.view().row("branch").unwrap().parent.as_deref(), Some("b"));
+    s.runtime
+        .update_row_label(&mut s.tree, &mut s.store, s.id, "a", "Match again")
+        .unwrap();
+    s.layout();
+    s.refresh();
+    assert_eq!(s.view().row_info(&anchor).unwrap().index, 11);
+    assert_eq!(s.tree.scroll_offset(s.viewport)[1], 223.);
+    assert_eq!(s.selection(), [UiValue::from("leaf")]);
+    assert_eq!(s.tree.focused(), Some(editor));
+    assert_eq!(s.tree.text_edit(editor).unwrap().draft(), draft);
+    s.runtime
+        .update_row_label(&mut s.tree, &mut s.store, s.id, "leaf", "unrelated")
+        .unwrap();
+    assert_eq!(s.tree.text_edit(editor).unwrap().draft(), draft);
+    s.key(KeyCode::Escape, false);
+    s.refresh();
+    assert!(s.view().row_info("leaf").is_none());
+    assert!(s.view().row_info("b").is_none());
+    s.runtime
+        .update_row_label(&mut s.tree, &mut s.store, s.id, "leaf", "Match")
+        .unwrap();
+    let mut flags = s.view().row_flags(&"branch".into()).unwrap();
+    flags.hidden = true;
+    s.runtime
+        .update_row_flags(&mut s.tree, &mut s.store, s.id, "branch", flags)
+        .unwrap();
+    assert!(s.view().row_info("b").is_none());
+    flags.hidden = false;
+    s.runtime
+        .update_row_flags(&mut s.tree, &mut s.store, s.id, "branch", flags)
+        .unwrap();
+    assert_eq!(s.view().row_info("leaf").unwrap().depth, 2);
+}

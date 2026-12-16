@@ -18,6 +18,8 @@ pub struct InspectorSession {
     mount: MountedBlueprint,
     parts: InspectorParts,
     controller: InspectorController,
+    last_catalog_revision: Option<u64>,
+    catalog_identity: Option<std::sync::Arc<()>>,
     pending_axes: Vec<(EditKey, PathId)>,
 }
 
@@ -37,6 +39,8 @@ impl InspectorSession {
             parts,
             controller,
             pending_axes: Vec::new(),
+            last_catalog_revision: None,
+            catalog_identity: None,
         })
     }
 
@@ -70,6 +74,31 @@ impl InspectorSession {
         self.controller.refresh(targets);
         self.controller
             .sync_command_context(tree, self.parts.root(), targets);
+    }
+
+    /// Last inventory version supplied to this session.
+    pub fn last_catalog_revision(&self) -> Option<u64> {
+        self.last_catalog_revision
+    }
+
+    /// Publish after reflection or inventory changes. Missing IDs stay editable and
+    /// survive in the document, even when no reflected value changed this frame.
+    pub fn publish_with_catalog(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        catalog: &crate::asset::AssetCatalog,
+    ) -> Result<(), InspectorSkinError> {
+        let changed = self.last_catalog_revision != Some(catalog.revision())
+            || self
+                .catalog_identity
+                .as_ref()
+                .is_none_or(|id| !std::sync::Arc::ptr_eq(id, catalog.identity()));
+        self.controller.sync_assets(catalog, changed);
+        self.publish(tree, store)?;
+        self.last_catalog_revision = Some(catalog.revision());
+        self.catalog_identity = Some(catalog.identity().clone());
+        Ok(())
     }
 
     /// Projects accepted values, drafts, and validation into the authored skin.

@@ -8,6 +8,45 @@ use fret_data::asset::{
 #[cfg(feature = "manifest-json")]
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "source")]
+mod compile;
+
+/// Format a logical Studio shortcut before assigning it to ToolItem.shortcut.
+/// Pass the target platform explicitly for remote or cross-platform previews.
+pub fn format_tool_shortcut(chord: &str, macos: bool) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    if !macos {
+        return if chord.split('+').any(|token| token == "Primary") {
+            Cow::Owned(
+                chord
+                    .split('+')
+                    .map(|s| if s == "Primary" { "Ctrl" } else { s })
+                    .collect::<Vec<_>>()
+                    .join("+"),
+            )
+        } else {
+            Cow::Borrowed(chord)
+        };
+    }
+    let mut rest = chord;
+    let mut result = String::new();
+    while let Some((modifier, key)) = rest.split_once('+') {
+        result.push_str(match modifier {
+            "Primary" | "Cmd" => "⌘",
+            "Shift" => "⇧",
+            "Ctrl" => "⌃",
+            "Alt" => "⌥",
+            _ => break,
+        });
+        rest = key;
+    }
+    if result.is_empty() {
+        return Cow::Borrowed(chord);
+    }
+    result.push_str(rest);
+    Cow::Owned(result)
+}
+
 /// Entry point, descriptors, and controller runtime for the App core catalog.
 #[cfg(feature = "app-core")]
 pub mod app_core {

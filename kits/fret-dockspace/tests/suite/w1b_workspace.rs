@@ -393,3 +393,66 @@ fn toggle_maximize_unzooms_when_surface_is_root_zoomed() {
     assert_eq!(dock.zoomed(SURFACE), None);
     assert!(!WorkspaceManager::is_maximized(&dock, SURFACE, VIEWPORT));
 }
+
+#[test]
+fn p03_disabled_panels_round_trip_and_reclaim_exact_slot_once() {
+    use fret_dockspace::{PanelDocument, PanelSlots, PanelState};
+    let dock = make_studio_dock();
+    let mut slots = PanelSlots::default();
+    for (item, key) in [
+        (INSPECTOR, "inspector"),
+        (OUTLINER, "plugin-a"),
+        (VIEWPORT, "viewport"),
+        (TIMELINE, "plugin-b"),
+    ] {
+        let kind = if key.starts_with("plugin") {
+            "plugin"
+        } else {
+            key
+        };
+        slots
+            .register(item, key, PanelState::new(kind, 7, vec![0, 255, 128, 1]))
+            .unwrap();
+    }
+    assert!(slots.disable(OUTLINER));
+    let snapshot = slots.snapshot(&dock).unwrap();
+    let round_trip = |doc: &PanelDocument| {
+        PanelDocument::from_archive(
+            serde_json::from_slice(&serde_json::to_vec(&doc.clone().into_archive()).unwrap())
+                .unwrap(),
+        )
+    };
+    let (dock, slots) = round_trip(&snapshot)
+        .restore(DockPolicy::default(), |kind| kind != "plugin")
+        .unwrap();
+    let item = slots.item(&"plugin-a".into()).unwrap();
+    assert_eq!(
+        slots.placeholder_title(item).as_deref(),
+        Some("plugin (Unavailable)")
+    );
+    assert!(dock.item_location(item).is_some());
+    let saved = slots.snapshot(&dock).unwrap();
+    assert_eq!(snapshot, saved);
+    let (mut dock, mut slots) = round_trip(&saved)
+        .restore(DockPolicy::default(), |_| false)
+        .unwrap();
+    let item = slots.item(&"plugin-a".into()).unwrap();
+    let before = dock.item_location(item).unwrap();
+    assert!(slots.reclaim(item, "other").is_none());
+    let state = slots.reclaim(item, "plugin").unwrap();
+    assert_eq!(
+        (state.state_version(), state.opaque_state()),
+        (7, &[0, 255, 128, 1][..])
+    );
+    assert!(slots.reclaim(item, "plugin").is_none());
+    assert!(slots.placeholder_title(item).is_none());
+    assert_eq!(dock.item_location(item).unwrap(), before);
+    let other = slots.item(&"plugin-b".into()).unwrap();
+    assert!(slots.discard(&mut dock, other).unwrap());
+    let (_, mut restored) = round_trip(&slots.snapshot(&dock).unwrap())
+        .restore(DockPolicy::default(), |_| true)
+        .unwrap();
+    assert!(restored.item(&"plugin-b".into()).is_none());
+    let item = restored.item(&"plugin-a".into()).unwrap();
+    assert!(restored.reclaim(item, "plugin").is_some());
+}

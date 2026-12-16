@@ -150,7 +150,7 @@ impl PackageCatalogs {
                     )
                 };
                 let catalog = fs
-                    .read_utf8(&path)
+                    .source_text(&path)
                     .ok_or_else(|| CatalogError("cannot read control catalog as UTF-8".into()))
                     .and_then(|source| ControlCatalog::from_json(&source));
                 catalog.unwrap_or_else(|error| {

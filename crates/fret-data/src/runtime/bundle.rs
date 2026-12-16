@@ -851,7 +851,7 @@ impl FretBundle {
         Self::compile_package_with_tag_names(fs, package_root, workspace, options, &[])
     }
 
-    fn compile_package_with_tag_names(
+    pub(crate) fn compile_package_with_tag_names(
         fs: &dyn fret_compiler::PackageFs,
         package_root: &str,
         workspace: Option<&fret_compiler::WorkspaceManifest>,

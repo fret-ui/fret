@@ -82,3 +82,97 @@ fn dual_registry_goldens_keep_both_palettes_in_the_same_surface() {
 fn studio_goldens_use_srgb() {
     registry_goldens::studio_goldens_use_srgb();
 }
+
+#[test]
+fn tool_strip_desktop() {
+    use craft_harness::{SceneBuilder, required_bounds, save_fixture_capture};
+    use fret_core::semantics::SemanticsRole;
+    use fret_test::{Finder, golden::RgbaImage};
+    use std::time::Duration;
+    const SIZE: [u32; 2] = [704, 202];
+    const SOURCE: &str = r#"@fret(1)
+import { ToolStrip, ToolItem, primary_shortcut } from "@fret_ui/studio"
+import { StudioTokens, studio_dark, studio_high_contrast } from "@fret_ui/studio/themes"
+import { Icons } from "@fret_ui/icons"
+export component Scene() {
+    let actions: List<ToolItem> = [
+        {id: 1u64, label: "Open", icon: $Icons.folder_open, shortcut: primary_shortcut("O", false), checked: null},
+        {id: 2u64, label: "Copy", icon: $Icons.copy, shortcut: primary_shortcut("C", false), checked: null},
+        {id: 3u64, label: "Select", icon: $Icons.check, shortcut: "Q", checked: true},
+        {id: 4u64, label: "Move", icon: $Icons.arrow_right, shortcut: "W", checked: false},
+        {id: 5u64, label: "Rotate", icon: $Icons.refresh, shortcut: "E", checked: false},
+        {id: 6u64, label: "Play", icon: $Icons.play, shortcut: "F5", checked: null},
+    ]
+    col(w: 704px, h: 202px, pad: 20dp, gap: 14dp, bg: $StudioTokens.surface.panel, color: $StudioTokens.text.primary, font_size: 0.875rem) @theme(apply: THEME) {
+        text("HEADING", font_weight: 600, selectable: false)
+        ToolStrip(tools: actions, separator_before: [3u64, 6u64], label: "Main tools")
+        ToolStrip(tools: actions, separator_before: [3u64, 6u64], label: "Compact tools", compact: true)
+    }
+}
+"#;
+    let mut pixels = Vec::new();
+    for (theme, heading) in [
+        ("studio_dark", "Dark"),
+        ("studio_high_contrast", "High contrast"),
+    ] {
+        let source = SOURCE.replace("THEME", theme).replace("HEADING", heading);
+        let mut ui = SceneBuilder::new(&source, SIZE).mount();
+        let mut copy = ui.find_all(&Finder::Label("Copy").and(Finder::Role(SemanticsRole::Button)));
+        assert_eq!(copy.len(), 2);
+        copy.sort_by(|&a, &b| {
+            required_bounds(&ui, a)
+                .y
+                .total_cmp(&required_bounds(&ui, b).y)
+        });
+        let compact = required_bounds(&ui, copy[1]);
+        assert!(
+            compact.width >= 32.
+                && compact.height >= 32.
+                && compact.width < required_bounds(&ui, copy[0]).width,
+            "{compact:?}"
+        );
+        ui.hover(&Finder::Id(copy[1]), true).unwrap();
+        for ms in [16, 500, 120] {
+            ui.pump(Duration::from_millis(ms)).unwrap();
+        }
+        assert_eq!(ui.tree.surface_layers(ui.root()).count(), 1);
+        let capture = capture_gpu(&ui, SIZE).unwrap();
+        use craft_harness::{contrast_ratio, pixel_luminance};
+        let luminance = |x, y| pixel_luminance(capture.image.pixel(x, y).unwrap());
+        let panel = luminance(10, 100);
+        for label in ["Select", "Play", "Open"] {
+            let controls =
+                ui.find_all(&Finder::Label(label).and(Finder::Role(SemanticsRole::Button)));
+            assert_eq!(controls.len(), 2);
+            for node in controls {
+                let rect = required_bounds(&ui, node);
+                let x = rect.x.round() as u32;
+                let y = (rect.y + rect.height * 0.5).round() as u32;
+                if label != "Open" {
+                    // Exclude both button borders. Require a continuous high-contrast stroke.
+                    for row in y - 9..y + 9 {
+                        assert!(
+                            (x - 11..x - 6)
+                                .any(|col| contrast_ratio(luminance(col, row), panel) >= 3.),
+                            "{theme} {label} separator at {x}, {row}"
+                        );
+                    }
+                } else if theme == "studio_high_contrast" {
+                    let border = luminance(x, y);
+                    assert!(contrast_ratio(border, panel) >= 3.);
+                    assert!(contrast_ratio(border, luminance(x + 3, y)) >= 3.);
+                }
+            }
+        }
+        assert!(
+            capture
+                .image
+                .pixel(700, 198)
+                .is_some_and(|p| p[3] == 255 && p[0] > 0)
+        );
+        assert!(capture.stats.draw_calls > 0 && capture.stats.glyph_instances > 0);
+        pixels.extend_from_slice(capture.image.bytes());
+    }
+    let image = RgbaImage::from_rgba8([SIZE[0], SIZE[1] * 2], pixels).unwrap();
+    save_fixture_capture(&image, "tool-strip.png");
+}

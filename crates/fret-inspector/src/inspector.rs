@@ -71,6 +71,8 @@ pub struct InspectorController {
     groups: Vec<(GroupId, Vec<SmolStr>)>,
     fields: HashMap<SmolStr, FieldSnapshot>,
     refresh_revision: u64,
+    asset_refresh: Option<u64>,
+    asset_issues: HashMap<SmolStr, (SmolStr, &'static str)>,
     refresh_keys: HashSet<DraftId>,
     member_scratch: Vec<Vec<(fret_data::FieldMeta, structure::Member)>>,
     drafts: HashMap<(SmolStr, Option<VectorChannel>), DraftSession>,
@@ -409,6 +411,35 @@ impl InspectorController {
         }
     }
 
+    pub(crate) fn sync_assets(&mut self, catalog: &crate::asset::AssetCatalog, changed: bool) {
+        use crate::asset::AssetReference;
+        if !changed && self.asset_refresh == Some(self.refresh_revision) {
+            return;
+        }
+        self.asset_issues.clear();
+        for (path, field) in &self.fields {
+            let kind = payload_kind(&field.meta.kind);
+            if !matches!(kind, FieldKind::Asset { .. }) {
+                continue;
+            }
+            let Some(reference) = field
+                .samples
+                .first()
+                .and_then(|s| s.value.as_ref().ok()?.as_str())
+            else {
+                continue;
+            };
+            let status = match catalog.reference_state(kind, reference) {
+                AssetReference::Missing(_) => "Missing",
+                AssetReference::Incompatible(_) => "Incompatible",
+                _ => continue,
+            };
+            self.asset_issues
+                .insert(path.clone(), (reference.into(), status));
+        }
+        self.asset_refresh = Some(self.refresh_revision);
+    }
+
     pub fn view(&self) -> InspectorView {
         let query = self.query.trim().to_lowercase();
         let favorite_paths = self
@@ -472,13 +503,20 @@ impl InspectorController {
             .filter_map(|path| self.field_view(schema, path, query, all, favorites))
             .collect();
         (all || !children.is_empty()).then(|| {
-            field.view(
+            let mut view = field.view(
                 self.widgets.resolve(schema, path, &field.meta.kind),
                 self.driven.contains(path),
                 favorites.contains(path),
                 |channel| self.draft(path, channel).cloned(),
                 children,
-            )
+            );
+            if let Some((reference,status)) = self.asset_issues.get(path)
+                && matches!(payload_kind(&field.meta.kind),FieldKind::Asset{..})
+                && matches!(&view.value, Consensus::Same(value) if value.as_str()==Some(reference.as_str())) {
+                let label = if view.meta.label.is_empty() { path } else { &view.meta.label };
+                view.meta.label = smol_str::format_smolstr!("{label} ({status})");
+            }
+            view
         })
     }
 

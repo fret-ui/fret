@@ -1618,6 +1618,13 @@ impl BaseRuntime {
 
     fn toolbar_control_owner(&self, tree: &UiTree, node: NodeId) -> Option<NodeId> {
         let nested = self.controls.get(self.control(node)?)?;
+        // Attached hints decorate an existing tab stop. Rove the same live
+        // descendant that the layer controller uses for its focus trigger.
+        if let Behavior::Layers(layer) = &nested.behavior
+            && let Some(target) = layer.find_wrapped_trigger(tree, nested.part(TRIGGER))
+        {
+            return Some(target.node);
+        }
         super::form::control_focus_owner(tree, nested)
             .or_else(|| nested.part(TRIGGER))
             .or_else(|| (nested.spec.kind == ControlKind::Button).then_some(node))

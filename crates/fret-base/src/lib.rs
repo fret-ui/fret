@@ -51,8 +51,8 @@ pub use runtime::collection::{
 pub use runtime::form::{FieldValidationState, ValidationKey};
 pub use runtime::toasts::{Toast, ToastId, ToastPresentation, ToastTimer};
 pub use runtime::tree_view::{
-    IndentGuideSpan, IndentGuides, StickyParent, TreeRow, TreeRowInfo, TreeView, TreeViewError,
-    TreeViewSkin,
+    IndentGuideSpan, IndentGuides, StickyParent, TreeDelta, TreeDeltaStats, TreeRow, TreeRowFlags,
+    TreeRowInfo, TreeView, TreeViewError, TreeViewSkin,
 };
 pub use runtime::{
     BaseDelta, BaseRuntime, ControlEvent, ControlInput, ControlInputSnapshot, ControlState,

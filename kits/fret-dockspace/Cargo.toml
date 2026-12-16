@@ -11,12 +11,15 @@ readme = "README.md"
 exclude = ["/tests/"]
 
 [dependencies]
-dockspace = { version = "0.4.1", default-features = false, features = ["multiview"] }
+dockspace = { version = "0.4.1", default-features = false, features = ["multiview", "serde"] }
 dockspace_chrome = { version = "0.4.1", default-features = false }
 fret-base.workspace = true
 fret-core.workspace = true
 fret-data.workspace = true
 fret-render.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [lints]
 workspace = true

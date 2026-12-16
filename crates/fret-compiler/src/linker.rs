@@ -870,16 +870,15 @@ impl<'a> Linker<'a> {
                 "module path crosses an escaping symlink",
             ));
             None
-        } else if let Some(bytes) = self.fs.read_bytes(&path) {
-            match String::from_utf8(bytes) {
+        } else if let Some(bytes) = self.fs.source_bytes(&path) {
+            match std::str::from_utf8(&bytes) {
                 Ok(source) => {
-                    let (parsed, diagnostics) = parse_module_source(&path, &source);
+                    let (parsed, diagnostics) = parse_module_source(&path, source);
                     self.diagnostics.extend(diagnostics);
                     ast::Module::cast(parsed.root())
                 }
                 Err(error) => {
-                    let offset =
-                        u32::try_from(error.utf8_error().valid_up_to()).unwrap_or(u32::MAX);
+                    let offset = u32::try_from(error.valid_up_to()).unwrap_or(u32::MAX);
                     self.diagnostics.push(CompilerDiagnostic::error(
                         "E101",
                         &path,
@@ -1594,7 +1593,7 @@ fn find_workspace(
     for ancestor in ancestors() {
         let manifest_path = join_path(ancestor, MANIFEST_FILENAME);
         if !fs.is_symlink_escape(&manifest_path)
-            && let Some(source) = fs.read_utf8(&manifest_path)
+            && let Some(source) = fs.source_text(&manifest_path)
         {
             let (_, workspace, errors) = parse_manifest(fs, ancestor, &source, supplied);
             if let Some(workspace) = workspace {
@@ -1668,7 +1667,7 @@ fn read_manifest(
             )],
         );
     }
-    let Some(source) = fs.read_utf8(&path) else {
+    let Some(source) = fs.source_text(&path) else {
         return (
             None,
             vec![CompilerDiagnostic::error(

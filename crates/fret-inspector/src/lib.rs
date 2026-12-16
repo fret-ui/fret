@@ -24,6 +24,7 @@ mod transaction;
 mod view;
 mod widgets;
 
+pub use asset::AssetRefStatus;
 pub use collections::{DraftId, ListEdit, MapKeyDraft};
 pub use color::ColorPickerSession;
 pub use fret_base::WriteRejection;

@@ -543,3 +543,31 @@ export component Fixture() {{
         assert!(tester.store.find_path(name).is_none(), "{schema}.{name}");
     }
 }
+
+#[cfg(feature = "source")]
+#[test]
+fn borrowed_studio_app_accepts_host_catalog_and_native_shortcuts() {
+    use fret_ui_assets::{BuiltinAssetProvider, format_tool_shortcut};
+    assert_eq!(format_tool_shortcut("Primary+S", false), "Ctrl+S");
+    assert_eq!(format_tool_shortcut("Primary+S", true), "⌘S");
+    assert_eq!(format_tool_shortcut("Shift+Primary+P", true), "⇧⌘P");
+    let manifest = r#"[package]
+name="demo"
+version="1.0.0"
+role="app"
+entry="src/main.fret"
+[dependencies]
+"@fret_ui/studio"={path="../fret-ui-studio"}
+"#;
+    let source = r#"@fret(1)
+import { ToolStrip } from "@fret_ui/studio"
+component HostPane() wraps headless::StudioPane { col { ToolStrip() } }
+export component Main() { HostPane() }
+"#;
+    let provider = BuiltinAssetProvider::new();
+    let mut catalog = tags();
+    catalog.push(fret_data::patch::CustomTagSpec::new("studio_pane", &[]));
+    provider
+        .compile_app_with_tags(manifest, source, &catalog)
+        .unwrap();
+}

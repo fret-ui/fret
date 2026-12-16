@@ -33,6 +33,17 @@ pub trait PackageFs {
     /// Reads raw bytes of a file at `path`.
     fn read_bytes(&self, path: &str) -> Option<Vec<u8>>;
 
+    /// Borrows a module when its storage outlives the read. Existing providers
+    /// retain their owned reads, including any provider-specific UTF-8 handling.
+    fn source_bytes(&self, path: &str) -> Option<std::borrow::Cow<'_, [u8]>> {
+        self.read_bytes(path).map(std::borrow::Cow::Owned)
+    }
+
+    /// Borrows manifest, localization and catalog text when possible.
+    fn source_text(&self, path: &str) -> Option<std::borrow::Cow<'_, str>> {
+        self.read_utf8(path).map(std::borrow::Cow::Owned)
+    }
+
     /// Reports the verified, untrimmed pixel extent of a host-resolved atlas sprite.
     /// The compiler passes the normalized, package-rooted sub-URI and checks the extent
     /// against its texture admission limits. `None` selects compiler-side probing of a

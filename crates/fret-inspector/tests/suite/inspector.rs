@@ -2113,6 +2113,33 @@ mod drag_history {
         }
     }
 
+    #[test]
+    fn d03_outer_sink_receives_boundaries_once_and_cancel_discards_pending() {
+        use fret_inspector::EditReceipt;
+        let receipt = |values: &[_]| EditReceipt {
+            applied: change(values),
+        };
+        let mut outer = Vec::new();
+        {
+            let mut record = |edit| outer.push(edit);
+            let mut drag = GestureEditCoalescer::with_sink(&mut record);
+            drag.push(1, 1, receipt(&[(A, 0, 1), (B, 2, 3)]));
+            let next = receipt(&[(B, 3, 4), (A, 1, 2)]);
+            let allocations = allocation_counter::measure(|| drag.push(1, 1, next));
+            assert_eq!(allocations.bytes_total, 0);
+            drag.push(1, 2, receipt(&[(A, 2, 3)]));
+            drag.cancel();
+            assert_eq!(drag.flush_edit(), None);
+            drag.push(1, 3, receipt(&[(A, 2, 4)]));
+            assert_eq!(drag.flush_edit(), Some(change(&[(A, 2, 4)])));
+            drag.push(1, 4, receipt(&[(B, 4, 5)]));
+        }
+        assert_eq!(
+            outer,
+            [change(&[(A, 0, 2), (B, 2, 4)]), change(&[(B, 4, 5)])]
+        );
+    }
+
     fn undo(
         history: &mut EditHistory<DocumentEdit>,
         entries: &mut Entries,
@@ -2306,4 +2333,80 @@ mod drag_history {
             );
         }
     }
+}
+
+#[test]
+fn a01_catalog_changes_refresh_session_without_document_writes() {
+    use fret_inspector::{
+        AssetRefStatus, InspectorSession,
+        asset::{AssetCatalog, AssetId, AssetInfo},
+    };
+    let Harness {
+        mut tree,
+        mut store,
+        mount,
+        parts,
+        inspector,
+        mut entries,
+    } = Harness::new();
+    let entry = entries.0.get_mut(&target(A)).unwrap();
+    entry.weight_kind = Some(FieldKind::Asset {
+        types: vec!["Mesh".into()],
+    });
+    entry.local = Some("mesh/1".into());
+    let mut session =
+        InspectorSession::attach(&tree, &mut store, mount, parts.root(), inspector).unwrap();
+    session.sync_reflection(&mut tree, &entries);
+    let mut catalog = AssetCatalog::new([AssetInfo {
+        id: AssetId(1),
+        reference: "mesh/1".into(),
+        name: "Chair".into(),
+        asset_type: "Mesh".into(),
+    }])
+    .unwrap();
+    let mut publish = |catalog: &AssetCatalog, missing: bool| {
+        session
+            .publish_with_catalog(&mut tree, &mut store, catalog)
+            .unwrap();
+        assert_eq!(session.last_catalog_revision(), Some(catalog.revision()));
+        let path = store.path("ledger_rows");
+        let row = store
+            .public_value(path)
+            .unwrap()
+            .as_list()
+            .unwrap()
+            .iter()
+            .filter_map(UiValue::as_object)
+            .find(|r| r["path"].as_str() == Some("weight"))
+            .unwrap();
+        assert_eq!(row["label"].as_str().unwrap().contains("Missing"), missing);
+        assert_eq!(row["editor"].as_str(), Some("mesh/1"));
+    };
+    publish(&catalog, false);
+    let info = catalog.remove(AssetId(1)).unwrap();
+    assert_eq!(
+        catalog.reference_status("mesh/1"),
+        AssetRefStatus::Missing("mesh/1")
+    );
+    publish(&catalog, true);
+    catalog.insert(info.clone()).unwrap();
+    assert_eq!(
+        catalog.reference_status("mesh/1"),
+        AssetRefStatus::Resolved(&info)
+    );
+    publish(&catalog, false);
+    assert_eq!(
+        entries.0[&target(A)].get_field("weight"),
+        Some("mesh/1".into())
+    );
+    catalog
+        .upsert(AssetInfo {
+            reference: "mesh/2".into(),
+            ..info
+        })
+        .unwrap();
+    assert!(catalog.by_reference("mesh/1").is_none());
+    catalog.clear();
+    assert_eq!(catalog.revision(), 5);
+    assert_eq!(catalog.reference_status(""), AssetRefStatus::Empty);
 }

@@ -393,7 +393,7 @@ impl Checker<'_> {
             return None;
         };
         let path = join_path(root, &file);
-        let Some(content) = self.fs.read_utf8(&path) else {
+        let Some(content) = self.fs.source_text(&path) else {
             self.error(
                 site,
                 node,

@@ -2035,6 +2035,26 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         tree: &mut UiTree,
         store: &mut DataStore,
     ) -> Result<(), VirtualRowPoolError> {
+        self.flush_slots(tree, store, 0..self.slots.len())
+    }
+
+    /// Publishes only the specified live row. Other pending rows stay pending.
+    pub fn flush_row(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        key: &K,
+    ) -> Result<(), VirtualRowPoolError> {
+        let index = *self.live.get(key).ok_or(VirtualRowPoolError::Detached)?;
+        self.flush_slots(tree, store, index..index + 1)
+    }
+
+    fn flush_slots(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        indices: std::ops::Range<usize>,
+    ) -> Result<(), VirtualRowPoolError> {
         if let Some(owner) = self.owner {
             self.check_owner(tree, store, owner)?;
         }
@@ -2043,10 +2063,8 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         }
         let mut store = store.begin_publication().map_err(BlueprintError::from)?;
         self.flush_plans.clear();
-        let prepared = self
-            .slots
-            .iter()
-            .enumerate()
+        let prepared = indices
+            .map(|i| (i, &self.slots[i]))
             .filter(|(_, slot)| slot.current_key.is_some())
             .try_for_each(|(index, slot)| {
                 if !slot.mount.pool_needs_frame_projection(tree, &store) {

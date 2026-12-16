@@ -1,4 +1,5 @@
 mod drag_drop;
+pub use model::delta::{TreeDelta, TreeDeltaStats, TreeRowFlags};
 mod input;
 mod model;
 pub(in crate::runtime) mod pool_reload;
@@ -334,6 +335,10 @@ pub enum TreeViewError {
     DuplicateKey(RowKey),
     /// A parent key is absent from the supplied rows.
     MissingParent(RowKey),
+    /// The target of a keyed edit is absent.
+    MissingRow(RowKey),
+    /// The requested final sibling offset is beyond the end of the list.
+    InvalidPosition(usize),
     /// The parent links form a cycle.
     Cycle,
     /// The row template fails an attachment or geometry requirement for a part.
@@ -357,6 +362,8 @@ impl fmt::Display for TreeViewError {
             }
             Self::DuplicateKey(key) => write!(formatter, "duplicate tree row key {key:?}"),
             Self::MissingParent(key) => write!(formatter, "tree row parent {key:?} does not exist"),
+            Self::MissingRow(key) => write!(formatter, "missing tree row {key:?}"),
+            Self::InvalidPosition(index) => write!(formatter, "invalid sibling offset {index}"),
             Self::Cycle => formatter.write_str("tree row parents form a cycle"),
             Self::RowPart { name, requirement } => {
                 write!(formatter, "tree row part `{name}` {requirement}")

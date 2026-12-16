@@ -184,17 +184,38 @@ impl DocumentEdit {
 /// Pass each receipt from the document sink directly to [`Self::push`]. Use a fresh gesture
 /// token on pointer down and advance the selection epoch whenever the selection changes.
 /// The last entry is recorded on [`Self::flush`] or drop, before the history can be reused.
-#[derive(Debug)]
 pub struct GestureEditCoalescer<'a> {
-    history: &'a mut EditHistory<DocumentEdit>,
+    sink: GestureSink<'a>,
     pending: Option<((u64, u64), DocumentEdit)>,
     positions: HashMap<TargetRef, usize>,
+}
+
+enum GestureSink<'a> {
+    History(&'a mut EditHistory<DocumentEdit>),
+    Outer(&'a mut dyn FnMut(DocumentEdit)),
+}
+
+impl std::fmt::Debug for GestureEditCoalescer<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GestureEditCoalescer")
+            .field("pending", &self.pending)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> GestureEditCoalescer<'a> {
     pub fn new(history: &'a mut EditHistory<DocumentEdit>) -> Self {
         Self {
-            history,
+            sink: GestureSink::History(history),
+            pending: None,
+            positions: HashMap::new(),
+        }
+    }
+
+    /// Hands completed edits to the document owner on every boundary, including drop.
+    pub fn with_sink(sink: &'a mut dyn FnMut(DocumentEdit)) -> Self {
+        Self {
+            sink: GestureSink::Outer(sink),
             pending: None,
             positions: HashMap::new(),
         }
@@ -223,13 +244,26 @@ impl<'a> GestureEditCoalescer<'a> {
 
     /// Ends the gesture, discarding any changes that returned to their starting value.
     pub fn flush(&mut self) {
-        if let Some((_, mut edit)) = self.pending.take() {
-            edit.changes.retain(|change| change.before != change.after);
-            if !edit.changes.is_empty() {
-                self.history
-                    .push_with(edit.label.clone(), [edit], MergeMode::Disable, true);
+        if let Some(edit) = self.flush_edit() {
+            match &mut self.sink {
+                GestureSink::History(history) => {
+                    history.push_with(edit.label.clone(), [edit], MergeMode::Disable, true);
+                }
+                GestureSink::Outer(sink) => sink(edit),
             }
         }
+    }
+
+    /// Takes the applied edit without recording it or notifying the configured sink.
+    pub fn flush_edit(&mut self) -> Option<DocumentEdit> {
+        let (_, mut edit) = self.pending.take()?;
+        edit.changes.retain(|change| change.before != change.after);
+        (!edit.changes.is_empty()).then_some(edit)
+    }
+
+    /// Cancels history recording. The caller owns rollback of already applied values.
+    pub fn cancel(&mut self) {
+        self.pending = None;
     }
 }
 
