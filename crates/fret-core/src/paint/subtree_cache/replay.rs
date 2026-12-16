@@ -1,3 +1,4 @@
+use super::super::{PaintContext, PaintDamage, PaintKey};
 use std::ops::Range;
 
 use fret_render::{
@@ -7,15 +8,14 @@ use fret_render::{
 use rustc_hash::FxHashMap;
 
 use super::{InheritedPaint, PaintNode, SubtreeMissReason};
-use crate::{
-    NodeId, UiTree,
-    paint::{PaintContext, PaintDamage, PaintKey},
-};
+use crate::{NodeId, UiTree};
 
 const MAX_RECYCLED_ENTRIES: usize = 16;
 
 #[derive(Debug, Default)]
-pub(in crate::paint) struct RichCache {
+pub(in super::super) struct RichCache {
+    pub(super) reused_nodes: usize,
+    pub(super) sizes: FxHashMap<NodeId, usize>,
     entries: FxHashMap<NodeId, Entry>,
     recycled: Vec<Entry>,
     bindings: Vec<ThemeBinding>,
@@ -41,9 +41,9 @@ impl Entry {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(in crate::paint) struct Stamp {
-    pub(in crate::paint) revision: u64,
-    pub(in crate::paint) inherited: InheritedPaint,
+pub(in super::super) struct Stamp {
+    pub(in super::super) revision: u64,
+    pub(in super::super) inherited: InheritedPaint,
 }
 
 type Slots = (Option<GradientPayloadIndex>, Option<BgImagePayloadIndex>);
@@ -56,9 +56,9 @@ struct ThemeBinding {
 }
 
 #[derive(Debug)]
-pub(in crate::paint) struct Capture {
-    pub(in crate::paint) end: usize,
-    pub(in crate::paint) scope_depth: usize,
+pub(in super::super) struct Capture {
+    pub(in super::super) end: usize,
+    pub(in super::super) scope_depth: usize,
     node: NodeId,
     command: usize,
     glyph: usize,
@@ -69,7 +69,7 @@ pub(in crate::paint) struct Capture {
 }
 
 impl Capture {
-    pub(in crate::paint) fn disable(&mut self) {
+    pub(in super::super) fn disable(&mut self) {
         self.admitted = false;
     }
 }
@@ -88,7 +88,7 @@ impl RichCache {
         }
     }
 
-    pub(in crate::paint) fn try_replay(
+    pub(in super::super) fn try_replay(
         &mut self,
         tree: &UiTree,
         node: PaintNode,
@@ -137,16 +137,22 @@ impl RichCache {
                 damage.mark_at(key, command + end);
             }
         }
+        self.reused_nodes += self
+            .sizes
+            .get(&node.id)
+            .copied()
+            .unwrap_or(1)
+            .saturating_sub(1);
         Ok(())
     }
 
-    pub(in crate::paint) fn discard(&mut self, node: NodeId) {
+    pub(in super::super) fn discard(&mut self, node: NodeId) {
         if let Some(entry) = self.entries.remove(&node) {
             recycle(&mut self.recycled, entry);
         }
     }
 
-    pub(in crate::paint) fn capture(
+    pub(in super::super) fn capture(
         &mut self,
         node: PaintNode,
         scope_depth: usize,
@@ -169,7 +175,7 @@ impl RichCache {
         }
     }
 
-    pub(in crate::paint) fn bind_theme(&mut self, node: NodeId, command: usize, slots: Slots) {
+    pub(in super::super) fn bind_theme(&mut self, node: NodeId, command: usize, slots: Slots) {
         self.bindings.push(ThemeBinding {
             node,
             command,
@@ -177,7 +183,7 @@ impl RichCache {
         });
     }
 
-    pub(in crate::paint) fn finish(
+    pub(in super::super) fn finish(
         &mut self,
         capture: Capture,
         out: &DrawList,

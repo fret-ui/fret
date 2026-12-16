@@ -213,3 +213,42 @@ fn reactive_configuration_and_hot_reload_keep_keyed_state_and_clean_retagged_nod
     assert!(ui.tree.node_for_semantics_id(cell_identity).is_none());
     assert!(ui.tree.is_empty());
 }
+
+#[test]
+fn hot_reload_releases_placement_on_surviving_header_parts() {
+    let source = r#"@fret(1)
+        component Viewport() wraps headless::DataTable {
+            scroll_view(axis: .y, role: .box)
+        }
+        export component Main() {
+            col(role: .table) {
+                Viewport()
+                row(key: "headers", role: .row) {
+                    row(key: "clip", h: 20px, overflow: .clip) {
+                        text("Price", key: "price", role: .columnheader)
+                        frame(key: "data_table_resize", w: 8px, h: 20px)
+                    }
+                }
+            }
+        }
+    "#;
+    let mut ui = Fixture::from_source(source);
+    let viewport = ui.divider;
+    let table = ui.tables.get_mut(viewport).unwrap();
+    set_columns(table, [("name", 60.), ("price", 80.)]);
+    let window = table.table.window(window_request([150., 100.]));
+    reconcile(&mut ui.tree, table, &window);
+    layout(&mut ui.tree, [150., 120.]);
+    let keys = ["clip", "price", "data_table_resize"];
+    let parts = keys.map(|key| ui.tree.find_by_key(ui.id, key).unwrap());
+    assert_eq!(ui.tree.local_bounds(parts[0]).unwrap().x, 60.);
+    assert_eq!(ui.tree.local_bounds(parts[2]).unwrap().x, 72.);
+    ui.reload(&source.replace(" wraps headless::DataTable", ""));
+    assert!(ui.tables.get(viewport).is_none());
+    assert_eq!(parts, keys.map(|key| ui.tree.find_by_key(ui.id, key).unwrap()));
+    for part in parts {
+        assert!(!ui.tree.set_virtual_offset(part, [0.; 2]));
+    }
+    layout(&mut ui.tree, [150., 120.]);
+    assert_eq!(ui.tree.local_bounds(parts[0]).unwrap().x, 0.);
+}

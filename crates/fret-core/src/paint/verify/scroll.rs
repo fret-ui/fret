@@ -22,6 +22,7 @@ struct Clip {
 
 #[derive(Debug, PartialEq)]
 struct Quad {
+    payload: Vec<u8>,
     bounds: Rect,
     translation: [f32; 2],
     fill: Color,
@@ -111,23 +112,32 @@ pub(super) fn visible(
                 paint,
                 opacity,
             } => {
-                let paint = if let Some(id) = paint {
-                    let paint = *list.quad_paint(id)?;
-                    if paint.decoration.is_some() || list.quad_gradient(id).is_some() {
-                        return None;
-                    }
-                    paint
+                let mut paint = if let Some(id) = paint {
+                    *list.quad_paint(id)?
                 } else {
                     QuadPaint::default()
                 };
+                let mut payload = super::Transcript::default();
+                list.hash_command(command, &mut payload);
+                let mut outset = 0.0;
+                if let Some(id) = paint.decoration.take() {
+                    let d = list.decoration(id)?;
+                    let (shadow, ring) = super::super::quad_outsets(
+                        [d.ring_width, d.ring_offset],
+                        d.ring_color.a,
+                        d.shadows,
+                    );
+                    outset = shadow.max(ring.unwrap_or(0.0));
+                }
                 let overlaps = |rect: Rect| {
                     scissor.is_some_and(|clip| {
-                        clip.intersection(rect.translated(translation).outset(border_width, 0.0))
+                        clip.intersection(rect.translated(translation).outset(border_width, outset))
                             .is_some()
                     })
                 };
                 if overlaps(bounds) || snap().is_some_and(|snap| overlaps(snap.rect(bounds))) {
                     result.quads.push(Quad {
+                        payload: payload.0,
                         bounds,
                         translation,
                         fill,

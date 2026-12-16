@@ -447,6 +447,101 @@ fn trackpad(phase: ScrollPhase, delta: f32, point: [f32; 2]) -> InputEvent {
 }
 
 #[test]
+fn virtual_offset_retirement_matches_clean_layout_across_box_generation_changes() {
+    use fret_core::layout::Display;
+    let make = |display| {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, box_size(200., 200.));
+        let row = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                box_size(80., 30.).with(|s| {
+                    s.display = display;
+                    s.position = Position::Absolute;
+                    s.inset.top = Length::Px(12.);
+                }),
+            )
+            .unwrap();
+        let child = tree
+            .spawn_child(row, NodeKind::Box, box_size(10., 10.))
+            .unwrap();
+        layout(&mut tree);
+        (tree, [row, child])
+    };
+    let (mut tree, nodes) = make(Display::Flex);
+    let row = nodes[0];
+    for display in [Display::Contents, Display::None] {
+        assert!(tree.set_virtual_offset(row, [7., 11.]));
+        for next in [display, Display::Flex] {
+            tree.node_mut(row)
+                .unwrap()
+                .edit_style(|s| s.display = next)
+                .unwrap();
+            if next != Display::Flex {
+                assert!(!tree.set_virtual_offset(row, [8., 12.]));
+            }
+            layout(&mut tree);
+            let (fresh, ids) = make(next);
+            assert_eq!(nodes.map(|n| tree.bounds(n)), ids.map(|n| fresh.bounds(n)));
+        }
+    }
+    assert!(tree.reserve_exit_snapshots(1));
+    assert!(tree.set_virtual_offset(row, [3., 9.]));
+    let frozen = tree.bounds(row);
+    let exit = tree.begin_exit_snapshot(row, 1).unwrap();
+    assert!(!tree.set_virtual_offset(row, [1., 2.]));
+    assert_eq!(tree.bounds(row), frozen);
+    assert!(tree.cancel_exit_snapshot(exit));
+    layout(&mut tree);
+    let (fresh, ids) = make(Display::Flex);
+    assert_eq!(nodes.map(|n| tree.bounds(n)), ids.map(|n| fresh.bounds(n)));
+}
+
+#[test]
+fn nested_scroll_and_virtual_offsets_preserve_ancestor_layout_caches() {
+    let (mut tree, root, inner, row) = nested_viewports(OverscrollBehavior::Auto);
+    let item = tree
+        .spawn_child(
+            row,
+            NodeKind::Box,
+            box_size(20.0, 16.0).with(|s| {
+                s.position = Position::Absolute;
+                s.inset.left = Some(Length::Px(3.0));
+                s.inset.top = Length::Px(5.0);
+            }),
+        )
+        .unwrap();
+    tree.track_layout_solves(true);
+    layout(&mut tree);
+    let solves = tree.layout_solve_count();
+    assert!(solves > 0);
+    let limit = tree.scroll_limit(inner);
+    for y in [1.0, 2.25, 8.0, 0.0] {
+        assert!(tree.set_scroll_offset(inner, [0.0, y]));
+        assert!(tree.set_virtual_offset(item, [y, y]));
+        assert!(!tree.set_virtual_offset(item, [y, y]));
+        layout(&mut tree);
+        assert_eq!(tree.layout_solve_count(), solves);
+        assert_eq!(tree.scroll_limit(inner), limit);
+        let rect = tree.visual_bounds(item).unwrap();
+        assert_eq!([rect.x, rect.y], [3.0 + y, 5.0]);
+        assert_eq!(tree.hit_test(root, [rect.x + 1.0, 6.0]), Some(item));
+    }
+    assert!(!tree.set_virtual_offset(row, [1.0; 2]));
+    assert!(!tree.set_virtual_offset(item, [f32::NAN; 2]));
+    assert!(tree.set_virtual_offset(item, [4.0, 7.0]));
+    tree.node_mut(item)
+        .unwrap()
+        .edit_style(|s| s.width = Length::Px(32.0))
+        .unwrap();
+    layout(&mut tree);
+    assert!(tree.layout_solve_count() > solves);
+    let rect = tree.local_bounds(item).unwrap();
+    assert_eq!([rect.x, rect.y, rect.width], [7.0, 12.0, 32.0]);
+}
+
+#[test]
 fn wheel_chains_through_nested_viewports_and_implied_trackpad_bounce_settles() {
     let (mut tree, root, inner, row) = nested_viewports(OverscrollBehavior::Auto);
     let wheel =

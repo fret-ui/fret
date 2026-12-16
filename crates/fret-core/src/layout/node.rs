@@ -11,6 +11,7 @@ use super::{Length, cache::Pool, solve::style::SolverStyle};
 
 #[derive(Debug, Default)]
 pub(crate) struct SizingSlots {
+    pub(crate) virtual_offsets: slotmap::SparseSecondaryMap<NodeId, [f32; 2]>,
     columns: AxisSizingColumns,
     compound: Pool<AxisSlot>,
 }
@@ -158,6 +159,7 @@ impl SizingSlots {
     ) {
         release_column(record, "styles.axis_slots", self.columns);
         release_column(record, "styles.axis_clamps", self.compound);
+        release_column(record, "styles.virtual_offsets", self.virtual_offsets);
     }
 }
 

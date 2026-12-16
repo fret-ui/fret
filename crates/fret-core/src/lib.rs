@@ -20,6 +20,11 @@ pub mod machine;
 #[path = "behaviors/motion/api.rs"]
 mod motion_api;
 pub mod observe;
+#[path = "."]
+mod extraction {
+    pub mod paint;
+}
+#[path = "paint/api.rs"]
 pub mod paint;
 mod removals;
 mod resource;

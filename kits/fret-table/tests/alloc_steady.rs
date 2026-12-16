@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 use allocation_counter::measure;
-use fret_core::{NodeId, UiTree, UiValue};
+use fret_core::{
+    NodeId, UiTree, UiValue,
+    layout::{LayoutPass, ViewportMetrics},
+};
 use fret_data::{DataStore, blueprint::parse_blueprint_with_tags, patch::MountOptions};
 use fret_table::{
     CellKey, ColumnDef, ColumnGroup, ColumnGroupChild, ColumnPin, DATA_TABLE_TAG, MountedTable,
@@ -9,6 +12,10 @@ use fret_table::{
 };
 
 fn model(grouped: bool) -> Table {
+    scaled_model(grouped, 500, false)
+}
+
+fn scaled_model(grouped: bool, count: usize, hierarchy: bool) -> Table {
     let mut left = ColumnDef::new("name", 40.);
     left.pin = ColumnPin::Left;
     let mut table = Table::new(vec![
@@ -31,10 +38,14 @@ fn model(grouped: bool) -> Table {
     }
     table
         .set_rows(
-            (0..500)
+            (0..count)
                 .map(|i| {
                     let mut row = Row::new(format!("record-{i}"));
-                    row.cells.insert("group".into(), UiValue::I64(i / 100));
+                    if hierarchy && i % 10 == 1 {
+                        row.parent = Some(format!("record-{}", i - 1).into());
+                    }
+                    row.cells
+                        .insert("group".into(), UiValue::I64((i / 100) as i64));
                     row
                 })
                 .collect(),
@@ -199,6 +210,105 @@ export component Main() {
     let table = tables.get_mut(id).unwrap();
     table.table = model(grouped);
     run(&mut tree, table, header);
+}
+
+#[test]
+fn pixel_scroll_preserves_layout_across_table_scales() {
+    for count in [10_000, 100_000, 1_000_000] {
+        for grouped in [false, true] {
+            with_mount(grouped, |tree, mounted, _| {
+                mounted.table = scaled_model(grouped, count, grouped);
+                if grouped {
+                    mounted
+                        .table
+                        .set_expanded(TableRowKey::Data("record-10".into()), true);
+                }
+                let mut buffers = TableWindowBuffers::default();
+                let layout = |tree: &mut UiTree| {
+                    tree.layout(LayoutPass::new(ViewportMetrics::new([160., 160.])))
+                };
+                tree.track_layout_solves(true);
+                let mut solves = 0;
+                for i in 0..=22 {
+                    let window = mounted
+                        .sync_window_into(tree, request(241. + i as f64), &mut buffers, |_, _| {})
+                        .unwrap();
+                    assert_eq!(window.scroll[1], 241. + i as f64);
+                    if i == 0 {
+                        layout(tree);
+                        solves = tree.layout_solve_count();
+                        assert!(solves > 0);
+                        continue;
+                    }
+                    let info = measure(|| {
+                        layout(tree);
+                    });
+                    assert_eq!(
+                        (info.count_total, info.bytes_total),
+                        (0, 0),
+                        "{count} grouped={grouped} frame={i}"
+                    );
+                    assert_eq!(tree.layout_solve_count(), solves);
+                }
+                mounted.table.set_row_height(25.);
+                mounted
+                    .sync_window_into(tree, request(263.), &mut buffers, |_, _| {})
+                    .unwrap();
+                layout(tree);
+                assert!(tree.layout_solve_count() > solves);
+            });
+        }
+    }
+}
+
+#[test]
+fn mounted_pixel_step_including_binding_and_surface_layout_allocates_nothing() {
+    use fret_core::{
+        NodeKind, NodeStyle,
+        layout::{Position, RootSizing},
+    };
+    with_mount(false, |tree, table, header| {
+        let mut root = header;
+        while let Some(parent) = tree.parent(root) {
+            root = parent;
+        }
+        let other = tree.spawn(NodeKind::Box, NodeStyle::default());
+        for parent in [root, other] {
+            tree.spawn_child(
+                parent,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| s.position = Position::Sticky),
+            )
+            .unwrap();
+        }
+        let mut buffers = TableWindowBuffers::default();
+        tree.track_layout_solves(true);
+        let mut frame = |tree: &mut UiTree, y| {
+            let request = WindowRequest {
+                viewport: [160., 960.],
+                ..request(y)
+            };
+            let window = table
+                .sync_window_into(tree, request, &mut buffers, |_, _| {})
+                .unwrap();
+            assert!(window.rows.len() >= 40);
+            tree.layout(
+                LayoutPass::new(ViewportMetrics::new([160., 1000.]))
+                    .for_root(root, RootSizing::Surface),
+            );
+        };
+        for y in 241..245 {
+            frame(tree, f64::from(y));
+        }
+        let solves = tree.layout_solve_count();
+        let info = measure(|| {
+            for y in 245..260 {
+                frame(tree, f64::from(y));
+            }
+        });
+        assert_eq!((info.count_total, info.bytes_total), (0, 0));
+        assert_eq!(tree.layout_solve_count(), solves);
+    });
 }
 
 #[test]

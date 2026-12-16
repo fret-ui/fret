@@ -655,6 +655,12 @@ struct KeyEntry {
     slot: usize,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct SurfacePaint {
+    pub content: u64,
+    pub ink: u64,
+}
+
 // Declare node columns and subtree cleanup together.
 macro_rules! tree_columns {
     (
@@ -690,6 +696,7 @@ macro_rules! tree_columns {
         impl UiTree {
             $($(#[doc = $doc] pub fn $get(&self, id: NodeId) -> $out { self.$map.get(id)$($(.$method())+)? })?)*
             fn clear_columns(&mut self, id: NodeId) {
+                self.styles.sizing.virtual_offsets.remove(id);
                 self.styles.remove(id);
                 self.remove_key_index(id);
                 $(self.$map.remove(id);)*
@@ -737,6 +744,7 @@ tree_columns! {
         pub(crate) scroll_scene_origins: SparseSecondaryMap<NodeId, [f64; 2]>,
         pub(crate) scroll_content_extents: SparseSecondaryMap<NodeId, [f32; 2]>,
         viewport_contents: SparseSecondaryMap<NodeId, [f32; 2]>,
+        surface_paint: SparseSecondaryMap<NodeId, SurfacePaint>,
         viewport_shrink: SparseSecondaryMap<NodeId, f32>,
         sprite_fits: SparseSecondaryMap<NodeId, TextureFit>
             => "Returns the sprite fit, or the default fit when no override is stored." sprite_fit -> TextureFit [copied, unwrap_or_default],
@@ -1186,6 +1194,9 @@ impl UiTree {
         self.styles.insert(id, style);
         self.spatial.insert(id);
         self.layout.spawn(id, parent);
+        if parent.is_none() {
+            self.surface_paint.insert(id, SurfacePaint::default());
+        }
         self.refresh_typography_node(id);
         self.sync_sticky_node(id);
         self.update_focus_candidate(id);
@@ -1904,7 +1915,17 @@ impl UiTree {
             if !flags.is_empty() && property == MotionProperty::TextColor {
                 self.invalidate_projected_foreground(id);
             }
-            self.style_changed(id, flags, false, false);
+            if matches!(
+                property,
+                MotionProperty::Background
+                    | MotionProperty::TextColor
+                    | MotionProperty::BorderColor
+            ) && flags == Dirty::PAINT
+            {
+                self.invalidate_with_ink_hint(id, flags, InvalidationCause::Property, true);
+            } else {
+                self.style_changed(id, flags, false, false);
+            }
         }
         Ok(())
     }
@@ -2180,6 +2201,9 @@ impl UiTree {
         if flags.contains(DirtyFlags::A11Y) {
             self.update_focus_candidate(id);
         }
+        if self.styles.sizing.virtual_offsets.contains_key(id) && !self.virtual_slot_eligible(id) {
+            self.retire_virtual_offset(id);
+        }
         if flags.contains(DirtyFlags::LAYOUT) {
             self.sync_sticky_node(id);
         }
@@ -2190,6 +2214,16 @@ impl UiTree {
         !flags.is_empty()
     }
     pub(crate) fn invalidate(&mut self, id: NodeId, flags: DirtyFlags, cause: InvalidationCause) {
+        self.invalidate_with_ink_hint(id, flags, cause, false);
+    }
+
+    fn invalidate_with_ink_hint(
+        &mut self,
+        id: NodeId,
+        flags: DirtyFlags,
+        cause: InvalidationCause,
+        color_only: bool,
+    ) {
         if !flags.is_empty() && self.links.contains_key(id) {
             let (entry, index) = &mut self.dirty[id];
             if entry.is_empty() {
@@ -2198,6 +2232,24 @@ impl UiTree {
             }
             entry.insert(flags);
             if flags.intersects(Dirty::STYLE | TEXT_LAYOUT) {
+                // An ordinary scroll moves the clip over unchanged local ink. Transform
+                // admission is checked separately when reading the scroll range index.
+                if !matches!(
+                    cause,
+                    InvalidationCause::Transform | InvalidationCause::Topology
+                ) {
+                    let surface = self.layout_surface_root(id);
+                    let ink = !color_only
+                        && (flags.intersects(Dirty::LAYOUT | Dirty::HIT)
+                            || !self.stable_box_ink(id));
+                    if let Some(entry) = self.surface_paint.entry(surface) {
+                        let revision = entry.or_default();
+                        revision.content = revision.content.wrapping_add(1);
+                        if ink {
+                            revision.ink = revision.ink.wrapping_add(1);
+                        }
+                    }
+                }
                 self.mark_subtree_paint(id);
             }
             if flags.intersects(TEXT_LAYOUT) {
@@ -2220,6 +2272,13 @@ impl UiTree {
         }
     }
 
+    pub(crate) fn surface_paint_revision(&self, id: NodeId) -> SurfacePaint {
+        self.surface_paint
+            .get(self.layout_surface_root(id))
+            .copied()
+            .unwrap_or_default()
+    }
+
     pub(crate) fn subtree_paint_revision(&self, id: NodeId) -> u64 {
         self.paint_rev_observed.store(true, Ordering::Relaxed);
         self.subtree_paint_rev[id]
@@ -2236,6 +2295,10 @@ impl UiTree {
 
     /// Retained paint stamps advance independently of the transient dirty queue.
     pub(crate) fn mark_subtree_paint(&mut self, id: NodeId) {
+        // Keep frozen spatial bounds, but release placement before restoring live layout.
+        if self.styles.sizing.virtual_offsets.contains_key(id) && self.is_exiting_snapshot(id) {
+            self.retire_virtual_offset(id);
+        }
         if self.paint_mutation_rev == 0 || *self.paint_rev_observed.get_mut() {
             if self.paint_mutation_rev == u64::MAX {
                 self.subtree_paint_rev.iter_mut().for_each(|rev| *rev = 0);
