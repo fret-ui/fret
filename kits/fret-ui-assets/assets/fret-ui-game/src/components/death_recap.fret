@@ -27,7 +27,7 @@ export component DeathRecap(
         w: clamp(0dp, 100%, $GameTokens.recap_width * $GameViewportTokens.scale),
         pad_y: $GameTokens.space_xs * $GameViewportTokens.scale,
         gap: $GameTokens.space_xs,
-        line_height: 1.1x,
+        line_height: 1.35x,
         hit: .none,
         role: .group,
         a11y_label: title,
@@ -58,7 +58,11 @@ export component DeathRecap(
                             gap: $GameTokens.space_sm,
                         ) {
                             HudLabel(label: item.label, w: 1fr)
-                            HudLabel(label: f"{fraction * 100.0:.0}%", font_numeric: .tabular)
+                            HudLabel(
+                                label: f"{fraction * 100.0:.0}%",
+                                direction: .ltr,
+                                font_numeric: .tabular,
+                            )
                         }
                         HudProgress(
                             label: item.label,
@@ -81,6 +85,7 @@ export component DeathRecap(
                     label: respawn_countdown,
                     color: $GameTokens.signal.warning,
                     font_weight: 700,
+                    direction: .ltr,
                     font_numeric: .tabular,
                 )
             }

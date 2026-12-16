@@ -28,6 +28,7 @@ component ChatInput(inout! value: String, label: String, placeholder: String) {
 
     text_input &input(
         key: "hud-chat-input",
+        autofocus: true,
         w: 1fr,
         skin: ChatInputSkin,
         value <=> value using .change,
@@ -54,6 +55,7 @@ export component ChatOverlay(
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     event send(String)
+    event close()
 
     let message = normalized_draft ?? draft
     col &chat(
@@ -70,6 +72,11 @@ export component ChatOverlay(
         a11y_label: label,
         ...root,
     ) as export part root: Skin<Paint, Typography, Motion> {
+        on cancel => {
+            if open {
+                emit self::close()
+            }
+        }
         if len(messages) > 0 {
             scroll_view &log(
                 axis: .y,
@@ -77,6 +84,7 @@ export component ChatOverlay(
                 h: clamp(0dp, .fit, 132dp),
                 focusable: open,
                 gap: $GameTokens.space_xs,
+                aria_live: .polite,
                 role: .list,
                 a11y_label: label,
             ) as export part log: Skin<Paint, Typography, Motion> {

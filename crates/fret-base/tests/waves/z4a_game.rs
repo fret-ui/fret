@@ -592,6 +592,20 @@ fn a_live_slot_drag_rejects_a_second_mouse_and_same_seat_confirm() {
     let mut scene = Scene::new(INVENTORY);
     let control = scene.control("inventory");
     assert!(scene.pointer(FIRST_MOUSE, Some(1), true, "source").consumed);
+    assert!(scene.actions().is_empty());
+    let [x, y] = scene.point("source");
+    assert!(
+        scene
+            .send_staged(
+                InputEvent::PointerMove {
+                    id: PointerId::Mouse,
+                    point: [x + 14., y],
+                    delta: [14., 0.]
+                },
+                (Some(FIRST_MOUSE), None)
+            )
+            .consumed
+    );
     scene.assert_trigger("picked", ChangeSource::Mouse);
 
     scene.pointer(SECOND_MOUSE, Some(2), true, "destination");

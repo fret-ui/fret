@@ -27,6 +27,7 @@ export component ToastQueue(
         w: clamp(0dp, 100%, 304dp * $GameViewportTokens.scale),
         gap: $GameTokens.space_xs * $GameViewportTokens.scale,
         hit: .none,
+        aria_live: .polite,
         role: .list,
         a11y_label: label,
         ...root,

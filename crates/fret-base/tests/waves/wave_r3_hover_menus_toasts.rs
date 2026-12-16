@@ -973,6 +973,20 @@ fn nested_slot_transfer_keeps_capture_and_hits_with_the_pressing_seat_and_filter
             (down.seat, down.target),
             (SECONDARY, Some(scene.node("from")))
         );
+        assert_eq!(scene.base.slot_transfer_picked_key(bag), None);
+        let travel = scene.tree.gesture_slop(id) + 1.;
+        assert!(
+            scene
+                .send(
+                    MOUSE_B,
+                    InputEvent::PointerMove {
+                        id,
+                        point: [from[0] + travel, from[1]],
+                        delta: [travel, 0.]
+                    }
+                )
+                .consumed
+        );
         assert_eq!(scene.base.slot_transfer_picked_key(bag), Some("sword"));
         let token = scene
             .tree

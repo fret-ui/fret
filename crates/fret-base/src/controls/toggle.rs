@@ -2,7 +2,10 @@ use fret_core::{
     ChangeReason, EditPhase, FocusMode, PseudoState, UiTree, input::ControlKeys,
     semantics::SemanticsRole,
 };
-use fret_data::{SandboxTags, UiValue, schema::PartId};
+use fret_data::{
+    SandboxTags, UiValue,
+    schema::{PartId, PropSpec, PropType},
+};
 
 use crate::{
     ControlKind, ControlPartSpec, ControlPortSpec, ControlProjector, ControlReadView, ControlSpec,
@@ -33,9 +36,16 @@ pub(crate) const SPEC: ControlSpec = ControlSpec {
     parts: &PARTS,
     ports: &value_ports(VALUE),
     schema_parts: &schema_parts(PARTS),
-    properties: &VALUE
-        .value_and_default_properties()
-        .expect("port declares a default"),
+    properties: &[
+        VALUE
+            .value_and_default_properties()
+            .expect("port declares a default")[0],
+        VALUE
+            .value_and_default_properties()
+            .expect("port declares a default")[1],
+        PropSpec::new("cue-asset", PropType::Asset),
+        PropSpec::new("cue-haptic", PropType::Text),
+    ],
     projections: &[
         projection_spec(None, SemanticsRole::Box, STATE, STATUS),
         projection_spec(Some(TRIGGER), SemanticsRole::Button, STATE, PRESSED_STATUS),

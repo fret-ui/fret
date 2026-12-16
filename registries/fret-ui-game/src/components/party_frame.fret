@@ -24,7 +24,7 @@ component PartyBadge(label: String, ink: Color) {
         label,
         pad_x: $GameTokens.space_xs,
         bg: $GameTokens.curtain,
-        radius: 3dp,
+        radius: $GameTokens.radius == 0dp ? 0dp : 3dp,
         color: ink,
         overflow_wrap: .anywhere,
         selectable: false,
@@ -75,6 +75,7 @@ export component PartyFrame(
                     }
                 }
                 VitalBar(
+                    backing: false,
                     label: health_label,
                     current: health,
                     ghost: member.downed ? 0.0 : member.ghost,

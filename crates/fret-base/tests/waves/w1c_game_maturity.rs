@@ -1688,6 +1688,17 @@ export component Main() {
             button: PointerButton::Primary,
         },
     );
+    send(
+        &mut runtime,
+        &mut tree,
+        &mut store,
+        root,
+        InputEvent::PointerMove {
+            id: PointerId::Mouse,
+            point: [p2_pt[0] - 12., p2_pt[1]],
+            delta: [-12., 0.],
+        },
+    );
     let actions = store
         .publish_frame(&mut tree, [&mut mounted])
         .unwrap()
@@ -2267,5 +2278,62 @@ export component Main() {
             matches!(&actions[..], [action] if matches!(action.action, UiAction::Trigger { .. })),
             "expected one confirmation after re-arming ({interruption}), got {actions:?}"
         );
+    }
+}
+
+#[test]
+fn radial_cancel_reaches_the_focused_wheel_once_for_escape_and_east() {
+    let (mut tree, mut store, mut mounted, mut runtime) = mount_base(
+        r#"@fret(1)
+action closed()
+action selected()
+export component Main() {
+    radial_menu(key: "wheel", w: 240px, h: 240px, value: "") {
+        on cancel => emit closed()
+        on change => emit selected()
+        frame(item_key: "map", w: 40px, h: 30px) as part item
+    }
+}"#,
+    );
+    let root = mounted.root();
+    let wheel = tree.find_by_key(root, "wheel").unwrap();
+    assert!(tree.set_focus_in(root, wheel));
+    for event in [
+        InputEvent::KeyDown {
+            stroke: KeyStroke::logical(KeyCode::Escape, Modifiers::default()),
+            repeat: false,
+        },
+        InputEvent::GamepadButton {
+            seat: SeatId::PRIMARY,
+            button: KeyCode::GamepadEast,
+            pressed: true,
+            repeat: false,
+        },
+        InputEvent::Cancel {
+            seat: SeatId::PRIMARY,
+            device: ActiveInputDevice::Gamepad,
+        },
+    ] {
+        for pressed in [false, true] {
+            let [down, up] = crate::common::click_events([205., 120.]);
+            if pressed {
+                assert!(send(&mut runtime, &mut tree, &mut store, root, down).consumed);
+                assert!(tree.pointer_capture(PointerId::Mouse).is_some());
+            }
+            assert!(send(&mut runtime, &mut tree, &mut store, root, event.clone()).consumed);
+            assert_eq!(tree.pointer_capture(PointerId::Mouse), None);
+            if pressed {
+                send(&mut runtime, &mut tree, &mut store, root, up);
+            }
+            let actions: Vec<_> = store
+                .publish_frame(&mut tree, [&mut mounted])
+                .unwrap()
+                .into_actions()
+                .collect();
+            assert!(
+                matches!(actions.as_slice(), [UiAction::Trigger {action,..}] if store.action_interner().resolve(*action)==Some("closed")),
+                "{event:?} pressed={pressed}: {actions:?}"
+            );
+        }
     }
 }

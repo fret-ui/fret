@@ -40,7 +40,13 @@ const PRESS: &str = "press";
 const TRIGGER_PARTS: [ControlPartSpec; 1] = [ControlPartSpec::new(TRIGGER.0, Count::One)];
 const BUTTON_PARTS: [ControlPartSpec; 1] =
     [ControlPartSpec::new(TRIGGER.0, Count::ZeroOrOne).with_routes(&["context"])];
-const HOLD_PARTS: [ControlPartSpec; 1] = [TRIGGER_PARTS[0].with_routes(&["context"])];
+const HOLD_FILL: PartId = PartId("hold_fill");
+const HOLD_READY: PartId = PartId("hold_ready");
+const HOLD_PARTS: [ControlPartSpec; 3] = [
+    TRIGGER_PARTS[0].with_routes(&["context"]),
+    ControlPartSpec::new(HOLD_FILL.0, Count::ZeroOrOne),
+    ControlPartSpec::new(HOLD_READY.0, Count::ZeroOrOne),
+];
 const ITEM_PARTS: [ControlPartSpec; 1] = [ControlPartSpec::new(ITEM.0, Count::OneOrMore)];
 const TRACK: PartId = PartId("track");
 const THUMB: PartId = PartId("thumb");
@@ -149,7 +155,7 @@ pub(crate) const HOLD_BUTTON: ControlSpec = ControlSpec {
     ],
     projections: &[
         project(None, Role::Box, P::empty(), HOLD_STATUS),
-        project(Some(TRIGGER), Role::Button, P::empty(), HOLD_STATUS),
+        project(Some(TRIGGER), Role::Button, P::CHECKED, HOLD_STATUS),
     ],
     visual_outputs: HOLD_STATUS,
     metadata: crate::spec::TagMetadata {
@@ -1016,6 +1022,24 @@ impl Choices {
                 ..Default::default()
             };
             self.project_state(&mut projection, check);
+            if self.kind == ControlKind::HoldButton
+                && let Some(fill) = control.part(HOLD_FILL)
+            {
+                let ready = projection.state == Some("ready");
+                projection.pseudo.set(P::CHECKED, ready);
+                if ready
+                    && let Some(prompt) = control
+                        .part(HOLD_READY)
+                        .and_then(|node| tree.text_content(node))
+                    && let Some(label) = tree
+                        .authored_semantics(trigger)
+                        .and_then(|s| s.label.as_deref())
+                {
+                    projection.semantics.label =
+                        Some(smol_str::format_smolstr!("{}. {label}", prompt.as_str()));
+                }
+                BaseRuntime::project_hold_fill(tree, fill, self.hold_sample().0 as f32);
+            }
             projection.semantics.actions = activatable(
                 !self.loading
                     && match self.kind {
@@ -1163,6 +1187,25 @@ impl Choices {
         }
     }
 
+    fn hold_sample(&self) -> (f64, &'static str) {
+        self.hold.map_or((0.0, "idle"), |hold| {
+            if hold.elapsed == hold.duration {
+                (
+                    1.0,
+                    if matches!(hold.input, HoldInput::Confirm) {
+                        "ready"
+                    } else {
+                        "complete"
+                    },
+                )
+            } else {
+                let fraction = (hold.elapsed.as_nanos() as f64 - hold.fractional_decay_ns)
+                    / hold.duration.as_nanos() as f64;
+                (fraction.min(1.0_f64.next_down()), "holding")
+            }
+        })
+    }
+
     fn project_state(&self, projection: &mut Projection, check: Option<bool>) {
         if self.loading {
             projection.attr("data-loading", "true");
@@ -1182,22 +1225,7 @@ impl Choices {
                 });
             }
             ControlKind::HoldButton => {
-                let (progress, state) = self.hold.map_or((0.0, "idle"), |hold| {
-                    if hold.elapsed == hold.duration {
-                        (
-                            1.0,
-                            if matches!(hold.input, HoldInput::Confirm) {
-                                "ready"
-                            } else {
-                                "complete"
-                            },
-                        )
-                    } else {
-                        let fraction = (hold.elapsed.as_nanos() as f64 - hold.fractional_decay_ns)
-                            / hold.duration.as_nanos() as f64;
-                        (fraction.min(1.0_f64.next_down()), "holding")
-                    }
-                });
+                let (progress, state) = self.hold_sample();
                 projection.active = self.hold.is_some();
                 projection.state = Some(state);
                 projection.attr("data-progress", smol_str::format_smolstr!("{progress}"));
@@ -2633,5 +2661,27 @@ impl BaseRuntime {
             return;
         }
         self.project(tree, id);
+    }
+}
+
+impl BaseRuntime {
+    /// Projects a normalized hold sample onto a physical fill, preserving its authored transform.
+    pub fn project_hold_fill(tree: &mut UiTree, fill: NodeId, progress: f32) -> bool {
+        let progress = if tree.reduced_motion() && progress > 0.0 {
+            1.0
+        } else {
+            progress.clamp(0.0, 1.0)
+        };
+        let rtl = tree.resolved_layout_direction(fill) == fret_core::Direction::Rtl;
+        let mut transform = tree.transform(fill).unwrap_or_default();
+        let origin = if rtl { 1.0 } else { 0.0 };
+        if transform.scale[0] == progress && transform.origin[0] == origin {
+            return true;
+        }
+        transform.scale[0] = progress;
+        transform.origin[0] = origin;
+        tree.node_mut(fill)
+            .and_then(|mut node| node.set_transform(transform))
+            .is_ok()
     }
 }

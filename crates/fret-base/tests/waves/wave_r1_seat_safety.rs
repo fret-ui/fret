@@ -348,6 +348,18 @@ export component Main() {
         )
         .consumed
     );
+    assert_eq!(ui.runtime.slot_transfer_picked_key(id), None);
+    assert!(
+        ui.pointer(
+            MOUSE_A,
+            InputEvent::PointerMove {
+                id: PointerId::Mouse,
+                point: [p1[0] + 14., p1[1]],
+                delta: [14., 0.]
+            }
+        )
+        .consumed
+    );
     assert_eq!(ui.runtime.slot_transfer_picked_key(id), Some("sword"));
     let _ = ui.actions();
 

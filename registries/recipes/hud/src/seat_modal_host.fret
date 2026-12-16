@@ -11,10 +11,14 @@ import {
 
 /// Place each pane under its caller's @input_seat scope.
 export component SeatModalHost(
+    dismiss_on_escape: Bool = true,
     open: Bool = false,
     title: String = "Paused",
+    reduced_transparency: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
+    event dismiss()
+
     stack &pane(w: .fill, h: .fill, hit: .passthrough, ...root)
         @portal_host(space: .local, clip: .panel, modal: .local)
         as export part root: Skin<Paint, Motion> {
@@ -27,12 +31,14 @@ export component SeatModalHost(
                 pad: $GameTokens.space_sm * $GameViewportTokens.scale,
                 align_x: .center,
                 align_y: .center,
-                bg: $GameTokens.scrim,
+                bg: reduced_transparency ? $GameTokens.curtain : $GameTokens.scrim,
                 hit: .opaque,
                 layer: .modal,
                 open: true,
-                dismiss_on_escape: false,
+                dismiss_on_escape: dismiss_on_escape,
                 dismiss_on_backdrop: false,
+                focusable: true,
+                autofocus: true,
                 role: .dialog,
                 a11y_label: title,
             )
@@ -40,6 +46,7 @@ export component SeatModalHost(
                 @animation(frames: hud_fade_in, track: "arrival", duration: 160ms, phase: .enter)
                 @animation(frames: hud_fade_out, track: "departure", duration: 140ms, phase: .exit)
                 as export part modal: Skin<Paint, Motion> {
+                on dismiss => emit self::dismiss()
                 scroll_view &dialog(
                     axis: .y,
                     w: clamp(0dp, 100%, 360dp * $GameViewportTokens.scale),

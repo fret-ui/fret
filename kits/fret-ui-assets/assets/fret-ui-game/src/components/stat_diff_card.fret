@@ -16,6 +16,7 @@ export struct StatDiff {
 
 component StatNumber(
     readout: String,
+    description: String? = null,
     width: Size,
     header: Bool = false,
     ink: Color = $GameTokens.ink,
@@ -24,9 +25,11 @@ component StatNumber(
     text(
         readout,
         w: width,
+        a11y_label: description ?? readout,
         role: header ? .columnheader : .cell,
         color: ink,
         font_weight: strong ? 700 : 500,
+        direction: .ltr,
         font_numeric: .tabular,
         text_align: .end,
         overflow_wrap: .anywhere,
@@ -94,8 +97,13 @@ export component StatDiffCard(
             )
         }
         for stat in stats key stat.id {
-            let delta = stat.candidate - stat.equipped
+            let raw_delta = stat.candidate - stat.equipped
+            let delta = abs(raw_delta) < 0.05 ? 0.0 : raw_delta
             let improvement = stat.lower_is_better ? -delta : delta
+            let sign = delta > 0.0 ? "+" : ""
+            let change = f"{sign}{delta:.1}{stat.unit}"
+            let cue = improvement == 0.0 ? "" : improvement > 0.0 ? "▲ " : "▼ "
+            let meaning = improvement == 0.0 ? "Unchanged" : improvement > 0.0 ? "Better" : "Worse"
             let ink = improvement == 0.0 ? $GameTokens.muted : improvement > 0.0 ? $GameTokens.resource.health : $GameTokens.signal.danger
             row &stat_row(
                 w: 100%,
@@ -116,7 +124,8 @@ export component StatDiffCard(
                 StatNumber(readout: f"{stat.equipped}{stat.unit}", width: wide_value_width)
                 StatNumber(readout: f"{stat.candidate}{stat.unit}", width: value_width)
                 StatNumber(
-                    readout: f"{delta > 0.0 ? "+" : ""}{delta}{stat.unit}",
+                    readout: f"{cue}{change}",
+                    description: f"{meaning}, {change}",
                     width: wide_value_width,
                     ink: ink,
                     strong: true,

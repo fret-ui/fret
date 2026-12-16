@@ -546,6 +546,8 @@ ToolStrip(active_key: active, tools: [
         AccessFrame::read(&ui).node(toggle).toggled(),
         Some(Toggled::True)
     );
+    // Compare the same settled endpoints as the baseline after the 90ms fill transition.
+    ui.pump_until_settled().unwrap();
     assert_eq!(ui.tree.style(rotate).unwrap().background, active_color);
     assert_eq!(ui.tree.style(move_tool).unwrap().background, idle_color);
     assert!(ui.take_output().actions.is_empty());

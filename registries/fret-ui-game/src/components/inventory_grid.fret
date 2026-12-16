@@ -24,13 +24,13 @@ skin InventorySlotSkin(
     high_contrast: Bool = false,
 ) {
     ...HudActionSkin(high_contrast: high_contrast)
-    h: clamp(56dp * $GameViewportTokens.scale, .fit, .unbounded)
+    h: (5rem + 36dp) * $GameViewportTokens.scale
     pad: $GameTokens.space_sm * $GameViewportTokens.scale
     gap: $GameTokens.space_xs * $GameViewportTokens.scale
     bg: $GameTokens.panel
     border_color: rarity_ink(rarity)
     radius: $GameTokens.radius
-    when selected {
+    when selected && !.pressed {
         bg: $GameTokens.local_row
         border_color: $GameTokens.accent
     }
@@ -92,29 +92,40 @@ export component InventorySlotCard(
             high_contrast: $env.prefers_high_contrast,
         ),
         w: clamp(56dp * $GameViewportTokens.scale, .fit, 240dp * $GameViewportTokens.scale),
-        align_y: .space_between,
+        align_y: .start,
         selected: selected,
         disabled: !activation.enabled,
         a11y_label: activation.label == "" ? name : f"{name}, {activation.label}",
         ...root,
     ) as export part root: Skin<Paint, Typography, Motion> {
+        when details != "" { h: (6.5rem + 40dp) * $GameViewportTokens.scale }
         on press => emit self::activate()
         text(label, truncate: true, font_weight: 600, selectable: false)
         if show_rarity {
             text(
                 rarity_name,
+                truncate: true,
                 color: activation.enabled ? ink : $GameTokens.muted,
                 font_weight: 700,
                 selectable: false,
             ) as export part rarity_badge: Skin<Paint, Typography>
         }
-        if selected && details != "" {
-            text(details, overflow_wrap: .anywhere, color: $GameTokens.muted, selectable: false)
-                as export part details: Skin<Paint, Typography>
+        if details != "" {
+            text(
+                selected ? details : "",
+                w: .fill,
+                h: 1.5rem * $GameViewportTokens.scale,
+                truncate: true,
+                max_lines: 1,
+                color: $GameTokens.muted,
+                selectable: false,
+            ) as export part details: Skin<Paint, Typography>
         }
         if quantity > 1 {
             text(
                 f"×{quantity}",
+                truncate: true,
+                direction: .ltr,
                 font_numeric: .tabular,
                 color: $GameTokens.muted,
                 selectable: false,
@@ -128,6 +139,7 @@ export component InventorySlotCard(
                     $GameTokens.muted,
                     0.55,
                 ),
+                direction: .ltr,
                 font_numeric: .tabular,
                 truncate: true,
                 selectable: false,
@@ -147,21 +159,22 @@ export component InventorySlotCard(
 component InventoryGridCard(view: InventorySlotView, selected: RowKey?, card_width: Length) {
     event activate(RowKey)
 
-    InventorySlotCard(
-        id: view.item.id,
-        label: view.item.label,
-        quantity: view.item.quantity,
-        rarity: view.item.rarity,
-        selected: selected == view.item.id,
-        disabled: view.item.disabled,
-        show_rarity: view.show_rarity,
-        details: view.details,
-        cooldown: view.cooldown,
-        insufficient_resource: view.insufficient_resource,
-        allow_cooldown_queue: view.allow_cooldown_queue,
-        w: clamp(0dp, 100%, card_width),
-    ) {
-        on activate => emit self::activate(view.item.id)
+    frame(role: .listitem, w: clamp(0dp, 100%, card_width)) {
+        InventorySlotCard(
+            id: view.item.id,
+            label: view.item.label,
+            quantity: view.item.quantity,
+            rarity: view.item.rarity,
+            selected: selected == view.item.id,
+            disabled: view.item.disabled,
+            show_rarity: view.show_rarity,
+            cooldown: view.cooldown,
+            insufficient_resource: view.insufficient_resource,
+            allow_cooldown_queue: view.allow_cooldown_queue,
+            w: clamp(0dp, 100%, card_width),
+        ) {
+            on activate => emit self::activate(view.item.id)
+        }
     }
 }
 
@@ -177,30 +190,45 @@ export component InventoryGrid(
 
     let card_width = max(56dp, 4.5rem) * $GameViewportTokens.scale
     let gap = $GameTokens.space_sm * $GameViewportTokens.scale
-    flow &inventory(
-        dir: .row,
-        wrap: true,
-        w: clamp(0dp, 100%, 6 * card_width + 5 * gap),
+    col &inventory(
+        w: clamp(0dp, 6 * card_width + 5 * gap, 100%),
         gap: gap,
-        role: .grid,
+        role: .group,
         a11y_label: label,
         hit: .passthrough,
         ...root,
     ) as export part root: Skin<Paint> {
-        if let views = slot_views {
-            for view in views key view.item.id {
-                InventoryGridCard(view: view, selected: selected, card_width: card_width) {
-                    on activate(id) => emit self::activate(id)
+        flow(dir: .row, wrap: true, w: .fill, gap: gap, role: .list) {
+            if let views = slot_views {
+                for view in views key view.item.id {
+                    InventoryGridCard(view: view, selected: selected, card_width: card_width) {
+                        on activate(id) => emit self::activate(id)
+                    }
+                }
+            } else {
+                for item in slots key item.id {
+                    InventoryGridCard(
+                        view: { item: item },
+                        selected: selected,
+                        card_width: card_width,
+                    ) {
+                        on activate(id) => emit self::activate(id)
+                    }
                 }
             }
-        } else {
-            for item in slots key item.id {
-                InventoryGridCard(
-                    view: { item: item },
-                    selected: selected,
-                    card_width: card_width,
-                ) {
-                    on activate(id) => emit self::activate(id)
+        }
+        if let views = slot_views {
+            scroll_view(w: .fill, h: 2.5rem * $GameViewportTokens.scale, axis: .y) {
+                for view in views key view.item.id {
+                    if selected == view.item.id && view.details != "" {
+                        text(
+                            view.details,
+                            w: .fill,
+                            overflow_wrap: .anywhere,
+                            color: $GameTokens.muted,
+                            selectable: false,
+                        ) as export part details: Skin<Paint, Typography>
+                    }
                 }
             }
         }

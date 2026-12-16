@@ -21,18 +21,21 @@ export component NameplatePool(
     health_label: String = "Health",
     ...root: Props<Layout, Paint, A11y>,
 ) {
+    let surface_rtl = $view.is_rtl
     stack &pool(
-        w: .fill,
-        h: .fill,
+        w: clamp(0dp, $view.w, 100%),
+        h: clamp(0dp, $view.h, 100%),
         overflow: .clip,
         hit: .none,
         role: .list,
         a11y_label: label,
         ...root,
+        direction: .ltr,
     ) as export part root: Skin<Paint> {
         for plate in plates key plate.id {
             let ink = plate.hostile ? $GameTokens.faction.enemy : $GameTokens.faction.friendly
             col &card(
+                direction: surface_rtl ? .rtl : .ltr,
                 w: clamp(0dp, 100%, 176dp * $GameViewportTokens.scale),
                 anchor: .top_start,
                 transform: { x: plate.x * 1dp - 88dp * $GameViewportTokens.scale, y: plate.y * 1dp },
@@ -47,7 +50,7 @@ export component NameplatePool(
                 role: .listitem,
                 a11y_label: plate.name,
             ) as export part plate: Skin<Paint, Typography, Motion> {
-                HudLabel(label: plate.name, w: .fill, font_weight: 700)
+                HudLabel(label: plate.name, w: .fill, font_weight: 700, color: $GameTokens.ink)
                 row(w: .fill, align_y: .center, gap: $GameTokens.space_xs) {
                     HudLabel(label: plate.hostile ? hostile_label : ally_label, color: ink)
                     if plate.elite {
@@ -55,6 +58,7 @@ export component NameplatePool(
                     }
                 }
                 VitalBar(
+                    backing: false,
                     label: health_label,
                     current: plate.health,
                     ghost: plate.health,

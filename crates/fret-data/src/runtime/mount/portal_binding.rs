@@ -326,11 +326,21 @@ impl MountedBundle {
                 continue;
             }
             let authored_open = self.portal_bool(index, "open", tree, store).unwrap_or(true);
+            self.tables.modal_barriers.remove(&id);
             if !node.visible || !authored_open {
                 if let Some(PortalBinding::Open { opening, .. }) =
                     self.tables.portal_bindings.get(&id)
                     && tree.opening_id(id) == Some(*opening)
                 {
+                    if node.visible
+                        && policy
+                            .as_ref()
+                            .is_some_and(|spec| is_modal_barrier(tree, id, spec))
+                        && has_exiting_content(tree, id)
+                    {
+                        self.tables.modal_barriers.insert(id, *opening);
+                        continue;
+                    }
                     let _ = tree.retire_presentation(*opening);
                     continue;
                 }
@@ -478,6 +488,10 @@ impl MountedBundle {
             return Ok(());
         }
         let open = self.portal_bool(index, "open", tree, store).unwrap_or(true);
+        // Project child presence before deciding whether the live modal can retire.
+        if !open && is_modal_barrier(tree, id, policy) {
+            return Ok(());
+        }
         if !open && tree.opening_id(id) == Some(opening) {
             let _ = tree.retire_presentation(opening);
         } else if open && tree.pseudo_state(id).contains(PseudoState::EXITING) {
@@ -991,5 +1005,45 @@ fn offscreen_policy(offscreen: Option<u64>) -> OffscreenPolicy {
         Some(mode) if mode == blake3_64(b"clamp_rect") => OffscreenPolicy::ClampRect,
         Some(mode) if mode == blake3_64(b"clamp_ellipse") => OffscreenPolicy::ClampEllipse,
         _ => OffscreenPolicy::Visible,
+    }
+}
+
+// An explicitly non-dismissible modal with no exit of its own can host a
+// separately animated visual. Snapshots themselves never regain interaction.
+fn is_modal_barrier(tree: &UiTree, id: NodeId, policy: &PortalSpec) -> bool {
+    policy.kind == Some(LayerKind::Modal)
+        && policy.dismiss_on_escape == Some(false)
+        && policy.dismiss_on_backdrop == Some(false)
+        && tree
+            .authored_semantics(id)
+            .and_then(|s| s.properties.as_ref())
+            .and_then(|p| p.busy)
+            == Some(true)
+        && !tree.can_retain_exit(id)
+}
+
+fn has_exiting_content(tree: &UiTree, id: NodeId) -> bool {
+    tree.children(id)
+        .iter()
+        .any(|&child| tree.is_exiting_snapshot(child) && tree.animation_running(child))
+}
+
+impl MountedBundle {
+    pub(super) fn is_open_modal_barrier(&self, tree: &UiTree, id: NodeId) -> bool {
+        matches!(self.tables.portal_bindings.get(&id), Some(PortalBinding::Open { policy, .. })
+            if is_modal_barrier(tree, id, policy))
+    }
+
+    pub(super) fn settle_modal_barriers(&mut self, tree: &mut UiTree) {
+        self.tables.modal_barriers.retain(|&id, opening| {
+            if tree.opening_id(id) != Some(*opening) {
+                return false;
+            }
+            if has_exiting_content(tree, id) {
+                return true;
+            }
+            let _ = tree.retire_presentation(*opening);
+            false
+        });
     }
 }

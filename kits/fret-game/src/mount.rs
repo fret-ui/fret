@@ -58,6 +58,8 @@ struct SlotText {
     occupant: OccupantId,
     // Only the ownership flag is shared through `&self`; the text lives in the exclusive tree.
     written: AtomicBool,
+    baseline: SmolStr,
+    is_glyph: bool,
 }
 
 impl SlotText {
@@ -80,20 +82,25 @@ struct SlotPart {
     index: usize,
     carrier: OccupantId,
     release_opacity: f32,
+    release_hidden: bool,
     text: Option<SlotText>,
+    label: Option<OccupantId>,
 }
 
 #[derive(Debug)]
 enum PaintParts {
-    Fills([OccupantId; 4]),
+    Fills([OccupantId; 4], [f32; 2]),
     Slots(Vec<SlotPart>),
 }
 
 #[derive(Debug, Default)]
 struct SlotOccupant {
     carrier: bool,
+    label: bool,
+    retained_hidden: Option<bool>,
     retained_carrier: bool,
-    text_slot: Option<usize>,
+    text: bool,
+    retained_text: Option<SmolStr>,
 }
 
 impl PaintParts {
@@ -112,14 +119,18 @@ impl PaintParts {
                     .ok_or(HudMountError::MissingPart(part.0))
             };
             let [current, ghost, preview, shield] = FILL_PARTS;
-            return Ok(Self::Fills([
+            let fills = [
                 resolve(current)?,
                 resolve(ghost)?,
                 resolve(preview)?,
                 resolve(shield)?,
-            ]));
+            ];
+            let opacity =
+                [fills[2], fills[3]].map(|part| authored_opacity(mounted, store, part.node));
+            return Ok(Self::Fills(fills, opacity));
         }
-        let projects_text = spec.tag == DAMAGE.tag || spec.tag == COMBAT_FEED.tag;
+        let projects_text =
+            spec.tag == DAMAGE.tag || spec.tag == COMBAT_FEED.tag || spec.tag == WORLD_MARKERS.tag;
         let mut slots = Vec::new();
         for node in parts.nodes(SLOT) {
             let index = match mounted.active_prop(store, node, "item_key") {
@@ -134,19 +145,35 @@ impl PaintParts {
                 .ok_or(HudMountError::InvalidSlot(node))?;
             // Use the active authored property even when a retained carrier is
             // being rebound with the controller's last projection still applied.
-            let release_opacity = match mounted
-                .active_prop(store, node, "opacity")
-                .and_then(|value| value.length())
-            {
-                Some(Length::Px(value)) => value.clamp(0.0, 1.0),
-                _ => 1.0,
+            let release_opacity = authored_opacity(mounted, store, node);
+            let release_hidden = tree
+                .semantic_flags(node)
+                .contains(fret_core::semantics::SemanticsFlags::HIDDEN);
+            let marker_part = |part| {
+                tree.children(node).iter().copied().find(|&child| {
+                    spec.tag == WORLD_MARKERS.tag && mounted.part(child) == Some(part)
+                })
             };
+            let label = marker_part("marker_label").and_then(|id| tree.occupant_id(id));
             let text = if projects_text {
-                find_slot_text(tree, mounted, node)
+                let target = if spec.tag == WORLD_MARKERS.tag {
+                    marker_part("glyph")
+                } else {
+                    find_slot_text(tree, mounted, node)
+                };
+                target
                     .and_then(|text| tree.occupant_id(text))
                     .map(|occupant| SlotText {
                         occupant,
                         written: AtomicBool::new(false),
+                        is_glyph: spec.tag == WORLD_MARKERS.tag,
+                        baseline: if spec.tag == WORLD_MARKERS.tag {
+                            tree.text_content(occupant.node)
+                                .map(|text| SmolStr::new(text.as_str()))
+                                .unwrap_or_default()
+                        } else {
+                            SmolStr::default()
+                        },
                     })
             } else {
                 None
@@ -155,6 +182,8 @@ impl PaintParts {
                 index,
                 carrier,
                 release_opacity,
+                release_hidden,
+                label,
                 text,
             });
         }
@@ -171,16 +200,17 @@ impl PaintParts {
         channel: fret_core::AttrChannel,
         next: Option<&Self>,
         occupants: &mut HashMap<OccupantId, SlotOccupant>,
-        combat_feed: bool,
+        projects_semantics: bool,
     ) {
-        let mut release_carrier = |part: OccupantId, opacity| {
+        let mut release_carrier = |part: OccupantId, opacity, hidden: Option<bool>| {
             let retained = match next {
-                Some(Self::Fills(fills)) => fills.contains(&part),
+                Some(Self::Fills(fills, _)) => fills.contains(&part),
                 Some(Self::Slots(_)) => occupants
                     .get_mut(&part)
                     .filter(|binding| binding.carrier)
                     .is_some_and(|binding| {
                         binding.retained_carrier = true;
+                        binding.retained_hidden = hidden;
                         true
                     }),
                 None => false,
@@ -188,39 +218,91 @@ impl PaintParts {
             if !retained && part.is_live_in(tree) {
                 paint(tree, part, Affine2d::IDENTITY, opacity);
                 tree.clear_state_attr_channel(part.node, channel);
-                if combat_feed {
+                if let Some(hidden) = hidden {
+                    tree.set_aria_hidden(part.node, hidden);
+                }
+                if projects_semantics {
                     tree.set_control_semantics(part.node, None);
                 }
             }
         };
         match self {
-            Self::Fills(fills) => {
-                for &fill in fills {
-                    release_carrier(fill, None);
+            Self::Fills(fills, opacity) => {
+                for (&fill, alpha) in
+                    fills
+                        .iter()
+                        .zip([None, None, Some(opacity[0]), Some(opacity[1])])
+                {
+                    release_carrier(fill, alpha, None);
                 }
             }
             Self::Slots(slots) => {
                 for slot in slots {
-                    release_carrier(slot.carrier, Some(slot.release_opacity));
+                    release_carrier(
+                        slot.carrier,
+                        Some(slot.release_opacity),
+                        projects_semantics.then_some(slot.release_hidden),
+                    );
+                }
+                for label in slots.iter().filter_map(|slot| slot.label) {
+                    if label.is_live_in(tree)
+                        && !(next.is_some() && occupants.get(&label).is_some_and(|part| part.label))
+                    {
+                        tree.set_paint_transform(label.node, None);
+                    }
                 }
                 for text in slots.iter().filter_map(|slot| slot.text.as_ref()) {
-                    if !text.written.load(Ordering::Relaxed) || !text.occupant.is_live_in(tree) {
+                    if !text.occupant.is_live_in(tree) {
                         continue;
                     }
-                    if let Some(Self::Slots(slots)) = next
-                        && let Some(index) = occupants
-                            .get(&text.occupant)
-                            .and_then(|part| part.text_slot)
-                        && let Some(retained) = &slots[index].text
+                    let written = text.written.load(Ordering::Relaxed);
+                    if next.is_some()
+                        && let Some(binding) = occupants.get_mut(&text.occupant)
+                        && binding.text
                     {
-                        retained.written.store(true, Ordering::Relaxed);
-                    } else {
-                        let _ = tree.set_text_decorative_fixed(text.occupant.node, "");
+                        if written {
+                            binding.retained_text = Some(text.baseline.clone());
+                        }
+                        continue;
+                    }
+                    if text.is_glyph {
+                        tree.set_paint_transform(text.occupant.node, None);
+                    }
+                    if written {
+                        let _ = tree
+                            .set_text_decorative_fixed(text.occupant.node, text.baseline.clone());
                     }
                 }
             }
         }
     }
+}
+
+fn authored_opacity(mounted: &MountedBlueprint, store: &DataStore, node: NodeId) -> f32 {
+    match mounted
+        .active_prop(store, node, "opacity")
+        .and_then(|value| value.length())
+    {
+        Some(Length::Px(value)) => value.clamp(0.0, 1.0),
+        _ => 1.0,
+    }
+}
+
+fn high_contrast(
+    tree: &UiTree,
+    store: &DataStore,
+    mounted: &MountedBlueprint,
+    root: NodeId,
+) -> bool {
+    matches!(
+        mounted.active_prop(store, root, "high_contrast"),
+        Some(UiValue::Bool(true))
+    ) || matches!(
+        store
+            .surface_environment_path(tree.id(), mounted.root(), "$env.high-contrast")
+            .and_then(|path| store.get(path)),
+        Some(UiValue::Bool(true))
+    )
 }
 
 fn find_slot_text(tree: &UiTree, mounted: &MountedBlueprint, root: NodeId) -> Option<NodeId> {
@@ -287,6 +369,7 @@ pub struct GameHudMount {
     store: StoreId,
     root: OccupantId,
     spec: &'static CustomTagSpec,
+    high_contrast: bool,
     parts: MountedParts,
     projector: ControlProjector,
     paint_parts: Option<PaintParts>,
@@ -328,7 +411,7 @@ impl GameHudMount {
             && let PaintParts::Slots(slots) = &paint_parts
         {
             for slot in slots {
-                project_feed_slot(tree, projector.channel(), slot.carrier, false);
+                project_feed_slot(tree, projector.channel(), slot.carrier, false, None);
             }
         }
         Ok(Self {
@@ -336,6 +419,7 @@ impl GameHudMount {
             store: store.id(),
             root,
             spec,
+            high_contrast: high_contrast(tree, store, mounted, node),
             parts,
             projector,
             paint_parts: Some(paint_parts),
@@ -366,6 +450,7 @@ impl GameHudMount {
             self.detach(tree);
             return Ok(());
         };
+        self.high_contrast = high_contrast(tree, store, mounted, node);
         let rebound = self.parts.sync(tree, mounted, delta, &self.projector);
         let slot_text_changed = self.slots_need_refresh(tree, delta);
         if rebound
@@ -378,19 +463,18 @@ impl GameHudMount {
                 .any(|&node| self.parts.owns(tree, node))
         {
             self.root = root;
-            let next = PaintParts::read(tree, store, mounted, &self.parts, self.spec);
+            let mut next = PaintParts::read(tree, store, mounted, &self.parts, self.spec);
             let channel = self.projector.channel();
             let combat_feed = self.spec.tag == COMBAT_FEED.tag;
             self.slot_occupants.clear();
             if let Ok(PaintParts::Slots(slots)) = &next {
-                for (index, slot) in slots.iter().enumerate() {
+                for slot in slots {
                     self.slot_occupants.entry(slot.carrier).or_default().carrier = true;
+                    if let Some(label) = slot.label {
+                        self.slot_occupants.entry(label).or_default().label = true;
+                    }
                     if let Some(text) = &slot.text {
-                        self.slot_occupants
-                            .entry(text.occupant)
-                            .or_default()
-                            .text_slot
-                            .get_or_insert(index);
+                        self.slot_occupants.entry(text.occupant).or_default().text = true;
                     }
                 }
             }
@@ -400,13 +484,26 @@ impl GameHudMount {
                     channel,
                     next.as_ref().ok(),
                     &mut self.slot_occupants,
-                    combat_feed,
+                    combat_feed || self.spec.tag == WORLD_MARKERS.tag,
                 );
             }
-            if combat_feed && let Ok(PaintParts::Slots(slots)) = &next {
+            if let Ok(PaintParts::Slots(slots)) = &mut next {
                 for slot in slots {
-                    if !self.slot_occupants[&slot.carrier].retained_carrier {
-                        project_feed_slot(tree, channel, slot.carrier, false);
+                    if let Some(text) = &mut slot.text
+                        && let Some(baseline) = self
+                            .slot_occupants
+                            .get_mut(&text.occupant)
+                            .and_then(|binding| binding.retained_text.take())
+                    {
+                        text.baseline = baseline;
+                        text.written.store(true, Ordering::Relaxed);
+                    }
+                    let binding = &self.slot_occupants[&slot.carrier];
+                    if let Some(hidden) = binding.retained_hidden {
+                        slot.release_hidden = hidden;
+                    }
+                    if combat_feed && !binding.retained_carrier {
+                        project_feed_slot(tree, channel, slot.carrier, false, None);
                     }
                 }
             }
@@ -425,7 +522,7 @@ impl GameHudMount {
                     channel,
                     None,
                     &mut self.slot_occupants,
-                    self.spec.tag == COMBAT_FEED.tag,
+                    self.spec.tag == COMBAT_FEED.tag || self.spec.tag == WORLD_MARKERS.tag,
                 );
             }
             self.parts.clear(tree, &self.projector);
@@ -456,7 +553,7 @@ impl GameHudMount {
     /// Samples after the initial layout (or a resize) so the paint carriers have their extents.
     /// The progress indicator's label and descriptive text come from the authored root.
     pub fn project_resource(&self, tree: &mut UiTree, sample: ResourceBarProjection) -> bool {
-        let Some(PaintParts::Fills(fills)) = self.live_parts(tree) else {
+        let Some(PaintParts::Fills(fills, opacity)) = self.live_parts(tree) else {
             return false;
         };
         let sample = ResourceBarProjection {
@@ -472,14 +569,19 @@ impl GameHudMount {
             [0.0, sample.shield],
         ];
         let rtl = tree.resolved_layout_direction(self.root.node) == Direction::Rtl;
-        for (&part, [start, end]) in fills.iter().zip(spans) {
+        for ((&part, [start, end]), alpha) in fills.iter().zip(spans).zip([
+            None,
+            None,
+            (opacity[0] == 0.0).then_some(0.45),
+            (opacity[1] == 0.0).then_some(1.0),
+        ]) {
             let start_x = if rtl { 1.0 - end } else { start };
             let width = tree.local_bounds(part.node).unwrap_or_default().width;
             paint(
                 tree,
                 part,
                 Affine2d::from_cols([end - start, 0.0], [0.0, 1.0], [start_x * width, 0.0]),
-                None,
+                alpha,
             );
         }
         let mut projection = Projection::default();
@@ -653,7 +755,7 @@ impl GameHudMount {
             let entry = entries
                 .next_if(|(index, _)| *index == slot.index)
                 .map(|(_, entry)| entry);
-            project_feed_slot(tree, channel, slot.carrier, entry.is_some());
+            let mut label = None;
             if let Some(entry) = entry
                 && let Some(text) = &slot.text
                 && text.occupant.is_live_in(tree)
@@ -665,15 +767,18 @@ impl GameHudMount {
                     Err(err) => err.valid_up_to(),
                 };
                 let formatted = std::str::from_utf8(&buf[..valid_len]).unwrap_or("");
+                let value = tree
+                    .control_semantics(slot.carrier.node)
+                    .and_then(|semantics| semantics.label.as_ref())
+                    .filter(|label| label.as_str() == formatted)
+                    .cloned()
+                    .unwrap_or_else(|| SmolStr::new(formatted));
                 if !text.is_current(tree, formatted) {
-                    let value = if formatted.len() <= 23 {
-                        SmolStr::new_inline(formatted)
-                    } else {
-                        SmolStr::new(formatted)
-                    };
-                    text.write(tree, value);
+                    text.write(tree, value.clone());
                 }
+                label = Some(value);
             }
+            project_feed_slot(tree, channel, slot.carrier, entry.is_some(), label);
         }
         true
     }
@@ -693,59 +798,92 @@ impl GameHudMount {
         };
         let channel = self.projector.channel();
         for slot in slots {
-            if let Some(marker) = markers.get(slot.index).copied().flatten() {
-                let (transform, offscreen, behind_camera) = match marker.placement {
-                    WorldMarkerPlacement::Onscreen(pos) => {
-                        (Affine2d::translation(pos), false, false)
-                    }
-                    WorldMarkerPlacement::Offscreen(indicator) => {
-                        let (sin, cos) = indicator.angle_rad.sin_cos();
-                        (
-                            Affine2d::from_cols([cos, sin], [-sin, cos], indicator.position),
-                            true,
-                            indicator.behind_camera,
-                        )
-                    }
-                };
-                let opacity = if marker.occluded { 0.35 } else { 1.0 };
-                paint(tree, slot.carrier, transform, Some(opacity));
-                if slot.carrier.is_live_in(tree) {
-                    sync_bool_attr(
-                        tree,
-                        slot.carrier.node,
-                        channel,
-                        "data-offscreen",
-                        offscreen,
-                    );
-                    sync_bool_attr(
-                        tree,
-                        slot.carrier.node,
-                        channel,
-                        "data-behind-camera",
-                        behind_camera,
-                    );
-                    sync_bool_attr(
-                        tree,
-                        slot.carrier.node,
-                        channel,
-                        "data-occluded",
-                        marker.occluded,
-                    );
-                }
-            } else {
-                paint(tree, slot.carrier, Affine2d::IDENTITY, Some(0.0));
-                if slot.carrier.is_live_in(tree) {
-                    sync_bool_attr(tree, slot.carrier.node, channel, "data-offscreen", false);
-                    sync_bool_attr(
-                        tree,
-                        slot.carrier.node,
-                        channel,
-                        "data-behind-camera",
-                        false,
-                    );
-                    sync_bool_attr(tree, slot.carrier.node, channel, "data-occluded", false);
-                }
+            if !slot.carrier.is_live_in(tree) {
+                continue;
             }
+            let node = slot.carrier.node;
+            let marker = markers.get(slot.index).copied().flatten();
+            let indicator = marker.and_then(|m| match m.placement {
+                WorldMarkerPlacement::Onscreen(_) => None,
+                WorldMarkerPlacement::Offscreen(edge) => Some(edge),
+            });
+            sync_bool_attr(tree, node, channel, "data-offscreen", indicator.is_some());
+            sync_bool_attr(
+                tree,
+                node,
+                channel,
+                "data-behind-camera",
+                indicator.is_some_and(|edge| edge.behind_camera),
+            );
+            sync_bool_attr(
+                tree,
+                node,
+                channel,
+                "data-occluded",
+                marker.is_some_and(|m| m.occluded),
+            );
+            tree.set_aria_hidden(node, marker.is_none());
+            let Some(marker) = marker else {
+                paint(tree, slot.carrier, Affine2d::IDENTITY, Some(0.0));
+                continue;
+            };
+            let glyph = if indicator.is_some() { "→" } else { "◆" };
+            if let Some(text) = &slot.text
+                && text.occupant.is_live_in(tree)
+                && !text.is_current(tree, glyph)
+            {
+                text.write(tree, SmolStr::new_static(glyph));
+            }
+            // Paint overrides the authored center and angle. The local deltas
+            // leave the declarative pose intact for immediate hand-back.
+            let bounds = tree.local_bounds(node).unwrap_or_default();
+            let [cx, cy] = [bounds.width * 0.5, bounds.height * 0.5];
+            let [x, y] = marker.position();
+            let [tx, ty] = tree.transform(node).unwrap_or_default().translate;
+            let transform = Affine2d::translation([x - cx - tx, y - cy - ty]);
+            if let Some(text) = &slot.text
+                && text.occupant.is_live_in(tree)
+            {
+                let glyph = text.occupant.node;
+                let angle = indicator.map_or(0., |edge| edge.angle_rad)
+                    - tree.transform(glyph).unwrap_or_default().rotation;
+                let (sin, cos) = angle.sin_cos();
+                let rect = tree.local_bounds(glyph).unwrap_or_default();
+                let (gx, gy) = (rect.width * 0.5, rect.height * 0.5);
+                tree.set_paint_transform(
+                    glyph,
+                    Some(Affine2d::from_cols(
+                        [cos, sin],
+                        [-sin, cos],
+                        [gx - gx * cos + gy * sin, gy - gx * sin - gy * cos],
+                    )),
+                );
+            }
+            if let Some(label) = slot.label.filter(|label| label.is_live_in(tree)) {
+                let rect = tree.local_bounds(label.node).unwrap_or_default();
+                let viewport = tree.local_bounds(self.root.node).unwrap_or_default();
+                let left = (x - rect.width * 0.5).clamp(0., (viewport.width - rect.width).max(0.));
+                let gap = cy + 4.;
+                let top = if y > viewport.height * 0.5 {
+                    y - gap - rect.height
+                } else {
+                    y + gap
+                };
+                let top = top.clamp(0., (viewport.height - rect.height).max(0.));
+                tree.set_paint_transform(
+                    label.node,
+                    Some(Affine2d::translation([
+                        left - x + cx - rect.x,
+                        top - y + cy - rect.y,
+                    ])),
+                );
+            }
+            let opacity = if marker.occluded && !self.high_contrast {
+                0.35
+            } else {
+                1.0
+            };
+            paint(tree, slot.carrier, transform, Some(opacity));
         }
         true
     }
@@ -795,7 +933,9 @@ fn project_feed_slot(
     channel: fret_core::AttrChannel,
     part: OccupantId,
     active: bool,
+    label: Option<SmolStr>,
 ) {
+    tree.set_aria_hidden(part.node, !active);
     let (status, opacity) = if active {
         ("active", 1.0)
     } else {
@@ -807,8 +947,9 @@ fn project_feed_slot(
     }
     tree.set_control_semantics(
         part.node,
-        (!active).then(|| ControlSemantics {
-            inert: true,
+        (!active || label.is_some()).then_some(ControlSemantics {
+            inert: !active,
+            label,
             ..ControlSemantics::default()
         }),
     );
@@ -823,6 +964,51 @@ fn paint(tree: &mut UiTree, part: OccupantId, transform: Affine2d, opacity: Opti
         && let Ok(mut node) = tree.node_mut(part.node)
     {
         let _ = node.set_opacity(opacity);
+    }
+}
+
+/// Explicit binding for hosts that resample a hold after advancing Base.
+/// The default `HoldAction` already projects its fill during the control update.
+/// Controlled holds render their own progress and have no controller fill part.
+#[derive(Debug)]
+pub struct HoldProgressMount {
+    trigger: OccupantId,
+    fill: OccupantId,
+}
+
+impl HoldProgressMount {
+    /// Reattach after replacing the hold or switching back from controlled progress.
+    pub fn attach(tree: &UiTree, mounted: &MountedBlueprint, root: NodeId) -> Option<Self> {
+        if !mounted.owns_live_node(tree, root) {
+            return None;
+        }
+        let child = |parent, name| {
+            tree.children(parent)
+                .iter()
+                .copied()
+                .find(|&node| mounted.part(node) == Some(name))
+        };
+        let trigger = child(root, "trigger")?;
+        let fill = child(child(root, "progress")?, "hold_fill")?;
+        tree.state_attr(trigger, "data-progress")?;
+        Some(Self {
+            trigger: tree.occupant_id(trigger)?,
+            fill: tree.occupant_id(fill)?,
+        })
+    }
+
+    /// Returns false when a part retired or the controller stopped publishing progress.
+    pub fn project(&self, tree: &mut UiTree) -> bool {
+        if !self.trigger.is_live_in(tree) || !self.fill.is_live_in(tree) {
+            return false;
+        }
+        let Some(progress) = tree
+            .state_attr(self.trigger.node, "data-progress")
+            .and_then(|value| value.parse::<f32>().ok())
+        else {
+            return false;
+        };
+        fret_base::BaseRuntime::project_hold_fill(tree, self.fill.node, progress)
     }
 }
 

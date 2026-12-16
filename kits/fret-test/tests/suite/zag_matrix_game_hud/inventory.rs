@@ -77,22 +77,103 @@ fn picked(ui: &FretTester, root: NodeId) -> Option<&RowKey> {
         .slot_transfer_picked_row_key(ui.base.control(root).unwrap())
 }
 
+fn begin_drag(ui: &mut FretTester, from: [f32; 2]) {
+    ui.dispatch(DOWN.at(PointerId::Mouse, from));
+    silent(ui);
+    let dx = ui.tree.gesture_slop(PointerId::Mouse) + 1.;
+    ui.dispatch(PointerPhase::Move([dx, 0.]).at(PointerId::Mouse, [from[0] + dx, from[1]]));
+}
+
+#[test]
+fn wrapped_grid_rows_match_keyboard_navigation_in_both_directions() {
+    let source = r#"@fret(1)
+import { InventoryTransfer } from "@fret_ui/hud_recipes"
+export component Scene() {
+    InventoryTransfer(w: 168dp, slots: [
+        {id: 1u64, label: "A"}, {id: 2u64, label: "B"},
+        {id: 3u64, label: "C"}, {id: 4u64, label: "D"},
+        {id: 5u64, label: "E"}
+    ])
+}"#;
+    let mut ui = mount(source, store([]), SIZE, Default::default());
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        ui.store.set_system_locale(
+            Some(if direction == Direction::Rtl {
+                "ar"
+            } else {
+                "en"
+            }),
+            direction,
+        );
+        present(&mut ui);
+        let grid = labelled_role(&ui, "Inventory", SemanticsRole::Grid);
+        let cells = ["A", "B", "C", "D", "E"]
+            .map(|label| labelled_role(&ui, label, SemanticsRole::GridCell));
+        let frame = AccessKitFrame::new(&ui);
+        let grid = frame.node(grid);
+        assert_eq!((grid.row_count(), grid.column_count()), (Some(3), Some(2)));
+        assert_eq!(grid.children().len(), 3);
+        for (id, cells) in grid.children().iter().zip(cells.chunks(2)) {
+            let row = &frame
+                .update
+                .nodes
+                .iter()
+                .find(|(key, _)| key == id)
+                .unwrap()
+                .1;
+            assert_eq!(row.role(), Role::Row);
+            assert_eq!(
+                row.children(),
+                cells
+                    .iter()
+                    .map(|&cell| frame.address(cell))
+                    .collect::<Vec<_>>()
+            );
+        }
+        focus(&mut ui, P1, cells[1]);
+        for target in [cells[3], cells[4], cells[0]] {
+            key(&mut ui, KeyCode::Arrow(NavDirection::Down));
+            assert_eq!(ui.tree.focused(), Some(target));
+        }
+    }
+}
+
 #[test]
 fn pointer_transfer_preserves_typed_keys_and_commits_only_on_release() {
     let mut ui = inventory();
-    let source = labelled_role(&ui, "Source slot", SemanticsRole::Button);
-    let dest = labelled_role(&ui, "Target slot", SemanticsRole::Button);
+    let source = labelled_role(&ui, "Source slot", SemanticsRole::GridCell);
+    let dest = labelled_role(&ui, "Target slot", SemanticsRole::GridCell);
     let controller = labelled(&ui, "Inventory transfer");
     let equipped = labelled_role(&ui, "Equipped shield", SemanticsRole::Button);
     let a11y = AccessKitFrame::new(&ui);
-    assert_eq!(a11y.node(source).role(), Role::Button);
-    assert_eq!(a11y.node(dest).role(), Role::Button);
+    assert_eq!(a11y.node(source).role(), Role::GridCell);
+    assert_eq!(a11y.node(dest).role(), Role::GridCell);
+    let grid = a11y.node(controller);
+    assert_eq!(grid.role(), Role::Grid);
+    assert_eq!(grid.row_count(), Some(1));
+    let [row] = grid.children() else {
+        panic!("expected a single grid row")
+    };
+    let row = &a11y
+        .update
+        .nodes
+        .iter()
+        .find(|(id, _)| id == row)
+        .unwrap()
+        .1;
+    assert_eq!(row.role(), Role::Row);
+    assert_eq!(row.children(), &[a11y.address(source), a11y.address(dest)]);
+    assert_eq!(a11y.node(source).is_selected(), Some(false));
     assert_ne!(a11y.address(source), a11y.address(dest));
 
     let [from, to] = [source, dest].map(|node| center(&ui, node));
-    ui.dispatch(DOWN.at(PointerId::Mouse, from));
+    begin_drag(&mut ui, from);
     assert_eq!(picked(&ui, controller), Some(&RowKey::Uint(7)));
     assert_eq!(ui.tree.state_attr(source, "data-picked"), Some("true"));
+    assert_eq!(
+        AccessKitFrame::new(&ui).node(source).is_selected(),
+        Some(true)
+    );
     take_trigger(&mut ui, "picked", P1, Some(UiValue::U64(7)));
     ui.dispatch(PointerPhase::Move([to[0] - from[0], 0.0]).at(PointerId::Mouse, to));
     present(&mut ui);
@@ -124,8 +205,8 @@ fn keyboard_transfer_tracks_rtl_coordinates_and_escape_cancels_the_text_key() {
     let mut ui = inventory();
     ui.store.set_system_locale(Some("ar"), Direction::Rtl);
     present(&mut ui);
-    let source = labelled_role(&ui, "Source slot", SemanticsRole::Button);
-    let dest = labelled_role(&ui, "Target slot", SemanticsRole::Button);
+    let source = labelled_role(&ui, "Source slot", SemanticsRole::GridCell);
+    let dest = labelled_role(&ui, "Target slot", SemanticsRole::GridCell);
     assert!(center(&ui, dest)[0] < center(&ui, source)[0]);
     focus(&mut ui, P1, source);
     key(&mut ui, KeyCode::Space);
@@ -156,8 +237,8 @@ fn keyboard_transfer_tracks_rtl_coordinates_and_escape_cancels_the_text_key() {
 #[test]
 fn second_seat_owns_its_pick_and_drop_while_primary_keeps_its_own_focus() {
     let mut ui = inventory();
-    let source = labelled_role(&ui, "Source slot", SemanticsRole::Button);
-    let dest = labelled_role(&ui, "Target slot", SemanticsRole::Button);
+    let source = labelled_role(&ui, "Source slot", SemanticsRole::GridCell);
+    let dest = labelled_role(&ui, "Target slot", SemanticsRole::GridCell);
     let controller = labelled(&ui, "Inventory transfer");
     focus(&mut ui, P2, source);
     focus(&mut ui, P1, source);
@@ -190,18 +271,18 @@ fn second_seat_owns_its_pick_and_drop_while_primary_keeps_its_own_focus() {
 #[test]
 fn deleted_source_cancels_once_even_when_the_pointer_releases_over_a_live_slot() {
     let mut ui = inventory();
-    let source = labelled_role(&ui, "Source slot", SemanticsRole::Button);
-    let dest = labelled_role(&ui, "Target slot", SemanticsRole::Button);
+    let source = labelled_role(&ui, "Source slot", SemanticsRole::GridCell);
+    let dest = labelled_role(&ui, "Target slot", SemanticsRole::GridCell);
     let controller = labelled(&ui, "Inventory transfer");
     let from = center(&ui, source);
     let occupant = ui.tree.occupant_id(source).unwrap();
-    ui.dispatch(DOWN.at(PointerId::Mouse, from));
+    begin_drag(&mut ui, from);
     take_trigger(&mut ui, "picked", P1, Some(UiValue::U64(7)));
     set(&mut ui, "slots", slots(false));
     present(&mut ui);
     assert!(!occupant.is_live_in(&ui.tree));
     assert_eq!(
-        labelled_role(&ui, "Target slot", SemanticsRole::Button),
+        labelled_role(&ui, "Target slot", SemanticsRole::GridCell),
         dest
     );
     assert_eq!(picked(&ui, controller), None);
@@ -215,8 +296,8 @@ fn deleted_source_cancels_once_even_when_the_pointer_releases_over_a_live_slot()
 #[test]
 fn recycled_source_retires_its_accesskit_identity_and_cannot_be_dropped() {
     let mut ui = inventory();
-    let source = labelled_role(&ui, "Source slot", SemanticsRole::Button);
-    let dest = labelled_role(&ui, "Target slot", SemanticsRole::Button);
+    let source = labelled_role(&ui, "Source slot", SemanticsRole::GridCell);
+    let dest = labelled_role(&ui, "Target slot", SemanticsRole::GridCell);
     let controller = labelled(&ui, "Inventory transfer");
     let initial = AccessKitFrame::new(&ui);
     initial.click(&mut ui, source);
@@ -226,7 +307,7 @@ fn recycled_source_retires_its_accesskit_identity_and_cannot_be_dropped() {
     assert!(ui.tree.retire_occupant(source).is_some());
     assert!(!occupant.is_live_in(&ui.tree));
     assert_eq!(
-        labelled_role(&ui, "Source slot", SemanticsRole::Button),
+        labelled_role(&ui, "Source slot", SemanticsRole::GridCell),
         source
     );
     assert_eq!(
@@ -296,8 +377,8 @@ fn inventory_with_preview() -> FretTester {
 #[test]
 fn official_inventory_hot_disable_cancels_the_pick_and_blocks_slot_input() {
     let mut ui = inventory_with_preview();
-    let source = labelled_role(&ui, "Source slot", SemanticsRole::Button);
-    let target = labelled_role(&ui, "Target slot", SemanticsRole::Button);
+    let source = labelled_role(&ui, "Source slot", SemanticsRole::GridCell);
+    let target = labelled_role(&ui, "Target slot", SemanticsRole::GridCell);
     let root = labelled(&ui, "Inventory transfer");
     let [from, to] = [source, target].map(|node| center(&ui, node));
     assert!(
@@ -305,7 +386,7 @@ fn official_inventory_hot_disable_cancels_the_pick_and_blocks_slot_input() {
             .node(source)
             .supports_action(Action::Click)
     );
-    ui.dispatch(DOWN.at(PointerId::Mouse, from));
+    begin_drag(&mut ui, from);
     take_trigger(&mut ui, "picked", P1, Some(UiValue::U64(7)));
     assert_eq!(picked(&ui, root), Some(&RowKey::Uint(7)));
 
@@ -317,7 +398,7 @@ fn official_inventory_hot_disable_cancels_the_pick_and_blocks_slot_input() {
     let access = AccessKitFrame::new(&ui);
     for slot in [source, target] {
         let semantic = access.node(slot);
-        assert_eq!(semantic.role(), Role::Button);
+        assert_eq!(semantic.role(), Role::GridCell);
         assert!(semantic.is_disabled());
         assert!(!semantic.supports_action(Action::Click));
         assert_eq!(
@@ -327,7 +408,10 @@ fn official_inventory_hot_disable_cancels_the_pick_and_blocks_slot_input() {
         assert_eq!(ui.tree.state_attr(slot, "data-picked"), None);
         let style = ui.tree.style(slot).unwrap();
         assert!(style.border_width > 0.0);
-        assert_eq!(style.decoration.unwrap().border_style, BorderStyle::Dashed);
+        assert_eq!(
+            style.decoration.unwrap_or_default().border_style,
+            BorderStyle::Solid
+        );
     }
     ui.dispatch(UP.at(PointerId::Mouse, to));
     ui.dispatch(PointerPhase::Move([0.0; 2]).at(PointerId::Mouse, to));
@@ -352,14 +436,14 @@ fn official_rtl_inventory_rejection_marks_the_target_and_retries_by_pointer_and_
         let mut ui = inventory_with_preview();
         ui.store.set_system_locale(Some("ar"), Direction::Rtl);
         present(&mut ui);
-        let source = labelled_role(&ui, "Source slot", SemanticsRole::Button);
-        let target = labelled_role(&ui, "Target slot", SemanticsRole::Button);
+        let source = labelled_role(&ui, "Source slot", SemanticsRole::GridCell);
+        let target = labelled_role(&ui, "Target slot", SemanticsRole::GridCell);
         let root = labelled(&ui, "Inventory transfer");
         let [from, to] = [source, target].map(|node| center(&ui, node));
         assert!(to[0] < from[0]);
         let begin = |ui: &mut FretTester| {
             if pointer {
-                ui.dispatch(DOWN.at(PointerId::Mouse, from));
+                begin_drag(ui, from);
             } else {
                 assert_eq!(ui.tree.focused(), Some(source));
                 key(ui, KeyCode::Space);
