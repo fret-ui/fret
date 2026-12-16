@@ -2,9 +2,12 @@
 
 mod authoring;
 mod pointer;
+mod timing;
 mod transport;
+use timing::SnapSource;
+pub use timing::{TimeExtend, TimeExtendSide};
 
-use std::cell::OnceCell;
+use std::{cell::OnceCell, collections::BTreeMap};
 
 use fret_canvas::{CurveKeyId, TangentMode, TangentSide};
 use fret_core::{
@@ -83,6 +86,7 @@ pub struct TimelineController {
     mode: TimelineMode,
     frame_rate: FrameRate,
     snap: TimeSnapMode,
+    magnets: Option<crate::TimelineSnapTargets>,
     value_snap: ValueSnapMode,
     scroll: f64,
     track_viewport_height: f64,
@@ -94,6 +98,9 @@ pub struct TimelineController {
     transport_gesture: Option<TransportGesture>,
     clipboard: TimelineClipboard,
     selection: SelectionCore<TimelineSelectId>,
+    // Count selected IDs per track, including an explicit track selection.
+    pub(crate) selected_tracks: BTreeMap<usize, usize>,
+    pub(crate) curve_revision: TransactionId,
     selection_delta: SelectionDelta<TimelineSelectId>,
     session: EditSession<(SeatId, Gesture), ()>,
     pointer: Option<PointerGesture>,
@@ -134,7 +141,7 @@ impl EditKind {
     fn into_edit(self) -> TimelineEdit {
         match self {
             Self::Keys {
-                transform: DragTransform::Translate { .. },
+                transform: DragTransform::Translate { .. } | DragTransform::Extend,
                 ..
             } => TimelineEdit::MoveKeys,
             Self::Keys {
@@ -149,6 +156,7 @@ impl EditKind {
 
 #[derive(Debug, Clone, Copy)]
 enum DragTransform {
+    Extend,
     Translate {
         anchor: [f64; 2],
         grab: f64,
@@ -159,6 +167,11 @@ enum DragTransform {
         grab: f64,
         pivot: f64,
     },
+}
+
+enum KeySample {
+    Pointer([f64; 2]),
+    Extend(f64),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -180,6 +193,7 @@ impl TimelineController {
             mode: TimelineMode::default(),
             frame_rate: FrameRate::default(),
             snap: TimeSnapMode::default(),
+            magnets: None,
             value_snap: ValueSnapMode::default(),
             scroll: 0.0,
             track_viewport_height: 0.0,
@@ -192,6 +206,8 @@ impl TimelineController {
             clipboard: TimelineClipboard::default(),
             selection: SelectionCore::new(SelectionMode::Multiple),
             selection_delta: SelectionDelta::default(),
+            selected_tracks: BTreeMap::new(),
+            curve_revision: TransactionId::allocate(),
             session: EditSession::default(),
             pointer: None,
             pointer_begin: None,
@@ -256,6 +272,12 @@ impl TimelineController {
             |_, _| true,
         );
         self.snapshot = snapshot;
+        self.selected_tracks.clear();
+        for id in self.selection.iter() {
+            if let Some(index) = self.snapshot.index(id.track()) {
+                *self.selected_tracks.entry(index).or_default() += 1;
+            }
+        }
         self.clamp_playhead();
         self.scroll = scroll;
         self.snapshot_revision = Some(revision);
@@ -300,15 +322,31 @@ impl TimelineController {
     }
 
     pub fn snap_enabled(&self) -> bool {
-        match self.snap {
-            TimeSnapMode::None | TimeSnapMode::SubFrame(0) => false,
-            TimeSnapMode::Seconds(step) => step.is_finite() && step > 0.0,
-            _ => true,
+        match self.magnets {
+            None => self.snap.enabled(),
+            Some(crate::TimelineSnapTargets {
+                grid,
+                markers,
+                playhead,
+                neighboring_keys,
+                tolerance_px,
+            }) => tolerance_px > 0.0 && (grid.enabled() || markers || playhead || neighboring_keys),
         }
     }
 
+    /// Restores unconditional interval snapping and clears magnetic targets.
     pub fn set_snap_mode(&mut self, snap: TimeSnapMode) {
         self.snap = snap;
+        self.magnets = None;
+    }
+
+    /// Replaces interval snapping with the nearest target within the pixel tolerance.
+    pub fn set_snap_targets(&mut self, targets: crate::TimelineSnapTargets) -> bool {
+        if !targets.tolerance_px.is_finite() || targets.tolerance_px < 0.0 {
+            return false;
+        }
+        self.magnets = Some(targets);
+        true
     }
 
     pub fn set_value_snap_mode(&mut self, snap: ValueSnapMode) {
@@ -462,9 +500,11 @@ impl TimelineController {
     }
 
     fn snapped_screen_time(&self, x: f64) -> Option<f64> {
-        let time = self
-            .snap
-            .snap(self.time_axis.screen_to_time(x), self.frame_rate);
+        let time = self.snap_time(
+            self.time_axis.screen_to_time(x),
+            self.time_axis,
+            SnapSource::Scrub,
+        );
         time.is_finite().then(|| self.clamp_to_loop(time))
     }
 
@@ -552,6 +592,24 @@ impl TimelineController {
     }
 
     fn invalidate_selected_rows(&mut self) {
+        for id in &self.selection_delta.removed {
+            if let Some(index) = self.snapshot.index(id.track())
+                && let Some(count) = self.selected_tracks.get_mut(&index)
+            {
+                *count -= 1;
+                if *count == 0 {
+                    self.selected_tracks.remove(&index);
+                }
+            }
+        }
+        for id in &self.selection_delta.added {
+            if let Some(index) = self.snapshot.index(id.track()) {
+                *self.selected_tracks.entry(index).or_default() += 1;
+            }
+        }
+        if !self.selection_delta.is_empty() {
+            self.curve_revision = TransactionId::allocate();
+        }
         if self
             .selection_delta
             .added
@@ -719,6 +777,10 @@ impl TimelineController {
     /// time retains the last valid draft for every selected key. Translation snaps one anchor
     /// and preserves spacing.
     pub fn drag_keys(&mut self, id: TransactionId, pointer: [f64; 2]) -> bool {
+        self.update_keys(id, KeySample::Pointer(pointer))
+    }
+
+    fn update_keys(&mut self, id: TransactionId, sample: KeySample) -> bool {
         let Some((
             _,
             Gesture::Edit {
@@ -737,25 +799,29 @@ impl TimelineController {
         if self.session.active_tx() != Some(id) {
             return false;
         }
-        let time = time_axis.screen_to_time(pointer[0]);
-        let snap = |anchor, grab| {
+        let snap = |x, anchor, grab| {
+            let time = time_axis.screen_to_time(x);
             if time == grab {
                 anchor
             } else {
-                self.snap.snap(anchor + (time - grab), self.frame_rate)
+                self.snap_time(anchor + (time - grab), *time_axis, SnapSource::Keys(keys))
             }
         };
-        let (origin, scale, dt, dv) = match *transform {
-            DragTransform::Translate {
-                anchor: [anchor, value],
-                grab,
-                value_grab,
-            } => (
+        let (origin, scale, dt, dv) = match (*transform, sample) {
+            (DragTransform::Extend, KeySample::Extend(delta)) => (0.0, 1.0, delta, 0.0),
+            (
+                DragTransform::Translate {
+                    anchor: [anchor, value],
+                    grab,
+                    value_grab,
+                },
+                KeySample::Pointer([x, y]),
+            ) => (
                 0.0,
                 1.0,
-                snap(anchor, grab) - anchor,
+                snap(x, anchor, grab) - anchor,
                 value_grab.map_or(0.0, |(pane, axis, start)| {
-                    let current = axis.screen_to_value(pane, pointer[1]);
+                    let current = axis.screen_to_value(pane, y);
                     if current == start {
                         0.0
                     } else {
@@ -763,16 +829,20 @@ impl TimelineController {
                     }
                 }),
             ),
-            DragTransform::Scale {
-                anchor,
-                grab,
+            (
+                DragTransform::Scale {
+                    anchor,
+                    grab,
+                    pivot,
+                },
+                KeySample::Pointer([x, _]),
+            ) => (
                 pivot,
-            } => (
-                pivot,
-                (snap(anchor, grab) - pivot) / (anchor - pivot),
+                (snap(x, anchor, grab) - pivot) / (anchor - pivot),
                 0.0,
                 0.0,
             ),
+            _ => return false,
         };
         if ![scale, dt, dv].into_iter().all(f64::is_finite) || scale <= 0.0 {
             return false;
@@ -808,6 +878,7 @@ impl TimelineController {
         for (track, positions) in key_batches(keys, &self.motion) {
             self.snapshot.tracks[track].move_keys(positions);
         }
+        self.curve_revision = TransactionId::allocate();
         self.session.update_live(id, ())
     }
 
@@ -860,6 +931,7 @@ impl TimelineController {
         } else {
             track.held.insert(key);
         }
+        self.curve_revision = TransactionId::allocate();
         self.session.update_live(id, ())
     }
 
@@ -887,6 +959,7 @@ impl TimelineController {
         {
             track.curve.set_tangent_mode(key, TangentMode::Linked);
         }
+        self.curve_revision = TransactionId::allocate();
         track.curve.drag_tangent(key, side, offset) && self.session.update_live(id, ())
     }
 
@@ -972,6 +1045,9 @@ impl TimelineController {
     ) -> Result<(), TimelineError> {
         self.ensure_idle()?;
         self.snapshot.replay_transaction(transaction, direction)?;
+        if !transaction.changes().is_empty() {
+            self.curve_revision = TransactionId::allocate();
+        }
         if transaction.edit().changes_key_membership() {
             self.prune_key_selection();
         }
@@ -990,6 +1066,7 @@ impl TimelineController {
             &mut self.selection_delta,
             |_, _| true,
         );
+        self.invalidate_selected_rows();
     }
 
     fn ensure_idle(&self) -> Result<(), TimelineError> {
@@ -1069,6 +1146,7 @@ impl TimelineController {
     }
 
     fn restore_tracks(&mut self, tracks: &TrackBaselines) {
+        self.curve_revision = TransactionId::allocate();
         for (index, state) in tracks {
             self.snapshot.tracks[*index].restore(state);
         }

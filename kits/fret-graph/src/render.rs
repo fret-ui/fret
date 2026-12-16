@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 
 use fret_canvas::{
     CanvasCmd, GridAxis, Painter2D, PathBuilder, SdfCurveInstance, Stroke, StrokeBatch, StrokeMesh,
-    StrokeOptions, StrokePaint, StrokeVertex, ViewPanner,
+    StrokeOptions, StrokePaint, StrokeVertex,
 };
 use fret_core::{
     NodeId, TreeId,
@@ -260,7 +260,7 @@ pub fn record_graph_sandwich(
     )));
     quad(draw, viewport, paint.background, Color::TRANSPARENT);
     if paint.show_grid {
-        paint_grid(graph.view(), viewport, paint, draw);
+        paint_grid(graph, viewport, paint, draw);
     }
     paint_groups(graph, paint, out, draw);
     let (underlay_batches, preview) = build_wires(graph, paint, wires, out, draw);
@@ -301,8 +301,8 @@ pub fn record_graph_sandwich(
     draw.push(DrawCmd::PopClip);
 }
 
-fn paint_grid(view: &ViewPanner, viewport: Rect, paint: &GraphPaint, out: &mut DrawList) {
-    for tick in view.grid_lines() {
+fn paint_grid(graph: &GraphController, viewport: Rect, paint: &GraphPaint, out: &mut DrawList) {
+    for tick in graph.view().grid_lines_for(graph.snap_grid()) {
         let line = match tick.axis {
             GridAxis::X => Rect::new(tick.screen as f32 - 0.5, viewport.y, 1.0, viewport.height),
             GridAxis::Y => Rect::new(viewport.x, tick.screen as f32 - 0.5, viewport.width, 1.0),

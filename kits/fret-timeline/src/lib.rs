@@ -15,8 +15,8 @@ mod transaction;
 mod transport;
 
 pub use controller::{
-    ScaleHandle, ScrubEvent, TimelineCancel, TimelineController, TimelineKeyInput,
-    TimelineKeyOutcome, TimelineMode, TimelinePane, TimelinePointerOutcome,
+    ScaleHandle, ScrubEvent, TimeExtend, TimeExtendSide, TimelineCancel, TimelineController,
+    TimelineKeyInput, TimelineKeyOutcome, TimelineMode, TimelinePane, TimelinePointerOutcome,
 };
 pub use curve_editor::{
     CurveEditor, CurveSegment, CurveTangentMode, TangentHandle, ValueAxisTransform, ValueSnapMode,
@@ -29,6 +29,7 @@ pub use model::{
 };
 pub use time_axis::{
     FrameRate, MAX_RULER_TICKS, RulerLabel, RulerTick, TimeAxisTransform, TimeRange, TimeSnapMode,
+    TimelineSnapTargets,
 };
 pub use transaction::{
     TimelineChange, TimelineCommandError, TimelineDirection, TimelineEdit, TimelineTransaction,

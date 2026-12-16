@@ -88,6 +88,7 @@ impl GraphHit {
 /// Caches world-space cubics and spatial candidates for the displayed snapshot.
 #[derive(Debug, Default)]
 pub struct GraphGeometry {
+    pub(crate) anchors: crate::placement::AnchorIndex,
     wires: BTreeMap<EdgeId, WireGeometry>,
     incident: FxHashMap<GraphNodeId, SmallVec<[EdgeId; 4]>>,
     directions: FxHashMap<(GraphNodeId, GraphNodeId), usize>,
@@ -104,6 +105,9 @@ impl GraphGeometry {
         let mut geometry = Self::default();
         for node in snapshot.nodes() {
             geometry.index_node(snapshot, node);
+            if node_visible(snapshot, node) {
+                geometry.anchors.update(node.id, None, node_rect(node));
+            }
         }
         for group in snapshot.groups() {
             geometry.refresh_group(group);
@@ -133,6 +137,27 @@ impl GraphGeometry {
         geometry
     }
 
+    pub(crate) fn area_candidates<'a>(
+        &'a self,
+        snapshot: &'a GraphSnapshot,
+        [min, max]: [[f64; 2]; 2],
+    ) -> impl Iterator<Item = GraphSelectId> + 'a {
+        let bounds = canvas_bounds(min, max);
+        self.node_index
+            .candidates(bounds, snapshot.nodes().map(|node| node.id))
+            .map(GraphSelectId::Node)
+            .chain(
+                self.wire_index
+                    .candidates(bounds, self.wires.keys().copied())
+                    .map(GraphSelectId::Edge),
+            )
+            .chain(
+                self.group_index
+                    .candidates(bounds, snapshot.groups().map(|group| group.id))
+                    .map(GraphSelectId::Group),
+            )
+    }
+
     pub fn wire(&self, id: EdgeId) -> Option<&WireGeometry> {
         self.wires.get(&id)
     }
@@ -154,6 +179,20 @@ impl GraphGeometry {
             .chain(self.wires.values().map(|wire| wire.bounds));
         let first = rects.next()?;
         rects.try_fold(first, Rect::bounding_union)
+    }
+
+    pub(crate) fn begin_preview(&mut self) {
+        self.node_index.begin_preview();
+        self.port_index.begin_preview();
+        self.group_index.begin_preview();
+        self.wire_index.begin_preview();
+    }
+
+    pub(crate) fn finish_preview(&mut self, commit: bool) {
+        self.node_index.finish_preview(commit);
+        self.port_index.finish_preview(commit);
+        self.group_index.finish_preview(commit);
+        self.wire_index.finish_preview(commit);
     }
 
     pub(crate) fn refresh_nodes(

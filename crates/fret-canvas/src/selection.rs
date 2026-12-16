@@ -43,6 +43,11 @@ impl SelectionRect {
         })
     }
 
+    /// Inclusive minimum and maximum corners for a spatial broad-phase query.
+    pub fn bounds(&self) -> [[f64; 2]; 2] {
+        [self.bounds.min, self.bounds.max]
+    }
+
     /// Tests an item's rectangle against this selection's match rule.
     pub fn matches_rect(&self, rect: Rect) -> bool {
         Bounds::from_rect(rect).is_some_and(|target| match self.mode {
@@ -51,6 +56,21 @@ impl SelectionRect {
             }
             SelectionMatch::Intersects => self.bounds.overlaps(target),
         })
+    }
+
+    /// Applies the match rule to the complete cubic at the given chord tolerance.
+    pub fn matches_cubic(&self, cubic: [Point; 4], tolerance: f32) -> bool {
+        match self.mode {
+            SelectionMatch::Intersects => self.intersects_cubic(cubic, tolerance),
+            SelectionMatch::Contains => {
+                cubic.into_iter().all(finite)
+                    && self.bounds.contains(wide(cubic[0]))
+                    && self.bounds.contains(wide(cubic[3]))
+                    && !cubic_intersects(cubic, tolerance, |edge| {
+                        edge.into_iter().any(|point| !self.bounds.contains(point))
+                    })
+            }
+        }
     }
 
     /// Checks whether a polyline touches or enters the selection, including its closing edge.
@@ -94,6 +114,11 @@ impl SelectionLasso {
             bounds,
             mode,
         })
+    }
+
+    /// Inclusive minimum and maximum corners for a spatial broad-phase query.
+    pub fn bounds(&self) -> [[f64; 2]; 2] {
+        [self.bounds.min, self.bounds.max]
     }
 
     /// Tests whether a point lies inside the lasso or on its boundary.

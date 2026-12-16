@@ -5,7 +5,6 @@ use fret_canvas::{
     SelectionMatch, SelectionRect, TangentMode, TangentSide, ViewGrid,
 };
 use fret_render::Rect;
-use smallvec::SmallVec;
 
 use crate::{
     TimeAxisTransform, TimeRange, TimelineController, TimelineSelectId, TimelineTrack, TrackId,
@@ -184,31 +183,17 @@ fn center_y(pane: Rect) -> f64 {
 pub struct CurveEditor<'a> {
     timeline: &'a TimelineController,
     bounds: Rect,
-    tracks: SmallVec<[usize; 8]>,
+    rows: &'a [usize],
 }
 
 impl<'a> CurveEditor<'a> {
     pub(crate) fn new(timeline: &'a TimelineController, bounds: Rect, row_height: f64) -> Self {
         let snapshot = timeline.snapshot();
         let window = snapshot.row_range(timeline.scroll_offset(), row_height);
-        let selected = timeline
-            .selection()
-            .iter()
-            .filter_map(|id| snapshot.index(id.track()));
-        let mut tracks: SmallVec<_> = snapshot.rows[window]
-            .iter()
-            .copied()
-            .chain(selected)
-            .filter(|&index| {
-                snapshot.is_expanded(index) && snapshot.tracks[index].curve().is_some()
-            })
-            .collect();
-        tracks.sort_unstable();
-        tracks.dedup();
         Self {
             timeline,
             bounds,
-            tracks,
+            rows: &snapshot.rows[window],
         }
     }
 
@@ -224,14 +209,32 @@ impl<'a> CurveEditor<'a> {
         self.bounds
     }
 
+    // Expanded rows are a sorted subsequence of snapshot indices. Every expanded
+    // track between the two endpoints is already present in the visible slice.
+    fn indices(&self) -> impl Iterator<Item = usize> + '_ {
+        let selected = &self.timeline.selected_tracks;
+        let snapshot = self.timeline.snapshot();
+        let start = self.rows.first().copied().unwrap_or(0);
+        let end = self.rows.last().map_or(0, |index| index + 1);
+        selected
+            .range(..start)
+            .map(|(&index, _)| index)
+            .chain(self.rows.iter().copied())
+            .chain(selected.range(end..).map(|(&index, _)| index))
+            .filter(|&index| {
+                snapshot.is_expanded(index) && snapshot.tracks[index].curve().is_some()
+            })
+    }
+
     pub(crate) fn track_indices(self) -> Vec<usize> {
-        self.tracks.into_vec()
+        self.indices().collect()
     }
 
     pub fn tracks(&self) -> impl ExactSizeIterator<Item = &'a TimelineTrack> + '_ {
-        self.tracks
-            .iter()
-            .map(|&index| &self.timeline.snapshot.tracks[index])
+        let mut indices = self.indices();
+        (0..self.indices().count()).map(move |_| {
+            &self.timeline.snapshot.tracks[indices.next().expect("immutable track projection")]
+        })
     }
 
     pub fn value_extent(&self) -> Option<[f64; 2]> {

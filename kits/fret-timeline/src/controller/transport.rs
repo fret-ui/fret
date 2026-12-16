@@ -365,7 +365,7 @@ impl TimelineController {
                 } else {
                     before.start
                 };
-                let delta = self.dragged_time(anchor, *grab, x)? - anchor;
+                let delta = self.dragged_time(anchor, *grab, x, super::SnapSource::Loop)? - anchor;
                 let range = drag_range(before.range()?, *part, delta, 0.0, None)?;
                 let region = LoopRegion {
                     start: range.start(),
@@ -380,7 +380,8 @@ impl TimelineController {
                 before: Some(before),
                 grab: Some(grab),
             } => {
-                let time = self.dragged_time(before.time, *grab, x)?;
+                let time =
+                    self.dragged_time(before.time, *grab, x, super::SnapSource::Marker(*id))?;
                 let mut marker = before.clone();
                 marker.time = time;
                 self.snapshot.markers.set(*id, Some(marker));
@@ -490,12 +491,17 @@ impl TimelineController {
         })
     }
 
-    fn dragged_time(&self, anchor: f64, grab: TimeGrab, x: f64) -> Option<f64> {
+    fn dragged_time(
+        &self,
+        anchor: f64,
+        grab: TimeGrab,
+        x: f64,
+        source: super::SnapSource<'_>,
+    ) -> Option<f64> {
         let time = if x == grab.x {
             anchor
         } else {
-            self.snap
-                .snap(anchor + grab.axis.time_delta(x - grab.x), self.frame_rate)
+            self.snap_time(anchor + grab.axis.time_delta(x - grab.x), grab.axis, source)
         };
         time.is_finite().then_some(time)
     }

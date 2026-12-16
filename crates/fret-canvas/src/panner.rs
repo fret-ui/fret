@@ -412,6 +412,34 @@ pub struct GridLine {
     pub major: bool,
 }
 
+/// Origin-aligned data grid. Only the display stride changes with zoom.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SnapGrid {
+    step: f64,
+}
+
+impl SnapGrid {
+    /// Creates a grid with a positive finite interval in data coordinates.
+    pub fn new(step: f64) -> Option<Self> {
+        (step.is_finite() && step > 0.0).then_some(Self { step })
+    }
+
+    /// Returns the fixed snapping interval.
+    pub fn step(self) -> f64 {
+        self.step
+    }
+
+    /// Rounds one coordinate to the nearest grid line, including undisplayed lines.
+    pub fn snap(self, value: f64) -> f64 {
+        let snapped = (value / self.step).round() * self.step;
+        if snapped.is_finite() {
+            normalize_zero(snapped)
+        } else {
+            value
+        }
+    }
+}
+
 /// Visible grid and its spacing at the current zoom.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ViewGrid {
@@ -779,6 +807,21 @@ impl ViewPanner {
     /// Iterates the same visible grid as [`Self::grid`] without allocating or formatting labels.
     pub fn grid_lines(&self) -> impl Iterator<Item = GridLine> + '_ {
         self.grid_lines_at(self.minor_step())
+    }
+
+    /// Downsamples a fixed snap grid in powers of two, or uses the adaptive grid when absent.
+    pub fn grid_lines_for(&self, grid: Option<SnapGrid>) -> impl Iterator<Item = GridLine> + '_ {
+        let step = grid.map_or_else(
+            || self.minor_step(),
+            |SnapGrid { step }| {
+                // Preserve the base interval while adjacent lines remain distinguishable.
+                let span = f64::from(self.pane.width.max(self.pane.height));
+                let spacing = 12.0_f64.max(span / (MAX_GRID_LINES / 2 - 1) as f64) / self.zoom;
+                let stride = (spacing / step).max(1.0).log2().ceil().exp2();
+                step * stride
+            },
+        );
+        self.grid_lines_at(step)
     }
 
     fn grid_lines_at(&self, minor_step: f64) -> impl Iterator<Item = GridLine> + '_ {

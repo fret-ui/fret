@@ -21,7 +21,13 @@ splice. The move and splice settle in one `GraphEdit::Batch`. The transaction si
 validation, new keys, and Undo. Once it accepts a topology edit, publish the result through
 `GraphController::replace_snapshot`.
 
-`SnapConfig` enables world-grid snapping and screen-space alignment magnets. A single selected
+Marquee and lasso gestures query world geometry across the full auto-pan gesture. Captured
+samples beyond the pane stay bounded by the world extent visited during the gesture.
+
+`SnapConfig` enables world-grid snapping and screen-space alignment magnets. The display
+can skip grid lines at low zoom. Drag and resize use the original interval. In-range guides
+win over grid points, then size and group constraints take priority. Selected nodes share
+one translation. Equal guide distances favor the lowest node ID. A single selected
 expanded node or group exposes corner and edge grips. A node grip respects the parent group's
 content bounds, and a group grip retains its member nodes inside those bounds. Move and resize
 samples are cumulative from `Begin`. The read-only projections for guides, the knife stroke,

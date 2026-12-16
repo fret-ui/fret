@@ -435,6 +435,7 @@ impl TimelineController {
                         &SelectionTarget(*target),
                         &mut self.selection_delta,
                     );
+                    self.invalidate_selected_rows();
                 }
             }
         }
@@ -462,6 +463,7 @@ impl TimelineController {
         id: TransactionId,
         sink: &mut S,
     ) -> Result<Option<S::Receipt>, TimelineCommandError<S::Rejection>> {
+        self.curve_revision = TransactionId::allocate();
         self.session.update_live(id, ());
         self.commit_edit(id, sink)
             .map_err(TimelineCommandError::Rejected)

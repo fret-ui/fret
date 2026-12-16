@@ -21,6 +21,16 @@ delta to the selection, preserving spacing. Scale snaps the moving edge and anch
 edge. A time edit that would cross a neighbor or exceed the curve's domain retains the last
 valid Live state across the affected tracks.
 
+Use `set_snap_targets` with `TimelineSnapTargets` to attract the anchor to the nearest
+marker, playhead, neighboring key or grid point inside a logical pixel radius. That order
+breaks ties. Moving keys and the item being edited cannot attract themselves. Call
+`set_snap_mode` to return to unconditional interval snapping.
+
+`begin_time_extend(TimeExtend::new(pivot, side, delta))` previews a translation in seconds
+on expanded, unlocked tracks. Only keys strictly on the chosen side at Begin participate.
+`preview_time_extend` replaces the delta relative to Begin. Use `cancel` or `commit_edit`
+as for a key drag. The host receives one `TimelineEdit::MoveKeys` proposal.
+
 `commit_edit` submits a single changed `TimelineTransaction` to the host's `TransactionSink`.
 Escape, capture loss, and sink rejection restore the Begin state. Apply a new proposal with
 `TimelineSnapshot::apply_transaction`, which rejects the batch if any affected track is locked.

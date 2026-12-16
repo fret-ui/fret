@@ -302,3 +302,21 @@ fn axis_ticks_stay_strictly_ordered_near_domain_and_screen_precision_limits() {
         }
     }
 }
+
+#[test]
+fn b05_snap_grid_display_stride_never_moves_the_origin() {
+    let grid = fret_canvas::SnapGrid::new(16.0).unwrap();
+    let mut view = ViewPanner::new(Rect::new(7.0, 11.0, 1600.0, 900.0), 0.1, 16.0).unwrap();
+    for zoom in [0.1, 1.0, 4.0, 16.0] {
+        assert!(view.set_view([-15.25, 23.5], zoom));
+        let lines: Vec<_> = view.grid_lines_for(Some(grid)).collect();
+        assert!(lines.iter().any(|line| line.major));
+        assert!(lines.iter().any(|line| !line.major));
+        for line in lines {
+            assert_eq!(line.data % 16.0, 0.0);
+            assert_eq!(grid.snap(line.data), line.data);
+            let axis = usize::from(line.axis == GridAxis::Y);
+            assert_eq!(view.data_to_screen([line.data; 2])[axis], line.screen);
+        }
+    }
+}
