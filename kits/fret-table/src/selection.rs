@@ -66,6 +66,11 @@ impl Table {
         &self.selected_rows
     }
 
+    /// The stable cell from which this seat extends a range.
+    pub fn cell_selection_anchor(&self, seat: SeatId) -> Option<&CellKey> {
+        self.selected_cells.cursor(seat)?.anchor.as_ref()
+    }
+
     pub fn select_all_rows(&mut self) -> bool {
         self.select_all_rows_for_seat(SeatId::PRIMARY, |_| true)
     }

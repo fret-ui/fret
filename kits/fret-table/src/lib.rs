@@ -21,6 +21,7 @@ mod viewport;
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use fret_core::{
@@ -38,6 +39,7 @@ use thiserror::Error;
 pub use fret_base::{PoolChange, ScrollAnchor};
 pub use fret_core::behaviors::{RowKey, SelectionMode, SelectionOp};
 pub use gridloom_core;
+pub use viewport::{TableProjection, TableWindowBuffers, VisibleRowRef};
 
 pub use analytics::{Aggregation, ColumnFacets, Filter, RowPredicate};
 pub use auto_fit::{AUTO_FIT_SAMPLE_LIMIT, AutoFitRequest};
@@ -163,6 +165,7 @@ impl TableWindow {
 /// Application data and Fret interaction state around one headless grid engine.
 #[derive(Debug)]
 pub struct Table {
+    instance_id: u64,
     engine: GridEngine,
     raw: RawRows,
     fields: Fields,
@@ -206,7 +209,9 @@ impl Default for Table {
             .expect("empty table layout")
             .with_resize_handle_half_width(0);
         engine.set_group_sort_policy(GroupSortPolicy::ByFirstMember);
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         Self {
+            instance_id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             engine,
             raw: RawRows::default(),
             fields: Fields::default(),

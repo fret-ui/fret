@@ -40,6 +40,7 @@ struct SyncBuffers {
     slot_keys: Vec<SlotKey>,
     order: Vec<usize>,
     root_order: Vec<NodeId>,
+    managed: HashSet<NodeId>,
     row_order: Vec<NodeId>,
     occupancies: HashMap<GridSlot, u64>,
 }
@@ -577,6 +578,7 @@ impl Grid {
             slot_keys,
             order,
             root_order,
+            managed,
             row_order,
             occupancies,
         } = buffers;
@@ -771,7 +773,7 @@ impl Grid {
             } else {
                 if current_row.is_none_or(|(row, _)| row != tile.cell.row) {
                     if let Some((_, row_node)) = current_row {
-                        order_children(tree, row_node, row_order)?;
+                        order_children(tree, row_node, row_order, managed)?;
                         row_order.clear();
                     }
                     let row_node = self.matrix_row(tree, parent, tile)?;
@@ -808,7 +810,7 @@ impl Grid {
             tree.set_pseudo_state(node, PseudoState::SELECTED, selected);
         }
         if let Some((_, row_node)) = current_row {
-            order_children(tree, row_node, row_order)?;
+            order_children(tree, row_node, row_order, managed)?;
         }
         self.slots.rows.retain(|_, row| {
             if tree.children(*row).is_empty() {
@@ -818,7 +820,7 @@ impl Grid {
                 true
             }
         });
-        order_children(tree, parent, root_order)?;
+        order_children(tree, parent, root_order, managed)?;
         std::mem::swap(&mut self.slots.occupancies, occupancies);
         let sticky_bottom = plan
             .sticky
@@ -1985,13 +1987,16 @@ fn order_children(
     tree: &mut UiTree,
     parent: NodeId,
     ordered: &mut Vec<NodeId>,
+    managed: &mut HashSet<NodeId>,
 ) -> Result<(), TreeError> {
     let children = tree.children(parent);
     if children.starts_with(ordered) {
         return Ok(());
     }
     if ordered.len() != children.len() {
-        let managed: std::collections::HashSet<_> = ordered.iter().copied().collect();
+        // Marquees and other host children stay after the managed tile order.
+        managed.clear();
+        managed.extend(ordered.iter().copied());
         ordered.extend(
             children
                 .iter()

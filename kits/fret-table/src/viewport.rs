@@ -82,16 +82,298 @@ pub(crate) fn overlapping_rows(axis: &RowAxis, range: Range<f64>) -> Range<usize
     first as usize..last as usize + 1
 }
 
+/// A projected frame borrowing the prepared table and caller-owned Gridloom buffers.
+/// Use this split phase to measure or defer Fret window assembly.
+#[derive(Debug)]
+pub struct TableProjection<'a> {
+    table: &'a Table,
+    frame: GridViewSnapshot<'a>,
+    viewport: [f64; 2],
+    requested: [f64; 2],
+    sticky_groups: bool,
+}
+
+/// Caller-owned storage for a synchronous window. Keep one per independent viewport.
+/// The returned window borrows only this storage, so source rows remain accessible.
+#[derive(Debug, Default)]
+pub struct TableWindowBuffers {
+    window: Option<TableWindow>,
+}
+
+impl TableWindowBuffers {
+    pub(crate) fn update(
+        &mut self,
+        assemble: impl FnOnce(Option<TableWindow>) -> TableWindow,
+    ) -> &TableWindow {
+        let Self { window } = self;
+        let next = assemble(window.take());
+        window.insert(next)
+    }
+}
+
+impl TableProjection<'_> {
+    /// Assemble an independent snapshot of this frame.
+    pub fn window(&self) -> TableWindow {
+        self.assemble(None)
+    }
+
+    /// Assemble the same projection into reusable storage.
+    pub fn window_into<'b>(&self, buffers: &'b mut TableWindowBuffers) -> &'b TableWindow {
+        buffers.update(|previous| self.assemble(previous))
+    }
+
+    fn assemble(&self, previous: Option<TableWindow>) -> TableWindow {
+        let Self {
+            table,
+            frame,
+            viewport,
+            requested,
+            sticky_groups,
+        } = *self;
+        let (mut rows, mut visible_columns, mut header_groups) = previous
+            .map(|w| (w.rows, w.columns, w.header_groups))
+            .unwrap_or_default();
+        let columns = table.column_view();
+        let clip = columns.center_clip(viewport[0]);
+        let scroll = [
+            frame.scroll.0.to_logical_f64(),
+            frame.scroll.1.to_logical_f64(),
+        ];
+        let content_size = [
+            frame.content_size.0.to_logical_f64(),
+            frame.content_size.1.to_logical_f64(),
+        ];
+        let sticky_inset = local_px(frame.sticky_inset_subpx);
+        self.update_rows(&mut rows);
+        let [left, center, right] = columns.ranges();
+        let panes = [0.0..clip.start, clip.clone(), clip.end..viewport[0]];
+        let pinned = |index, pane: &Range<f64>| {
+            let span = columns.local_span(
+                index..index + 1,
+                &clip,
+                viewport[0],
+                scroll[0],
+                table.direction,
+            );
+            columns.visible_column(index, span.start, intersects(pane, &span))
+        };
+        let center_bands = &frame.cols[frame.col_splits[1]..frame.col_splits[2]];
+        let center_range = center_bands
+            .first()
+            .zip(center_bands.last())
+            .map_or(center.start..center.start, |(first, last)| {
+                first.display_col as usize..last.display_col as usize + 1
+            });
+        visible_columns.clear();
+        visible_columns.extend(
+            left.clone()
+                .map(|index| pinned(index, &panes[0]))
+                .chain(center_bands.iter().map(|band| {
+                    columns.visible_column(
+                        band.display_col as usize,
+                        local_px(band.local_x0),
+                        band.clip_x0 < band.clip_x1,
+                    )
+                }))
+                .chain(right.clone().map(|index| pinned(index, &panes[2]))),
+        );
+        let ranges = [left, center_range, right];
+        let headers = &table.engine.compiled_headers().rows;
+        header_groups.truncate(headers.len());
+        header_groups.reserve_exact(headers.len() - header_groups.len());
+        for (depth, spans) in headers.iter().enumerate() {
+            if depth == header_groups.len() {
+                header_groups.push(HeaderRow {
+                    depth,
+                    cells: Vec::new(),
+                });
+            }
+            let cells = &mut header_groups[depth].cells;
+            cells.clear();
+            cells.extend(
+                ranges
+                    .iter()
+                    .zip(&panes)
+                    .filter(|(range, _)| !range.is_empty())
+                    .flat_map(|(range, pane)| {
+                        let start =
+                            spans.partition_point(|span| span.col_end as usize <= range.start);
+                        spans[start..]
+                            .iter()
+                            .take_while(|span| (span.col_start as usize) < range.end)
+                            .map(move |span| (span, pane))
+                    })
+                    .map(|(span, pane)| {
+                        let first = span.col_start as usize;
+                        let end = span.col_end as usize;
+                        let band = columns.local_span(
+                            first..end,
+                            &clip,
+                            viewport[0],
+                            scroll[0],
+                            table.direction,
+                        );
+                        HeaderCell {
+                            kind: table.header_kind(span.kind),
+                            pin: ColumnPin::from(span.pin),
+                            first_column: first,
+                            col_span: end - first,
+                            row_span: usize::from(span.row_span),
+                            x: band.start,
+                            width: band.end - band.start,
+                            visible: intersects(pane, &band),
+                        }
+                    }),
+            );
+        }
+        TableWindow {
+            rows,
+            columns: visible_columns,
+            header_groups,
+            viewport,
+            content_size,
+            scroll,
+            scroll_delta: std::array::from_fn(|axis| scroll[axis] - requested[axis]),
+            center_clip: clip,
+            center_content: columns.center_content(),
+            direction: table.direction,
+            sticky_groups,
+            sticky_inset,
+            measurement_revision: table.measurement_revision(),
+            row_count: table.projected_rows.len(),
+            column_count: columns.solved.cols.len(),
+        }
+    }
+}
+
+/// A logical row band borrowing its record directly from the projected order.
+#[derive(Debug, Clone, Copy)]
+pub struct VisibleRowRef<'a> {
+    row: &'a crate::TableRow,
+    index: usize,
+    y: f64,
+    height: f64,
+    sticky: bool,
+    visible: bool,
+}
+
+impl<'a> VisibleRowRef<'a> {
+    pub fn row(self) -> &'a crate::TableRow {
+        self.row
+    }
+    pub fn index(self) -> usize {
+        self.index
+    }
+    pub fn y(self) -> f64 {
+        self.y
+    }
+    pub fn height(self) -> f64 {
+        self.height
+    }
+    pub fn sticky(self) -> bool {
+        self.sticky
+    }
+    pub fn visible(self) -> bool {
+        self.visible
+    }
+}
+
+impl<'a> TableProjection<'a> {
+    /// Iterate in display order, including pins and overscan, without copying row identities.
+    pub fn rows(&self) -> impl Iterator<Item = VisibleRowRef<'a>> + '_ {
+        let frame = &self.frame;
+        let sticky = frame.sticky.first();
+        let split = sticky.map_or(0, |s| frame.rows.partition_point(|r| r.rank < s.rank));
+        let (before, after) = frame.rows.split_at(split);
+        // A sticky fragment supersedes its normal band when both are resident.
+        let duplicate = sticky
+            .zip(after.first())
+            .is_some_and(|(s, r)| s.rank == r.rank);
+        let normal = |b: &gridloom_core::RowBand| {
+            (b.rank, b.local_y0, b.local_y1, false, b.clip_y0 < b.clip_y1)
+        };
+        before
+            .iter()
+            .map(normal)
+            .chain(sticky.map(|b| (b.rank, b.local_y0, b.local_y1, true, true)))
+            .chain(after[usize::from(duplicate)..].iter().map(normal))
+            .map(|(rank, top, bottom, sticky, visible)| {
+                let index = rank.0 as usize;
+                VisibleRowRef {
+                    row: &self.table.projected_rows[index],
+                    index,
+                    y: local_px(top),
+                    height: local_px(bottom - top),
+                    sticky,
+                    visible,
+                }
+            })
+    }
+
+    fn update_rows(&self, rows: &mut Vec<VisibleRow>) {
+        let bands = self.rows();
+        rows.reserve_exact(bands.size_hint().0.saturating_sub(rows.len()));
+        // Align the overlapping run once, after any unchanged pins or sticky row.
+        let mut len = 0;
+        let mut aligned = false;
+        for VisibleRowRef {
+            row: source,
+            index,
+            y,
+            height,
+            sticky,
+            visible,
+        } in bands
+        {
+            if !aligned
+                && let Some(old) = rows.get(len)
+                && old.index != index
+            {
+                let tail = &mut rows[len..];
+                if index > tail[0].index {
+                    let skip = tail.partition_point(|row| row.index < index);
+                    tail.rotate_left(skip);
+                } else {
+                    let skip = (tail[0].index - index).min(tail.len());
+                    tail.rotate_right(skip);
+                }
+                aligned = true;
+            }
+            if let Some(slot) = rows.get_mut(len) {
+                if slot.row != *source {
+                    slot.row.clone_from(source);
+                }
+                slot.index = index;
+                slot.y = y;
+                slot.height = height;
+                slot.sticky = sticky;
+                slot.visible = visible;
+            } else {
+                rows.push(VisibleRow {
+                    row: source.clone(),
+                    index,
+                    y,
+                    height,
+                    sticky,
+                    visible,
+                });
+            }
+            len += 1;
+        }
+        rows.truncate(len);
+    }
+}
+
 impl Table {
     /// Plans both axes and computes sticky positions. Feed the resolved scroll back on the next frame.
     pub fn window(&mut self, request: WindowRequest<'_>) -> TableWindow {
-        self.plan_window(request, false)
+        self.plan_window(request, false, None)
     }
 
     /// Plans an explicit scroll against the latest geometry, even if the requested
     /// offset equals the last resolved offset.
     pub fn window_at(&mut self, request: WindowRequest<'_>) -> TableWindow {
-        self.plan_window(request, true)
+        self.plan_window(request, true, None)
     }
 
     pub(crate) fn scroll_was_requested(&self, offset: f64) -> bool {
@@ -99,7 +381,53 @@ impl Table {
             .is_some_and(|last| offset != last && offset != f64::from(last as f32))
     }
 
-    fn plan_window(&mut self, request: WindowRequest<'_>, explicit: bool) -> TableWindow {
+    /// Like [`Self::window`], with the result borrowed from caller-owned storage.
+    pub fn window_into<'b>(
+        &mut self,
+        request: WindowRequest<'_>,
+        buffers: &'b mut TableWindowBuffers,
+    ) -> &'b TableWindow {
+        buffers.update(|previous| self.plan_window(request, false, previous))
+    }
+
+    /// Like [`Self::window_at`], with the result borrowed from caller-owned storage.
+    pub fn window_at_into<'b>(
+        &mut self,
+        request: WindowRequest<'_>,
+        buffers: &'b mut TableWindowBuffers,
+    ) -> &'b TableWindow {
+        buffers.update(|previous| self.plan_window(request, true, previous))
+    }
+
+    pub(crate) fn plan_window(
+        &mut self,
+        request: WindowRequest<'_>,
+        explicit: bool,
+        previous: Option<TableWindow>,
+    ) -> TableWindow {
+        let mut buffers = std::mem::take(&mut self.frame_buffers);
+        let window = self
+            .project(request, explicit, &mut buffers)
+            .assemble(previous);
+        self.frame_buffers = buffers;
+        window
+    }
+
+    /// Project with the same anchoring policy as [`Self::window`], leaving assembly to the caller.
+    pub fn project_window<'a>(
+        &'a mut self,
+        request: WindowRequest<'_>,
+        buffers: &'a mut gridloom_core::FrameBuffers,
+    ) -> TableProjection<'a> {
+        self.project(request, false, buffers)
+    }
+
+    fn project<'a>(
+        &'a mut self,
+        request: WindowRequest<'_>,
+        explicit: bool,
+        buffers: &'a mut gridloom_core::FrameBuffers,
+    ) -> TableProjection<'a> {
         let WindowRequest {
             viewport,
             scroll,
@@ -179,7 +507,6 @@ impl Table {
                 .set_resident_keys_with_source(&source, self.pinned_rows.clone())
                 .expect("validated table source");
         }
-        let mut buffers = std::mem::take(&mut self.frame_buffers);
         buffers.ensure_capacity(
             self.engine
                 .frame_requirements()
@@ -187,161 +514,20 @@ impl Table {
         );
         let snapshot = self
             .engine
-            .project_into(&mut buffers)
+            .project_into(buffers)
             .expect("preflighted table frame");
         let at_tail =
             snapshot.scroll.1.0 == snapshot.content_size.1.0.saturating_sub(u64::from(height));
-        let window = self.window_from_frame(snapshot, viewport, scroll, sticky_groups);
-        self.frame_buffers = buffers;
         self.engine.set_anchor_mode(AnchorMode::Anchor);
         self.last_at_tail = at_tail;
-        self.last_scroll_x = Some(window.scroll[0]);
-        self.last_scroll_y = Some(window.scroll[1]);
-        window
-    }
-
-    /// Convert the projected bands and full logical header spans for Fret skins,
-    /// which supply header height and receive placeholders and overscan.
-    fn window_from_frame(
-        &self,
-        frame: GridViewSnapshot<'_>,
-        viewport: [f64; 2],
-        requested: [f64; 2],
-        sticky_groups: bool,
-    ) -> TableWindow {
-        let columns = self.column_view();
-        let clip = columns.center_clip(viewport[0]);
-        let scroll = [
-            frame.scroll.0.to_logical_f64(),
-            frame.scroll.1.to_logical_f64(),
-        ];
-        let content_size = [
-            frame.content_size.0.to_logical_f64(),
-            frame.content_size.1.to_logical_f64(),
-        ];
-        let sticky_inset = local_px(frame.sticky_inset_subpx);
-        let mut rows: Vec<_> = frame
-            .rows
-            .iter()
-            .map(|band| {
-                let index = band.rank.0 as usize;
-                VisibleRow {
-                    row: self.projected_rows[index].clone(),
-                    index,
-                    y: local_px(band.local_y0),
-                    height: local_px(band.local_y1 - band.local_y0),
-                    sticky: false,
-                    visible: band.clip_y0 < band.clip_y1,
-                }
-            })
-            .collect();
-        if let Some(band) = frame.sticky.first() {
-            let index = band.rank.0 as usize;
-            let row = VisibleRow {
-                row: self.projected_rows[index].clone(),
-                index,
-                y: local_px(band.local_y0),
-                height: local_px(band.local_y1 - band.local_y0),
-                sticky: true,
-                visible: true,
-            };
-            match rows.binary_search_by_key(&index, |row| row.index) {
-                Ok(slot) => rows[slot] = row,
-                Err(slot) => rows.insert(slot, row),
-            }
-        }
-        let [left, center, right] = columns.ranges();
-        let panes = [0.0..clip.start, clip.clone(), clip.end..viewport[0]];
-        let pinned = |index, pane: &Range<f64>| {
-            let span = columns.local_span(
-                index..index + 1,
-                &clip,
-                viewport[0],
-                scroll[0],
-                self.direction,
-            );
-            columns.visible_column(index, span.start, intersects(pane, &span))
-        };
-        let center_bands = &frame.cols[frame.col_splits[1]..frame.col_splits[2]];
-        let center_range = center_bands
-            .first()
-            .zip(center_bands.last())
-            .map_or(center.start..center.start, |(first, last)| {
-                first.display_col as usize..last.display_col as usize + 1
-            });
-        let visible_columns = left
-            .clone()
-            .map(|index| pinned(index, &panes[0]))
-            .chain(center_bands.iter().map(|band| {
-                columns.visible_column(
-                    band.display_col as usize,
-                    local_px(band.local_x0),
-                    band.clip_x0 < band.clip_x1,
-                )
-            }))
-            .chain(right.clone().map(|index| pinned(index, &panes[2])))
-            .collect();
-        let ranges = [left, center_range, right];
-        let header_groups = self
-            .engine
-            .compiled_headers()
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(depth, spans)| {
-                let cells = ranges
-                    .iter()
-                    .zip(&panes)
-                    .filter(|(range, _)| !range.is_empty())
-                    .flat_map(|(range, pane)| {
-                        let start =
-                            spans.partition_point(|span| span.col_end as usize <= range.start);
-                        spans[start..]
-                            .iter()
-                            .take_while(|span| (span.col_start as usize) < range.end)
-                            .map(move |span| (span, pane))
-                    })
-                    .map(|(span, pane)| {
-                        let first = span.col_start as usize;
-                        let end = span.col_end as usize;
-                        let band = columns.local_span(
-                            first..end,
-                            &clip,
-                            viewport[0],
-                            scroll[0],
-                            self.direction,
-                        );
-                        HeaderCell {
-                            kind: self.header_kind(span.kind),
-                            pin: ColumnPin::from(span.pin),
-                            first_column: first,
-                            col_span: end - first,
-                            row_span: usize::from(span.row_span),
-                            x: band.start,
-                            width: band.end - band.start,
-                            visible: intersects(pane, &band),
-                        }
-                    })
-                    .collect();
-                HeaderRow { depth, cells }
-            })
-            .collect();
-        TableWindow {
-            rows,
-            columns: visible_columns,
-            header_groups,
+        self.last_scroll_x = Some(snapshot.scroll.0.to_logical_f64());
+        self.last_scroll_y = Some(snapshot.scroll.1.to_logical_f64());
+        TableProjection {
+            table: self,
+            frame: snapshot,
             viewport,
-            content_size,
-            scroll,
-            scroll_delta: std::array::from_fn(|axis| scroll[axis] - requested[axis]),
-            center_clip: clip,
-            center_content: columns.center_content(),
-            direction: self.direction,
+            requested: scroll,
             sticky_groups,
-            sticky_inset,
-            measurement_revision: self.measurement_revision(),
-            row_count: self.projected_rows.len(),
-            column_count: columns.solved.cols.len(),
         }
     }
 
