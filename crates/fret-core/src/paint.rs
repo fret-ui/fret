@@ -498,6 +498,20 @@ pub struct PaintOverlayContext {
     pub opacity: f32,
 }
 
+/// Extracts and observes a draw list inside an optional profiling scope.
+pub fn extract_profiled(
+    tree: &UiTree,
+    root: NodeId,
+    text_cache: &mut TextLayoutCache,
+    paint_cache: &mut PaintCache,
+    scale_factor: f32,
+    out: &mut DrawList,
+    profiler: Option<&mut dyn fret_render::ProfilerSink>,
+) {
+    let _guard = fret_render::ProfileGuard::new(profiler, fret_render::ProfileSpan::Extract);
+    extract_draw_list(tree, root, text_cache, paint_cache, scale_factor, out)
+}
+
 /// Rebuilds the visible command stream using the layout already computed for `root`.
 /// Sibling subtrees paint in ascending `z_index`, with insertion order breaking ties.
 /// Reuse `paint_cache` across frames. Paint order is cached, while bounds, colors, and

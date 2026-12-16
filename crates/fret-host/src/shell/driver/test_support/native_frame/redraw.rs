@@ -170,6 +170,7 @@ fn redraw_admits_one_batch_and_flushes_diagnostics_in_stage_order() {
     let mut text = TextLayoutCache::new();
     ui.with_redraw_epoch(|ui| {
         let clock = RedrawActions {
+            profiler: &mut None,
             services: (&mut ClipboardService::default()).into(),
             commands: &mut Vec::new(),
         }
@@ -181,7 +182,7 @@ fn redraw_admits_one_batch_and_flushes_diagnostics_in_stage_order() {
             input,
             std::time::Instant::now(),
         )?;
-        ui.finish_app_frame(SURFACE, input, clock, &mut text, &mut app)
+        ui.finish_app_frame(SURFACE, input, clock, &mut text, &mut app, None)
     })
     .unwrap();
     let batches = sink.0.lock().unwrap();
@@ -226,6 +227,7 @@ export component Main() {
     let mut text = TextLayoutCache::new();
     let mut clipboard = ClipboardService::default();
     let mut actions = RedrawActions {
+        profiler: &mut None,
         services: (&mut clipboard).into(),
         commands: &mut Vec::new(),
     };
@@ -245,7 +247,7 @@ export component Main() {
                     assert!(ui.store.set(path, true.into()));
                 }
                 ui.request_publication_after(revision);
-                ui.finish_app_frame(SURFACE, input, clock, &mut text, &mut app)
+                ui.finish_app_frame(SURFACE, input, clock, &mut text, &mut app, None)
             })
             .unwrap();
         assert_eq!(ui.tree.find_by_key(ui.root, "ready").is_some(), !update);
@@ -283,11 +285,12 @@ fn on_demand_redraw_keeps_toast_timers_running_until_expiration() {
         input.delta_seconds = 0.001;
         ui.with_redraw_epoch(|ui| {
             let clock = RedrawActions {
+                profiler: &mut None,
                 services: (&mut crate::session::ClipboardService::default()).into(),
                 commands: &mut Vec::new(),
             }
             .admit(SURFACE, ui, app, text, input, now)?;
-            ui.finish_app_frame(SURFACE, input, clock, text, app)
+            ui.finish_app_frame(SURFACE, input, clock, text, app, None)
         })
         .unwrap()
     };
@@ -451,6 +454,7 @@ fn cpu_presenter_repaints_an_unchanged_root_when_returning_to_it() {
         let mut input =
             SurfaceFrameInput::new(root, ViewportMetrics::new(size.map(|n| n as f32)), 1.0, 0.0);
         let clock = RedrawActions {
+            profiler: &mut None,
             services: (&mut ClipboardService::default()).into(),
             commands: &mut Vec::new(),
         }
@@ -470,6 +474,7 @@ fn cpu_presenter_repaints_an_unchanged_root_when_returning_to_it() {
             &mut App,
             &mut text,
             (&mut input, clock),
+            None,
         )
         .unwrap();
         if index == 2 {

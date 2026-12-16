@@ -218,8 +218,31 @@ impl InstalledKeymap {
     }
 }
 
+/// Identifies exactly one host binding, independent of its position or action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct KeymapBindingToken(u64);
+
+/// Groups host bindings for removal when a plugin or other owner retires.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct KeymapOwnerId(u64);
+
+impl KeymapOwnerId {
+    /// Allocates a fresh identity that can be shared across keymaps.
+    pub fn new() -> Self {
+        Self(next_identity())
+    }
+}
+
+impl Default for KeymapOwnerId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct HostBinding {
+    token: KeymapBindingToken,
+    owner: Option<KeymapOwnerId>,
     pub(super) binding: KeyBinding,
     pub(super) registered: bool,
 }
@@ -274,12 +297,56 @@ impl Keymap {
 
     /// Adds a host binding. If the action is registered, it uses the command descriptor.
     pub fn bind(&mut self, binding: KeyBinding) {
+        self.bind_tracked(binding);
+    }
+
+    /// Adds a host binding and returns a handle for exact removal.
+    pub fn bind_tracked(&mut self, binding: KeyBinding) -> KeymapBindingToken {
+        self.insert_host(None, binding)
+    }
+
+    /// Adds a binding removable individually or with the owner's other bindings.
+    pub fn bind_owned(&mut self, owner: KeymapOwnerId, binding: KeyBinding) -> KeymapBindingToken {
+        self.insert_host(Some(owner), binding)
+    }
+
+    fn insert_host(
+        &mut self,
+        owner: Option<KeymapOwnerId>,
+        binding: KeyBinding,
+    ) -> KeymapBindingToken {
+        let token = KeymapBindingToken(next_identity());
         let registered = self.commands.get(binding.action).is_some();
         self.commands.host_bindings.push(HostBinding {
             binding,
             registered,
+            owner,
+            token,
         });
         self.pending.clear();
+        token
+    }
+
+    /// Removes exactly one binding. Stale and foreign tokens have no effect.
+    pub fn unbind(&mut self, token: KeymapBindingToken) -> bool {
+        self.remove_host(|host| host.token == token) != 0
+    }
+
+    /// Removes this owner's bindings in one pass and preserves all other precedence.
+    pub fn unbind_owner(&mut self, owner: KeymapOwnerId) -> usize {
+        self.remove_host(|host| host.owner == Some(owner))
+    }
+
+    fn remove_host(&mut self, remove: impl Fn(&HostBinding) -> bool) -> usize {
+        let bindings = &mut self.commands.host_bindings;
+        let before = bindings.len();
+        bindings.retain(|host| !remove(host));
+        let removed = before - bindings.len();
+        if removed != 0 {
+            // Pending host candidates and their fallbacks use insertion positions.
+            self.pending.clear();
+        }
+        removed
     }
 
     /// Clears host bindings. Mounts own the lifetime of their installed bindings.
@@ -360,6 +427,20 @@ struct Candidate<'a> {
     binding: &'a KeyBinding,
     chord: &'a KeyChord,
     score: BindingScore,
+}
+
+impl Candidate<'_> {
+    fn shadows(self, other: Self, platform: ShortcutPlatform) -> bool {
+        self.binding.action != other.binding.action
+            && self.score > other.score
+            && self.chord.0.len() == other.chord.0.len()
+            && self
+                .chord
+                .0
+                .iter()
+                .zip(&other.chord.0)
+                .all(|(higher, lower)| higher.matches(platform, &lower.resolved(platform)))
+    }
 }
 
 type BindingScore = (i32, usize, Reverse<usize>, usize);
@@ -683,6 +764,7 @@ impl UiTree {
     fn key_candidates<'tree, 'context>(
         &'tree self,
         context: &'context CommandContext,
+        validated: bool,
     ) -> impl Iterator<Item = Candidate<'tree>> + use<'tree, 'context> {
         let map = &self.input.keymap;
         let build =
@@ -693,7 +775,7 @@ impl UiTree {
                     return None;
                 }
                 if !map.when_matches(binding, context)
-                    || binding.when.is_some() && !context.is_valid_in(self)
+                    || !validated && binding.when.is_some() && !context.is_valid_in(self)
                 {
                     return None;
                 }
@@ -776,24 +858,6 @@ impl UiTree {
         host.chain(mounted)
     }
 
-    fn key_candidate_availability(
-        &self,
-        candidate: Candidate<'_>,
-        context: &CommandContext,
-    ) -> CommandAvailability {
-        let binding = candidate.binding;
-        if self.commands().get(binding.action).is_none() {
-            CommandAvailability::Enabled
-        } else {
-            self.evaluate_invocation(
-                binding.action,
-                context,
-                InvocationArgs::Explicit(binding.args.as_ref()),
-            )
-            .0
-        }
-    }
-
     /// Returns the highest-priority usable shortcut for this command in the captured route.
     pub fn effective_command_shortcut<'a>(
         &'a self,
@@ -803,32 +867,57 @@ impl UiTree {
         if self.commands().get(action).is_none() || !context.is_valid_in(self) {
             return None;
         }
+        self.best_shortcut(action, context, |binding| {
+            self.binding_availability(binding, context)
+        })
+    }
+
+    pub(super) fn best_shortcut<'a>(
+        &'a self,
+        action: ActionId,
+        context: &CommandContext,
+        availability: impl Fn(&KeyBinding) -> CommandAvailability,
+    ) -> Option<&'a KeyChord> {
         let platform = self.shortcut_platform();
-        self.key_candidates(context)
+        self.key_candidates(context, true)
             .filter(|candidate| {
                 candidate.binding.action == action
-                    && self.key_candidate_availability(*candidate, context)
-                        == CommandAvailability::Enabled
+                    && availability(candidate.binding) == CommandAvailability::Enabled
             })
             .filter(|candidate| {
-                !self.key_candidates(context).any(|other| {
-                    other.binding.action != action
-                        && other.score > candidate.score
-                        && other.chord.0.len() == candidate.chord.0.len()
-                        && other
-                            .chord
-                            .0
-                            .iter()
-                            .zip(&candidate.chord.0)
-                            .all(|(other, current)| {
-                                other.matches(platform, &current.resolved(platform))
-                            })
-                        && self.key_candidate_availability(other, context)
-                            != CommandAvailability::Hidden
+                !self.key_candidates(context, true).any(|other| {
+                    other.shadows(*candidate, platform)
+                        && availability(other.binding) != CommandAvailability::Hidden
                 })
             })
             .max_by_key(|candidate| candidate.score)
             .map(|candidate| candidate.chord)
+    }
+
+    /// Gather once for a whole palette. A disabled binding can still consume a chord.
+    pub(super) fn shortcut_winners<'a>(
+        &'a self,
+        context: &CommandContext,
+        availability: &dyn Fn(&KeyBinding) -> CommandAvailability,
+    ) -> impl Iterator<Item = (ActionId, &'a KeyChord)> + use<'a> {
+        let platform = self.shortcut_platform();
+        let mut candidates: SmallVec<[(Candidate<'a>, bool); 8]> = self
+            .key_candidates(context, true)
+            .filter_map(|candidate| match availability(candidate.binding) {
+                CommandAvailability::Enabled => Some((candidate, true)),
+                CommandAvailability::Disabled { .. } => Some((candidate, false)),
+                CommandAvailability::Hidden => None,
+            })
+            .collect();
+        candidates.sort_unstable_by_key(|(candidate, _)| Reverse(candidate.score));
+        (0..candidates.len()).filter_map(move |index| {
+            let (candidate, enabled) = candidates[index];
+            (enabled
+                && !candidates[..index]
+                    .iter()
+                    .any(|(higher, _)| higher.shadows(candidate, platform)))
+            .then_some((candidate.binding.action, candidate.chord))
+        })
     }
 
     fn probe_keymap(
@@ -844,7 +933,7 @@ impl UiTree {
         let mut probe = ShortcutProbe::default();
         let mut complete_score = None;
         let mut blocked_score = None;
-        for candidate in self.key_candidates(context) {
+        for candidate in self.key_candidates(context, false) {
             let len = candidate.chord.0.len();
             if repeat && (len != 1 || !candidate.binding.repeat)
                 || editing && !candidate.binding.allow_in_text_input

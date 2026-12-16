@@ -846,6 +846,14 @@ fn disabled_focus_binding_claims_enter_before_default_activation() {
         tree.effective_command_shortcut(lower, &context(&tree, surface, button))
             .is_none()
     );
+    let projected = |tree: &UiTree| {
+        let ctx = context(tree, surface, button);
+        let rows = tree.project_commands(&ctx);
+        let row = rows.iter().find(|row| row.action() == lower).unwrap();
+        assert_eq!(Some(row), tree.project_command(lower, &ctx, None).as_ref());
+        row.shortcut().is_some()
+    };
+    assert!(!projected(&tree));
     assert!(key(&mut tree, surface, KeyCode::Enter));
     assert_eq!(
         tree.last_shortcut_availability(),
@@ -857,6 +865,7 @@ fn disabled_focus_binding_claims_enter_before_default_activation() {
         CommandDescriptor::new(blocked, "Hidden")
             .with_availability(|_, _, _| CommandAvailability::Hidden),
     );
+    assert!(projected(&tree));
     assert!(key(&mut tree, surface, KeyCode::Enter));
     assert_eq!(emitted_command(&mut tree, lower).target(), button);
 }
@@ -1585,4 +1594,164 @@ fn gamepad_button_routes_to_explicit_seat_without_clobbering_primary_state() {
     );
     assert!(!bad.consumed);
     assert!(tree.drain_actions().next().is_none());
+}
+
+fn function_binding(action: ActionId, codes: &[u8]) -> KeyBinding {
+    let strokes = codes
+        .iter()
+        .map(|&n| KeyStroke::logical(KeyCode::Function(n), Modifiers::default()).into());
+    KeyBinding::new(KeyChord::new(strokes).unwrap(), action)
+}
+
+#[test]
+fn exact_binding_removal_preserves_precedence_and_cancels_pending_prefixes() {
+    use fret_core::{Keymap, KeymapOwnerId};
+    fn shared<T: Send + Sync>() {}
+    shared::<Keymap>();
+    shared::<CommandDescriptor>();
+    shared::<fret_core::CommandProjection>();
+    let (mut tree, surface, _, _) = setup();
+    let owner = KeymapOwnerId::new();
+    let first = tree
+        .keymap_mut()
+        .bind_tracked(function_binding(RENAME, &[2]));
+    let other = ActionId(4);
+    tree.commands_mut()
+        .register(CommandDescriptor::new(other, "Other"));
+    let middle = tree
+        .keymap_mut()
+        .bind_owned(owner, function_binding(other, &[2]));
+    let last = tree
+        .keymap_mut()
+        .bind_tracked(function_binding(RENAME, &[2]));
+    let chord = tree
+        .keymap_mut()
+        .bind_owned(owner, function_binding(other, &[3, 4]));
+    assert!(!Keymap::default().unbind(last));
+    assert!(tree.keymap_mut().unbind(last));
+    assert!(!tree.keymap_mut().unbind(last));
+    assert!(function(&mut tree, surface, 2));
+    assert!(
+        matches!(tree.drain_actions().next(), Some(UiAction::Trigger {action, ..}) if action == other)
+    );
+    assert!(function(&mut tree, surface, 3));
+    assert!(tree.pending_key_chord().is_some());
+    assert_eq!(tree.keymap_mut().unbind_owner(owner), 2);
+    assert!(tree.pending_key_chord().is_none());
+    assert!(!function(&mut tree, surface, 4));
+    assert!(!tree.keymap_mut().unbind(chord));
+    assert!(!tree.keymap_mut().unbind(middle));
+    assert_eq!(tree.keymap_mut().unbind_owner(owner), 0);
+    assert!(function(&mut tree, surface, 2));
+    assert!(matches!(
+        tree.drain_actions().next(),
+        Some(UiAction::Trigger { action: RENAME, .. })
+    ));
+    assert!(tree.keymap_mut().unbind(first));
+    assert!(!function(&mut tree, surface, 2));
+    let token = tree
+        .keymap_mut()
+        .bind_tracked(function_binding(RENAME, &[5, 6]));
+    assert!(function(&mut tree, surface, 5));
+    assert!(tree.pending_key_chord().is_some());
+    assert!(tree.keymap_mut().unbind(token));
+    assert!(tree.pending_key_chord().is_none());
+    assert!(!function(&mut tree, surface, 6));
+}
+
+#[test]
+fn registered_host_chords_do_not_resurrect_after_replacement() {
+    let (mut tree, surface, _, _) = setup();
+    let old = tree
+        .keymap_mut()
+        .bind_tracked(function_binding(RENAME, &[2]));
+    let command = tree.commands_mut().remove(RENAME).unwrap();
+    tree.commands_mut().register(command);
+    assert!(!function(&mut tree, surface, 2));
+    assert!(!tree.keymap_mut().unbind(old));
+    tree.keymap_mut().bind(function_binding(RENAME, &[3]));
+    assert!(!function(&mut tree, surface, 2));
+    assert!(function(&mut tree, surface, 3));
+}
+
+#[test]
+fn projections_share_arguments_availability_and_platform_shortcuts() {
+    use std::sync::atomic::AtomicUsize;
+    let (mut tree, surface, _, _) = setup();
+    let ctx = tree
+        .capture_command_context(surface, SeatId::PRIMARY, None)
+        .unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let command = CommandDescriptor::new(RENAME, "Rename")
+        .with_icon("edit")
+        .with_category("File")
+        .with_argument_resolver(move |_, _| {
+            count.fetch_add(1, Ordering::Relaxed);
+            Some(UiValue::I64(73))
+        })
+        .with_availability(|_, ctx, args| {
+            if args == ctx.entity() {
+                CommandAvailability::Enabled
+            } else {
+                CommandAvailability::Disabled {
+                    reason: Some("wrong entity".into()),
+                }
+            }
+        })
+        .with_checked(|_, ctx, args| args == ctx.entity());
+    assert_eq!(command.icon(), Some("edit"));
+    assert_eq!(command.category(), Some("File"));
+    tree.commands_mut().register(command);
+    tree.commands_mut().register(
+        CommandDescriptor::new(ActionId(2), "Invisible")
+            .with_availability(|_, _, _| CommandAvailability::Hidden),
+    );
+    tree.keymap_mut().bind(function_binding(RENAME, &[2]));
+    let chord = KeyChord::single(ShortcutStroke {
+        stroke: KeyStroke::logical(KeyCode::Character("k".into()), Modifiers::default()),
+        primary: true,
+    });
+    assert!(tree.commands_mut().remap(RENAME, Some(chord)));
+    for (platform, label) in [
+        (ShortcutPlatform::Control, "Ctrl+K"),
+        (ShortcutPlatform::MacOs, "\u{2318}K"),
+    ] {
+        tree.set_shortcut_platform(platform);
+        let rows = tree.project_commands(&ctx);
+        assert_eq!(calls.swap(0, Ordering::Relaxed), 1);
+        assert_eq!(rows.len(), 2);
+        let row = &rows[0];
+        assert_eq!(row.action(), RENAME);
+        assert_eq!(row.label(), "Rename");
+        assert_eq!(row.icon(), Some("edit"));
+        assert_eq!(row.category(), Some("File"));
+        assert_eq!(row.shortcut(), Some(label));
+        assert_eq!(row.availability(), &CommandAvailability::Enabled);
+        assert_eq!(row.checked(), Some(true));
+        assert_eq!(rows[1].availability(), &CommandAvailability::Hidden);
+        assert_eq!(rows[1].checked(), None);
+    }
+    let row = tree
+        .project_command(RENAME, &ctx, Some(&UiValue::I64(42)))
+        .unwrap();
+    assert_eq!(
+        row.availability(),
+        &CommandAvailability::Disabled {
+            reason: Some("wrong entity".into())
+        }
+    );
+    assert_eq!(row.checked(), Some(false));
+    assert!(tree.project_command(ActionId(9), &ctx, None).is_none());
+    tree.commands_mut()
+        .set_context_validator(|_, _| Err("stale".into()));
+    let row = tree.project_command(RENAME, &ctx, None).unwrap();
+    assert_eq!(row.checked(), None);
+    assert_eq!(row.shortcut(), None);
+    assert_eq!(
+        row.availability(),
+        &CommandAvailability::Disabled {
+            reason: Some("stale".into())
+        }
+    );
 }

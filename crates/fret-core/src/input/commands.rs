@@ -18,7 +18,9 @@ pub use context::{
 use context::{ContextSlots, InstalledFallback, ScopeState};
 
 use super::keymap::{HostBinding, KeyContextId};
-use super::{ActionId, ChangeSource, ContextTag, KeyChord, SeatId, SurfaceOrigin, UiAction};
+use super::{
+    ActionId, ChangeSource, ContextTag, KeyBinding, KeyChord, SeatId, SurfaceOrigin, UiAction,
+};
 use crate::{NodeId, UiTree, UiValue, behaviors::FocusCause};
 
 /// Result of checking a command against the route and resolved invocation arguments.
@@ -54,6 +56,7 @@ pub enum UndoPolicy {
 
 type Availability =
     dyn Fn(&UiTree, &CommandContext, Option<&UiValue>) -> CommandAvailability + Send + Sync;
+type Checked = dyn Fn(&UiTree, &CommandContext, Option<&UiValue>) -> bool + Send + Sync;
 type Arguments = dyn Fn(&UiTree, &CommandContext) -> Option<UiValue> + Send + Sync;
 type ContextValidator = dyn Fn(&UiTree, &CommandContext) -> Result<(), SmolStr> + Send + Sync;
 
@@ -74,6 +77,9 @@ pub struct CommandDescriptor {
     pub default_args: Option<UiValue>,
     /// Undo metadata delivered to the action consumer.
     pub undo_policy: UndoPolicy,
+    icon: Option<SmolStr>,
+    category: Option<SmolStr>,
+    checked: Option<Arc<Checked>>,
     availability: Option<Arc<Availability>>,
     resolve_args: Option<Arc<Arguments>>,
 }
@@ -83,6 +89,8 @@ impl fmt::Debug for CommandDescriptor {
         f.debug_struct("CommandDescriptor")
             .field("action", &self.action)
             .field("label", &self.label)
+            .field("icon", &self.icon)
+            .field("category", &self.category)
             .field("default_args", &self.default_args)
             .field("undo_policy", &self.undo_policy)
             .finish_non_exhaustive()
@@ -97,9 +105,43 @@ impl CommandDescriptor {
             label: label.into(),
             default_args: None,
             undo_policy: UndoPolicy::None,
+            icon: None,
+            category: None,
+            checked: None,
             availability: None,
             resolve_args: None,
         }
+    }
+
+    /// Sets the icon key used by command surfaces.
+    pub fn with_icon(mut self, icon: impl Into<SmolStr>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    /// Icon key for the host's icon registry.
+    pub fn icon(&self) -> Option<&str> {
+        self.icon.as_deref()
+    }
+
+    /// Sets the display category for menus and palettes.
+    pub fn with_category(mut self, category: impl Into<SmolStr>) -> Self {
+        self.category = Some(category.into());
+        self
+    }
+
+    /// Optional display category.
+    pub fn category(&self) -> Option<&str> {
+        self.category.as_deref()
+    }
+
+    /// Computes checked state from the same resolved arguments as availability.
+    pub fn with_checked(
+        mut self,
+        checked: impl Fn(&UiTree, &CommandContext, Option<&UiValue>) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.checked = Some(Arc::new(checked));
+        self
     }
 
     /// Evaluates the command against its opening context and the arguments it will receive.
@@ -174,6 +216,49 @@ impl CommandDescriptor {
     }
 }
 
+/// Owned snapshot for a menu, toolbar or palette. Execution still rechecks eligibility.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandProjection {
+    action: ActionId,
+    label: SmolStr,
+    icon: Option<SmolStr>,
+    category: Option<SmolStr>,
+    shortcut: Option<String>,
+    availability: CommandAvailability,
+    checked: Option<bool>,
+}
+
+impl CommandProjection {
+    /// Registered action identity.
+    pub fn action(&self) -> ActionId {
+        self.action
+    }
+    /// Display label.
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+    /// Icon registry key.
+    pub fn icon(&self) -> Option<&str> {
+        self.icon.as_deref()
+    }
+    /// Display category.
+    pub fn category(&self) -> Option<&str> {
+        self.category.as_deref()
+    }
+    /// Highest-priority usable shortcut formatted for the tree's platform.
+    pub fn shortcut(&self) -> Option<&str> {
+        self.shortcut.as_deref()
+    }
+    /// Eligibility and any disabled reason.
+    pub fn availability(&self) -> &CommandAvailability {
+        &self.availability
+    }
+    /// Checked state, absent for ordinary commands or rejected contexts.
+    pub fn checked(&self) -> Option<bool> {
+        self.checked
+    }
+}
+
 #[derive(Debug)]
 struct RegisteredCommand {
     descriptor: CommandDescriptor,
@@ -232,11 +317,12 @@ impl CommandRegistry {
         }
     }
 
-    /// Removes the descriptor and remap. Bindings requiring this descriptor stop firing.
+    /// Removes the descriptor, remap and host bindings. Mounts own their own bindings.
     pub fn remove(&mut self, action: ActionId) -> Option<CommandDescriptor> {
-        self.commands
-            .remove(&action.0)
-            .map(|entry| entry.descriptor)
+        let removed = self.commands.remove(&action.0)?;
+        self.host_bindings
+            .retain(|host| host.binding.action != action);
+        Some(removed.descriptor)
     }
 
     /// Looks up the registered descriptor by its action ID.
@@ -292,6 +378,127 @@ impl UiTree {
             .map_or(Ok(()), |validate| validate(self, context).map_err(Some))
     }
 
+    /// Projects a registered command with the same explicit arguments used for execution.
+    pub fn project_command(
+        &self,
+        action: ActionId,
+        context: &CommandContext,
+        explicit_args: Option<&UiValue>,
+    ) -> Option<CommandProjection> {
+        let command = self.commands().get(action)?;
+        let status = self.projection_context(context);
+        let mut row = self.project_descriptor(command, context, explicit_args, &status);
+        if status.is_ok() {
+            row.shortcut = self
+                .best_shortcut(action, context, |binding| {
+                    if binding.action == action && binding.args.as_ref() == explicit_args {
+                        row.availability.clone()
+                    } else {
+                        self.binding_availability(binding, context)
+                    }
+                })
+                .map(|chord| chord.label(self.shortcut_platform()));
+        }
+        Some(row)
+    }
+
+    /// Projects all registered commands in action order, including hidden entries.
+    /// Validates the route once and shares resolved arguments between predicates.
+    pub fn project_commands(&self, context: &CommandContext) -> Vec<CommandProjection> {
+        let status = self.projection_context(context);
+        let mut rows: Vec<_> = self
+            .commands()
+            .iter()
+            .map(|command| self.project_descriptor(command, context, None, &status))
+            .collect();
+        if status.is_ok() {
+            self.project_shortcuts(context, &mut rows);
+        }
+        rows
+    }
+
+    fn projection_context(&self, context: &CommandContext) -> Result<(), Option<SmolStr>> {
+        if !self.command_route_allowed(None, context, true) {
+            return Err(None);
+        }
+        self.validate_command_context(context)
+    }
+
+    fn project_descriptor(
+        &self,
+        command: &CommandDescriptor,
+        context: &CommandContext,
+        explicit: Option<&UiValue>,
+        status: &Result<(), Option<SmolStr>>,
+    ) -> CommandProjection {
+        let (availability, checked) = match status {
+            Err(reason) => (
+                CommandAvailability::Disabled {
+                    reason: reason.clone(),
+                },
+                None,
+            ),
+            Ok(()) => {
+                let (availability, args) =
+                    self.evaluate_validated(command, context, InvocationArgs::Explicit(explicit));
+                let checked = command
+                    .checked
+                    .as_ref()
+                    .map(|check| check(self, context, args.as_deref()));
+                (availability, checked)
+            }
+        };
+        CommandProjection {
+            action: command.action,
+            label: command.label.clone(),
+            icon: command.icon.clone(),
+            category: command.category.clone(),
+            shortcut: None,
+            availability,
+            checked,
+        }
+    }
+
+    fn project_shortcuts(&self, context: &CommandContext, rows: &mut [CommandProjection]) {
+        let lookup = |rows: &[CommandProjection], action: ActionId| {
+            rows.binary_search_by_key(&action.0, |row| row.action.0)
+                .ok()
+        };
+        let winners = self.shortcut_winners(context, &|binding| {
+            if binding.args.is_none()
+                && let Some(index) = lookup(rows, binding.action)
+            {
+                return rows[index].availability.clone();
+            }
+            self.binding_availability(binding, context)
+        });
+        for (action, chord) in winners {
+            if let Some(index) = lookup(rows, action)
+                && rows[index].shortcut.is_none()
+            {
+                rows[index].shortcut = Some(chord.label(self.shortcut_platform()));
+            }
+        }
+    }
+
+    // Callers have already validated the shared context for this lookup.
+    pub(super) fn binding_availability(
+        &self,
+        binding: &KeyBinding,
+        context: &CommandContext,
+    ) -> CommandAvailability {
+        self.commands()
+            .get(binding.action)
+            .map_or(CommandAvailability::Enabled, |command| {
+                self.evaluate_validated(
+                    command,
+                    context,
+                    InvocationArgs::Explicit(binding.args.as_ref()),
+                )
+                .0
+            })
+    }
+
     /// Evaluates a command for the captured route with its resolved arguments.
     pub fn evaluate_command(
         &self,
@@ -339,6 +546,15 @@ impl UiTree {
         if let Err(reason) = self.validate_command_context(context) {
             return (CommandAvailability::Disabled { reason }, None);
         }
+        self.evaluate_validated(command, context, args)
+    }
+
+    fn evaluate_validated<'args>(
+        &'args self,
+        command: &'args CommandDescriptor,
+        context: &CommandContext,
+        args: InvocationArgs<'args>,
+    ) -> (CommandAvailability, Option<Cow<'args, UiValue>>) {
         let args = match args {
             InvocationArgs::Explicit(explicit) => command.arguments(self, context, explicit),
             InvocationArgs::Resolved(args) => args.map(Cow::Borrowed),
@@ -464,20 +680,28 @@ impl UiTree {
         if self.commands().get(action).is_none() {
             return (CommandAvailability::Hidden, None);
         }
+        if !self.command_route_allowed(overlay, context, restore_focus) {
+            return (CommandAvailability::Disabled { reason: None }, None);
+        }
+        self.evaluate_invocation(action, context, args)
+    }
+
+    fn command_route_allowed(
+        &self,
+        overlay: Option<NodeId>,
+        context: &CommandContext,
+        restore_focus: bool,
+    ) -> bool {
         let closing = overlay.map(|root| self.command_overlay_closing(root, context));
         let closing_roots = closing.as_deref().unwrap_or_default();
         let restoring = restore_focus && context.route() != CommandRoute::Hover;
-        if closing.as_ref().is_some_and(|roots| roots.is_empty())
+        !(closing.as_ref().is_some_and(|roots| roots.is_empty())
             || !self.can_restore_command_target(context.surface, context.target, closing_roots)
             || restoring
                 && (overlay.is_some() || self.focused_for_seat(context.seat) != context.focus())
                 && context.focus().is_some_and(|node| {
                     !self.can_restore_command_focus(context.surface, node, closing_roots)
-                })
-        {
-            return (CommandAvailability::Disabled { reason: None }, None);
-        }
-        self.evaluate_invocation(action, context, args)
+                }))
     }
 
     fn execute_command_inner(

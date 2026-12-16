@@ -32,9 +32,9 @@ pub use arena::{
 pub use capture::{CaptureIntercept, CaptureRule};
 pub use clipboard::{ClipboardIntent, ClipboardRequest};
 pub use commands::{
-    CommandAvailability, CommandContext, CommandDescriptor, CommandRegistry, CommandRoute,
-    ContextDomain, ContextFallback, ContextKey, ContextLookup, ContextOrigin, ContextSlotValue,
-    FallbackLayerId, UndoPolicy,
+    CommandAvailability, CommandContext, CommandDescriptor, CommandProjection, CommandRegistry,
+    CommandRoute, ContextDomain, ContextFallback, ContextKey, ContextLookup, ContextOrigin,
+    ContextSlotValue, FallbackLayerId, UndoPolicy,
 };
 pub use control::ControlKeys;
 pub use drag::{
@@ -47,8 +47,8 @@ pub use gestures::GestureCollector;
 pub use hit::{AlphaHitMask, AlphaMaskHitFilter, HitFilter};
 pub use hover::CursorResolver;
 pub use keymap::{
-    KeyBinding, KeyChord, KeyRoutePolicy, Keymap, PendingKeyChord, ShortcutStroke,
-    WhenCompileError, WhenExpr, WhenExprId, WhenOperand,
+    KeyBinding, KeyChord, KeyRoutePolicy, Keymap, KeymapBindingToken, KeymapOwnerId,
+    PendingKeyChord, ShortcutStroke, WhenCompileError, WhenExpr, WhenExprId, WhenOperand,
 };
 pub use keys::{KeyCode, PhysicalKey, ShortcutPlatform};
 pub use lease::{KeyPressLease, PointerLease, PointerRoute, SlopDragLease};

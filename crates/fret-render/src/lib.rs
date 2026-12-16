@@ -19,6 +19,7 @@ mod homography;
 mod icon;
 mod oklab;
 mod paint_payload;
+pub mod profile;
 mod quad_shader;
 #[cfg(feature = "raster")]
 pub mod raster;
@@ -53,6 +54,9 @@ pub use paint_payload::{
     GradientPayloadIndex, GradientRomTemplate, IndexedGradientInterpolation, PaintInkRef,
     PaintPayloadBuffer, PaintPayloadCacheKey, PaintTemplateId, PaintThemeContextId,
     clamp_nine_slice_insets, premultiply_linear_rgba,
+};
+pub use profile::{
+    NoopProfiler, ProfileEvent, ProfileGuard, ProfileSpan, ProfilerSink, RecordingProfiler,
 };
 pub use quad_shader::{
     FRAME_SHADER_PRELUDE, QUAD_SHADER_PRELUDE, ShaderComposeError, ShaderComposer,

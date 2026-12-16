@@ -357,6 +357,17 @@ pub(super) fn screen_projection((width, height): (f32, f32), target: PassTargetK
 }
 
 impl WgpuUiRenderer {
+    /// Records a screen pass inside an optional profiling scope.
+    pub fn record_profiled(
+        &self,
+        state: &UiPassState,
+        pass: &mut UiRenderPass<'_, '_>,
+        profiler: Option<&mut dyn fret_render::ProfilerSink>,
+    ) -> Result<(), RenderError> {
+        let _guard = fret_render::ProfileGuard::new(profiler, fret_render::ProfileSpan::Record);
+        self.render_screen(state, pass)
+    }
+
     /// Records a screen overlay or offscreen surface using its prepared logical extent.
     /// Render slots are skipped.
     /// Returns [`RenderError::StagingUploadNotSubmitted`] while a staging submission is pending.

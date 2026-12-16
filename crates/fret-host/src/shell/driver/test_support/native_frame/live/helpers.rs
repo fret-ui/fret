@@ -125,6 +125,7 @@ impl<A: HostApp> Driver<A> {
                 (&mut host.surfaces, app),
                 &mut host.text,
                 &mut RedrawActions {
+                    profiler: &mut host.profiler,
                     services: (&mut host.clipboard).into(),
                     commands: &mut commands,
                 },
