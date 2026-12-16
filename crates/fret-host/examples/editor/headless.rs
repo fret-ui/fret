@@ -65,7 +65,7 @@ impl HeadlessEditor {
             SCENE => self.app.prepare_scene(ui, input, &mut self.text)?,
             CONSOLE => self.app.prepare_console(ui)?,
             PREVIEW => self.app.prepare_preview(ui)?,
-            _ => {}
+            _ => self.app.prepare_instance(id, ui)?,
         }
         let commands = if ui.store.has_pending_publication(&ui.tree) {
             let mut response = InputResponse::default();
@@ -397,7 +397,7 @@ impl Gpu {
             }
             CONSOLE => app.prepare_console(ui)?,
             PREVIEW => app.prepare_preview(ui)?,
-            _ => {}
+            _ => app.prepare_instance(id, ui)?,
         }
         *now += Duration::from_secs_f32(input.delta_seconds);
         ui.step_with_app_at(id, input, *now, text, app.as_mut())?;
@@ -963,6 +963,112 @@ pub(super) fn capture_reel(dir: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+type PanelSurfaces = std::collections::BTreeMap<SurfaceId, Box<HostedSurface>>;
+
+impl HeadlessEditor {
+    fn open_panels(
+        &mut self,
+        scene: &mut HostedSurface,
+        snapshot: Option<&[u8]>,
+    ) -> Result<PanelSurfaces> {
+        let workspace = &mut self.app.workspace;
+        let mut layout = Box::new(super::docking::DockWorkspace::open(
+            snapshot,
+            &workspace.panels,
+        )?);
+        let panels = layout.mount(workspace, scene, &mut self.text)?;
+        self.app.layout = Some(layout);
+        let mut surfaces = PanelSurfaces::from_iter(panels);
+        for (&id, ui) in &mut surfaces {
+            self.frame(id, ui, [452, 840], Duration::ZERO)?;
+        }
+        Ok(surfaces)
+    }
+}
+
+pub(super) fn capture_workbench(dir: &std::path::Path) -> Result<()> {
+    let instance = wgpu::Instance::default();
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let info = adapter.get_info();
+    println!(
+        "Workbench: {} ({:?}, {:?})",
+        info.name, info.backend, info.device_type
+    );
+    let mut gpu = Gpu::new(&adapter)?;
+    let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+    super::plugins::register(&mut editor.app.workspace.panels)?;
+    let mut surfaces = editor.open_panels(&mut scene, None)?;
+    let settle = Duration::from_millis(200);
+    editor.frame(SCENE, &mut scene, SIZE, settle)?;
+    gpu.dump_frame(
+        &mut editor,
+        SCENE,
+        &mut scene,
+        SIZE,
+        &dir.join("editor-scene.png"),
+    )?;
+    editor
+        .app
+        .workspace
+        .activate(&mut scene, fret_inspector::DocumentId(2))?;
+    let [width, height] = [452, 840];
+    let mut halves = Vec::new();
+    for key in [super::panels::PINNED, super::panels::ACTIVE] {
+        let id = editor
+            .app
+            .workspace
+            .panels
+            .id(key)
+            .ok_or("Inspector missing")?;
+        let ui = surfaces.get_mut(&id).unwrap();
+        editor.frame(id, ui, [width, height], settle)?;
+        let (_, submission) = gpu.frame(&mut editor, id, ui, [width, height])?;
+        gpu.wait(submission)?;
+        halves.push(gpu.pixels()?);
+    }
+    // Compose the two independently rendered surfaces at their native pixel scale.
+    let stride = width as usize * 4;
+    let mut pixels = Vec::new();
+    for (left, right) in halves[0]
+        .chunks_exact(stride)
+        .zip(halves[1].chunks_exact(stride))
+    {
+        pixels.extend_from_slice(left);
+        pixels.extend_from_slice(&[18, 18, 18, 255].repeat(4));
+        pixels.extend_from_slice(right);
+    }
+    Gpu::write_png(
+        &dir.join("editor-multi-inspector.png"),
+        [width * 2 + 4, height],
+        &pixels,
+    )?;
+    let id = editor
+        .app
+        .workspace
+        .panels
+        .id(super::plugins::asset_dependencies::KEY)
+        .ok_or("Missing plugin")?;
+    let ui = surfaces.get_mut(&id).unwrap();
+    editor.frame(id, ui, [504, 320], settle)?;
+    gpu.dump_frame(
+        &mut editor,
+        id,
+        ui,
+        [504, 320],
+        &dir.join("editor-plugin-asset-deps.png"),
+    )?;
+    editor.app.workspace.focus(super::Focus::Panel(id));
+    keyed_click(&mut editor, SCENE, &mut scene, "palette-open")?;
+    editor.frame(SCENE, &mut scene, SIZE, settle)?;
+    gpu.dump_frame(
+        &mut editor,
+        SCENE,
+        &mut scene,
+        SIZE,
+        &dir.join("editor-command-palette.png"),
+    )
+}
+
 pub(super) fn run(enforce_budget: bool, dump_dir: Option<std::path::PathBuf>) -> Result<()> {
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
@@ -1171,6 +1277,7 @@ pub(super) fn run(enforce_budget: bool, dump_dir: Option<std::path::PathBuf>) ->
 
 #[cfg(test)]
 mod tests {
+    include!("workbench_tests.rs");
     use super::super::{
         PRIMARY, Smoke, SmokeMode, SmokeRun, config, docking, model, studio::STAGE,
     };
@@ -1210,6 +1317,9 @@ mod tests {
         let mut warnings = Vec::new();
         for module in [
             sources.workbench.compile(&tags)?,
+            super::super::plugins::asset_dependencies::registration()
+                .blueprint()?
+                .compile(CONTROL_TAGS)?,
             sources.outliner,
             inspector::compile_skin(sources.inspector)?,
             inspector::compile_skin(sources.preview)?,
@@ -4430,7 +4540,11 @@ mod tests {
             .collect::<Vec<_>>()
             .try_into()
             .unwrap();
-        assert!(super::super::palette::handle(&mut scene, submission));
+        assert!(super::super::palette::handle(
+            &mut scene,
+            submission,
+            &editor.app.workspace.studio.commands
+        ));
         let [invocation] = scene.tree.drain_actions().filter(|event| {
                 matches!(event, UiAction::Trigger { action: emitted, .. } if *emitted == action)
             }).collect::<Vec<_>>().try_into().unwrap();

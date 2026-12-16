@@ -1,4 +1,5 @@
 mod assets;
+mod commands;
 mod console;
 mod diagnostics;
 mod docking;
@@ -9,6 +10,9 @@ mod model;
 #[path = "../support/package.rs"]
 mod package;
 mod palette;
+mod panels;
+mod plugins;
+use panels::{CommandContext, Focus, Route};
 mod scene;
 #[cfg(test)]
 mod stack_gate;
@@ -229,10 +233,12 @@ impl HistoryDirection {
 }
 
 struct Workspace {
+    panels: panels::PanelRegistry,
+    panel_sources: Box<panels::PanelSources>,
     mount: MountedBlueprint,
     hierarchy: Hierarchy,
     inspector: WorkbenchInspector,
-    document: Document,
+    document: model::DocumentStore,
     selected: Vec<TargetId>,
     palette_revision: u64,
     active: usize,
@@ -257,9 +263,13 @@ impl Workspace {
         blueprint: UiBlueprint,
         outliner: Arc<CompiledModule>,
         inspector: UiBlueprint,
-        document: Document,
+        mut document: Document,
         text: &mut TextLayoutCache,
     ) -> Result<(Box<Self>, Box<HostedSurface>)> {
+        let panel_sources = Box::new(panels::PanelSources {
+            workbench: blueprint.clone(),
+            inspector: inspector.clone(),
+        });
         let active = document.targets.roots.first().copied();
         let selected: Vec<_> = active.map(|id| TargetId(id as u64)).into_iter().collect();
         let mut store = DataStore::new();
@@ -282,7 +292,7 @@ impl Workspace {
             },
         )?;
         let outliner_parent = find(&primary, "outliner_mount")?;
-        let hierarchy = Hierarchy::mount(&mut primary, outliner_parent, outliner, &document)?;
+        let hierarchy = Hierarchy::mount(&mut primary, outliner_parent, outliner, &mut document)?;
         let fields = find(&primary, "inspector_fields")?;
         let inspector =
             WorkbenchInspector::new(&mut primary, fields, inspector, &document, &selected)?;
@@ -306,10 +316,12 @@ impl Workspace {
         primary.layout(screen(SIZE), text)?;
         let scene_revision = document.revision;
         let workspace = Box::new(Self {
+            panels: panels::PanelRegistry::default(),
+            panel_sources,
             mount,
             hierarchy,
             inspector,
-            document,
+            document: model::DocumentStore::new(document),
             selected,
             palette_revision: scene_revision,
             active: active.unwrap_or_default(),
@@ -377,19 +389,19 @@ impl Workspace {
             self.scene_dirty |= changed;
             if let Some(action) = action {
                 let start = ui.tree.pending_actions().len();
-                self.scene_action(ui, action, clipboard, &mut commands)?;
+                self.dispatch_action(ui, action, clipboard, &mut commands)?;
                 // Core validates the command and restores focus before emitting its trigger.
                 // Consume just that invocation, preserving unrelated queued effects.
                 if let Some(command) = take_new_trigger(&mut ui.tree, start, |action| {
                     matches!(action, UiAction::Trigger { command_context: Some(_), action, .. }
-                        if studio::is_editor_command(&ui.store, *action))
+                        if self.studio.commands.execution(*action).is_some())
                 }) {
                     self.diagnostics.record_action(&ui.store, &command);
-                    self.scene_action(ui, command, clipboard, &mut commands)?;
+                    self.dispatch_action(ui, command, clipboard, &mut commands)?;
                 }
             }
         }
-        self.hierarchy.sync_document(ui, &self.document)?;
+        self.hierarchy.sync_document(ui, &mut self.document)?;
         self.scene_revision = self.document.revision;
         self.sync_outliner_selection(ui)?;
         self.update_history_label(ui);
@@ -403,12 +415,124 @@ impl Workspace {
         Ok(commands)
     }
 
-    fn scene_action(
+    fn dispatch_action(
         &mut self,
         ui: &mut HostedSurface,
         action: UiAction,
         clipboard: &mut ClipboardService,
         commands: &mut Vec<HostCommand>,
+    ) -> Result<()> {
+        if let UiAction::Trigger { action: id, .. } = &action
+            && let Some(execution) = self.studio.commands.execution(*id)
+        {
+            return match execution {
+                palette::Execution::Core(callback) => {
+                    callback(self, ui, action, clipboard, commands)
+                }
+                palette::Execution::Plugin(surface, callback) => {
+                    if let Some(panel) = self.panels.instances.get_mut(&surface) {
+                        panel.run(callback);
+                        commands.push(HostCommand::Redraw(surface));
+                    }
+                    Ok(())
+                }
+            };
+        }
+        self.scene_action(ui, action, clipboard)
+    }
+
+    fn save_workspace(
+        &mut self,
+        _: &mut HostedSurface,
+        _: UiAction,
+        _: &mut ClipboardService,
+        commands: &mut Vec<HostCommand>,
+    ) -> Result<()> {
+        commands.push(HostCommand::SnapshotWorkspace);
+        Ok(())
+    }
+
+    fn switch_document(
+        &mut self,
+        ui: &mut HostedSurface,
+        _: UiAction,
+        _: &mut ClipboardService,
+        commands: &mut Vec<HostCommand>,
+    ) -> Result<()> {
+        let next = if self.document.targets.document == model::DOCUMENT {
+            fret_inspector::DocumentId(2)
+        } else {
+            model::DOCUMENT
+        };
+        self.activate(ui, next)?;
+        commands.push(HostCommand::Redraw(PREVIEW));
+        Ok(())
+    }
+
+    fn activate(&mut self, ui: &mut HostedSurface, id: fret_inspector::DocumentId) -> Result<()> {
+        if id == self.document.targets.document {
+            return Ok(());
+        }
+        self.inspector.cancel_color(ui)?;
+        self.document.activate(id)?;
+        self.pending_rename = None;
+        self.hierarchy.select_document(ui, &mut self.document)?;
+        self.selected = self
+            .document
+            .targets
+            .roots
+            .first()
+            .map(|&id| TargetId(id as u64))
+            .into_iter()
+            .collect();
+        self.active = self
+            .document
+            .targets
+            .roots
+            .first()
+            .copied()
+            .unwrap_or_default();
+        self.inspector
+            .set_selection(ui, &self.document, &self.selected)?;
+        self.canvas = CanvasEditors::new(
+            find(ui, "curve-plot")?,
+            find(ui, "gradient-ramp")?,
+            &self.document,
+        );
+        self.scene_dirty = true;
+        self.scene_revision = self.document.revision;
+        self.focus(self.studio.commands.context().focus);
+        self.update_history_label(ui);
+        set_label(
+            &mut ui.store,
+            "editor.selection_label",
+            format!("{} selected", self.selected.len()),
+        );
+        set_label(&mut ui.store, "editor.status", self.document.title);
+        Ok(())
+    }
+
+    fn focus(&mut self, focus: Focus) {
+        let active = self.document.targets.document;
+        let document = match focus {
+            Focus::Inspector(binding) => binding.resolve(active),
+            Focus::Panel(id) => self
+                .panels
+                .instances
+                .get(&id)
+                .map_or(active, |panel| panel.binding.resolve(active)),
+            _ => active,
+        };
+        self.studio
+            .commands
+            .focus(CommandContext { focus, document });
+    }
+
+    fn scene_action(
+        &mut self,
+        ui: &mut HostedSurface,
+        action: UiAction,
+        clipboard: &mut ClipboardService,
     ) -> Result<()> {
         if self.diagnostics.handle_action(
             ui,
@@ -421,17 +545,11 @@ impl Workspace {
         )? {
             return Ok(());
         }
-        if let Some(direction) = HistoryDirection::from_action(&ui.store, &action) {
-            if self.replay(ui, direction)? {
-                commands.push(HostCommand::Redraw(PREVIEW));
-            }
-            return Ok(());
-        }
         if self.hierarchy.apply_drop(ui, &action, &mut self.document)? {
             set_label(&mut ui.store, "editor.status", "Objects moved");
             return Ok(());
         }
-        if palette::handle(ui, &action) {
+        if palette::handle(ui, &action, &self.studio.commands) {
             return Ok(());
         }
         let action = match action {
@@ -441,7 +559,7 @@ impl Workspace {
                 {
                     self.hierarchy.set_query(ui, path)?;
                     if Some(path) == ui.store.find_path("editor.palette_query") {
-                        palette::refresh(ui);
+                        palette::refresh(ui, &self.studio.commands);
                     }
                     self.update_snap(ui);
                 }
@@ -456,7 +574,6 @@ impl Workspace {
         let UiAction::Trigger {
             action,
             payload,
-            command_context,
             source,
             source_kind,
             ..
@@ -465,13 +582,6 @@ impl Workspace {
             return Ok(());
         };
         let outliner_key = || RowKey::from_focus_key(payload.as_ref()?.as_str()?);
-        let context_row = || {
-            let view = self.hierarchy.view();
-            std::iter::successors(Some(command_context.as_ref()?.target()), |&node| {
-                ui.tree.parent(node)
-            })
-            .find_map(|node| view.row_typed_key(node).cloned())
-        };
         match ui.store.action_interner().resolve(action) {
             Some("editor.outliner_commit") => {
                 if let Some(fields) = payload.as_ref().and_then(UiValue::as_object)
@@ -485,33 +595,6 @@ impl Workspace {
                     } else if self.document.rename(index, label)? {
                         self.refresh_inspector(ui)?;
                     }
-                }
-            }
-            Some("editor.rename") => {
-                if let Some(key) = payload
-                    .as_ref()
-                    .and_then(RowKey::from_value)
-                    .or_else(context_row)
-                {
-                    if !lists::object_index(&key).is_some_and(|id| self.document.can_rename(id)) {
-                        lists::unavailable(ui);
-                    } else if self.studio.context_menu_mounted(&ui.tree) {
-                        self.pending_rename = Some(key);
-                    } else {
-                        self.hierarchy.start_rename(ui, &key, &self.document);
-                    }
-                }
-            }
-            Some("editor.create") => {
-                self.document
-                    .create(None, self.document.targets.roots.len(), "New object")?;
-                self.scene_dirty = true;
-            }
-            Some("editor.delete") => {
-                if let Some(keys) = payload.as_ref().and_then(UiValue::as_list) {
-                    self.delete(ui, keys)?;
-                } else if let Some(key) = context_row() {
-                    self.delete(ui, &[key.to_value()])?;
                 }
             }
             Some("editor.outliner_eye") => {
@@ -540,11 +623,6 @@ impl Workspace {
                     lists::unavailable(ui);
                 }
             }
-            Some("editor.reset_camera") => {
-                self.camera = Camera::default();
-                self.camera.snap = self.snap(ui);
-                self.scene_dirty = true;
-            }
             Some("editor.menu_check") => {
                 if let Some(fields) = payload.as_ref().and_then(UiValue::as_object)
                     && let Some(id) = studio::snap_action(ui)
@@ -571,28 +649,6 @@ impl Workspace {
                         );
                     }
                 }
-            }
-            Some("editor.toggle_snap") => {
-                let value = !self.snap(ui);
-                let _ = self.mount.set_local(
-                    &mut ui.store,
-                    self.mount.root_instance(),
-                    "editor_snap",
-                    value.into(),
-                );
-                self.update_snap(ui);
-            }
-            Some("editor.visual_inspector") => self.diagnostics.toggle(
-                ui,
-                &mut [
-                    &mut self.mount,
-                    &mut self.hierarchy.mount,
-                    self.inspector.skin_mount(),
-                ],
-            )?,
-            Some("editor.show_console") => commands.push(HostCommand::Show(CONSOLE)),
-            Some("editor.show_preview") => {
-                commands.extend([HostCommand::Show(PREVIEW), HostCommand::FloatPane(PREVIEW)]);
             }
             Some("editor.asset_zoom_in") => self.assets.zoom_by(1)?,
             Some("editor.asset_zoom_out") => self.assets.zoom_by(-1)?,
@@ -638,36 +694,23 @@ impl Workspace {
                     }
                 }
             }
-            Some("editor.resolve_close") => {
+            Some("editor.resolve_close")
                 if ui
                     .store
                     .find_path("editor.close_pending")
                     .and_then(|path| ui.store.get(path))
                     .and_then(UiValue::as_bool)
-                    == Some(true)
-                {
-                    self.close_decision = match payload.as_ref().and_then(UiValue::as_str) {
-                        Some("discard") => Some(CloseDecision::Allow),
-                        Some("cancel") => Some(CloseDecision::Cancel),
-                        _ => None,
-                    };
-                    if self.close_decision.is_some() {
-                        set_value(&mut ui.store, "editor.close_pending", false.into());
-                    }
+                    == Some(true) =>
+            {
+                self.close_decision = match payload.as_ref().and_then(UiValue::as_str) {
+                    Some("discard") => Some(CloseDecision::Allow),
+                    Some("cancel") => Some(CloseDecision::Cancel),
+                    _ => None,
+                };
+                if self.close_decision.is_some() {
+                    set_value(&mut ui.store, "editor.close_pending", false.into());
                 }
             }
-            Some("editor.mark_saved") => {
-                let Some(ticket) = self.document.history.begin_save() else {
-                    return Ok(());
-                };
-                self.document.history.finish_save(ticket, true);
-                set_label(&mut ui.store, "editor.status", "Save point set");
-            }
-            Some("editor.help") => set_label(
-                &mut ui.store,
-                "editor.status",
-                "F2 Rename  |  Shift+F10 Context menu  |  Drag assets to the Inspector",
-            ),
             _ => {}
         }
         Ok(())
@@ -733,7 +776,7 @@ impl Workspace {
         if self.scene_revision == self.document.revision {
             return Ok(());
         }
-        self.hierarchy.sync_document(ui, &self.document)?;
+        self.hierarchy.sync_document(ui, &mut self.document)?;
         self.canvas.sync_curve(&mut ui.tree, &self.document);
         self.sync_outliner_selection(ui)?;
         self.refresh_inspector(ui)?;
@@ -777,11 +820,17 @@ impl Workspace {
     }
 
     fn update_history_label(&mut self, ui: &mut HostedSurface) {
-        let changed = self.studio.update_history_availability(&self.document);
-        if self.palette_revision != self.document.revision {
+        let focused = self
+            .document
+            .get(self.studio.commands.context().document)
+            .unwrap_or(&self.document);
+        let changed = self.studio.update_history_availability(focused);
+        if changed || self.palette_revision != self.document.revision || self.studio.commands.dirty
+        {
+            self.studio.commands.dirty = false;
             self.palette_revision = self.document.revision;
             if palette::panel(ui).is_some_and(|panel| palette::is_open(ui, panel)) {
-                palette::refresh(ui);
+                palette::refresh(ui, &self.studio.commands);
             }
         }
         if !changed {
@@ -987,6 +1036,8 @@ struct Editor {
     console_floating: bool,
     preview_floating: bool,
     dock_items: Option<docking::PaneItems>,
+    layout: Option<Box<docking::DockWorkspace>>,
+    archive_path: PathBuf,
     proxy: Option<HostEventProxy>,
     pending_close: Option<ClosePlan>,
     #[cfg(test)]
@@ -1061,6 +1112,8 @@ impl Editor {
             console_floating: false,
             preview_floating: false,
             dock_items: None,
+            layout: None,
+            archive_path: "editor-workspace.json".into(),
             proxy: None,
             pending_close: None,
             #[cfg(test)]
@@ -1120,6 +1173,14 @@ impl Editor {
         Ok(())
     }
 
+    fn prepare_instance(&mut self, id: SurfaceId, ui: &mut HostedSurface) -> Result<()> {
+        let workspace = &mut self.workspace;
+        if let Some(panel) = workspace.panels.instances.get_mut(&id) {
+            panel.prepare(ui, &workspace.document, &workspace.studio.catalog)?;
+        }
+        Ok(())
+    }
+
     fn prepare_scene(
         &mut self,
         ui: &mut HostedSurface,
@@ -1133,6 +1194,9 @@ impl Editor {
         );
         self.workspace.sync_document(ui)?;
         self.workspace.studio.sync_catalog(&mut ui.store);
+        self.workspace
+            .inspector
+            .publish_catalog(ui, &self.workspace.studio.catalog)?;
         self.workspace.update_snap(ui);
         self.workspace.update_history_label(ui);
         if ui.tree.bounds(ui.root).is_none_or(|bounds| {
@@ -1181,7 +1245,7 @@ impl Editor {
     }
 
     fn close_decision(&self, panes: &[SurfaceId], reason: CloseReason) -> CloseDecision {
-        let dirty = self.workspace.document.history.is_dirty();
+        let dirty = self.workspace.document.any_dirty();
         let closes_document = panes.contains(&SCENE);
         if reason != CloseReason::SessionExit && panes.contains(&SCENE) {
             eprintln!("editor: the Scene pane stays open while the editor is running");
@@ -1322,19 +1386,34 @@ impl HostApp for Editor {
         Some(self.dock_metrics)
     }
 
+    fn workspace_snapshot(&mut self, json: Vec<u8>) {
+        if let Some(layout) = &self.layout
+            && let Some(data) = report(layout.save_committed(&json, &self.workspace.panels))
+        {
+            report(std::fs::write(&self.archive_path, data));
+        }
+    }
+
     fn frame_mounts(&mut self, id: SurfaceId) -> impl Iterator<Item = &mut MountedBlueprint> {
-        match id {
-            SCENE => [
+        match self.workspace.panels.route(id) {
+            Some(Route::Scene) => [
                 Some(&mut self.workspace.mount),
                 Some(&mut self.workspace.hierarchy.mount),
                 Some(self.workspace.inspector.skin_mount()),
             ],
-            CONSOLE => [Some(&mut self.console_mount), None, None],
-            PREVIEW => {
+            Some(Route::Console) => [Some(&mut self.console_mount), None, None],
+            Some(Route::Preview) => {
                 let [mount, skin] = self.preview.mounts();
                 [Some(mount), Some(skin), None]
             }
-            _ => [None, None, None],
+            Some(Route::Instance) => self
+                .workspace
+                .panels
+                .instances
+                .get_mut(&id)
+                .unwrap()
+                .mounts(),
+            None => [None, None, None],
         }
         .into_iter()
         .flatten()
@@ -1346,8 +1425,8 @@ impl HostApp for Editor {
         runtime: &mut UiSurfaceRuntime<'_>,
     ) -> std::result::Result<(), BlueprintError> {
         set_label(runtime.frame.store, "editor.theme", self.theme);
-        match id {
-            SCENE => {
+        match self.workspace.panels.route(id) {
+            Some(Route::Scene) => {
                 let Workspace {
                     mount,
                     hierarchy,
@@ -1397,7 +1476,7 @@ impl HostApp for Editor {
                 ));
                 Ok(())
             }
-            CONSOLE => {
+            Some(Route::Console) => {
                 runtime.flush([&mut self.console_mount])?;
                 if runtime.is_layout_feedback() {
                     report(
@@ -1414,6 +1493,17 @@ impl HostApp for Editor {
                     ));
                 }
                 Ok(())
+            }
+            Some(Route::Instance) => {
+                let panel = self.workspace.panels.instances.get_mut(&id).unwrap();
+                if let Some(inspector) = panel.inspector() {
+                    inspector.retire_closed_color(runtime.frame.tree, runtime.frame.store)?;
+                    if !runtime.is_layout_feedback() {
+                        inspector
+                            .capture_color_text_commits(runtime.frame.tree, runtime.frame.store);
+                    }
+                }
+                runtime.flush(panel.mounts().into_iter().flatten())
             }
             _ => runtime.flush(self.frame_mounts(id)),
         }
@@ -1457,14 +1547,14 @@ impl HostApp for Editor {
         input: SurfaceFrameInput,
         text: &mut TextLayoutCache,
     ) -> fret_host::FrameRequests {
-        match id {
-            SCENE => {
+        match self.workspace.panels.route(id) {
+            Some(Route::Scene) => {
                 self.frame_started = Some(Instant::now());
                 report(self.prepare_scene(ui, input, text));
                 self.workspace
                     .draw_scene(ui, &gpu.device, &gpu.queue, &mut gpu.renderer, encoder);
             }
-            CONSOLE => {
+            Some(Route::Console) => {
                 report(self.prepare_console(ui));
                 self.popup_in_owner = self
                     .smoke
@@ -1472,10 +1562,26 @@ impl HostApp for Editor {
                     .and_then(|smoke| smoke.popup_fallback)
                     .is_some_and(|root| ui.tree.layer_surface(root) == Some(ui.root));
             }
-            PREVIEW => {
+            Some(Route::Preview) => {
                 report(self.prepare_preview(ui));
             }
-            _ => {}
+            Some(Route::Instance) => {
+                report(self.prepare_instance(id, ui));
+                if let Some(inspector) = self
+                    .workspace
+                    .panels
+                    .instances
+                    .get_mut(&id)
+                    .and_then(|panel| panel.inspector())
+                {
+                    let material = fret_wgpu::studio_materials::register_studio_materials(
+                        &gpu.device,
+                        &mut gpu.renderer,
+                    );
+                    report(inspector.publish_material(&mut ui.store, material));
+                }
+            }
+            None => {}
         }
         fret_host::FrameRequests::default()
     }
@@ -1496,7 +1602,23 @@ impl HostApp for Editor {
         device: InputDeviceId,
         event: &InputEvent,
     ) -> bool {
+        if self.workspace.panels.instances.contains_key(&id) {
+            report(self.prepare_instance(id, ui));
+            if let Some(inspector) = self
+                .workspace
+                .panels
+                .instances
+                .get_mut(&id)
+                .and_then(|panel| panel.inspector())
+            {
+                return report(inspector.pre_dispatch(ui, device, event))
+                    .flatten()
+                    .is_some();
+            }
+            return false;
+        }
         if id == PREVIEW {
+            report(self.prepare_preview(ui));
             return report(
                 self.preview
                     .route_input(ui, &self.workspace.studio.catalog, event),
@@ -1557,6 +1679,18 @@ impl HostApp for Editor {
         ui: &mut HostedSurface,
         request: SemanticActionRequest,
     ) -> bool {
+        if let Some(panel) = self.workspace.panels.instances.get(&id) {
+            let focus = panel.focus(id);
+            self.workspace.focus(focus);
+            report(self.prepare_instance(id, ui));
+            return self
+                .workspace
+                .panels
+                .instances
+                .get_mut(&id)
+                .and_then(|panel| panel.inspector())
+                .is_some_and(|inspector| inspector.semantic(ui, request));
+        }
         if id == PREVIEW {
             return self
                 .preview
@@ -1585,8 +1719,46 @@ impl HostApp for Editor {
         text: &mut TextLayoutCache,
     ) -> Vec<HostCommand> {
         let mut commands = Vec::new();
-        match id {
-            SCENE => {
+        let revision = (
+            self.workspace.document.targets.document,
+            self.workspace.document.revision,
+        );
+        let focus_event = matches!(
+            event,
+            Some(InputEvent::PointerDown { .. } | InputEvent::WindowFocus(true))
+        ) || matches!(event, Some(InputEvent::KeyDown { stroke, .. }) if !stroke.modifiers.shortcut());
+        if focus_event {
+            if id == SCENE {
+                if !palette::panel(ui).is_some_and(|panel| palette::is_open(ui, panel)) {
+                    let target = response.target.or_else(|| ui.tree.focused());
+                    let focus = std::iter::successors(target, |&node| ui.tree.parent(node))
+                        .find_map(|node| {
+                            if node == self.workspace.hierarchy.outline {
+                                Some(Focus::Outliner)
+                            } else if node == self.workspace.viewport {
+                                Some(Focus::Viewport)
+                            } else if ui.tree.key(node) == Some("inspector_fields") {
+                                Some(Focus::Inspector(panels::DocumentBinding::FollowActive))
+                            } else {
+                                None
+                            }
+                        });
+                    if let Some(focus) = focus {
+                        self.workspace.focus(focus);
+                    }
+                }
+            } else {
+                let focus = self
+                    .workspace
+                    .panels
+                    .instances
+                    .get(&id)
+                    .map_or(Focus::Panel(id), |panel| panel.focus(id));
+                self.workspace.focus(focus);
+            }
+        }
+        match self.workspace.panels.route(id) {
+            Some(Route::Scene) => {
                 commands = report(self.workspace.actions(ui, event, response, clipboard, text))
                     .unwrap_or_default();
                 if let Some(decision) = self.workspace.close_decision.take()
@@ -1601,7 +1773,7 @@ impl HostApp for Editor {
                     }
                 }
             }
-            PREVIEW => {
+            Some(Route::Preview) => {
                 report(
                     self.preview
                         .settle_input(ui, &self.workspace.studio.catalog, response),
@@ -1631,10 +1803,43 @@ impl HostApp for Editor {
                     commands.push(HostCommand::Redraw(SCENE));
                 }
             }
-            CONSOLE => {
+            Some(Route::Console) => {
                 report(self.console_actions(ui, event, response, &mut commands));
             }
-            _ => {}
+            Some(Route::Instance) => {
+                let workspace = &mut self.workspace;
+                let panel = workspace.panels.instances.get_mut(&id).unwrap();
+                if report(panel.actions(ui, &mut workspace.document, event, response))
+                    .unwrap_or(false)
+                {
+                    commands.extend([HostCommand::Redraw(id), HostCommand::Redraw(SCENE)]);
+                    report(self.prepare_instance(id, ui));
+                }
+            }
+            None => {}
+        }
+        if revision
+            != (
+                self.workspace.document.targets.document,
+                self.workspace.document.revision,
+            )
+        {
+            commands.extend(
+                self.workspace
+                    .panels
+                    .instances
+                    .keys()
+                    .copied()
+                    .map(HostCommand::Redraw),
+            );
+        }
+        if id != SCENE
+            && self.workspace.studio.commands.dirty
+            && !commands
+                .iter()
+                .any(|cmd| matches!(cmd, HostCommand::Redraw(SCENE)))
+        {
+            commands.push(HostCommand::Redraw(SCENE));
         }
         commands
     }
@@ -1728,7 +1933,12 @@ impl HostApp for Editor {
     }
 
     fn pane_title(&self, id: SurfaceId) -> Option<&str> {
-        docking::pane_title(id, self.workspace.document.history.is_dirty())
+        self.workspace
+            .panels
+            .instances
+            .get(&id)
+            .map(|panel| panel.title.as_str())
+            .or_else(|| docking::pane_title(id, self.workspace.document.history.is_dirty()))
     }
 
     fn surface_role(&self, id: SurfaceId) -> SurfaceRole {
@@ -1740,6 +1950,17 @@ impl HostApp for Editor {
     }
 
     fn on_surface_destroyed(&mut self, id: SurfaceId, ui: &mut HostedSurface) {
+        if let Some(panel) = self.workspace.panels.instances.get_mut(&id) {
+            if matches!(panel.content, panels::Content::Placeholder(_)) {
+                if let Some(layout) = &mut self.layout {
+                    report(layout.discard(&panel.key));
+                }
+                self.workspace.panels.instances.remove(&id);
+            } else {
+                panel.parked = Some(ui.take_on_destroy());
+            }
+            return;
+        }
         let retained = match id {
             CONSOLE => &mut self.parked_console,
             PREVIEW => &mut self.parked_preview,
@@ -1749,6 +1970,9 @@ impl HostApp for Editor {
     }
 
     fn restore_tab(&mut self, id: SurfaceId) -> Option<HostedSurface> {
+        if let Some(panel) = self.workspace.panels.instances.get_mut(&id) {
+            return panel.parked.take().map(|ui| *ui);
+        }
         match id {
             CONSOLE => self.parked_console.take().map(|surface| *surface),
             PREVIEW => self.parked_preview.take().map(|surface| *surface),
@@ -2145,13 +2369,16 @@ fn close_popup_and_dock() -> [HostCommand; 2] {
 }
 
 pub(super) fn run() -> Result<()> {
-    const USAGE: &str = "usage: editor [--restore-workspace <path> | --smoke | --smoke-drag | --headless [--enforce-budget] [--dump-dir <dir>] [--capture-reel <dir>]]";
+    const USAGE: &str = "usage: editor [--without-plugins] [--save-workspace <path>] [--dump-workbench <dir> | --restore-workspace <path> | --smoke | --smoke-drag | --headless [--enforce-budget] [--dump-dir <dir>] [--capture-reel <dir>]]";
     let mut mode = None;
     let mut headless = false;
     let mut enforce = false;
+    let mut panel_dump = None;
     let mut dump_dir = None;
     let mut reel_dir = None;
     let mut workspace = None;
+    let mut without_plugins = false;
+    let mut archive_path = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -2159,6 +2386,12 @@ pub(super) fn run() -> Result<()> {
             "--smoke-drag" if mode.is_none() && !headless => mode = Some(SmokeMode::Drag),
             "--headless" if mode.is_none() => headless = true,
             "--enforce-budget" if mode.is_none() => enforce = true,
+            "--dump-workbench" if mode.is_none() => {
+                panel_dump = Some(PathBuf::from(
+                    args.next().ok_or("Missing output directory")?,
+                ));
+                headless = true;
+            }
             "--dump-dir" if mode.is_none() => {
                 let path = args.next().ok_or("--dump-dir requires a path")?;
                 dump_dir = Some(PathBuf::from(path));
@@ -2168,6 +2401,10 @@ pub(super) fn run() -> Result<()> {
                 let path = args.next().ok_or("--capture-reel requires a path")?;
                 reel_dir = Some(PathBuf::from(path));
                 headless = true;
+            }
+            "--without-plugins" => without_plugins = true,
+            "--save-workspace" => {
+                archive_path = Some(PathBuf::from(args.next().ok_or("Missing archive path")?))
             }
             "--restore-workspace" if workspace.is_none() => {
                 workspace = Some(PathBuf::from(
@@ -2180,6 +2417,9 @@ pub(super) fn run() -> Result<()> {
     if (enforce && !headless) || (workspace.is_some() && (headless || mode.is_some())) {
         return Err(USAGE.into());
     }
+    if let Some(dir) = panel_dump {
+        return headless::capture_workbench(&dir);
+    }
     if let Some(dir) = reel_dir {
         return headless::capture_reel(&dir);
     }
@@ -2187,16 +2427,35 @@ pub(super) fn run() -> Result<()> {
         return headless::run(enforce, dump_dir);
     }
     let mut text = editor_fonts(true);
-    let (mut editor, primary, mut console, preview) = Editor::new(&mut text)?;
+    let (mut editor, mut primary, mut console, preview) = Editor::new(&mut text)?;
+    if let Some(path) = archive_path {
+        editor.archive_path = path;
+    }
+    plugins::register(&mut editor.workspace.panels)?;
+    let snapshot = workspace.map(std::fs::read).transpose()?;
+    let mut layout = Box::new(docking::DockWorkspace::open(
+        snapshot.as_deref(),
+        &editor.workspace.panels,
+    )?);
+    if without_plugins {
+        let kinds: Vec<_> = editor.workspace.panels.plugins.keys().copied().collect();
+        for kind in kinds {
+            layout.disable(&mut editor.workspace, &mut primary, kind)?;
+        }
+    }
+    let panels = layout.mount(&mut editor.workspace, &mut primary, &mut text)?;
     let popup_fallback =
         (mode == Some(SmokeMode::Commands)).then(|| smoke_popup_content(&mut console.tree));
     let console_root = console.root;
-    let host = AppHost::new(config("Fret Editor", SIZE), primary)
+    let mut host = AppHost::new(config("Fret Editor", SIZE), primary)
         .with_text_cache(text)
         .with_tab(CONSOLE, console, KeepLifecycle::Keep)
         .with_tab(PREVIEW, preview, KeepLifecycle::Keep);
-    let snapshot = workspace.map(std::fs::read).transpose()?;
-    let (host, items) = docking::with_workspace(host, snapshot.as_deref())?;
+    for (id, ui) in panels {
+        host = host.with_tab(id, ui, KeepLifecycle::Keep);
+    }
+    let (host, items) = layout.install(host, &editor.workspace.panels)?;
+    editor.layout = Some(layout);
     editor.dock_items = Some(items);
     let smoke = mode.map(|mode| SmokeRun::new(mode, console_root, popup_fallback));
     editor.smoke = smoke.clone();

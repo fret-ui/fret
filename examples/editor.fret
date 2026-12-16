@@ -504,3 +504,30 @@ export component EditorPreview() {
         studio::StatusBar &preview_status(label: editor_preview_status, tone: .Info)
     }
 }
+
+extern readonly panel_caption: String = "editor.panel_caption"
+
+export component DetachedInspector() {
+    col(skin: WorkbenchScreen, overflow: .clip)
+        @theme(
+            apply: $env.prefers_high_contrast || current_theme == "high_contrast" ? studio::studio_high_contrast : current_theme == "light" ? studio::studio_light : null,
+        ) {
+        row(skin: WorkbenchToolbar, pad_x: 12dp, h: clamp(36dp, .fit, 64dp)) {
+            text(
+                panel_caption,
+                key: "binding",
+                color: $Studio.accent.text,
+                w: 1fr,
+                truncate: true,
+                selectable: false,
+            )
+        }
+        host_slot &fields(key: "panel-fields", w: .fill, h: 1fr, bg: $Studio.surface.panel)
+    }
+}
+
+export component MissingPanel() {
+    col(skin: WorkbenchScreen, pad: 16dp) {
+        text(panel_caption, color: $Studio.status.warning, selectable: true)
+    }
+}

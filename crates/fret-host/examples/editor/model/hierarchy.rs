@@ -40,8 +40,103 @@ pub(in super::super) enum Structure {
     },
 }
 
+// Capture each change at commit time, including intermediate states when the
+// scene is hidden across several edits or history replays.
+pub(in super::super) enum RowChange {
+    Label(usize, String),
+    Flags(usize, bool),
+    Insert {
+        id: usize,
+        parent: Option<usize>,
+        index: usize,
+        name: String,
+        branch: bool,
+    },
+    Remove(Vec<usize>),
+    Move(usize, Option<usize>, usize),
+}
+
 impl Targets {
-    pub(super) fn scene() -> Self {
+    pub(super) fn record_property(&self, edit: &super::PropertyEdit, out: &mut Vec<RowChange>) {
+        if edit.path == super::VISIBLE {
+            for change in &edit.changes {
+                let id = change.target.target.0 as usize;
+                out.push(RowChange::Flags(id, self.objects[id].locked));
+            }
+        }
+    }
+
+    pub(super) fn record_structure(&self, edit: &Structure, redo: bool, out: &mut Vec<RowChange>) {
+        let links = match edit {
+            Structure::Rename { id, .. } => {
+                return out.push(RowChange::Label(*id, self.objects[*id].name.clone()));
+            }
+            Structure::Layer { id, .. } | Structure::Lock { id, .. } => {
+                return out.push(RowChange::Flags(*id, self.objects[*id].locked));
+            }
+            Structure::Links(links) => links,
+        };
+        let mut moves = Vec::new();
+        let mut inserts = Vec::new();
+        for link in links {
+            let (from, to) = if redo {
+                (link.before, link.after)
+            } else {
+                (link.after, link.before)
+            };
+            match (from, to) {
+                (_, None) => {
+                    let mut removed = vec![link.id];
+                    let mut cursor = 0;
+                    while cursor < removed.len() {
+                        removed.extend_from_slice(&self.objects[removed[cursor]].children);
+                        cursor += 1;
+                    }
+                    out.push(RowChange::Remove(removed));
+                }
+                (Some(_), Some(p)) => moves.push((link.id, p)),
+                (None, Some(p)) => inserts.push((link.id, p.index)),
+            }
+        }
+        // Stage multi-move roots in a prefix so all final sibling indices are
+        // valid even when undo scatters the sources across different parents.
+        if moves.len() > 1 {
+            for &(id, _) in &moves {
+                out.push(RowChange::Move(id, None, 0));
+            }
+            moves.sort_by_key(|(_, p)| p.index);
+        }
+        let mut remaining = moves.len();
+        for (id, p) in moves {
+            remaining -= 1;
+            let offset = if p.parent.is_none() { remaining } else { 0 };
+            out.push(RowChange::Move(id, p.parent, p.index + offset));
+        }
+        inserts.sort_by_key(|&(_, index)| std::cmp::Reverse(index));
+        while let Some((id, index)) = inserts.pop() {
+            let object = &self.objects[id];
+            out.push(RowChange::Insert {
+                id,
+                parent: object.parent,
+                index,
+                name: object.name.clone(),
+                branch: !object.children.is_empty(),
+            });
+            if object.locked {
+                out.push(RowChange::Flags(id, true));
+            }
+            inserts.extend(
+                object
+                    .children
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .map(|(index, &id)| (id, index)),
+            );
+        }
+    }
+
+    pub(super) fn scene(document: fret_inspector::DocumentId) -> Self {
         const PARENTS: [Option<usize>; GROUP_SIZE] = [
             None,
             Some(0),
@@ -55,6 +150,7 @@ impl Targets {
             Some(8),
         ];
         let mut scene = Self {
+            document,
             roots: Vec::with_capacity(GROUPS),
             objects: (0..GROUPS * GROUP_SIZE).map(SceneObject::new).collect(),
             preview: Default::default(),
@@ -249,8 +345,9 @@ impl Targets {
 impl Document {
     fn structure(&mut self, label: &str, edit: Structure) -> Result<bool> {
         self.targets.apply_structure(&edit, true)?;
+        self.targets
+            .record_structure(&edit, true, &mut self.changes);
         self.record(label, DocumentEdit::Structure(edit));
-        self.hierarchy_revision = self.revision;
         Ok(true)
     }
 

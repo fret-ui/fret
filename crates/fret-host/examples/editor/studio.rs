@@ -26,50 +26,24 @@ use fret_host::session::{ClipboardService, HostedSurface};
 use fret_inspector::{
     InspectorController,
     asset::{
-        ASSET_DRAG, AssetAssignment, AssetCatalog, AssetCatalogError, AssetId, AssetInfo,
-        AssetPicker, AssetPickerConfig, AssetReference,
+        ASSET_DRAG, AssetAssignment, AssetCatalog, AssetId, AssetInfo, AssetPicker,
+        AssetPickerConfig, AssetReference,
     },
 };
 
 use super::{HistoryDirection, Result, find, mount_surface, set_label, set_value};
 use super::{
     inspector::compile_skin,
-    model::{DOCUMENT, Document, MESH, PREVIEW_OBJECT},
+    model::{Document, MESH, PREVIEW_OBJECT},
 };
 
 pub(super) const STAGE: AssetId = AssetId(701);
 pub(super) const OPTICS: AssetId = AssetId(502);
 pub(super) const PROXY_MESH: AssetId = AssetId(903);
 
-// Track mutations even when the host edits the catalog directly between frames.
-pub(super) struct ProjectCatalog {
-    inner: AssetCatalog,
-    revision: u64,
-}
-
-impl std::ops::Deref for ProjectCatalog {
-    type Target = AssetCatalog;
-    fn deref(&self) -> &AssetCatalog {
-        &self.inner
-    }
-}
-
-impl ProjectCatalog {
-    pub fn insert(&mut self, asset: AssetInfo) -> std::result::Result<(), AssetCatalogError> {
-        self.inner.insert(asset)?;
-        self.revision += 1;
-        Ok(())
-    }
-
-    pub fn remove(&mut self, id: AssetId) -> Option<AssetInfo> {
-        let removed = self.inner.remove(id)?;
-        self.revision += 1;
-        Some(removed)
-    }
-}
-
 pub(super) struct Studio {
-    pub catalog: ProjectCatalog,
+    pub catalog: AssetCatalog,
+    pub commands: super::palette::CommandRegistry,
     inventory_revision: u64,
     folder: &'static str,
     context_panel: NodeId,
@@ -87,29 +61,123 @@ struct Command {
     label: &'static str,
     shortcut: &'static str,
     icon: &'static str,
+    category: &'static str,
+    run: super::palette::Callback,
 }
 
-const SAVE: Command = Command::new("editor.mark_saved", "Set save point", "", "");
+const SAVE: Command = Command::new(
+    "editor.mark_saved",
+    "Set save point",
+    "",
+    "",
+    "File",
+    super::commands::mark_saved,
+);
 const FLOAT: Command = Command::new(
     "editor.show_preview",
     "Float Preview",
     "",
     "panel_right.svg",
+    "View",
+    super::commands::show_preview,
 );
-const UNDO: Command = Command::new("editor.undo", "Undo", "Primary+Z", "undo.svg");
-const REDO: Command = Command::new("editor.redo", "Redo", "Primary+Shift+Z", "redo.svg");
-const CONSOLE: Command = Command::new("editor.show_console", "Log Console", "", "terminal.svg");
-const RESET_CAMERA: Command =
-    Command::new("editor.reset_camera", "Reset camera", "", "rotate_ccw.svg");
-const INSPECT: Command = Command::new("editor.visual_inspector", "Inspect UI", "", "inspect.svg");
-const HELP: Command = Command::new("editor.help", "Editor controls", "", "");
-const RENAME: Command = Command::new("editor.rename", "Rename", "F2", "edit.svg");
-const DELETE: Command = Command::new("editor.delete", "Delete", "Delete", "trash.svg");
-const COPY_ASSET: Command = Command::new("editor.copy_asset", "Copy asset name", "", "copy.svg");
-const COPY_FIELD: Command = Command::new("editor.copy_field", "Copy property name", "", "copy.svg");
-const SNAP: Command = Command::new("editor.toggle_snap", "Snap orbit to 15°", "", "");
-const CREATE: Command = Command::new("editor.create", "Create object", "", "");
-const COMMANDS: [Command; 14] = [
+const UNDO: Command = Command::new(
+    "editor.undo",
+    "Undo",
+    "Primary+Z",
+    "undo.svg",
+    "Edit",
+    super::commands::history,
+);
+const REDO: Command = Command::new(
+    "editor.redo",
+    "Redo",
+    "Primary+Shift+Z",
+    "redo.svg",
+    "Edit",
+    super::commands::history,
+);
+const CONSOLE: Command = Command::new(
+    "editor.show_console",
+    "Log Console",
+    "",
+    "terminal.svg",
+    "View",
+    super::commands::show_console,
+);
+const RESET_CAMERA: Command = Command::new(
+    "editor.reset_camera",
+    "Reset camera",
+    "",
+    "rotate_ccw.svg",
+    "Viewport",
+    super::commands::reset_camera,
+);
+const INSPECT: Command = Command::new(
+    "editor.visual_inspector",
+    "Inspect UI",
+    "",
+    "inspect.svg",
+    "View",
+    super::commands::inspect,
+);
+const HELP: Command = Command::new(
+    "editor.help",
+    "Editor controls",
+    "",
+    "",
+    "Help",
+    super::commands::help,
+);
+const RENAME: Command = Command::new(
+    "editor.rename",
+    "Rename",
+    "F2",
+    "edit.svg",
+    "Outliner",
+    super::commands::rename,
+);
+const DELETE: Command = Command::new(
+    "editor.delete",
+    "Delete",
+    "Delete",
+    "trash.svg",
+    "Outliner",
+    super::commands::delete,
+);
+const COPY_ASSET: Command = Command::new(
+    "editor.copy_asset",
+    "Copy asset name",
+    "",
+    "copy.svg",
+    "Assets",
+    super::commands::copy,
+);
+const COPY_FIELD: Command = Command::new(
+    "editor.copy_field",
+    "Copy property name",
+    "",
+    "copy.svg",
+    "Inspector",
+    super::commands::copy,
+);
+const SNAP: Command = Command::new(
+    "editor.toggle_snap",
+    "Snap orbit to 15°",
+    "",
+    "",
+    "Viewport",
+    super::commands::toggle_snap,
+);
+const CREATE: Command = Command::new(
+    "editor.create",
+    "Create object",
+    "",
+    "",
+    "Outliner",
+    super::commands::create,
+);
+const BUILTINS: [Command; 14] = [
     CREATE,
     SAVE,
     FLOAT,
@@ -138,12 +206,16 @@ impl Command {
         label: &'static str,
         shortcut: &'static str,
         icon: &'static str,
+        category: &'static str,
+        run: super::palette::Callback,
     ) -> Self {
         Self {
             name,
             label,
             shortcut,
             icon,
+            category,
+            run,
         }
     }
 
@@ -185,7 +257,7 @@ impl Studio {
     }
 
     pub fn seed(store: &mut DataStore, blueprint: &UiBlueprint) -> Result<CommandIcons> {
-        for command in COMMANDS {
+        for command in BUILTINS {
             store.action_interner_mut().intern(command.name);
         }
         let module = blueprint.clone().compile(fret_base::CONTROL_TAGS)?;
@@ -197,7 +269,7 @@ impl Studio {
             .filter_map(|id| {
                 let path = bundle.string(bundle.asset(id)?.path_id)?;
                 let filename = path.rsplit('/').next()?;
-                COMMANDS
+                BUILTINS
                     .iter()
                     .find(|command| command.icon == filename)
                     .map(|command| (command.icon, u64::from(id)))
@@ -227,38 +299,56 @@ impl Studio {
     }
 
     pub fn new(ui: &mut HostedSurface, document: &Document, icons: CommandIcons) -> Result<Self> {
+        let mut registry = super::palette::CommandRegistry::new(document.targets.document);
         let can_undo = Arc::new(AtomicBool::new(document.history.undo_len() != 0));
         let can_redo = Arc::new(AtomicBool::new(document.history.redo_len() != 0));
-        for command in COMMANDS {
+        for command in BUILTINS {
             let action = ui.store.action_interner_mut().intern(command.name);
             let descriptor = CommandDescriptor::new(action, command.label);
-            let role = match command.name {
-                "editor.copy_asset" => Some(SemanticsRole::Button),
-                _ => None,
-            };
-            let descriptor = match role {
-                Some(role) => descriptor.with_enablement(move |tree, context, _| {
-                    find_role(tree, context.target(), role).is_some()
-                }),
-                None if matches!(command.name, "editor.rename" | "editor.delete") => descriptor
-                    .with_availability(move |tree, context, _| {
-                        let row = find_role(tree, context.target(), SemanticsRole::TreeItem);
-                        if row.is_some_and(|row| {
-                            tree.state_attr(row, command.name) == Some("enabled")
-                        }) {
-                            CommandAvailability::Enabled
+            let focus = registry.focus_reader();
+            let descriptor = if command.name == COPY_ASSET.name {
+                descriptor.with_availability(|tree, context, _| {
+                    let target = context.target();
+                    let browser = successors(Some(target), |&node| tree.parent(node))
+                        .any(|node| tree.key(node) == Some("assets-listbox"));
+                    availability(
+                        browser && find_role(tree, target, SemanticsRole::Button).is_some(),
+                        "Select an asset",
+                    )
+                })
+            } else if command.name == COPY_FIELD.name {
+                descriptor.with_availability(|tree, context, _| {
+                    availability(
+                        property_name(tree, context.target()).is_some(),
+                        "Focus a property",
+                    )
+                })
+            } else if command.category == "Outliner" && command.name != CREATE.name {
+                descriptor.with_availability(move |tree, context, _| {
+                    let row = find_role(tree, context.target(), SemanticsRole::TreeItem);
+                    let available = row
+                        .is_some_and(|row| tree.state_attr(row, command.name) == Some("enabled"));
+                    availability(
+                        available,
+                        if row.is_none() {
+                            "Select an object"
                         } else {
-                            CommandAvailability::Disabled {
-                                reason: Some("Object is locked or unavailable".into()),
-                            }
-                        }
-                    }),
-                None if command.name == COPY_FIELD.name => {
-                    descriptor.with_enablement(|tree, context, _| {
-                        property_name(tree, context.target()).is_some()
-                    })
-                }
-                None => descriptor,
+                            "Object is locked or unavailable"
+                        },
+                    )
+                })
+            } else if command.name == CREATE.name {
+                descriptor.with_availability(move |_, _, _| {
+                    availability(
+                        matches!(
+                            focus.read().unwrap().focus,
+                            super::Focus::Outliner | super::Focus::Viewport
+                        ),
+                        "Focus the scene",
+                    )
+                })
+            } else {
+                descriptor
             };
             let descriptor = match command.name {
                 "editor.undo" | "editor.redo" => {
@@ -272,20 +362,61 @@ impl Studio {
                             CommandAvailability::Enabled
                         } else {
                             CommandAvailability::Disabled {
-                                reason: Some("editor.history.empty".into()),
+                                reason: Some("History is empty".into()),
                             }
                         }
                     })
                 }
                 _ => descriptor,
             };
-            ui.tree.commands_mut().register(descriptor);
+            registry.register(
+                ui,
+                descriptor,
+                command.category,
+                super::palette::Execution::Core(command.run),
+            )?;
         }
+        for (name, label, callback) in [
+            (
+                "editor.switch_document",
+                "Switch document",
+                super::Workspace::switch_document as super::palette::Callback,
+            ),
+            (
+                "editor.save_workspace",
+                "Save workspace",
+                super::Workspace::save_workspace,
+            ),
+        ] {
+            let id = ui.store.action_interner_mut().intern(name);
+            registry.register(
+                ui,
+                CommandDescriptor::new(id, label),
+                "Workspace",
+                super::palette::Execution::Core(callback),
+            )?;
+        }
+        let focus = registry.focus_reader();
+        let id = ui
+            .store
+            .action_interner_mut()
+            .intern("editor.toggle_visibility");
+        let descriptor = CommandDescriptor::new(id, "Toggle inspected visibility")
+            .with_availability(move |_, _, _| {
+                availability(
+                    matches!(focus.read().unwrap().focus, super::Focus::Inspector(_)),
+                    "Focus an inspector",
+                )
+            });
+        registry.register(
+            ui,
+            descriptor,
+            "Inspector",
+            super::palette::Execution::Core(super::commands::toggle_visibility),
+        )?;
         let studio = Self {
-            catalog: ProjectCatalog {
-                inner: AssetCatalog::new(project_assets())?,
-                revision: 0,
-            },
+            commands: registry,
+            catalog: AssetCatalog::new(project_assets())?,
             inventory_revision: 0,
             folder: "all",
             context_panel: find(ui, "context_panel")?,
@@ -300,7 +431,7 @@ impl Studio {
     }
 
     pub fn sync_catalog(&mut self, store: &mut DataStore) {
-        if self.inventory_revision != self.catalog.revision {
+        if self.inventory_revision != self.catalog.revision() {
             self.publish_inventory(store);
         }
     }
@@ -311,7 +442,7 @@ impl Studio {
         // Keep the scene's default mesh first across catalog changes.
         assets.sort_by_key(|a| a.id != STAGE);
         set_asset_folder(store, self.folder, assets.into_iter());
-        self.inventory_revision = self.catalog.revision;
+        self.inventory_revision = self.catalog.revision();
     }
 
     pub fn update_history_availability(&self, document: &Document) -> bool {
@@ -522,6 +653,16 @@ impl Studio {
     }
 }
 
+fn availability(enabled: bool, reason: &'static str) -> CommandAvailability {
+    if enabled {
+        CommandAvailability::Enabled
+    } else {
+        CommandAvailability::Disabled {
+            reason: Some(reason.into()),
+        }
+    }
+}
+
 fn toolbar_context(ui: &HostedSurface, seat: SeatId) -> Option<CommandContext> {
     ui.tree
         .capture_command_context(ui.root, seat, Some(ui.root))
@@ -529,13 +670,6 @@ fn toolbar_context(ui: &HostedSurface, seat: SeatId) -> Option<CommandContext> {
 
 pub(super) fn snap_action(ui: &HostedSurface) -> Option<ActionId> {
     action_id(ui, SNAP.name)
-}
-
-pub(super) fn is_editor_command(store: &DataStore, id: ActionId) -> bool {
-    store
-        .action_interner()
-        .resolve(id)
-        .is_some_and(|name| COMMANDS.iter().any(|c| c.name == name))
 }
 
 fn action_id(ui: &HostedSurface, name: &str) -> Option<ActionId> {
@@ -817,6 +951,7 @@ pub(super) fn register_history(ui: &mut HostedSurface) {
 }
 
 pub(super) struct Preview {
+    document: fret_inspector::DocumentId,
     catalog_revision: u64,
     pub mount: MountedBlueprint,
     skin: MountedBlueprint,
@@ -838,7 +973,7 @@ impl Preview {
     pub fn new(
         blueprint: UiBlueprint,
         skin: UiBlueprint,
-        catalog: &ProjectCatalog,
+        catalog: &AssetCatalog,
         document: &Document,
         text: &mut TextLayoutCache,
     ) -> Result<(Self, Box<HostedSurface>)> {
@@ -902,8 +1037,9 @@ impl Preview {
             .cloned()
             .ok_or("Missing Preview Mesh schema")?;
         let mut inspector = InspectorController::default();
-        inspector.set_selection(DOCUMENT, [PREVIEW_OBJECT]);
+        inspector.set_selection(document.targets.document, [PREVIEW_OBJECT]);
         let mut preview = Self {
+            document: document.targets.document,
             mount,
             skin,
             inspector,
@@ -918,7 +1054,7 @@ impl Preview {
             reference: SmolStr::default(),
             query: SmolStr::default(),
             revision: 0,
-            catalog_revision: catalog.revision,
+            catalog_revision: catalog.revision(),
         };
         preview.refresh_reference(&mut ui, catalog, document)?;
         ui.layout(super::screen([432, 400]), text)?;
@@ -933,7 +1069,7 @@ impl Preview {
     pub fn route_input(
         &mut self,
         ui: &mut HostedSurface,
-        catalog: &ProjectCatalog,
+        catalog: &AssetCatalog,
         event: &InputEvent,
     ) -> Result<bool> {
         if !ui.tree.layers().contains(self.panel)
@@ -958,7 +1094,7 @@ impl Preview {
     pub fn settle_input(
         &mut self,
         ui: &mut HostedSurface,
-        catalog: &ProjectCatalog,
+        catalog: &AssetCatalog,
         response: &mut InputResponse,
     ) -> Result<()> {
         for attempt in ui
@@ -990,7 +1126,7 @@ impl Preview {
     pub fn semantic(
         &mut self,
         ui: &mut HostedSurface,
-        catalog: &ProjectCatalog,
+        catalog: &AssetCatalog,
         request: SemanticActionRequest,
     ) -> bool {
         ui.tree.layers().contains(self.panel)
@@ -1007,9 +1143,16 @@ impl Preview {
     pub fn prepare(
         &mut self,
         ui: &mut HostedSurface,
-        catalog: &ProjectCatalog,
+        catalog: &AssetCatalog,
         document: &Document,
     ) -> Result<()> {
+        if self.document != document.targets.document {
+            self.close_picker(ui);
+            self.inspector
+                .set_selection(document.targets.document, [PREVIEW_OBJECT]);
+            self.refresh_reference(ui, catalog, document)?;
+            self.document = document.targets.document;
+        }
         let browser_row_height = preview_browser_row_height(ui);
         if browser_row_height != self.browser_row_height {
             self.close_picker(ui);
@@ -1026,7 +1169,7 @@ impl Preview {
             self.browser_row_height = browser_row_height;
             self.refresh_assets(ui, catalog)?;
         }
-        if self.catalog_revision != catalog.revision
+        if self.catalog_revision != catalog.revision()
             || self.revision != document.targets.preview.mesh_revision
         {
             self.refresh_reference(ui, catalog, document)?;
@@ -1045,7 +1188,7 @@ impl Preview {
     pub fn actions(
         &mut self,
         ui: &mut HostedSurface,
-        catalog: &ProjectCatalog,
+        catalog: &AssetCatalog,
         document: &mut Document,
         actions: Vec<PublishedAction>,
     ) -> Result<bool> {
@@ -1179,7 +1322,7 @@ impl Preview {
     fn refresh_reference(
         &mut self,
         ui: &mut HostedSurface,
-        catalog: &ProjectCatalog,
+        catalog: &AssetCatalog,
         document: &Document,
     ) -> Result<()> {
         let preview = &document.targets.preview;
@@ -1194,7 +1337,7 @@ impl Preview {
         };
         set_label(&mut ui.store, "editor.preview_status", status);
         self.refresh_assets(ui, catalog)?;
-        self.catalog_revision = catalog.revision;
+        self.catalog_revision = catalog.revision();
         Ok(())
     }
 

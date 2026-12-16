@@ -10,6 +10,134 @@ use fret_host::session::HostedSurface;
 
 use super::{find, get_str, set_label, set_value};
 
+use super::{
+    ClipboardService, HostCommand, Result, SurfaceId, Workspace,
+    panels::{CommandContext, Focus, PanelCommand, PluginPanel},
+};
+use std::{collections::BTreeMap, sync::RwLock};
+
+pub(super) type Callback = fn(
+    &mut Workspace,
+    &mut HostedSurface,
+    UiAction,
+    &mut ClipboardService,
+    &mut Vec<HostCommand>,
+) -> Result<()>;
+
+#[derive(Clone, Copy)]
+pub(super) enum Execution {
+    Core(Callback),
+    Plugin(SurfaceId, fn(&mut dyn PluginPanel)),
+}
+
+struct Entry {
+    category: &'static str,
+    execution: Execution,
+    shortcut: Option<fret_core::KeyChord>,
+}
+
+pub(super) struct CommandRegistry {
+    entries: BTreeMap<u32, Entry>,
+    context: Arc<RwLock<CommandContext>>,
+    pub dirty: bool,
+}
+
+impl CommandRegistry {
+    pub fn new(document: fret_inspector::DocumentId) -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            context: Arc::new(RwLock::new(CommandContext {
+                focus: Focus::Viewport,
+                document,
+            })),
+            dirty: false,
+        }
+    }
+
+    pub fn focus_reader(&self) -> Arc<RwLock<CommandContext>> {
+        Arc::clone(&self.context)
+    }
+
+    pub fn context(&self) -> CommandContext {
+        *self.context.read().unwrap()
+    }
+
+    pub fn focus(&mut self, context: CommandContext) {
+        let mut current = self.context.write().unwrap();
+        if current.focus != context.focus || current.document != context.document {
+            *current = context;
+            self.dirty = true;
+        }
+    }
+
+    pub fn execution(&self, action: ActionId) -> Option<Execution> {
+        self.entries.get(&action.0).map(|entry| entry.execution)
+    }
+
+    pub fn register(
+        &mut self,
+        ui: &mut HostedSurface,
+        descriptor: CommandDescriptor,
+        category: &'static str,
+        execution: Execution,
+    ) -> Result<()> {
+        let id = descriptor.action;
+        if ui.tree.commands().get(id).is_some() || self.entries.contains_key(&id.0) {
+            return Err("Duplicate workbench command".into());
+        }
+        self.entries.insert(
+            id.0,
+            Entry {
+                category,
+                execution,
+                shortcut: None,
+            },
+        );
+        ui.tree.commands_mut().register(descriptor);
+        self.dirty = true;
+        Ok(())
+    }
+
+    pub fn register_panel(
+        &mut self,
+        ui: &mut HostedSurface,
+        surface: SurfaceId,
+        command: &PanelCommand,
+    ) -> Result<()> {
+        let id = ui.store.action_interner_mut().intern(command.id);
+        let context = Arc::clone(&self.context);
+        let available = command.available;
+        let descriptor = CommandDescriptor::new(id, command.label)
+            .with_availability(move |_, _, _| available(*context.read().unwrap(), surface));
+        self.register(
+            ui,
+            descriptor,
+            command.category,
+            Execution::Plugin(surface, command.run),
+        )?;
+        if let Some(shortcut) = &command.shortcut {
+            self.entries.get_mut(&id.0).unwrap().shortcut = Some(shortcut.clone());
+            ui.tree
+                .keymap_mut()
+                .bind(fret_core::KeyBinding::new(shortcut.clone(), id));
+        }
+        Ok(())
+    }
+
+    pub fn unregister(&mut self, ui: &mut HostedSurface, surface: SurfaceId) {
+        self.entries.retain(|&action, entry| {
+            if matches!(entry.execution, Execution::Plugin(owner, _) if owner == surface) {
+                ui.tree.commands_mut().remove(ActionId(action));
+                false
+            } else {
+                true
+            }
+        });
+        self.dirty = true;
+        refresh(ui, self);
+    }
+}
+
 const OPEN: &str = "editor.palette_open";
 
 pub(super) fn control(ui: &HostedSurface) -> Option<&ControlState> {
@@ -37,7 +165,7 @@ pub(super) fn fit_results(
     tree: &mut fret_core::UiTree,
     results: NodeId,
     scale: f32,
-) -> Result<(), fret_core::TreeError> {
+) -> std::result::Result<(), fret_core::TreeError> {
     use fret_core::layout::{AxisSizing, Length};
     let Some(AxisSizing::BoundedFit { min, .. }) = tree.style(results).and_then(|s| s.h) else {
         return Ok(());
@@ -113,7 +241,7 @@ pub(super) fn seed(store: &mut fret_data::DataStore) {
     set_label(store, "editor.palette_query", "");
 }
 
-pub(super) fn refresh(ui: &mut HostedSurface) {
+pub(super) fn refresh(ui: &mut HostedSurface, registry: &CommandRegistry) {
     let Some(panel) = panel(ui) else {
         return;
     };
@@ -157,37 +285,64 @@ pub(super) fn refresh(ui: &mut HostedSurface) {
                 matched.score,
                 command.action,
                 command.label.as_str(),
-                available == CommandAvailability::Enabled,
+                available,
             ))
         })
         .collect();
     matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(b.2)));
+    let mut details = Vec::with_capacity(matches.len());
     let rows = matches
         .into_iter()
-        .map(|(_, id, label, enabled)| {
-            UiValue::Object(Arc::new(
-                [
-                    ("id".into(), u64::from(id.0).into()),
-                    ("label".into(), label.into()),
-                    ("disabled".into(), (!enabled).into()),
-                    (
-                        "shortcut".into(),
-                        ui.tree
-                            .effective_command_shortcut(id, &context)
-                            .map_or(UiValue::Null, |chord| {
-                                chord.label(ui.tree.shortcut_platform()).as_str().into()
-                            }),
-                    ),
-                ]
-                .into_iter()
-                .collect(),
-            ))
+        .map(|(_, id, label, availability)| {
+            let enabled = availability == CommandAvailability::Enabled;
+            let reason = match availability {
+                CommandAvailability::Disabled {
+                    reason: Some(reason),
+                } => reason.as_str().into(),
+                _ => UiValue::Null,
+            };
+            let entry = registry.entries.get(&id.0);
+            let category = entry.map_or("Workbench", |entry| entry.category);
+            let shortcut = ui
+                .tree
+                .effective_command_shortcut(id, &context)
+                .or_else(|| entry.and_then(|entry| entry.shortcut.as_ref()))
+                .map_or(UiValue::Null, |chord| {
+                    chord.label(ui.tree.shortcut_platform()).as_str().into()
+                });
+            let mut fields: std::collections::BTreeMap<_, _> = [
+                ("id".into(), u64::from(id.0).into()),
+                ("label".into(), label.into()),
+                ("disabled".into(), (!enabled).into()),
+                ("shortcut".into(), shortcut),
+            ]
+            .into_iter()
+            .collect();
+            // Studio's CommandItem is a closed record. Keep the full projection for
+            // command inspection, and show the reason in the inactive shortcut slot.
+            let mut detail = fields.clone();
+            detail.insert("category".into(), category.into());
+            detail.insert("reason".into(), reason.clone());
+            details.push(UiValue::Object(Arc::new(detail)));
+            if reason != UiValue::Null {
+                fields.insert("shortcut".into(), reason);
+            }
+            UiValue::Object(Arc::new(fields))
         })
         .collect();
+    set_value(
+        &mut ui.store,
+        "editor.palette_commands",
+        UiValue::List(details.into()),
+    );
     set_value(&mut ui.store, "editor.palette_rows", UiValue::List(rows));
 }
 
-pub(super) fn handle(ui: &mut HostedSurface, action: &UiAction) -> bool {
+pub(super) fn handle(
+    ui: &mut HostedSurface,
+    action: &UiAction,
+    registry: &CommandRegistry,
+) -> bool {
     let UiAction::Trigger {
         action,
         payload,
@@ -222,7 +377,7 @@ pub(super) fn handle(ui: &mut HostedSurface, action: &UiAction) -> bool {
                     let _ = ui.tree.set_next_layer_command_context(panel, context);
                 }
                 set_label(&mut ui.store, "editor.palette_query", "");
-                refresh(ui);
+                refresh(ui, registry);
                 set_value(&mut ui.store, "editor.palette_open", true.into());
             }
         }

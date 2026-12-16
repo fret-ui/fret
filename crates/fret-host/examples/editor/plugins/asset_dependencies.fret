@@ -1,0 +1,118 @@
+@fret(1)
+import "@fret_ui/studio" as studio
+
+import { Icons } from "@fret_ui/icons"
+
+import { StudioTokens as Studio } from "@fret_ui/studio/themes"
+
+export {
+    studio_dark as dark,
+    studio_light as light,
+    studio_high_contrast as high_contrast,
+} from "@fret_ui/studio"
+
+struct Dependency {
+    id: RowKey
+    slot: String
+    reference: String
+    status: String
+}
+
+extern readonly current_theme: String? = "editor.theme"
+
+extern readonly document_title: String = "dependencies.title"
+
+extern readonly missing_only: Bool = "dependencies.filter"
+
+extern readonly dependencies: List<Dependency> = "dependencies.rows"
+
+action toggle_missing() = "dependencies.toggle"
+
+skin Strip {
+    w: .fill
+    pad_x: 14dp
+    gap: 12dp
+    align_y: .center
+    border_bottom_width: 1px
+    border_bottom_color: $Studio.border.subtle
+}
+
+export component Dependencies() {
+    col(
+        w: 100vw,
+        h: 100vh,
+        bg: $Studio.surface.panel,
+        text_style: $Studio.font.body,
+        color: $Studio.text.primary,
+    )
+        @theme(
+            apply: $env.prefers_high_contrast || current_theme == "high_contrast" ? studio::studio_high_contrast : current_theme == "light" ? studio::studio_light : null,
+        ) {
+        row(skin: Strip, h: clamp(48dp, .fit, 80dp), bg: $Studio.surface.section) {
+            col(w: 1fr, gap: 2dp) {
+                text("Asset dependencies", w: .fill, truncate: true, selectable: false)
+                text(
+                    document_title,
+                    color: $Studio.text.secondary,
+                    font_size: $Studio.font.size_sm,
+                    w: .fill,
+                    truncate: true,
+                    selectable: false,
+                )
+            }
+            text(
+                "Missing only",
+                selectable: false,
+                color: missing_only ? $Studio.accent.text : $Studio.text.secondary,
+            )
+            studio::ToggleButton(
+                icon: $Icons.filter,
+                key: "missing-only",
+                label: "Missing only",
+                checked: missing_only,
+            ) {
+                on change => emit toggle_missing()
+            }
+        }
+        scroll_view(w: .fill, h: 1fr, axis: .y) {
+            col(w: .fill, h: .fit) {
+                for dep in dependencies key dep.id {
+                    row(skin: Strip, h: clamp(48dp, .fit, 84dp)) {
+                        col(w: 1fr, gap: 2dp) {
+                            text(dep.slot, w: .fill, truncate: true, selectable: false)
+                            text(
+                                dep.reference,
+                                direction: .ltr,
+                                w: .fill,
+                                truncate: true,
+                                color: $Studio.text.secondary,
+                                font_size: 0.75rem,
+                                selectable: true,
+                            )
+                        }
+                        row(
+                            bg: dep.status == "Resolved" ? $Studio.status.success_tint : dep.status == "Missing" ? $Studio.status.danger_tint : $Studio.status.warning_tint,
+                            radius: 3dp,
+                            pad_x: 8dp,
+                            pad_y: 3dp,
+                        ) {
+                            text(
+                                dep.status,
+                                color: dep.status == "Resolved" ? $Studio.status.success : dep.status == "Missing" ? $Studio.status.danger : $Studio.status.warning,
+                                selectable: false,
+                            )
+                        }
+                    }
+                }
+                if len(dependencies) == 0 {
+                    text(
+                        "No missing references",
+                        pad: 14dp,
+                        color: $Studio.text.secondary,
+                        selectable: false,
+                    )
+                }
+            }
+        }
+    }
+}

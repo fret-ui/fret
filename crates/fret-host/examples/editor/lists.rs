@@ -1,8 +1,8 @@
 use std::{collections::HashMap, iter::successors, sync::Arc, time::Duration};
 
 use fret_base::{
-    BaseRuntime, ControlEvent, ControlId, ControlInput, ControlInputSnapshot, RowKey, TreeRow,
-    TreeView,
+    BaseRuntime, ControlEvent, ControlId, ControlInput, ControlInputSnapshot, RowKey, TreeDelta,
+    TreeDeltaStats, TreeRow, TreeRowFlags, TreeView,
 };
 use fret_core::{
     ChangeSource, InputEvent, InputResponse, KeyCode, NavDirection, NodeId, NodeKind, PseudoState,
@@ -19,7 +19,7 @@ use fret_data::{
 use fret_host::session::HostedSurface;
 use fret_render::{Color, DrawList, Rect};
 
-use super::model::{Destination, Document};
+use super::model::{Destination, Document, RowChange};
 use super::{Result, output_color};
 use fret_inspector::TargetId;
 
@@ -36,8 +36,8 @@ pub(super) struct Hierarchy {
     selection_path: PathId,
     control: ControlId,
     base: BaseRuntime,
-    revision: Option<u64>,
-    row_ids: Vec<usize>,
+    document: Option<fret_inspector::DocumentId>,
+    pub last_delta: TreeDeltaStats,
     expansion: Vec<Option<bool>>,
     capabilities: fret_core::AttrChannel,
 
@@ -53,7 +53,7 @@ impl Hierarchy {
         ui: &mut HostedSurface,
         parent: NodeId,
         module: Arc<CompiledModule>,
-        document: &Document,
+        document: &mut Document,
     ) -> Result<Self> {
         let query = ui.store.path("editor.outliner_query");
         let _ = ui.store.set(query, "".into());
@@ -99,8 +99,8 @@ impl Hierarchy {
             selection_path,
             control,
             base,
-            revision: None,
-            row_ids: Vec::new(),
+            document: None,
+            last_delta: TreeDeltaStats::default(),
             expansion: Vec::new(),
             capabilities: ui.tree.intern_state_attr_channel("outliner-capabilities"),
 
@@ -136,44 +136,52 @@ impl Hierarchy {
             .find(|&node| mount.part(node) == Some(name))
     }
 
-    pub fn sync_document(&mut self, ui: &mut HostedSurface, document: &Document) -> Result<()> {
-        if self.revision == Some(document.hierarchy_revision) {
-            return Ok(());
-        }
+    pub fn sync_document(&mut self, ui: &mut HostedSurface, document: &mut Document) -> Result<()> {
         let targets = &document.targets;
-        // Object slots are stable, including while a deleted subtree is detached.
-        self.expansion.resize(targets.objects.len(), None);
-        for &id in &self.row_ids {
-            if !targets.objects[id].children.is_empty()
-                && let Some(row) = self.view().row(&RowKey::Uint(id as u64).focus_key())
-            {
-                self.expansion[id] = Some(row.expanded);
-            }
+        if self.document != Some(targets.document) {
+            self.expansion.clear();
+            self.reset_rows(ui, document)?;
+            self.document = Some(targets.document);
+        } else if document.changes.is_empty() {
+            return Ok(());
+        } else {
+            self.expansion.resize(targets.objects.len(), None);
+            let (tree, store, control) = (&mut ui.tree, &mut ui.store, self.control);
+            self.last_delta = if let [change] = document.changes.as_slice() {
+                match self.delta(change) {
+                    TreeDelta::Label(key, name) => {
+                        self.base.update_row_label(tree, store, control, key, name)
+                    }
+                    TreeDelta::Flags(key, flags) => {
+                        self.base.update_row_flags(tree, store, control, key, flags)
+                    }
+                    TreeDelta::Move(key, parent, index) => {
+                        self.base
+                            .move_subtree(tree, store, control, key, (parent, index))
+                    }
+                    TreeDelta::Remove(key) => self.base.remove_subtree(tree, store, control, key),
+                    TreeDelta::Insert(row, index) => {
+                        self.base.insert_row(tree, store, control, row, index)
+                    }
+                    delta => self.base.commit_tree_deltas(tree, store, control, [delta]),
+                }
+            } else {
+                let batch: Vec<_> = document
+                    .changes
+                    .iter()
+                    .map(|change| self.delta(change))
+                    .collect();
+                self.base.commit_tree_deltas(tree, store, control, batch)
+            }?;
         }
-        self.row_ids.clear();
-        let mut rows = Vec::with_capacity(targets.objects.len());
-        let mut pending: Vec<_> = targets.roots.iter().rev().copied().collect();
-        let mut locked = Vec::new();
-        while let Some(id) = pending.pop() {
-            let object = &targets.objects[id];
-            let key = RowKey::Uint(id as u64);
-            if object.locked {
-                locked.push(key.clone());
-            }
-            self.row_ids.push(id);
-            let expanded = self.expansion[id].unwrap_or(!object.children.is_empty());
-            let mut row = TreeRow::new_typed(key, object.name.as_str());
-            row.parent = object.parent.map(|id| RowKey::Uint(id as u64));
-            row.expanded = expanded;
-            rows.push(row);
-            pending.extend(object.children.iter().rev().copied());
-        }
-        self.base
-            .set_tree_view_rows_by_key(&mut ui.tree, &mut ui.store, self.control, rows)?;
-        let _ = self
-            .base
-            .set_tree_view_locked_rows(&mut ui.tree, self.control, locked);
-        if let Some(selection) = ui.store.get(self.selection_path).and_then(UiValue::as_list) {
+        let removed = document
+            .changes
+            .iter()
+            .any(|change| matches!(change, RowChange::Remove(_)));
+        document.changes.clear();
+        if removed
+            && let Some(selection) = ui.store.get(self.selection_path).and_then(UiValue::as_list)
+        {
             let live = |key: &&UiValue| {
                 key.as_u64()
                     .and_then(|k| targets.objects.get(k as usize))
@@ -187,8 +195,88 @@ impl Hierarchy {
                 self.flush(&mut ui.tree, &mut ui.store)?;
             }
         }
-        self.revision = Some(document.hierarchy_revision);
+        Ok(())
+    }
+
+    fn delta(&mut self, change: &RowChange) -> TreeDelta {
+        let key = |id: usize| RowKey::Uint(id as u64);
+        match change {
+            RowChange::Label(id, name) => TreeDelta::Label(key(*id), name.as_str().into()),
+            RowChange::Flags(id, locked) => {
+                // Visibility and layer are accessories projected by project().
+                // Hiding a scene object must leave its eye button reachable.
+                let mut flags = TreeRowFlags::default();
+                flags.locked = *locked;
+                TreeDelta::Flags(key(*id), flags)
+            }
+            RowChange::Move(id, parent, index) => {
+                TreeDelta::Move(key(*id), parent.map(key), *index)
+            }
+            RowChange::Remove(ids) => {
+                for &id in ids {
+                    if let Some(row) = self.view().row(&key(id).focus_key()) {
+                        self.expansion[id] = Some(row.expanded);
+                    }
+                }
+                TreeDelta::Remove(key(ids[0]))
+            }
+            RowChange::Insert {
+                id,
+                parent,
+                index,
+                name,
+                branch,
+            } => {
+                let mut row = TreeRow::new_typed(key(*id), name.as_str());
+                row.parent = parent.map(key);
+                row.expanded = self.expansion[*id].unwrap_or(*branch);
+                TreeDelta::Insert(row, *index)
+            }
+        }
+    }
+
+    fn reset_rows(&mut self, ui: &mut HostedSurface, document: &Document) -> Result<()> {
+        let targets = &document.targets;
+        self.expansion.resize(targets.objects.len(), None);
+        let mut rows = Vec::with_capacity(targets.objects.len());
+        let mut pending: Vec<_> = targets.roots.iter().rev().copied().collect();
+        let mut locked = Vec::new();
+        while let Some(id) = pending.pop() {
+            let object = &targets.objects[id];
+            let key = RowKey::Uint(id as u64);
+            if object.locked {
+                locked.push(key.clone());
+            }
+            let expanded = self.expansion[id].unwrap_or(!object.children.is_empty());
+            let mut row = TreeRow::new_typed(key, object.name.as_str());
+            row.parent = object.parent.map(|id| RowKey::Uint(id as u64));
+            row.expanded = expanded;
+            rows.push(row);
+            pending.extend(object.children.iter().rev().copied());
+        }
+        self.base
+            .set_tree_view_rows_by_key(&mut ui.tree, &mut ui.store, self.control, rows)?;
+        let _ = self
+            .base
+            .set_tree_view_locked_rows(&mut ui.tree, self.control, locked);
         self.view_geometry = None;
+        Ok(())
+    }
+
+    pub fn select_document(
+        &mut self,
+        ui: &mut HostedSurface,
+        document: &mut Document,
+    ) -> Result<()> {
+        let _ = ui.store.set(self.query, "".into());
+        self.set_query(ui, self.query)?;
+        self.sync_document(ui, document)?;
+        let selection = document.targets.roots.first().map(|&id| (id as u64).into());
+        let _ = ui.store.set(
+            self.selection_path,
+            UiValue::List(selection.into_iter().collect()),
+        );
+        self.flush(&mut ui.tree, &mut ui.store)?;
         Ok(())
     }
 
@@ -454,8 +542,7 @@ impl Hierarchy {
         document: &mut Document,
     ) -> Result<bool> {
         // Core publishes the validated row drop before the independent controller
-        // sees PointerUp. Single drags carry the source identity, multi-drags carry
-        // indices in the TreeView model, not document IDs.
+        // sees PointerUp. Multi-row handles are private arena slots.
         if let UiAction::DragDrop {
             source: Some(source),
             target,
@@ -477,12 +564,18 @@ impl Hierarchy {
             if payload.handles.len() == 1 && payload.handles[0] == ui.tree.semantics_id(*source) {
                 return document.reparent(&[from], to, zone);
             }
+            // Arena indices are private and recycled after a delta. The accepted
+            // selection supplies the stable keys for a validated multi-row drop.
             if payload.handles.len() > 1
-                && let Some(ids) = payload
-                    .handles
+                && let Some(selected) = self
+                    .base
+                    .state(self.control)
+                    .and_then(|state| state.accepted_value().as_list())
+                && let Some(ids) = selected
                     .iter()
-                    .map(|&handle| self.row_ids.get(usize::try_from(handle).ok()?).copied())
+                    .map(|key| usize::try_from(key.as_u64()?).ok())
                     .collect::<Option<Vec<_>>>()
+                && ids.contains(&from)
             {
                 return document.reparent(&ids, to, zone);
             }

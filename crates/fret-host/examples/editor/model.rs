@@ -20,7 +20,7 @@ use std::{
 use super::{HistoryDirection, Result};
 
 mod hierarchy;
-pub(super) use hierarchy::Destination;
+pub(super) use hierarchy::{Destination, RowChange};
 
 pub(super) const GROUPS: usize = 1_000;
 pub(super) const GROUP_SIZE: usize = 10;
@@ -59,12 +59,14 @@ impl From<PropertyEdit> for DocumentEdit {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct SaveTicket {
+    document: DocumentId,
     request_id: u64,
     revision: u64,
 }
 
 // The synchronous history save point cannot name an older state captured by an async save.
 pub(super) struct DocumentHistory {
+    document: DocumentId,
     entries: EditHistory<DocumentEdit>,
     saved_revision: Option<u64>,
     in_flight_save: Option<SaveTicket>,
@@ -103,6 +105,7 @@ impl DocumentHistory {
         }
         self.last_save_id = self.last_save_id.checked_add(1)?;
         self.in_flight_save = Some(SaveTicket {
+            document: self.document,
             request_id: self.last_save_id,
             revision: self.entries.revision(),
         });
@@ -120,10 +123,12 @@ impl DocumentHistory {
 }
 
 pub(super) struct Document {
+    pub title: &'static str,
+    pub assets: Vec<AssetUse>,
     pub targets: Targets,
     pub history: DocumentHistory,
     pub revision: u64,
-    pub hierarchy_revision: u64,
+    pub changes: Vec<RowChange>,
     pub curve: BezierCurve,
     pub curve_revision: u64,
     pub inspector_folds: SectionFolds,
@@ -131,16 +136,31 @@ pub(super) struct Document {
 
 impl Default for Document {
     fn default() -> Self {
+        Self::new(DOCUMENT, "Observatory")
+    }
+}
+
+impl Document {
+    pub fn new(id: DocumentId, title: &'static str) -> Self {
         Self {
-            targets: Targets::scene(),
+            title,
+            assets: vec![
+                AssetUse::new("Environment", "sky", "Texture"),
+                AssetUse::new("Lens coating", "optics", "Material"),
+                AssetUse::new("Mount", "stage", "Mesh"),
+                AssetUse::new("Guide camera", "guide-camera", "Mesh"),
+                AssetUse::new("Calibration map", "optics", "Texture"),
+            ],
+            targets: Targets::scene(id),
             history: DocumentHistory {
+                document: id,
                 entries: EditHistory::default(),
                 saved_revision: Some(0),
                 in_flight_save: None,
                 last_save_id: 0,
             },
             revision: 0,
-            hierarchy_revision: 0,
+            changes: Vec::new(),
             curve: initial_curve(),
             curve_revision: 0,
             inspector_folds: SectionFolds::default(),
@@ -162,6 +182,12 @@ impl Document {
         apply: impl FnOnce(&mut Targets, &mut EditHistory<DocumentEdit>) -> T,
     ) -> T {
         let result = apply(&mut self.targets, &mut self.history.entries);
+        if self.revision != self.history.entries.version()
+            && let Some([DocumentEdit::Property(edit)]) =
+                self.history.undo_entry().map(HistoryEntry::commands)
+        {
+            self.targets.record_property(edit, &mut self.changes);
+        }
         self.revision = self.history.entries.version();
         result
     }
@@ -200,7 +226,7 @@ impl Document {
         let visible = object.visible;
         let change = TargetEdit {
             target: TargetRef {
-                document: DOCUMENT,
+                document: self.targets.document,
                 target: TargetId(object.id as u64),
             },
             before: EditValue::Field(visible.into()),
@@ -222,7 +248,7 @@ impl Document {
             targets,
             history,
             curve,
-            hierarchy_revision,
+            changes,
             curve_revision,
             ..
         } = self;
@@ -232,7 +258,7 @@ impl Document {
             match edits {
                 [DocumentEdit::Structure(edit)] => {
                     targets.apply_structure(edit, redo)?;
-                    *hierarchy_revision = next;
+                    targets.record_structure(edit, redo, changes);
                     Ok(())
                 }
                 [DocumentEdit::Curve(edit)] => {
@@ -256,6 +282,7 @@ impl Document {
                     ReflectedSink(targets)
                         .apply(replay)
                         .map_err(|issue| issue.message.to_string())?;
+                    targets.record_property(edit, changes);
                     Ok(())
                 }
                 _ => Err("Invalid editor history entry".into()),
@@ -286,6 +313,7 @@ fn initial_curve() -> BezierCurve {
 }
 
 pub(super) struct Targets {
+    pub document: DocumentId,
     pub roots: Vec<usize>,
     pub objects: Vec<SceneObject>,
     pub preview: PreviewObject,
@@ -293,7 +321,7 @@ pub(super) struct Targets {
 
 impl InspectorTargets for Targets {
     fn resolve(&self, id: TargetRef) -> Option<&dyn UiReflect> {
-        if id.document != DOCUMENT {
+        if id.document != self.document {
             return None;
         }
         if id.target == PREVIEW_OBJECT {
@@ -304,7 +332,7 @@ impl InspectorTargets for Targets {
     }
 
     fn resolve_mut(&mut self, id: TargetRef) -> Option<&mut dyn UiReflect> {
-        if id.document != DOCUMENT {
+        if id.document != self.document {
             return None;
         }
         if id.target == PREVIEW_OBJECT {
@@ -622,5 +650,82 @@ impl UiReflect for PreviewObject {
         self.mesh = mesh.to_owned();
         self.mesh_revision += 1;
         true
+    }
+}
+
+/// The scene edits the active document. Pinned panels always resolve by identity.
+pub(super) struct DocumentStore {
+    active: Document,
+    others: BTreeMap<DocumentId, Document>,
+}
+
+impl DocumentStore {
+    pub fn new(active: Document) -> Self {
+        let mut rig = Document::new(DocumentId(2), "Orbital Rig");
+        rig.targets.objects[0].name = "Orbital Rig".into();
+        rig.targets.objects[0].position[0] = 2.5;
+        Self {
+            active,
+            others: BTreeMap::from([(rig.targets.document, rig)]),
+        }
+    }
+
+    pub fn get(&self, id: DocumentId) -> Option<&Document> {
+        if id == self.active.targets.document {
+            Some(&self.active)
+        } else {
+            self.others.get(&id)
+        }
+    }
+
+    pub fn get_mut(&mut self, id: DocumentId) -> Option<&mut Document> {
+        if id == self.active.targets.document {
+            Some(&mut self.active)
+        } else {
+            self.others.get_mut(&id)
+        }
+    }
+
+    pub fn activate(&mut self, id: DocumentId) -> Result<()> {
+        if id != self.active.targets.document {
+            let next = self.others.remove(&id).ok_or("Unknown document")?;
+            let old = std::mem::replace(&mut self.active, next);
+            self.others.insert(old.targets.document, old);
+        }
+        Ok(())
+    }
+
+    pub fn any_dirty(&self) -> bool {
+        self.history.is_dirty() || self.others.values().any(|doc| doc.history.is_dirty())
+    }
+}
+
+impl std::ops::Deref for DocumentStore {
+    type Target = Document;
+    fn deref(&self) -> &Document {
+        &self.active
+    }
+}
+
+impl std::ops::DerefMut for DocumentStore {
+    fn deref_mut(&mut self) -> &mut Document {
+        &mut self.active
+    }
+}
+
+pub struct AssetUse {
+    pub slot: &'static str,
+    pub reference: String,
+    pub field: FieldKind,
+}
+impl AssetUse {
+    pub fn new(slot: &'static str, reference: &str, kind: &str) -> Self {
+        Self {
+            slot,
+            reference: reference.into(),
+            field: FieldKind::Asset {
+                types: vec![kind.into()],
+            },
+        }
     }
 }

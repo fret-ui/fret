@@ -23,7 +23,7 @@ use fret_render::{Color, MaterialId};
 
 use super::{
     Result,
-    model::{DOCUMENT, Document, SIZE, SIZE_SOFT_LIMITS},
+    model::{Document, SIZE, SIZE_SOFT_LIMITS},
 };
 
 const COLOR_MATERIAL_PATH: &str = "editor.color_plane_material";
@@ -78,7 +78,7 @@ impl WorkbenchInspector {
         let material = BundleMaterialBinding::new("editor.color_plane", material_path, &uniforms)?;
         let selection = ui.store.path("editor.inspector_selection");
         let model = fret_inspector::InspectorModel {
-            document: DOCUMENT,
+            document: document.targets.document,
             targets: selected.to_vec(),
         };
         let _ = ui.store.set(selection, model.to_value());
@@ -121,6 +121,16 @@ impl WorkbenchInspector {
         };
         inspector.set_selection(ui, document, selected)?;
         Ok(inspector)
+    }
+
+    pub fn publish_catalog(
+        &mut self,
+        ui: &mut HostedSurface,
+        catalog: &fret_inspector::asset::AssetCatalog,
+    ) -> Result<()> {
+        self.session
+            .publish_with_catalog(&mut ui.tree, &mut ui.store, catalog)?;
+        Ok(())
     }
 
     pub fn skin_mount(&mut self) -> &mut MountedBlueprint {
@@ -179,8 +189,16 @@ impl WorkbenchInspector {
         selected: &[TargetId],
     ) -> Result<()> {
         let controller = self.session.controller_mut();
+        if controller
+            .targets()
+            .first()
+            .is_some_and(|target| target.document != document.targets.document)
+        {
+            controller.set_pin(InspectorPin::FollowSelection);
+            controller.folds = document.inspector_folds.clone();
+        }
         let previous = controller.targets().to_vec();
-        controller.set_selection(DOCUMENT, selected.iter().copied());
+        controller.set_selection(document.targets.document, selected.iter().copied());
         if previous != controller.targets() {
             self.color
                 .close_inspector(&mut ui.tree, &mut ui.store, &mut self.session);
@@ -585,7 +603,11 @@ mod tests {
         }
     }
 
-    fn opened() -> (Box<HostedSurface>, WorkbenchInspector, Document) {
+    fn opened() -> (
+        Box<HostedSurface>,
+        WorkbenchInspector,
+        super::super::model::DocumentStore,
+    ) {
         let mut text = super::super::editor_fonts(false);
         let (editor, mut ui, _, _) = super::super::Editor::new(&mut text).unwrap();
         let mut inspector = editor.workspace.inspector;
@@ -809,10 +831,12 @@ mod tests {
         }
         impl InspectorTargets for Count {
             fn resolve(&self, target: TargetRef) -> Option<&dyn UiReflect> {
-                (target.document == DOCUMENT && target.target == TargetId(0)).then_some(self)
+                (target.document == super::super::model::DOCUMENT && target.target == TargetId(0))
+                    .then_some(self)
             }
             fn resolve_mut(&mut self, target: TargetRef) -> Option<&mut dyn UiReflect> {
-                (target.document == DOCUMENT && target.target == TargetId(0)).then_some(self)
+                (target.document == super::super::model::DOCUMENT && target.target == TargetId(0))
+                    .then_some(self)
             }
         }
         let mut text = super::super::editor_fonts(false);
