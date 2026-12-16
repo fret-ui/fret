@@ -427,6 +427,15 @@ pub(super) fn shortcut_label(
     platform: ShortcutPlatform,
 ) -> String {
     let mut text = String::new();
+    write_shortcut_label(&mut text, strokes, platform);
+    text
+}
+
+pub(super) fn write_shortcut_label(
+    text: &mut String,
+    strokes: impl IntoIterator<Item = KeyStroke>,
+    platform: ShortcutPlatform,
+) {
     for stroke in strokes {
         if !text.is_empty() {
             text.push(' ');
@@ -479,5 +488,4 @@ pub(super) fn shortcut_label(
             }),
         }
     }
-    text
 }

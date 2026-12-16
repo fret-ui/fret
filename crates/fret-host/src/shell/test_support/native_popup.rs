@@ -694,6 +694,39 @@ fn owner_dpi_repositions_the_popup_and_its_measured_size_wins_over_the_platform(
 }
 
 #[test]
+fn popup_layout_is_profiled_on_initial_measure_and_failed_remeasure() {
+    use fret_render::{ProfileEvent::*, ProfileSpan::Layout, RecordingProfiler};
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, popup_box([0.0, 0.0, 80.0, 30.0]));
+    let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+    let mut text = TextLayoutCache::new();
+    let request = popup_request(root, root);
+    let target = physical_target(Rect::new(10.0, 10.0, 10.0, 10.0), POPUP_AREA, 1.0);
+    let mut log = RecordingProfiler::default();
+    request
+        .measure(
+            &mut ui,
+            &mut (),
+            target,
+            (&HostEnvironment::default(), 1.0),
+            &mut text,
+            Some(&mut log),
+        )
+        .unwrap();
+    assert_eq!(log.events(), [Enter(Layout), Exit(Layout)]);
+    log.clear();
+    let mut tree = UiTree::new();
+    let empty = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), empty);
+    let input = request.frame_input(empty, target, 0.0);
+    assert!(matches!(
+        request.measure_published(&mut ui, &mut (), target, input, &mut text, Some(&mut log)),
+        Err(HostError::PopupUnavailable)
+    ));
+    assert_eq!(log.events(), [Enter(Layout), Exit(Layout)]);
+}
+
+#[test]
 fn a_measured_popup_can_outgrow_its_owner_and_fit_a_negative_coordinate_monitor() {
     const POPUP: SurfaceId = SurfaceId(4);
     struct App;
@@ -749,6 +782,7 @@ fn a_measured_popup_can_outgrow_its_owner_and_fit_a_negative_coordinate_monitor(
             physical_target(anchor, working_area, scale),
             (&HostEnvironment::default(), 1.0),
             &mut text,
+            None,
         )
         .unwrap();
     assert_eq!(frame_position(frame), [-480, 655]);
@@ -766,6 +800,7 @@ fn a_measured_popup_can_outgrow_its_owner_and_fit_a_negative_coordinate_monitor(
             physical_target(anchor, narrow_area, scale),
             (&HostEnvironment::default(), 1.0),
             &mut text,
+            None,
         )
         .unwrap();
     assert_eq!(frame.size, PhysicalSize::new(380, 101));
@@ -849,14 +884,21 @@ fn popup_measurement_flushes_conditional_content_before_sizing() {
             let previous = ui.tree.bounds(root);
             app.fail_next = true;
             assert!(matches!(
-                request.measure(&mut ui, &mut app, target, (&preferences, 1.0), &mut text),
+                request.measure(&mut ui, &mut app, target, (&preferences, 1.0), &mut text, None),
                 Err(HostError::Blueprint(error)) if error.message == "popup refresh failed"
             ));
             assert_eq!(ui.tree.bounds(root), previous);
             assert_eq!(ui.tree.children(content).len(), 2);
         }
         let frame = request
-            .measure(&mut ui, &mut app, target, (&preferences, 1.0), &mut text)
+            .measure(
+                &mut ui,
+                &mut app,
+                target,
+                (&preferences, 1.0),
+                &mut text,
+                None,
+            )
             .unwrap();
         assert_eq!(frame.size, size);
         let client = SurfaceCoordinates::new([size.width, size.height], 1.25, 1.0);

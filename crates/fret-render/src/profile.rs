@@ -90,7 +90,18 @@ impl ProfilerSink for NoopProfiler {
 }
 
 /// A single scope boundary in recording order.
+/// Consumers must handle future event kinds.
+///
+/// ```compile_fail,E0004
+/// use fret_render::ProfileEvent;
+/// fn observe(event: ProfileEvent) {
+///     match event {
+///         ProfileEvent::Enter(_) | ProfileEvent::Exit(_) => {}
+///     }
+/// }
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ProfileEvent {
     /// A scope opened.
     Enter(ProfileSpan),

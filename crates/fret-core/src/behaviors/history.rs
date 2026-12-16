@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 
+use smallvec::SmallVec;
 use smol_str::SmolStr;
 
 /// How consecutive entries with the same label, merge mode, and save policy combine.
@@ -24,7 +25,7 @@ pub enum MergeMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryEntry<T> {
     label: SmolStr,
-    commands: Vec<T>,
+    commands: SmallVec<[T; 1]>,
     version: u64,
     mark_unsaved: bool,
 }
@@ -196,20 +197,34 @@ impl<T> EditHistory<T> {
     }
 
     /// Marks the current version and revision as saved.
+    /// Does nothing while a group is open.
     pub fn mark_saved(&mut self) {
+        self.try_mark_saved();
+    }
+
+    /// Like [`Self::mark_saved`], returning false without mutation while grouping.
+    pub fn try_mark_saved(&mut self) -> bool {
+        if self.is_grouping() {
+            return false;
+        }
         self.saved_version = self.version;
         self.saved_revision = self.revision;
         self.saves.clear();
+        true
     }
 
-    /// Starts a write of the current committed state. Finish open groups before saving.
-    pub fn begin_save(&mut self) -> SaveTicket {
+    /// Starts a write of the committed state, or returns None while grouping.
+    /// Earlier writes may still complete during a group.
+    pub fn begin_save(&mut self) -> Option<SaveTicket> {
+        if self.is_grouping() {
+            return None;
+        }
         let ticket = SaveTicket {
             request_id: crate::tree::next_identity(),
             revision: self.revision,
         };
         self.saves.push((ticket, self.version));
-        ticket
+        Some(ticket)
     }
 
     /// Accepts a pending write and supersedes all earlier requests, even on the same revision.
@@ -246,9 +261,9 @@ impl<T> EditHistory<T> {
         !self.saves.is_empty()
     }
 
-    /// Whether the current persistent state differs from the last save point.
+    /// Includes persistent edits buffered in any open group, even before revision assignment.
     pub fn is_dirty(&self) -> bool {
-        self.revision != self.saved_revision
+        self.revision != self.saved_revision || self.groups.iter().any(HistoryEntry::marks_unsaved)
     }
 
     /// Changes the retention cap, evicting oldest applied edits, then the farthest redo entries.
@@ -258,11 +273,25 @@ impl<T> EditHistory<T> {
     }
 
     /// Discards replayable entries while preserving the current document's save state.
+    /// Does nothing while a group is open.
     pub fn clear(&mut self) {
-        self.groups.clear();
+        self.try_clear();
+    }
+
+    /// Like [`Self::clear`], returning false without mutation while grouping.
+    pub fn try_clear(&mut self) -> bool {
+        if self.is_grouping() {
+            return false;
+        }
         self.last_timestamp_ns = None;
         self.entries.clear();
         self.cursor = 0;
+        true
+    }
+
+    /// Whether at least one transaction group is open.
+    pub fn is_grouping(&self) -> bool {
+        !self.groups.is_empty()
     }
 
     /// Buffers commands until the outermost group commits. Its label wins.
@@ -363,7 +392,9 @@ impl<T> EditHistory<T> {
         let within_window = interval.is_none_or(|limit| {
             timestamp_ns
                 .zip(self.last_timestamp_ns)
-                .is_some_and(|(now, last)| now.saturating_sub(last) <= limit)
+                .is_some_and(|(now, last)| {
+                    now.checked_sub(last).is_some_and(|delta| delta <= limit)
+                })
         });
         self.last_timestamp_ns = timestamp_ns;
         let before = self.revision;
@@ -414,7 +445,7 @@ impl<T> EditHistory<T> {
     /// Replay commands in reverse order.
     /// Returns `Ok(false)` while grouping or when there is no entry to undo.
     pub fn try_undo<E>(&mut self, apply: impl FnOnce(&[T]) -> Result<(), E>) -> Result<bool, E> {
-        if !self.groups.is_empty() {
+        if self.is_grouping() {
             return Ok(false);
         }
         let Some(index) = self.cursor.checked_sub(1) else {
@@ -429,7 +460,7 @@ impl<T> EditHistory<T> {
     /// Reapplies the last undone group, advancing the history only on success.
     /// Returns `Ok(false)` while grouping or when there is no entry to redo.
     pub fn try_redo<E>(&mut self, apply: impl FnOnce(&[T]) -> Result<(), E>) -> Result<bool, E> {
-        if !self.groups.is_empty() {
+        if self.is_grouping() {
             return Ok(false);
         }
         let Some(entry) = self.entries.get(self.cursor) else {
@@ -624,7 +655,8 @@ mod tests {
         assert!(h.end_group());
         assert!(!h.try_redo::<()>(|_| unreachable!()).unwrap());
         assert_eq!(h.redo_len(), 1);
-        assert!(!h.is_dirty());
+        assert_eq!(h.revision(), h.save_revision());
+        assert!(h.is_dirty());
         assert!(h.end_group());
         assert_eq!(
             (h.undo_len(), h.redo_len(), h.version()),
@@ -638,6 +670,114 @@ mod tests {
     }
 
     #[test]
+    fn clear_preserves_open_edits_and_committed_history() {
+        let mut h = EditHistory::default();
+        h.push(0);
+        assert!(h.try_mark_saved());
+        h.begin_group("edit");
+        h.push(1);
+        assert!(!h.try_clear());
+        h.clear();
+        assert!(h.is_grouping() && h.is_dirty());
+        assert_eq!(h.undo_len(), 1);
+        assert!(h.end_group());
+        assert_eq!(h.undo_entry().unwrap().commands(), [1]);
+        assert!(h.try_clear());
+        assert_eq!(h.undo_len(), 0);
+        assert!(h.is_dirty());
+    }
+
+    #[test]
+    fn marking_an_open_group_saved_cannot_clean_the_pre_group_revision() {
+        let mut h = EditHistory::default();
+        h.push(0);
+        h.begin_group("edit");
+        h.push(1);
+        assert!(!h.try_mark_saved());
+        h.mark_saved();
+        assert!(h.end_group());
+        assert!(h.try_undo::<()>(|_| Ok(())).unwrap());
+        assert_eq!((h.saved_version(), h.save_revision()), (0, 0));
+        assert!(h.is_dirty());
+    }
+
+    #[test]
+    fn open_groups_refuse_new_tickets_but_accept_earlier_completions() {
+        let mut h = EditHistory::default();
+        h.push(0);
+        h.begin_group("edit");
+        assert_eq!(h.begin_save(), None);
+        h.push(1);
+        assert_eq!(h.begin_save(), None);
+        assert!(h.end_group());
+        assert!(!h.has_in_flight_save());
+        assert!(h.try_undo::<()>(|_| Ok(())).unwrap());
+        assert!(h.is_dirty());
+
+        let ticket = h.begin_save().unwrap();
+        h.begin_group("outer");
+        h.push(2);
+        h.begin_group("inner");
+        h.mark_saved();
+        assert!(h.complete_save(ticket));
+        assert!(h.is_dirty());
+        assert!(h.abort_group());
+        assert!(h.is_dirty());
+        assert!(h.end_group());
+        assert!(h.try_undo::<()>(|_| Ok(())).unwrap());
+        assert!(!h.is_dirty());
+    }
+
+    #[test]
+    fn timed_merge_requires_a_nonnegative_delta_within_the_inclusive_limit() {
+        for (start, end, limit, entries) in [
+            (5, 5, 10, 1),
+            (5, 5, 0, 1),
+            (5, 6, 0, 2),
+            (1_000_000, 0, u64::MAX, 2),
+            (5, 15, 10, 1),
+            (5, 16, 10, 2),
+        ] {
+            let mut h = EditHistory::default();
+            for t in [start, end] {
+                h.push_at(
+                    HistoryEntry::new("drag", [t], true),
+                    MergeMode::Ends,
+                    t,
+                    Some(limit),
+                );
+            }
+            assert_eq!(h.undo_len(), entries, "{start} -> {end} with {limit}");
+        }
+    }
+
+    #[test]
+    fn continuous_drag_keeps_both_endpoints_without_allocating() {
+        let mut h = EditHistory::default();
+        h.push_at(
+            HistoryEntry::new("drag", [0], true),
+            MergeMode::Ends,
+            0,
+            Some(1),
+        );
+        let measured = allocation_counter::measure(|| {
+            for t in 1..=512 {
+                h.push_at(
+                    HistoryEntry::new("drag", [t], true),
+                    MergeMode::Ends,
+                    t,
+                    Some(1),
+                );
+            }
+        });
+        assert_eq!(measured.count_total, 0);
+        assert_eq!(h.undo_len(), 1);
+        assert_eq!(h.undo_entry().unwrap().commands(), [0]);
+        assert!(h.try_undo::<()>(|_| Ok(())).unwrap());
+        assert_eq!(h.redo_entry().unwrap().commands(), [512]);
+    }
+
+    #[test]
     fn timed_groups_slide_but_never_consume_a_pending_or_completed_save() {
         let mut h = EditHistory::default();
         let push = |h: &mut EditHistory<u64>, t| {
@@ -648,16 +788,19 @@ mod tests {
                 Some(10),
             )
         };
-        for t in [0, 10, 20, 19] {
+        for t in [0, 10, 20] {
             push(&mut h, t);
         }
-        assert_eq!(h.undo_entry().unwrap().commands(), [0, 10, 20, 19]);
-        push(&mut h, 30);
+        assert_eq!(h.undo_entry().unwrap().commands(), [0, 10, 20]);
+        push(&mut h, 19);
+        assert_eq!(h.undo_entry().unwrap().commands(), [19]);
         assert_eq!(h.undo_len(), 2);
+        push(&mut h, 30);
+        assert_eq!(h.undo_len(), 3);
         h.mark_saved();
         push(&mut h, 31);
-        assert_eq!(h.undo_len(), 3);
-        let ticket = h.begin_save();
+        assert_eq!(h.undo_len(), 4);
+        let ticket = h.begin_save().unwrap();
         let version = h.version();
         push(&mut h, 32);
         assert!(h.complete_save(ticket));
@@ -672,32 +815,32 @@ mod tests {
     fn overlapping_saves_reject_foreign_failed_superseded_and_duplicate_requests() {
         let mut h = EditHistory::default();
         let mut other = EditHistory::<u8>::default();
-        let first = h.begin_save();
-        let foreign = other.begin_save();
+        let first = h.begin_save().unwrap();
+        let foreign = other.begin_save().unwrap();
         assert!(!h.complete_save(foreign));
         h.push(1);
-        let failed = h.begin_save();
+        let failed = h.begin_save().unwrap();
         assert!(h.fail_save(failed));
         assert!(!h.fail_save(failed));
         assert!(!h.complete_save(failed));
         assert!(h.is_dirty());
         h.try_undo::<()>(|_| Ok(())).unwrap();
-        let second = h.begin_save();
+        let second = h.begin_save().unwrap();
         assert_eq!(first.revision(), second.revision());
         assert!(first.request_id() < second.request_id());
         assert!(h.complete_save(second));
         assert!(!h.complete_save(first));
         assert!(!h.complete_save(second));
         assert!(!h.has_in_flight_save());
-        let old = h.begin_save();
+        let old = h.begin_save().unwrap();
         h.push(2);
-        let new = h.begin_save();
+        let new = h.begin_save().unwrap();
         assert!(h.complete_save(old));
         assert!(h.has_in_flight_save());
         assert!(h.is_dirty());
         assert!(h.complete_save(new));
         assert!(!h.is_dirty());
-        let stale = h.begin_save();
+        let stale = h.begin_save().unwrap();
         h.push(3);
         h.mark_saved();
         assert!(!h.complete_save(stale));

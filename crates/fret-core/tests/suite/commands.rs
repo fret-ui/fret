@@ -63,6 +63,8 @@ fn setup() -> (UiTree, NodeId, NodeId, NodeId) {
                 Some("entity-name" | "shortcut-name")
             )
     });
+    rename =
+        rename.with_checked(|_, _, args| args.and_then(UiValue::as_str) == Some("shortcut-name"));
     rename.default_args = Some("entity-name".into());
     tree.commands_mut().register(rename);
     (tree, surface, outliner, console)
@@ -118,7 +120,18 @@ fn palette_and_shortcuts_use_the_same_remap_and_opening_context() {
     assert!(tree.pending_actions().is_empty());
 
     let palette = node(&mut tree, None, Rect::new(10.0, 10.0, 110.0, 120.0));
-    let query = node(&mut tree, Some(palette), Rect::new(12.0, 12.0, 100.0, 25.0));
+    let query = tree
+        .spawn_child(
+            palette,
+            NodeKind::Text("".into()),
+            NodeStyle::default().with(|s| s.focus_mode = fret_core::FocusMode::All),
+        )
+        .unwrap();
+    tree.node_mut(query)
+        .unwrap()
+        .set_bounds(Rect::new(12.0, 12.0, 100.0, 25.0))
+        .unwrap();
+    tree.set_text_input(query, Some(Default::default()));
     tree.open_presentation(
         fret_core::behaviors::OpenPresentation::surface(
             surface,
@@ -134,7 +147,57 @@ fn palette_and_shortcuts_use_the_same_remap_and_opening_context() {
         .unwrap()
         .clone();
     assert_eq!(tree.focused(), Some(query));
+    assert!(tree.is_text_editing(query));
     assert_eq!(label(&tree), "F4");
+    let args = UiValue::from("shortcut-name");
+    let row = tree
+        .project_overlay_command(palette, RENAME, &opening, Some(&args))
+        .unwrap();
+    assert_eq!(
+        row.availability(),
+        &tree.evaluate_overlay_command(palette, RENAME, &opening, Some(&args))
+    );
+    assert_eq!(row.availability(), &CommandAvailability::Enabled);
+    assert_eq!(row.shortcut(), Some("F4"));
+    assert_eq!(row.checked(), Some(true));
+    let mut buffers = fret_core::CommandProjectionBuffers::default();
+    let rows = tree.project_overlay_commands(palette, &opening);
+    assert_eq!(
+        tree.project_overlay_commands_into(palette, &opening, &mut buffers),
+        rows
+    );
+    assert_eq!(
+        tree.project_overlay_command(palette, RENAME, &opening, None)
+            .as_ref(),
+        rows.first()
+    );
+    assert_eq!(
+        rows[0].availability(),
+        &tree.evaluate_overlay_command(palette, RENAME, &opening, None)
+    );
+    assert_eq!(rows[0].checked(), Some(false));
+    assert_eq!(rows[0].shortcut(), None);
+    let matched = ActionId(82);
+    tree.commands_mut()
+        .register(CommandDescriptor::new(matched, "Open").with_checked(|_, _, _| true));
+    tree.keymap_mut().bind(functions(matched, &[8]));
+    let rows = tree.project_overlay_commands_into(palette, &opening, &mut buffers);
+    assert_eq!(rows[1].shortcut(), Some("F8"));
+    assert_eq!(rows[1].checked(), Some(true));
+    assert_eq!(rows[1].availability(), &CommandAvailability::Enabled);
+    let measured = allocation_counter::measure(|| {
+        assert_eq!(
+            tree.project_overlay_commands_into(palette, &opening, &mut buffers)[1].shortcut(),
+            Some("F8")
+        );
+    });
+    assert_eq!(measured.count_total, 0);
+    assert_eq!(
+        tree.project_command(RENAME, &opening, None)
+            .unwrap()
+            .availability(),
+        &CommandAvailability::Disabled { reason: None }
+    );
     assert!(!tree.execute_overlay_command(
         palette,
         RENAME,
@@ -894,6 +957,8 @@ fn hover_first_keeps_the_disabled_outcome_and_only_falls_back_without_a_match() 
     assert!(tree.install_keymap(surface, vec![hover.clone(), focus.clone()]));
     move_pointer(&mut tree, surface, [16.0, 16.0]);
     assert!(tree.pseudo_state(hovered).contains(PseudoState::HOVERED));
+    let focus_ctx = context(&tree, surface, focused);
+    assert_shortcut(&tree, &focus_ctx, action, None);
     let menu_result = tree.evaluate_command(action, &context(&tree, surface, hovered), None);
     assert!(function(&mut tree, surface, 5));
     assert!(!tree.pseudo_state(hovered).contains(PseudoState::HOVERED));
@@ -906,6 +971,8 @@ fn hover_first_keeps_the_disabled_outcome_and_only_falls_back_without_a_match() 
         .register(CommandDescriptor::new(action, "Edit document"));
     assert!(function(&mut tree, surface, 5));
     let picked = emitted_command(&mut tree, action);
+    assert_shortcut(&tree, &focus_ctx, action, None);
+    assert_shortcut(&tree, &picked, action, Some("F5"));
     assert_eq!(
         (picked.target(), picked.route()),
         (hovered, CommandRoute::Hover)
@@ -933,6 +1000,7 @@ fn hover_first_keeps_the_disabled_outcome_and_only_falls_back_without_a_match() 
             }
         }),
     );
+    assert_shortcut(&tree, &focus_ctx, action, Some("F5"));
     assert!(function(&mut tree, surface, 5));
     assert_eq!(emitted_command(&mut tree, action).target(), focused);
 
@@ -1066,10 +1134,13 @@ fn hover_routes_respect_capture_editing_and_window_focus() {
     tree.set_focus(Some(editor));
     tree.set_text_editing(editor, true);
     move_pointer(&mut tree, surface, [12.0, 12.0]);
+    let ctx = context(&tree, surface, editor);
     assert!(tree.install_keymap(surface, bindings(false)));
+    assert_shortcut(&tree, &ctx, action, None);
     let _ = function(&mut tree, surface, 5);
     assert!(tree.pending_actions().is_empty());
     assert!(tree.install_keymap(surface, bindings(true)));
+    assert_shortcut(&tree, &ctx, action, None);
     assert!(function(&mut tree, surface, 5));
     assert_eq!(emitted_command(&mut tree, action).target(), hovered);
 
@@ -1085,10 +1156,19 @@ fn hover_routes_respect_capture_editing_and_window_focus() {
     let _ = function(&mut tree, surface, 5);
     assert!(tree.pending_actions().is_empty());
     assert!(tree.pointer_capture(PointerId::Mouse).is_some());
+    assert!(tree.install_keymap(
+        surface,
+        vec![KeyBinding {
+            allow_in_text_input: true,
+            ..binding
+        }]
+    ));
+    assert_shortcut(&tree, &ctx, action, None);
     let _ = tree.dispatch(surface, InputEvent::WindowFocus(false), Default::default());
     move_pointer(&mut tree, surface, [12.0, 12.0]);
     assert!(!function(&mut tree, surface, 5));
     assert!(tree.pending_actions().is_empty());
+    assert_shortcut(&tree, &ctx, action, None);
 }
 
 #[test]
@@ -1754,4 +1834,172 @@ fn projections_share_arguments_availability_and_platform_shortcuts() {
             reason: Some("stale".into())
         }
     );
+}
+
+fn assert_shortcut(tree: &UiTree, ctx: &CommandContext, action: ActionId, shortcut: Option<&str>) {
+    let row = tree.project_command(action, ctx, None).unwrap();
+    assert_eq!(row.shortcut(), shortcut);
+    let rows = tree.project_commands(ctx);
+    assert_eq!(rows.iter().find(|r| r.action() == action), Some(&row));
+}
+
+#[test]
+fn shortcuts_follow_the_winning_invocation_even_after_remapping() {
+    let (mut tree, surface, target, _) = setup();
+    let ctx = context(&tree, surface, target);
+    let low = functions(RENAME, &[2]);
+    let mut high = low.clone();
+    high.layer = 1;
+    high.args = Some("wrong-argument".into());
+    assert!(tree.install_keymap(surface, vec![high.clone(), low.clone()]));
+    assert_shortcut(&tree, &ctx, RENAME, None);
+    assert!(tree.effective_command_shortcut(RENAME, &ctx).is_none());
+    assert!(function(&mut tree, surface, 2));
+    assert!(matches!(
+        tree.last_shortcut_availability(),
+        Some(CommandAvailability::Disabled { .. })
+    ));
+    assert!(tree.pending_actions().is_empty());
+
+    let other = UiValue::from("shortcut-name");
+    high.args = Some(other.clone());
+    high.chord = functions(RENAME, &[3]).chord;
+    assert!(tree.install_keymap(surface, vec![low, high]));
+    assert_shortcut(&tree, &ctx, RENAME, Some("F2"));
+    assert_eq!(
+        tree.project_command(RENAME, &ctx, Some(&other))
+            .unwrap()
+            .shortcut(),
+        Some("F3")
+    );
+    assert!(
+        tree.commands_mut()
+            .remap(RENAME, Some(functions(RENAME, &[4]).chord))
+    );
+    assert_shortcut(&tree, &ctx, RENAME, None);
+    assert_eq!(
+        tree.project_command(RENAME, &ctx, Some(&other))
+            .unwrap()
+            .shortcut(),
+        Some("F4")
+    );
+    assert!(function(&mut tree, surface, 4));
+    assert!(
+        matches!(tree.drain_actions().next(), Some(UiAction::Trigger {payload: Some(payload), ..}) if payload == other)
+    );
+}
+
+#[test]
+fn disabled_long_binding_does_not_survive_the_prefix() {
+    let (mut tree, surface, target, _) = setup();
+    let ctx = context(&tree, surface, target);
+    let blocked = ActionId(12);
+    tree.commands_mut()
+        .register(CommandDescriptor::new(blocked, "Blocked").with_enablement(|_, _, _| false));
+    let mut high = functions(blocked, &[5, 6]);
+    high.layer = 2;
+    assert!(tree.install_keymap(surface, vec![high, functions(RENAME, &[5, 6])]));
+    assert_shortcut(&tree, &ctx, RENAME, Some("F5 F6"));
+    assert!(function(&mut tree, surface, 5));
+    assert!(function(&mut tree, surface, 6));
+    assert_eq!(emitted_command(&mut tree, RENAME).target(), target);
+}
+
+#[test]
+fn text_input_and_composition_filter_projected_shortcuts_like_dispatch() {
+    let (mut tree, surface, _, _) = setup();
+    let editor = tree
+        .spawn_child(
+            surface,
+            NodeKind::Text("".into()),
+            NodeStyle::default().with(|s| s.focus_mode = fret_core::FocusMode::All),
+        )
+        .unwrap();
+    tree.set_text_input(editor, Some(Default::default()));
+    assert!(tree.set_focus_in(surface, editor));
+    let ctx = context(&tree, surface, editor);
+    tree.commands_mut()
+        .register(CommandDescriptor::new(RENAME, "Rename"));
+    let mut binding = functions(RENAME, &[2]);
+    assert!(tree.install_keymap(surface, vec![binding.clone()]));
+    assert_shortcut(&tree, &ctx, RENAME, None);
+    let _ = function(&mut tree, surface, 2);
+    assert!(tree.pending_actions().is_empty());
+    binding.allow_in_text_input = true;
+    assert!(tree.install_keymap(surface, vec![binding]));
+    assert_shortcut(&tree, &ctx, RENAME, Some("F2"));
+    assert!(function(&mut tree, surface, 2));
+    assert_eq!(emitted_command(&mut tree, RENAME).target(), editor);
+    assert!(
+        tree.dispatch(
+            surface,
+            InputEvent::ImePreedit {
+                text: "a".into(),
+                selection_utf16: None
+            },
+            Default::default()
+        )
+        .consumed
+    );
+    assert_shortcut(&tree, &ctx, RENAME, None);
+    let _ = function(&mut tree, surface, 2);
+    assert!(tree.pending_actions().is_empty());
+}
+
+#[test]
+fn warmed_palette_reuses_candidates_rows_and_long_formatted_shortcuts() {
+    let (mut tree, surface, target, _) = setup();
+    let ctx = context(&tree, surface, target);
+    for code in 1..=16 {
+        let action = ActionId(u32::from(code));
+        tree.commands_mut()
+            .register(CommandDescriptor::new(action, "Command"));
+        tree.keymap_mut()
+            .bind(functions(action, &[code, 10, 11, 12, 13, 14, 15, 16]));
+    }
+    let mut buffers = fret_core::CommandProjectionBuffers::default();
+    let rows = tree.project_commands_into(&ctx, &mut buffers);
+    assert_eq!(rows.len(), 16);
+    assert_eq!(rows[15].shortcut(), Some("F16 F10 F11 F12 F13 F14 F15 F16"));
+    let measured = allocation_counter::measure(|| {
+        for _ in 0..32 {
+            let rows = tree.project_commands_into(&ctx, &mut buffers);
+            assert!(rows.iter().all(|row| row.shortcut().is_some()));
+        }
+    });
+    assert_eq!(measured.count_total, 0);
+    tree.keymap_mut().clear();
+    assert!(
+        tree.project_commands_into(&ctx, &mut buffers)
+            .iter()
+            .all(|row| row.shortcut().is_none())
+    );
+}
+
+#[test]
+fn active_transfer_suppresses_projection_and_dispatch() {
+    use fret_core::input::{DragKindId, DragPayload};
+    use fret_core::{InputDeviceId, PhysicalSequenceId, PointerSequenceKey};
+    let (mut tree, surface, target, _) = setup();
+    tree.keymap_mut().bind(functions(RENAME, &[2]));
+    let ctx = context(&tree, surface, target);
+    assert_shortcut(&tree, &ctx, RENAME, Some("F2"));
+    tree.set_drag_source(surface, Some(DragPayload::with_handles(DragKindId(1), [1])));
+    let key = PointerSequenceKey {
+        device: InputDeviceId(1),
+        pointer: PointerId::Touch(5),
+        button: PointerButton::Primary,
+        sequence: PhysicalSequenceId(1),
+    };
+    let id = tree
+        .begin_pointer_sequence(surface, SeatId::PRIMARY, key, [10.0; 2], 1)
+        .unwrap();
+    tree.register_transfer_drag_candidate(id, surface, 0, 6.0, false)
+        .unwrap();
+    assert!(tree.seal_pointer_sequence(id).is_empty());
+    let _ = tree.advance_pointer_sequence(key, [20.0, 10.0], 2);
+    assert!(tree.transfer_drag(key).is_some());
+    assert_shortcut(&tree, &ctx, RENAME, None);
+    assert!(!function(&mut tree, surface, 2));
+    assert!(tree.pending_actions().is_empty());
 }

@@ -32,9 +32,9 @@ pub use arena::{
 pub use capture::{CaptureIntercept, CaptureRule};
 pub use clipboard::{ClipboardIntent, ClipboardRequest};
 pub use commands::{
-    CommandAvailability, CommandContext, CommandDescriptor, CommandProjection, CommandRegistry,
-    CommandRoute, ContextDomain, ContextFallback, ContextKey, ContextLookup, ContextOrigin,
-    ContextSlotValue, FallbackLayerId, UndoPolicy,
+    CommandAvailability, CommandContext, CommandDescriptor, CommandProjection,
+    CommandProjectionBuffers, CommandRegistry, CommandRoute, ContextDomain, ContextFallback,
+    ContextKey, ContextLookup, ContextOrigin, ContextSlotValue, FallbackLayerId, UndoPolicy,
 };
 pub use control::ControlKeys;
 pub use drag::{

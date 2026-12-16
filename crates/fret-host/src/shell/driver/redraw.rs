@@ -67,10 +67,7 @@ enum PresentedFrame {
 use fret_render::{ProfileGuard, ProfileSpan, ProfilerSink};
 
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
-fn profile_sink(slot: &mut Option<Box<dyn ProfilerSink>>) -> Option<&mut dyn ProfilerSink> {
-    slot.as_mut()
-        .map(|sink| &mut **sink as &mut dyn ProfilerSink)
-}
+use super::super::profile_sink;
 
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 struct RedrawActions<'a> {
@@ -570,6 +567,17 @@ fn cpu_frame_damage(ui: &HostedSurface, result: SurfaceFrameResult, force: bool)
     } else {
         DamageRegion::EMPTY
     }
+}
+
+#[cfg(feature = "backend-wgpu")]
+fn sync_gpu_uploads(
+    gpu: &mut super::super::SharedGpuContext,
+    uploads: &crate::TextureUploads,
+    profiler: Option<&mut dyn ProfilerSink>,
+) -> Result<(), HostError> {
+    let _prepare = ProfileGuard::new(profiler, ProfileSpan::Prepare);
+    gpu.sync_uploads(uploads)?;
+    Ok(())
 }
 
 #[cfg(feature = "backend-wgpu")]
@@ -1357,7 +1365,11 @@ impl<A: HostApp> Driver<A> {
         }
         #[cfg(feature = "devtools")]
         let upload_start = ui.inspector.measure();
-        gpu.sync_uploads(&host.rendering.uploads)?;
+        sync_gpu_uploads(
+            gpu,
+            &host.rendering.uploads,
+            profile_sink(&mut host.profiler),
+        )?;
         #[cfg(feature = "devtools")]
         let upload = upload_start.map_or(Duration::ZERO, |start| start.elapsed());
         let result = step_window_frame(
@@ -1783,7 +1795,11 @@ impl<A: HostApp> Driver<A> {
             }
             #[cfg(feature = "devtools")]
             let upload_start = Instant::now();
-            gpu.sync_uploads(&host.rendering.uploads)?;
+            sync_gpu_uploads(
+                gpu,
+                &host.rendering.uploads,
+                profile_sink(&mut host.profiler),
+            )?;
             #[cfg(feature = "devtools")]
             let upload = upload_start.elapsed();
             let graphics = window
@@ -2774,34 +2790,35 @@ mod tests {
         assert!(host.take_profiler().is_none());
         let log = Arc::new(Mutex::new(RecordingProfiler::default()));
         host.set_profiler(Some(Box::new(Shared(log.clone()))));
-        let (ui, _) = host.surfaces.get_mut(&SurfaceId::ROOT).unwrap();
         let input = SurfaceFrameInput::new(
             root,
             fret_core::layout::ViewportMetrics::new([64.0; 2]),
             1.0,
             0.0,
         );
-        let now = ui.clock.instant_at(Duration::ZERO).unwrap();
-        ui.with_redraw_epoch(|ui| {
-            let frame = RedrawActions {
-                profiler: &mut host.profiler,
-                services: (&mut host.clipboard).into(),
-                commands: &mut Vec::new(),
-            }
-            .admit(SurfaceId::ROOT, ui, &mut (), &mut host.text, input, now)?;
-            finish_surface_frame(
-                ui,
-                SurfaceId::ROOT,
-                input,
-                frame,
-                &mut host.text,
-                &mut (),
-                profile_sink(&mut host.profiler),
-            )
-        })
-        .unwrap();
-        assert!(host.take_profiler().is_some());
-        assert!(host.take_profiler().is_none());
+        let run = |host: &mut HostSession| {
+            let (ui, _) = host.surfaces.get_mut(&SurfaceId::ROOT).unwrap();
+            let now = ui.clock.instant_at(Duration::ZERO).unwrap();
+            ui.with_redraw_epoch(|ui| {
+                let frame = RedrawActions {
+                    profiler: &mut host.profiler,
+                    services: (&mut host.clipboard).into(),
+                    commands: &mut Vec::new(),
+                }
+                .admit(SurfaceId::ROOT, ui, &mut (), &mut host.text, input, now)?;
+                finish_surface_frame(
+                    ui,
+                    SurfaceId::ROOT,
+                    input,
+                    frame,
+                    &mut host.text,
+                    &mut (),
+                    profile_sink(&mut host.profiler),
+                )
+            })
+            .unwrap()
+        };
+        assert!(run(&mut host).repainted);
         assert_eq!(
             log.lock().unwrap().events(),
             [
@@ -2813,6 +2830,14 @@ mod tests {
                 Exit(Extract)
             ]
         );
+        log.lock().unwrap().clear();
+        assert!(!run(&mut host).repainted);
+        assert_eq!(
+            log.lock().unwrap().events(),
+            [Enter(Flush), Exit(Flush), Enter(Layout), Exit(Layout)]
+        );
+        assert!(host.take_profiler().is_some());
+        assert!(host.take_profiler().is_none());
     }
 
     #[test]
@@ -2922,6 +2947,27 @@ mod tests {
             ui.tree.motion_time_in(ClockDomain::Real),
             Duration::from_secs(2)
         );
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    #[test]
+    fn gpu_texture_uploads_are_profiled_as_preparation() {
+        use crate::session::{SharedGpuConfig, SharedGpuContext};
+        use fret_render::{ProfileEvent::*, ProfileSpan::Prepare, RecordingProfiler, TextureId};
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = wgpu::Backends::NOOP;
+        descriptor.backend_options.noop = wgpu::NoopBackendOptions::enabled();
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let config = SharedGpuConfig::new(instance, adapter, device, queue, Default::default());
+        let mut gpu = SharedGpuContext::from_shared(&config).unwrap().unwrap();
+        let mut uploads = crate::TextureUploads::default();
+        uploads.upload_rgba8(TextureId(1), 1, 1, &[255; 4]).unwrap();
+        let mut log = RecordingProfiler::default();
+        sync_gpu_uploads(&mut gpu, &uploads, Some(&mut log)).unwrap();
+        assert_eq!(log.events(), [Enter(Prepare), Exit(Prepare)]);
     }
 
     #[cfg(feature = "backend-wgpu")]

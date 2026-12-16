@@ -335,6 +335,13 @@ records! {
     }
 }
 
+fn profile_sink(
+    slot: &mut Option<Box<dyn fret_render::ProfilerSink>>,
+) -> Option<&mut dyn fret_render::ProfilerSink> {
+    slot.as_mut()
+        .map(|sink| &mut **sink as &mut dyn fret_render::ProfilerSink)
+}
+
 type SurfacePaintIdentity = (SurfaceId, fret_core::TreeId, NodeId);
 
 impl HostedSurface {
@@ -934,6 +941,27 @@ impl HostedSurface {
         )
         .with_clock(clock);
         let mut phase = fret_render::ProfileGuard::new(profiler, fret_render::ProfileSpan::Layout);
+        let mut before_paint = |frame: &mut SurfaceFrame<'_>| {
+            if phase.sink().is_none() {
+                return;
+            }
+            // Mirror SurfaceFrame::try_finish_with_layout at its pre-paint boundary.
+            // Settle late invalidations before deciding whether this frame reuses the list.
+            let needs_extract = |frame: &SurfaceFrame<'_>| {
+                input.force_extract
+                    || frame.tree.has_dirty_surface_visuals(input.root)
+                    || frame.draw_list.font_scope() != frame.text.font_scope()
+            };
+            if !needs_extract(frame) {
+                if frame.store.material_registry().revision() != 0 {
+                    frame.tree.invalidate_revoked_material_paint();
+                }
+                frame.tree.reconcile_active_pointer_hover();
+            }
+            if needs_extract(frame) {
+                phase.transition(fret_render::ProfileSpan::Extract);
+            }
+        };
         let result = runtime.finish_with_layout_feedback(
             input,
             context,
@@ -961,7 +989,7 @@ impl HostedSurface {
                             });
                         }
                         paint_started = layout_started.map(|_| Instant::now());
-                        phase.transition(fret_render::ProfileSpan::Extract);
+                        before_paint(_frame);
                         overlay.set_overlays(&inspector.marks, app.paint_overlay(surface));
                         return Ok(Some(&mut overlay));
                     }
@@ -972,12 +1000,12 @@ impl HostedSurface {
                         app,
                         surface,
                     )?;
-                    phase.transition(fret_render::ProfileSpan::Extract);
+                    before_paint(_frame);
                     Ok(app.paint_overlay(surface))
                 }
                 #[cfg(not(feature = "devtools"))]
                 {
-                    phase.transition(fret_render::ProfileSpan::Extract);
+                    before_paint(_frame);
                     Ok(context.app.paint_overlay(surface))
                 }
             },
@@ -1713,6 +1741,8 @@ type Surfaces = HashMap<SurfaceId, (Box<HostedSurface>, KeepLifecycle)>;
 
 impl HostSession {
     /// Installs a synchronous frame profiler. Passing None disables profiling.
+    /// GPU texture synchronization and render-pass preparation each report Prepare.
+    /// Sum both scopes for the frame's total preparation time.
     pub fn set_profiler(&mut self, profiler: Option<Box<dyn fret_render::ProfilerSink>>) {
         self.profiler = profiler;
     }
