@@ -605,6 +605,40 @@ fn focus_reveal_clears_the_sticky_header_in_one_scroll() {
 }
 
 #[test]
+fn committing_one_marquee_keeps_other_seats_previews_retractable() {
+    for additive in [true, false] {
+        for overlap in [true, false] {
+            let (mut grid, mut tree, _, owner) = fixture();
+            for (column, key) in [(1, "k01"), (2, "k02"), (3, "k03"), (4, "k04")] {
+                grid.insert_cell(Cell::new(0, column), item(key)).unwrap();
+            }
+            grid.set_viewport([100., 20.]).unwrap();
+            sync(&mut grid, &mut tree, owner);
+            assert!(grid.select_item(&"first".into(), Modifiers::default()));
+            let other = SeatId(1);
+            grid.preview_marquee(&tree, other, [60., 0.], [100., 20.]);
+            grid.preview_marquee(&tree, SeatId::PRIMARY, [20., 0.], [40., 20.]);
+            assert_selected(&grid, &["first", "k01", "k03", "k04"]);
+            let end = if overlap { 80. } else { 60. };
+            assert!(grid.select_marquee([40., 0.], [end, 20.], additive));
+            let mut expected = vec![];
+            if additive {
+                expected.push("first");
+            }
+            expected.push("k02");
+            let mut preview = expected.clone();
+            preview.extend(["k03", "k04"]);
+            assert_selected(&grid, &preview);
+            grid.cancel_marquee(other);
+            if overlap {
+                expected.push("k03");
+            }
+            assert_selected(&grid, &expected);
+        }
+    }
+}
+
+#[test]
 fn shrinking_and_canceling_a_marquee_preserves_pre_gesture_selection() {
     let (mut grid, mut tree, _, owner) = fixture();
     grid.insert_cell(Cell::new(0, 1), item("next")).unwrap();

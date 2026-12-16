@@ -16,14 +16,42 @@ use crate::{ColumnKey, ColumnPin, SortDirection, TableWindow, VisibleColumn, col
 
 const RESIZE_DIVIDER_KEY: &str = "data_table_resize";
 
+#[derive(Debug)]
+struct ManagedSort {
+    authored: Option<SemanticSortDirection>,
+    applied: Option<SemanticSortDirection>,
+}
+
+impl ManagedSort {
+    fn restore(self, tree: &mut UiTree, node: NodeId) -> Result<(), TreeError> {
+        if let Some(mut sem) = tree.authored_semantics(node).cloned()
+            && sem.properties.as_ref().and_then(|p| p.sort_direction) == self.applied
+        {
+            sem.properties_mut().sort_direction = self.authored;
+            tree.node_mut(node)?.set_semantics(Some(sem))?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct HeaderScratch {
+    managed_sort: HashMap<NodeId, ManagedSort>,
     columns: Vec<NodeId>,
     pending: Vec<NodeId>,
     previous: HashMap<NodeId, ColumnKey>,
     ranks: HashMap<NodeId, usize>,
     visible: HashMap<ColumnKey, usize>,
     ranked: Vec<(usize, usize, NodeId)>,
+}
+
+impl HeaderScratch {
+    pub(super) fn restore_sorts(&mut self, tree: &mut UiTree) -> Result<(), TreeError> {
+        for (node, sort) in self.managed_sort.drain() {
+            sort.restore(tree, node)?;
+        }
+        Ok(())
+    }
 }
 
 impl MountedTable {
@@ -69,6 +97,7 @@ impl MountedTable {
             return Ok(0);
         };
         let HeaderScratch {
+            managed_sort,
             columns,
             pending,
             previous,
@@ -100,6 +129,11 @@ impl MountedTable {
                         .is_some_and(|key| self.table.columns.get(key).is_some())
             })
         });
+        if !keyed {
+            for (node, sort) in managed_sort.drain() {
+                sort.restore(tree, node)?;
+            }
+        }
         let column_count = if keyed {
             window.column_count
         } else {
@@ -204,21 +238,36 @@ impl MountedTable {
                 let sort = key
                     .as_ref()
                     .and_then(|key| self.table.sort.iter().find(|sort| sort.column == *key));
-                if sort.is_some()
-                    || sem
-                        .properties
-                        .as_ref()
-                        .is_some_and(|props| props.sort_direction.is_some())
-                {
-                    sem.properties_mut().sort_direction = sort.map(|sort| match sort.direction {
-                        SortDirection::Ascending => SemanticSortDirection::Ascending,
-                        SortDirection::Descending => SemanticSortDirection::Descending,
-                    });
+                let target = sort.map(|sort| match sort.direction {
+                    SortDirection::Ascending => SemanticSortDirection::Ascending,
+                    SortDirection::Descending => SemanticSortDirection::Descending,
+                });
+                let current = sem.properties.as_ref().and_then(|p| p.sort_direction);
+                if current != target {
+                    let authored = managed_sort
+                        .get(&column)
+                        .filter(|sort| sort.applied == current)
+                        .map_or(current, |sort| sort.authored);
+                    if target == authored {
+                        managed_sort.remove(&column);
+                    } else {
+                        managed_sort.insert(
+                            column,
+                            ManagedSort {
+                                authored,
+                                applied: target,
+                            },
+                        );
+                    }
+                    sem.properties_mut().sort_direction = target;
                 }
             }
             sem.position_in_set = rank.map(|rank| rank + 1);
             tree.node_mut(column)?.set_semantics(Some(sem))?;
             ranks.insert(column, rank.unwrap_or(usize::MAX));
+        }
+        for (node, sort) in managed_sort.extract_if(|node, _| !ranks.contains_key(node)) {
+            sort.restore(tree, node)?;
         }
         for (node, _) in previous.drain() {
             if !self.header_targets.contains_key(&node) {

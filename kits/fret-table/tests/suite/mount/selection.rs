@@ -1075,7 +1075,7 @@ fn measured_middle_cell_anchor_survives_sort_filter_collapse_recycle_and_shift_p
         });
         bind(&mut ui.tree, table, &initial);
         let first_group = initial.rows[0].row.key.clone();
-        for (key, height) in [("a", 42.), ("e", 30.), ("g", 10.), ("h", 18.)] {
+        for (key, height) in [("a", 42.), ("e", 30.), ("g", 24.), ("h", 18.)] {
             let token = table.row_measurement_token(&row(key)).unwrap();
             assert!(table.report_row_height(&ui.tree, token, height));
         }
@@ -1184,19 +1184,16 @@ fn measured_middle_cell_anchor_survives_sort_filter_collapse_recycle_and_shift_p
         let page = table.table.window_at(WindowRequest { scroll, ..request });
         bind(&mut ui.tree, table, &page);
         layout_and_settle(&mut ui.tree, table);
-        let target = if sticky_groups { "h" } else { "i" };
+        // From e, 40px falls inside g (30..54) and 60px inside h (54..72).
+        // Uniform 20px bands would land on h and i respectively.
+        let target = if sticky_groups { "g" } else { "h" };
         check(&ui.tree, table, target);
         let selected = |table: &MountedTable| {
             let mut keys = table.table.selected_cells().collect::<Vec<_>>();
             keys.sort_unstable();
-            let mut expected = vec![
-                ("d", "middle"),
-                ("e", "middle"),
-                ("g", "middle"),
-                ("h", "middle"),
-            ];
+            let mut expected = vec![("d", "middle"), ("e", "middle"), ("g", "middle")];
             if !sticky_groups {
-                expected.push(("i", "middle"));
+                expected.push(("h", "middle"));
             }
             assert_eq!(keys, expected);
         };
@@ -1206,6 +1203,19 @@ fn measured_middle_cell_anchor_survives_sort_filter_collapse_recycle_and_shift_p
         check(&ui.tree, table, target);
         selected(table);
         assert!(!table.table.cell_selected("f", "middle"));
+        for (key, height) in [("e", 30), ("g", 24), ("h", 18)] {
+            let index = table
+                .table
+                .row_order()
+                .iter()
+                .position(|r| r.key == row(key))
+                .unwrap();
+            assert_eq!(
+                table.table.engine().row_axis().height_at(index as u64),
+                Some(height * fret_table::gridloom_core::SUBPX_PER_PX),
+                "restored {key}"
+            );
+        }
         let mut buffers = fret_table::TableWindowBuffers::default();
         let mut plan = |offset| {
             table.table.window_at_into(

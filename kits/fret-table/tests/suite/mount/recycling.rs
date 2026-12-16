@@ -360,3 +360,89 @@ fn active_edit_pins_exact_cell_across_both_axes_until_it_becomes_ineligible() {
     );
     assert!(ui.tree.drain_actions().next().is_none());
 }
+
+#[test]
+fn swapping_equal_revision_tables_rebinds_every_live_subscription() {
+    let mut ui = Fixture::new();
+    let mounted = ui.tables.get_mut(ui.id).unwrap();
+    let keys = [
+        cell("one", "name"),
+        cell("one", "value"),
+        cell("two", "name"),
+        cell("two", "value"),
+    ];
+    let mut nodes = Vec::new();
+    for source in ["a", "b"] {
+        let mut model = fret_table::Table::new(vec![
+            ColumnDef::new("name", 40.),
+            ColumnDef::new("value", 40.),
+        ])
+        .unwrap();
+        let mut row = Row::new("one");
+        row.cells.insert("name".into(), UiValue::Str(source.into()));
+        row.cells
+            .insert("value".into(), UiValue::Str(source.into()));
+        let mut second = row.clone();
+        second.key = "two".into();
+        // Both instances have exactly one dataset revision.
+        model.set_rows(vec![row, second]).unwrap();
+        let path = ui.store.path(source);
+        let _ = ui.store.set(
+            path,
+            model.row("one").unwrap().cell("name").unwrap().clone(),
+        );
+        mounted.table = model;
+        let window = mounted.table.window(window_request([80., 48.]));
+        let mut rows = 0;
+        let mut cells = 0;
+        mounted
+            .reconcile_nodes(&mut ui.tree, &window, |tree, event| match event {
+                TableNodeChange::Cell(PoolChange::Bind {
+                    key,
+                    node,
+                    previous,
+                }) => {
+                    assert_eq!(previous, (source == "b").then_some(key));
+                    if previous.is_none() {
+                        tree.node_mut(node).unwrap().set_text("").unwrap();
+                    }
+                    ui.store.replace_bindings(
+                        tree,
+                        node,
+                        [("value".into(), Arc::new(CompiledExpr::Direct(path)), None)],
+                    );
+                    cells += 1;
+                }
+                TableNodeChange::Row(PoolChange::Bind { key, previous, .. }) => {
+                    assert_eq!(previous, (source == "b").then_some(key));
+                    rows += 1;
+                }
+                _ => panic!("all slots survive the swap"),
+            })
+            .unwrap();
+        assert_eq!((rows, cells), (2, 4));
+        assert_eq!(ui.store.flush(&mut ui.tree).bindings_evaluated, 4);
+        let live: Vec<_> = keys
+            .iter()
+            .map(|key| mounted.cell_node(key).unwrap())
+            .collect();
+        if source == "b" {
+            assert_eq!(live, nodes);
+        }
+        nodes = live;
+        for &node in &nodes {
+            assert_eq!(ui.tree.kind(node), Some(&NodeKind::Text(source.into())));
+        }
+        mounted
+            .reconcile_nodes(&mut ui.tree, &window, |_, _| panic!("idle rebind"))
+            .unwrap();
+    }
+    for (source, expected) in [("a", 0), ("b", 4)] {
+        let path = ui.store.path(source);
+        let _ = ui.store.set(path, UiValue::Str("updated".into()));
+        assert_eq!(ui.store.flush(&mut ui.tree).bindings_evaluated, expected);
+    }
+    for node in nodes {
+        assert_eq!(ui.tree.kind(node), Some(&NodeKind::Text("updated".into())));
+    }
+}

@@ -252,7 +252,9 @@ pub struct MountedTable {
     cell_targets: SlotTargets<CellKey>,
     row_eligibility: CachedEligibility<TableRowKey>,
     cell_eligibility: CachedEligibility<CellKey>,
-    eligibility_binding_revision: u64,
+    bound_table: (u64, u64),
+    pool_revision: u64,
+    editing: EditingScratch,
     resident_measurements: Option<ResidentMeasurements>,
     disabled_core_anchor: bool,
     focus: VirtualFocus<FocusRequest>,
@@ -276,7 +278,7 @@ pub struct MountedTable {
 impl MountedTable {
     fn new(root: NodeId) -> Self {
         let table = Table::default();
-        let eligibility_binding_revision = table.binding_revision;
+        let bound_table = (table.instance_id, table.binding_revision);
         Self {
             table,
             root,
@@ -304,7 +306,9 @@ impl MountedTable {
             cell_targets: HashMap::new(),
             row_eligibility: CachedEligibility::default(),
             cell_eligibility: CachedEligibility::default(),
-            eligibility_binding_revision,
+            bound_table,
+            pool_revision: 0,
+            editing: EditingScratch::default(),
             resident_measurements: None,
             disabled_core_anchor: false,
             focus: VirtualFocus::default(),
@@ -489,8 +493,9 @@ impl MountedTable {
             ))
         }));
         self.park_recycled_focus(tree, window);
-        let pins = self.editing_pins(tree, window, &columns);
-        let slots = ResidentSlots::new(window, &columns, pins);
+        let mut editing = std::mem::take(&mut self.editing);
+        self.editing_pins(tree, window, &columns, &mut editing.pins);
+        let slots = ResidentSlots::new(window, &columns, &mut editing);
         let [width, height] = window.viewport;
         let sticky_row = slots.rows.iter().find(|row| row.sticky);
         let header = window.sticky_inset;
@@ -520,16 +525,19 @@ impl MountedTable {
                 column: column.key.clone(),
             })
         });
-        let revision = self.table.binding_revision;
-        if self.eligibility_binding_revision == revision {
+        let binding = (self.table.instance_id, self.table.binding_revision);
+        if self.bound_table == binding {
             self.snapshot_slot_eligibility(tree);
         } else {
             self.table.disabled_rows.clear();
             self.table.disabled_cells.clear();
             self.row_eligibility.clear();
             self.cell_eligibility.clear();
-            self.eligibility_binding_revision = revision;
+            self.bound_table = binding;
+            // Pool revisions are local to the mount, even when model revisions coincide.
+            self.pool_revision = self.pool_revision.wrapping_add(1);
         }
+        let revision = self.pool_revision;
         let row_bands = &mut self.row_bands;
         row_bands.clear();
         let parents = [body, sticky, body_after];
@@ -715,6 +723,7 @@ impl MountedTable {
                 }
             }
         }
+        self.editing = editing;
         self.stage_focus(tree, window, &existing_focus);
         self.existing_focus = existing_focus;
         self.commit_ready_focus(tree, false);
@@ -855,8 +864,9 @@ impl MountedTable {
         tree: &UiTree,
         window: &TableWindow,
         columns: &[VisibleColumn],
-    ) -> Vec<(VisibleRow, VisibleColumn)> {
-        let mut pins = Vec::new();
+        pins: &mut Vec<(VisibleRow, VisibleColumn)>,
+    ) {
+        pins.clear();
         for (seat, node) in tree.focused_seats() {
             if !tree.is_text_editing(node)
                 || !tree.focus_surface(seat).is_some_and(|surface| {
@@ -902,10 +912,10 @@ impl MountedTable {
                 pins.push((row, column));
             }
         }
-        pins
     }
 
     fn clear_collection_semantics(&mut self, tree: &mut UiTree, keep_role: bool) {
+        self.header_scratch.restore_sorts(tree).unwrap_or_default();
         self.restore_header_height(tree).unwrap_or_default();
         for node in self
             .hidden_headers
@@ -973,38 +983,49 @@ impl MountedTable {
     }
 }
 
+#[derive(Debug, Default)]
+struct EditingScratch {
+    pins: Vec<(VisibleRow, VisibleColumn)>,
+    rows: Vec<VisibleRow>,
+}
+
 struct ResidentSlots<'a> {
     window: &'a TableWindow,
     columns: &'a [VisibleColumn],
-    rows: Cow<'a, [VisibleRow]>,
-    extra_columns: HashMap<RowKey, Vec<VisibleColumn>>,
+    rows: &'a [VisibleRow],
+    pins: &'a [(VisibleRow, VisibleColumn)],
 }
 
 impl<'a> ResidentSlots<'a> {
     fn new(
         window: &'a TableWindow,
         columns: &'a [VisibleColumn],
-        pins: Vec<(VisibleRow, VisibleColumn)>,
+        scratch: &'a mut EditingScratch,
     ) -> Self {
-        let mut slots = Self {
-            window,
-            columns,
-            rows: Cow::Borrowed(&window.rows),
-            extra_columns: HashMap::new(),
-        };
-        for (row, column) in pins {
-            let TableRowKey::Data(key) = &row.row.key else {
-                continue;
+        let EditingScratch { pins, rows } = scratch;
+        // The pins double as the extra column list, grouped by projected row.
+        pins.sort_unstable_by_key(|(row, col)| (row.index, col.index));
+        pins.dedup_by_key(|(row, col)| (row.index, col.index));
+        rows.clear();
+        for (row, _) in pins.iter() {
+            let current = if rows.is_empty() {
+                &window.rows
+            } else {
+                &*rows
             };
-            let columns = slots.extra_columns.entry(key.clone()).or_default();
-            if !columns.iter().any(|extra| extra.index == column.index) {
-                columns.push(column);
-            }
-            if let Err(index) = slots.rows.binary_search_by_key(&row.index, |row| row.index) {
-                slots.rows.to_mut().insert(index, row);
+            if let Err(index) = current.binary_search_by_key(&row.index, |row| row.index) {
+                if rows.is_empty() {
+                    rows.extend_from_slice(&window.rows);
+                }
+                rows.insert(index, row.clone());
             }
         }
-        slots
+        Self {
+            window,
+            columns,
+            rows: if rows.is_empty() { &window.rows } else { rows },
+            pins,
+        }
     }
 
     fn columns<'b>(
@@ -1016,21 +1037,23 @@ impl<'a> ResidentSlots<'a> {
             TableRowKey::Group { .. } => None,
         };
         key.into_iter().flat_map(move |key| {
-            let columns = self.extra_columns.get(key).map_or(self.columns, |_| {
-                if self
+            let start = self.pins.partition_point(|(pin, _)| pin.index < row.index);
+            let pins = &self.pins[start..];
+            let extra = &pins[..pins.partition_point(|(pin, _)| pin.index == row.index)];
+            let columns = if extra.is_empty()
+                || self
                     .window
                     .rows
                     .binary_search_by_key(&row.index, |row| row.index)
                     .is_ok()
-                {
-                    self.columns
-                } else {
-                    &[]
-                }
-            });
+            {
+                self.columns
+            } else {
+                &[]
+            };
             columns
                 .iter()
-                .chain(self.extra_columns.get(key).into_iter().flatten())
+                .chain(extra.iter().map(|(_, col)| col))
                 .map(move |column| (key, column))
         })
     }

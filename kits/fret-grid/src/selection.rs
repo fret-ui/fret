@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 
 use fret_core::{
@@ -23,7 +23,9 @@ pub(super) struct GridSelection {
     delta: SelectionDelta<RowKey>,
     pub(super) revision: u64,
     active: HashMap<SeatId, ActiveItem>,
-    marquees: HashSet<SeatId>,
+    // A replacement commit must replay other previews, including keys that
+    // were already permanent when those previews started.
+    marquees: HashMap<SeatId, Vec<RowKey>>,
     device_presses: HashMap<(InputDeviceId, PointerId), (OccupantId, Modifiers)>,
     intended: bool,
     bound: bool,
@@ -44,7 +46,7 @@ impl Default for GridSelection {
             delta: SelectionDelta::default(),
             revision: 0,
             active: HashMap::new(),
-            marquees: HashSet::new(),
+            marquees: HashMap::new(),
             device_presses: HashMap::new(),
             intended: false,
             bound: false,
@@ -70,6 +72,9 @@ impl GridSelection {
             self.update(|core, delta| {
                 core.retain_with_topology(previous, current, delta, |_, _| true);
             });
+        }
+        for keys in self.marquees.values_mut() {
+            keys.retain(|key| current.eligibility(key).contains(ItemEligibility::EXISTS));
         }
         self.active.retain(|_, active| {
             current
@@ -721,7 +726,7 @@ impl Grid {
                 self.cancel_marquees();
                 return false;
             }
-            InputEvent::Cancel { .. } if self.selection.marquees.contains(&seat) => {
+            InputEvent::Cancel { .. } if self.selection.marquees.contains_key(&seat) => {
                 self.cancel_marquee(seat);
             }
             InputEvent::KeyDown { stroke, .. }
@@ -1205,7 +1210,7 @@ impl Grid {
         } else {
             usize::MAX
         };
-        let mut keys: Vec<_> = items
+        let keys: Vec<_> = items
             .marquee(bands)
             .filter(|key| items.eligibility(key).is_selectable())
             .take(limit)
@@ -1213,14 +1218,30 @@ impl Grid {
             .collect();
         let endpoint = keys.last().cloned();
         if additive {
-            if limit == 1 && !self.selected().is_empty() {
+            if limit == 1
+                && !self.selected().is_empty()
+                && !self.selection.marquees.contains_key(&seat)
+            {
                 return true;
             }
-            keys.extend(self.selected().iter().cloned());
+            self.selection.update(|core, delta| {
+                core.apply_range_contribution(seat, &keys, &SelectionKeys(&keys), delta);
+            });
+            self.finish_marquee(seat);
+        } else {
+            self.selection.marquees.remove(&seat);
+            self.selection
+                .update(|core, delta| core.select_all(&SelectionKeys(&keys), delta));
+            // select_all resets temporary claims. Restore them by key, even
+            // if the viewport or presentation order changed during the drag.
+            let previews = std::mem::take(&mut self.selection.marquees);
+            for (&other, preview) in &previews {
+                self.selection.update(|core, delta| {
+                    core.apply_range_contribution(other, preview, &SelectionKeys(preview), delta);
+                });
+            }
+            self.selection.marquees = previews;
         }
-        self.selection.marquees.clear();
-        self.selection
-            .update(|core, delta| core.select_all(&SelectionKeys(&keys), delta));
         self.selection.intended = true;
         self.set_selection_anchor(
             seat,
@@ -1242,8 +1263,23 @@ impl Grid {
         if !self.selection.bound
             && let Some(bands) = self.marquee_bands(start, end)
         {
-            self.selection.marquees.insert(seat);
-            self.apply_marquee(Some(tree), seat, bands);
+            let items = Items::new(&self.data, &self.locations, &self.geometry).live(
+                Some(tree),
+                &self.slots,
+                seat,
+            );
+            let mut preview = self.selection.marquees.remove(&seat).unwrap_or_default();
+            preview.clear();
+            preview.extend(
+                items
+                    .marquee(bands)
+                    .filter(|key| items.eligibility(key).is_selectable())
+                    .cloned(),
+            );
+            self.selection.update(|core, delta| {
+                core.apply_range_contribution(seat, &preview, &SelectionKeys(&preview), delta);
+            });
+            self.selection.marquees.insert(seat, preview);
         }
     }
 
@@ -1255,20 +1291,12 @@ impl Grid {
 
     /// Retracts this seat's preview without changing its selection anchor or cursor.
     pub fn cancel_marquee(&mut self, seat: SeatId) {
-        if !self.selection.marquees.remove(&seat) {
+        if self.selection.marquees.remove(&seat).is_none() {
             return;
         }
         let items = Items::new(&self.data, &self.locations, &self.geometry);
         self.selection
             .update(|core, delta| core.apply_range_contribution(seat, [], &items, delta));
-    }
-
-    fn apply_marquee(&mut self, tree: Option<&UiTree>, seat: SeatId, bands: [Range<usize>; 2]) {
-        let items =
-            Items::new(&self.data, &self.locations, &self.geometry).live(tree, &self.slots, seat);
-        self.selection.update(|core, delta| {
-            core.apply_range_contribution(seat, items.marquee(bands), &items, delta);
-        });
     }
 
     pub(super) fn single_marquee_key(
@@ -1304,7 +1332,7 @@ impl Grid {
         self.selection.device_presses.clear();
         let items = Items::new(&self.data, &self.locations, &self.geometry);
         let mut marquees = std::mem::take(&mut self.selection.marquees);
-        for seat in marquees.drain() {
+        for (seat, _) in marquees.drain() {
             self.selection
                 .update(|core, delta| core.apply_range_contribution(seat, [], &items, delta));
         }

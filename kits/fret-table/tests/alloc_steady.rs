@@ -1,10 +1,11 @@
 #![forbid(unsafe_code)]
 use allocation_counter::measure;
-use fret_core::{UiTree, UiValue};
+use fret_core::{NodeId, UiTree, UiValue};
 use fret_data::{DataStore, blueprint::parse_blueprint_with_tags, patch::MountOptions};
 use fret_table::{
-    ColumnDef, ColumnGroup, ColumnGroupChild, ColumnPin, DATA_TABLE_TAG, PoolChange, Row, Table,
-    TableNodeChange, TableRowKey, TableWindowBuffers, Tables, WindowRequest,
+    CellKey, ColumnDef, ColumnGroup, ColumnGroupChild, ColumnPin, DATA_TABLE_TAG, MountedTable,
+    PoolChange, Row, SortColumn, SortDirection, Table, TableNodeChange, TableRowKey,
+    TableWindowBuffers, Tables, WindowRequest,
 };
 
 fn model(grouped: bool) -> Table {
@@ -155,14 +156,12 @@ fn window_into_steady_and_recycling_frames() {
     }
 }
 
-#[test]
-fn mounted_steady_and_recycling_frames() {
-    for grouped in [false, true] {
-        let mut tree = UiTree::new();
-        let mut store = DataStore::new();
-        let tags = [DATA_TABLE_TAG];
-        let mounted = parse_blueprint_with_tags(
-            r#"@fret(1)
+fn with_mount(grouped: bool, run: impl FnOnce(&mut UiTree, &mut MountedTable, NodeId)) {
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let tags = [DATA_TABLE_TAG];
+    let mounted = parse_blueprint_with_tags(
+        r#"@fret(1)
 component View() wraps headless::DataTable {
     scroll_view(w: 160px, h: 120px, axis: .y, role: .box)
 }
@@ -177,50 +176,181 @@ export component Main() {
     }
 }
 "#,
-            &tags,
-        )
-        .unwrap()
-        .compile(&tags)
-        .unwrap()
-        .mount(
-            &mut tree,
-            &mut store,
-            "Main",
-            MountOptions {
-                track_changes: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let mut tables = Tables::default();
-        let delta = mounted.take_delta(&mut store);
-        tables.apply_delta(&mut tree, &store, Some(&mounted), &delta, |_, _| {});
-        let id = tree.children(tree.children(mounted.root())[0])[0];
-        tables.get_mut(id).unwrap().table = model(grouped);
-        let mut buffers = TableWindowBuffers::default();
-        exercise(
-            |y| {
-                let mut recycled = 0;
-                let window = tables
-                    .get_mut(id)
-                    .unwrap()
-                    .sync_window_into(&mut tree, request(y), &mut buffers, |_, event| {
-                        if matches!(
-                            event,
+        &tags,
+    )
+    .unwrap()
+    .compile(&tags)
+    .unwrap()
+    .mount(
+        &mut tree,
+        &mut store,
+        "Main",
+        MountOptions {
+            track_changes: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut tables = Tables::default();
+    let delta = mounted.take_delta(&mut store);
+    tables.apply_delta(&mut tree, &store, Some(&mounted), &delta, |_, _| {});
+    let id = tree.children(tree.children(mounted.root())[0])[0];
+    let header = tree.children(tree.children(mounted.root())[0])[1];
+    let table = tables.get_mut(id).unwrap();
+    table.table = model(grouped);
+    run(&mut tree, table, header);
+}
+
+#[test]
+fn mounted_steady_and_recycling_frames() {
+    for grouped in [false, true] {
+        with_mount(grouped, |tree, table, _| {
+            let mut buffers = TableWindowBuffers::default();
+            exercise(
+                |y| {
+                    let mut recycled = 0;
+                    let window = table
+                        .sync_window_into(tree, request(y), &mut buffers, |_, event| match event {
                             TableNodeChange::Row(PoolChange::Bind {
-                                previous: Some(_),
+                                key,
+                                previous: Some(previous),
                                 ..
-                            })
-                        ) {
-                            recycled += 1;
-                        }
-                    })
-                    .unwrap();
-                assert_eq!(window.scroll[1], y);
-                recycled
-            },
-            true,
-            grouped,
-        );
+                            }) => {
+                                assert_ne!(previous, key);
+                                recycled += 1;
+                            }
+                            TableNodeChange::Cell(PoolChange::Bind {
+                                key,
+                                previous: Some(previous),
+                                ..
+                            }) => assert_ne!(previous, key),
+                            _ => {}
+                        })
+                        .unwrap();
+                    assert_eq!(window.scroll[1], y);
+                    recycled
+                },
+                true,
+                grouped,
+            );
+        });
     }
+}
+
+fn assert_idle(mut frame: impl FnMut()) {
+    for _ in 0..8 {
+        frame();
+    }
+    let stats = measure(|| {
+        for _ in 0..32 {
+            frame();
+        }
+    });
+    assert_eq!((stats.count_total, stats.bytes_total), (0, 0), "{stats:?}");
+}
+
+#[test]
+fn sorted_keyed_headers_reuse_semantic_properties() {
+    with_mount(false, |tree, table, header| {
+        let price = tree.children(header)[1];
+        tree.node_mut(price).unwrap().set_key("price").unwrap();
+        table.table.set_sort(vec![SortColumn {
+            column: "price".into(),
+            direction: SortDirection::Descending,
+        }]);
+        let mut buffers = TableWindowBuffers::default();
+        assert_idle(|| {
+            table
+                .sync_window_into(tree, request(0.), &mut buffers, |_, _| {})
+                .unwrap();
+            assert_eq!(
+                tree.authored_semantics(price)
+                    .unwrap()
+                    .properties
+                    .as_ref()
+                    .unwrap()
+                    .sort_direction,
+                Some(fret_core::semantics::SortDirection::Descending)
+            );
+        });
+    });
+}
+
+#[test]
+fn idle_offscreen_editor_reuses_resident_rows_and_columns() {
+    with_mount(false, |tree, table, _| {
+        let mut buffers = TableWindowBuffers::default();
+        let mut req = WindowRequest {
+            viewport: [120., 120.],
+            overscan: [0, 0],
+            scroll: [0., 0.],
+            ..request(0.)
+        };
+        table
+            .sync_window_into(tree, req, &mut buffers, |_, _| {})
+            .unwrap();
+        let key = CellKey {
+            row: "record-0".into(),
+            column: "price".into(),
+        };
+        let editor = table.cell_node(&key).unwrap();
+        tree.node_mut(editor).unwrap().set_text("draft").unwrap();
+        tree.node_mut(editor)
+            .unwrap()
+            .edit_style(|style| style.focus_mode = fret_core::FocusMode::All)
+            .unwrap();
+        tree.set_text_input(editor, Some(Default::default()));
+        tree.set_focus(Some(editor));
+        req.scroll = [80., 480.];
+        assert_idle(|| {
+            let window = table
+                .sync_window_into(tree, req, &mut buffers, |_, _| {})
+                .unwrap();
+            assert!(window.rows.iter().all(|row| row.index > 0));
+            assert!(window.columns.iter().all(|column| column.key != key.column));
+            assert_eq!(table.cell_node(&key), Some(editor));
+            assert!(tree.is_text_editing(editor));
+        });
+    });
+}
+
+#[test]
+fn unkeyed_headers_release_only_adapter_sort_directions() {
+    use fret_core::semantics::SortDirection as Direction;
+    with_mount(false, |tree, table, header| {
+        let [name, price, qty] = tree.children(header) else {
+            panic!("three headers")
+        };
+        let (name, price, qty) = (*name, *price, *qty);
+        let author = |tree: &mut UiTree, node, direction| {
+            let mut sem = tree.authored_semantics(node).unwrap().clone();
+            sem.properties_mut().sort_direction = Some(direction);
+            tree.node_mut(node)
+                .unwrap()
+                .set_semantics(Some(sem))
+                .unwrap();
+        };
+        let sort = |tree: &UiTree, node| {
+            tree.authored_semantics(node)
+                .unwrap()
+                .properties
+                .as_ref()
+                .and_then(|p| p.sort_direction)
+        };
+        author(tree, name, Direction::Ascending);
+        tree.node_mut(price).unwrap().set_key("price").unwrap();
+        table.table.set_sort(vec![SortColumn {
+            column: "price".into(),
+            direction: SortDirection::Descending,
+        }]);
+        let window = table.table.window(request(0.));
+        table.reconcile_nodes(tree, &window, |_, _| {}).unwrap();
+        assert_eq!(sort(tree, price), Some(Direction::Descending));
+        tree.node_mut(price).unwrap().clear_key().unwrap();
+        author(tree, qty, Direction::Descending);
+        table.reconcile_nodes(tree, &window, |_, _| {}).unwrap();
+        assert_eq!(sort(tree, price), None);
+        assert_eq!(sort(tree, name), Some(Direction::Ascending));
+        assert_eq!(sort(tree, qty), Some(Direction::Descending));
+    });
 }

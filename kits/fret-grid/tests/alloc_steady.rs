@@ -78,13 +78,13 @@ fn populated_flow_and_matrix_recycle_one_band_at_a_time() {
             let mut recycled = 0;
             let plan = grid
                 .sync_nodes_borrowed(&mut tree, root, &[], |_, event| {
-                    if matches!(
-                        event,
-                        PoolChange::Bind {
-                            previous: Some(_),
-                            ..
-                        }
-                    ) {
+                    if let PoolChange::Bind {
+                        key,
+                        previous: Some(previous),
+                        ..
+                    } = event
+                    {
+                        assert_ne!(previous, key);
                         recycled += 1;
                     }
                 })

@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 //! Run in release mode with --rows 10000,100000,1000000 --frames 1000 --rebuilds 6.
 //! CSV uses nearest-rank microseconds and mean allocations per sampled frame.
-//! Memory estimates are current-thread heap deltas for table construction (including
-//! source data) and subsequent projection, excluding the UI tree and window outputs.
+//! Current-thread live heap estimates separate model projection from the entire
+//! mounted pipeline. Each peak starts at the end of that workload's warmup.
 use allocation_counter::{AllocationInfo, measure};
 use fret_core::{
     UiTree, UiValue,
@@ -15,6 +15,27 @@ use fret_table::{
     gridloom_core::FrameBuffers,
 };
 use std::{hint::black_box, time::Instant};
+
+#[derive(Clone, Copy, Default)]
+struct Heap {
+    resident: i64,
+    peak: i64,
+}
+
+impl Heap {
+    fn record(&mut self, info: AllocationInfo) {
+        self.peak = self.peak.max(self.resident + info.bytes_max as i64);
+        self.resident += info.bytes_current;
+    }
+
+    fn reset_peak(&mut self) {
+        self.peak = self.resident;
+    }
+}
+
+fn pixel_offset(i: usize) -> f64 {
+    (22 - (i % 44).abs_diff(22)) as f64
+}
 
 #[derive(Default)]
 struct Samples {
@@ -36,17 +57,21 @@ impl Samples {
         self.bytes += info.bytes_total;
         (result.unwrap(), info)
     }
-    fn report(mut self, label: &str, stage: &str, resident: i64, peak: u64) {
+    fn report(mut self, label: &str, stage: &str, projection: Heap, pipeline: Heap) {
         self.times.sort_unstable();
         let n = self.times.len();
         let us = |p: usize| self.times[(n * p).div_ceil(100) - 1] as f64 / 1000.;
         println!(
-            "{label},{stage},{n},{:.3},{:.3},{:.3},{:.6},{:.6},{resident},{peak}",
+            "{label},{stage},{n},{:.3},{:.3},{:.3},{:.6},{:.6},{},{},{},{}",
             us(50),
             us(95),
             us(99),
             self.allocations as f64 / n as f64,
-            self.bytes as f64 / n as f64
+            self.bytes as f64 / n as f64,
+            projection.resident,
+            projection.peak,
+            pipeline.resident,
+            pipeline.peak,
         );
     }
 }
@@ -89,43 +114,58 @@ fn dataset(n: usize, grouped: bool) -> Table {
     table
 }
 fn run(n: usize, grouped: bool, frames: usize, rebuilds: usize) {
-    let mut tree = UiTree::new();
-    let mut store = DataStore::new();
-    let tags = [DATA_TABLE_TAG];
-    let mounted = parse_blueprint_with_tags(
-        r#"@fret(1)
+    let mut model = None;
+    let mut projection_heap = Heap::default();
+    projection_heap.record(measure(|| {
+        let mut table = dataset(n, grouped);
+        let group = grouped.then(|| table.row_order()[0].key.clone());
+        model = Some((table, group, FrameBuffers::default()));
+    }));
+    let (data, group, mut buffers) = model.unwrap();
+    let mut pipeline_heap = projection_heap;
+    let mut ui = None;
+    pipeline_heap.record(measure(|| {
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let tags = [DATA_TABLE_TAG];
+        let mounted = parse_blueprint_with_tags(
+            r#"@fret(1)
 component View() wraps headless::DataTable {
     scroll_view(w: 480px, h: 240px, axis: .y) {}
 }
 export component Main() { View() }
 "#,
-        &tags,
-    )
-    .unwrap()
-    .compile(&tags)
-    .unwrap()
-    .mount(
-        &mut tree,
-        &mut store,
-        "Main",
-        MountOptions {
-            track_changes: true,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let mut tables = Tables::default();
-    let delta = mounted.take_delta(&mut store);
-    tables.apply_delta(&mut tree, &store, Some(&mounted), &delta, |_, _| {});
-    let state = tables.get_mut(tree.children(mounted.root())[0]).unwrap();
-    let mut data = None;
-    let setup = measure(|| data = Some(dataset(n, grouped)));
-    state.table = data.unwrap();
-    let mut resident = setup.bytes_current;
-    let mut peak = setup.bytes_max;
-    let group = grouped.then(|| state.table.row_order()[0].key.clone());
-    let mut buffers = FrameBuffers::default();
-    let mut scratch = TableWindowBuffers::default();
+            &tags,
+        )
+        .unwrap()
+        .compile(&tags)
+        .unwrap()
+        .mount(
+            &mut tree,
+            &mut store,
+            "Main",
+            MountOptions {
+                track_changes: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut tables = Tables::default();
+        let delta = mounted.take_delta(&mut store);
+        tables.apply_delta(&mut tree, &store, Some(&mounted), &delta, |_, _| {});
+        let id = tree.children(mounted.root())[0];
+        tables.get_mut(id).unwrap().table = data;
+        ui = Some((
+            tree,
+            store,
+            mounted,
+            tables,
+            id,
+            TableWindowBuffers::default(),
+        ));
+    }));
+    let (mut tree, _store, _mounted, mut tables, id, mut scratch) = ui.unwrap();
+    let state = tables.get_mut(id).unwrap();
     let shape = if grouped { "tree" } else { "flat" };
     for workload in ["idle", "pixel", "row", "sort", "filter", "group"] {
         if workload == "group" && !grouped {
@@ -138,10 +178,12 @@ export component Main() { View() }
         for i in 0..warm + count {
             if i == warm {
                 samples = Default::default();
+                projection_heap.reset_peak();
+                pipeline_heap.reset_peak();
             }
             let [projection, owned, reuse, binding, layout] = &mut samples;
             let offset = match workload {
-                "pixel" => (i % 23) as f64,
+                "pixel" => pixel_offset(i),
                 "row" => (i % (n / 2).max(1) * 24) as f64,
                 _ => 0.,
             };
@@ -176,20 +218,28 @@ export component Main() { View() }
                 }
                 state.table.project_window(request, &mut buffers)
             });
-            peak = peak.max(resident as u64 + info.bytes_max);
-            resident += info.bytes_current;
-            let (snapshot, _) = owned.record(|| frame.window());
-            let (window, _) = reuse.record(|| frame.window_into(&mut scratch));
+            projection_heap.record(info);
+            pipeline_heap.record(info);
+            let (snapshot, info) = owned.record(|| frame.window());
+            pipeline_heap.record(info);
+            let (window, info) = reuse.record(|| frame.window_into(&mut scratch));
+            pipeline_heap.record(info);
             assert_eq!(&snapshot, window);
-            binding.record(|| state.reconcile_nodes(&mut tree, window, |_, _| {}).unwrap());
-            layout.record(|| tree.layout(LayoutPass::new(ViewportMetrics::new([480., 240.]))));
+            // The comparison snapshot is transient. Count its release outside the timers.
+            pipeline_heap.record(measure(|| drop(snapshot)));
+            let (_, info) =
+                binding.record(|| state.reconcile_nodes(&mut tree, window, |_, _| {}).unwrap());
+            pipeline_heap.record(info);
+            let (_, info) =
+                layout.record(|| tree.layout(LayoutPass::new(ViewportMetrics::new([480., 240.]))));
+            pipeline_heap.record(info);
         }
         let label = format!("{n},{shape},{workload}");
         for (sample, stage) in samples
             .into_iter()
             .zip(["project", "owned", "reuse", "bind", "layout"])
         {
-            sample.report(&label, stage, resident, peak);
+            sample.report(&label, stage, projection_heap, pipeline_heap);
         }
     }
 }
@@ -209,11 +259,50 @@ fn main() {
     }
     assert!(frames > 0 && rebuilds > 0 && rows.iter().all(|&n| n > 0));
     println!(
-        "rows,shape,workload,stage,frames,p50_us,p95_us,p99_us,allocations_per_frame,bytes_per_frame,resident_bytes,peak_bytes"
+        "rows,shape,workload,stage,frames,p50_us,p95_us,p99_us,allocations_per_frame,bytes_per_frame,projection_resident_bytes,projection_peak_bytes,pipeline_resident_bytes,pipeline_peak_bytes"
     );
     for n in rows {
         for grouped in [false, true] {
             run(n, grouped, frames, rebuilds);
         }
     }
+}
+
+#[test]
+fn pixel_steps_are_continuous_at_both_turns() {
+    assert_eq!([0, 22, 44].map(pixel_offset), [0., 22., 0.]);
+    for i in 0..1024 {
+        assert!((0.0..=22.0).contains(&pixel_offset(i)));
+        assert_eq!((pixel_offset(i + 1) - pixel_offset(i)).abs(), 1.);
+    }
+}
+
+#[test]
+fn workload_peaks_include_transients_without_carrying_them_forward() {
+    let mut projection = Heap::default();
+    projection.record(AllocationInfo {
+        bytes_current: 100,
+        bytes_max: 500,
+        ..Default::default()
+    });
+    let mut pipeline = projection;
+    pipeline.record(AllocationInfo {
+        bytes_current: 40,
+        bytes_max: 600,
+        ..Default::default()
+    });
+    assert_eq!((projection.peak, pipeline.peak), (500, 700));
+    projection.reset_peak();
+    pipeline.reset_peak();
+    pipeline.record(AllocationInfo {
+        bytes_current: 20,
+        bytes_max: 30,
+        ..Default::default()
+    });
+    pipeline.record(AllocationInfo {
+        bytes_current: -20,
+        ..Default::default()
+    });
+    assert_eq!((projection.resident, projection.peak), (100, 100));
+    assert_eq!((pipeline.resident, pipeline.peak), (140, 170));
 }
