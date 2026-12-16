@@ -1,6 +1,6 @@
 # Plan 28: Component Maturity, Remote Selection, Localized A11y & Table Adapter Benchmarks
 
-> **Status**: In Progress (staged alongside Plan 27; `P28-C` runs in parallel with `P27-A`/`P27-B`, `P28-A`/`P28-B` execute after `P27-B` merges to keep `crates/fret-base/src/controls/` conflict-free)
+> **Status**: Completed (All 3 waves `P28-C`, `P28-A`, and `P28-B` audited, visually verified on RTX 4090 GPU, and merged to `main`)
 > **Scope**: Harden default App, Studio, and Kit components against the four desktop/engine stress axes — remote data replacement, host rejection, IME composition, and interrupted exit animations — while measuring and optimizing the `fret-table` / `fret-grid` adapter seam on 10k–1M row workloads.
 
 ---
@@ -20,7 +20,7 @@
 | --- | --- | --- | --- | --- |
 | **P28-C** | Table & Grid Adapter Benchmarks, Borrowed Window & Compound Selection | `kits/fret-table/**`, `kits/fret-grid/**` | 10k/100k/1M flat & grouped tree-table 4-stage benchmark + allocation baseline (`T10`), reusable-buffer/borrowed window projection API where measured hotspot justifies it, compound variable-height selection/anchor test (`T11`), `fret-grid` cross-cell alloc & marquee/recycle coverage (`T22`) | Completed |
 | **P28-A** | Remote Selection, Pure `Enter` Arbiter, Async A11y & Overlay Exit Completion | `crates/fret-base/src/controls/collection/**`, `crates/fret-base/src/controls/layers/**`, `crates/fret-base/src/overlay.rs`, `crates/fret-base/tests/**` | Decoupled selected-tag metadata & query-revision staleness (`T01`–`T06`), pure `EnterDecision` arbiter (`T04`), remote-safe localized live-announcement hook (`T05`), `OpeningId`-keyed read-only overlay exit-completion notification (`T07`, `T08`, `T20`) | Completed |
-| **P28-B** | Registry Templates, i18n `a11y_label`, Visual Distinction & Conformance Matrix | `registries/fret-ui-app/**`, `registries/fret-ui-studio/**`, `registries/fret-ui-game/**`, `kits/fret-ui-assets/**`, `kits/fret-test/**` | `TagInput` decoupled `selected_items` + default `loading`/error/retry slots (`T01`/`T02`), localized `a11y_label`s across App/Studio (English fallback), App light/HC selected-vs-focus visual distinction (`T18`), Menu >4-level depth diagnostic (`T15`), Studio `AssetPickerPopover` motion consistency + 35ms reopen matrix (`T08`), compact/125%–150%/2×/RTL/i18n/Game HUD visual polish (`T19`, `T21`) | In Progress |
+| **P28-B** | Registry Templates, i18n `a11y_label`, Visual Distinction & Conformance Matrix | `registries/fret-ui-app/**`, `registries/fret-ui-studio/**`, `registries/fret-ui-game/**`, `kits/fret-ui-assets/**`, `kits/fret-test/**` | Native `headless::Combobox` + `TagInput` `RowKey`-matched `selected_items` & authoritative 4-state `loading`/error/retry/empty mutual exclusion (`T01`/`T02`), localized `a11y_label`s across App/Studio/Game (English fallback), App light/dark/HC selected-vs-pressed distinction & >3:1 close-button contrast (`T18`), Menu >4-level depth diagnostic + actionable CommandPalette fallback & recursive Studio ContextMenu (`T15`), Studio `AssetPickerPopover` motion consistency + 35ms reopen matrix (`T08`), compact/125%–150%/2×/RTL/i18n DockTabBar & Game HUD visual polish (`T19`, `T21`) | Completed |
 
 ---
 
