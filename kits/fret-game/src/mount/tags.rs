@@ -1,7 +1,7 @@
 use fret_core::{PseudoState, semantics::SemanticsRole};
 use fret_data::{
     patch::CustomTagSpec,
-    schema::{ControlMetadata, PartId, PartSpec, ProjectionSpec},
+    schema::{ControlMetadata, PartId, PartSpec, ProjectionSpec, PropSpec, PropType},
 };
 
 pub(super) const FILL_PARTS: [PartId; 4] = [
@@ -33,7 +33,13 @@ pub(super) const COMPASS: CustomTagSpec = slot_tag("game_compass_tape");
 pub(super) const THREATS: CustomTagSpec = slot_tag("game_threat_ring");
 pub(super) const DAMAGE: CustomTagSpec = slot_tag("game_damage_numbers");
 pub(super) const COMBAT_FEED: CustomTagSpec = slot_tag("game_combat_feed");
-pub(super) const WORLD_MARKERS: CustomTagSpec = slot_tag("game_world_markers");
+pub(super) const WORLD_MARKERS: CustomTagSpec = slot_tag("game_world_markers")
+    .with_properties(&[PropSpec::new("high-contrast", PropType::Bool)])
+    .with_parts(&[
+        PartSpec::optional("slot"),
+        PartSpec::optional("glyph"),
+        PartSpec::optional("marker_label"),
+    ]);
 
 const fn slot_tag(name: &'static str) -> CustomTagSpec {
     CustomTagSpec::new(name, &[])

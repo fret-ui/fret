@@ -1738,6 +1738,7 @@ export component Main() {
                 aria_busy: true
                 aria_required: true
                 aria_invalid: true
+                aria_pressed: false
                 aria_expanded: false
                 aria_valuenow: 6
                 aria_valuemin: 2
@@ -1781,6 +1782,7 @@ export component Main() {
     tree.set_control_semantics(editor, Some(feedback.clone()));
     let assert_author = |tree: &UiTree| {
         let view = tree.authored_semantics(editor).unwrap();
+        assert_eq!(view.pressed, Some(false));
         assert_eq!(view.placeholder.as_deref(), Some("typed label"));
         assert_eq!(view.label.as_deref(), Some("typed label"));
         assert_eq!(view.description.as_deref(), Some("Author description"));
@@ -1813,6 +1815,7 @@ export component Main() {
             tree.semantic_node(editor).unwrap().role,
             SemanticsRole::TextInput
         );
+        assert_eq!(view.pressed, None);
         assert!(view.label.is_none() && view.placeholder.is_none() && view.description.is_none());
         assert!(view.live.is_none() && view.numeric.is_none() && view.orientation.is_none());
         assert!(

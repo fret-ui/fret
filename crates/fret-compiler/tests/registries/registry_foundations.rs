@@ -258,7 +258,7 @@ fn linked_registry_app_emits_resources_and_tokens() {
     assert_eq!(header.presentation_hash, snapshot.presentation_hash);
     assert_eq!(
         snapshot.exported_tokens.len(),
-        333,
+        336,
         "expected all 7 foundation token schemas in ABI snapshot"
     );
     for (token_path, expected_tag) in [
@@ -275,6 +275,8 @@ fn linked_registry_app_emits_resources_and_tokens() {
         ("AppTokens.radius.pill", 1),
         ("AppDensityTokens.control.height", 1),
         ("StudioTokens.surface.panel", 0),
+        ("StudioTokens.font.xs", 1),
+        ("StudioTokens.scrub.range", 0),
         ("StudioTokens.border.choice_focus_width", 1),
         ("StudioTokens.control.disabled_opacity", 4),
         ("StudioDensityTokens.control.height", 1),
@@ -465,7 +467,7 @@ fn verify_tokens(strings: &[&str], raw: SafeBytes<'_>, slot_count: u32, icon_ids
     assert_eq!(emitted_themes, expected_themes);
     assert_eq!(&icon_slots, icon_ids);
     assert_eq!((bound_text_styles, inherited_text_styles), (2, 3));
-    assert_eq!(base_slots, 348);
+    assert_eq!(base_slots, 351);
     assert_eq!(physical_slots, slot_count as usize);
     assert!(remaining.is_empty());
 }

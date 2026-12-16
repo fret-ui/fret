@@ -1563,7 +1563,9 @@ impl BaseRuntime {
             };
             let root = control.root;
             let cue_target = match control.spec.kind {
-                crate::ControlKind::Button | crate::ControlKind::HoldButton => Some((
+                crate::ControlKind::Button
+                | crate::ControlKind::HoldButton
+                | crate::ControlKind::Toggle => Some((
                     control.part(registry::TRIGGER).unwrap_or(root),
                     fret_core::CueTrigger::Click,
                 )),

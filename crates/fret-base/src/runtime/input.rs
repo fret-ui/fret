@@ -511,6 +511,17 @@ impl BaseRuntime {
         else {
             return attached;
         };
+        // A native editor embedded in an option owns its own activation.
+        if target != input.target
+            && self
+                .part_owner(target)
+                .is_some_and(|part| part.part == super::collection::OPTION)
+            && tree
+                .text_edit(input.target)
+                .is_some_and(|edit| edit.config().is_some())
+        {
+            return attached;
+        }
         let control = &self.controls[id];
         if matches!(input.event, ControlEvent::Cancel) {
             let key = control.edit_key().filter(|key| key.seat == input.seat)?;

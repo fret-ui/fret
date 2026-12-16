@@ -22,10 +22,15 @@ export component WorldMarkerPool(
     label: String = "World markers",
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::GameWorldMarkers {
+    let surface_rtl = $view.is_rtl
+    // Positions are in dp. Viewport token lengths carry px even at unit density.
+    let view_width = $view.w / 1px / $view.hud_scale
+    let view_height = $view.h / 1px / $view.hud_scale
     stack &markers(
+        high_contrast: $GameTokens.high_contrast || $env.prefers_high_contrast,
         key: "hud-world-markers",
-        w: .fill,
-        h: .fill,
+        w: clamp(0dp, $view.w, 100%),
+        h: clamp(0dp, $view.h, 100%),
         overflow: .clip,
         hit: .none,
         role: .group,
@@ -44,33 +49,69 @@ export component WorldMarkerPool(
             let x = marker?.x ?? 0.0
             let y = marker?.y ?? 0.0
             let ink = behind_camera ? $GameTokens.signal.warning : offscreen ? $GameTokens.accent : faction == MarkerFaction::Hostile ? $GameTokens.faction.enemy : faction == MarkerFaction::Friendly ? $GameTokens.faction.friendly : $GameTokens.faction.neutral
-            col &pin(
+            stack &pin(
                 key: f"hud-marker-{index}",
                 item_key: index,
                 w: 28dp * $GameViewportTokens.scale,
                 h: 28dp * $GameViewportTokens.scale,
                 anchor: .top_start,
                 transform: {
-                    x: x * 1dp - 14dp * $GameViewportTokens.scale,
-                    y: y * 1dp - 14dp * $GameViewportTokens.scale,
+                    x: marker == null ? 0dp : x * 1dp - 14dp * $GameViewportTokens.scale,
+                    y: marker == null ? 0dp : y * 1dp - 14dp * $GameViewportTokens.scale,
                 },
-                align_x: .center,
-                align_y: .center,
                 bg: $GameTokens.panel,
                 border: { width: $GameTokens.outline_width, color: ink },
-                radius: 999dp,
-                opacity: marker == null ? 0.0 : occluded ? 0.4 : 1.0,
+                radius: $GameTokens.radius == 0dp ? 0dp : 999dp,
+                opacity: marker == null ? 0.0 : occluded && !$env.prefers_high_contrast && !$GameTokens.high_contrast ? 0.4 : 1.0,
                 role: .group,
-                a11y_label: distance == "" ? caption : f"{caption}, {distance}",
+                a11y: marker == null ? .decorative : .auto,
+                a11y_label: caption == "" ? distance : distance == "" ? caption : f"{caption}, {distance}",
             ) as export part slot: Skin<Paint, Typography, Motion> {
                 text(
-                    marker == null || offscreen ? "→" : "◆",
+                    offscreen ? "→" : "◆",
+                    anchor: .center,
+                    size: 20dp * $GameViewportTokens.scale,
+                    text_align: .center,
+                    max_lines: 1,
+                    line_height: 1.25x,
+                    overflow: .clip,
                     font_size: 16dp * $GameViewportTokens.scale,
                     color: $GameTokens.ink,
-                    transform: { rotate: offscreen ? atan2(y, x) : 0rad },
+                    transform: {
+                        rotate: offscreen ? atan2(y - view_height / 2.0, x - view_width / 2.0) : 0rad,
+                    },
                     selectable: false,
                     a11y: .decorative,
-                )
+                ) as export part glyph: Skin<Paint, Typography, Motion>
+                if caption != "" || distance != "" {
+                    let half_width = min(view_width / 2.0, 96.0 * $GameViewportTokens.scale)
+                    let center = clamp(half_width, x, view_width - half_width)
+                    row(
+                        w: clamp(0dp, .fit, 2dp * half_width),
+                        anchor: .center,
+                        offset_x: (center - x) * 1dp,
+                        offset_y: y > view_height / 2.0 ? -30dp * $GameViewportTokens.scale : 30dp * $GameViewportTokens.scale,
+                        bg: $GameTokens.panel,
+                        pad_x: $GameTokens.space_xs,
+                        gap: $GameTokens.space_xs,
+                        color: $GameTokens.ink,
+                        font_size: $GameTokens.label_size * $GameViewportTokens.scale,
+                        direction: surface_rtl ? .rtl : .ltr,
+                        a11y: .decorative,
+                    ) as export part marker_label: Skin<Paint, Typography> {
+                        if caption != "" {
+                            text(caption, truncate: true, selectable: false)
+                        }
+                        if distance != "" {
+                            text(
+                                distance,
+                                direction: .ltr,
+                                font_numeric: .tabular,
+                                selectable: false,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

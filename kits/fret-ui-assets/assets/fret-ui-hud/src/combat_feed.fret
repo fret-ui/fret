@@ -21,6 +21,7 @@ export component CombatFeed(
         w: clamp(0dp, 100%, 280dp * $GameViewportTokens.scale),
         gap: 2dp * $GameViewportTokens.scale,
         hit: .none,
+        aria_live: .polite,
         role: .list,
         a11y_label: label,
         ...root,
@@ -47,6 +48,7 @@ export component CombatFeed(
                 overflow: .clip,
                 opacity: entry == null ? 0.0 : 1.0,
                 role: .listitem,
+                a11y: entry == null ? .decorative : .auto,
                 a11y_label: entry?.text ?? "",
             ) as part slot as export part event: Skin<Paint, Typography, Motion> {
                 text(

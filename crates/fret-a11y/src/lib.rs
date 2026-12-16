@@ -1014,6 +1014,20 @@ impl Accessibility {
                 .into_iter()
                 .map(|id| (id, A11yChange::Transform)),
         ) {
+            // A resize can move a cell to a different synthetic row without
+            // changing its retained parent or semantic identity.
+            if let Some(parent) = self
+                .nodes
+                .get(&id)
+                .filter(|node| node.shell.role() == Role::GridCell)
+                .and_then(|node| node.parent)
+                && self
+                    .nodes
+                    .get(&parent)
+                    .is_some_and(|node| node.shell.role() == Role::Grid)
+            {
+                work.rebuild([parent]);
+            }
             if change == A11yChange::Transform {
                 if !pass.scroll_due && self.defer_scroll_geometry(tree, id, pass.scroll_containers)
                 {
@@ -1278,7 +1292,51 @@ impl Accessibility {
                 })
                 .collect();
             child_ids.extend(projected_window.children);
-            let wide = child_ids.len() > INLINE_CHILD_LIMIT;
+            // Flow grids have no retained row nodes. Preserve cell addresses
+            // across wrapping. Absolute items can span several logical rows
+            // and cannot describe a row band by their bounding boxes.
+            let flow_grid = node.role() == Role::Grid
+                && !children.is_empty()
+                && window.is_none()
+                && children.len() == child_ids.len()
+                && children.iter().all(|&cell| {
+                    pass.node(cell)
+                        .is_some_and(|s| s.role == SemanticsRole::GridCell)
+                        && tree.style(cell).is_some_and(|style| {
+                            style.position != fret_core::layout::Position::Absolute
+                        })
+                });
+            if flow_grid {
+                let mut cells = children.clone();
+                let previous = old.as_ref().filter(|old| {
+                    !rotated && old.shell.role() == Role::Grid && old.shell.row_count().is_some()
+                });
+                let mut columns = 0;
+                child_ids.clear();
+                for (index, row) in tree.visual_grid_rows(id, &mut cells).enumerate() {
+                    let row_id = previous
+                        .and_then(|old| old.shell.children().get(index))
+                        .filter(|id| id.0 & SYNTHETIC_BIT != 0)
+                        .copied()
+                        .unwrap_or_else(|| synthetic_id(&mut self.next_synthetic));
+                    let mut group = Node::new(Role::Row);
+                    group.set_row_index(index);
+                    group.set_children(
+                        row.iter()
+                            .filter_map(|&cell| {
+                                let flags = pass.flags(cell)?;
+                                Some(pass.exposure(&self.nodes, cell, flags)?.id)
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                    columns = columns.max(row.len());
+                    output.push((row_id, group));
+                    child_ids.push(row_id);
+                }
+                node.set_row_count(child_ids.len());
+                node.set_column_count(columns);
+            }
+            let wide = !flow_grid && child_ids.len() > INLINE_CHILD_LIMIT;
             let mut previous = old.filter(|_| !rotated);
             let old_scroll = previous
                 .as_ref()
@@ -2308,7 +2366,10 @@ fn project_node(tree: &UiTree, id: NodeId, semantic: &SemanticsNode) -> Node {
         node.set_expanded(flags.contains(F::EXPANDED));
     }
     if flags.contains(F::SELECTED)
-        || matches!(role, Role::ListBoxOption | Role::TreeItem | Role::Tab)
+        || matches!(
+            role,
+            Role::ListBoxOption | Role::TreeItem | Role::Tab | Role::GridCell
+        )
     {
         node.set_selected(flags.contains(F::SELECTED));
     }

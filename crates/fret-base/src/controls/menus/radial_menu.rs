@@ -118,11 +118,53 @@ impl BaseRuntime {
             session.release(input.tree, control.root);
             self.clear_radial_aim(input.tree, id, session.surface(), session.seat());
         }
-        match *input.event {
-            InputEvent::Cancel { seat, .. } => {
-                let cleared = self.clear_radial_surface(input.tree, input.surface, Some(seat));
-                return (cleared || cancelled_drag).then_some(true);
+        let raw_east = matches!(
+            input.event,
+            InputEvent::GamepadButton {
+                button: KeyCode::GamepadEast,
+                pressed: true,
+                repeat: false,
+                ..
             }
+        );
+        let cancel = matches!(input.event, InputEvent::Cancel { .. });
+        let escape = matches!(input.event, InputEvent::KeyDown {stroke,repeat:false}
+            if stroke.key == KeyCode::Escape && !stroke.modifiers.shortcut());
+        if !input.composing && (cancel || raw_east || escape) {
+            let seat = input.seat;
+            let focused = input
+                .before
+                .and_then(|node| self.target(input.tree, node))
+                .map(|(id, _)| id)
+                .filter(|&id| self.controls[id].spec.kind == ControlKind::RadialMenu);
+            let aimed = self
+                .menus
+                .radial_aims
+                .get(&(input.surface, seat))
+                .and_then(|ids| ids.iter().next().copied());
+            if cancel {
+                self.clear_radial_surface(input.tree, input.surface, Some(seat));
+            }
+            if let Some(id) = focused.or(aimed.filter(|_| cancel || raw_east)) {
+                let released = self.clear_radial_seat(input.tree, id, input.surface, seat);
+                // Core publishes the pointer owner's Cancel on capture release.
+                // Escape and normalized Cancel also route through the focused branch.
+                if !released && (raw_east || focused.is_none()) && !input.cleanup_only {
+                    let origin = EditOrigin {
+                        target: self.controls[id].root,
+                        surface: input.surface,
+                        seat,
+                        source: input.source(),
+                    };
+                    self.emit_control_action(input.tree, id, origin, "cancel", None);
+                }
+                return Some(true);
+            }
+            if cancel {
+                return cancelled_drag.then_some(true);
+            }
+        }
+        match *input.event {
             InputEvent::WindowFocus(false) => return None,
             _ if lost_current && !matches!(input.event, InputEvent::PointerDown { .. }) => {
                 return Some(true);
@@ -135,10 +177,6 @@ impl BaseRuntime {
                 && self.controls[id].spec.kind == ControlKind::RadialMenu
             {
                 let seat = input.seat;
-                if input.key() == Some(KeyCode::Escape) {
-                    self.clear_radial_seat(input.tree, id, input.surface, seat);
-                    return Some(true);
-                }
                 let confirm = match input.event {
                     InputEvent::GamepadAxis {
                         axis:
@@ -743,7 +781,7 @@ impl BaseRuntime {
         id: ControlId,
         surface: NodeId,
         seat: SeatId,
-    ) {
+    ) -> bool {
         for press in self.menus.radial_triggers.values_mut().filter(|press| {
             press.seat.seat == seat
                 && press
@@ -754,6 +792,17 @@ impl BaseRuntime {
             press.owner = None;
         }
         self.clear_radial_aim(tree, id, surface, seat);
+        if let Some(control) = self.controls.get_mut(id)
+            && let Behavior::Menus(menu) = &mut control.behavior
+            && let Some(session) = menu
+                .pointer
+                .take_if(|session| session.surface() == surface && session.seat() == seat)
+        {
+            self.menus.radials.remove(&session.contact());
+            session.release(tree, control.root);
+            return true;
+        }
+        false
     }
 
     fn set_radial_aim(

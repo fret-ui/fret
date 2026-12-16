@@ -680,7 +680,7 @@ pub(in crate::typecheck) fn property_type(n: &str) -> Option<Ty> {
         | "aria_keyshortcuts"
         | "aria_roledescription" => nullable(TY_STRING_ID),
         "aria_hidden" | "aria_invalid" | "a11y_invalid" | "aria_busy" => TY_BOOL_ID,
-        "aria_expanded" | "aria_required" => nullable(TY_BOOL_ID),
+        "aria_expanded" | "aria_pressed" | "aria_required" => nullable(TY_BOOL_ID),
         "aria_errormessage" | "aria_orientation" | "aria_sort" | "forward_focus" | "clear_text" => {
             nullable(TY_U64_ID)
         }

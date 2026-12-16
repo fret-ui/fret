@@ -1,7 +1,7 @@
 use fret_core::{PseudoState, semantics::SemanticsRole};
 use fret_data::{
     patch::CustomTagSpec,
-    schema::{ControlMetadata, PartId, PartSpec, ProjectionSpec},
+    schema::{ControlMetadata, PartId, PartSpec, ProjectionSpec, PropSpec, PropType},
 };
 
 // These registrations contain only authoring metadata for optional runtime kits.
@@ -48,7 +48,13 @@ pub(super) const TAGS: &[CustomTagSpec] = &[
     slotted_game_tag("game_threat_ring"),
     slotted_game_tag("game_damage_numbers"),
     slotted_game_tag("game_combat_feed"),
-    slotted_game_tag("game_world_markers"),
+    slotted_game_tag("game_world_markers")
+        .with_properties(&[PropSpec::new("high-contrast", PropType::Bool)])
+        .with_parts(&[
+            PartSpec::optional("slot"),
+            PartSpec::optional("glyph"),
+            PartSpec::optional("marker_label"),
+        ]),
 ];
 
 const fn slotted_game_tag(tag: &'static str) -> CustomTagSpec {

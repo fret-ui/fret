@@ -11,6 +11,7 @@ export component PauseMenuShell(
     status: String = "",
     controller_hint: String = "",
     keyboard_hint: String = "",
+    dismiss_on_escape: Bool = true,
     open: Bool = true,
     /// The host's reduced-transparency preference for this surface.
     reduced_transparency: Bool = false,
@@ -18,6 +19,8 @@ export component PauseMenuShell(
     host_height: Size = .fill,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
+    event dismiss()
+
     stack &pause_host(
         key: "game-pause-host",
         w: host_width,
@@ -38,8 +41,10 @@ export component PauseMenuShell(
                 hit: .opaque,
                 layer: .modal,
                 open: true,
-                dismiss_on_escape: false,
+                dismiss_on_escape: dismiss_on_escape,
                 dismiss_on_backdrop: false,
+                focusable: true,
+                autofocus: true,
                 role: .dialog,
                 a11y_label: title,
             )
@@ -47,6 +52,7 @@ export component PauseMenuShell(
                 @animation(frames: hud_fade_in, track: "arrival", duration: 140ms, phase: .enter)
                 @animation(frames: hud_fade_out, track: "departure", duration: 120ms, phase: .exit)
                 as export part scrim: Skin<Paint, Motion> {
+                on dismiss => emit self::dismiss()
                 scroll_view &panel(
                     key: "game-pause-panel",
                     skin: [HudPanelSkin, HudFocusSkin],
@@ -87,7 +93,12 @@ export component PauseMenuShell(
                                     )
                                 }
                                 if keyboard_hint != "" {
-                                    HudLabel(label: keyboard_hint, color: $GameTokens.muted)
+                                    HudLabel(
+                                        label: keyboard_hint,
+                                        w: 100%,
+                                        truncate: false,
+                                        color: $GameTokens.muted,
+                                    )
                                 }
                             }
                         }

@@ -30,7 +30,6 @@ component ResourceTrack(
         radius: $GameTokens.radius / 2,
         overflow: .clip,
         hit: .none,
-        direction: .ltr,
         role: .progressbar,
         a11y_label: label,
         aria_valuenow: fraction * 100.0,
@@ -42,33 +41,42 @@ component ResourceTrack(
             anchor: .top_start,
             bg: $GameTokens.damage_ghost,
             transform: { scale_x: trail, pivot: (0.0, 0.5) },
-        ) as export part ghost_trail: Skin<Paint>
+        ) as export part ghost_trail: Skin<Paint> {
+            when .rtl { transform: { pivot: (1.0, 0.5) } }
+        }
         frame(
             w: 100%,
             h: .fill,
             anchor: .top_start,
             bg: resource_ink(kind),
             transform: { scale_x: fraction, pivot: (0.0, 0.5) },
-        ) as export part current: Skin<Paint>
+        ) as export part current: Skin<Paint> {
+            when .rtl { transform: { pivot: (1.0, 0.5) } }
+        }
         frame(
             w: 100%,
             h: .fill,
             anchor: .top_start,
             bg: $GameTokens.accent,
-            opacity: 0.45,
+            opacity: sample ? 0.45 : 0.0,
             border: { width: $GameTokens.outline_width, color: $GameTokens.accent },
             transform: {
                 scale_x: sample ? clamp(0.0, preview ?? 0.0, 1.0) : 1.0,
                 pivot: (0.0, 0.5),
             },
-        ) as export part preview: Skin<Paint>
+        ) as export part preview: Skin<Paint> {
+            when .rtl { transform: { pivot: (1.0, 0.5) } }
+        }
         frame(
             w: 100%,
             h: 3dp * $GameViewportTokens.scale,
             anchor: .top_start,
             bg: $GameTokens.resource.shield,
+            opacity: sample ? 1.0 : 0.0,
             transform: { scale_x: sample ? clamp(0.0, shield, 1.0) : 1.0, pivot: (0.0, 0.5) },
-        ) as export part shield: Skin<Paint>
+        ) as export part shield: Skin<Paint> {
+            when .rtl { transform: { pivot: (1.0, 0.5) } }
+        }
     }
 }
 

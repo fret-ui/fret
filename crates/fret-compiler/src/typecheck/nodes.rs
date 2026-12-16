@@ -570,8 +570,10 @@ impl Controller {
             (Tabs, "selection_fallback") => Keyword(&["adjacent", "recent"]),
             (Tabs, "keep_lifecycle") => Keyword(&["keep", "release", "destroy"]),
             (Tabs, "indicator_space") => Keyword(&["layout", "transformed"]),
-            (Button | HoldButton | Form | RadialMenu, "cue_asset") => Exact(TY_ASSET_CUE_ID),
-            (Button | HoldButton | Form | RadialMenu, "cue_haptic") => Keyword(&[
+            (Button | HoldButton | Toggle | Form | RadialMenu, "cue_asset") => {
+                Exact(TY_ASSET_CUE_ID)
+            }
+            (Button | HoldButton | Toggle | Form | RadialMenu, "cue_haptic") => Keyword(&[
                 "none",
                 "light",
                 "medium",
@@ -658,6 +660,7 @@ impl Controller {
                 | "dismiss_on_wheel",
             )
             | (ToastViewport, "expanded" | "default_expanded" | "swipe_motion")
+            | (Listbox, "click_replaces")
             | (TreeView, "activate_on_click" | "swipe_toggle")
             | (Carousel, "loop" | "swipe")
             | (Typewriter, "paused" | "reduced_motion")

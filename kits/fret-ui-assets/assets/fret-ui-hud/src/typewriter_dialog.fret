@@ -15,12 +15,12 @@ export component TypewriterDialog(
     paused: Bool = false,
     advance_label: String = "Continue",
     skip_label: String = "Skip",
-    revealing: Bool = false,
+    revealing: Bool? = null,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::Typewriter {
     event complete()
     event advance()
-    let prompt = revealing && !$env.prefers_reduced_motion ? skip_label : advance_label
+    let prompt = (revealing ?? false) && !$env.prefers_reduced_motion ? skip_label : advance_label
 
     col &dialog(
         skin: HudPanelSkin,
@@ -46,14 +46,19 @@ export component TypewriterDialog(
         if speaker != "" {
             text(speaker, color: $GameTokens.accent, font_weight: 700, selectable: false)
         }
-        text(line, w: .fill, max_lines: 4, overflow_wrap: .anywhere, selectable: false)
+        text(line, w: .fill, overflow_wrap: .anywhere, selectable: false)
             as export part text: Skin<Paint, Typography>
         row &advance(
             skin: HudActionSurfaceSkin(high_contrast: $env.prefers_high_contrast),
             role: .button,
-            a11y_label: prompt,
+            a11y_label: revealing == null ? null : prompt,
         ) as export part advance: Skin<Paint, Typography, Motion> {
-            text(prompt, selectable: false, a11y: .decorative)
+            if revealing == null {
+                text(skip_label, selectable: false, a11y: .decorative) as part skip_label
+                text(advance_label, selectable: false, a11y: .decorative) as part continue_label
+            } else {
+                text(prompt, selectable: false, a11y: .decorative)
+            }
         }
     }
 }

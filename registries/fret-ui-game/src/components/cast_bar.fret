@@ -54,7 +54,7 @@ export component CastBar(
         row(w: .fill, align_x: .space_between, align_y: .baseline, gap: $GameTokens.space_sm) {
             HudLabel(label: spell, w: 1fr, font_weight: 700)
             if casting {
-                HudLabel(label: remaining, font_numeric: .tabular)
+                HudLabel(label: remaining, direction: .ltr, font_numeric: .tabular)
             }
         }
         stack &track(
@@ -72,6 +72,7 @@ export component CastBar(
                             w: 3dp,
                             h: .fill,
                             anchor: .top_start,
+                            // Stack offsets use the logical start inset, just like the fill.
                             offset_x: (100% - 3dp) * tick.fraction,
                             bg: $GameTokens.ink,
                             border: { width: 1dp, color: $GameTokens.curtain },

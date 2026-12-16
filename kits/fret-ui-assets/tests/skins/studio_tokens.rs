@@ -433,7 +433,7 @@ fn studio_ink_and_affordances_keep_contrast_on_their_workbench_surfaces() {
 fn studio_touch_density_layer_scales_all_workbench_rows_to_touch_targets() {
     let mut ui = mount_palette("dark", Some("touch"));
     ui.pump_until_settled().unwrap();
-    for (name, size) in DENSITIES.into_iter().zip([32.0, 30.0, 34.0, 36.0, 28.0]) {
+    for (name, size) in DENSITIES.into_iter().zip([44.0, 44.0, 44.0, 44.0, 28.0]) {
         assert_eq!(density(&ui, name), size, "touch/density.{name}");
     }
 }

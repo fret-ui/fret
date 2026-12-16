@@ -81,7 +81,12 @@ export(package) component StudioAction(
         if let glyph = icon {
             Icon(glyph: glyph, size: 14dp, a11y: .decorative)
         }
-        text(label, truncate: true, selectable: false)
+        text(
+            label,
+            truncate: true,
+            color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+            selectable: false,
+        )
     }
 }
 

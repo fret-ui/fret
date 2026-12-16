@@ -385,6 +385,26 @@ impl BaseRuntime {
             }
         }
         collection.index_rows();
+        if collection.kind == ControlKind::Listbox && !collection.external {
+            // Only a newly mounted editor may take focus. Reconciliation of the same
+            // option must leave the current caret, composition and focus intact.
+            let seat = collection.focus_seat.unwrap_or(SeatId::PRIMARY);
+            let editor = tree
+                .autofocus_in(mount.root(), control.root, seat)
+                .filter(|&node| {
+                    tree.text_edit(node)
+                        .is_some_and(|edit| edit.config().is_some())
+                        && successors(tree.parent(node), |&node| tree.parent(node))
+                            .take_while(|&node| node != control.root)
+                            .any(|node| collection.row_nodes.contains_key(&node))
+                });
+            if editor != collection.inline_editor {
+                collection.inline_editor = editor;
+                if let Some(editor) = editor {
+                    let _ = tree.set_focus_for_seat(mount.root(), seat, editor);
+                }
+            }
+        }
         if !collection.exiting {
             collection.sync_row_visibility(tree);
         }

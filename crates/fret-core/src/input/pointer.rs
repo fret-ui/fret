@@ -543,13 +543,21 @@ impl UiTree {
         path: &[NodeId],
         viewport: Option<NodeId>,
     ) -> Option<NodeId> {
-        match path
-            .iter()
-            .find_map(|&node| self.input.control_pointer_focus.get(node).copied())
-        {
+        // A native editor owns its caret even inside a row that redirects clicks.
+        // KeepPrior and explicit overrides on the editor itself still take precedence.
+        let mut local_editor = false;
+        let policy = path.iter().find_map(|&node| {
+            let policy = self.input.control_pointer_focus.get(node).copied();
+            if policy.is_none() && self.is_text_input(node) && self.accepts_pointer_focus(node) {
+                local_editor = true;
+            }
+            policy
+        });
+        match policy {
             Some(FocusOnPointer::KeepPrior) => return None,
             Some(FocusOnPointer::Redirect(owner))
-                if self.focus_in(root, self.event_seat(), Some(owner), FocusCause::Pointer) =>
+                if !local_editor
+                    && self.focus_in(root, self.event_seat(), Some(owner), FocusCause::Pointer) =>
             {
                 return None;
             }

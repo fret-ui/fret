@@ -228,7 +228,9 @@ impl PreparedReload {
             let closed = self.staging.tree_mut().ok().is_some_and(|staging| {
                 self.candidate.portal_bool(index, "open", staging, store) == Some(false)
             });
-            if hidden || closed {
+            // A live busy modal may need to outlast an exiting child. Its
+            // presence can only be settled after child exits are installed.
+            if hidden || (closed && !current.is_open_modal_barrier(tree, node)) {
                 if tree.can_retain_exit(node) {
                     self.plan.entering_exits.push(node);
                 } else {

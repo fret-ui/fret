@@ -33,7 +33,7 @@ skin DockTabSkin(group_focused: Bool = true) {
         bg: $StudioTokens.surface.pressed
         @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
-    when .drop_target && !.disabled { bg: $StudioTokens.status.success_tint }
+    when .drop_target && !.disabled && !.pressed { bg: $StudioTokens.status.success_tint }
     when .focus_visible { outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus } }
     when .disabled { color: $StudioTokens.text.disabled }
 }
@@ -116,6 +116,7 @@ export component DockTabBar(
                                     font_weight: 500,
                                     max_lines: 1,
                                     truncate: true,
+                                    color: tab.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
                                     selectable: false,
                                 )
                                 if tab.dirty || tab.closable {

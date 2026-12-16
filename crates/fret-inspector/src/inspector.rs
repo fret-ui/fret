@@ -257,6 +257,7 @@ impl InspectorController {
     pub(crate) fn relative_bounds(
         &self,
         path: &str,
+        channel: Option<VectorChannel>,
         min: Option<f64>,
         max: Option<f64>,
     ) -> [Option<f64>; 2] {
@@ -269,24 +270,32 @@ impl InspectorController {
                         endpoints.map(|bound| Some((bound - value) as f64)),
                     )
                 };
-                let (value, [lo, hi]) =
-                    match (sample.value.as_ref(), payload_kind(&field.meta.kind)) {
-                        (Ok(UiValue::I64(v)), FieldKind::Int { min, max }) => integer_delta(
-                            (*v).into(),
-                            [
-                                min.unwrap_or(i64::MIN).into(),
-                                max.unwrap_or(i64::MAX).into(),
-                            ],
-                        ),
-                        (Ok(UiValue::U64(v)), FieldKind::UInt { min, max }) => integer_delta(
-                            (*v).into(),
-                            [min.unwrap_or(0).into(), max.unwrap_or(u64::MAX).into()],
-                        ),
-                        (Ok(UiValue::F64(v)), _) => {
-                            (*v, [min.map(|lo| lo - v), max.map(|hi| hi - v)])
-                        }
-                        _ => continue,
+                let Ok(value) = &sample.value else { continue };
+                let projected;
+                let value = if let Some(channel) = channel {
+                    let Some(scalar) = component(value, channel) else {
+                        continue;
                     };
+                    projected = scalar;
+                    &projected
+                } else {
+                    value
+                };
+                let (value, [lo, hi]) = match (value, payload_kind(&field.meta.kind)) {
+                    (UiValue::I64(v), FieldKind::Int { min, max }) => integer_delta(
+                        (*v).into(),
+                        [
+                            min.unwrap_or(i64::MIN).into(),
+                            max.unwrap_or(i64::MAX).into(),
+                        ],
+                    ),
+                    (UiValue::U64(v), FieldKind::UInt { min, max }) => integer_delta(
+                        (*v).into(),
+                        [min.unwrap_or(0).into(), max.unwrap_or(u64::MAX).into()],
+                    ),
+                    (UiValue::F64(v), _) => (*v, [min.map(|lo| lo - v), max.map(|hi| hi - v)]),
+                    _ => continue,
+                };
                 let [lo, hi] = self
                     .soft_bounds
                     .get(path)

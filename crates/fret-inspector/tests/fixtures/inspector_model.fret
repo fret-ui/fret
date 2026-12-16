@@ -1,16 +1,10 @@
 @fret(1)
-
 struct InspectorModel {
     document: u64
     targets: List<u64>
 }
 
-enum Consensus<T> {
-    Same(T),
-    SameNull,
-    Mixed,
-    Unavailable(String),
-}
+enum Consensus<T> { Same(T), SameNull, Mixed, Unavailable(String) }
 
 struct InspectorEditIssue {
     code: String
@@ -29,6 +23,8 @@ struct InspectorDraft {
 }
 
 struct InspectorChannel {
+    mixed_min: Number? = null
+    mixed_max: Number? = null
     id: String
     label: String
     value: Consensus<Number>

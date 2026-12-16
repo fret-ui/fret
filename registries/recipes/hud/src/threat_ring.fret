@@ -28,7 +28,7 @@ export component ThreatRing(
                 size: 88dp * $GameViewportTokens.scale,
                 anchor: .center,
                 border: { width: $GameTokens.outline_width, color: $GameTokens.outline },
-                radius: 999dp,
+                radius: $GameTokens.radius == 0dp ? 0dp : 999dp,
                 a11y: .decorative,
             ) as export part guide: Skin<Paint>
         }
