@@ -534,6 +534,9 @@ impl GlyphAtlas {
             return;
         };
         let kind = page.kind as usize;
+        if self.recent_pages[kind] == Some(index) {
+            self.recent_pages[kind] = None;
+        }
         if let Some(active) = &mut self.append_pages
             && active[kind] == Some(index)
         {
@@ -545,13 +548,25 @@ impl GlyphAtlas {
     fn forget_page_tiles(&mut self, index: usize) -> Option<&mut Page> {
         let page = self.pages.get_mut(index)?.as_mut()?;
         for key in page.glyphs.drain(..) {
-            self.entries.remove(&key);
+            if self
+                .entries
+                .get(&key)
+                .is_some_and(|tile| tile.page as usize == index)
+            {
+                self.entries.remove(&key);
+            }
         }
         if !page.icons.is_empty() {
             self.icon_tile_revision = self.icon_tile_revision.wrapping_add(1);
         }
         for key in page.icons.drain(..) {
-            self.icons.remove(&key);
+            if self
+                .icons
+                .get(&key)
+                .is_some_and(|tile| tile.page as usize == index)
+            {
+                self.icons.remove(&key);
+            }
         }
         Some(page)
     }
@@ -560,7 +575,7 @@ impl GlyphAtlas {
         let page = self.pages[index].as_mut()?;
         debug_assert!(page.is_cold(self.serial));
         let icons = page.icons.len();
-        let reclaimed = page.reclaim_tiles(&mut self.entries, &mut self.icons);
+        let reclaimed = page.reclaim_tiles(index as u32, &mut self.entries, &mut self.icons);
         if page.icons.len() != icons {
             self.icon_tile_revision = self.icon_tile_revision.wrapping_add(1);
         }
@@ -568,6 +583,7 @@ impl GlyphAtlas {
             && (!page.glyphs.is_empty() || !page.icons.is_empty())
             && let Some(allocation) = page.allocate(size)
         {
+            page.speculatively_kept_serial = self.serial;
             self.reclaimed_tiles = self.reclaimed_tiles.saturating_add(reclaimed as u32);
             return Some(allocation);
         }
@@ -575,6 +591,42 @@ impl GlyphAtlas {
         let page = self.forget_page_tiles(index)?;
         page.reset();
         page.allocate(size)
+    }
+
+    fn reclaim_speculative_page(
+        &mut self,
+        size: Size,
+        kind: PageKind,
+        append_page: Option<Option<usize>>,
+    ) -> Option<(usize, u32, Slot)> {
+        for index in 0..self.pages.len() {
+            if !append_page.is_none_or(|active| active == Some(index)) {
+                continue;
+            }
+            let Some(page) = self.pages[index].as_mut() else {
+                continue;
+            };
+            if page.kind != kind || page.speculatively_kept_serial != self.serial {
+                continue;
+            }
+            let icons = page.icons.len();
+            let reclaimed = page.reclaim_speculative_tiles(
+                index as u32,
+                self.serial,
+                &mut self.entries,
+                &mut self.icons,
+            );
+            if page.icons.len() != icons {
+                self.icon_tile_revision = self.icon_tile_revision.wrapping_add(1);
+            }
+            if reclaimed != 0 {
+                self.reclaimed_tiles = self.reclaimed_tiles.saturating_add(reclaimed as u32);
+                if let Some((layer, slot)) = page.allocate(size) {
+                    return Some((index, layer, slot));
+                }
+            }
+        }
+        None
     }
 
     fn trim_page_slots(&mut self) {
@@ -676,10 +728,23 @@ impl GlyphAtlas {
         } else {
             variant
         };
-        if self.entries.insert(key, tile).is_none()
-            && let Some(Some(page)) = self.pages.get_mut(tile.page as usize)
-        {
-            page.glyphs.push(key);
+        match self.entries.insert(key, tile) {
+            None => {
+                if let Some(Some(page)) = self.pages.get_mut(tile.page as usize) {
+                    page.glyphs.push(key);
+                }
+            }
+            Some(old) if old.page != tile.page => {
+                if let Some(Some(old_page)) = self.pages.get_mut(old.page as usize)
+                    && let Some(pos) = old_page.glyphs.iter().position(|entry| entry == &key)
+                {
+                    old_page.glyphs.swap_remove(pos);
+                }
+                if let Some(Some(page)) = self.pages.get_mut(tile.page as usize) {
+                    page.glyphs.push(key);
+                }
+            }
+            Some(_) => {}
         }
         Ok(Some(tile.placed(placement)))
     }
@@ -898,8 +963,10 @@ impl GlyphAtlas {
         kind: PageKind,
     ) -> Result<Option<(usize, u32, Slot)>, RenderError> {
         let append_page = self.append_pages.map(|pages| pages[kind as usize]);
-        // Continue a run on its most recently sampled page before first-fit.
+        // Continue a run on its most recently sampled page before first-fit,
+        // while honoring the active sandbox append-page restriction.
         if let Some(index) = self.recent_pages[kind as usize]
+            && append_page.is_none_or(|active| active == Some(index))
             && let Some(page) = self.pages.get_mut(index).and_then(Option::as_mut)
             && page.kind == kind
             && let Some((layer, slot)) = page.allocate(size)
@@ -966,6 +1033,9 @@ impl GlyphAtlas {
             }
             if can_add_page {
                 break (min_extent, None);
+            }
+            if let Some(reclaimed) = self.reclaim_speculative_page(size, kind, append_page) {
+                return Ok(Some(reclaimed));
             }
             if self.evictions >= self.max_evictions {
                 break (0, grow_needed_bytes);
@@ -1479,5 +1549,191 @@ mod tests {
         cache.begin_frame(source(list.cache_key()), 0, 0);
         assert_eq!(cache.public.bounds.len(), count);
         assert!(cache.private.bounds.is_empty());
+    }
+
+    #[test]
+    fn recent_pages_honors_append_page_and_remove_page_clears_index() {
+        let (adapter, device, _) = crate::renderer::noop_device();
+        let renderer = crate::WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let mut atlas = renderer.empty_glyph_atlas();
+        atlas.set_budget(GlyphAtlasBudget {
+            max_pages: 2,
+            max_bytes: 2 * 64 * 64,
+        });
+        atlas.append_pages = Some([None; PageKind::COUNT]);
+        atlas.begin_frame();
+
+        let (p0, _, _) = atlas
+            .allocate(&device, 64, size2(32, 32), PageKind::Coverage)
+            .unwrap()
+            .unwrap();
+        assert_eq!(p0, 0);
+        let mut page1 = Page::new(64, PageKind::Coverage, 1);
+        let _ = page1.allocate(size2(16, 16));
+        atlas.pages.push(Some(page1));
+        atlas.append_pages = Some([Some(1), None, None]);
+        atlas.recent_pages[PageKind::Coverage as usize] = Some(0);
+
+        let (allocated_page, _, _) = atlas
+            .allocate(&device, 64, size2(16, 16), PageKind::Coverage)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            allocated_page, 1,
+            "recent_pages must not bypass append_pages"
+        );
+
+        atlas.recent_pages[PageKind::Coverage as usize] = Some(1);
+        atlas.remove_page(1);
+        assert_eq!(atlas.recent_pages[PageKind::Coverage as usize], None);
+    }
+
+    #[test]
+    fn reclaimed_slot_best_fit_preserves_large_slots_and_reset_shrinks_capacity() {
+        let mut page = Page::new(128, PageKind::Coverage, 1);
+        let (layer_big, slot_big) = page.allocate(size2(48, 48)).unwrap();
+        let (layer_small, slot_small) = page.allocate(size2(12, 12)).unwrap();
+        let mut entries = FxHashMap::default();
+        let mut icons = FxHashMap::default();
+        let make_variant = |glyph_id: u16| Variant {
+            font_scope: FontScope::new(1, 0),
+            raster: GlyphVariant {
+                glyph: GlyphKey {
+                    glyph_id,
+                    size_px_q4: 16 * 16,
+                    ..Default::default()
+                },
+                stroke_q4: 0,
+                subpixel_x: 0,
+                hint_mode: false,
+            },
+            distance: false,
+        };
+        let v_big = make_variant(1);
+        let v_small = make_variant(2);
+        let tile = |layer, slot| Tile {
+            page: 0,
+            array_layer: layer,
+            mask: GlyphMaskMeta::new(GlyphMaskKind::MonochromeText, u16::MAX, false),
+            texels: [0, 0],
+            bounds: Rect::new(0.0, 0.0, 1.0, 1.0),
+            hint_independent: true,
+            slot,
+            used: 1,
+            reused: false,
+        };
+        entries.insert(v_big, tile(layer_big, slot_big));
+        entries.insert(v_small, tile(layer_small, slot_small));
+        page.glyphs.extend([v_big, v_small]);
+        page.last_collection = 2;
+        assert_eq!(page.reclaim_tiles(0, &mut entries, &mut icons), 2);
+
+        // A tiny 8x8 glyph should take the tight 12x12 reclaimed slot, NOT the 48x48 one.
+        let (_, picked_tiny) = page.allocate(size2(8, 8)).unwrap();
+        assert_eq!(picked_tiny.origin, slot_small.origin);
+
+        // Another tiny 8x8 glyph should allocate fresh space rather than consuming the 48x48 slot.
+        let (_, picked_fresh) = page.allocate(size2(8, 8)).unwrap();
+        assert_ne!(picked_fresh.origin, slot_big.origin);
+
+        // The 48x48 glyph then reuses the preserved 48x48 slot directly.
+        let (_, picked_big) = page.allocate(size2(48, 48)).unwrap();
+        assert_eq!(picked_big.origin, slot_big.origin);
+
+        // ADR-0023 shrink-back on reset after an oversized free-slot burst.
+        for i in 0..512_u16 {
+            let v = make_variant(10 + i);
+            let s = Slot {
+                origin: [0, 0],
+                capacity: [4, 4],
+            };
+            entries.insert(v, tile(0, s));
+            page.glyphs.push(v);
+        }
+        assert_eq!(page.reclaim_tiles(0, &mut entries, &mut icons), 512);
+        page.reset();
+        assert!(page.speculatively_kept_serial == 0);
+    }
+
+    #[test]
+    fn speculative_reclamation_recovers_prior_hot_tiles_on_same_frame() {
+        let (adapter, device, _) = crate::renderer::noop_device();
+        let renderer = crate::WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let mut atlas = renderer.empty_glyph_atlas();
+        atlas.set_budget(GlyphAtlasBudget {
+            max_pages: 1,
+            max_bytes: 64 * 64,
+        });
+
+        let mut page = Page::new(64, PageKind::Coverage, 1);
+        let (l_hot, s_hot) = page.allocate(size2(32, 64)).unwrap();
+        let (l_cold, s_cold) = page.allocate(size2(32, 64)).unwrap();
+        let make_variant = |glyph_id: u16| Variant {
+            font_scope: FontScope::new(1, 0),
+            raster: GlyphVariant {
+                glyph: GlyphKey {
+                    glyph_id,
+                    size_px_q4: 32 * 16,
+                    ..Default::default()
+                },
+                stroke_q4: 0,
+                subpixel_x: 0,
+                hint_mode: false,
+            },
+            distance: false,
+        };
+        let v_hot = make_variant(1);
+        let v_cold = make_variant(2);
+        atlas.entries.insert(
+            v_hot,
+            Tile {
+                page: 0,
+                array_layer: l_hot,
+                mask: GlyphMaskMeta::new(GlyphMaskKind::MonochromeText, u16::MAX, false),
+                texels: [0, 0],
+                bounds: Rect::new(0.0, 0.0, 30.0, 62.0),
+                hint_independent: true,
+                slot: s_hot,
+                used: 2,
+                reused: true,
+            },
+        );
+        atlas.entries.insert(
+            v_cold,
+            Tile {
+                page: 0,
+                array_layer: l_cold,
+                mask: GlyphMaskMeta::new(GlyphMaskKind::MonochromeText, u16::MAX, false),
+                texels: [0, 0],
+                bounds: Rect::new(0.0, 0.0, 30.0, 62.0),
+                hint_independent: true,
+                slot: s_cold,
+                used: 1,
+                reused: false,
+            },
+        );
+        page.glyphs.extend([v_hot, v_cold]);
+        page.used = 2;
+        page.last_collection = 2;
+        atlas.serial = 2;
+        atlas.pages.push(Some(page));
+
+        // Frame 3: first glyph partially recycles v_cold and marks page used = serial 3.
+        atlas.begin_frame();
+        let (p_first, _, slot_first) = atlas
+            .allocate(&device, 64, size2(32, 64), PageKind::Coverage)
+            .unwrap()
+            .unwrap();
+        assert_eq!((p_first, slot_first.origin), (0, s_cold.origin));
+        assert!(atlas.entries.contains_key(&v_hot));
+        let _ = atlas.pages[0].as_mut().unwrap().touch(atlas.serial);
+
+        // Second glyph in the SAME frame still fits by reclaiming the unused speculative v_hot.
+        let (p_second, _, slot_second) = atlas
+            .allocate(&device, 64, size2(32, 64), PageKind::Coverage)
+            .unwrap()
+            .unwrap();
+        assert_eq!((p_second, slot_second.origin), (0, s_hot.origin));
+        assert!(!atlas.entries.contains_key(&v_hot));
     }
 }

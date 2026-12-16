@@ -11,7 +11,7 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 
 [[profile.default.overrides]]
 filter = """
-    binary(=pixel_tests) | binary(=vello_layer) | binary(=wave5c_upload_scroll)
+    binary(=pixel_tests) | binary(=pixel_goldens) | binary(=vello_layer) | binary(=wave5c_upload_scroll)
     | (package(=fret-host) & binary(=engine_embedding_contract))
     | binary(=wave6_plan15a) | binary(=wave6_multisurface)
     | (package(=fret-wgpu) & binary(=headless) & test(=offscreen_ui_matches_golden))
@@ -29,7 +29,7 @@ threads-required = 4
 [profile.fast]
 inherits = "default"
 default-filter = """
-    not (binary(=pixel_tests) | binary(=vello_layer) | binary(=wave5c_upload_scroll)
+    not (binary(=pixel_tests) | binary(=pixel_goldens) | binary(=vello_layer) | binary(=wave5c_upload_scroll)
     | (package(=fret-host) & binary(=engine_embedding_contract))
     | binary(=wave6_plan15a) | binary(=wave6_multisurface)
     | (package(=fret-wgpu) & binary(=headless) & test(=offscreen_ui_matches_golden))
@@ -59,7 +59,7 @@ inherits = "ci"
 
 [[profile.ci-sw-gpu.overrides]]
 filter = """
-    binary(=pixel_tests) | binary(=vello_layer) | binary(=wave5c_upload_scroll)
+    binary(=pixel_tests) | binary(=pixel_goldens) | binary(=vello_layer) | binary(=wave5c_upload_scroll)
     | (package(=fret-host) & binary(=engine_embedding_contract))
     | binary(=wave6_plan15a) | binary(=wave6_multisurface)
     | (package(=fret-wgpu) & binary(=headless) & test(=offscreen_ui_matches_golden))

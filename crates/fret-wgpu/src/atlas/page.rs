@@ -55,6 +55,9 @@ pub(super) struct Page {
     free: Vec<(u32, Slot)>,
     // Whole-prepare hits refresh page LRU without walking the tile table.
     pub last_collection: u64,
+    // Set to the current frame serial when a cold, upload-free page was partially
+    // recycled so remaining prior-frame tiles can be reclaimed later that frame.
+    pub speculatively_kept_serial: u64,
     pub extent: u32,
     pub kind: PageKind,
     pub pin: Arc<PageLease>,
@@ -129,6 +132,7 @@ impl Page {
             icons: Vec::new(),
             free: Vec::new(),
             last_collection: 0,
+            speculatively_kept_serial: 0,
             backing: None,
             extent,
             kind,
@@ -208,6 +212,7 @@ impl Page {
 
     pub fn reclaim_tiles(
         &mut self,
+        page_index: u32,
         entries: &mut rustc_hash::FxHashMap<Variant, Tile>,
         icons: &mut rustc_hash::FxHashMap<IconVariant, Tile>,
     ) -> usize {
@@ -216,25 +221,61 @@ impl Page {
         if !self.uploads.regions.is_empty() {
             return 0;
         }
+        let last_collection = self.last_collection;
+        self.reclaim_matching(page_index, entries, icons, |tile| tile.hot(last_collection))
+    }
+
+    /// Reclaims any remaining prior-frame tiles from a page that was partially recycled
+    /// earlier in `serial` (so it held no external pin and had no pending uploads).
+    pub fn reclaim_speculative_tiles(
+        &mut self,
+        page_index: u32,
+        serial: u64,
+        entries: &mut rustc_hash::FxHashMap<Variant, Tile>,
+        icons: &mut rustc_hash::FxHashMap<IconVariant, Tile>,
+    ) -> usize {
+        if self.speculatively_kept_serial != serial {
+            return 0;
+        }
+        self.speculatively_kept_serial = 0;
+        self.reclaim_matching(page_index, entries, icons, |tile| tile.used == serial)
+    }
+
+    fn reclaim_matching(
+        &mut self,
+        page_index: u32,
+        entries: &mut rustc_hash::FxHashMap<Variant, Tile>,
+        icons: &mut rustc_hash::FxHashMap<IconVariant, Tile>,
+        should_keep: impl Fn(Tile) -> bool,
+    ) -> usize {
         let before = self.free.len();
-        let mut keep = |tile: Tile| {
-            if tile.hot(self.last_collection) {
+        self.glyphs.retain(|key| {
+            let Some(&tile) = entries.get(key) else {
+                return false;
+            };
+            debug_assert_eq!(tile.page, page_index);
+            if tile.page != page_index {
+                return false;
+            }
+            if should_keep(tile) {
                 return true;
             }
             self.free.push((tile.array_layer, tile.slot));
-            false
-        };
-        self.glyphs.retain(|key| {
-            if keep(entries[key]) {
-                return true;
-            }
             entries.remove(key);
             false
         });
         self.icons.retain(|key| {
-            if keep(icons[key]) {
+            let Some(&tile) = icons.get(key) else {
+                return false;
+            };
+            debug_assert_eq!(tile.page, page_index);
+            if tile.page != page_index {
+                return false;
+            }
+            if should_keep(tile) {
                 return true;
             }
+            self.free.push((tile.array_layer, tile.slot));
             icons.remove(key);
             false
         });
@@ -242,10 +283,31 @@ impl Page {
     }
 
     pub fn allocate(&mut self, size: Size) -> Option<(u32, Slot)> {
-        if let Some(index) = self.free.iter().rposition(|(_, slot)| slot.fits(size)) {
+        let req_area = u64::from(size.width.max(0) as u32) * u64::from(size.height.max(0) as u32);
+        let best = self
+            .free
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, slot))| slot.fits(size))
+            .min_by_key(|(_, (_, slot))| {
+                let cap_area = u64::from(slot.capacity[0]) * u64::from(slot.capacity[1]);
+                cap_area.saturating_sub(req_area)
+            })
+            .map(|(index, (_, slot))| {
+                let cap_area = u64::from(slot.capacity[0]) * u64::from(slot.capacity[1]);
+                (index, cap_area)
+            });
+        // Reuse tightly matching reclaimed slots first; keep oversized slots intact
+        // while fresh allocator space remains so tiny glyphs cannot starve large ones.
+        if let Some((index, cap_area)) = best
+            && cap_area <= req_area.saturating_mul(4).max(64)
+        {
             return Some(self.free.swap_remove(index));
         }
-        Self::allocate_in(&mut self.allocators, size)
+        if let Some(fresh) = Self::allocate_in(&mut self.allocators, size) {
+            return Some(fresh);
+        }
+        best.map(|(index, _)| self.free.swap_remove(index))
     }
 
     fn allocate_in(allocators: &mut [BucketedAtlasAllocator], size: Size) -> Option<(u32, Slot)> {
@@ -315,6 +377,10 @@ impl Page {
     pub fn reset(&mut self) {
         self.pin.reuse();
         self.free.clear();
+        if self.free.capacity() > 256 {
+            self.free.shrink_to(256);
+        }
+        self.speculatively_kept_serial = 0;
         self.allocators
             .iter_mut()
             .for_each(BucketedAtlasAllocator::clear);
