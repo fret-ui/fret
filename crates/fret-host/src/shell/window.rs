@@ -300,26 +300,7 @@ impl NativeWindow {
         dt: f32,
         mapping: SurfaceMapping,
     ) -> SurfaceFrameInput {
-        let scale = mapping.scale();
-        let size = [
-            pane.layout_bounds.width * scale,
-            pane.layout_bounds.height * scale,
-        ];
-        let local = SurfaceMapping::new(
-            size,
-            fret_render::Rect::new(0.0, 0.0, size[0], size[1]),
-            mapping.dpi(),
-            scale,
-            [0.0; 4],
-        );
-        let mut input = pane
-            .frame_input(
-                ui.root,
-                local.render_surface(),
-                dt,
-                ui.next_native_frame_epoch(),
-            )
-            .with_mapping(local);
+        let mut input = pane_frame_input(pane, ui, dt, mapping);
         if let Some(environment) = self.applied_environment(ui) {
             input.viewport.root_font_size = environment.root_font_size;
         }
@@ -785,3 +766,30 @@ pub(super) fn live_window(windows: &mut Windows, id: HostWindowId) -> Option<&mu
 
 #[cfg(all(test, feature = "backend-wgpu"))]
 mod pacing_tests;
+
+pub(super) fn pane_frame_input(
+    pane: fret_dockspace::PanePlacement,
+    ui: &HostedSurface,
+    dt: f32,
+    mapping: SurfaceMapping,
+) -> SurfaceFrameInput {
+    let scale = mapping.scale();
+    let size = [
+        pane.layout_bounds.width * scale,
+        pane.layout_bounds.height * scale,
+    ];
+    let local = SurfaceMapping::new(
+        size,
+        fret_render::Rect::new(0.0, 0.0, size[0], size[1]),
+        mapping.dpi(),
+        scale,
+        [0.0; 4],
+    );
+    pane.frame_input(
+        ui.root,
+        local.render_surface(),
+        dt,
+        ui.next_native_frame_epoch(),
+    )
+    .with_mapping(local)
+}

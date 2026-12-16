@@ -248,8 +248,7 @@ impl HostSession {
         let frame = dock.presented.as_ref()?;
         frame
             .surface
-            .panes()
-            .iter()
+            .all_panes()
             .filter(|pane| dock.is_primary_item(pane.item))
             .filter_map(|pane| {
                 let surface = dock.surface(pane.item);
@@ -372,7 +371,7 @@ impl HostSession {
                     || id == HostWindowId::PRIMARY
                         && self.dock.as_ref().is_some_and(|dock| {
                             dock.presented.as_ref().is_some_and(|frame| {
-                                frame.surface.panes().iter().any(|pane| {
+                                frame.surface.all_panes().any(|pane| {
                                     dock.is_primary_item(pane.item)
                                         && has_modal(dock.surface(pane.item))
                                 })
@@ -833,6 +832,13 @@ impl<A: HostApp> Driver<A> {
                     window_attributes(&config),
                     WindowOptions::from(&config),
                 )?;
+            }
+            SetWindowChromeSlots(config) => {
+                let removed = host.chrome_replacements(config)?;
+                for surface in removed {
+                    self.cancel_pane_captures(event_loop, surface);
+                }
+                self.session.set_window_chrome_slots(config)?;
             }
             FloatPane(surface) => {
                 host.check_pane_transfer(surface)?;

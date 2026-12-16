@@ -1049,194 +1049,6 @@ impl Checker<'_> {
                         self.body(site, &mut env.clone(), when.syntax());
                     }
                 }
-                K::Property => {
-                    if let Some(prop) = ast::Property::cast(item)
-                        && let (Some(n), Some(value)) = (prop.key(), prop.value())
-                    {
-                        let n = key(&n);
-                        let properties = env.node_properties.unwrap_or(NodeProperties::STYLES);
-                        if !self.validate_property(site, prop.syntax(), properties, &n) {
-                            continue;
-                        }
-                        let native = properties
-                            .controller
-                            .and_then(|control| control.property(&n));
-                        let secret_sink_ty = env.secret_sink_node.and_then(|node_name| {
-                            match (node_name, n.as_str()) {
-                                ("text", "text" | "value" | "content") => Some(TY_STRING_ID),
-                                ("rich_text", "rich_text" | "text" | "value" | "content") => {
-                                    Some(TY_RICH_TEXT_ID)
-                                }
-                                ("text_input" | "text_area", "value" | "text") => {
-                                    Some(TY_STRING_ID)
-                                }
-                                _ => None,
-                            }
-                        });
-                        let value = if let Some(sink_ty) = secret_sink_ty {
-                            let expected =
-                                matches!(&value, ast::Expr::Literal(_)).then_some(sink_ty);
-                            self.property(site, env, &n, value, expected, false)
-                                .filter(|value| {
-                                    let inner = self
-                                        .checked
-                                        .types
-                                        .secret_inner(value.ty)
-                                        .unwrap_or(value.ty);
-                                    if self.is_any_nullable(value.ty)
-                                        || inner != sink_ty
-                                            && !(sink_ty == TY_RICH_TEXT_ID
-                                                && inner == TY_STRING_ID)
-                                    {
-                                        self.error(
-                                            site,
-                                            prop.syntax(),
-                                            "E205",
-                                            "text content has an incompatible or nullable type",
-                                        );
-                                        false
-                                    } else {
-                                        true
-                                    }
-                                })
-                        } else if let Some(property) =
-                            properties.catalog_property(self.catalogs, &n)
-                        {
-                            self.catalog_property(
-                                site,
-                                env,
-                                property,
-                                catalog::PropertyInput::Fixed(value),
-                            )
-                            .filter(|value| self.public(site, prop.syntax(), value, &n, true))
-                        } else if properties.accepts(self.catalogs, &n) {
-                            if let Some(native) =
-                                native.filter(|p| !matches!(p, NativeProperty::Style))
-                            {
-                                self.expr(site, env, value, native.hint()).filter(|value| {
-                                    self.validate_native_property(
-                                        site,
-                                        prop.syntax(),
-                                        &n,
-                                        native,
-                                        value,
-                                    ) && self.public(site, prop.syntax(), value, &n, true)
-                                })
-                            } else {
-                                let expected = if matches!(n.as_str(), "cols" | "rows") {
-                                    self.track_list_ty(site, prop.syntax())
-                                } else {
-                                    None
-                                };
-                                self.property(site, env, &n, value, expected, true)
-                            }
-                        } else {
-                            self.expr(site, env, value, None)
-                                .filter(|value| self.public(site, prop.syntax(), value, &n, true))
-                        };
-                        if let Some(value) = value {
-                            let canonical = properties
-                                .catalog_property(self.catalogs, &n)
-                                .map_or(n, |(_, property)| {
-                                    crate::catalog::source_key(&property.key)
-                                });
-                            self.emit_style_value(site, prop.syntax(), &canonical, value);
-                        }
-                    }
-                }
-                K::Directive | K::DirectiveAttachment => {
-                    if let Some(directive) = ast::DirectiveAttachment::cast(item.clone())
-                        .or_else(|| ast::Directive::cast(item).and_then(|d| d.attachment()))
-                    {
-                        self.directive(site, env, &directive);
-                    }
-                }
-                K::ContextEntry => {
-                    if let Some(entry) = ast::ContextEntry::cast(item)
-                        && let Some(name) = entry.key()
-                        && let Some(value) = entry
-                            .value()
-                            .and_then(|expr| self.expr(site, env, expr, None))
-                        && self.public(site, entry.syntax(), &value, "command context", false)
-                    {
-                        self.emit_value(
-                            site,
-                            entry.syntax(),
-                            &format!("@command_context:{}", key(&name)),
-                            value,
-                            None,
-                        );
-                    }
-                }
-                K::ContextMask => {
-                    if let Some(entry) = ast::ContextMask::cast(item)
-                        && let Some(name) = entry.key()
-                    {
-                        self.emit_value(
-                            site,
-                            entry.syntax(),
-                            &format!("@command_mask:{}", key(&name)),
-                            constant(TY_BOOL_ID, 1),
-                            None,
-                        );
-                    }
-                }
-                K::Consume => {
-                    if let Some(consume) = ast::Consume::cast(item) {
-                        self.consume(site, env, &consume);
-                    }
-                }
-                K::Provide => {
-                    if let Some(provide) = ast::Provide::cast(item) {
-                        self.provide(site, env, &provide);
-                    }
-                }
-                K::EmitOp => {
-                    if let Some(emit) = ast::EmitOp::cast(item) {
-                        self.emit_action(site, env, &emit);
-                    }
-                }
-                K::SetOp => {
-                    if let Some(set) = ast::SetOp::cast(item)
-                        && let Some(target) = set.target()
-                        && let Some(place) = self.place(site, env, &target)
-                        && let Some(value) = set
-                            .value()
-                            .and_then(|e| self.expr(site, env, e, Some(place.ty)))
-                    {
-                        if env.edit_handler.is_previous(&value, None) {
-                            self.stale_change_prop(site, set.syntax());
-                        }
-                        self.emit_value(site, target.syntax(), "place", place, None);
-                        self.emit_value(site, set.syntax(), "set", value, None);
-                    }
-                }
-                K::Choreo => {
-                    self.choreography(site, env, item);
-                }
-                K::MotionCue => {
-                    if let Some(cue) = ast::MotionCue::cast(item) {
-                        for (i, argument) in cue.arguments().enumerate() {
-                            if let Some(value) = argument.value().and_then(|e| {
-                                self.property(
-                                    site,
-                                    env,
-                                    "cue",
-                                    e,
-                                    (i == 0).then_some(TY_ASSET_CUE_ID),
-                                    true,
-                                )
-                            }) {
-                                self.emit_value(site, argument.syntax(), "cue", value, None);
-                            }
-                        }
-                        if let Some(value) = cue.offset().and_then(|e| {
-                            self.property(site, env, "delay", e, Some(TY_DURATION_ID), true)
-                        }) {
-                            self.emit_value(site, cue.syntax(), "delay", value, None);
-                        }
-                    }
-                }
                 K::Track => {
                     if let Some(frames) =
                         ast::Track::cast(item.clone()).and_then(|track| track.frames())
@@ -1246,52 +1058,6 @@ impl Checker<'_> {
                         self.reference_origin(site, symbol.module, &symbol.node);
                     }
                     self.body(site, &mut env.clone(), &item);
-                }
-                K::TrackOffset => {
-                    if let Some(value) = ast::TrackOffset::cast(item.clone()).and_then(|offset| {
-                        self.property(
-                            site,
-                            env,
-                            "delay",
-                            offset.value()?,
-                            Some(TY_DURATION_ID),
-                            true,
-                        )
-                    }) {
-                        self.emit_value(site, &item, "delay", value, None);
-                    }
-                }
-                K::Handoff => {
-                    if let Some(handoff) = ast::Handoff::cast(item.clone()).and_then(|h| h.value())
-                        && let Some(member) = handoff.member()
-                    {
-                        match member.text() {
-                            "immediate" | "wait_exit" if handoff.arguments().next().is_none() => (),
-                            "overlap" if handoff.arguments().count() == 1 => {
-                                if let Some(value) = handoff.arguments().next().and_then(|arg| {
-                                    self.property(
-                                        site,
-                                        env,
-                                        "delay",
-                                        arg.value()?,
-                                        Some(TY_DURATION_ID),
-                                        true,
-                                    )
-                                }) {
-                                    self.emit_value(site, &item, "overlap", value, None);
-                                }
-                            }
-                            _ => self.error(site, &item, "E205", "invalid choreography handoff"),
-                        }
-                    }
-                }
-                K::TrackField => {
-                    if let Some(field) = ast::TrackField::cast(item)
-                        && let (Some(k), Some(v)) = (field.key(), field.value())
-                        && let Some(value) = self.property(site, env, k.text(), v, None, true)
-                    {
-                        self.emit_value(site, field.syntax(), k.text(), value, None);
-                    }
                 }
                 K::On => {
                     if let Some(on) = ast::On::cast(item) {
@@ -1326,8 +1092,242 @@ impl Checker<'_> {
                 | K::Edge
                 | K::MotionTarget
                 | K::CommandContext => self.body(site, &mut env.clone(), &item),
-                _ => {}
+                _ => self.check_body_statement(site, env, item),
             }
+        }
+    }
+
+    // Keep expression and property temporaries out of the recursive block visitor.
+    fn check_body_statement(&mut self, site: Site, env: &mut Env, item: SyntaxNode) {
+        match item.kind() {
+            K::Property => {
+                if let Some(prop) = ast::Property::cast(item)
+                    && let (Some(n), Some(value)) = (prop.key(), prop.value())
+                {
+                    let n = key(&n);
+                    let properties = env.node_properties.unwrap_or(NodeProperties::STYLES);
+                    if !self.validate_property(site, prop.syntax(), properties, &n) {
+                        return;
+                    }
+                    let native = properties
+                        .controller
+                        .and_then(|control| control.property(&n));
+                    let secret_sink_ty =
+                        env.secret_sink_node
+                            .and_then(|node_name| match (node_name, n.as_str()) {
+                                ("text", "text" | "value" | "content") => Some(TY_STRING_ID),
+                                ("rich_text", "rich_text" | "text" | "value" | "content") => {
+                                    Some(TY_RICH_TEXT_ID)
+                                }
+                                ("text_input" | "text_area", "value" | "text") => {
+                                    Some(TY_STRING_ID)
+                                }
+                                _ => None,
+                            });
+                    let value = if let Some(sink_ty) = secret_sink_ty {
+                        let expected = matches!(&value, ast::Expr::Literal(_)).then_some(sink_ty);
+                        self.property(site, env, &n, value, expected, false)
+                            .filter(|value| {
+                                let inner = self
+                                    .checked
+                                    .types
+                                    .secret_inner(value.ty)
+                                    .unwrap_or(value.ty);
+                                if self.is_any_nullable(value.ty)
+                                    || inner != sink_ty
+                                        && !(sink_ty == TY_RICH_TEXT_ID && inner == TY_STRING_ID)
+                                {
+                                    self.error(
+                                        site,
+                                        prop.syntax(),
+                                        "E205",
+                                        "text content has an incompatible or nullable type",
+                                    );
+                                    false
+                                } else {
+                                    true
+                                }
+                            })
+                    } else if let Some(property) = properties.catalog_property(self.catalogs, &n) {
+                        self.catalog_property(
+                            site,
+                            env,
+                            property,
+                            catalog::PropertyInput::Fixed(value),
+                        )
+                        .filter(|value| self.public(site, prop.syntax(), value, &n, true))
+                    } else if properties.accepts(self.catalogs, &n) {
+                        if let Some(native) = native.filter(|p| !matches!(p, NativeProperty::Style))
+                        {
+                            self.expr(site, env, value, native.hint()).filter(|value| {
+                                self.validate_native_property(
+                                    site,
+                                    prop.syntax(),
+                                    &n,
+                                    native,
+                                    value,
+                                ) && self.public(site, prop.syntax(), value, &n, true)
+                            })
+                        } else {
+                            let expected = if matches!(n.as_str(), "cols" | "rows") {
+                                self.track_list_ty(site, prop.syntax())
+                            } else {
+                                None
+                            };
+                            self.property(site, env, &n, value, expected, true)
+                        }
+                    } else {
+                        self.expr(site, env, value, None)
+                            .filter(|value| self.public(site, prop.syntax(), value, &n, true))
+                    };
+                    if let Some(value) = value {
+                        let canonical = properties
+                            .catalog_property(self.catalogs, &n)
+                            .map_or(n, |(_, property)| crate::catalog::source_key(&property.key));
+                        self.emit_style_value(site, prop.syntax(), &canonical, value);
+                    }
+                }
+            }
+            K::Directive | K::DirectiveAttachment => {
+                if let Some(directive) = ast::DirectiveAttachment::cast(item.clone())
+                    .or_else(|| ast::Directive::cast(item).and_then(|d| d.attachment()))
+                {
+                    self.directive(site, env, &directive);
+                }
+            }
+            K::ContextEntry => {
+                if let Some(entry) = ast::ContextEntry::cast(item)
+                    && let Some(name) = entry.key()
+                    && let Some(value) = entry
+                        .value()
+                        .and_then(|expr| self.expr(site, env, expr, None))
+                    && self.public(site, entry.syntax(), &value, "command context", false)
+                {
+                    self.emit_value(
+                        site,
+                        entry.syntax(),
+                        &format!("@command_context:{}", key(&name)),
+                        value,
+                        None,
+                    );
+                }
+            }
+            K::ContextMask => {
+                if let Some(entry) = ast::ContextMask::cast(item)
+                    && let Some(name) = entry.key()
+                {
+                    self.emit_value(
+                        site,
+                        entry.syntax(),
+                        &format!("@command_mask:{}", key(&name)),
+                        constant(TY_BOOL_ID, 1),
+                        None,
+                    );
+                }
+            }
+            K::Consume => {
+                if let Some(consume) = ast::Consume::cast(item) {
+                    self.consume(site, env, &consume);
+                }
+            }
+            K::Provide => {
+                if let Some(provide) = ast::Provide::cast(item) {
+                    self.provide(site, env, &provide);
+                }
+            }
+            K::EmitOp => {
+                if let Some(emit) = ast::EmitOp::cast(item) {
+                    self.emit_action(site, env, &emit);
+                }
+            }
+            K::SetOp => {
+                if let Some(set) = ast::SetOp::cast(item)
+                    && let Some(target) = set.target()
+                    && let Some(place) = self.place(site, env, &target)
+                    && let Some(value) = set
+                        .value()
+                        .and_then(|e| self.expr(site, env, e, Some(place.ty)))
+                {
+                    if env.edit_handler.is_previous(&value, None) {
+                        self.stale_change_prop(site, set.syntax());
+                    }
+                    self.emit_value(site, target.syntax(), "place", place, None);
+                    self.emit_value(site, set.syntax(), "set", value, None);
+                }
+            }
+            K::Choreo => {
+                self.choreography(site, env, item);
+            }
+            K::MotionCue => {
+                if let Some(cue) = ast::MotionCue::cast(item) {
+                    for (i, argument) in cue.arguments().enumerate() {
+                        if let Some(value) = argument.value().and_then(|e| {
+                            self.property(
+                                site,
+                                env,
+                                "cue",
+                                e,
+                                (i == 0).then_some(TY_ASSET_CUE_ID),
+                                true,
+                            )
+                        }) {
+                            self.emit_value(site, argument.syntax(), "cue", value, None);
+                        }
+                    }
+                    if let Some(value) = cue.offset().and_then(|e| {
+                        self.property(site, env, "delay", e, Some(TY_DURATION_ID), true)
+                    }) {
+                        self.emit_value(site, cue.syntax(), "delay", value, None);
+                    }
+                }
+            }
+            K::TrackOffset => {
+                if let Some(value) = ast::TrackOffset::cast(item.clone()).and_then(|offset| {
+                    self.property(
+                        site,
+                        env,
+                        "delay",
+                        offset.value()?,
+                        Some(TY_DURATION_ID),
+                        true,
+                    )
+                }) {
+                    self.emit_value(site, &item, "delay", value, None);
+                }
+            }
+            K::Handoff => {
+                if let Some(handoff) = ast::Handoff::cast(item.clone()).and_then(|h| h.value())
+                    && let Some(member) = handoff.member()
+                {
+                    match member.text() {
+                        "immediate" | "wait_exit" if handoff.arguments().next().is_none() => (),
+                        "overlap" if handoff.arguments().count() == 1 => {
+                            if let Some(value) = handoff.arguments().next().and_then(|arg| {
+                                self.property(
+                                    site,
+                                    env,
+                                    "delay",
+                                    arg.value()?,
+                                    Some(TY_DURATION_ID),
+                                    true,
+                                )
+                            }) {
+                                self.emit_value(site, &item, "overlap", value, None);
+                            }
+                        }
+                        _ => self.error(site, &item, "E205", "invalid choreography handoff"),
+                    }
+                }
+            }
+            K::TrackField => {
+                if let Some(field) = ast::TrackField::cast(item)
+                    && let (Some(k), Some(v)) = (field.key(), field.value())
+                    && let Some(value) = self.property(site, env, k.text(), v, None, true)
+                {
+                    self.emit_value(site, field.syntax(), k.text(), value, None);
+                }
+            }
+            _ => {}
         }
     }
 

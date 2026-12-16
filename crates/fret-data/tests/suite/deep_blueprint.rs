@@ -116,3 +116,89 @@ fn deep_blocks_mount_reload_and_rollback_on_a_one_mib_stack() {
         .join()
         .unwrap();
 }
+
+#[cfg(feature = "hot-reload")]
+#[test]
+fn max_depth_compile_mount_reload_rollback_drop_on_one_mib() {
+    use fret_core::UiTree;
+    use fret_data::{
+        DataStore, parse_blueprint,
+        patch::{MountOptions, patch_blueprint},
+    };
+
+    fn run() {
+        const DEPTH: usize = 60;
+        let source = |text: &str| {
+            format!(
+                "@fret(1)\nexport component Main() {{ {} text &leaf(\"{text}\", key: \"leaf\")\n{} }}",
+                "col {\n".repeat(DEPTH),
+                "}\n".repeat(DEPTH),
+            )
+        };
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let program = parse_blueprint(&source("old"))
+            .unwrap()
+            .compile(&[])
+            .unwrap();
+        let mut mount = program
+            .mount(
+                &mut tree,
+                &mut store,
+                "Main",
+                MountOptions {
+                    track_changes: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let leaf = mount.named_node("leaf").unwrap();
+        patch_blueprint(
+            &mut tree,
+            &mut store,
+            &mut mount,
+            parse_blueprint(&source("new")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(mount.named_node("leaf"), Some(leaf));
+        assert_eq!(tree.text_content(leaf).unwrap().as_str(), "new");
+
+        let rows = store.path("rows");
+        assert!(store.set(rows, vec![1_i64.into(), 2_i64.into()].into()));
+        let rejected = source("rejected")
+            .replacen("@fret(1)", "@fret(1)\nextern readonly rows: List<Int>", 1)
+            .replacen(
+                "col {\n",
+                "col {\nfor group in [0] key group {\n\
+                    for item in rows key item @bounded(max: 1) { text(f\"{item}\") }\n}\n",
+                1,
+            );
+        let count = tree.len();
+        let error = patch_blueprint(
+            &mut tree,
+            &mut store,
+            &mut mount,
+            parse_blueprint(&rejected).unwrap(),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("loop exceeds its @bounded maximum"),
+            "{error}"
+        );
+        assert_eq!(tree.len(), count);
+        assert_eq!(mount.named_node("leaf"), Some(leaf));
+        assert_eq!(tree.text_content(leaf).unwrap().as_str(), "new");
+        assert!(mount.take_delta(&mut store).spawned.contains(&leaf));
+        assert!(mount.unmount(&mut tree, &mut store).removed.contains(&leaf));
+        drop((mount, program, tree, store));
+    }
+
+    std::thread::Builder::new()
+        .stack_size(1024 * 1024)
+        .spawn(run)
+        .unwrap()
+        .join()
+        .unwrap();
+}

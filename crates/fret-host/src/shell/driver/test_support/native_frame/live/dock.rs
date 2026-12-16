@@ -411,3 +411,74 @@ pub(super) fn docked_middle_drag_keeps_its_pane_through_an_interleaved_primary_c
         *surface == SIBLING && matches!(event, InputEvent::PointerMove { .. })
     }));
 }
+
+pub(super) fn window_chrome_routes_input(events: &dyn ActiveEventLoop, proxy: &HostEventProxy) {
+    use crate::WindowChromeSlots;
+    use winit::event::{MouseScrollDelta, ScrollSource, TouchPhase};
+
+    let mut session = Driver::<App>::native_test_session(button());
+    for id in [SIBLING, UTILITY] {
+        assert!(session.add_tab(id, button(), KeepLifecycle::Keep));
+    }
+    session
+        .set_dockspace(DockLayout::single(DockNode::tabs([ItemId::try_new(
+            SURFACE.0,
+        )
+        .unwrap()])))
+        .unwrap();
+    session
+        .set_window_chrome_slots(
+            WindowChromeSlots::default()
+                .with_top(SIBLING, 48.)
+                .with_bottom(UTILITY, 36.),
+        )
+        .unwrap();
+    let mut driver = Driver::open_native_test_window(session, App::default(), events, proxy);
+    access_event(
+        &mut driver,
+        events,
+        accesskit_xplat::WindowEvent::InitialTreeRequested,
+    );
+    driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
+    driver.native_test_event(events, PRIMARY, WindowEvent::Focused(true));
+    for id in [SIBLING, SURFACE, UTILITY] {
+        let dock = driver.session.dock.as_ref().unwrap();
+        let rect = dock.placement(id).unwrap().layout_bounds;
+        let local = [16., 12.];
+        driver.app.input.clear();
+        driver.native_test_move(events, [rect.x + local[0], rect.y + local[1]]);
+        assert!(driver.app.input.iter().any(|(target, event)| *target == id
+            && matches!(event, InputEvent::PointerMove { point, .. } if *point == local)));
+        driver.native_test_event(
+            events,
+            PRIMARY,
+            WindowEvent::MouseWheel {
+                device_id: None,
+                delta: MouseScrollDelta::LineDelta(0., -1.),
+                phase: TouchPhase::Moved,
+                source: ScrollSource::Wheel,
+            },
+        );
+        assert!(driver.app.input.iter().any(|(target, event)| *target == id
+            && matches!(event, InputEvent::Wheel { point, .. } if *point == local)));
+        driver.native_test_button(events, ElementState::Pressed);
+        driver.native_test_button(events, ElementState::Released);
+        assert_eq!(driver.app.presses.last(), Some(&(id, local)));
+        assert_eq!(driver.app.clicks.last(), Some(&id));
+        assert_eq!(driver.session.windows[&PRIMARY].active, Some(id));
+        press_native_key(
+            &mut driver,
+            events,
+            Key::Character("x".into()),
+            Modifiers::default(),
+        );
+        assert!(driver.app.input.iter().any(|(target, event)| *target == id
+            && matches!(event, InputEvent::KeyDown { stroke, .. } if matches!(&stroke.key, KeyCode::Character(key) if key == "x"))));
+    }
+    driver.native_test_command(
+        events,
+        HostCommand::SetWindowChromeSlots(WindowChromeSlots::default()),
+    );
+    driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
+    assert_eq!(driver.session.windows[&PRIMARY].active, Some(SURFACE));
+}

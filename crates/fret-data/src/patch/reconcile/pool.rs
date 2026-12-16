@@ -453,7 +453,7 @@ impl MountedBlueprint {
         self.root = published.mount.root();
         store.set_mount_root(self.token, self.root);
         store.retain_published_mount(self.token);
-        self.mounted_bundle = Some(published.mount);
+        self.mounted_bundle = Some(Box::new(published.mount));
         self.track_bundle_nodes(store);
         self.record_bundle_updates(store);
         Ok((published.fields, published.defaults))

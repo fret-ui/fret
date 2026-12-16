@@ -904,6 +904,25 @@ impl<'a> Read<'_, 'a> {
 pub(super) fn equal<'a>(
     read: Read<'_, 'a>,
     tree: &impl ResolveText,
+    a: ValSlot<'a>,
+    b: ValSlot<'a>,
+) -> VmResult<bool> {
+    // Scalar conditions need neither the bounded DAG traversal nor rich span stacks.
+    if base(a.ty.inner) != base(b.ty.inner) {
+        return Err(VmFault::Type);
+    }
+    match (a.get()?, b.get()?) {
+        (Payload::Bool(x), Payload::Bool(y)) => Ok(x == y),
+        (Payload::Int(x), Payload::Int(y)) => Ok(x == y),
+        (Payload::Uint(x), Payload::Uint(y)) => Ok(x == y),
+        (Payload::Text(x), Payload::Text(y)) => equal_text(read, tree, x, y),
+        _ => equal_nested(read, tree, a, b),
+    }
+}
+
+fn equal_nested<'a>(
+    read: Read<'_, 'a>,
+    tree: &impl ResolveText,
     mut a: ValSlot<'a>,
     mut b: ValSlot<'a>,
 ) -> VmResult<bool> {

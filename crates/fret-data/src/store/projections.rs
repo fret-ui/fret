@@ -376,6 +376,7 @@ impl DataStore {
     }
 
     pub(super) fn remove_path_slot(&mut self, path: PathId) {
+        self.unsubscribe_fallback(path);
         self.mark_bundle_change(path);
         if let Some(lens) = self.value_lenses.remove(&path) {
             self.state.forget_projection(path);

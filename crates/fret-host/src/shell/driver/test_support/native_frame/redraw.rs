@@ -707,3 +707,21 @@ export component Main() {
         assert!(!redraw_after_frame(&mut ui, RedrawPolicy::OnDemand, result));
     }
 }
+
+#[test]
+fn shared_updates_wake_only_unshadowed_panes() {
+    use super::super::control_timer_redraw;
+    use fret_data::SharedReadStore;
+
+    let (mut ui, _, _) = mount_controls("@fret(1)\nexport component Main() { col {} }");
+    let publisher = SharedReadStore::new();
+    ui.store.set_fallback(Some(&publisher));
+    let path = ui.store.path("document");
+    let now = std::time::Instant::now();
+    assert!(publisher.set("document", 1_i64.into()));
+    assert_eq!(control_timer_redraw([&ui], now), (true, None));
+    assert_eq!(ui.store.sync_fallback(), 1);
+    assert!(ui.store.set(path, 2_i64.into()));
+    assert!(publisher.set("document", 3_i64.into()));
+    assert_eq!(control_timer_redraw([&ui], now), (false, None));
+}

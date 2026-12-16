@@ -64,6 +64,7 @@ fn native_window_driver_regressions() {
             idle_flush_semantics_command_never_acquires_or_submits(events, &proxy);
             confined_scrub_delivers_only_the_captured_mouse_motion(events, &proxy);
             dropped_dock_frame_keeps_pointer_and_accessibility_routes(events, &proxy);
+            dock::window_chrome_routes_input(events, &proxy);
             dock_tab_activation_routes_keys_to_the_last_presented_pane(events, &proxy);
             docked_middle_drag_keeps_its_pane_through_an_interleaved_primary_click(events, &proxy);
             modal_sibling_retires_captured_touch_before_deferred_blur(events, &proxy);

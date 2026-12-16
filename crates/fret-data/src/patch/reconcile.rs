@@ -151,7 +151,7 @@ data_records! {
         row_themes: Box<[SmolStr]>, dropped_mounts: Weak<DroppedMounts>, lifetime: Arc<()>,
         virtual_adapters: VirtualAdapters, virtual_dirty: bool,
         reload_impact: Option<super::PatchImpactReport>, retired: bool,
-        mounted_bundle: Option<MountedBundle>, bundle_nodes: FxHashSet<NodeId>,
+        mounted_bundle: Option<Box<MountedBundle>>, bundle_nodes: FxHashSet<NodeId>,
         bundle_projection_error: Option<BundleError>, controller_inputs: Option<ControllerInputs>,
     }
 }
@@ -454,7 +454,7 @@ impl MountedBlueprint {
             self.store == store.id() && store.mount_changes(self.token).is_some_and(|changes| changes.track_changes);
         /// Enumerates live authored nodes for initial attachment. Animation exits are excluded.
         pub fn live_nodes(&self) -> impl Iterator<Item = NodeId> + '_ = {
-            self.mounted_bundle.iter().flat_map(MountedBundle::live_nodes)
+            self.mounted_bundle.as_deref().into_iter().flat_map(MountedBundle::live_nodes)
         };
         /// Reports whether the node is owned by the mount and has not entered exit paint.
         pub fn is_live_node(&self, id: NodeId) -> bool = {
@@ -1382,7 +1382,7 @@ impl MountedBlueprint {
 
     /// The latest paint reservation for this mount under its admission profile.
     pub fn gpu_admission_budget(&self) -> GpuAdmissionBudget {
-        self.mounted_bundle.as_ref().map_or_else(
+        self.mounted_bundle.as_deref().map_or_else(
             GpuAdmissionBudget::default,
             MountedBundle::sandbox_gpu_budget,
         )

@@ -38,7 +38,7 @@ impl SnapshotOrigin {
 }
 
 impl DataStore {
-    /// Captures named host and local sources. Omits secret paths, computed values, tokens,
+    /// Captures named host and local sources. Omits inherited values, secrets, computed values, tokens,
     /// assets, synthetic projections, and local state owned by recycled rows.
     pub fn snapshot(&self) -> DataSnapshot {
         let excluded = self.snapshot_exclusions();
@@ -48,7 +48,10 @@ impl DataStore {
             .entries()
             .filter_map(|(index, path, name)| {
                 let slot = &self.state.paths[index];
-                if !slot.initialized || excluded.contains(&path) {
+                if !slot.initialized
+                    || self.state.values.shared(index).is_some()
+                    || excluded.contains(&path)
+                {
                     return None;
                 }
                 let origin = self.snapshot_origin(path, slot)?;

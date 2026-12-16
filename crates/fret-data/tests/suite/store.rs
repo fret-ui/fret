@@ -1527,3 +1527,37 @@ fn localizer_replacement_and_revision_both_invalidate() {
         (None, Direction::Ltr)
     );
 }
+
+#[test]
+fn shared_externs_refresh_compiled_mounts_without_persisting_an_override() {
+    use fret_data::{SharedReadStore, parse_blueprint, patch::MountOptions};
+    let publisher = SharedReadStore::new();
+    assert!(publisher.set("title", UiValue::Str("Start".into())));
+    let program = parse_blueprint(
+        r#"@fret(1)
+extern readonly title: String
+export component Main() { text &heading(title) }"#,
+    )
+    .unwrap()
+    .compile(&[])
+    .unwrap();
+    let mut store = DataStore::with_fallback(&publisher);
+    let mut tree = UiTree::new();
+    let title = store.path("title");
+    let mut mount = program
+        .mount(&mut tree, &mut store, "Main", MountOptions::default())
+        .unwrap();
+    let heading = mount.named_node("heading").unwrap();
+    assert_eq!(tree.text_content(heading).unwrap().as_str(), "Start");
+    let snapshot = store.snapshot();
+    let rejected: Result<(), ()> = store.with_mount_inputs(["title"], |store| {
+        assert!(store.set(title, UiValue::Str("candidate".into())));
+        Err(())
+    });
+    assert!(rejected.is_err());
+    assert!(publisher.set("title", UiValue::Str("Final".into())));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.text_content(heading).unwrap().as_str(), "Final");
+    assert_eq!(store.hydrate(&snapshot), 0);
+    assert_eq!(store.get(title), Some(&UiValue::Str("Final".into())));
+}

@@ -14,7 +14,7 @@ mod driver;
 mod environment;
 mod files;
 mod fonts;
-pub use docking::{DockChromeTheme, DockMetrics, UnknownPanePolicy};
+pub use docking::{DockChromeTheme, DockMetrics, UnknownPanePolicy, WindowChromeSlots};
 pub use fonts::FontPolicy;
 #[cfg(feature = "backend-wgpu")]
 mod gpu;
@@ -37,6 +37,28 @@ pub use crate::HostBackend;
 pub use clipboard::{ClipboardError, ClipboardImage, ClipboardPayload, ClipboardService};
 #[cfg(feature = "backend-cpu")]
 pub use cpu::SharedCpuContext;
+
+#[cfg(feature = "backend-cpu")]
+/// Tightly packed RGBA8 sRGB pixels, with the origin at the upper left.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DockComposite {
+    size: [u32; 2],
+    rgba: Vec<u8>,
+}
+
+#[cfg(feature = "backend-cpu")]
+impl DockComposite {
+    pub fn size(&self) -> [u32; 2] {
+        self.size
+    }
+    pub fn rgba(&self) -> &[u8] {
+        &self.rgba
+    }
+    pub fn into_rgba(self) -> Vec<u8> {
+        self.rgba
+    }
+}
+
 pub use environment::HostEnvironment;
 pub use fret_base::UiSurfaceRuntime;
 pub use fret_core::input::LockOwner;
@@ -1024,6 +1046,8 @@ records! {
     #[non_exhaustive]
     pub enum HostCommand {
         OpenWindow { surface: SurfaceId, config: HostConfig },
+        /// Reconfigure the primary dock's top and bottom surfaces on the event loop.
+        SetWindowChromeSlots(WindowChromeSlots),
         FloatPane(SurfaceId),
         /// Presents a dock pane in its own native window while retaining its logical state.
         TearOutPane(SurfaceId),
@@ -1567,7 +1591,8 @@ impl HostApp for () {}
 
 records! {
     pub struct HostSession {
-        config: HostConfig, surfaces: Surfaces, windows: Windows, native: HashMap<WindowId, HostWindowId>,
+        config: HostConfig, surfaces: Surfaces, windows: Windows,
+        shared_store: Option<fret_data::SharedReadStore>, native: HashMap<WindowId, HostWindowId>,
         text: TextLayoutCache,
         dock: Option<Box<DockContainer>>, drag: MouseDrag, driver: HostSessionDriver,
         pointer_lock: window::PointerLock,
@@ -1656,9 +1681,12 @@ impl HostSession {
             if self.exit_pending.is_some() {
                 return Err(HostError::SessionClosing);
             }
-            let ui = app
+            let mut ui = app
                 .restore_tab(surface)
                 .ok_or(HostError::MissingSurface(surface))?;
+            if let Some(shared) = &self.shared_store {
+                ui.store.set_fallback(Some(shared));
+            }
             entry.insert((Box::new(ui), KeepLifecycle::Destroy));
         }
         Ok(())
@@ -1780,7 +1808,7 @@ impl HostSession {
                 },
                 #[cfg(not(feature = "backend-wgpu"))]
                 rendering: Default::default(),
-                config, surfaces: HashMap::from([(SurfaceId::ROOT, (primary, KeepLifecycle::Keep))]),
+                config, shared_store: None, surfaces: HashMap::from([(SurfaceId::ROOT, (primary, KeepLifecycle::Keep))]),
                 text,
                 on_action: None, texture_wake_revision: 0,
                 windows: HashMap::new(), native: HashMap::new(), dock: None, modal_lock_window_id: None, modal_shortcut_lock: None, modal_focus_owner: None,
@@ -1810,7 +1838,11 @@ impl HostSession {
         pub fn add_tab(&mut self, id: SurfaceId, ui: impl Into<Box<HostedSurface>>, lifecycle: KeepLifecycle) -> bool = {
             use std::collections::hash_map::Entry;
             let Entry::Vacant(entry) = self.surfaces.entry(id) else { return false; };
-            entry.insert((ui.into(), lifecycle));
+            let mut ui = ui.into();
+            if let Some(shared) = &self.shared_store {
+                ui.store.set_fallback(Some(shared));
+            }
+            entry.insert((ui, lifecycle));
             true
         };
     }
@@ -1826,6 +1858,17 @@ impl HostSession {
         #[cfg(feature = "backend-wgpu")]
         {
             self.rendering.slots = slots;
+        }
+    }
+
+    /// Attaches the same publisher to existing surfaces and subsequently registered tabs.
+    pub fn set_shared_store(&mut self, publisher: Option<&fret_data::SharedReadStore>) {
+        for (ui, _) in self.surfaces.values_mut() {
+            ui.store.set_fallback(publisher);
+        }
+        self.shared_store = publisher.cloned();
+        for window in self.windows.values_mut() {
+            window.request_redraw();
         }
     }
 

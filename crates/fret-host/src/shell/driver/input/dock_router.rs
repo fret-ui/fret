@@ -620,7 +620,7 @@ impl<A: HostApp> Driver<A> {
                 Some(ScrollReceiver::Blocked) => PointerRoute::Blocked,
                 None => {
                     if let Some(pos) = position {
-                        if chrome_blocked {
+                        if chrome_blocked || frame.surface.bar_hit(pos).is_some() {
                             match frame.surface.pane_hit(pos) {
                                 Some((placement, local))
                                     if clearance == PointerClearance::Unobstructed =>
@@ -838,6 +838,20 @@ impl<A: HostApp> Driver<A> {
             };
             if modal_blocks_down {
                 PointerRoute::Blocked
+            } else if let Some((bar, local)) = dock.presented.as_ref()?.surface.bar_hit(pos) {
+                if clearance != PointerClearance::Unobstructed {
+                    PointerRoute::Blocked
+                } else if dock.chrome.open_popup_node().is_some() {
+                    dock.dismiss_overflow();
+                    outcome.repaint = true;
+                    PointerRoute::Blocked
+                } else {
+                    PointerRoute::Pane {
+                        item: bar.item,
+                        local,
+                        raise_floating: None,
+                    }
+                }
             } else {
                 let frame = dock.presented.as_ref()?;
                 let input = if button == PointerButton::Middle {
