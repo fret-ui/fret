@@ -60,7 +60,8 @@
     4. Mod sandbox quota quarantine and clean rollback to last good state,
     5. HDR surface format + multi-seat HUD input/focus composition,
     6. Rejected document save leaving its confirmation modal open until the host accepts a later request and writes back `extern` state,
-    7. End-to-end `ProfilerSink` frame span coverage across `flush` / `layout` / `extract` / `prepare` / `record`.
+    7. Dual-Inspector multi-document stress (`T09`): pinned Document A + following Document B with Chinese IME search, multi-tag selection, page switch, undo remove, mid-exit overlay reopen, document switch, stale async response delivery, per-pane wake isolation (shadowed local override does not spuriously wake), and post-idle rest,
+    8. End-to-end `ProfilerSink` frame span coverage across `flush` / `layout` / `extract` / `prepare` / `record`.
 - **Thin `fret` Umbrella Facade Crate (`crates/fret/`) & Pre-1.0 API Stability Gate**:
   - Add a thin `fret` workspace crate (`crates/fret/`) with additive feature flags (`core`, `data`, `base`, `render`, `wgpu`, `host`, `a11y`, `canvas`, `inspector`, `devtools`, `source`) re-exporting matching workspace crates under `fret::*` while keeping every underlying crate independently usable and hostless.
   - Register `crates/fret/` cleanly in `tools/check_boundaries.py` and `tools/check_package.py` (verifying `.crate` archive packaging).
