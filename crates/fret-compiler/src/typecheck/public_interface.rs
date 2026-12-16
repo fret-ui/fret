@@ -4,6 +4,7 @@ use super::*;
 use crate::{
     EventField, LibraryParameter, LibrarySymbol, NamedLibraryParameter, ParameterDirection,
     PublicEntryInterface, PublicInterfaceModel, PublicTypeGraph, SlotContract,
+    library_api::{DependencyBinding, DependencyIdentity, DependencyPackage},
     linker::BindingValue,
     public_interface::{Bindings, InterfaceBinding, Origin, digest_hex},
 };
@@ -13,6 +14,78 @@ use expr::{scalar, text};
 struct ApiTypes {
     declarations: BTreeMap<Origin, String>,
     graph: PublicTypeGraph,
+}
+
+#[derive(Default)]
+struct DependencyIndex {
+    bindings: BTreeMap<Origin, BTreeSet<DependencyBinding>>,
+    aliases: BTreeMap<String, ApiTypes>,
+}
+
+type FacadeSymbol<'a> = (usize, String, String, &'a crate::linker::Symbol);
+
+// Traverse all linked providers. A namespace DAG can expand exponentially, so
+// charge every visit before following an edge, including cross-package edges.
+fn dependency_facades<'a>(
+    program: &'a LinkedProgram,
+    budget: &mut usize,
+) -> Option<(Vec<DependencyPackage>, Vec<FacadeSymbol<'a>>)> {
+    let mut packages: Vec<_> = program
+        .packages
+        .iter()
+        .map(|p| DependencyPackage {
+            name: p.manifest.name.clone(),
+            major: p.manifest.version[0],
+            ..Default::default()
+        })
+        .collect();
+    let mut queue = std::collections::VecDeque::from([program.root]);
+    let mut symbols = Vec::new();
+    while let Some(owner) = queue.pop_front() {
+        for (edge, &child) in program.dependencies(owner) {
+            if packages[child].route.is_empty() {
+                *budget = budget.checked_sub(packages[owner].route.len() + edge.len() + 1)?;
+                packages[child].route = format!("{}>{edge}", packages[owner].route);
+                queue.push_back(child);
+            }
+        }
+        let package = &program.packages[owner].manifest;
+        for path in package.exports.keys() {
+            let Some(module) = program.exported_module(owner, path) else {
+                continue;
+            };
+            let mut pending = vec![(module, String::new())];
+            while let Some((module, prefix)) = pending.pop() {
+                for (alias, binding) in program.public_bindings(module) {
+                    *budget = budget.checked_sub(
+                        prefix.len() + alias.len() + path.len() + package.name.len(),
+                    )?;
+                    match binding {
+                        BindingValue::Namespace(child) => {
+                            let target = program.modules[*child].package;
+                            if owner == program.root && target != owner {
+                                packages[target]
+                                    .namespace
+                                    .get_or_insert_with(|| format!("{path}::{prefix}{alias}"));
+                            }
+                            pending.push((*child, format!("{prefix}{alias}::")));
+                        }
+                        BindingValue::Symbol(symbol)
+                            if owner != program.root
+                                && matches!(
+                                    symbol.node.kind(),
+                                    K::TypeAlias | K::Struct | K::Enum | K::Tokens
+                                ) =>
+                        {
+                            symbols.push((owner, path.clone(), format!("{prefix}{alias}"), symbol));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    Some((packages, symbols))
 }
 
 fn nominal_id(program: &LinkedProgram, origin: Origin, name: &str) -> String {
@@ -236,6 +309,7 @@ impl Checker<'_> {
         for &origin in self.checked.structure.root_entry_names.keys() {
             model.components.entry(origin).or_default();
         }
+        let mut facade_inputs = BTreeMap::new();
         let mut declarations = std::mem::take(&mut self.interface_parameters);
         for (&origin, interface) in &mut model.components {
             // Uninstantiated generics still have a signature in symbolic declaration scope.
@@ -253,6 +327,29 @@ impl Checker<'_> {
             else {
                 continue;
             };
+            if self.role == PackageRole::App && arity == 0 {
+                facade_inputs.insert(
+                    origin,
+                    parameters
+                        .iter()
+                        .map(|(name, p)| (name.clone(), p.ty))
+                        .collect(),
+                );
+            }
+            if let Some(names) = self.checked.structure.entries.get(&origin) {
+                for entry in names
+                    .iter()
+                    .filter(|name| model.mounts.get(*name) == Some(&origin))
+                {
+                    for (name, parameter) in &parameters {
+                        model.entry_parameter_types.record(
+                            (entry.clone(), name.clone()),
+                            parameter.ty,
+                            &self.checked.types,
+                        );
+                    }
+                }
+            }
             if let Some(names) = self.checked.structure.root_entry_names.get(&origin) {
                 for (port, kind) in port_order {
                     let (ty, flags) = match kind {
@@ -332,8 +429,14 @@ impl Checker<'_> {
             };
         }
         model.record_forwarding(self.program, &self.checked.structure);
+        if self.role == PackageRole::App {
+            let mut inputs = std::mem::take(&mut model.entry_parameter_types);
+            inputs.record_facades(&model, &facade_inputs, &self.checked.types);
+            model.entry_parameter_types = inputs;
+        }
         // A declaration can refer back to itself through a list or a nominal argument.
         // Remove the pending ID before visiting its definition and publish each body once.
+        let mut dependencies = None;
         let mut visited = BTreeSet::new();
         while let Some((origin, id)) = contracts.types.declarations.pop_first() {
             if !visited.insert(origin) {
@@ -347,11 +450,83 @@ impl Checker<'_> {
                 model
                     .provenance
                     .insert(id.clone(), format!("{identity}::{}", decl_name(&node)));
+                let owner = self.program.modules[origin.0].package;
+                if self.role == PackageRole::Library && owner != self.program.root {
+                    let index = dependencies
+                        .get_or_insert_with(|| self.dependency_exports(&mut model, tokens));
+                    let bindings = index.bindings.remove(&origin).unwrap_or_default();
+                    // An alias can introduce additional nominal arguments. Publish their
+                    // graph only when the alias is reachable from a public signature.
+                    for (_, _, _, alias) in &bindings {
+                        if let Some((_, ty)) = alias
+                            && let Some(api) = index.aliases.remove(ty)
+                        {
+                            contracts.types.declarations.extend(api.declarations);
+                            contracts.types.graph.nodes.extend(api.graph.nodes);
+                        }
+                    }
+                    model
+                        .dependency_exports
+                        .insert(id.clone(), DependencyIdentity { owner, bindings });
+                }
                 model.nominal_types.insert(id, symbol);
             }
         }
         model.types = contracts.types.graph;
         model
+    }
+
+    fn dependency_exports(
+        &mut self,
+        model: &mut PublicInterfaceModel,
+        tokens: &TokenTables,
+    ) -> DependencyIndex {
+        let mut index = DependencyIndex::default();
+        let mut budget = crate::public_interface::MAX_FACADE_NAME_BYTES;
+        let Some((packages, bindings)) = dependency_facades(self.program, &mut budget) else {
+            model.truncated_dependency_exports = true;
+            return index;
+        };
+        model.dependency_packages = packages;
+        let mut resolved = BTreeMap::new();
+        for (provider, path, name, symbol) in bindings {
+            let origin = (symbol.module, symbol.node.range().start);
+            if symbol.node.kind() != K::TypeAlias {
+                index
+                    .bindings
+                    .entry(origin)
+                    .or_default()
+                    .insert((provider, path, name, None));
+                continue;
+            }
+            let (arity, ty, origins) = resolved.entry(origin).or_insert_with(|| {
+                let mut api = ApiTypes::default();
+                let Some(LibrarySymbol::TypeAlias {
+                    type_parameters,
+                    ty,
+                }) = self.library_symbol(symbol.module, &symbol.node, &mut api, tokens)
+                else {
+                    return (0, String::new(), Vec::new());
+                };
+                let origins = api.declarations.keys().copied().collect();
+                index.aliases.insert(ty.clone(), api);
+                (type_parameters, ty, origins)
+            });
+            for &target in origins.iter() {
+                let Some(remaining) = budget.checked_sub(path.len() + name.len() + ty.len()) else {
+                    model.truncated_dependency_exports = true;
+                    return index;
+                };
+                budget = remaining;
+                index.bindings.entry(target).or_default().insert((
+                    provider,
+                    path.clone(),
+                    name.clone(),
+                    Some((*arity, ty.clone())),
+                ));
+            }
+        }
+        index
     }
 
     fn component_signature(
@@ -1130,4 +1305,48 @@ fn syntax_digest(node: &SyntaxNode) -> String {
     let mut hash = Blake3Hasher::new();
     hash_node(node, &mut hash);
     digest_hex(hash)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dependency_facades;
+    use crate::{MemoryPackageFs, linker};
+
+    #[test]
+    fn dependency_facade_budget_is_monotone_across_namespace_edges() -> Result<(), &'static str> {
+        let mut fs = MemoryPackageFs::new();
+        for (name, deps, source) in [
+            (
+                "root",
+                "[dependencies]\nmodel = { path = '../model' }",
+                "export import \"model\" as types",
+            ),
+            ("model", "", "export struct Actor { id: Int }"),
+        ] {
+            fs.insert_text(format!("{name}/fret.toml"), format!("[package]\nname = '{name}'\nrole = 'library'\nversion = '1.0.0'\n[exports]\n'.' = 'public.fret'\n{deps}\n"));
+            fs.insert_text(
+                format!("{name}/public.fret"),
+                format!("@fret(1)\n{source}\n"),
+            );
+        }
+        let linked = linker::link(&fs, "root", None);
+        let program = linked.program.ok_or("missing linked test program")?;
+        let mut remaining = 1024;
+        let (_, symbols) =
+            dependency_facades(&program, &mut remaining).ok_or("test facade exceeded budget")?;
+        assert_eq!(symbols.len(), 1);
+        let cost = 1024 - remaining;
+        for (mut budget, complete) in [
+            (cost - 1, false),
+            (cost, true),
+            (cost + 1, true),
+            (cost * 2, true),
+        ] {
+            assert_eq!(
+                dependency_facades(&program, &mut budget).is_some(),
+                complete
+            );
+        }
+        Ok(())
+    }
 }

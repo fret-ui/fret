@@ -171,6 +171,11 @@ impl Checker<'_> {
                 "clamp expects minimum, value, maximum",
             );
         }
+        if ty == TY_NUMBER_ID || matches!(n, "atan2" | "lerp" | "remap" | "oklch") {
+            for (arg, value) in args.iter().zip(&values) {
+                self.check_int_promotion(site, arg.syntax(), value);
+            }
+        }
         let secret = if opcode == OP_LIST_LEN {
             first.is_some_and(|v| self.checked.types.taint(v.ty) == Taint::OuterSecret)
         } else {
@@ -467,6 +472,11 @@ fn track_breadth(value: &Expr, allow_fraction: bool) -> bool {
 }
 
 fn reversed_bounds(min: &Expr, max: &Expr) -> bool {
+    if min.ty == TY_INT_ID && max.ty == TY_INT_ID {
+        return scalar(min)
+            .zip(scalar(max))
+            .is_some_and(|(a, b)| (a as i64) > b as i64);
+    }
     if let (Some(min), Some(max)) = (unpack_number(min), unpack_number(max)) {
         return min > max;
     }

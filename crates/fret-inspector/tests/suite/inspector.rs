@@ -2093,3 +2093,217 @@ fn option_list_and_canvas_transactions_share_the_same_document_sink() {
         ))
     );
 }
+
+mod drag_history {
+    use super::*;
+    use fret_inspector::{EditValue, GestureEditCoalescer, TargetEdit, WriteRejection};
+
+    fn change(values: &[(TargetId, i64, i64)]) -> DocumentEdit {
+        DocumentEdit {
+            label: "Drag".into(),
+            path: "items[0]".into(),
+            changes: values
+                .iter()
+                .map(|&(id, before, after)| TargetEdit {
+                    target: target(id),
+                    before: EditValue::Field(before.into()),
+                    after: EditValue::Field(after.into()),
+                })
+                .collect(),
+        }
+    }
+
+    fn undo(
+        history: &mut EditHistory<DocumentEdit>,
+        entries: &mut Entries,
+    ) -> Result<bool, WriteRejection> {
+        history.try_undo(|commands| {
+            let [edit] = commands else {
+                panic!("{commands:?}")
+            };
+            ReflectedSink(entries).apply(edit.reversed()).map(drop)
+        })
+    }
+
+    fn drag(multi: bool) {
+        let mut entries = Entries(BTreeMap::from([
+            (target(A), Entry::new()),
+            (target(B), Entry::new()),
+        ]));
+        let set = |entries: &mut Entries, id, value: i64| {
+            assert!(
+                entries
+                    .0
+                    .get_mut(&target(id))
+                    .unwrap()
+                    .set_field("items[0]", value.into())
+            )
+        };
+        let values = |entries: &Entries| {
+            [A, B].map(|id| entries.0[&target(id)].get_field("items[0]").unwrap())
+        };
+        set(&mut entries, A, 0);
+        let mut history = EditHistory::default();
+        {
+            let mut drag = GestureEditCoalescer::new(&mut history);
+            for i in 0..2 {
+                if i == 1 {
+                    drag.push(
+                        1,
+                        42,
+                        ReflectedSink(&mut entries)
+                            .apply(change(&[(A, 1, 1)]))
+                            .unwrap(),
+                    );
+                }
+                let mut step = vec![(A, i, i + 1)];
+                if multi {
+                    step.insert(i as usize, (B, 10 + i, 11 + i));
+                }
+                drag.push(
+                    1,
+                    42,
+                    ReflectedSink(&mut entries).apply(change(&step)).unwrap(),
+                );
+            }
+        }
+        assert_eq!(history.undo_len(), 1);
+        let end = [2.into(), if multi { 12.into() } else { 10.into() }];
+        assert_eq!(values(&entries), end);
+        assert!(undo(&mut history, &mut entries).unwrap());
+        assert_eq!(values(&entries), [0.into(), 10.into()]);
+        assert!(
+            history
+                .try_redo(|commands| {
+                    let [edit] = commands else {
+                        panic!("{commands:?}")
+                    };
+                    ReflectedSink(&mut entries).apply(edit.clone()).map(drop)
+                })
+                .unwrap()
+        );
+        assert_eq!(values(&entries), end);
+        set(&mut entries, if multi { B } else { A }, 8);
+        let stale = values(&entries);
+        assert_eq!(
+            undo(&mut history, &mut entries).unwrap_err().code,
+            "edit.conflict"
+        );
+        assert_eq!(history.undo_len(), 1);
+        assert_eq!(values(&entries), stale);
+    }
+
+    #[test]
+    fn single_object_drag_replays_both_endpoints_and_rejects_stale_undo() {
+        drag(false);
+    }
+
+    #[test]
+    fn multi_object_drag_replays_atomically_and_rejects_partial_conflicts() {
+        drag(true);
+    }
+
+    #[test]
+    fn malformed_custom_receipts_never_enter_history() {
+        use fret_inspector::EditReceipt;
+        struct Custom;
+        impl TransactionSink<DocumentEdit> for Custom {
+            type Receipt = EditReceipt;
+            type Rejection = WriteRejection;
+            fn apply(&mut self, applied: DocumentEdit) -> Result<EditReceipt, WriteRejection> {
+                Ok(EditReceipt { applied })
+            }
+        }
+        let duplicate = change(&[(A, 1, 2), (A, 2, 3)]);
+        let mut invalid = change(&[(A, 1, 2)]);
+        invalid.changes[0].after = EditValue::Override(None);
+        let valid = change(&[(A, 0, 1)]);
+        let mut history = EditHistory::default();
+        {
+            let mut drag = GestureEditCoalescer::new(&mut history);
+            for edit in [duplicate.clone(), valid.clone(), duplicate, invalid] {
+                drag.push(1, 1, Custom.apply(edit).unwrap());
+            }
+        }
+        assert_eq!(history.undo_len(), 1);
+        assert_eq!(history.undo_entry().unwrap().commands(), [valid]);
+    }
+
+    #[test]
+    fn alternating_target_order_preserves_each_endpoint() {
+        let mut history = EditHistory::default();
+        {
+            let mut drag = GestureEditCoalescer::new(&mut history);
+            for i in 0..256 {
+                let mut applied = change(&[(A, i, i + 1), (B, 10 + i, 11 + i)]);
+                if i % 2 != 0 {
+                    applied.changes.reverse();
+                }
+                let receipt = fret_inspector::EditReceipt { applied };
+                if i == 0 {
+                    drag.push(1, 42, receipt);
+                } else {
+                    let allocations = allocation_counter::measure(|| drag.push(1, 42, receipt));
+                    assert_eq!(allocations.bytes_total, 0);
+                }
+            }
+        }
+        assert_eq!(history.undo_len(), 1);
+        assert_eq!(
+            history.undo_entry().unwrap().commands(),
+            [change(&[(A, 0, 256), (B, 10, 266)])]
+        );
+    }
+
+    #[test]
+    fn gesture_boundaries_leave_separate_unmodified_entries() {
+        use fret_inspector::EditReceipt;
+        let first = change(&[(A, 0, 1), (B, 10, 11)]);
+        let next = change(&[(A, 1, 2), (B, 11, 12)]);
+        let mut other_document = next.clone();
+        for edit in &mut other_document.changes {
+            edit.target.document = DocumentId(6);
+        }
+        for (epoch, token, second) in [
+            (2, 1, next.clone()),
+            (1, 2, next.clone()),
+            (1, 1, change(&[(A, 1, 2), (B, 8, 9)])),
+            (1, 1, change(&[(A, 1, 2)])),
+            (1, 1, other_document),
+            (
+                1,
+                1,
+                DocumentEdit {
+                    path: "items[1]".into(),
+                    ..next.clone()
+                },
+            ),
+        ] {
+            let mut history = EditHistory::default();
+            {
+                let mut drag = GestureEditCoalescer::new(&mut history);
+                drag.push(
+                    1,
+                    1,
+                    EditReceipt {
+                        applied: first.clone(),
+                    },
+                );
+                drag.push(
+                    epoch,
+                    token,
+                    EditReceipt {
+                        applied: second.clone(),
+                    },
+                );
+            }
+            assert_eq!(history.undo_len(), 2);
+            assert_eq!(history.undo_entry().unwrap().commands(), [second]);
+            assert!(history.try_undo::<()>(|_| Ok(())).unwrap());
+            assert_eq!(
+                history.undo_entry().unwrap().commands(),
+                std::slice::from_ref(&first)
+            );
+        }
+    }
+}

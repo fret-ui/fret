@@ -295,6 +295,12 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         summary: "controller requires a non-wrapping linear layout topology instead of a wrapping flow container",
     },
     LintRuleSpec {
+        name: "int_to_number_precision_loss",
+        group: LintGroup::Craft,
+        default_level: LintLevel::Warn,
+        summary: "an integer promoted to Number exceeds the exact integer range of binary64",
+    },
+    LintRuleSpec {
         name: "fixed_virtual_row_extent",
         group: LintGroup::Craft,
         default_level: LintLevel::Warn,
@@ -527,6 +533,18 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         summary: "removing or retyping an exported token or DiscreteEnum triggers E612 rollback on existing Mods",
     },
     LintRuleSpec {
+        name: "app_breaking_entry_param_removed",
+        group: LintGroup::ModCompat,
+        default_level: LintLevel::Deny,
+        summary: "removing an entry input breaks hosts that still supply it",
+    },
+    LintRuleSpec {
+        name: "app_breaking_entry_param_type_changed",
+        group: LintGroup::ModCompat,
+        default_level: LintLevel::Deny,
+        summary: "narrowing an entry input rejects previously accepted host values",
+    },
+    LintRuleSpec {
         name: "app_breaking_entry_param_required",
         group: LintGroup::ModCompat,
         default_level: LintLevel::Deny,
@@ -542,7 +560,7 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         name: "app_entry_snapshot_incomplete",
         group: LintGroup::ModCompat,
         default_level: LintLevel::Warn,
-        summary: "a snapshot is missing public entry names, parameter requiredness, or facade metadata",
+        summary: "a snapshot is missing public entry names, parameter contracts, or facade metadata",
     },
     LintRuleSpec {
         name: "app_breaking_host_slot_removed",

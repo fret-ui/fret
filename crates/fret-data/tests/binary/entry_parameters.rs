@@ -352,3 +352,146 @@ fn rejected_reload_keeps_the_mounted_tree_focus_and_uncommitted_draft() {
     assert_eq!(tree.text_edit(editor).unwrap().draft(), "Original draft");
     assert_eq!(tree.text_content(caption).unwrap().as_str(), "Inspector");
 }
+
+#[cfg(feature = "source")]
+fn entry_bundle(source: &str) -> FretBundle {
+    let output = super::compile_fixture(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    FretBundle::from_fretb(&output.fretb.unwrap(), &Default::default()).unwrap()
+}
+
+#[cfg(feature = "source")]
+#[test]
+fn renamed_optional_input_rejects_the_old_host_and_preserves_the_live_mount() {
+    let original = r#"@fret(1)
+export component Main(title: String = "Info") { text &label(title) }
+"#;
+    let old = entry_bundle(original);
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let params = [("title", "Actor".into())];
+    let options = BundleMountOptions::default().with_parameters(&params);
+    let mut mounted = old.mount("Main", &mut tree, &mut store, options).unwrap();
+    let label = mounted.named_node("label").unwrap();
+    let root = mounted.root();
+    for (new, issue) in [
+        (
+            entry_bundle(&original.replace("title", "caption")),
+            EntryParameterError::Unknown,
+        ),
+        (
+            entry_bundle(
+                "@fret(1)\nexport component Main(title: Int = 1) { text &label(f\"{title}\") }\n",
+            ),
+            EntryParameterError::TypeMismatch,
+        ),
+    ] {
+        let nodes = tree.node_ids().count();
+        assert_rejected(
+            new.mount("Main", &mut tree, &mut store, options)
+                .err()
+                .unwrap(),
+            "title",
+            issue,
+        );
+        assert_rejected(
+            mounted
+                .reload(&new, "Main", &mut tree, &mut store, options)
+                .unwrap_err(),
+            "title",
+            issue,
+        );
+        assert_eq!(tree.node_ids().count(), nodes);
+        assert_eq!(mounted.root(), root);
+        assert_eq!(mounted.named_node("label"), Some(label));
+        assert_eq!(tree.text_content(label).unwrap().as_str(), "Actor");
+    }
+}
+
+#[cfg(feature = "source")]
+#[test]
+fn integer_parameters_stay_distinct_until_promoted_to_number() {
+    let bundle = entry_bundle(
+        r#"@fret(1)
+export component Main(a: Int, b: Int) {
+    let x: Number = a
+    let y: Number = b
+    col {
+        text &exact(a == b ? "same" : "distinct")
+        text &rounded(x == y ? "same" : "distinct")
+    }
+}
+"#,
+    );
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let params = [
+        ("a", UiValue::I64(1 << 53)),
+        ("b", UiValue::I64((1 << 53) + 1)),
+    ];
+    let mounted = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_parameters(&params),
+        )
+        .unwrap();
+    for (name, expected) in [("exact", "distinct"), ("rounded", "same")] {
+        assert_eq!(
+            tree.text_content(mounted.named_node(name).unwrap())
+                .unwrap()
+                .as_str(),
+            expected
+        );
+    }
+}
+
+#[cfg(feature = "source")]
+#[test]
+fn internal_module_move_keeps_actor_mountable_across_package_facades() {
+    for split in [false, true] {
+        for file in ["a", "b"] {
+            let mut fs = fret_compiler::MemoryPackageFs::new();
+            let library = |name: &str| {
+                format!(
+                    "[package]\nname = '{name}'\nversion = '1.0.0'\nrole = 'library'\n[exports]\n'.' = 'src/public.fret'\n"
+                )
+            };
+            let owner = if split { "model" } else { "widgets" };
+            let dependency = if split {
+                "model = { path = '../model' }\n"
+            } else {
+                ""
+            };
+            fs.insert_text(
+                format!("{owner}/src/{file}.fret"),
+                "@fret(1)\nexport struct Actor { id: Int }\n",
+            );
+            let facade = format!("export {{ Actor }} from \"./{file}.fret\"");
+            let binding = if split {
+                fs.insert_text("model/fret.toml", library("model"));
+                fs.insert_text("model/src/public.fret", format!("@fret(1)\n{facade}\n"));
+                "import { Actor } from \"model\"".to_owned()
+            } else {
+                format!("import {{ Actor }} from \"./{file}.fret\"\n{facade}")
+            };
+            fs.insert_text(
+                "widgets/fret.toml",
+                format!("{}[dependencies]\n{dependency}", library("widgets")),
+            );
+            fs.insert_text("widgets/src/public.fret", format!("@fret(1)\n{binding}\nexport component Panel(value: Actor) {{ text(f\"{{value.id}}\") }}\n"));
+            fs.insert_text("app/fret.toml", format!("[package]\nname = 'app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'main.fret'\n[dependencies]\nwidgets = {{ path = '../widgets' }}\n{dependency}"));
+            fs.insert_text("app/main.fret", format!("@fret(1)\nimport {{ Actor }} from \"{owner}\"\nimport {{ Panel }} from \"widgets\"\nconst actor: Actor = {{ id: 7 }}\nexport component Main() {{ Panel(value: actor) }}\n"));
+            let app = fret_compiler::compile_package(&fs, "app", None, &Default::default());
+            assert!(app.diagnostics.is_empty(), "{:?}", app.diagnostics);
+            let bundle = FretBundle::from_fretb(&app.fretb.unwrap(), &Default::default()).unwrap();
+            let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+            let _mount = bundle
+                .mount("Main", &mut tree, &mut store, BundleMountOptions::default())
+                .unwrap();
+            assert!(tree.node_ids().any(|id| {
+                tree.text_content(id)
+                    .is_some_and(|text| text.as_str() == "7")
+            }));
+        }
+    }
+}

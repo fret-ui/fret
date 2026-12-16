@@ -247,6 +247,10 @@ impl Checker<'_> {
             }
         };
         let mode = arithmetic(op)?;
+        if left_inner != right_inner || op == K::Slash {
+            self.check_int_promotion(site, syntax, &left);
+            self.check_int_promotion(site, syntax, &right);
+        }
         let ty = if secret {
             let result = self.checked.types.secret(out);
             self.type_result(result, site, syntax)?

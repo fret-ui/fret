@@ -13,7 +13,7 @@ pub(crate) type Bindings = BTreeMap<String, InterfaceBinding>;
 type ComponentAliases = BTreeMap<String, Origin>;
 
 const MAX_FACADE_ENTRIES: usize = 4_096;
-const MAX_FACADE_NAME_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_FACADE_NAME_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Default)]
 pub(crate) struct FacadeComponents {
@@ -49,10 +49,14 @@ pub struct PublicInterfaceModel {
     pub(crate) namespaces: BTreeMap<String, Bindings>,
     pub(crate) provenance: BTreeMap<String, String>,
     pub(crate) nominal_types: BTreeMap<String, LibrarySymbol>,
+    pub(crate) dependency_packages: Vec<crate::library_api::DependencyPackage>,
+    pub(crate) truncated_dependency_exports: bool,
+    pub(crate) dependency_exports: crate::library_api::DependencyExports,
     pub(crate) types: PublicTypeGraph,
     pub(crate) components: BTreeMap<Origin, PublicEntryInterface>,
     pub(crate) modules: BTreeMap<String, usize>,
     pub(crate) mounts: BTreeMap<String, Origin>,
+    pub(crate) entry_parameter_types: crate::semver_check::EntryParameterTypes,
     pub(crate) entry_ports: BTreeMap<(String, String), EntryPortDesc>,
     facade_components: OnceLock<Option<FacadeComponents>>,
 }
@@ -280,6 +284,9 @@ impl PublicInterfaceModel {
                 .collect(),
             provenance: self.provenance.clone(),
             nominal_types: self.nominal_types.clone(),
+            dependency_packages: self.dependency_packages.clone(),
+            truncated_dependency_exports: self.truncated_dependency_exports,
+            dependency_exports: self.dependency_exports.clone(),
             type_graph: self.types.clone(),
             truncated_types: false,
         }

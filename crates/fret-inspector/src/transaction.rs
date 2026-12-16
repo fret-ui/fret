@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use fret_base::WriteRejection;
 pub use fret_core::behaviors::edit_session::TransactionSink;
@@ -142,13 +142,25 @@ impl DocumentEdit {
         }
     }
 
-    fn preflight(&self, targets: &dyn InspectorTargets) -> Result<(), WriteRejection> {
-        let path = self.path.as_str();
-        let mut seen = HashSet::with_capacity(self.changes.len());
-        for change in &self.changes {
-            if !seen.insert(change.target) || !change.before.same_location(&change.after) {
+    fn index_targets(
+        &self,
+        positions: &mut HashMap<TargetRef, usize>,
+    ) -> Result<(), WriteRejection> {
+        positions.clear();
+        for (i, change) in self.changes.iter().enumerate() {
+            if !change.before.same_location(&change.after)
+                || positions.insert(change.target, i).is_some()
+            {
                 return Err(rejection("edit.invalid", "Invalid document edit"));
             }
+        }
+        Ok(())
+    }
+
+    fn preflight(&self, targets: &dyn InspectorTargets) -> Result<(), WriteRejection> {
+        let path = self.path.as_str();
+        self.index_targets(&mut HashMap::with_capacity(self.changes.len()))?;
+        for change in &self.changes {
             let object = targets
                 .resolve(change.target)
                 .ok_or_else(target_unavailable)?;
@@ -165,6 +177,98 @@ impl DocumentEdit {
             }
         }
         Ok(())
+    }
+}
+
+/// Records contiguous, already applied [`EditReceipt`]s as one undoable command per gesture.
+/// Pass each receipt from the document sink directly to [`Self::push`]. Use a fresh gesture
+/// token on pointer down and advance the selection epoch whenever the selection changes.
+/// The last entry is recorded on [`Self::flush`] or drop, before the history can be reused.
+#[derive(Debug)]
+pub struct GestureEditCoalescer<'a> {
+    history: &'a mut EditHistory<DocumentEdit>,
+    pending: Option<((u64, u64), DocumentEdit)>,
+    positions: HashMap<TargetRef, usize>,
+}
+
+impl<'a> GestureEditCoalescer<'a> {
+    pub fn new(history: &'a mut EditHistory<DocumentEdit>) -> Self {
+        Self {
+            history,
+            pending: None,
+            positions: HashMap::new(),
+        }
+    }
+
+    /// A changed identity, field, target set or value chain starts a separate entry.
+    /// Invalid receipts from custom sinks end the gesture and are discarded.
+    pub fn push(&mut self, selection_epoch: u64, gesture: u64, receipt: EditReceipt) {
+        let key = (selection_epoch, gesture);
+        let mut next = receipt.applied;
+        if next.index_targets(&mut self.positions).is_err() {
+            self.flush();
+            return;
+        }
+        if let Some((previous, edit)) = &mut self.pending
+            && *previous == key
+            && edit.extend_contiguous(&mut next, &self.positions)
+        {
+            return;
+        }
+        self.flush();
+        if !next.changes.is_empty() {
+            self.pending = Some((key, next));
+        }
+    }
+
+    /// Ends the gesture, discarding any changes that returned to their starting value.
+    pub fn flush(&mut self) {
+        if let Some((_, mut edit)) = self.pending.take() {
+            edit.changes.retain(|change| change.before != change.after);
+            if !edit.changes.is_empty() {
+                self.history
+                    .push_with(edit.label.clone(), [edit], MergeMode::Disable, true);
+            }
+        }
+    }
+}
+
+impl Drop for GestureEditCoalescer<'_> {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
+impl DocumentEdit {
+    fn extend_contiguous(
+        &mut self,
+        next: &mut Self,
+        positions: &HashMap<TargetRef, usize>,
+    ) -> bool {
+        if self.path != next.path {
+            return false;
+        }
+        // A canonical no-op carries no target changes, e.g. a clamped drag sample.
+        if next.changes.is_empty() {
+            return true;
+        }
+        if self.changes.len() != next.changes.len() {
+            return false;
+        }
+        // TargetRef includes the document. Check the entire set before updating any
+        // endpoint, even when the selection was enumerated in a different order.
+        if !self.changes.iter().all(|change| {
+            positions
+                .get(&change.target)
+                .is_some_and(|&i| next.changes[i].before == change.after)
+        }) {
+            return false;
+        }
+        for change in &mut self.changes {
+            let i = positions[&change.target];
+            std::mem::swap(&mut change.after, &mut next.changes[i].after);
+        }
+        true
     }
 }
 
@@ -278,6 +382,7 @@ impl<T: From<DocumentEdit>> TransactionSink<DocumentEdit> for HistorySink<'_, T>
 
     fn apply(&mut self, edit: DocumentEdit) -> Result<EditReceipt, WriteRejection> {
         let receipt = self.sink.apply(edit)?;
+        receipt.applied.index_targets(&mut HashMap::new())?;
         if !receipt.applied.changes.is_empty() {
             self.history.push_with(
                 receipt.applied.label.clone(),

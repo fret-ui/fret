@@ -400,6 +400,12 @@ pub(crate) fn check(
     } else {
         None
     };
+    // Helpers and reflected defaults can be checked repeatedly in distinct environments.
+    let mut promotions = BTreeSet::new();
+    checker.diagnostics.retain(|diagnostic| {
+        diagnostic.code != "int_to_number_precision_loss"
+            || promotions.insert((diagnostic.path.clone(), diagnostic.span))
+    });
     CheckOutput {
         checked: checker.checked,
         diagnostics: checker.diagnostics,
