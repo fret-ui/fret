@@ -92,6 +92,8 @@ export component WorkbenchOutlinerRow(
 /// the `studio.outliner.*` action payloads.
 /// Use `projected_items` for inline rows with live action state.
 export component WorkbenchOutliner(
+    label: String = "Outliner",
+    search_label: String = "Search objects",
     items: List<OutlinerItem>? = null,
     inout query: String = "",
     inout selection: List<RowKey> = [],
@@ -111,6 +113,7 @@ export component WorkbenchOutliner(
     event layer(key: RowKey)
 
     TreeOutliner(
+        label: label,
         items: items,
         inline_rows: len(projected_items ?? []) > 0 || len(items ?? []) > 0,
         selection <=>? selection,
@@ -133,8 +136,8 @@ export component WorkbenchOutliner(
                 w: 1fr,
                 value <=>? query using .change,
                 skin: StudioInputSkin,
-                a11y_label: "Search objects",
-                placeholder: "Search objects…",
+                a11y_label: search_label,
+                placeholder: f"{search_label}…",
             ) as export part search: Skin<Paint, Typography> {
                 on change(value) => emit self::search(value)
             }

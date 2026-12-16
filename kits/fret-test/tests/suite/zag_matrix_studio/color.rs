@@ -186,6 +186,58 @@ fn hdr_hex_error_is_related_to_the_focused_editor_and_escape_rolls_back_the_draf
     assert!(native.node(hex).error_message().is_none());
     assert!(native.bridge.published_id(error).is_none());
     assert!(ui.take_output().actions.is_empty());
+    let hdr = picker_view(None, true);
+    let path = ui.store.path("picker_view");
+    for blur in [false, true] {
+        assert!(ui.tree.set_focus_in(root, hex));
+        replace_text(&mut ui, hex, "#XYZ");
+        publish(&mut ui, "picker_view", picker_view(Some("hex"), true));
+        tick(&mut ui);
+        assert!(AccessFrame::read(&ui).node(hex).error_message().is_some());
+        if blur {
+            ui.dispatch(fret_core::InputEvent::WindowFocus(false));
+            ui.dispatch(fret_core::InputEvent::WindowFocus(true));
+        } else {
+            press(&mut ui, KeyCode::Tab);
+            assert_ne!(ui.tree.focused(), Some(hex));
+        }
+        // Cancel the editor before retiring the popup. Blur alone preserves an Enter draft.
+        assert!(ui.tree.set_focus_in(root, hex));
+        press(&mut ui, KeyCode::Escape);
+        let actions = ui.take_output().actions;
+        let shown = ui.store.path("popup_open");
+        if actions.is_empty() {
+            publish(&mut ui, "popup_open", false);
+        } else {
+            let close = super::collections::close_transaction(
+                &actions,
+                shown,
+                fret_core::ChangeSource::Keyboard,
+                if blur {
+                    fret_core::ChangeReason::Blur
+                } else {
+                    fret_core::ChangeReason::Escape
+                },
+            );
+            super::collections::accept_close(&mut ui, close, shown);
+        }
+        assert_eq!(ui.store.get(path), Some(&picker_view(Some("hex"), true)));
+        let hex_path = ui.store.path("hex_value");
+        assert_eq!(
+            ui.store.get(hex_path).and_then(UiValue::as_str),
+            Some("#FF8844")
+        );
+        publish(&mut ui, "picker_view", hdr.clone());
+        ui.pump(std::time::Duration::from_millis(140)).unwrap();
+        publish(&mut ui, "popup_open", true);
+        ui.pump(std::time::Duration::from_millis(160)).unwrap();
+        assert_eq!(ui.store.get(path), Some(&hdr));
+        assert_eq!(AccessFrame::read(&ui).node(hex).value(), Some("#FF8844"));
+        assert!(AccessFrame::read(&ui).node(hex).error_message().is_none());
+        let actions = ui.take_output().actions;
+        assert!(actions.is_empty(), "{blur} {actions:?}");
+    }
+    assert!(ui.take_output().actions.is_empty());
 }
 
 #[test]

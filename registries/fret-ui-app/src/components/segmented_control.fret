@@ -17,28 +17,35 @@ skin SegmentSkin(invalid: Bool = false) {
     pad_y: $AppTokens.space.xs
     radius: $AppTokens.radius.md - 4dp
     color: $AppTokens.text.primary
-    border: { width: 1px, color: #00000000 }
+    border: { width: 2px, color: #00000000 }
     @transition(prop: .bg, duration: 80ms, curve: .ease_out)
-    when .hover && !.disabled { bg: $AppTokens.surface.hover }
-    when .pressed && !.disabled {
-        bg: $AppTokens.surface.pressed
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    when .hover && !.checked && !.disabled {
+        bg: $AppTokens.surface.hover
+        border_color: $AppTokens.status.info
     }
     when .checked {
-        bg: $AppTokens.surface.raised
-        color: $AppTokens.text.primary
-        border_color: $AppTokens.border.strong
-        box_shadow: { color: $AppTokens.border.strong, spread: 2px, inset: true }
+        bg: $AppTokens.accent.primary
+        color: $AppTokens.text.on_accent
+        border_color: $AppTokens.accent.primary
+        box_shadow: { color: $AppTokens.text.on_accent, spread: 2px, inset: true }
         when .hover && !.disabled {
-            bg: mix_color($AppTokens.surface.raised, $AppTokens.accent.primary, 0.14)
+            bg: mix_color($AppTokens.accent.primary, $AppTokens.status.info_solid, 0.24)
         }
-        when .pressed && !.disabled {
-            bg: mix_color($AppTokens.surface.raised, $AppTokens.accent.primary, 0.24)
-        }
+    }
+    when .pressed && !.disabled {
+        bg: $AppTokens.surface.pressed
+        color: $AppTokens.text.primary
+        border_color: $AppTokens.status.info
+        box_shadow: { color: $AppTokens.status.info, spread: 2px, inset: true }
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
     when .disabled {
         color: $AppTokens.text.disabled
-        when .checked { color: $AppTokens.text.secondary }
+        when .checked {
+            bg: $AppTokens.surface.raised
+            color: $AppTokens.text.secondary
+            box_shadow: { color: $AppTokens.border.strong, spread: 2px, inset: true }
+        }
         when !.checked { bg: $AppTokens.surface.elevated }
     }
     when invalid || .invalid { border_color: $AppTokens.status.danger }
@@ -58,7 +65,7 @@ export component SegmentedControl(
     row(
         w: .fit,
         pad: $AppTokens.space.xs,
-        gap: 2px,
+        gap: 4dp,
         bg: $AppTokens.surface.elevated,
         radius: $AppTokens.radius.md,
         ...root,

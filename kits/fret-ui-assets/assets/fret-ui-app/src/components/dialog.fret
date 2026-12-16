@@ -23,6 +23,7 @@ export enum DialogPresentation { Modal, Embedded }
 export enum DialogRole { Dialog, AlertDialog }
 
 export component Dialog(
+    close_label: String = "Close",
     inout open: Bool = false,
     presentation: DialogPresentation = .Modal,
     modal: Bool = true,
@@ -55,6 +56,7 @@ export component Dialog(
     ) as export part root: Skin<Paint> {
         if presentation == .Modal {
             ModalDialog(
+                close_label: close_label,
                 open <=>? open,
                 modal: modal,
                 role: role,
@@ -110,8 +112,13 @@ export component Dialog(
                 slot trigger
             }
             if open {
-                DialogPanel(title: title, description: description, role: role, w: 100%)
-                    as export part content = content {
+                DialogPanel(
+                    close_label: close_label,
+                    title: title,
+                    description: description,
+                    role: role,
+                    w: 100%,
+                ) as export part content = content {
                     export part close = close
                     export part footer = footer
                     export part title = title
@@ -151,6 +158,7 @@ export component Dialog(
 }
 
 component ModalDialog(
+    close_label: String = "Close",
     inout open: Bool = false,
     modal: Bool,
     role: DialogRole,
@@ -194,6 +202,7 @@ component ModalDialog(
             slot trigger
         }
         DialogPanel(
+            close_label: close_label,
             title: title,
             description: description,
             role: role,
@@ -230,6 +239,7 @@ component ModalDialog(
 }
 
 component DialogPanel(
+    close_label: String = "Close",
     title: String,
     description: String,
     role: DialogRole,
@@ -261,7 +271,7 @@ component DialogPanel(
                 key: "dialog_close",
                 skin: [ButtonSurfaceSkin(variant: .Ghost), ButtonSizeSkin(size: .Icon)],
                 w: 28dp,
-                a11y_label: "Close",
+                a11y_label: close_label,
             ) as export part close: Skin<Paint> {
                 on click => emit self::close()
                 Icon(

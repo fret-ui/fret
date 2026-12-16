@@ -321,6 +321,43 @@ export component Main() {
     let close = commit(&mut ui, "shown", false.into());
     assert_eq!(ui.tree.layer_open_generation(panel), Some(generation));
     accept(&mut ui, &close, false.into());
+    advance(&mut ui, 35);
+    set(&mut ui, "shown", true);
+    advance(&mut ui, 300);
+    assert_ne!(ui.tree.layer_open_generation(panel).unwrap(), generation);
+    assert!(!ui.acknowledge_base_write(
+        &close,
+        fret_base::WriteOutcome::Accepted {
+            canonical: false.into(),
+            revision: 1
+        }
+    ));
+    assert!(ui.tree.is_painted(panel));
+    let stroke = KeyStroke::logical(KeyCode::Escape, Default::default());
+    assert!(
+        ui.dispatch(InputEvent::KeyDown {
+            stroke: stroke.clone(),
+            repeat: false
+        })
+        .consumed
+    );
+    frame(&mut ui);
+    let second = commit(&mut ui, "shown", false.into());
+    accept(&mut ui, &second, false.into());
+    advance(&mut ui, 35);
+    set(&mut ui, "shown", true);
+    let reopened = ui.tree.layer_open_generation(panel).unwrap();
+    ui.dispatch(InputEvent::KeyDown {
+        stroke: stroke.clone(),
+        repeat: true,
+    });
+    advance(&mut ui, 300);
+    assert_eq!(ui.tree.layer_open_generation(panel), Some(reopened));
+    assert!(ui.take_output().actions.is_empty());
+    ui.dispatch(InputEvent::KeyUp { stroke });
+    assert!(press(&mut ui, KeyCode::Escape).consumed);
+    let final_close = commit(&mut ui, "shown", false.into());
+    accept(&mut ui, &final_close, false.into());
     ui.pump_until_settled().unwrap();
     assert!(ui.tree.layer_open_generation(panel).is_none());
     assert!(ui.tree.pointer_capture(touch).is_none());
@@ -729,4 +766,124 @@ export component Main() {{
             assert!(ui.take_output().actions.is_empty(), "{tag}");
         }
     }
+}
+
+#[test]
+fn plugin_menu_matrix_keeps_the_fifth_command_and_reports_deeper_branches() {
+    use fret_core::NavDirection;
+    let mut ui = mount_at(
+        r#"@fret(1)
+import { Menu } from "@fret_ui/app"
+action run_plugin(RowKey)
+export component Main() {
+    col(w:100vw,h:100vh,pad:24dp, direction:.rtl,align_x:.end) {
+        Menu(items:[{id:1u64,label:"Plugins",items:[
+            {id:2u64,label:"Export",items:[{id:3u64,label:"Image",items:[
+                {id:4u64,label:"Format",items:[{id:5u64,label:"Disabled",disabled:true},
+                    {id:6u64,label:"PNG"},{id:7u64,label:"Extra",items:[{id:8u64,label:"Custom"}]}]}
+            ]}]}]}, {id:9u64,label:"Settings"}]) {on select(key) => emit run_plugin(key)}
+    }
+}"#,
+        &[],
+        (1360., 520.),
+        |env| env.reduced_motion = Some(true),
+    );
+    let opener = node(&ui, "menu_trigger");
+    focus(&mut ui, opener);
+    press(&mut ui, KeyCode::Enter);
+    for label in ["Plugins", "Export", "Image", "Format"] {
+        let current = ui.tree.focused().unwrap();
+        assert_eq!(Projection::new(&ui).node(current).label(), Some(label));
+        assert!(press(&mut ui, KeyCode::Arrow(NavDirection::Left)).consumed);
+    }
+    let native = Projection::new(&ui);
+    let deepest = ui.tree.focused().unwrap();
+    assert_eq!(native.node(deepest).label(), Some("PNG"));
+    let limit = super::one(&ui, fret_test::Finder::Label("Extra · Menu depth limit"));
+    assert!(native.node(limit).is_disabled());
+    let disabled = super::one(
+        &ui,
+        fret_test::Finder::Role(fret_core::semantics::SemanticsRole::MenuItem)
+            .and(fret_test::Finder::Label("Disabled")),
+    );
+    assert!(native.node(disabled).is_disabled());
+    press(&mut ui, KeyCode::Enter);
+    assert!(
+        matches!(ui.take_output().actions.as_slice(),[UiAction::Trigger{action,payload:Some(UiValue::U64(6)),..}] if ui.store.action_interner().resolve(*action)==Some("run_plugin"))
+    );
+    assert_eq!(ui.tree.focused(), Some(opener));
+    press(&mut ui, KeyCode::Enter);
+    let parent = ui.tree.focused().unwrap();
+    let start = center(&ui, parent);
+    super::move_pointer(&mut ui, PointerId::Mouse, [0., 0.], start);
+    advance(&mut ui, 400);
+    assert_eq!(Projection::new(&ui).node(parent).is_expanded(), Some(true));
+    let sibling = super::one(
+        &ui,
+        fret_test::Finder::Role(fret_core::semantics::SemanticsRole::MenuItem)
+            .and(fret_test::Finder::Label("Settings")),
+    );
+    let outside = center(&ui, sibling);
+    let diagonal = [start[0] - 85., start[1] + 12.];
+    super::move_pointer(&mut ui, PointerId::Mouse, start, diagonal);
+    assert_eq!(Projection::new(&ui).node(parent).is_expanded(), Some(true));
+    super::move_pointer(&mut ui, PointerId::Mouse, diagonal, outside);
+    advance(&mut ui, 500);
+    assert_eq!(Projection::new(&ui).node(parent).is_expanded(), Some(false));
+    assert!(ui.take_output().actions.is_empty());
+}
+
+#[test]
+fn drawer_and_toast_matrix_ignores_old_deadlines_and_held_escape() {
+    let (mut ui, deck) = toast_scene("ltr");
+    let opener = node(&ui, "opener");
+    focus(&mut ui, opener);
+    let mut cursor = ui.tree.subscribe_a11y_announcements(ui.root());
+    let first = push_toast(&mut ui, deck, "Queued", Some(Duration::from_millis(150)));
+    frame(&mut ui);
+    let (_, dismiss) = focus_front_toast(&mut ui, deck);
+    assert_eq!(ui.tree.focused(), Some(dismiss));
+    let stroke = KeyStroke::logical(KeyCode::Escape, Default::default());
+    ui.dispatch(InputEvent::KeyDown {
+        stroke: stroke.clone(),
+        repeat: false,
+    });
+    frame(&mut ui);
+    assert_eq!(ui.tree.focused(), Some(opener));
+    let next = push_toast(&mut ui, deck, "Ready", Some(Duration::from_secs(3)));
+    assert_ne!(first, next);
+    frame(&mut ui);
+    ui.dispatch(InputEvent::KeyDown {
+        stroke: stroke.clone(),
+        repeat: true,
+    });
+    advance(&mut ui, 350);
+    assert_eq!(ui.base.toast_presentations(deck).next().unwrap().id, next);
+    ui.dispatch(InputEvent::KeyUp { stroke });
+    let notices = cursor.pull(&ui.tree);
+    assert!(
+        notices.is_empty(),
+        "status already announces the notification"
+    );
+    let native = Projection::new(&ui);
+    let card = ui
+        .base
+        .toast_presentations(deck)
+        .next()
+        .unwrap()
+        .node
+        .unwrap();
+    assert_eq!(native.node(card).role(), Role::Status);
+    assert_eq!(native.node(card).label(), Some("Ready"));
+    assert_eq!(
+        native
+            .update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.label() == Some("Ready") && n.role() == Role::Status)
+            .count(),
+        1
+    );
+    assert_eq!(ui.tree.focused(), Some(opener));
+    assert!(ui.take_output().actions.is_empty());
 }

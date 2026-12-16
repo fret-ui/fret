@@ -173,6 +173,12 @@ const state_commands: List<StateCommand> = [
 ]
 
 export component DevTools(
+    tools_label: String = "DevTools",
+    paths_label: String = "Find store paths",
+    value_label: String = "Proposed value",
+    nodes_label: String = "Find nodes",
+    overlays_label: String = "Inspection overlays",
+    states_label: String = "Preview states",
     inout view: RowKey? = 1u64,
     inout element_query: String = "",
     inout store_query: String = "",
@@ -218,9 +224,14 @@ export component DevTools(
         color: $StudioTokens.text.primary,
         text_style: $StudioTokens.font.body,
         ...root,
-        a11y_label: "DevTools",
+        a11y_label: tools_label,
     ) as export part devtools: Skin<Paint> {
-        DockTabBar(label: "DevTools", tabs: devtools_tabs, active <=>? view ?? local_view, h: 1fr) {
+        DockTabBar(
+            label: tools_label,
+            tabs: devtools_tabs,
+            active <=>? view ?? local_view,
+            h: 1fr,
+        ) {
             export part tabs = strip: Skin<Paint>
             on change(key) => emit self::select_view(key)
             fill tools {
@@ -255,7 +266,7 @@ export component DevTools(
                                     w: 1fr,
                                     value <=>? store_query using .change,
                                     skin: StudioInputSkin,
-                                    a11y_label: "Find store paths",
+                                    a11y_label: paths_label,
                                     placeholder: "Find store paths…",
                                 ) {
                                     on change(value) => emit self::filter_store(value)
@@ -310,7 +321,7 @@ export component DevTools(
                                         value <=>? store_draft using .change,
                                         skin: StudioInputSkin,
                                         readonly: !path.can_edit,
-                                        a11y_label: "Proposed value",
+                                        a11y_label: value_label,
                                         placeholder: "Proposed value",
                                         font_family: $StudioTokens.font.mono,
                                     ) {
@@ -381,7 +392,7 @@ export component DevTools(
                                 w: 1fr,
                                 value <=>? element_query using .change,
                                 skin: StudioInputSkin,
-                                a11y_label: "Find nodes",
+                                a11y_label: nodes_label,
                                 placeholder: "Find nodes…",
                             ) {
                                 on change(value) => emit self::filter_elements(value)
@@ -390,7 +401,7 @@ export component DevTools(
                                 w: 1fr,
                                 wrap: true,
                                 gap: $StudioTokens.space.xs,
-                                a11y_label: "Inspection overlays",
+                                a11y_label: overlays_label,
                             ) {
                                 for command, index in overlay_commands key command.id {
                                     DevToolsToggle(
@@ -405,7 +416,7 @@ export component DevTools(
                                 w: 1fr,
                                 wrap: true,
                                 gap: $StudioTokens.space.xs,
-                                a11y_label: "Preview states",
+                                a11y_label: states_label,
                             ) {
                                 for command, index in state_commands key command.id {
                                     DevToolsToggle(

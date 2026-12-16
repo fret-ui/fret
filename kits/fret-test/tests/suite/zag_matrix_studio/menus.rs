@@ -238,3 +238,62 @@ fn rtl_menu_bar_skips_disabled_entries_and_retries_host_checks_by_keyboard_and_p
         assert!(ui.take_output().actions.is_empty());
     }
 }
+
+#[test]
+fn plugin_menu_matrix_studio_bar_reaches_fifth_level_in_rtl() {
+    let mut ui = mount(
+        r#"
+        import { MenuBar } from "@fret_ui/studio"
+        action execute(RowKey)
+    "#,
+        r#"
+        MenuBar(plugin_menus: [{id:1u64,label:"Plugins",items:[
+            {id:2u64,label:"Export",items:[
+                {id:3u64,label:"Images",items:[
+                    {id:4u64,label:"Lossless",items:[
+                        {id:5u64,label:"Disabled format",disabled:true},
+                        {id:6u64,label:"PNG"},
+                        {id:7u64,label:"Other",items:[{id:8u64,label:"Fallback"}]}
+                    ]}
+                ]}
+            ]}
+        ]}]) { on select(key) => emit execute(key) }
+    "#,
+        &[],
+    );
+    ui.store.set_system_locale(Some("ar"), Direction::Rtl);
+    tick(&mut ui);
+    press(&mut ui, KeyCode::Tab);
+    for (direction, name) in [
+        (NavDirection::Down, "Export"),
+        (NavDirection::Left, "Images"),
+        (NavDirection::Left, "Lossless"),
+        (NavDirection::Left, "PNG"),
+    ] {
+        press(&mut ui, KeyCode::Arrow(direction));
+        assert_eq!(
+            ui.tree.focused(),
+            Some(menu_node(&ui, name, SemanticsRole::MenuItem)),
+            "{name}"
+        );
+    }
+    let frame = AccessFrame::read(&ui);
+    assert!(
+        frame
+            .node(menu_node(&ui, "Disabled format", SemanticsRole::MenuItem))
+            .is_disabled()
+    );
+    assert!(ui.tree.node_ids().any(|n| {
+        ui.tree.is_painted(n)
+            && ui
+                .tree
+                .text_content(n)
+                .is_some_and(|text| text.as_str() == "Other · Menu depth limit")
+    }));
+    press(&mut ui, KeyCode::Enter);
+    assert!(
+        matches!(ui.take_output().actions.as_slice(),[UiAction::Trigger{action,payload:Some(UiValue::U64(6)),..}] if ui.store.action_interner().resolve(*action)==Some("execute"))
+    );
+    ui.pump_until_settled().unwrap();
+    assert!(ui.take_output().actions.is_empty());
+}

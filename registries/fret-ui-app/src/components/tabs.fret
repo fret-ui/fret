@@ -32,25 +32,35 @@ skin TabSkin {
     color: $AppTokens.text.primary
     cursor: .default
     @transition(prop: .bg, duration: 80ms, curve: .ease_out)
-    when .selected {
-        bg: $AppTokens.surface.raised
-        border_color: $AppTokens.border.default
-    }
-    when .hover && !.selected && !.disabled { bg: $AppTokens.surface.hover }
-    when .pressed && !.disabled {
-        bg: $AppTokens.surface.pressed
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    when (.hover || .active) && !.selected && !.disabled {
+        bg: $AppTokens.surface.hover
+        border_color: $AppTokens.status.info
     }
     when .active && !.selected && !.disabled && !.pressed {
         bg: $AppTokens.status.info_tint
-        border_color: $AppTokens.status.info
         border_style: .solid
+    }
+    when .selected {
+        bg: $AppTokens.accent.primary
+        color: $AppTokens.text.on_accent
+        border_color: $AppTokens.accent.primary
+    }
+    when .pressed && !.disabled {
+        bg: $AppTokens.surface.pressed
+        color: $AppTokens.text.primary
+        border_color: $AppTokens.status.info
+        box_shadow: { color: $AppTokens.status.info, spread: 2px, inset: true }
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
     when .disabled { color: $AppTokens.text.disabled; cursor: .auto }
     ...FocusSkin
+    when .focus_visible && !.disabled && !.invalid {
+        outline: { width: 2dp, offset: 1dp, color: $AppTokens.border.focus }
+    }
 }
 
 export component Tabs(
+    close_prefix: String = "Close",
     items: List<TabItem>,
     inout selected: RowKey? = null,
     label: String = "Tabs",
@@ -124,7 +134,7 @@ export component Tabs(
                                     h: 24dp,
                                     skin: FocusOutlineSkin(validates: false),
                                     item_key: tab.id,
-                                    a11y_label: f"Close {tab.label}",
+                                    a11y_label: f"{close_prefix} {tab.label}",
                                 ) as export part close: Skin<Paint> {
                                     when .hover && !.disabled { bg: $AppTokens.surface.hover }
                                     when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
@@ -132,7 +142,6 @@ export component Tabs(
                                         $Icons.close,
                                         size: 14dp,
                                         anchor: .center,
-                                        color: tab.disabled ? $AppTokens.text.disabled : $AppTokens.text.secondary,
                                         a11y: .decorative,
                                     )
                                 }

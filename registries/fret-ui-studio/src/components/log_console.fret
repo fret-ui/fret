@@ -209,6 +209,7 @@ export component LogRow(
 }
 
 component LogFilter(
+    show_prefix: String = "Show",
     label: String,
     inout checked: Bool = true,
     counts: LogSeverityCount? = null,
@@ -219,7 +220,7 @@ component LogFilter(
     row &filter(
         skin: StudioSelectionSkin,
         align_y: .center,
-        a11y_label: f"Show {label}",
+        a11y_label: f"{show_prefix} {label}",
         value <=>? checked,
     ) as part trigger {
         on change => emit self::change()
@@ -240,6 +241,8 @@ component LogFilter(
 }
 
 export component LogConsole(
+    show_prefix: String = "Show",
+    search_label: String = "Search log messages",
     label: String = "Output",
     count: String? = null,
     /// Supply rows matching the trimmed, case-insensitive query from `search`.
@@ -349,12 +352,13 @@ export component LogConsole(
                     w: clamp(96dp, 1fr, 280dp),
                     skin: StudioInputSkin,
                     value <=>? search using .change,
-                    a11y_label: "Search log messages",
+                    a11y_label: search_label,
                     placeholder: "Search logs…",
                 ) as export part search: Skin<Paint, Typography> {
                     on change(value) => emit self::search(value)
                 }
                 LogFilter(
+                    show_prefix: show_prefix,
                     label: "Info",
                     checked <=>? info,
                     counts: severity_counts.info,
@@ -363,6 +367,7 @@ export component LogConsole(
                     on change => emit self::filters_change()
                 }
                 LogFilter(
+                    show_prefix: show_prefix,
                     label: "Warnings",
                     checked <=>? warning,
                     counts: severity_counts.warning,
@@ -371,6 +376,7 @@ export component LogConsole(
                     on change => emit self::filters_change()
                 }
                 LogFilter(
+                    show_prefix: show_prefix,
                     label: "Errors",
                     checked <=>? error,
                     counts: severity_counts.error,
@@ -379,6 +385,7 @@ export component LogConsole(
                     on change => emit self::filters_change()
                 }
                 LogFilter(
+                    show_prefix: show_prefix,
                     label: "Success",
                     checked <=>? success,
                     counts: severity_counts.success,

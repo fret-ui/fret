@@ -80,7 +80,7 @@ fn row(ui: &FretTester, control: ControlId, key: RowKey) -> NodeId {
 }
 
 #[track_caller]
-fn close_transaction(
+pub(super) fn close_transaction(
     actions: &[UiAction],
     shown: PathId,
     source: ChangeSource,
@@ -116,7 +116,7 @@ fn close_transaction(
     commit
 }
 
-fn accept_close(ui: &mut FretTester, commit: &UiAction, shown: PathId) {
+pub(super) fn accept_close(ui: &mut FretTester, commit: &UiAction, shown: PathId) {
     assert!(ui.store.set(shown, false.into()));
     let revision = ui.store.revision(shown).unwrap();
     assert!(ui.acknowledge_base_write(
@@ -807,4 +807,119 @@ fn virtual_outliner_shift_page_down_reveals_a_previously_unmounted_row() {
         Some(native.id(target))
     );
     assert_eq!(ui.tree.focused(), Some(outline));
+}
+
+#[test]
+fn studio_popups_reclaim_the_same_panel_at_35ms() {
+    use fret_core::behaviors::MotionProperty;
+    for (component, panel_key) in [
+        (
+            "AssetPickerPopover(open <=> shown, empty: true)",
+            "asset-picker-panel",
+        ),
+        ("ColorPickerPopover(open <=> shown)", "color-picker-panel"),
+        (
+            "CommandPalette(open <=> shown)",
+            "studio_command_palette_panel",
+        ),
+    ] {
+        let mut ui = mount(
+            r#"import "@fret_ui/studio"
+extern shown: Bool"#,
+            component,
+            &[("shown", true.into())],
+        );
+        let panel = keyed(&ui, panel_key);
+        let shown = ui.store.path("shown");
+        ui.pump(Duration::from_millis(150)).unwrap();
+        let generation = ui.tree.layer_open_generation(panel).unwrap();
+        assert!(ui.store.set(shown, false.into()));
+        ui.pump(Duration::ZERO).unwrap();
+        ui.pump(Duration::from_millis(35)).unwrap();
+        let sample = |ui: &mut FretTester| {
+            ui.tree
+                .motion_sample(panel, MotionProperty::Opacity)
+                .unwrap()[0]
+        };
+        let exiting = sample(&mut ui);
+        assert!(exiting > 0.0 && exiting < 1.0, "{exiting}");
+        assert!(AccessFrame::read(&ui).bridge.published_id(panel).is_none());
+        assert!(ui.store.set(shown, true.into()));
+        ui.pump(Duration::ZERO).unwrap();
+        assert!((sample(&mut ui) - exiting).abs() < 0.01);
+        ui.pump(Duration::from_millis(150)).unwrap();
+        assert_eq!(keyed(&ui, panel_key), panel);
+        assert_ne!(ui.tree.layer_open_generation(panel).unwrap(), generation);
+        assert_eq!(ui.tree.style(panel).unwrap().opacity, 1.0);
+        assert!(ui.take_output().actions.is_empty());
+    }
+}
+
+#[test]
+fn outliner_recycles_a_chinese_preedit_without_renaming_the_replacement() {
+    let (mut ui, control) = outliner(&[CAMERA, LIGHT]);
+    let outline = keyed(&ui, "outline");
+    let peer = keyed(&ui, "outside-b");
+    let root = ui.root();
+    let start = keyed(&ui, "outside-a");
+    assert!(ui.tree.set_focus_for_seat(root, SeatId(2), start));
+    assert!(ui.tree.set_focus_in(root, outline));
+    press(&mut ui, KeyCode::Home);
+    press(&mut ui, KeyCode::Function(2));
+    let editor = ui.tree.focused().unwrap();
+    assert!(
+        ui.dispatch(InputEvent::ImePreedit {
+            text: "摄像机".into(),
+            selection_utf16: None
+        })
+        .consumed
+    );
+    tick(&mut ui);
+    let stale = ui.tree.capture_ime_commit(editor).unwrap();
+    ui.dispatch(InputEvent::Navigate {
+        direction: NavDirection::Down,
+        device: ActiveInputDevice::Gamepad,
+        seat: SeatId(2),
+    });
+    tick(&mut ui);
+    assert_eq!(ui.tree.focused_for_seat(SeatId(2)), Some(peer));
+    assert_eq!(ui.tree.capture_ime_commit(editor), Some(stale));
+    let mut rows = outliner_rows("主相机").to_vec();
+    rows.extend((5..80_u64).map(|id| TreeRow::new_typed(id, format!("对象 {id}"))));
+    ui.base
+        .set_tree_view_rows_by_key(&mut ui.tree, &mut ui.store, control, rows)
+        .unwrap();
+    tick(&mut ui);
+    // The host invalidates the editing session when the authoritative name changes.
+    assert!(ui.tree.set_focus_in(root, outline));
+    tick(&mut ui);
+    assert_eq!(ui.tree.focused(), Some(outline));
+    press(&mut ui, KeyCode::End);
+    tick(&mut ui);
+    assert!(
+        ui.base
+            .tree_view(control)
+            .unwrap()
+            .row_node_by_key(&CAMERA)
+            .is_none()
+    );
+    assert!(
+        !ui.tree
+            .commit_ime_text(root, stale, "旧名称", ChangeSource::Keyboard)
+    );
+    press(&mut ui, KeyCode::Home);
+    tick(&mut ui);
+    let native = AccessFrame::read(&ui);
+    let camera = row(&ui, control, CAMERA);
+    assert_eq!(native.node(camera).label(), Some("主相机"));
+    assert_eq!(
+        native.node(outline).active_descendant(),
+        Some(native.id(camera))
+    );
+    assert_eq!(
+        native.node(row(&ui, control, LIGHT)).is_selected(),
+        Some(true)
+    );
+    assert_eq!(ui.tree.focused_for_seat(SeatId(2)), Some(peer));
+    assert!(ui.take_output().actions.is_empty());
 }

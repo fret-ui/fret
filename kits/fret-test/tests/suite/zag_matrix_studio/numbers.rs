@@ -654,3 +654,65 @@ PropertyRow(
         if ui.store.action_interner().resolve(*action) == Some("studio.copy-gain"))
     );
 }
+
+#[test]
+fn relative_scrub_cancels_preview_then_commits_one_undo_record() {
+    let mut ui = scalar_scene(UiValue::Null);
+    let editor = labelled(&ui, "Gain value");
+    let mut values = [2.0, 5.0];
+    let mut undo = Vec::new();
+    for cancel in [true, false] {
+        let origin = center(&ui, handle(&ui, editor));
+        let end = [origin[0] + 24.0, origin[1]];
+        down(&mut ui, origin);
+        move_to(&mut ui, origin, end);
+        tick(&mut ui);
+        let events = ui.take_output().actions;
+        let [
+            UiAction::SetPath {
+                phase: EditPhase::Begin,
+                tx,
+                ..
+            },
+            UiAction::SetPath {
+                phase: EditPhase::Live,
+                tx: live,
+                mode,
+                ..
+            },
+        ] = events.as_slice()
+        else {
+            panic!("{events:?}")
+        };
+        assert_eq!(tx, live);
+        assert_eq!(*mode, EditMode::RelativeDelta(3.0));
+        let preview = values.map(|v| mode.apply_to(&UiValue::F64(v)).unwrap().as_f64().unwrap());
+        assert_eq!(preview, [5.0, 8.0]);
+        if cancel {
+            ui.dispatch(InputEvent::PointerCancel {
+                id: PointerId::Mouse,
+            });
+            tick(&mut ui);
+            assert!(
+                matches!(ui.take_output().actions.as_slice(),[UiAction::SetPath{phase:EditPhase::Cancel,tx:id,..}] if tx==id)
+            );
+            assert!(ui.tree.pointer_capture(PointerId::Mouse).is_none());
+            assert_eq!(AccessFrame::read(&ui).node(editor).value(), Some("Mixed"));
+            assert_eq!(values, [2.0, 5.0]);
+        } else {
+            up(&mut ui, end);
+            tick(&mut ui);
+            let action = terminal(&mut ui);
+            assert!(
+                matches!(&action,UiAction::SetPath{tx:id,mode:applied,..} if id==tx && mode==applied)
+            );
+            assert!(accept(&mut ui, &action, UiValue::Null));
+            undo.push(std::mem::replace(&mut values, preview));
+            assert!(!accept(&mut ui, &action, UiValue::Null));
+        }
+    }
+    assert_eq!(values, [5.0, 8.0]);
+    values = undo.pop().unwrap();
+    assert_eq!(values, [2.0, 5.0]);
+    assert!(undo.is_empty());
+}

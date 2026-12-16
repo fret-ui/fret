@@ -692,3 +692,143 @@ fn inventory_grid_veto_restores_all_cells_and_retry_commits_one_atomic_move() {
     assert_eq!(grid.preview(), None);
     assert_eq!(host.calls.len(), 2);
 }
+
+#[test]
+fn hold_and_transfer_matrix_separates_touch_disconnect_from_gamepad_retry() {
+    let source = r#"@fret(1)
+import { HoldAction, InventoryTransfer, TransferIntent, TransferSlotItem } from "@fret_ui/hud_recipes"
+import { InventorySlotCard, StatDiffCard } from "@fret_ui/game"
+extern slots: List<TransferSlotItem>
+extern accepted: Bool
+action picked(RowKey)
+action moved(TransferIntent)
+action cancelled(RowKey)
+action extracted()
+export component Scene() {
+    col(w: 100vw, h: 100vh, align_x: .start, gap: 12dp, pad: 20dp, bg: #101824) {
+        StatDiffCard(w: 100%, label: "Shield comparison", equipped_label: "Gear", stats: [
+            {id: 1u64, label: "Guard", equipped: 48, candidate: 62},
+            {id: 2u64, label: "Weight", equipped: 12, candidate: 9, lower_is_better: true}])
+        HoldAction(label: "Hold to extract", hold_ms: 200, decay_rate: 1, progress: 0, ready: false) {
+            on press => emit extracted()
+        }
+        InventoryTransfer(slots: slots, wrap: false, label: "Inventory transfer") {
+            on pickup(id) => emit picked(id)
+            on transfer(move) => emit moved(move)
+            on cancel(id) => emit cancelled(id)
+        }
+        InventorySlotCard(label: "Equipped shield", quantity: 2, selected: accepted)
+    }
+}"#;
+    let mut ui = mount(
+        source,
+        store([("slots", slots(true)), ("accepted", false.into())]),
+        (480., 730.),
+        Default::default(),
+    );
+    ui.set_environment(fret_data::SurfaceEnvironment::new(ui.viewport(), 96., 2.));
+    present(&mut ui);
+    let trigger = labelled_role(&ui, "Hold to extract", SemanticsRole::Button);
+    let source = labelled_role(&ui, "Source slot", SemanticsRole::GridCell);
+    let target = labelled_role(&ui, "Target slot", SemanticsRole::GridCell);
+    let stats = labelled_role(&ui, "Shield comparison", SemanticsRole::Table);
+    let alpha = |node| ui.tree.style(node).unwrap().border_color.a;
+    assert!(alpha(stats) > 0. && alpha(stats) < alpha(source) && alpha(stats) < alpha(target));
+    let device = fret_core::InputDeviceId(17);
+    let finger = PointerId::Touch(9);
+    ui.tree.set_pointer_device_seat(device, P2);
+    focus(&mut ui, P1, source);
+    let point = center(&ui, trigger);
+    let root = ui.root();
+    let touch = |ui: &mut FretTester, phase: PointerPhase| {
+        ui.base.dispatch_for_pointer(
+            &mut ui.tree,
+            &mut ui.store,
+            root,
+            phase.at(finger, point),
+            Default::default(),
+            (Some(device), None),
+        )
+    };
+    let response = touch(&mut ui, DOWN);
+    assert_eq!(
+        response.target,
+        Some(trigger),
+        "{point:?} {:?}",
+        ui.tree.pointer_capture_for_device(device, finger)
+    );
+    super::advance_ms(&mut ui, 50);
+    assert_eq!(ui.tree.state_attr(trigger, "data-state"), Some("holding"));
+    assert!(ui.tree.pointer_capture_for_device(device, finger).is_some());
+    ui.tree.retire_input_seat(P2);
+    assert!(ui.tree.pointer_capture_for_device(device, finger).is_none());
+    super::advance_ms(&mut ui, 250);
+    assert_eq!(ui.tree.focused_for_seat(P1), Some(source));
+    assert_eq!(ui.tree.state_attr(trigger, "data-state"), Some("idle"));
+    silent(&mut ui);
+    focus(&mut ui, P2, trigger);
+    confirm(&mut ui, P2);
+    for _ in 0..4 {
+        super::advance_ms(&mut ui, 50);
+    }
+    confirm(&mut ui, P2);
+    take_trigger(&mut ui, "extracted", P2, None);
+    touch(&mut ui, UP);
+    silent(&mut ui);
+    let mut grid = InventoryGrid::new(2, 1).unwrap();
+    let initial = InventoryPlacement::new(GridCell { row: 0, column: 0 }, [1, 1]);
+    let destination = InventoryPlacement::new(GridCell { row: 0, column: 1 }, [1, 1]);
+    grid.set_item(7, initial).unwrap();
+    let mut host = PlacementHost {
+        placement: initial,
+        reject: true,
+        calls: Vec::new(),
+    };
+    let mut charges = 2;
+    for accepted in [false, true] {
+        let [from, to] = [source, target].map(|node| center(&ui, node));
+        begin_drag(&mut ui, from);
+        take_trigger(&mut ui, "picked", P1, Some(UiValue::U64(7)));
+        assert!(grid.pick_in(&ui.tree, P1));
+        ui.dispatch(PointerPhase::Move([to[0] - from[0], 0.]).at(PointerId::Mouse, to));
+        present(&mut ui);
+        assert_eq!(ui.tree.state_attr(target, "data-drop-target"), Some("true"));
+        ui.dispatch(UP.at(PointerId::Mouse, to));
+        take_trigger(&mut ui, "moved", P1, transfer(7_u64.into(), 8_u64.into()));
+        host.reject = !accepted;
+        assert!(grid.set_cursor(destination.anchor));
+        match grid.place_in(&ui.tree, &mut host) {
+            Ok(Some(receipt)) => {
+                assert!(accepted);
+                assert_eq!(
+                    (receipt.seat, receipt.from, receipt.to),
+                    (P1, initial, destination)
+                );
+                charges -= 1;
+                set(&mut ui, "accepted", true);
+            }
+            Err(InventoryPlaceError::HostRejected("reserved destination")) => {
+                assert!(!accepted);
+                assert_eq!(charges, 2);
+                assert_eq!(grid.placement(7), Some(initial));
+            }
+            other => panic!("unexpected drop {other:?}"),
+        }
+        assert_eq!(grid.placement(7), Some(host.placement));
+        ui.dispatch(UP.at(PointerId::Mouse, to));
+        present(&mut ui);
+        assert!(ui.tree.pointer_capture(PointerId::Mouse).is_none());
+        assert_eq!(ui.tree.focused_for_seat(P2), Some(trigger));
+        silent(&mut ui);
+    }
+    assert_eq!(charges, 1);
+    assert_eq!(host.calls.len(), 2);
+    assert_ne!(host.calls[0].tx, host.calls[1].tx);
+    assert_eq!(grid.placement(7), Some(destination));
+    #[cfg(feature = "golden")]
+    {
+        let mut sheet = crate::matrix_capture::Sheet::default();
+        sheet.push(&mut ui);
+        sheet.save("game-hud-t21.png", 1);
+    }
+}

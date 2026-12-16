@@ -628,3 +628,117 @@ DockTabBar(
         last
     );
 }
+
+#[test]
+fn compact_locale_matrix_reaches_the_clipped_dock_action_by_keyboard() {
+    #[cfg(feature = "golden")]
+    let mut sheet = crate::matrix_capture::Sheet::default();
+    for (locale, title, first, last, close, search) in [
+        (
+            "de",
+            "Arbeitsbereich",
+            "Übersicht",
+            "Materialeigenschaften bearbeiten",
+            "Material schließen",
+            "Objekte suchen",
+        ),
+        (
+            "zh",
+            "工作区",
+            "概览",
+            "材质属性与光照参数设置",
+            "关闭材质",
+            "搜索对象",
+        ),
+        (
+            "ar",
+            "مساحة العمل",
+            "نظرة عامة",
+            "تحرير خصائص المواد والإضاءة",
+            "إغلاق المادة",
+            "البحث عن العناصر",
+        ),
+    ] {
+        let rtl = locale == "ar";
+        for width in [260, 280] {
+            for scale in [1.25, 1.5] {
+                let body = format!(
+                    r#"col(w:{width}dp, h:220dp, gap:10dp,bg:$StudioTokens.surface.panel, color:$StudioTokens.text.primary) @theme(apply:compact) {{
+                    text("{title}",font_size:0.9rem,font_weight:600, selectable:false)
+                    DockTabBar(active <=> active, w:100%, h:52dp, tabs:[{{id:1u64,label:"{first}"}},{{id:3u64,label:"{search}"}},{{id:4u64,label:"{title}"}},{{id:2u64,label:"{last}",closable:true,close_label:"{close}"}}]) {{
+                        on close(key:key) => emit close_tab(key)
+                    }}
+                    WorkbenchOutliner(label:"{first}",search_label:"{search}",items:[{{id:1u64,label:"{title}"}}],h:90dp)
+                }}"#
+                );
+                let mut ui = mount(
+                    r#"import "@fret_ui/studio"
+import { compact } from "@fret_ui/studio/themes"
+extern active: RowKey?
+action close_tab(RowKey)"#,
+                    &body,
+                    &[("active", 1_u64.into())],
+                );
+                ui.store.set_system_locale(
+                    Some(locale),
+                    if rtl { Direction::Rtl } else { Direction::Ltr },
+                );
+                let size = [width as f32 * scale + 24., 220. * scale + 24.];
+                let env = SurfaceEnvironment::new(ViewportMetrics::new(size), 96. * scale, scale)
+                    .with_font_scale(2.);
+                ui.set_viewport(env.viewport);
+                ui.set_environment(env);
+                #[cfg(feature = "golden")]
+                if let Some(fonts) = std::env::var_os("FRET_MATRIX_FONTS") {
+                    for path in std::env::split_paths(&fonts) {
+                        assert!(
+                            ui.text_cache()
+                                .register_font_bytes(&std::fs::read(path).unwrap())
+                                > 0
+                        );
+                    }
+                }
+                tick(&mut ui);
+                let viewport = super::keyed(&ui, "dock_strip");
+                let tab = labelled_role(&ui, last, Some(SemanticsRole::Tab));
+                assert_eq!(ui.tree.resolved_layout_direction(tab).is_rtl(), rtl);
+                assert!(ui.tree.scroll_limit(viewport)[0].abs() > 0.0);
+                press(&mut ui, KeyCode::Tab);
+                press(&mut ui, KeyCode::End);
+                ui.pump(Duration::from_millis(200)).unwrap();
+                assert_eq!(ui.tree.focused(), Some(tab));
+                assert!(
+                    ui.tree
+                        .pseudo_state(tab)
+                        .contains(PseudoState::FOCUS_VISIBLE)
+                );
+                let ring = ui.tree.style(tab).unwrap().decoration.unwrap();
+                assert!(ring.ring_width > 0. && ring.ring_offset + ring.ring_width <= 0.);
+                let bounds = ui.tree.bounds(tab).unwrap();
+                let visible = ui.tree.visual_bounds(tab).unwrap();
+                assert!(
+                    (visible.width - bounds.width).abs() < 1.0
+                        && (visible.height - bounds.height).abs() < 1.0,
+                    "{locale} {bounds:?} {visible:?}"
+                );
+                let native = AccessFrame::read(&ui);
+                assert_eq!(native.node(tab).label(), Some(last));
+                let action = labelled_role(&ui, close, Some(SemanticsRole::Button));
+                assert_eq!(native.node(action).label(), Some(close));
+                #[cfg(feature = "golden")]
+                if width == 280 && scale == 1.5 {
+                    sheet.push(&mut ui);
+                }
+                let write = commit(&mut ui, "active");
+                assert!(super::reject(&mut ui, &write));
+                tick(&mut ui);
+                click(&mut ui, action);
+                assert!(
+                    matches!(ui.take_output().actions.as_slice(),[UiAction::Trigger{action,payload:Some(UiValue::U64(2)),..}] if ui.store.action_interner().resolve(*action)==Some("close_tab"))
+                );
+            }
+        }
+    }
+    #[cfg(feature = "golden")]
+    sheet.save("studio-compact-i18n-t19.png", 3);
+}

@@ -1286,3 +1286,76 @@ fn tag_input_chip_owns_enter_and_relinquishes_popup_highlight_in_both_directions
         assert_eq!(ui.tree.state_attr(chip, "data-active"), None);
     }
 }
+
+#[test]
+fn validation_generation_is_invalidated_by_submit_and_reset() {
+    let mut ui = mount(
+        r#"@fret(1)
+import { Form, Field, Input } from "@fret_ui/app"
+extern generation: Int
+extern response: Int
+extern issue: String
+action submitted()
+action cleared()
+export component Main() {
+    state draft: String = "Mira"
+    Form(show_submit: true, show_reset: true) {
+        on submit => emit submitted()
+        on reset => emit cleared()
+        Field(label: "Name", error: response == generation ? issue : "") {
+            Input(value <=> draft)
+        }
+    }
+}"#,
+        &[
+            ("generation", 0_i64.into()),
+            ("response", 0_i64.into()),
+            ("issue", "".into()),
+        ],
+    );
+    let editor = one(&ui, Finder::Role(SemanticsRole::TextInput));
+    let submit = part(&ui, "form", "trigger");
+    let reset = part(&ui, "form", "reset");
+    focus(&mut ui, editor);
+    focus(&mut ui, submit);
+    assert_eq!(ui.tree.focused(), Some(submit));
+    let blur = 1_i64;
+    set(&mut ui, "generation", blur);
+    Projection::new(&ui).invoke(&mut ui, submit);
+    expect_event(&mut ui, "submitted", None);
+    let submission = blur + 1;
+    set(&mut ui, "generation", submission);
+    Projection::new(&ui).invoke(&mut ui, reset);
+    expect_event(&mut ui, "cleared", None);
+    let reset_generation = submission + 1;
+    set(&mut ui, "generation", reset_generation);
+    // Deliver both obsolete failures to the mounted field, including their actual messages.
+    let deliver = |ui: &mut FretTester, revision: i64, message: &str| {
+        let id = ui.store.path("response");
+        assert!(ui.store.set(id, revision.into()));
+        set(ui, "issue", message);
+        assert!(ui.take_output().actions.is_empty());
+    };
+    for (old, message) in [
+        (submission, "Submission rejected"),
+        (blur, "Name already taken"),
+    ] {
+        deliver(&mut ui, old, message);
+        let native = Projection::new(&ui);
+        assert!(native.node(editor).error_message().is_none());
+        assert_ne!(native.node(editor).invalid(), Some(Invalid::True));
+    }
+    focus(&mut ui, editor);
+    focus(&mut ui, submit);
+    let current = reset_generation + 1;
+    set(&mut ui, "generation", current);
+    deliver(&mut ui, current, "Name unavailable");
+    let native = Projection::new(&ui);
+    assert_eq!(native.node(editor).invalid(), Some(Invalid::True));
+    assert!(native.node(editor).error_message().is_some());
+    Projection::new(&ui).invoke(&mut ui, reset);
+    expect_event(&mut ui, "cleared", None);
+    set(&mut ui, "generation", current + 1);
+    assert!(Projection::new(&ui).node(editor).error_message().is_none());
+    assert!(ui.take_output().actions.is_empty());
+}

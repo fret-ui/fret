@@ -22,6 +22,7 @@ fn page_window(current: Int, last: Int) -> List<Int> {
 }
 
 export component Pagination(
+    page_prefix: String = "Page",
     inout! page: Int,
     page_count: Int = 1,
     normalized_page: Int? = null,
@@ -78,7 +79,7 @@ export component Pagination(
                     } else if destination <= last_page {
                         PressButton(
                             label: f"{destination}",
-                            a11y_label: f"Page {destination}",
+                            a11y_label: f"{page_prefix} {destination}",
                             aria_current: destination == current_page ? .page : null,
                             variant: destination == current_page ? .Secondary : .Ghost,
                             size: .Sm,

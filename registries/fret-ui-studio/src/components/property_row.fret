@@ -107,6 +107,8 @@ component PropertyActionButton(
 }
 
 export component PropertyRow(
+    read_only_label: String = "Read only",
+    mixed_label: String = "Mixed values",
     label: String = "Property",
     label_indent: Length = 0dp,
     // The override marker and reset affordance describe stored overrides.
@@ -213,7 +215,7 @@ export component PropertyRow(
                             glyph: $Icons.lock,
                             size: 13dp,
                             color: $StudioTokens.text.muted,
-                            a11y_label: "Read only",
+                            a11y_label: read_only_label,
                         )
                     }
                 }
@@ -279,7 +281,7 @@ export component PropertyRow(
                         color: $StudioTokens.status.warning,
                         selectable: false,
                         a11y_role: .status,
-                        a11y_label: f"{label}: Mixed values",
+                        a11y_label: f"{label}: {mixed_label}",
                     )
                 }
                 if keyframe_state != .None {

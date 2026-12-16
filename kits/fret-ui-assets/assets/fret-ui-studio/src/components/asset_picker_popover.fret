@@ -97,7 +97,7 @@ export(package) component AssetPickerPoolRow() {
     }
 }
 
-component AssetPickerResults(hidden: Bool) wraps headless::TreeView {
+component AssetPickerResults(matches_label: String = "Matching assets", hidden: Bool) wraps headless::TreeView {
     event activate(key: RowKey)
 
     col &asset_picker_results(
@@ -113,7 +113,7 @@ component AssetPickerResults(hidden: Bool) wraps headless::TreeView {
         indentation: 0,
         selection_mode: .single,
         activate_on_click: true,
-        a11y_label: "Matching assets",
+        a11y_label: matches_label,
     ) {
         when .focus_visible {
             outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus }
@@ -133,7 +133,11 @@ component AssetPickerResults(hidden: Bool) wraps headless::TreeView {
     }
 }
 
-component InlinePickerResults(hidden: Bool, selected: RowKey?) wraps headless::Listbox {
+component InlinePickerResults(
+    matches_label: String = "Matching assets",
+    hidden: Bool,
+    selected: RowKey?,
+) wraps headless::Listbox {
     event pick(key: RowKey)
 
     col(
@@ -142,7 +146,7 @@ component InlinePickerResults(hidden: Bool, selected: RowKey?) wraps headless::L
         display: hidden ? .none : .auto,
         autofocus: true,
         value: selected,
-        a11y_label: "Matching assets",
+        a11y_label: matches_label,
     ) {
         on change(key: next) => {
             if let picked = next {
@@ -166,7 +170,14 @@ component InlinePickerResults(hidden: Bool, selected: RowKey?) wraps headless::L
     }
 }
 
+export(package) keyframes studio_popup_enter { from { opacity: 0.65 } to { opacity: 1.0 } }
+
+export(package) keyframes studio_popup_exit { from { opacity: 1.0 } to { opacity: 0.0 } }
+
 export component AssetPickerPopover(
+    matches_label: String = "Matching assets",
+    choose_label: String? = null,
+    search_label: String = "Search assets",
     inout open: Bool = false,
     inout query: String = "",
     items: List<AssetPickerItem>? = null,
@@ -193,7 +204,7 @@ export component AssetPickerPopover(
             align_y: .center,
             skin: StudioButtonSkin,
             aria_expanded: expanded,
-            a11y_label: f"Choose {label}",
+            a11y_label: choose_label ?? f"Choose {label}",
         ) as export part trigger: Skin<Paint> {
             on click => {
                 if !expanded {
@@ -217,10 +228,24 @@ export component AssetPickerPopover(
             w: clamp(0dp, 288dp, 100vw),
             h: clamp(0dp, .fit, 264dp),
             skin: StudioPopupSkin,
-            a11y_label: f"Choose {label}",
+            a11y_label: choose_label ?? f"Choose {label}",
             key: "asset-picker-panel",
         )
             as export part content: Skin<Paint>
+            @animation(
+                frames: studio_popup_enter,
+                duration: 120ms,
+                track: "studio.asset_picker.enter",
+                curve: .ease_out,
+                phase: .enter,
+            )
+            @animation(
+                frames: studio_popup_exit,
+                duration: 100ms,
+                track: "studio.asset_picker.exit",
+                curve: .ease_in,
+                phase: .exit,
+            )
             @portal(to: &host)
             @anchor_to(&trigger, placement: .bottom_start, collision: .flip_shift) {
             on dismiss => emit self::dismiss()
@@ -229,7 +254,7 @@ export component AssetPickerPopover(
                     w: 1fr,
                     skin: StudioInputSkin,
                     value <=>? query using .change,
-                    a11y_label: "Search assets",
+                    a11y_label: search_label,
                     placeholder: "Search assets…",
                     autofocus: items == null || empty,
                 ) as export part search: Skin<Paint, Typography> {
@@ -249,8 +274,11 @@ export component AssetPickerPopover(
                 )
             }
             if let inline_items = items {
-                InlinePickerResults(hidden: empty, selected: expanded ? null : last_pick)
-                    as export part results = results: Skin<Layout, Paint> {
+                InlinePickerResults(
+                    matches_label: matches_label,
+                    hidden: empty,
+                    selected: expanded ? null : last_pick,
+                ) as export part results = results: Skin<Layout, Paint> {
                     on pick(key) => {
                         // Acknowledge the listbox request on close. Each open starts unselected.
                         set last_pick = key
@@ -276,7 +304,7 @@ export component AssetPickerPopover(
                     }
                 }
             } else {
-                AssetPickerResults(hidden: empty)
+                AssetPickerResults(matches_label: matches_label, hidden: empty)
                     as export part results = content: Skin<Layout, Paint> {
                     on activate(key) => {
                         if is_provided(open) {
