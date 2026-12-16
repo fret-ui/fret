@@ -218,8 +218,31 @@ impl InstalledKeymap {
     }
 }
 
+/// Identifies exactly one host binding, independent of its position or action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct KeymapBindingToken(u64);
+
+/// Groups host bindings for removal when a plugin or other owner retires.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct KeymapOwnerId(u64);
+
+impl KeymapOwnerId {
+    /// Allocates a fresh identity that can be shared across keymaps.
+    pub fn new() -> Self {
+        Self(next_identity())
+    }
+}
+
+impl Default for KeymapOwnerId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct HostBinding {
+    token: KeymapBindingToken,
+    owner: Option<KeymapOwnerId>,
     pub(super) binding: KeyBinding,
     pub(super) registered: bool,
 }
@@ -274,12 +297,56 @@ impl Keymap {
 
     /// Adds a host binding. If the action is registered, it uses the command descriptor.
     pub fn bind(&mut self, binding: KeyBinding) {
+        self.bind_tracked(binding);
+    }
+
+    /// Adds a host binding and returns a handle for exact removal.
+    pub fn bind_tracked(&mut self, binding: KeyBinding) -> KeymapBindingToken {
+        self.insert_host(None, binding)
+    }
+
+    /// Adds a binding removable individually or with the owner's other bindings.
+    pub fn bind_owned(&mut self, owner: KeymapOwnerId, binding: KeyBinding) -> KeymapBindingToken {
+        self.insert_host(Some(owner), binding)
+    }
+
+    fn insert_host(
+        &mut self,
+        owner: Option<KeymapOwnerId>,
+        binding: KeyBinding,
+    ) -> KeymapBindingToken {
+        let token = KeymapBindingToken(next_identity());
         let registered = self.commands.get(binding.action).is_some();
         self.commands.host_bindings.push(HostBinding {
             binding,
             registered,
+            owner,
+            token,
         });
         self.pending.clear();
+        token
+    }
+
+    /// Removes exactly one binding. Stale and foreign tokens have no effect.
+    pub fn unbind(&mut self, token: KeymapBindingToken) -> bool {
+        self.remove_host(|host| host.token == token) != 0
+    }
+
+    /// Removes this owner's bindings in one pass and preserves all other precedence.
+    pub fn unbind_owner(&mut self, owner: KeymapOwnerId) -> usize {
+        self.remove_host(|host| host.owner == Some(owner))
+    }
+
+    fn remove_host(&mut self, remove: impl Fn(&HostBinding) -> bool) -> usize {
+        let bindings = &mut self.commands.host_bindings;
+        let before = bindings.len();
+        bindings.retain(|host| !remove(host));
+        let removed = before - bindings.len();
+        if removed != 0 {
+            // Pending host candidates and their fallbacks use insertion positions.
+            self.pending.clear();
+        }
+        removed
     }
 
     /// Clears host bindings. Mounts own the lifetime of their installed bindings.
@@ -303,7 +370,7 @@ impl Keymap {
         })
     }
 
-    fn live_binding(&self, id: BindingId, context: &CommandContext) -> Option<Binding<'_>> {
+    fn binding(&self, id: BindingId) -> Option<Binding<'_>> {
         // A mount revision makes an in-progress stroke refer to the installation that matched it.
         let binding = match id {
             BindingId::Host(position) => {
@@ -330,6 +397,11 @@ impl Keymap {
                 }
             }
         };
+        Some(binding)
+    }
+
+    fn live_binding(&self, id: BindingId, context: &CommandContext) -> Option<Binding<'_>> {
+        let binding = self.binding(id)?;
         let tag_live = binding.spec.context.as_ref().is_none_or(|tag| {
             context
                 .tags
@@ -360,6 +432,25 @@ struct Candidate<'a> {
     binding: &'a KeyBinding,
     chord: &'a KeyChord,
     score: BindingScore,
+}
+
+// Only enabled bindings survive the first stroke of a longer chord.
+fn can_extend(availability: &CommandAvailability) -> bool {
+    *availability == CommandAvailability::Enabled
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RankedBinding {
+    id: BindingId,
+    score: BindingScore,
+    display: bool,
+}
+
+/// Binding IDs keep scratch storage independent of the tree borrow.
+#[derive(Debug, Default)]
+pub(super) struct ShortcutScratch {
+    candidates: SmallVec<[RankedBinding; 8]>,
+    hover_claims: SmallVec<[BindingId; 8]>,
 }
 
 type BindingScore = (i32, usize, Reverse<usize>, usize);
@@ -683,17 +774,20 @@ impl UiTree {
     fn key_candidates<'tree, 'context>(
         &'tree self,
         context: &'context CommandContext,
+        validated: bool,
+        editing: bool,
     ) -> impl Iterator<Item = Candidate<'tree>> + use<'tree, 'context> {
         let map = &self.input.keymap;
         let build =
             move |binding: &'tree KeyBinding, id: BindingId, mount_depth, unscoped, registered| {
-                if context.route() == CommandRoute::Hover
-                    && binding.route != KeyRoutePolicy::HoverThenFocus
+                if editing && !binding.allow_in_text_input
+                    || context.route() == CommandRoute::Hover
+                        && binding.route != KeyRoutePolicy::HoverThenFocus
                 {
                     return None;
                 }
                 if !map.when_matches(binding, context)
-                    || binding.when.is_some() && !context.is_valid_in(self)
+                    || !validated && binding.when.is_some() && !context.is_valid_in(self)
                 {
                     return None;
                 }
@@ -776,24 +870,6 @@ impl UiTree {
         host.chain(mounted)
     }
 
-    fn key_candidate_availability(
-        &self,
-        candidate: Candidate<'_>,
-        context: &CommandContext,
-    ) -> CommandAvailability {
-        let binding = candidate.binding;
-        if self.commands().get(binding.action).is_none() {
-            CommandAvailability::Enabled
-        } else {
-            self.evaluate_invocation(
-                binding.action,
-                context,
-                InvocationArgs::Explicit(binding.args.as_ref()),
-            )
-            .0
-        }
-    }
-
     /// Returns the highest-priority usable shortcut for this command in the captured route.
     pub fn effective_command_shortcut<'a>(
         &'a self,
@@ -803,32 +879,119 @@ impl UiTree {
         if self.commands().get(action).is_none() || !context.is_valid_in(self) {
             return None;
         }
+        let mut scratch = ShortcutScratch::default();
+        self.shortcut_winners(context, &mut scratch, &|binding| {
+            (self.binding_invocation(binding, context).0, true)
+        })
+        .find_map(|(winner, chord)| (winner == action).then_some(chord))
+    }
+
+    // Determine ownership before filtering by the requested action and arguments.
+    // A disabled complete stroke consumes its key. A disabled prefix can consume
+    // hover input but cannot compete for a later stroke on the same route.
+    pub(super) fn shortcut_winners<'tree, 'scratch>(
+        &'tree self,
+        context: &CommandContext,
+        scratch: &'scratch mut ShortcutScratch,
+        evaluate: &dyn Fn(&KeyBinding) -> (CommandAvailability, bool),
+    ) -> impl Iterator<Item = (ActionId, &'tree KeyChord)> + use<'tree, 'scratch> {
         let platform = self.shortcut_platform();
-        self.key_candidates(context)
-            .filter(|candidate| {
-                candidate.binding.action == action
-                    && self.key_candidate_availability(*candidate, context)
-                        == CommandAvailability::Enabled
-            })
-            .filter(|candidate| {
-                !self.key_candidates(context).any(|other| {
-                    other.binding.action != action
-                        && other.score > candidate.score
-                        && other.chord.0.len() == candidate.chord.0.len()
-                        && other
-                            .chord
-                            .0
-                            .iter()
-                            .zip(&candidate.chord.0)
-                            .all(|(other, current)| {
-                                other.matches(platform, &current.resolved(platform))
-                            })
-                        && self.key_candidate_availability(other, context)
-                            != CommandAvailability::Hidden
-                })
-            })
-            .max_by_key(|candidate| candidate.score)
-            .map(|candidate| candidate.chord)
+        let binding = |id| {
+            let spec = self.input.keymap.binding(id)?.spec;
+            Some((
+                spec.action,
+                self.commands().shortcut(spec.action).unwrap_or(&spec.chord),
+            ))
+        };
+        let ShortcutScratch {
+            candidates,
+            hover_claims,
+        } = scratch;
+        hover_claims.clear();
+        candidates.clear();
+        let surface = context.surface;
+        let seat = context.seat;
+        if self.shortcuts_accept_input(surface, seat) {
+            // A palette's search field and hovered results belong to the overlay,
+            // not the captured route whose focus will be restored on selection.
+            let current_focus = context.focus() == self.focused_for_seat(seat);
+            let editing = current_focus && self.shortcut_is_editing(surface, seat);
+            if let Some(hover) = self.shortcut_hover_context(
+                surface,
+                seat,
+                context.focus(),
+                None,
+                current_focus
+                    && context.route() == CommandRoute::Focus
+                    && self.command_pointer_position(surface, seat).is_some(),
+            ) {
+                // Any non-hidden first stroke claims hover, including blocked prefixes.
+                for candidate in self.key_candidates(&hover, false, editing) {
+                    if self.probe_binding(candidate.binding, &hover).0
+                        != CommandAvailability::Hidden
+                    {
+                        hover_claims.push(candidate.id);
+                    }
+                }
+            }
+            for candidate in self.key_candidates(context, true, editing) {
+                let first = &candidate.chord.0[0];
+                if first.stroke.key.is_gamepad() {
+                    if context.route() == CommandRoute::Hover {
+                        continue;
+                    }
+                } else if hover_claims
+                    .iter()
+                    .filter_map(|&id| binding(id))
+                    .any(|(_, chord)| chord.0[0].matches(platform, &first.resolved(platform)))
+                {
+                    continue;
+                }
+                let (availability, matches_args) = evaluate(candidate.binding);
+                if availability == CommandAvailability::Hidden
+                    || candidate.chord.0.len() > 1 && !can_extend(&availability)
+                {
+                    continue;
+                }
+                candidates.push(RankedBinding {
+                    id: candidate.id,
+                    score: candidate.score,
+                    display: matches_args && availability == CommandAvailability::Enabled,
+                });
+            }
+            candidates.sort_unstable_by_key(|candidate| Reverse(candidate.score));
+        }
+        (0..candidates.len()).filter_map(move |index| {
+            let candidate = candidates[index];
+            if !candidate.display {
+                return None;
+            }
+            let (action, chord) = binding(candidate.id)?;
+            let shadowed = candidates[..index]
+                .iter()
+                .filter_map(|higher| binding(higher.id))
+                .any(|(_, other)| {
+                    other.0.len() == chord.0.len()
+                        && other.0.iter().zip(&chord.0).all(|(higher, lower)| {
+                            higher.matches(platform, &lower.resolved(platform))
+                        })
+                });
+            (!shadowed).then_some((action, chord))
+        })
+    }
+
+    fn probe_binding<'a>(
+        &'a self,
+        binding: &'a KeyBinding,
+        context: &CommandContext,
+    ) -> (CommandAvailability, Option<Cow<'a, UiValue>>) {
+        if self.commands().get(binding.action).is_some() {
+            return self.evaluate_shortcut_command(binding.action, context, binding.args.as_ref());
+        }
+        if let Err(reason) = self.validate_command_context(context) {
+            return (CommandAvailability::Disabled { reason }, None);
+        }
+        self.binding_invocation(binding, context)
     }
 
     fn probe_keymap(
@@ -844,35 +1007,22 @@ impl UiTree {
         let mut probe = ShortcutProbe::default();
         let mut complete_score = None;
         let mut blocked_score = None;
-        for candidate in self.key_candidates(context) {
+        for candidate in self.key_candidates(context, false, editing) {
             let len = candidate.chord.0.len();
             if repeat && (len != 1 || !candidate.binding.repeat)
-                || editing && !candidate.binding.allow_in_text_input
                 || len <= prefix_len
                 || !candidate.chord.0[prefix_len].matches(platform, stroke)
                 || previous.is_some_and(|pending| !pending.candidates.contains(&candidate.id))
             {
                 continue;
             }
-            let action = candidate.binding.action;
             let explicit_args = candidate.binding.args.as_ref();
-            let (availability, args) = if self.commands().get(action).is_some() {
-                self.evaluate_shortcut_command(action, context, explicit_args)
-            } else {
-                let availability = match self.validate_command_context(context) {
-                    Err(reason) => CommandAvailability::Disabled { reason },
-                    Ok(()) if self.accepts_trigger_payload(context.target, explicit_args) => {
-                        CommandAvailability::Enabled
-                    }
-                    Ok(()) => CommandAvailability::Disabled { reason: None },
-                };
-                (availability, explicit_args.map(Cow::Borrowed))
-            };
+            let (availability, args) = self.probe_binding(candidate.binding, context);
             if previous.is_none() && availability == CommandAvailability::Hidden {
                 continue;
             }
             if len > prefix_len + 1 {
-                if availability == CommandAvailability::Enabled {
+                if can_extend(&availability) {
                     probe.longer.push(candidate.id);
                 } else if blocked_score.is_none_or(|score| score <= candidate.score) {
                     blocked_score = Some(candidate.score);

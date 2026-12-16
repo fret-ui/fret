@@ -6,7 +6,10 @@ use super::{
     static_panel, texture, texture_desc,
 };
 use fret_render::{
-    Color, DrawList, Rect, TextureId, UiSurface, font_resolver, next_font_namespace,
+    Color, DrawList,
+    ProfileEvent::{Enter, Exit},
+    ProfileSpan::{Prepare, Record},
+    RecordingProfiler, Rect, TextureId, UiSurface, font_resolver, next_font_namespace,
 };
 use fret_wgpu::renderer::InstanceUpload;
 use fret_wgpu::{
@@ -169,11 +172,14 @@ fn prepare_reuses_pixels_on_view_replacement_and_uploads_after_list_changes() {
     assert_eq!(at(&pixels(&renderer, &state), 28, 8), [0, 0, 255, 255]);
 
     assert!(renderer.unregister_external_texture(id));
+    let mut log = RecordingProfiler::default();
     for _ in 0..2 {
         assert!(matches!(
-            renderer.prepare(&mut state, &queue, &unrelated, TARGET, SURFACE),
+            renderer.prepare_profiled(&mut state, &queue, &unrelated, TARGET, SURFACE, Some(&mut log)),
             Err(RenderError::MissingTexture(missing)) if missing == id
         ));
+        assert_eq!(log.events(), [Enter(Prepare), Exit(Prepare)]);
+        log.clear();
         assert_eq!(state.last_stats(), FrameStats::default());
     }
 }
@@ -462,6 +468,7 @@ fn screen_render_uses_prepared_logical_extent_and_rejects_world_space() {
     let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let mut state = renderer.create_pass_state();
+    let mut log = RecordingProfiler::default();
     let mut list = DrawList::new();
     let (width, height) = SURFACE.logical_size();
     list.push(quad(
@@ -469,14 +476,23 @@ fn screen_render_uses_prepared_logical_extent_and_rejects_world_space() {
         RED,
     ));
     renderer
-        .prepare(&mut state, &queue, &list, TARGET, SURFACE)
+        .prepare_profiled(&mut state, &queue, &list, TARGET, SURFACE, Some(&mut log))
         .unwrap();
     let mut encoder = device.create_command_encoder(&Default::default());
     let readback = record_pixels(&device, &mut encoder, TARGET, None, |pass| {
         renderer
-            .render_screen(&state, &mut fret_wgpu::UiRenderPass::new(pass, [SIDE; 2]))
+            .record_profiled(
+                &state,
+                &mut fret_wgpu::UiRenderPass::new(pass, [SIDE; 2]),
+                Some(&mut log),
+            )
             .unwrap()
     });
+    assert_eq!(
+        log.events(),
+        [Enter(Prepare), Exit(Prepare), Enter(Record), Exit(Record)]
+    );
+    log.clear();
     let pixels = read_pixels(&device, queue.submit([encoder.finish()]), &readback);
     assert_eq!(
         at(&pixels, (width * 0.375) as u32, (height * 0.375) as u32),
@@ -497,10 +513,15 @@ fn screen_render_uses_prepared_logical_extent_and_rejects_world_space() {
     let mut encoder = device.create_command_encoder(&Default::default());
     let _ = record_pixels(&device, &mut encoder, TARGET, None, |pass| {
         assert!(matches!(
-            renderer.render_screen(&state, &mut fret_wgpu::UiRenderPass::new(pass, [SIDE; 2])),
+            renderer.record_profiled(
+                &state,
+                &mut fret_wgpu::UiRenderPass::new(pass, [SIDE; 2]),
+                Some(&mut log)
+            ),
             Err(RenderError::ProjectionRequired)
         ));
     });
+    assert_eq!(log.events(), [Enter(Record), Exit(Record)]);
 }
 
 #[test]

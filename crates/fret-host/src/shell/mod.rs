@@ -335,6 +335,13 @@ records! {
     }
 }
 
+fn profile_sink(
+    slot: &mut Option<Box<dyn fret_render::ProfilerSink>>,
+) -> Option<&mut dyn fret_render::ProfilerSink> {
+    slot.as_mut()
+        .map(|sink| &mut **sink as &mut dyn fret_render::ProfilerSink)
+}
+
 type SurfacePaintIdentity = (SurfaceId, fret_core::TreeId, NodeId);
 
 impl HostedSurface {
@@ -875,7 +882,7 @@ impl HostedSurface {
                 .and_then(|(_, error)| error.map_or(Ok(()), Err))?;
             #[cfg(feature = "devtools")]
             ui.inspector.bindings_finished(bindings_started);
-            ui.finish_app_frame(surface, input, clock, text, app)
+            ui.finish_app_frame(surface, input, clock, text, app, None)
         });
         #[cfg(feature = "devtools")]
         if result.is_ok() {
@@ -893,6 +900,7 @@ impl HostedSurface {
         clock: FrameClockSample,
         text: &mut TextLayoutCache,
         app: &mut impl HostApp,
+        profiler: Option<&mut dyn fret_render::ProfilerSink>,
     ) -> Result<SurfaceFrameResult, HostError> {
         input.root = self.root;
         input = input.with_clock(clock);
@@ -932,6 +940,28 @@ impl HostedSurface {
             &mut self.controls,
         )
         .with_clock(clock);
+        let mut phase = fret_render::ProfileGuard::new(profiler, fret_render::ProfileSpan::Layout);
+        let mut before_paint = |frame: &mut SurfaceFrame<'_>| {
+            if phase.sink().is_none() {
+                return;
+            }
+            // Mirror SurfaceFrame::try_finish_with_layout at its pre-paint boundary.
+            // Settle late invalidations before deciding whether this frame reuses the list.
+            let needs_extract = |frame: &SurfaceFrame<'_>| {
+                input.force_extract
+                    || frame.tree.has_dirty_surface_visuals(input.root)
+                    || frame.draw_list.font_scope() != frame.text.font_scope()
+            };
+            if !needs_extract(frame) {
+                if frame.store.material_registry().revision() != 0 {
+                    frame.tree.invalidate_revoked_material_paint();
+                }
+                frame.tree.reconcile_active_pointer_hover();
+            }
+            if needs_extract(frame) {
+                phase.transition(fret_render::ProfileSpan::Extract);
+            }
+        };
         let result = runtime.finish_with_layout_feedback(
             input,
             context,
@@ -959,6 +989,7 @@ impl HostedSurface {
                             });
                         }
                         paint_started = layout_started.map(|_| Instant::now());
+                        before_paint(_frame);
                         overlay.set_overlays(&inspector.marks, app.paint_overlay(surface));
                         return Ok(Some(&mut overlay));
                     }
@@ -969,12 +1000,17 @@ impl HostedSurface {
                         app,
                         surface,
                     )?;
+                    before_paint(_frame);
                     Ok(app.paint_overlay(surface))
                 }
                 #[cfg(not(feature = "devtools"))]
-                Ok(context.app.paint_overlay(surface))
+                {
+                    before_paint(_frame);
+                    Ok(context.app.paint_overlay(surface))
+                }
             },
         )?;
+        drop(phase);
         #[cfg(feature = "devtools")]
         if let Some((layout, paint)) = layout_started.zip(paint_started) {
             self.inspector.record_paint(
@@ -1679,6 +1715,7 @@ records! {
         gpu_wake: Option<crate::surface::DeviceWakeSubscription>,
         rendering: crate::surface::SurfaceRuntime,
         on_action: Option<crate::app_host::ActionHandler>,
+        profiler: Option<Box<dyn fret_render::ProfilerSink>>,
         texture_wake_revision: u64,
         #[cfg(feature = "backend-cpu")]
         cpu_display: Option<softbuffer::Context<winit::event_loop::OwnedDisplayHandle>>,
@@ -1703,6 +1740,18 @@ impl std::fmt::Debug for HostSession {
 type Surfaces = HashMap<SurfaceId, (Box<HostedSurface>, KeepLifecycle)>;
 
 impl HostSession {
+    /// Installs a synchronous frame profiler. Passing None disables profiling.
+    /// GPU texture synchronization and render-pass preparation each report Prepare.
+    /// Sum both scopes for the frame's total preparation time.
+    pub fn set_profiler(&mut self, profiler: Option<Box<dyn fret_render::ProfilerSink>>) {
+        self.profiler = profiler;
+    }
+
+    /// Disables profiling and returns the previous sink.
+    pub fn take_profiler(&mut self) -> Option<Box<dyn fret_render::ProfilerSink>> {
+        self.profiler.take()
+    }
+
     /// Allocates a close request for this session's native or offscreen driver.
     #[doc(hidden)]
     pub fn plan_close(&mut self, window: HostWindowId, surfaces: Vec<SurfaceId>) -> ClosePlan {
@@ -1881,7 +1930,7 @@ impl HostSession {
                 rendering: Default::default(),
                 config, shared_store: None, surfaces: HashMap::from([(SurfaceId::ROOT, (primary, KeepLifecycle::Keep))]),
                 text,
-                on_action: None, texture_wake_revision: 0,
+                on_action: None, texture_wake_revision: 0, profiler: None,
                 windows: HashMap::new(), native: HashMap::new(), dock: None, modal_lock_window_id: None, modal_shortcut_lock: None, modal_focus_owner: None,
                 monitor_work_areas: Default::default(),
                 drag: MouseDrag::default(), driver: HostSessionDriver::default(),

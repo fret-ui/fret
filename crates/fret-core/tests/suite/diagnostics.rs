@@ -216,3 +216,39 @@ fn both_trace_queues_keep_only_the_latest_bounded_history() {
     );
     assert_eq!(subscription.drain(), trace);
 }
+
+#[test]
+fn profiled_layout_and_extraction_are_balanced_and_allocate_nothing_when_disabled() {
+    use fret_core::{
+        NodeKind, NodeStyle,
+        layout::{LayoutPass, ViewportMetrics},
+        paint::{PaintCache, extract_profiled},
+        text::TextLayoutCache,
+    };
+    use fret_render::{DrawList, ProfileEvent::*, ProfileSpan::*, ProfilerSink, RecordingProfiler};
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let mut text = TextLayoutCache::new();
+    let mut paint = PaintCache::new();
+    let mut list = DrawList::new();
+    let mut frame = |mut sink: Option<&mut dyn ProfilerSink>| {
+        tree.layout_profiled(
+            LayoutPass::new(ViewportMetrics::new([80.; 2])),
+            sink.as_mut().map(|s| &mut **s as &mut dyn ProfilerSink),
+        );
+        extract_profiled(&tree, root, &mut text, &mut paint, 1., &mut list, sink);
+    };
+    let mut log = RecordingProfiler::default();
+    frame(Some(&mut log));
+    assert_eq!(
+        log.events(),
+        [Enter(Layout), Exit(Layout), Enter(Extract), Exit(Extract)]
+    );
+    frame(None);
+    let measured = allocation_counter::measure(|| {
+        for _ in 0..100 {
+            frame(std::hint::black_box(None));
+        }
+    });
+    assert_eq!(measured.count_total, 0);
+}

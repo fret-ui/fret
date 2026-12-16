@@ -184,6 +184,7 @@ impl NativePopup {
         target: Target,
         (environment, zoom): (&HostEnvironment, f64),
         text: &mut fret_core::text::TextLayoutCache,
+        profiler: Option<&mut dyn fret_render::ProfilerSink>,
     ) -> Result<Frame, HostError> {
         let mut input = self.frame_input(ui.root, target, 0.0);
         let pixels = [target.area.width, target.area.height].map(|v| (v * target.backing) as u32);
@@ -196,7 +197,7 @@ impl NativePopup {
             SurfaceCoordinates::new(pixels, dpi, zoom),
         );
         ui.flush_mounts_with_app(self.surface, Some(input), text, app)?;
-        self.measure_published(ui, app, target, input, text)
+        self.measure_published(ui, app, target, input, text, profiler)
     }
 
     fn measure_published(
@@ -206,7 +207,9 @@ impl NativePopup {
         target: Target,
         input: SurfaceFrameInput,
         text: &mut fret_core::text::TextLayoutCache,
+        profiler: Option<&mut dyn fret_render::ProfilerSink>,
     ) -> Result<Frame, HostError> {
+        let _layout = fret_render::ProfileGuard::new(profiler, fret_render::ProfileSpan::Layout);
         ui.layout_with_app(self.surface, input, text, app)?;
         let size = ui.tree.bounds(ui.root).ok_or(HostError::PopupUnavailable)?;
         target
@@ -1090,6 +1093,7 @@ impl<A: HostApp> Driver<A> {
                 target,
                 (&environment, zoom),
                 &mut host.text,
+                super::profile_sink(&mut host.profiler),
             )
             .map(|frame| PopupGeometryCommit {
                 target,
@@ -1657,6 +1661,7 @@ impl<A: HostApp> Driver<A> {
                     target,
                     input,
                     &mut host.text,
+                    super::profile_sink(&mut host.profiler),
                 )?;
                 Ok((frame, PopupContentRevision::read(ui)))
             },

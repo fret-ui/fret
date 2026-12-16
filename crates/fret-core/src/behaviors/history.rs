@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 
+use smallvec::SmallVec;
 use smol_str::SmolStr;
 
 /// How consecutive entries with the same label, merge mode, and save policy combine.
@@ -24,7 +25,7 @@ pub enum MergeMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryEntry<T> {
     label: SmolStr,
-    commands: Vec<T>,
+    commands: SmallVec<[T; 1]>,
     version: u64,
     mark_unsaved: bool,
 }
@@ -80,6 +81,25 @@ impl<T> ReplayEntry<T> {
     }
 }
 
+/// A single asynchronous write of a particular document state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SaveTicket {
+    request_id: u64,
+    revision: u64,
+}
+
+impl SaveTicket {
+    /// Unique, increasing request identity, even for repeated revisions.
+    pub fn request_id(self) -> u64 {
+        self.request_id
+    }
+
+    /// Document state captured when the write started.
+    pub fn revision(self) -> u64 {
+        self.revision
+    }
+}
+
 /// Document-owned history of already applied, labeled transactions.
 #[derive(Debug)]
 pub struct EditHistory<T> {
@@ -90,6 +110,10 @@ pub struct EditHistory<T> {
     saved_version: u64,
     revision: u64,
     saved_revision: u64,
+    saves: Vec<(SaveTicket, u64)>,
+    groups: Vec<HistoryEntry<T>>,
+    last_timestamp_ns: Option<u64>,
+    ignoring: bool,
 }
 
 impl<T> Default for EditHistory<T> {
@@ -109,6 +133,10 @@ impl<T> EditHistory<T> {
             saved_version: 0,
             revision: 0,
             saved_revision: 0,
+            saves: Vec::new(),
+            groups: Vec::new(),
+            last_timestamp_ns: None,
+            ignoring: false,
         }
     }
 
@@ -169,14 +197,73 @@ impl<T> EditHistory<T> {
     }
 
     /// Marks the current version and revision as saved.
+    /// Does nothing while a group is open.
     pub fn mark_saved(&mut self) {
-        self.saved_version = self.version;
-        self.saved_revision = self.revision;
+        self.try_mark_saved();
     }
 
-    /// Whether the current persistent state differs from the last save point.
+    /// Like [`Self::mark_saved`], returning false without mutation while grouping.
+    pub fn try_mark_saved(&mut self) -> bool {
+        if self.is_grouping() {
+            return false;
+        }
+        self.saved_version = self.version;
+        self.saved_revision = self.revision;
+        self.saves.clear();
+        true
+    }
+
+    /// Starts a write of the committed state, or returns None while grouping.
+    /// Earlier writes may still complete during a group.
+    pub fn begin_save(&mut self) -> Option<SaveTicket> {
+        if self.is_grouping() {
+            return None;
+        }
+        let ticket = SaveTicket {
+            request_id: crate::tree::next_identity(),
+            revision: self.revision,
+        };
+        self.saves.push((ticket, self.version));
+        Some(ticket)
+    }
+
+    /// Accepts a pending write and supersedes all earlier requests, even on the same revision.
+    /// A synchronous save also supersedes all outstanding requests.
+    pub fn complete_save(&mut self, ticket: SaveTicket) -> bool {
+        let Some(index) = self
+            .saves
+            .iter()
+            .position(|&(pending, _)| pending == ticket)
+        else {
+            return false;
+        };
+        self.saved_version = self.saves[index].1;
+        self.saved_revision = ticket.revision;
+        self.saves.drain(..=index);
+        true
+    }
+
+    /// Retires only this failed request. Returns false for unknown or superseded tickets.
+    pub fn fail_save(&mut self, ticket: SaveTicket) -> bool {
+        let Some(index) = self
+            .saves
+            .iter()
+            .position(|&(pending, _)| pending == ticket)
+        else {
+            return false;
+        };
+        self.saves.remove(index);
+        true
+    }
+
+    /// Whether any outstanding write can still advance the save point.
+    pub fn has_in_flight_save(&self) -> bool {
+        !self.saves.is_empty()
+    }
+
+    /// Includes persistent edits buffered in any open group, even before revision assignment.
     pub fn is_dirty(&self) -> bool {
-        self.revision != self.saved_revision
+        self.revision != self.saved_revision || self.groups.iter().any(HistoryEntry::marks_unsaved)
     }
 
     /// Changes the retention cap, evicting oldest applied edits, then the farthest redo entries.
@@ -186,9 +273,68 @@ impl<T> EditHistory<T> {
     }
 
     /// Discards replayable entries while preserving the current document's save state.
+    /// Does nothing while a group is open.
     pub fn clear(&mut self) {
+        self.try_clear();
+    }
+
+    /// Like [`Self::clear`], returning false without mutation while grouping.
+    pub fn try_clear(&mut self) -> bool {
+        if self.is_grouping() {
+            return false;
+        }
+        self.last_timestamp_ns = None;
         self.entries.clear();
         self.cursor = 0;
+        true
+    }
+
+    /// Whether at least one transaction group is open.
+    pub fn is_grouping(&self) -> bool {
+        !self.groups.is_empty()
+    }
+
+    /// Buffers commands until the outermost group commits. Its label wins.
+    pub fn begin_group(&mut self, label: impl Into<SmolStr>) {
+        if !self.ignoring {
+            self.groups.push(HistoryEntry::new(label, [], false));
+        }
+    }
+
+    /// Commits the innermost group into its parent or into history as one isolated entry.
+    /// Returns false outside a group or when recording is suppressed.
+    pub fn end_group(&mut self) -> bool {
+        if self.ignoring {
+            return false;
+        }
+        let Some(group) = self.groups.pop() else {
+            return false;
+        };
+        self.push_entry(group, MergeMode::Disable);
+        true
+    }
+
+    /// Drops only the innermost buffer. The owner rolls back already applied edits.
+    pub fn abort_group(&mut self) -> bool {
+        !self.ignoring && self.groups.pop().is_some()
+    }
+
+    /// Whether recording is suppressed by an enclosing callback.
+    pub fn is_ignoring(&self) -> bool {
+        self.ignoring
+    }
+
+    /// Suppresses recording in a nested scope, restoring the prior state even on unwind.
+    pub fn with_ignoring<R>(&mut self, run: impl FnOnce(&mut Self) -> R) -> R {
+        struct Restore<'a, T>(&'a mut EditHistory<T>, bool);
+        impl<T> Drop for Restore<'_, T> {
+            fn drop(&mut self) {
+                self.0.ignoring = self.1;
+            }
+        }
+        let previous = std::mem::replace(&mut self.ignoring, true);
+        let guard = Restore(self, previous);
+        run(guard.0)
     }
 
     /// Records an unlabeled persistent transaction and discards the current redo branch.
@@ -206,14 +352,51 @@ impl<T> EditHistory<T> {
         merge_mode: MergeMode,
         mark_unsaved: bool,
     ) {
-        self.push_entry(HistoryEntry::new(label, commands, mark_unsaved), merge_mode);
+        if !self.ignoring {
+            self.push_entry(HistoryEntry::new(label, commands, mark_unsaved), merge_mode);
+        }
     }
 
     /// Records an already applied entry, assigning its version from this history.
-    pub fn push_entry(&mut self, mut entry: HistoryEntry<T>, merge: MergeMode) {
-        if entry.commands.is_empty() {
+    pub fn push_entry(&mut self, entry: HistoryEntry<T>, merge: MergeMode) {
+        self.record(entry, merge, None, None);
+    }
+
+    /// Records with an injected monotonic clock. A window includes its endpoint and
+    /// slides with each push. Without a window the ordinary merge rules apply.
+    pub fn push_at(
+        &mut self,
+        entry: HistoryEntry<T>,
+        merge: MergeMode,
+        timestamp_ns: u64,
+        group_interval_ns: Option<u64>,
+    ) {
+        self.record(entry, merge, Some(timestamp_ns), group_interval_ns);
+    }
+
+    fn record(
+        &mut self,
+        mut entry: HistoryEntry<T>,
+        merge: MergeMode,
+        timestamp_ns: Option<u64>,
+        interval: Option<u64>,
+    ) {
+        if self.ignoring || entry.commands.is_empty() {
             return;
         }
+        if let Some(group) = self.groups.last_mut() {
+            group.mark_unsaved |= entry.mark_unsaved;
+            group.commands.extend(entry.commands);
+            return;
+        }
+        let within_window = interval.is_none_or(|limit| {
+            timestamp_ns
+                .zip(self.last_timestamp_ns)
+                .is_some_and(|(now, last)| {
+                    now.checked_sub(last).is_some_and(|delta| delta <= limit)
+                })
+        });
+        self.last_timestamp_ns = timestamp_ns;
         let before = self.revision;
         if entry.mark_unsaved {
             self.version += 1;
@@ -224,7 +407,13 @@ impl<T> EditHistory<T> {
         self.entries.truncate(self.cursor);
         if at_tip
             && merge != MergeMode::Disable
-            && (!entry.mark_unsaved || before != self.saved_revision)
+            && within_window
+            && (!entry.mark_unsaved
+                || (before != self.saved_revision
+                    && !self
+                        .saves
+                        .iter()
+                        .any(|(ticket, _)| ticket.revision == before)))
             && let Some(previous) = self.entries.back_mut().filter(|previous| {
                 previous.undo.label == entry.label
                     && previous.merge == merge
@@ -254,8 +443,11 @@ impl<T> EditHistory<T> {
 
     /// Undoes the last group, advancing the history only after a successful application.
     /// Replay commands in reverse order.
-    /// Returns `Ok(false)` when there is no entry to undo.
+    /// Returns `Ok(false)` while grouping or when there is no entry to undo.
     pub fn try_undo<E>(&mut self, apply: impl FnOnce(&[T]) -> Result<(), E>) -> Result<bool, E> {
+        if self.is_grouping() {
+            return Ok(false);
+        }
         let Some(index) = self.cursor.checked_sub(1) else {
             return Ok(false);
         };
@@ -266,8 +458,11 @@ impl<T> EditHistory<T> {
     }
 
     /// Reapplies the last undone group, advancing the history only on success.
-    /// Returns `Ok(false)` when there is no entry to redo.
+    /// Returns `Ok(false)` while grouping or when there is no entry to redo.
     pub fn try_redo<E>(&mut self, apply: impl FnOnce(&[T]) -> Result<(), E>) -> Result<bool, E> {
+        if self.is_grouping() {
+            return Ok(false);
+        }
         let Some(entry) = self.entries.get(self.cursor) else {
             return Ok(false);
         };
@@ -281,6 +476,7 @@ impl<T> EditHistory<T> {
             self.version += 1;
             self.revision = revision;
         }
+        self.last_timestamp_ns = None;
         self.cursor = cursor;
     }
 
@@ -430,5 +626,266 @@ mod tests {
         assert!(history.is_dirty());
         assert!(history.try_redo::<()>(|_| Ok(())).unwrap());
         assert!(!history.is_dirty());
+    }
+
+    #[test]
+    fn groups_commit_once_and_abort_preserves_redo() {
+        let mut h = EditHistory::new(2);
+        assert!(!h.abort_group());
+        assert!(!h.end_group());
+        h.push(0);
+        h.try_undo::<()>(|_| Ok(())).unwrap();
+        let version = h.version();
+        h.begin_group("aborted");
+        h.push(9);
+        assert!(h.abort_group());
+        h.begin_group("empty");
+        h.push_with("", [], MergeMode::All, true);
+        assert!(h.end_group());
+        assert_eq!(h.redo_entry().unwrap().commands(), [0]);
+        assert_eq!(h.version(), version);
+        h.begin_group("outer");
+        h.push_with("selection", [1], MergeMode::All, false);
+        h.begin_group("discard");
+        h.push(9);
+        assert!(h.abort_group());
+        h.begin_group("edit");
+        h.push(2);
+        h.push(3);
+        assert!(h.end_group());
+        assert!(!h.try_redo::<()>(|_| unreachable!()).unwrap());
+        assert_eq!(h.redo_len(), 1);
+        assert_eq!(h.revision(), h.save_revision());
+        assert!(h.is_dirty());
+        assert!(h.end_group());
+        assert_eq!(
+            (h.undo_len(), h.redo_len(), h.version()),
+            (1, 0, version + 1)
+        );
+        assert_eq!(h.undo_label(), Some("outer"));
+        assert_eq!(h.undo_entry().unwrap().commands(), [1, 2, 3]);
+        assert!(h.is_dirty());
+        h.try_undo::<()>(|_| Ok(())).unwrap();
+        assert!(!h.is_dirty());
+    }
+
+    #[test]
+    fn clear_preserves_open_edits_and_committed_history() {
+        let mut h = EditHistory::default();
+        h.push(0);
+        assert!(h.try_mark_saved());
+        h.begin_group("edit");
+        h.push(1);
+        assert!(!h.try_clear());
+        h.clear();
+        assert!(h.is_grouping() && h.is_dirty());
+        assert_eq!(h.undo_len(), 1);
+        assert!(h.end_group());
+        assert_eq!(h.undo_entry().unwrap().commands(), [1]);
+        assert!(h.try_clear());
+        assert_eq!(h.undo_len(), 0);
+        assert!(h.is_dirty());
+    }
+
+    #[test]
+    fn marking_an_open_group_saved_cannot_clean_the_pre_group_revision() {
+        let mut h = EditHistory::default();
+        h.push(0);
+        h.begin_group("edit");
+        h.push(1);
+        assert!(!h.try_mark_saved());
+        h.mark_saved();
+        assert!(h.end_group());
+        assert!(h.try_undo::<()>(|_| Ok(())).unwrap());
+        assert_eq!((h.saved_version(), h.save_revision()), (0, 0));
+        assert!(h.is_dirty());
+    }
+
+    #[test]
+    fn open_groups_refuse_new_tickets_but_accept_earlier_completions() {
+        let mut h = EditHistory::default();
+        h.push(0);
+        h.begin_group("edit");
+        assert_eq!(h.begin_save(), None);
+        h.push(1);
+        assert_eq!(h.begin_save(), None);
+        assert!(h.end_group());
+        assert!(!h.has_in_flight_save());
+        assert!(h.try_undo::<()>(|_| Ok(())).unwrap());
+        assert!(h.is_dirty());
+
+        let ticket = h.begin_save().unwrap();
+        h.begin_group("outer");
+        h.push(2);
+        h.begin_group("inner");
+        h.mark_saved();
+        assert!(h.complete_save(ticket));
+        assert!(h.is_dirty());
+        assert!(h.abort_group());
+        assert!(h.is_dirty());
+        assert!(h.end_group());
+        assert!(h.try_undo::<()>(|_| Ok(())).unwrap());
+        assert!(!h.is_dirty());
+    }
+
+    #[test]
+    fn timed_merge_requires_a_nonnegative_delta_within_the_inclusive_limit() {
+        for (start, end, limit, entries) in [
+            (5, 5, 10, 1),
+            (5, 5, 0, 1),
+            (5, 6, 0, 2),
+            (1_000_000, 0, u64::MAX, 2),
+            (5, 15, 10, 1),
+            (5, 16, 10, 2),
+        ] {
+            let mut h = EditHistory::default();
+            for t in [start, end] {
+                h.push_at(
+                    HistoryEntry::new("drag", [t], true),
+                    MergeMode::Ends,
+                    t,
+                    Some(limit),
+                );
+            }
+            assert_eq!(h.undo_len(), entries, "{start} -> {end} with {limit}");
+        }
+    }
+
+    #[test]
+    fn continuous_drag_keeps_both_endpoints_without_allocating() {
+        let mut h = EditHistory::default();
+        h.push_at(
+            HistoryEntry::new("drag", [0], true),
+            MergeMode::Ends,
+            0,
+            Some(1),
+        );
+        let measured = allocation_counter::measure(|| {
+            for t in 1..=512 {
+                h.push_at(
+                    HistoryEntry::new("drag", [t], true),
+                    MergeMode::Ends,
+                    t,
+                    Some(1),
+                );
+            }
+        });
+        assert_eq!(measured.count_total, 0);
+        assert_eq!(h.undo_len(), 1);
+        assert_eq!(h.undo_entry().unwrap().commands(), [0]);
+        assert!(h.try_undo::<()>(|_| Ok(())).unwrap());
+        assert_eq!(h.redo_entry().unwrap().commands(), [512]);
+    }
+
+    #[test]
+    fn timed_groups_slide_but_never_consume_a_pending_or_completed_save() {
+        let mut h = EditHistory::default();
+        let push = |h: &mut EditHistory<u64>, t| {
+            h.push_at(
+                HistoryEntry::new("drag", [t], true),
+                MergeMode::All,
+                t,
+                Some(10),
+            )
+        };
+        for t in [0, 10, 20] {
+            push(&mut h, t);
+        }
+        assert_eq!(h.undo_entry().unwrap().commands(), [0, 10, 20]);
+        push(&mut h, 19);
+        assert_eq!(h.undo_entry().unwrap().commands(), [19]);
+        assert_eq!(h.undo_len(), 2);
+        push(&mut h, 30);
+        assert_eq!(h.undo_len(), 3);
+        h.mark_saved();
+        push(&mut h, 31);
+        assert_eq!(h.undo_len(), 4);
+        let ticket = h.begin_save().unwrap();
+        let version = h.version();
+        push(&mut h, 32);
+        assert!(h.complete_save(ticket));
+        assert_eq!(h.saved_version(), version);
+        assert!(h.is_dirty());
+        h.try_undo::<()>(|_| Ok(())).unwrap();
+        assert_eq!(h.revision(), ticket.revision());
+        assert!(!h.is_dirty());
+    }
+
+    #[test]
+    fn overlapping_saves_reject_foreign_failed_superseded_and_duplicate_requests() {
+        let mut h = EditHistory::default();
+        let mut other = EditHistory::<u8>::default();
+        let first = h.begin_save().unwrap();
+        let foreign = other.begin_save().unwrap();
+        assert!(!h.complete_save(foreign));
+        h.push(1);
+        let failed = h.begin_save().unwrap();
+        assert!(h.fail_save(failed));
+        assert!(!h.fail_save(failed));
+        assert!(!h.complete_save(failed));
+        assert!(h.is_dirty());
+        h.try_undo::<()>(|_| Ok(())).unwrap();
+        let second = h.begin_save().unwrap();
+        assert_eq!(first.revision(), second.revision());
+        assert!(first.request_id() < second.request_id());
+        assert!(h.complete_save(second));
+        assert!(!h.complete_save(first));
+        assert!(!h.complete_save(second));
+        assert!(!h.has_in_flight_save());
+        let old = h.begin_save().unwrap();
+        h.push(2);
+        let new = h.begin_save().unwrap();
+        assert!(h.complete_save(old));
+        assert!(h.has_in_flight_save());
+        assert!(h.is_dirty());
+        assert!(h.complete_save(new));
+        assert!(!h.is_dirty());
+        let stale = h.begin_save().unwrap();
+        h.push(3);
+        h.mark_saved();
+        assert!(!h.complete_save(stale));
+        assert!(!h.is_dirty());
+    }
+
+    #[test]
+    fn ignoring_is_scoped_even_on_error_or_unwind() {
+        let mut h = EditHistory::default();
+        let result = h.with_ignoring(|h| {
+            h.with_ignoring(|h| h.push(1));
+            assert!(h.is_ignoring());
+            h.push_at(HistoryEntry::new("", [2], true), MergeMode::All, 1, None);
+            Err::<(), _>("rejected")
+        });
+        assert_eq!(result, Err("rejected"));
+        assert!(!h.is_ignoring());
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                h.with_ignoring(|_| panic!("callback"));
+            }))
+            .is_err()
+        );
+        assert!(!h.is_ignoring());
+        h.push(3);
+        assert_eq!(h.undo_len(), 1);
+    }
+
+    #[test]
+    fn zero_capacity_tracks_only_persistent_changes() {
+        fn shared<T: Send + Sync>() {}
+        shared::<EditHistory<u8>>();
+        shared::<SaveTicket>();
+        let mut h = EditHistory::new(1);
+        h.push(1);
+        h.try_undo::<()>(|_| Ok(())).unwrap();
+        assert_eq!(h.redo_len(), 1);
+        h.set_capacity(0);
+        h.push(2);
+        assert_eq!((h.version(), h.revision()), (3, 3));
+        assert!(h.is_dirty());
+        h.mark_saved();
+        h.push_with("", [3], MergeMode::All, false);
+        assert_eq!((h.version(), h.revision()), (3, 3));
+        assert!(!h.is_dirty());
+        assert_eq!((h.undo_len(), h.redo_len()), (0, 0));
     }
 }

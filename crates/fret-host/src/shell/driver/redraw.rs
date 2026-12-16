@@ -64,7 +64,14 @@ enum PresentedFrame {
 }
 
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+use fret_render::{ProfileGuard, ProfileSpan, ProfilerSink};
+
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+use super::super::profile_sink;
+
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 struct RedrawActions<'a> {
+    profiler: &'a mut Option<Box<dyn ProfilerSink>>,
     services: ActionServices<'a>,
     commands: &'a mut Vec<HostCommand>,
 }
@@ -156,12 +163,32 @@ impl HostSession {
                         environment.sync(id, ui, app, &mut input, coordinates);
                         input.force_extract = true;
                         ui.with_redraw_epoch(|ui| {
+                            let flush = ProfileGuard::new(
+                                profile_sink(&mut self.profiler),
+                                ProfileSpan::Flush,
+                            );
                             ui.flush_mounts_with_app(id, Some(input.with_clock(clock)), text, app)?;
-                            layout_for_redraw(ui, id, input, text, app)?;
+                            drop(flush);
+                            layout_for_redraw(
+                                ui,
+                                id,
+                                input,
+                                text,
+                                app,
+                                profile_sink(&mut self.profiler),
+                            )?;
                             let revision = ui.store.value_revision();
                             let _ = app.before_cpu_frame(id, ui, cpu, input, text);
                             ui.request_publication_after(revision);
-                            finish_surface_frame(ui, id, input, clock, text, app)?;
+                            finish_surface_frame(
+                                ui,
+                                id,
+                                input,
+                                clock,
+                                text,
+                                app,
+                                profile_sink(&mut self.profiler),
+                            )?;
                             list.set_font_scope(ui.list.font_scope());
                             compose_pane(list, &ui.list, pane, |slot| slot)
                         })
@@ -228,6 +255,7 @@ impl RedrawActions<'_> {
         input: SurfaceFrameInput,
         now: Instant,
     ) -> Result<FrameClockSample, HostError> {
+        let _flush = ProfileGuard::new(profile_sink(self.profiler), ProfileSpan::Flush);
         let clock = ui.native_frame_clock(input.delta_seconds, now);
         let mut response = InputResponse::default();
         #[cfg(feature = "devtools")]
@@ -340,11 +368,26 @@ fn compose_dock<A: HostApp>(
                     window.sync_surface_environment(surface, ui, app, &mut input);
                     let (frame, requests) = ui.with_redraw_epoch(|ui| {
                         let clock = actions.admit(surface, ui, app, text, input, now)?;
-                        layout_for_redraw(ui, surface, input, text, app)?;
+                        layout_for_redraw(
+                            ui,
+                            surface,
+                            input,
+                            text,
+                            app,
+                            profile_sink(actions.profiler),
+                        )?;
                         let revision = ui.store.value_revision();
                         let requests = before(app, surface, ui, input, text)?;
                         ui.request_publication_after(revision);
-                        let frame = finish_surface_frame(ui, surface, input, clock, text, app)?;
+                        let frame = finish_surface_frame(
+                            ui,
+                            surface,
+                            input,
+                            clock,
+                            text,
+                            app,
+                            profile_sink(actions.profiler),
+                        )?;
                         Ok::<_, HostError>((frame, requests))
                     })?;
                     #[cfg(feature = "backend-cpu")]
@@ -417,9 +460,11 @@ fn layout_for_redraw(
     input: SurfaceFrameInput,
     text: &mut TextLayoutCache,
     app: &mut impl HostApp,
+    profiler: Option<&mut dyn ProfilerSink>,
 ) -> Result<(), HostError> {
     #[cfg(feature = "devtools")]
     let started = ui.inspector.measure();
+    let _layout = ProfileGuard::new(profiler, ProfileSpan::Layout);
     let result = ui.layout_with_app(surface, input, text, app);
     #[cfg(feature = "devtools")]
     ui.inspector.layout_finished(started);
@@ -434,9 +479,10 @@ fn finish_surface_frame(
     clock: FrameClockSample,
     text: &mut TextLayoutCache,
     app: &mut impl HostApp,
+    profiler: Option<&mut dyn ProfilerSink>,
 ) -> Result<SurfaceFrameResult, HostError> {
     let input = input.with_wall_clock(clock);
-    ui.finish_app_frame(surface, input, clock, text, app)
+    ui.finish_app_frame(surface, input, clock, text, app, profiler)
 }
 
 #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
@@ -459,7 +505,14 @@ fn begin_window_frame(
     let clock = actions.admit(surface, ui, app, text, input, now)?;
     input.force_extract = window.extracted != Some(ui.paint_identity(surface));
     if input.force_extract && window.popup.is_none() {
-        layout_for_redraw(ui, surface, input, text, app)?;
+        layout_for_redraw(
+            ui,
+            surface,
+            input,
+            text,
+            app,
+            profile_sink(actions.profiler),
+        )?;
     }
     Ok((input, clock))
 }
@@ -472,8 +525,17 @@ fn step_window_frame(
     app: &mut impl HostApp,
     text: &mut TextLayoutCache,
     frame: (&mut SurfaceFrameInput, FrameClockSample),
+    profiler: Option<&mut dyn ProfilerSink>,
 ) -> Result<SurfaceFrameResult, HostError> {
-    let result = step_surface_frame(&mut window.extracted, surface, ui, app, text, frame)?;
+    let result = step_surface_frame(
+        &mut window.extracted,
+        surface,
+        ui,
+        app,
+        text,
+        frame,
+        profiler,
+    )?;
     window.set_ui_cursor(ui.cursor_with_app(surface, app));
     Ok(result)
 }
@@ -486,11 +548,12 @@ fn step_surface_frame(
     app: &mut impl HostApp,
     text: &mut TextLayoutCache,
     (input, clock): (&mut SurfaceFrameInput, FrameClockSample),
+    profiler: Option<&mut dyn ProfilerSink>,
 ) -> Result<SurfaceFrameResult, HostError> {
     // The application's before-frame hook can replace the tree or root.
     let identity = ui.paint_identity(surface);
     input.force_extract |= *extracted != Some(identity);
-    let result = finish_surface_frame(ui, surface, *input, clock, text, app)?;
+    let result = finish_surface_frame(ui, surface, *input, clock, text, app, profiler)?;
     *extracted = Some(identity);
     Ok(result)
 }
@@ -504,6 +567,17 @@ fn cpu_frame_damage(ui: &HostedSurface, result: SurfaceFrameResult, force: bool)
     } else {
         DamageRegion::EMPTY
     }
+}
+
+#[cfg(feature = "backend-wgpu")]
+fn sync_gpu_uploads(
+    gpu: &mut super::super::SharedGpuContext,
+    uploads: &crate::TextureUploads,
+    profiler: Option<&mut dyn ProfilerSink>,
+) -> Result<(), HostError> {
+    let _prepare = ProfileGuard::new(profiler, ProfileSpan::Prepare);
+    gpu.sync_uploads(uploads)?;
+    Ok(())
 }
 
 #[cfg(feature = "backend-wgpu")]
@@ -533,6 +607,7 @@ struct WindowEncoder<'a> {
 
 #[cfg(feature = "backend-wgpu")]
 struct WindowDraw<'a> {
+    profiler: Option<&'a mut dyn ProfilerSink>,
     pass: &'a mut UiPassState,
     texture: &'a wgpu::Texture,
     clear_color: wgpu::Color,
@@ -595,6 +670,7 @@ impl WindowEncoder<'_> {
             staging,
         } = self;
         let WindowDraw {
+            profiler,
             pass,
             texture,
             clear_color,
@@ -605,6 +681,7 @@ impl WindowEncoder<'_> {
         let result = (|| {
             #[cfg(feature = "devtools")]
             let upload_started = Instant::now();
+            let mut phase = ProfileGuard::new(profiler, ProfileSpan::Prepare);
             staging.begin_frame().map_err(RenderError::from)?;
             let staged = renderer.prepare_with_ring_for_attachment(
                 pass,
@@ -629,6 +706,7 @@ impl WindowEncoder<'_> {
             trace(&staged);
             let index =
                 staged.submit_with_recording(|renderer, state| -> Result<_, HostError> {
+                    phase.transition(ProfileSpan::Record);
                     let layers = WindowGpu::record_staged(
                         renderer,
                         state,
@@ -640,6 +718,7 @@ impl WindowEncoder<'_> {
                         clear_color,
                         slots,
                     )?;
+                    drop(phase);
                     let index =
                         submit_encoder(submissions, (device, queue), errors, scopes, encoder)?;
                     if let Some(index) = &index {
@@ -1078,6 +1157,7 @@ impl<A: HostApp> Driver<A> {
                 &mut self.app,
                 &mut host.text,
                 &mut RedrawActions {
+                    profiler: &mut host.profiler,
                     services: (
                         &mut host.clipboard,
                         &mut host.on_action,
@@ -1285,7 +1365,11 @@ impl<A: HostApp> Driver<A> {
         }
         #[cfg(feature = "devtools")]
         let upload_start = ui.inspector.measure();
-        gpu.sync_uploads(&host.rendering.uploads)?;
+        sync_gpu_uploads(
+            gpu,
+            &host.rendering.uploads,
+            profile_sink(&mut host.profiler),
+        )?;
         #[cfg(feature = "devtools")]
         let upload = upload_start.map_or(Duration::ZERO, |start| start.elapsed());
         let result = step_window_frame(
@@ -1295,6 +1379,7 @@ impl<A: HostApp> Driver<A> {
             &mut self.app,
             &mut host.text,
             (&mut input, clock),
+            profile_sink(&mut host.profiler),
         )?;
         if !window.popup_layout_is_current(ui) {
             return Ok(());
@@ -1329,6 +1414,7 @@ impl<A: HostApp> Driver<A> {
             #[cfg(feature = "vello")]
             prepass,
             WindowDraw {
+                profiler: profile_sink(&mut host.profiler),
                 pass: &mut graphics.pass,
                 texture: &frame.texture,
                 clear_color: graphics.clear_color,
@@ -1473,6 +1559,7 @@ impl<A: HostApp> Driver<A> {
             &mut self.app,
             &mut host.text,
             (&mut input, clock),
+            profile_sink(&mut host.profiler),
         )?;
         if !window.popup_layout_is_current(ui) {
             return Ok(());
@@ -1563,6 +1650,7 @@ impl<A: HostApp> Driver<A> {
                 (&mut host.surfaces, app),
                 &mut host.text,
                 &mut RedrawActions {
+                    profiler: &mut host.profiler,
                     services: (
                         &mut host.clipboard,
                         &mut host.on_action,
@@ -1673,6 +1761,7 @@ impl<A: HostApp> Driver<A> {
                 (&mut host.surfaces, app),
                 &mut host.text,
                 &mut RedrawActions {
+                    profiler: &mut host.profiler,
                     services: (
                         &mut host.clipboard,
                         &mut host.on_action,
@@ -1706,7 +1795,11 @@ impl<A: HostApp> Driver<A> {
             }
             #[cfg(feature = "devtools")]
             let upload_start = Instant::now();
-            gpu.sync_uploads(&host.rendering.uploads)?;
+            sync_gpu_uploads(
+                gpu,
+                &host.rendering.uploads,
+                profile_sink(&mut host.profiler),
+            )?;
             #[cfg(feature = "devtools")]
             let upload = upload_start.elapsed();
             let graphics = window
@@ -1730,6 +1823,7 @@ impl<A: HostApp> Driver<A> {
                 #[cfg(feature = "vello")]
                 prepass,
                 WindowDraw {
+                    profiler: profile_sink(&mut host.profiler),
                     pass: &mut graphics.pass,
                     texture: &frame.texture,
                     clear_color: graphics.clear_color,
@@ -2676,6 +2770,77 @@ mod tests {
     }
 
     #[test]
+    fn session_profiles_admission_layout_and_extraction_in_order() {
+        use fret_render::{ProfileEvent::*, ProfileSpan::*, RecordingProfiler};
+        use std::sync::{Arc, Mutex};
+        struct Shared(Arc<Mutex<RecordingProfiler>>);
+        impl ProfilerSink for Shared {
+            fn enter(&mut self, span: ProfileSpan) {
+                self.0.lock().unwrap().enter(span);
+            }
+            fn exit(&mut self, span: ProfileSpan) {
+                self.0.lock().unwrap().exit(span);
+            }
+        }
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+        let mut host =
+            HostSession::new_with_fonts(Default::default(), ui, crate::FontPolicy::BundledOnly);
+        assert!(host.take_profiler().is_none());
+        let log = Arc::new(Mutex::new(RecordingProfiler::default()));
+        host.set_profiler(Some(Box::new(Shared(log.clone()))));
+        let input = SurfaceFrameInput::new(
+            root,
+            fret_core::layout::ViewportMetrics::new([64.0; 2]),
+            1.0,
+            0.0,
+        );
+        let run = |host: &mut HostSession| {
+            let (ui, _) = host.surfaces.get_mut(&SurfaceId::ROOT).unwrap();
+            let now = ui.clock.instant_at(Duration::ZERO).unwrap();
+            ui.with_redraw_epoch(|ui| {
+                let frame = RedrawActions {
+                    profiler: &mut host.profiler,
+                    services: (&mut host.clipboard).into(),
+                    commands: &mut Vec::new(),
+                }
+                .admit(SurfaceId::ROOT, ui, &mut (), &mut host.text, input, now)?;
+                finish_surface_frame(
+                    ui,
+                    SurfaceId::ROOT,
+                    input,
+                    frame,
+                    &mut host.text,
+                    &mut (),
+                    profile_sink(&mut host.profiler),
+                )
+            })
+            .unwrap()
+        };
+        assert!(run(&mut host).repainted);
+        assert_eq!(
+            log.lock().unwrap().events(),
+            [
+                Enter(Flush),
+                Exit(Flush),
+                Enter(Layout),
+                Exit(Layout),
+                Enter(Extract),
+                Exit(Extract)
+            ]
+        );
+        log.lock().unwrap().clear();
+        assert!(!run(&mut host).repainted);
+        assert_eq!(
+            log.lock().unwrap().events(),
+            [Enter(Flush), Exit(Flush), Enter(Layout), Exit(Layout)]
+        );
+        assert!(host.take_profiler().is_some());
+        assert!(host.take_profiler().is_none());
+    }
+
+    #[test]
     fn native_redraw_catches_up_real_motion_after_a_pause_and_clamps_sim() {
         use fret_core::ClockDomain;
         use fret_core::layout::ViewportMetrics;
@@ -2688,6 +2853,7 @@ mod tests {
         let mut clipboard = super::super::super::ClipboardService::default();
         let mut commands = Vec::new();
         let mut actions = RedrawActions {
+            profiler: &mut None,
             services: (&mut clipboard).into(),
             commands: &mut commands,
         };
@@ -2698,7 +2864,15 @@ mod tests {
                 SurfaceFrameInput::new(root, ViewportMetrics::new([64.0; 2]), 1.0, sim_step);
             ui.with_redraw_epoch(|ui| {
                 let frame = actions.admit(SurfaceId::ROOT, ui, &mut (), &mut text, input, real)?;
-                finish_surface_frame(ui, SurfaceId::ROOT, input, frame, &mut text, &mut ())
+                finish_surface_frame(
+                    ui,
+                    SurfaceId::ROOT,
+                    input,
+                    frame,
+                    &mut text,
+                    &mut (),
+                    profile_sink(actions.profiler),
+                )
             })
             .unwrap();
         }
@@ -2721,6 +2895,7 @@ mod tests {
         let mut clipboard = super::super::super::ClipboardService::default();
         let mut commands = Vec::new();
         let mut actions = RedrawActions {
+            profiler: &mut None,
             services: (&mut clipboard).into(),
             commands: &mut commands,
         };
@@ -2757,13 +2932,42 @@ mod tests {
             )?;
             assert_eq!(ui.controls.frame_counter(), last + 1);
             assert_eq!(ui.tree.resolve_str(&[], scratch), None);
-            finish_surface_frame(ui, SurfaceId::ROOT, input, frame, &mut text, &mut ())
+            finish_surface_frame(
+                ui,
+                SurfaceId::ROOT,
+                input,
+                frame,
+                &mut text,
+                &mut (),
+                profile_sink(actions.profiler),
+            )
         })
         .unwrap();
         assert_eq!(
             ui.tree.motion_time_in(ClockDomain::Real),
             Duration::from_secs(2)
         );
+    }
+
+    #[cfg(feature = "backend-wgpu")]
+    #[test]
+    fn gpu_texture_uploads_are_profiled_as_preparation() {
+        use crate::session::{SharedGpuConfig, SharedGpuContext};
+        use fret_render::{ProfileEvent::*, ProfileSpan::Prepare, RecordingProfiler, TextureId};
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = wgpu::Backends::NOOP;
+        descriptor.backend_options.noop = wgpu::NoopBackendOptions::enabled();
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let config = SharedGpuConfig::new(instance, adapter, device, queue, Default::default());
+        let mut gpu = SharedGpuContext::from_shared(&config).unwrap().unwrap();
+        let mut uploads = crate::TextureUploads::default();
+        uploads.upload_rgba8(TextureId(1), 1, 1, &[255; 4]).unwrap();
+        let mut log = RecordingProfiler::default();
+        sync_gpu_uploads(&mut gpu, &uploads, Some(&mut log)).unwrap();
+        assert_eq!(log.events(), [Enter(Prepare), Exit(Prepare)]);
     }
 
     #[cfg(feature = "backend-wgpu")]
@@ -2834,6 +3038,7 @@ mod tests {
                 encoder.copy_buffer_to_buffer(&source, 0, &destroyed, 0, 4);
                 destroyed.destroy();
             }
+            let mut log = fret_render::RecordingProfiler::default();
             let result = WindowEncoder {
                 encoder,
                 scopes: &mut scopes,
@@ -2846,6 +3051,7 @@ mod tests {
             .submit_ring(
                 &mut renderer,
                 WindowDraw {
+                    profiler: Some(&mut log),
                     pass: &mut pass,
                     texture: &texture,
                     clear_color: wgpu::Color::BLACK,
@@ -2868,6 +3074,11 @@ mod tests {
                     assert_eq!(frame.reused_prepare(), !expect_upload);
                 },
                 |_, _| {},
+            );
+            use fret_render::{ProfileEvent::*, ProfileSpan::*};
+            assert_eq!(
+                log.events(),
+                [Enter(Prepare), Exit(Prepare), Enter(Record), Exit(Record)]
             );
             if rejected {
                 assert!(matches!(result, Err(HostError::Gpu(_))));

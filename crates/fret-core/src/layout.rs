@@ -3046,6 +3046,16 @@ impl UiTree {
         }
     }
 
+    /// Solves layout inside an optional profiling scope.
+    pub fn layout_profiled(
+        &mut self,
+        pass: LayoutPass<'_>,
+        profiler: Option<&mut dyn fret_render::ProfilerSink>,
+    ) {
+        let _guard = fret_render::ProfileGuard::new(profiler, fret_render::ProfileSpan::Layout);
+        self.layout(pass)
+    }
+
     /// Lays out pending branches and publishes the resulting input geometry.
     pub fn layout(&mut self, pass: LayoutPass<'_>) {
         self.with_layout_publication(|tree| tree.layout_pass(pass));

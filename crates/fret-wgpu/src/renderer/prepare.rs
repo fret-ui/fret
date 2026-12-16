@@ -477,6 +477,20 @@ impl WgpuUiRenderer {
         Ok(Some(output))
     }
 
+    /// Prepares a frame with cached glyphs inside an optional profiling scope.
+    pub fn prepare_profiled(
+        &mut self,
+        state: &mut UiPassState,
+        queue: &wgpu::Queue,
+        draw_list: &DrawList,
+        target: PassTargetKey,
+        surface: UiSurface,
+        profiler: Option<&mut dyn fret_render::ProfilerSink>,
+    ) -> Result<FrameStats, RenderError> {
+        let _guard = fret_render::ProfileGuard::new(profiler, fret_render::ProfileSpan::Prepare);
+        self.prepare(state, queue, draw_list, target, surface)
+    }
+
     /// Prepares one frame using already cached glyphs, if any.
     pub fn prepare(
         &mut self,
