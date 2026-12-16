@@ -1,0 +1,4 @@
+@fret(1)
+export component Main() {
+    row &card(bg: #000, opacity: 0.875) as export part card: Skin<Paint>
+}

@@ -1,0 +1,7 @@
+[package]
+name = 'hud'
+version = '1.0.0'
+role = 'app'
+entry = 'src/main.fret'
+[exports]
+'.' = 'src/main.fret'

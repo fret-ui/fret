@@ -1140,6 +1140,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "fret"
+version = "0.1.0"
+dependencies = [
+ "fret-a11y",
+ "fret-base",
+ "fret-canvas",
+ "fret-compiler",
+ "fret-core",
+ "fret-cpu",
+ "fret-data",
+ "fret-devtools",
+ "fret-driver",
+ "fret-host",
+ "fret-inspector",
+ "fret-loader",
+ "fret-render",
+ "fret-syntax",
+ "fret-wgpu",
+]
+
+[[package]]
 name = "fret-a11y"
 version = "0.1.0"
 dependencies = [

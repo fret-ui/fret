@@ -375,6 +375,8 @@ def check_package_archive(path: Path, package: dict, *, licensed: bool) -> None:
     if readme is None or crate_dir / readme != local_readme:
         raise ValueError("readme must point to the crate's README.md")
     expected = {"README.md": local_readme.read_bytes()}
+    if package["name"] == "fret":
+        expected["src/lib.rs"] = (crate_dir / "src/lib.rs").read_bytes()
     if licensed:
         expected.update((name, (ROOT / name).read_bytes()) for name in LICENSES)
     check_assets = package["name"] == "fret-ui-assets"
@@ -427,6 +429,8 @@ def main() -> int:
         kits = publishable_members("kits/Cargo.toml")
         if not core and not kits:
             raise ValueError("expected at least one publishable workspace package")
+        if not any(package["name"] == "fret" for package in core):
+            errors.append("expected the publishable fret facade in the root workspace")
         for index, layer in enumerate(publish_layers(core + kits), start=1):
             print(f"Publish layer {index}: {', '.join(layer)}")
         errors.extend(check_workspace(args.archive_dir, core, core=True))

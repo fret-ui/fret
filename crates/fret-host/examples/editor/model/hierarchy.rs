@@ -566,21 +566,21 @@ mod tests {
     fn d04_same_revision_retry_rejects_late_and_duplicate_callbacks() -> Result<()> {
         let mut doc = Document::default();
         doc.toggle_visibility(0)?;
-        let history = &mut doc.history;
-        let failed = history.begin_save().unwrap();
-        assert!(history.begin_save().is_none());
-        history.finish_save(failed, false);
-        let retry = history.begin_save().unwrap();
-        assert_eq!(retry.revision, failed.revision);
-        assert!(retry.request_id > failed.request_id);
-        history.finish_save(failed, true);
-        assert!(history.is_dirty());
-        assert_eq!(history.in_flight_save, Some(retry));
-        history.finish_save(retry, true);
-        assert!(!history.is_dirty());
-        let third = history.begin_save().unwrap();
-        history.finish_save(retry, false);
-        assert_eq!(history.in_flight_save, Some(third));
+        let failed = doc.begin_save().unwrap();
+        assert!(doc.begin_save().is_none());
+        assert!(doc.history.fail_save(failed));
+        let retry = doc.begin_save().unwrap();
+        assert_eq!(retry.revision(), failed.revision());
+        assert!(retry.request_id() > failed.request_id());
+        assert!(!doc.history.complete_save(failed));
+        assert!(doc.history.is_dirty());
+        assert!(doc.history.has_in_flight_save());
+        assert!(doc.history.complete_save(retry));
+        assert!(!doc.history.is_dirty());
+        let third = doc.begin_save().unwrap();
+        assert!(!doc.history.fail_save(retry));
+        assert!(doc.history.has_in_flight_save());
+        assert!(doc.history.complete_save(third));
         Ok(())
     }
 
@@ -590,15 +590,15 @@ mod tests {
         for _ in 0..8 {
             doc.toggle_visibility(0)?;
         }
-        let saved = doc.history.begin_save().unwrap();
-        assert_eq!(saved.revision, 8);
+        let saved = doc.begin_save().unwrap();
+        assert_eq!(saved.revision(), 8);
         doc.toggle_visibility(1)?;
         assert_eq!(doc.revision, 9);
-        doc.history.finish_save(saved, true);
+        assert!(doc.history.complete_save(saved));
         assert!(doc.history.is_dirty());
-        let failed = doc.history.begin_save().unwrap();
-        doc.history.finish_save(failed, false);
-        assert_eq!(doc.history.saved_revision, Some(8));
+        let failed = doc.begin_save().unwrap();
+        assert!(doc.history.fail_save(failed));
+        assert_eq!(doc.history.save_revision(), 8);
         assert!(doc.history.is_dirty());
         assert!(doc.replay(Undo)?);
         assert!(!doc.history.is_dirty());

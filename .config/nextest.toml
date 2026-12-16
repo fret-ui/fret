@@ -12,6 +12,7 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 [[profile.default.overrides]]
 filter = """
     binary(=pixel_tests) | binary(=vello_layer) | binary(=wave5c_upload_scroll)
+    | (package(=fret-host) & binary(=engine_embedding_contract))
     | binary(=wave6_plan15a) | binary(=wave6_multisurface)
     | (package(=fret-wgpu) & binary(=headless) & test(=offscreen_ui_matches_golden))
     | (package(=fret-host) & binary(=phantom_hud) & test(=metal_offscreen_capture))
@@ -29,6 +30,7 @@ threads-required = 4
 inherits = "default"
 default-filter = """
     not (binary(=pixel_tests) | binary(=vello_layer) | binary(=wave5c_upload_scroll)
+    | (package(=fret-host) & binary(=engine_embedding_contract))
     | binary(=wave6_plan15a) | binary(=wave6_multisurface)
     | (package(=fret-wgpu) & binary(=headless) & test(=offscreen_ui_matches_golden))
     | (package(=fret-host) & binary(=phantom_hud) & test(=metal_offscreen_capture))
@@ -58,6 +60,7 @@ inherits = "ci"
 [[profile.ci-sw-gpu.overrides]]
 filter = """
     binary(=pixel_tests) | binary(=vello_layer) | binary(=wave5c_upload_scroll)
+    | (package(=fret-host) & binary(=engine_embedding_contract))
     | binary(=wave6_plan15a) | binary(=wave6_multisurface)
     | (package(=fret-wgpu) & binary(=headless) & test(=offscreen_ui_matches_golden))
     | (package(=fret-host) & binary(=phantom_hud) & test(=metal_offscreen_capture))

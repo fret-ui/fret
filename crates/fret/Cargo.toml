@@ -1,0 +1,63 @@
+[package]
+name = "fret"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+exclude = ["/tests/"]
+documentation = "https://docs.rs/fret"
+keywords = ["ui", "retained-mode", "game", "wgpu"]
+categories = ["gui", "game-development"]
+description = "Feature-gated entry point for the Fret retained UI engine."
+
+[lints]
+workspace = true
+
+[features]
+default = ["core", "render"]
+source = ["data", "fret-data/source"]
+vello = ["wgpu", "fret-wgpu/vello"]
+a11y = ["dep:fret-a11y"]
+base = ["dep:fret-base"]
+canvas = ["dep:fret-canvas"]
+compiler = ["dep:fret-compiler"]
+core = ["dep:fret-core"]
+cpu = ["dep:fret-cpu"]
+data = ["dep:fret-data"]
+devtools = ["dep:fret-devtools"]
+driver = ["dep:fret-driver"]
+host = ["dep:fret-host"]
+inspector = ["dep:fret-inspector"]
+loader = ["dep:fret-loader"]
+render = ["dep:fret-render"]
+syntax = ["dep:fret-syntax"]
+wgpu = ["dep:fret-wgpu"]
+
+[dependencies]
+fret-a11y = { workspace = true, optional = true }
+fret-base = { workspace = true, optional = true }
+fret-canvas = { workspace = true, optional = true }
+fret-compiler = { workspace = true, optional = true }
+fret-core = { workspace = true, optional = true }
+fret-cpu = { workspace = true, optional = true }
+fret-data = { workspace = true, optional = true }
+fret-devtools = { workspace = true, optional = true }
+fret-driver = { workspace = true, optional = true }
+fret-host = { workspace = true, optional = true }
+fret-inspector = { workspace = true, optional = true }
+fret-loader = { workspace = true, optional = true }
+fret-render = { workspace = true, optional = true }
+fret-syntax = { workspace = true, optional = true }
+fret-wgpu = { workspace = true, optional = true }
+
+[[test]]
+name = "api_stability"
+required-features = ["core", "render", "compiler", "host", "loader", "wgpu"]
+
+[[example]]
+name = "installed_profiler"
+required-features = ["core", "render", "host"]

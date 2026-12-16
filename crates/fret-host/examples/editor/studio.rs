@@ -8,12 +8,12 @@ use std::{
 };
 
 use fret_base::{ControlId, PartId};
-use fret_core::input::{DropTarget, DropZone, ShortcutPlatform};
+use fret_core::input::{DropTarget, DropZone};
 use fret_core::semantics::{SemanticActionRequest, SemanticsActions, SemanticsRole};
 use fret_core::text::TextLayoutCache;
 use fret_core::{
-    ActionId, CommandAvailability, CommandContext, CommandDescriptor, InputEvent, InputResponse,
-    KeyCode, NavDirection, NodeId, SeatId, UiAction, UiTree, UiValue,
+    ActionId, CommandAvailability, CommandContext, CommandDescriptor, CommandProjection,
+    InputEvent, InputResponse, KeyCode, NavDirection, NodeId, SeatId, UiAction, UiTree, UiValue,
 };
 use fret_data::{
     DataStore, FieldKind, PathId, UiBlueprint, UiReflect,
@@ -84,6 +84,7 @@ pub(super) struct Studio {
     folder: &'static str,
     context_panel: NodeId,
     menu_scope: NodeId,
+    snap: Arc<AtomicBool>,
     can_undo: Arc<AtomicBool>,
     can_redo: Arc<AtomicBool>,
     icons: CommandIcons,
@@ -95,7 +96,6 @@ pub(super) type CommandIcons = BTreeMap<&'static str, u64>;
 struct Command {
     name: &'static str,
     label: &'static str,
-    shortcut: &'static str,
     icon: &'static str,
     category: &'static str,
     run: super::palette::Callback,
@@ -105,14 +105,12 @@ const SAVE: Command = Command::new(
     "editor.mark_saved",
     "Set save point",
     "",
-    "",
     "File",
     super::commands::mark_saved,
 );
 const FLOAT: Command = Command::new(
     "editor.show_preview",
     "Float Preview",
-    "",
     "panel_right.svg",
     "View",
     super::commands::show_preview,
@@ -120,7 +118,6 @@ const FLOAT: Command = Command::new(
 const UNDO: Command = Command::new(
     "editor.undo",
     "Undo",
-    "Primary+Z",
     "undo.svg",
     "Edit",
     super::commands::history,
@@ -128,7 +125,6 @@ const UNDO: Command = Command::new(
 const REDO: Command = Command::new(
     "editor.redo",
     "Redo",
-    "Primary+Shift+Z",
     "redo.svg",
     "Edit",
     super::commands::history,
@@ -136,7 +132,6 @@ const REDO: Command = Command::new(
 const CONSOLE: Command = Command::new(
     "editor.show_console",
     "Log Console",
-    "",
     "terminal.svg",
     "View",
     super::commands::show_console,
@@ -144,7 +139,6 @@ const CONSOLE: Command = Command::new(
 const RESET_CAMERA: Command = Command::new(
     "editor.reset_camera",
     "Reset camera",
-    "",
     "rotate_ccw.svg",
     "Viewport",
     super::commands::reset_camera,
@@ -152,7 +146,6 @@ const RESET_CAMERA: Command = Command::new(
 const INSPECT: Command = Command::new(
     "editor.visual_inspector",
     "Inspect UI",
-    "",
     "inspect.svg",
     "View",
     super::commands::inspect,
@@ -161,21 +154,18 @@ const HELP: Command = Command::new(
     "editor.help",
     "Editor controls",
     "",
-    "",
     "Help",
     super::commands::help,
 );
 const RENAME: Command = Command::new(
     "editor.rename",
     "Rename",
-    "F2",
     "edit.svg",
     "Outliner",
     super::commands::rename,
 );
 const DELETE: Command = Command::new(
     "editor.delete",
-    "Delete",
     "Delete",
     "trash.svg",
     "Outliner",
@@ -184,7 +174,6 @@ const DELETE: Command = Command::new(
 const COPY_ASSET: Command = Command::new(
     "editor.copy_asset",
     "Copy asset name",
-    "",
     "copy.svg",
     "Assets",
     super::commands::copy,
@@ -192,7 +181,6 @@ const COPY_ASSET: Command = Command::new(
 const COPY_FIELD: Command = Command::new(
     "editor.copy_field",
     "Copy property name",
-    "",
     "copy.svg",
     "Inspector",
     super::commands::copy,
@@ -201,14 +189,12 @@ const SNAP: Command = Command::new(
     "editor.toggle_snap",
     "Snap orbit to 15°",
     "",
-    "",
     "Viewport",
     super::commands::toggle_snap,
 );
 const CREATE: Command = Command::new(
     "editor.create",
     "Create object",
-    "",
     "",
     "Outliner",
     super::commands::create,
@@ -240,7 +226,6 @@ impl Command {
     const fn new(
         name: &'static str,
         label: &'static str,
-        shortcut: &'static str,
         icon: &'static str,
         category: &'static str,
         run: super::palette::Callback,
@@ -248,42 +233,10 @@ impl Command {
         Self {
             name,
             label,
-            shortcut,
             icon,
             category,
             run,
         }
-    }
-
-    fn fields(
-        self,
-        id: ActionId,
-        disabled: bool,
-        checked: Option<bool>,
-        primary: &str,
-        icons: &CommandIcons,
-    ) -> [(&'static str, UiValue); 6] {
-        [
-            ("id", u64::from(id.0).into()),
-            ("label", self.label.into()),
-            (
-                "shortcut",
-                if self.shortcut.is_empty() {
-                    UiValue::Null
-                } else {
-                    self.shortcut.replace("Primary", primary).as_str().into()
-                },
-            ),
-            ("disabled", UiValue::Bool(disabled)),
-            ("checked", checked.map_or(UiValue::Null, UiValue::Bool)),
-            (
-                "icon",
-                icons
-                    .get(self.icon)
-                    .copied()
-                    .map_or(UiValue::Null, UiValue::U64),
-            ),
-        ]
     }
 }
 
@@ -333,22 +286,32 @@ impl Studio {
             set_value(store, path, value);
         }
         set_asset_folder(store, "all", project_assets());
-        let tools = toolbar_rows(store, &icons, ShortcutPlatform::default(), |_| false);
-        let menus = menu_bar(store, &icons, false, ShortcutPlatform::default(), |_| {
-            CommandAvailability::Enabled
-        });
-        set_value(store, "editor.workbench_tools", tools);
-        set_value(store, "editor.menus", menus);
+        set_value(store, "editor.workbench_tools", list([]));
+        set_value(store, "editor.menus", list([]));
         Ok(icons)
     }
 
     pub fn new(ui: &mut HostedSurface, document: &Document, icons: CommandIcons) -> Result<Self> {
         let mut registry = super::palette::CommandRegistry::new(document.targets.document);
+        let snap = Arc::new(AtomicBool::new(false));
         let can_undo = Arc::new(AtomicBool::new(document.history.undo_len() != 0));
         let can_redo = Arc::new(AtomicBool::new(document.history.redo_len() != 0));
         for command in BUILTINS {
             let action = ui.store.action_interner_mut().intern(command.name);
-            let descriptor = CommandDescriptor::new(action, command.label);
+            let mut descriptor = CommandDescriptor::new(action, command.label);
+            // TreeView owns dispatch for these keys, including editing and locked rows.
+            if command.name == RENAME.name {
+                descriptor = descriptor.with_shortcut_hint("F2");
+            } else if command.name == DELETE.name {
+                descriptor = descriptor.with_shortcut_hint("Delete");
+            }
+            if !command.icon.is_empty() {
+                descriptor = descriptor.with_icon(command.icon);
+            }
+            if command.name == SNAP.name {
+                let snap = Arc::clone(&snap);
+                descriptor = descriptor.with_checked(move |_, _, _| snap.load(Ordering::Relaxed));
+            }
             let focus = registry.focus_reader();
             let descriptor = if command.name == COPY_ASSET.name {
                 descriptor.with_availability(|tree, context, _| {
@@ -468,7 +431,9 @@ impl Studio {
             "Inspector",
             super::palette::Execution::Core(super::commands::toggle_visibility),
         )?;
+        super::palette::register(ui);
         let studio = Self {
+            snap,
             commands: registry,
             catalog: Catalog {
                 inventory: AssetCatalog::new(project_assets())?,
@@ -514,17 +479,18 @@ impl Studio {
         let Some(context) = toolbar_context(ui, self.commands.context().seat) else {
             return;
         };
-        let mut disabled = [false; TOOLBAR_COMMANDS.len()];
-        for ((command, path), disabled) in TOOLBAR_COMMANDS.into_iter().zip(&mut disabled) {
-            *disabled = action_id(ui, command.name).is_none_or(|action| {
-                ui.tree.evaluate_command(action, &context, None) != CommandAvailability::Enabled
-            });
-            set_value(&mut ui.store, path, (*disabled).into());
-        }
-        let mut disabled = disabled.into_iter();
-        let tools = toolbar_rows(&ui.store, &self.icons, ui.tree.shortcut_platform(), |_| {
-            disabled.next().unwrap_or(false)
-        });
+        let mut buffers = self.commands.projections.borrow_mut();
+        let rows = ui.tree.project_commands_into(&context, &mut buffers);
+        let tools = list(TOOLBAR_COMMANDS.into_iter().filter_map(|(command, path)| {
+            let row = projection(&ui.store, rows, command);
+            set_value(
+                &mut ui.store,
+                path,
+                row.is_none_or(|r| *r.availability() != CommandAvailability::Enabled)
+                    .into(),
+            );
+            row.map(|r| record(fields(r, &self.icons)))
+        }));
         set_value(&mut ui.store, "editor.workbench_tools", tools);
     }
 
@@ -546,26 +512,18 @@ impl Studio {
                     .capture_command_context(ui.root, seat, None)
                     .map(Arc::new)
             });
-        let menus = menu_bar(
-            &ui.store,
-            &self.icons,
-            snap,
-            ui.tree.shortcut_platform(),
-            |command| {
-                let Some(action) = action_id(ui, command.name) else {
-                    return CommandAvailability::Hidden;
-                };
-                let Some(context) = opening.as_deref() else {
-                    return CommandAvailability::Disabled { reason: None };
-                };
-                if let Some(panel) = panel {
-                    ui.tree
-                        .evaluate_overlay_command(panel, action, context, None)
-                } else {
-                    ui.tree.evaluate_command(action, context, None)
-                }
-            },
-        );
+        self.snap.store(snap, Ordering::Relaxed);
+        let Some(context) = opening else {
+            return;
+        };
+        let mut buffers = self.commands.projections.borrow_mut();
+        let rows = if let Some(panel) = panel {
+            ui.tree
+                .project_overlay_commands_into(panel, &context, &mut buffers)
+        } else {
+            ui.tree.project_commands_into(&context, &mut buffers)
+        };
+        let menus = menu_bar(&ui.store, &self.icons, rows);
         set_value(&mut ui.store, "editor.menus", menus);
     }
 
@@ -601,32 +559,19 @@ impl Studio {
                     Some("properties") => &[COPY_FIELD, UNDO][..],
                     _ => return Ok(true),
                 };
-                let primary = primary_shortcut_label(ui.tree.shortcut_platform());
+                let mut buffers = self.commands.projections.borrow_mut();
+                let rows = ui.tree.project_commands_into(context, &mut buffers);
                 let mut items = Vec::new();
-                for command in commands.iter().copied() {
-                    let Some(action) = action_id(ui, command.name) else {
-                        continue;
-                    };
-                    let availability = ui.tree.evaluate_command(action, context, None);
-                    if availability == CommandAvailability::Hidden {
-                        continue;
-                    }
+                for row in commands
+                    .iter()
+                    .filter_map(|&c| projection(&ui.store, rows, c))
+                {
                     if !items.is_empty() {
                         items.push(
-                            MenuEntry::Separator(u64::MAX - items.len() as u64)
-                                .value(primary, &self.icons),
+                            MenuEntry::Separator(u64::MAX - items.len() as u64).value(&self.icons),
                         );
                     }
-                    let enabled = availability == CommandAvailability::Enabled;
-                    items.push(
-                        MenuEntry::Action {
-                            command,
-                            action,
-                            disabled: !enabled,
-                            checked: None,
-                        }
-                        .value(primary, &self.icons),
-                    );
+                    items.push(MenuEntry::Action(row).value(&self.icons));
                 }
                 if !ui
                     .tree
@@ -745,21 +690,43 @@ fn property_name(tree: &UiTree, node: NodeId) -> Option<String> {
     Some(tree.text_content(label)?.as_str().to_owned())
 }
 
-fn primary_shortcut_label(platform: ShortcutPlatform) -> &'static str {
-    match platform {
-        ShortcutPlatform::MacOs => "⌘",
-        ShortcutPlatform::Control => "Ctrl",
-    }
+fn projection<'a>(
+    store: &DataStore,
+    rows: &'a [CommandProjection],
+    command: Command,
+) -> Option<&'a CommandProjection> {
+    let action = store.action_interner().lookup(command.name)?;
+    rows.iter()
+        .find(|row| row.action() == action && *row.availability() != CommandAvailability::Hidden)
 }
 
-fn menu_bar(
-    store: &DataStore,
-    icons: &CommandIcons,
-    snap: bool,
-    platform: ShortcutPlatform,
-    mut availability: impl FnMut(Command) -> CommandAvailability,
-) -> UiValue {
-    let primary = primary_shortcut_label(platform);
+fn fields(row: &CommandProjection, icons: &CommandIcons) -> [(&'static str, UiValue); 6] {
+    [
+        ("id", u64::from(row.action().0).into()),
+        ("label", row.label().into()),
+        (
+            "shortcut",
+            row.declared_shortcut().map_or(UiValue::Null, UiValue::from),
+        ),
+        (
+            "disabled",
+            (*row.availability() != CommandAvailability::Enabled).into(),
+        ),
+        (
+            "checked",
+            row.checked().map_or(UiValue::Null, UiValue::Bool),
+        ),
+        (
+            "icon",
+            row.icon()
+                .and_then(|icon| icons.get(icon))
+                .copied()
+                .map_or(UiValue::Null, UiValue::U64),
+        ),
+    ]
+}
+
+fn menu_bar(store: &DataStore, icons: &CommandIcons, rows: &[CommandProjection]) -> UiValue {
     list(
         [
             (1_u64, "File", &[SAVE, FLOAT, CREATE][..]),
@@ -778,19 +745,8 @@ fn menu_bar(
                 (
                     "items",
                     list(commands.iter().filter_map(|&command| {
-                        let available = availability(command);
-                        (available != CommandAvailability::Hidden).then(|| {
-                            MenuEntry::Action {
-                                command,
-                                action: store
-                                    .action_interner()
-                                    .lookup(command.name)
-                                    .expect("registered command"),
-                                disabled: available != CommandAvailability::Enabled,
-                                checked: (command.name == SNAP.name).then_some(snap),
-                            }
-                            .value(primary, icons)
-                        })
+                        projection(store, rows, command)
+                            .map(|row| MenuEntry::Action(row).value(icons))
                     })),
                 ),
             ])
@@ -798,45 +754,18 @@ fn menu_bar(
     )
 }
 
-fn toolbar_rows(
-    store: &DataStore,
-    icons: &CommandIcons,
-    platform: ShortcutPlatform,
-    mut disabled: impl FnMut(Command) -> bool,
-) -> UiValue {
-    let primary = primary_shortcut_label(platform);
-    list(TOOLBAR_COMMANDS.map(|(command, _)| {
-        let id = store
-            .action_interner()
-            .lookup(command.name)
-            .expect("registered command");
-        record(command.fields(id, disabled(command), None, primary, icons))
-    }))
-}
-
-enum MenuEntry {
-    Action {
-        command: Command,
-        action: ActionId,
-        disabled: bool,
-        checked: Option<bool>,
-    },
+enum MenuEntry<'a> {
+    Action(&'a CommandProjection),
     Separator(u64),
 }
 
-impl MenuEntry {
-    fn value(self, primary: &str, icons: &CommandIcons) -> UiValue {
+impl MenuEntry<'_> {
+    fn value(self, icons: &CommandIcons) -> UiValue {
         let (fields, separator, kind) = match self {
-            Self::Action {
-                command,
-                action,
-                disabled,
-                checked,
-            } => (
-                command.fields(action, disabled, checked, primary, icons),
+            Self::Action(row) => (
+                fields(row, icons),
                 false,
-                // Studio MenuEntryKind declares Command followed by Checkbox.
-                u64::from(checked.is_some()),
+                u64::from(row.checked().is_some()),
             ),
             Self::Separator(id) => (
                 [

@@ -870,6 +870,35 @@ impl UiTree {
         host.chain(mounted)
     }
 
+    pub(super) fn declared_shortcuts<'tree>(
+        &'tree self,
+        context: &CommandContext,
+        args: Option<&UiValue>,
+    ) -> impl Iterator<Item = (ActionId, &'tree KeyChord)> {
+        let map = &self.input.keymap;
+        let mounted = self
+            .keymap_route(context)
+            .filter_map(|node| map.mounts.get(&node).filter(|keys| keys.is_live()))
+            .flat_map(|keys| keys.bindings.iter().rev());
+        let host = map
+            .commands
+            .host_bindings
+            .iter()
+            .rev()
+            .map(|host| &host.binding);
+        mounted
+            .chain(host)
+            .filter(move |binding| binding.args.as_ref() == args)
+            .map(|binding| {
+                (
+                    binding.action,
+                    map.commands
+                        .shortcut(binding.action)
+                        .unwrap_or(&binding.chord),
+                )
+            })
+    }
+
     /// Returns the highest-priority usable shortcut for this command in the captured route.
     pub fn effective_command_shortcut<'a>(
         &'a self,

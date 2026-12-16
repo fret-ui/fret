@@ -304,7 +304,6 @@ impl Workspace {
         let inspector =
             WorkbenchInspector::new(&mut primary, fields, inspector, &document, &selected)?;
         let studio = Studio::new(&mut primary, &document, command_icons)?;
-        palette::register(&mut primary);
         let palette_results = palette::control(&primary)
             .and_then(|c| c.part(fret_base::PartId("results")))
             .ok_or("Missing command results")?;
@@ -2088,9 +2087,9 @@ impl HostApp for Editor {
                         let ctx = self.workspace.studio.commands.context();
                         if self.workspace.valid_context(&ctx)
                             && let Some(doc) = self.workspace.document.get_mut(ctx.document)
-                            && let Some(ticket) = doc.history.begin_save()
+                            && let Some(ticket) = doc.begin_save()
                         {
-                            doc.history.finish_save(ticket, true);
+                            doc.history.complete_save(ticket);
                             commands.push(HostCommand::Redraw(SCENE));
                         }
                     }

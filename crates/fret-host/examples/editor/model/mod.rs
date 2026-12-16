@@ -2,15 +2,18 @@ use fret_canvas::{
     BezierCurve, CurveSnapshot, EditTransaction, GradientInterpolation, GradientRamp,
     GradientSnapshot,
 };
-use fret_core::UiValue;
+use fret_core::{
+    UiValue,
+    behaviors::{EditHistory, SaveTicket},
+};
 use fret_data::{
     FieldKind, UiReflect, UiSchema, fret_schema,
     reflect::{KeyframeAddress, SmolStr, map_entry_path},
 };
 use fret_inspector::{
-    DocumentEdit as PropertyEdit, DocumentEditSink, DocumentId, EditHistory, EditValue,
-    HistoryEntry, HistorySink, InspectorTargets, MergeMode, ReflectedSink, TargetEdit, TargetId,
-    TargetRef, TransactionSink,
+    DocumentEdit as PropertyEdit, DocumentEditSink, DocumentId, EditValue, HistoryEntry,
+    HistorySink, InspectorTargets, MergeMode, ReflectedSink, TargetEdit, TargetId, TargetRef,
+    TransactionSink,
 };
 use fret_render::Color;
 
@@ -61,76 +64,11 @@ impl From<PropertyEdit> for DocumentEdit {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct SaveTicket {
-    document: DocumentId,
-    request_id: u64,
-    revision: u64,
-}
-
-// The synchronous history save point cannot name an older state captured by an async save.
-pub(super) struct DocumentHistory {
-    document: DocumentId,
-    entries: EditHistory<DocumentEdit>,
-    saved_revision: Option<u64>,
-    in_flight_save: Option<SaveTicket>,
-    last_save_id: u64,
-}
-
-impl DocumentHistory {
-    pub fn undo_len(&self) -> usize {
-        self.entries.undo_len()
-    }
-
-    pub fn redo_len(&self) -> usize {
-        self.entries.redo_len()
-    }
-
-    pub fn undo_entry(&self) -> Option<&HistoryEntry<DocumentEdit>> {
-        self.entries.undo_entry()
-    }
-
-    pub fn redo_entry(&self) -> Option<&HistoryEntry<DocumentEdit>> {
-        self.entries.redo_entry()
-    }
-
-    #[cfg(test)]
-    pub fn cursor(&self) -> usize {
-        self.entries.cursor()
-    }
-
-    pub fn is_dirty(&self) -> bool {
-        Some(self.entries.revision()) != self.saved_revision
-    }
-
-    pub fn begin_save(&mut self) -> Option<SaveTicket> {
-        if self.in_flight_save.is_some() {
-            return None;
-        }
-        self.last_save_id = self.last_save_id.checked_add(1)?;
-        self.in_flight_save = Some(SaveTicket {
-            document: self.document,
-            request_id: self.last_save_id,
-            revision: self.entries.revision(),
-        });
-        self.in_flight_save
-    }
-
-    pub fn finish_save(&mut self, ticket: SaveTicket, succeeded: bool) {
-        if self.in_flight_save == Some(ticket) {
-            self.in_flight_save = None;
-            if succeeded {
-                self.saved_revision = Some(ticket.revision);
-            }
-        }
-    }
-}
-
 pub(super) struct Document {
     pub title: &'static str,
     pub assets: Vec<AssetUse>,
     pub targets: Targets,
-    pub history: DocumentHistory,
+    pub history: EditHistory<DocumentEdit>,
     pub revision: u64,
     pub changes: Vec<RowChange>,
     pub curve: BezierCurve,
@@ -161,13 +99,7 @@ impl Document {
                 AssetUse::new("Calibration map", "optics", "Texture"),
             ],
             targets: Targets::scene(id),
-            history: DocumentHistory {
-                document: id,
-                entries: EditHistory::default(),
-                saved_revision: Some(0),
-                in_flight_save: None,
-                last_save_id: 0,
-            },
+            history: EditHistory::default(),
             revision: 0,
             changes: Vec::new(),
             curve: initial_curve(),
@@ -183,6 +115,14 @@ impl Document {
 }
 
 impl Document {
+    // The editor serializes writes even though the history supports overlapping saves.
+    pub fn begin_save(&mut self) -> Option<SaveTicket> {
+        if self.history.has_in_flight_save() {
+            return None;
+        }
+        self.history.begin_save()
+    }
+
     pub fn edit<T>(&mut self, apply: impl FnOnce(&mut DocumentEditSink<'_>) -> T) -> T {
         self.edit_targets(|targets, history| {
             apply(&mut HistorySink::new(history, &mut ReflectedSink(targets)))
@@ -195,14 +135,14 @@ impl Document {
         &mut self,
         apply: impl FnOnce(&mut Targets, &mut EditHistory<DocumentEdit>) -> T,
     ) -> T {
-        let result = apply(&mut self.targets, &mut self.history.entries);
-        if self.revision != self.history.entries.version()
+        let result = apply(&mut self.targets, &mut self.history);
+        if self.revision != self.history.version()
             && let Some([DocumentEdit::Property(edit)]) =
                 self.history.undo_entry().map(HistoryEntry::commands)
         {
             self.targets.record_property(edit, &mut self.changes);
         }
-        self.revision = self.history.entries.version();
+        self.revision = self.history.version();
         result
     }
 
@@ -233,9 +173,8 @@ impl Document {
 
     fn record(&mut self, label: &str, edit: DocumentEdit) {
         self.history
-            .entries
             .push_with(label, [edit], MergeMode::Disable, true);
-        self.revision = self.history.entries.version();
+        self.revision = self.history.version();
     }
 
     pub fn toggle_visibility(&mut self, index: usize) -> Result<bool> {
@@ -267,12 +206,22 @@ impl Document {
                 }
             })
             .collect();
-        self.edit(|sink| {
-            sink.apply(PropertyEdit {
-                label: "Toggle visibility".into(),
-                path: VISIBLE.into(),
-                changes,
-            })
+        // Keep all selected targets in one atomic reflected write and one undo step.
+        let label = "Toggle visibility";
+        self.edit_targets(|targets, history| {
+            history.begin_group(label);
+            let write =
+                HistorySink::new(history, &mut ReflectedSink(targets)).apply(PropertyEdit {
+                    label: label.into(),
+                    path: VISIBLE.into(),
+                    changes,
+                });
+            if write.is_ok() {
+                history.end_group();
+            } else {
+                history.abort_group();
+            }
+            write
         })
         .map_err(|issue| issue.message.to_string())?;
         Ok(true)
@@ -289,7 +238,7 @@ impl Document {
             gradient_revision,
             ..
         } = self;
-        let next = history.entries.version() + 1;
+        let next = history.version() + 1;
         let redo = matches!(direction, HistoryDirection::Redo);
         let apply = |edits: &[DocumentEdit]| -> Result<()> {
             match edits {
@@ -339,10 +288,10 @@ impl Document {
             }
         };
         let changed = match direction {
-            HistoryDirection::Undo => history.entries.try_undo(apply),
-            HistoryDirection::Redo => history.entries.try_redo(apply),
+            HistoryDirection::Undo => history.try_undo(apply),
+            HistoryDirection::Redo => history.try_redo(apply),
         }?;
-        self.revision = history.entries.version();
+        self.revision = history.version();
         Ok(changed)
     }
 }
