@@ -223,6 +223,9 @@ impl TimePickerState {
                 self.move_segment(*key == Arrow(Right), rtl);
                 PickerUpdate::handled()
             }
+            KeyCode::PageUp | KeyCode::PageDown => {
+                self.step_by(self.active, *key == KeyCode::PageUp, true, false)
+            }
             Arrow(Up | Down) => self.step(*key == Arrow(Up)),
             Home | End => self.jump_to_segment_edge(*key == End),
             Enter | NumpadEnter => self.commit(),
@@ -352,6 +355,16 @@ impl TimePickerState {
         forward: bool,
         commit: bool,
     ) -> PickerUpdate<Time> {
+        self.step_by(segment, forward, false, commit)
+    }
+
+    fn step_by(
+        &mut self,
+        segment: TimeSegment,
+        forward: bool,
+        page: bool,
+        commit: bool,
+    ) -> PickerUpdate<Time> {
         if !self.set_active_segment(segment) {
             return PickerUpdate::ignored();
         }
@@ -363,6 +376,9 @@ impl TimePickerState {
             return self.stage(time.clamp(min, max), commit);
         }
         let seconds = match segment {
+            TimeSegment::Hour if page => 7_200,
+            TimeSegment::Minute if page => 900,
+            TimeSegment::Second if page => 15,
             TimeSegment::Hour => 3_600,
             TimeSegment::Minute => 60 * u64::from(self.options.step_minutes),
             TimeSegment::Second => u64::from(self.options.step_seconds),

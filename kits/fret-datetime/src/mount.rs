@@ -80,7 +80,8 @@ const TEXT_KEYS: ControlKeys = ControlKeys::ALT_DOWN
     .union(ControlKeys::ENTER)
     .union(ControlKeys::EDITING)
     .union(ControlKeys::PRESERVE_SHIFT);
-const TIME_KEYS: ControlKeys = ControlKeys::HORIZONTAL
+const TIME_KEYS: ControlKeys = ControlKeys::PAGE
+    .union(ControlKeys::HORIZONTAL)
     .union(ControlKeys::VERTICAL)
     .union(ControlKeys::EDGES)
     .union(ControlKeys::ENTER)

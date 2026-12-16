@@ -1637,3 +1637,257 @@ fn stale_close_hit_cannot_close_a_removed_tab() {
         assert!(!input.owns_press(button));
     }
 }
+
+fn constrained_frame(
+    dock: &Dockspace,
+    width: f64,
+    direction: LayoutDirection,
+    first: f64,
+) -> SolvedSurface {
+    use fret_dockspace::{PaneMetrics, dockspace::PaneSizing};
+    let mut metrics = PaneMetrics::default();
+    for (id, w, h) in [(MAIN, first, 68.), (FLOAT, 320., 200.), (FRONT, 160., 80.)] {
+        let mut sizing = PaneSizing::builder().min_width(w).min_height(h);
+        if id == MAIN {
+            sizing = sizing.max_width(480.);
+        }
+        metrics.set(id, sizing.build().unwrap());
+    }
+    let style = TextStyle::default();
+    DockChromeState::new()
+        .solve_panes(
+            dock,
+            SURFACE,
+            LogicalRect::new(0., 0., width, 720.).unwrap(),
+            direction,
+            metrics,
+            &mut TabLabelMeasurer::new(
+                &mut TextLayoutCache::new(),
+                &mut TabTextNodes::new(),
+                style.resolve(Direction::Ltr, None, 13.),
+                1.,
+            ),
+        )
+        .unwrap()
+}
+
+fn three_panes() -> Dockspace {
+    let mut dock = Dockspace::from_layout(
+        DockLayout::single(
+            DockNode::split(
+                Axis::Horizontal,
+                [MAIN, FLOAT, FRONT].map(|id| (DockNode::pane(id), 1.)),
+            )
+            .unwrap(),
+        ),
+        DockPolicy::default(),
+    )
+    .unwrap();
+    dock.config_mut().overflow_policy = fret_dockspace::dockspace::PaneOverflowPolicy::Compress;
+    dock
+}
+
+#[test]
+fn pane_constraints_degrade_deterministically_recover_and_tighten_monotonically() {
+    let dock = three_panes();
+    let frame = |width, first| constrained_frame(&dock, width, LayoutDirection::Ltr, first);
+    let original = frame(1050., 280.);
+    for width in [750., 430., 40., 2.] {
+        let narrow = frame(width, 280.);
+        assert_eq!(narrow, frame(width, 280.));
+        let panes = &narrow.layout().main.as_ref().unwrap().panes;
+        if width > 2. {
+            assert_eq!(panes.len(), 3);
+            assert!(panes.iter().all(|pane| pane.clip_bounds.width() > 0.));
+        }
+        for pane in panes {
+            assert!(pane.layout_bounds.width().is_finite() && pane.layout_bounds.width() >= 0.);
+        }
+    }
+    assert_eq!(original, frame(1050., 280.));
+    let mut last = 0.;
+    for min in [280., 340., 380., 410., 460.] {
+        let solved = frame(1050., min);
+        let panes = &solved.layout().main.as_ref().unwrap().panes;
+        assert_eq!(panes.len(), 3);
+        let [a, b, c] = [0, 1, 2].map(|i| panes[i].layout_bounds.width());
+        assert!(
+            a >= min && a >= last && a <= 480. && b >= 320. && c >= 160.,
+            "{a} {b} {c}"
+        );
+        last = a;
+    }
+}
+
+#[test]
+fn keyboard_steps_cancel_equalize_and_match_constrained_pointer_in_both_directions() {
+    use fret_core::{KeyStroke, Modifiers};
+    for direction in [LayoutDirection::Ltr, LayoutDirection::Rtl] {
+        let mut dock = three_panes();
+        let frame = constrained_frame(&dock, 1120., direction, 280.);
+        let split = frame.layout().all_splitters().next().unwrap();
+        let mut chrome = DockChromeState::new();
+        let mut input = DockInputController::new();
+        let mut press = |dock: &mut Dockspace, key, shift| {
+            assert!(
+                input
+                    .handle_stroke(
+                        dock,
+                        &mut chrome,
+                        &frame,
+                        SeatId::PRIMARY,
+                        &KeyStroke::logical(
+                            key,
+                            Modifiers {
+                                shift,
+                                ..Default::default()
+                            }
+                        )
+                    )
+                    .unwrap()
+                    .is_some()
+            );
+        };
+        let solve = |dock: &Dockspace| constrained_frame(dock, 1120., direction, 280.);
+        let x = |dock: &Dockspace| {
+            solve(dock)
+                .layout()
+                .all_splitters()
+                .next()
+                .unwrap()
+                .draw_bounds
+                .x()
+        };
+        let origin = x(&dock);
+        for end in [KeyCode::Escape, KeyCode::Enter] {
+            press(&mut dock, KeyCode::Function(6), false);
+            for (fast, delta) in [(false, 8.), (true, 40.)] {
+                press(&mut dock, KeyCode::Arrow(NavDirection::Right), fast);
+                assert!((x(&dock) - origin - delta).abs() < 0.01);
+            }
+            press(&mut dock, end.clone(), false);
+            if end == KeyCode::Escape {
+                assert_eq!(x(&dock), origin);
+            }
+        }
+        let mut pointer = three_panes();
+        let mut mouse = DockInputController::new();
+        let start = center(split.hit_bounds);
+        let destination = LogicalPoint::new(start.x() + 40., start.y()).unwrap();
+        mouse
+            .pointer_down(
+                &mut pointer,
+                &mut DockChromeState::new(),
+                &frame,
+                start,
+                PointerButton::Primary,
+                CLEAR,
+                frame.pane_metrics(),
+            )
+            .unwrap();
+        mouse
+            .pointer_move(
+                &mut pointer,
+                &mut DockChromeState::new(),
+                &frame,
+                destination,
+                DragModifiers::default(),
+                PointerButton::Primary,
+                frame.pane_metrics(),
+            )
+            .unwrap();
+        mouse
+            .pointer_up(
+                &mut pointer,
+                &mut DockChromeState::new(),
+                &frame,
+                destination,
+                PointerButton::Primary,
+                frame.pane_metrics(),
+            )
+            .unwrap();
+        assert_eq!(solve(&pointer).layout(), solve(&dock).layout());
+        press(&mut dock, KeyCode::Function(6), false);
+        press(&mut dock, KeyCode::Space, false);
+        assert!((x(&dock) - origin).abs() < 0.01);
+        press(&mut dock, KeyCode::Function(6), false);
+        for _ in 0..10 {
+            press(&mut dock, KeyCode::Arrow(NavDirection::Right), true);
+        }
+        let clamped = x(&dock);
+        let limit = solve(&dock);
+        let panes = &limit.layout().main.as_ref().unwrap().panes;
+        assert!((280.0..=480.0).contains(&panes[0].layout_bounds.width()));
+        assert!(panes[1].layout_bounds.width() >= 320. && panes[2].layout_bounds.width() >= 160.);
+        press(&mut dock, KeyCode::Arrow(NavDirection::Left), false);
+        assert!((x(&dock) - clamped + 8.).abs() < 0.01);
+    }
+}
+
+#[test]
+fn keyboard_cycles_nested_and_contained_vertical_dividers() {
+    let pair = |a, b| {
+        DockNode::split(
+            Axis::Vertical,
+            [(DockNode::pane(a), 1.), (DockNode::pane(b), 1.)],
+        )
+        .unwrap()
+    };
+    let root = DockNode::split(
+        Axis::Horizontal,
+        [(DockNode::pane(MAIN), 1.), (pair(FLOAT, FRONT), 1.)],
+    )
+    .unwrap();
+    let float = FloatingSpec::new(
+        FloatingId::const_new::<1>(),
+        DockRoot::new(
+            RootId::const_new::<2>(),
+            pair(ItemId::const_new::<31>(), ItemId::const_new::<32>()),
+        ),
+        LogicalRect::new(50., 60., 450., 360.).unwrap(),
+    );
+    let surface = DockSurface::new(SURFACE, DockRoot::new(RootId::const_new::<1>(), root))
+        .with_floating(float);
+    let mut dock =
+        Dockspace::from_layout(DockLayout::new([surface]).unwrap(), DockPolicy::default()).unwrap();
+    let frame = constrained_frame(&dock, 1200., LayoutDirection::Rtl, 280.);
+    let mut input = DockInputController::new();
+    let mut chrome = DockChromeState::new();
+    let mut moved = 0;
+    for split in frame.layout().all_splitters() {
+        input
+            .handle_key(
+                &mut dock,
+                &mut chrome,
+                &frame,
+                SeatId::PRIMARY,
+                &KeyCode::Function(6),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(input.focused_splitter(), Some(split.id));
+        if split.axis == Axis::Vertical {
+            input
+                .handle_key(
+                    &mut dock,
+                    &mut chrome,
+                    &frame,
+                    SeatId::PRIMARY,
+                    &KeyCode::Arrow(NavDirection::Down),
+                )
+                .unwrap()
+                .unwrap();
+            let next = constrained_frame(&dock, 1200., LayoutDirection::Rtl, 280.);
+            let y = next
+                .layout()
+                .all_splitters()
+                .find(|s| s.id == split.id)
+                .unwrap()
+                .draw_bounds
+                .y();
+            assert!((y - split.draw_bounds.y() - 8.).abs() < 0.01);
+            moved += 1;
+        }
+    }
+    assert_eq!(moved, 2);
+}

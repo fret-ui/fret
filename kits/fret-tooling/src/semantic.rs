@@ -136,6 +136,7 @@ pub enum ReferenceKind {
     Event,
     Output,
     Slot,
+    SlotField,
     PublicPart,
     PartExport,
 }
@@ -195,8 +196,12 @@ impl DocumentIndex {
 
     /// Index an existing module parse, including any recovered items.
     pub fn from_parse(uri: impl Into<String>, parse: Parse) -> Self {
+        Self::build(uri.into(), parse, None)
+    }
+
+    fn build(uri: String, parse: Parse, previous: Option<(&Self, usize)>) -> Self {
         let mut index = Self {
-            uri: uri.into(),
+            uri,
             revision: sha256(parse.source().as_bytes()),
             lines: parse.line_index(),
             parse,
@@ -205,7 +210,7 @@ impl DocumentIndex {
             references: Vec::new(),
             constructs: Vec::new(),
         };
-        index.collect();
+        index.collect(previous);
         index
     }
 
@@ -304,7 +309,11 @@ impl DocumentIndex {
             }
             _ => {}
         }
-        Ok(Self::from_parse(self.uri.clone(), parse))
+        Ok(Self::build(
+            self.uri.clone(),
+            parse,
+            Some((self, edit.start)),
+        ))
     }
 }
 

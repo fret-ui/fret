@@ -30,6 +30,76 @@ impl LayoutMetrics for StaticMetrics {
     }
 }
 
+/// Item constraints for one solved frame. Unlisted items use the fallback.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PaneMetrics {
+    fallback: PaneSizing,
+    overrides: HashMap<ItemId, PaneSizing>,
+}
+
+impl PaneMetrics {
+    pub fn new(fallback: PaneSizing) -> Self {
+        Self {
+            fallback,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn capture(dock: &dockspace::Dockspace, metrics: &dyn LayoutMetrics) -> Self {
+        let mut snapshot = Self::default();
+        for item in dock.all_items() {
+            snapshot.set(item, metrics.pane_sizing(item));
+        }
+        snapshot
+    }
+
+    pub(crate) fn with_chrome<'a>(
+        &'a self,
+        chrome: &'a dyn LayoutMetrics,
+    ) -> impl LayoutMetrics + 'a {
+        FrameMetrics {
+            panes: self,
+            chrome,
+        }
+    }
+
+    pub fn set(&mut self, item: ItemId, sizing: PaneSizing) {
+        self.overrides.insert(item, sizing);
+    }
+}
+
+impl LayoutMetrics for PaneMetrics {
+    fn pane_sizing(&self, item: ItemId) -> PaneSizing {
+        self.overrides.get(&item).copied().unwrap_or(self.fallback)
+    }
+}
+
+// Preserve host-specific chrome measurement when freezing pane constraints.
+struct FrameMetrics<'a> {
+    panes: &'a PaneMetrics,
+    chrome: &'a dyn LayoutMetrics,
+}
+
+impl LayoutMetrics for FrameMetrics<'_> {
+    fn pane_sizing(&self, item: ItemId) -> PaneSizing {
+        self.panes.pane_sizing(item)
+    }
+    fn chrome_insets(
+        &self,
+        query: dockspace::ContainerChromeQuery,
+        config: &dockspace::LayoutConfig,
+    ) -> dockspace::ChromeInsets {
+        self.chrome.chrome_insets(query, config)
+    }
+    fn floating_title_height(
+        &self,
+        query: dockspace::FloatingChromeQuery<'_>,
+        config: &dockspace::LayoutConfig,
+    ) -> f64 {
+        self.chrome.floating_title_height(query, config)
+    }
+}
+
 /// Retain one registry for a dockspace layout across frames, including hidden tabs.
 /// A private tree keeps title cache keys separate from application nodes.
 #[derive(Debug, Default)]

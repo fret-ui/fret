@@ -852,3 +852,21 @@ fn missing_generic_closers_preserve_outer_items() {
     let p = parse(source);
     assert_valid(&p, source);
 }
+
+#[test]
+fn unfinished_nested_body_preserves_the_next_component() {
+    for head in ["component", "export component"] {
+        let source = format!("@fret(1)\ncomponent A() {{ col {{\n{head} B() {{ text(\"ok\") }}\n");
+        let parsed = parse(&source);
+        assert_lossless(&parsed, &source);
+        assert!(!parsed.is_ok());
+        assert_eq!(
+            parsed
+                .root()
+                .children()
+                .filter(|n| n.kind() == K::Component)
+                .count(),
+            2
+        );
+    }
+}

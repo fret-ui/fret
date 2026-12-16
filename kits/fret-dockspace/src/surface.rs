@@ -11,7 +11,7 @@ use dockspace_chrome::{SolvedPopupMenu, SolvedTabStrip, TabStripConfig, TabStrip
 use fret_core::CursorIcon;
 use fret_render::Rect;
 
-use crate::{PanePlacement, measure::TabLabelMeasurer, pane::rect};
+use crate::{PaneMetrics, PanePlacement, measure::TabLabelMeasurer, pane::rect};
 
 /// Visible tab header geometry for one solved tab entry.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -240,8 +240,23 @@ impl DockChromeState {
         metrics: &dyn LayoutMetrics,
         measurer: &mut TabLabelMeasurer<'_>,
     ) -> Result<SolvedSurface, DockError> {
-        let layout = dock.solve(surface, bounds, direction, metrics)?;
-        Ok(self.solve_chrome(dock, layout, measurer))
+        let panes = PaneMetrics::capture(dock, metrics);
+        let layout = dock.solve(surface, bounds, direction, &panes.with_chrome(metrics))?;
+        Ok(self.solve_chrome(dock, layout, measurer, panes))
+    }
+
+    /// Solves and retains the exact pane constraints for presentation and input.
+    pub fn solve_panes(
+        &mut self,
+        dock: &Dockspace,
+        surface: SurfaceId,
+        bounds: LogicalRect,
+        direction: LayoutDirection,
+        metrics: PaneMetrics,
+        measurer: &mut TabLabelMeasurer<'_>,
+    ) -> Result<SolvedSurface, DockError> {
+        let layout = dock.solve(surface, bounds, direction, &metrics)?;
+        Ok(self.solve_chrome(dock, layout, measurer, metrics))
     }
 
     /// Solves and records the frame that drives subsequent dock gestures.
@@ -254,8 +269,9 @@ impl DockChromeState {
         metrics: &dyn LayoutMetrics,
         measurer: &mut TabLabelMeasurer<'_>,
     ) -> Result<SolvedSurface, DockError> {
-        let layout = dock.solve_frame(surface, bounds, direction, metrics)?;
-        Ok(self.solve_chrome(dock, layout, measurer))
+        let panes = PaneMetrics::capture(dock, metrics);
+        let layout = dock.solve_frame(surface, bounds, direction, &panes.with_chrome(metrics))?;
+        Ok(self.solve_chrome(dock, layout, measurer, panes))
     }
 
     fn solve_chrome(
@@ -263,6 +279,7 @@ impl DockChromeState {
         dock: &Dockspace,
         layout: SurfaceLayout,
         measurer: &mut TabLabelMeasurer<'_>,
+        pane_metrics: PaneMetrics,
     ) -> SolvedSurface {
         let SurfaceLayout {
             surface,
@@ -385,6 +402,7 @@ impl DockChromeState {
         }
 
         SolvedSurface {
+            pane_metrics,
             surface,
             version: dock.version(),
             active_drag_source: dock.active_drag_source(),
@@ -423,6 +441,7 @@ fn collect_tree_panes(surface: SurfaceId, tree: &SolvedTree, out: &mut Vec<PaneP
 /// Complete solved surface snapshot (layout, tab strips, popup, and back-to-front panes).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SolvedSurface {
+    pane_metrics: PaneMetrics,
     surface: SurfaceId,
     version: u64,
     active_drag_source: Option<DragSource>,
@@ -435,6 +454,11 @@ pub struct SolvedSurface {
 }
 
 impl SolvedSurface {
+    /// Pane sizing captured when solving this surface, including hidden tabs.
+    pub fn pane_metrics(&self) -> &PaneMetrics {
+        &self.pane_metrics
+    }
+
     pub fn surface(&self) -> SurfaceId {
         self.surface
     }

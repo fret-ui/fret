@@ -152,14 +152,67 @@ const LEXICAL_SCOPES: &[K] = &[
 ];
 
 impl DocumentIndex {
-    pub(super) fn collect(&mut self) {
+    pub(super) fn collect(&mut self, previous: Option<(&Self, usize)>) {
         if self.parse.revision() != Some("1") {
             return;
         }
         let root = self.parse.root();
-        for node in root.descendants() {
-            if node.kind() != K::ErrorNode && ancestor(&node, K::ErrorNode).is_none() {
-                self.collect_node(&node);
+        let mut prefix = 0;
+        if let Some((old, start)) =
+            previous.filter(|(old, _)| old.parse.is_ok() && self.parse.is_ok())
+        {
+            // Only complete top-level items with identical green nodes and offsets
+            // can retain all lexical scopes and UTF-16 spans without rebasing.
+            for (a, b) in old.parse.root().children().zip(root.children()) {
+                if b.range().end as usize > start || !std::sync::Arc::ptr_eq(a.green(), b.green()) {
+                    break;
+                }
+                prefix = b.range().end as usize;
+            }
+            let rebase = |scope: &mut ByteSpan| {
+                if scope.start == 0 && scope.end == old.source().len() {
+                    scope.end = self.source().len();
+                }
+            };
+            let mut symbols = old
+                .symbols
+                .iter()
+                .take_while(|s| s.span.bytes.end <= prefix)
+                .cloned()
+                .collect::<Vec<_>>();
+            let mut imports = old
+                .imports
+                .iter()
+                .filter(|i| i.span.bytes.end <= prefix)
+                .cloned()
+                .collect::<Vec<_>>();
+            for symbol in &mut symbols {
+                rebase(&mut symbol.scope);
+            }
+            for import in &mut imports {
+                rebase(&mut import.scope);
+            }
+            self.symbols = symbols;
+            self.imports = imports;
+            self.references.extend(
+                old.references
+                    .iter()
+                    .take_while(|r| r.span.bytes.end <= prefix)
+                    .cloned(),
+            );
+            self.constructs.extend(
+                old.constructs
+                    .iter()
+                    .filter(|c| c.span.bytes.end <= prefix)
+                    .cloned(),
+            );
+        }
+        for item in root.children().filter(|n| n.range().end as usize > prefix) {
+            for node in item.descendants() {
+                // Error wrappers have no identity, but typed children still do.
+                if node.kind() != K::ErrorNode {
+                    self.collect_node(&node);
+                }
             }
         }
         self.symbols.sort_by_key(|symbol| symbol.span.bytes);
@@ -278,6 +331,34 @@ impl DocumentIndex {
                         token.text(),
                         None,
                         token.range(),
+                        ancestor(node, K::Node).and_then(name),
+                    );
+                }
+            }
+            K::SlotHeadArg => {
+                if let Some(token) = named_token(node, 0) {
+                    // The unnamed slot has no separate symbol. Its payload is
+                    // addressed directly through the component by an unnamed fill.
+                    let scope = if ancestor(node, K::Slot).and_then(key).is_some() {
+                        scope_of(node, &[K::Slot])
+                    } else {
+                        scope_of(node, COMPONENT_SCOPE)
+                    };
+                    self.declare(node, S::Field, &token, scope);
+                }
+            }
+            K::FillArg => {
+                if let Some(field) = key(node).and_then(|key| identifier(&key, 0))
+                    && child(node, K::LocalBind).is_some()
+                {
+                    let slot = ancestor(node, K::FillSlot)
+                        .and_then(key)
+                        .and_then(|key| identifier(&key, 0));
+                    self.reference(
+                        R::SlotField,
+                        field.text(),
+                        slot.map(|s| s.text().to_owned()),
+                        field.range(),
                         ancestor(node, K::Node).and_then(name),
                     );
                 }

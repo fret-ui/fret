@@ -301,11 +301,11 @@ impl Project {
                 if let Some(path) = self.files.source_path(&uri) {
                     self.identities.insert(uri.clone(), path);
                 }
-                let source = match self
+                let overlay = self
                     .files
                     .overlay_path(&uri, |path| overlays.contains_key(path))
-                    .and_then(|path| overlays.get(path.as_path()))
-                {
+                    .and_then(|path| overlays.get(path.as_path()));
+                let source = match overlay {
                     Some((_, doc)) => (!doc.desynced).then(|| doc.source.with_uri(uri.as_str())),
                     None => (|| {
                         let AssetStatus::Ready { bytes, .. } = self.files.fetch(uri.as_str())
@@ -318,9 +318,12 @@ impl Project {
                     })(),
                 };
                 if let Some(source) = source {
-                    self.index.insert(uri.clone(), source, |from, path| {
-                        self.files.resolve_import(from, path)
-                    });
+                    self.index.insert(
+                        uri.clone(),
+                        source,
+                        overlay.and_then(|(_, doc)| doc.change.as_ref()),
+                        |from, path| self.files.resolve_import(from, path),
+                    );
                 } else {
                     self.index.remove(&uri);
                 }

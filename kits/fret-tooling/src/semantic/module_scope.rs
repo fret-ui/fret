@@ -121,6 +121,7 @@ impl ReferenceKind {
             Self::Event => symbol == S::Event,
             Self::Output => symbol == S::Output,
             Self::Slot => symbol == S::Slot,
+            Self::SlotField => symbol == S::Field,
             Self::PublicPart | Self::PartExport => symbol == S::PublicPart,
         }
     }
@@ -296,7 +297,13 @@ impl DocumentIndex {
         if let Some(owner) = reference.owner.as_deref()
             && matches!(
                 reference.kind,
-                R::Param | R::Event | R::Output | R::Slot | R::PublicPart | R::PartExport
+                R::Param
+                    | R::Event
+                    | R::Output
+                    | R::Slot
+                    | R::SlotField
+                    | R::PublicPart
+                    | R::PartExport
             )
         {
             let handle_owner;
@@ -323,6 +330,16 @@ impl DocumentIndex {
                 target = lookup(R::Skin, prefix, name)?;
             }
             return target.map_or(Ok(None), |(site, _)| {
+                let site = if reference.kind == R::SlotField
+                    && let Some(slot) = qualifier
+                {
+                    let Some((slot, _)) = member_of(site, R::Slot, slot)? else {
+                        return Ok(None);
+                    };
+                    slot
+                } else {
+                    site
+                };
                 member_of(site, reference.kind, &reference.name)
             });
         }

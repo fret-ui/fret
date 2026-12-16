@@ -24,6 +24,8 @@ struct Document {
 
 #[derive(Debug)]
 pub(crate) struct Index {
+    #[cfg(test)]
+    pub(crate) reparses: usize,
     roots: PackageRoots,
     documents: BTreeMap<AssetUri, Document>,
     dependents: BTreeMap<AssetUri, BTreeSet<AssetUri>>,
@@ -38,6 +40,8 @@ pub(crate) struct Location {
 impl Index {
     pub(crate) fn new(roots: PackageRoots) -> Self {
         Self {
+            #[cfg(test)]
+            reparses: 0,
             roots,
             documents: BTreeMap::new(),
             dependents: BTreeMap::new(),
@@ -61,10 +65,27 @@ impl Index {
         &mut self,
         uri: AssetUri,
         source: Source,
+        change: Option<&(String, Vec<fret_tooling::TextEdit>)>,
         resolve: impl Fn(&AssetUri, &str) -> Option<AssetUri>,
     ) {
+        let incremental = change.and_then(|(base, edits)| {
+            let previous = self.document(&uri)?;
+            if previous.revision() != base {
+                return None;
+            }
+            let (first, rest) = edits.split_first()?;
+            let mut next = previous.reparse(base, first).ok()?;
+            for edit in rest {
+                next = next.reparse(next.revision(), edit).ok()?;
+            }
+            (next.revision() == source.version()).then_some(next)
+        });
+        #[cfg(test)]
+        if incremental.is_some() {
+            self.reparses += 1;
+        }
         self.remove(&uri);
-        let index = DocumentIndex::new(uri.as_str(), source.text());
+        let index = incremental.unwrap_or_else(|| DocumentIndex::new(uri.as_str(), source.text()));
         let imports: BTreeMap<_, _> = index
             .imports()
             .iter()

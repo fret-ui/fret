@@ -22,7 +22,7 @@ pub use input::{
     DockInputController, DockInputOutcome, DockPointerButton, DockPress, PaneCapture, PointerRoute,
     TabSpringLoad, activate_tab,
 };
-pub use measure::{StaticMetrics, TabLabelMeasurer, TabTextNodes};
+pub use measure::{PaneMetrics, StaticMetrics, TabLabelMeasurer, TabTextNodes};
 pub use paint::{DockPainter, paint_surface};
 pub use pane::{PanePlacement, PointerClearance};
 pub use surface::{DockChromeState, PresentedTab, SolvedOpenPopup, SolvedSurface, SurfaceHit};

@@ -305,6 +305,7 @@ pub(super) struct DockContainer {
     pub(super) titles: DockTitles,
     metrics: DockMetrics,
     pub(super) swallowed_release: HashSet<DockContact>,
+    pub(super) resize_keys: HashSet<fret_core::KeyCode>,
     pub(super) hovered: HashMap<DockContact, ItemId>,
     pub(super) captures: HashMap<DockContact, DockPaneCapture>,
     pub(super) dock_presses: HashSet<DockContact>,
@@ -341,7 +342,7 @@ struct PanePresentation {
 
 impl DockContainer {
     fn new(
-        dock: Dockspace,
+        mut dock: Dockspace,
         keys: Option<ItemKeyMap>,
         bindings: HashMap<ItemId, SurfaceId>,
     ) -> Result<Self, HostError> {
@@ -361,6 +362,9 @@ impl DockContainer {
         {
             return Err(HostError::Dock);
         }
+        // Keep every pane reachable during a temporary space deficit. The
+        // solver preserves the authored weights when space becomes available.
+        dock.config_mut().overflow_policy = dockspace::PaneOverflowPolicy::Compress;
         Ok(Self {
             dock,
             slots: ChromeBindings::default(),
@@ -381,6 +385,7 @@ impl DockContainer {
             titles: DockTitles::default(),
             metrics: DockMetrics::default(),
             swallowed_release: HashSet::new(),
+            resize_keys: HashSet::new(),
             hovered: HashMap::new(),
             captures: HashMap::new(),
             dock_presses: HashSet::new(),
@@ -634,7 +639,11 @@ impl DockContainer {
             DOCK_SURFACE,
             bounds,
             self.metrics.direction,
-            &dock_metrics(),
+            self.presented
+                .as_ref()
+                .map_or(&dock_metrics() as &dyn dockspace::LayoutMetrics, |frame| {
+                    frame.surface.pane_metrics()
+                }),
         )?;
         solved
             .main
@@ -826,21 +835,25 @@ impl DockContainer {
         }
         self.titles.popup = self.chrome.open_popup_node();
         self.titles.highlight = self.popup_highlight;
-        let metrics = dock_metrics();
+        let mut metrics = fret_dockspace::PaneMetrics::new(dock_metrics().pane_sizing);
         for item in self.dock.all_items() {
             if self.is_primary_item(item) {
-                let title = app.pane_title(self.surface(item)).unwrap_or("Pane");
+                let surface = self.surface(item);
+                if let Some(sizing) = app.pane_sizing(surface) {
+                    metrics.set(item, sizing);
+                }
+                let title = app.pane_title(surface).unwrap_or("Pane");
                 self.titles.set_title(item, title);
             }
         }
         let mut measurer =
             TabLabelMeasurer::new(text, &mut self.titles, environment.style(), scale);
-        let mut solved = self.chrome.solve(
+        let mut solved = self.chrome.solve_panes(
             &self.dock,
             DOCK_SURFACE,
             bounds,
             environment.direction,
-            &metrics,
+            metrics,
             &mut measurer,
         )?;
         let mut revealed = false;
@@ -874,12 +887,12 @@ impl DockContainer {
             revealed |= self.chrome.scroll_popup(delta, &popup.menu);
         }
         if revealed {
-            solved = self.chrome.solve(
+            solved = self.chrome.solve_panes(
                 &self.dock,
                 DOCK_SURFACE,
                 bounds,
                 environment.direction,
-                &metrics,
+                solved.pane_metrics().clone(),
                 &mut measurer,
             )?;
         }
@@ -915,7 +928,7 @@ impl DockContainer {
             layout.surface,
             layout.bounds,
             layout.direction,
-            &dock_metrics(),
+            surface.pane_metrics(),
         )?;
         Ok(self.presented.as_ref().map_or([None; 2], |old| {
             old.surface.bars.map(|bar| {
@@ -1738,6 +1751,66 @@ mod chrome_tests {
         assert!(!dock.chrome.has_open_popup());
         assert_eq!(dock.popup_highlight, None);
         assert_eq!(dock.titles.focus, None);
+    }
+
+    #[test]
+    fn pane_constraints_are_sampled_once_and_owned_by_the_presented_frame() {
+        use dockspace::{Axis, LayoutMetrics, PaneSizing};
+        use std::cell::Cell;
+        struct App {
+            inspector: SurfaceId,
+            minimum: f64,
+            calls: Cell<usize>,
+        }
+        impl HostApp for App {
+            fn pane_sizing(&self, surface: SurfaceId) -> Option<PaneSizing> {
+                self.calls.set(self.calls.get() + 1);
+                (surface == self.inspector).then(|| {
+                    PaneSizing::builder()
+                        .min_width(self.minimum)
+                        .max_width(500.)
+                        .min_height(160.)
+                        .build()
+                        .unwrap()
+                })
+            }
+        }
+        let [a, b] = [ItemId::const_new::<1>(), ItemId::const_new::<2>()];
+        let split = DockNode::split(
+            Axis::Horizontal,
+            [(DockNode::pane(a), 0.1), (DockNode::pane(b), 0.9)],
+        )
+        .unwrap();
+        let mut dock = DockContainer::new(
+            Dockspace::from_layout(DockLayout::single(split), policy()).unwrap(),
+            None,
+            HashMap::new(),
+        )
+        .unwrap();
+        let mut app = App {
+            inspector: dock.surface(a),
+            minimum: 280.,
+            calls: Cell::new(0),
+        };
+        let mut text = TextLayoutCache::new();
+        let frame = dock.prepare(&app, &mut text, [1000., 600.], 1.).unwrap();
+        let mapping = super::super::SurfaceCoordinates::new([1000, 600], 1., 1.).mapping();
+        dock.present_for_test(frame, mapping).unwrap();
+        app.minimum = 410.;
+        let pending = dock.prepare(&app, &mut text, [1000., 600.], 1.).unwrap();
+        let old = &dock.presented.as_ref().unwrap().surface;
+        assert_eq!(app.calls.get(), 4);
+        assert_eq!(
+            old.pane_metrics().pane_sizing(b),
+            dock_metrics().pane_sizing
+        );
+        for (frame, min) in [(old, 280.), (&pending, 410.)] {
+            assert_eq!(frame.pane_metrics().pane_sizing(a).width().minimum(), min);
+            let width = frame.layout().main.as_ref().unwrap().panes[0]
+                .layout_bounds
+                .width();
+            assert!((width - min).abs() < 0.01);
+        }
     }
 
     #[test]

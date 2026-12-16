@@ -114,7 +114,7 @@ impl Resolver<'_> {
         let index = self.projections[document].index;
         if matches!(
             reference.kind,
-            R::Param | R::PublicPart | R::PartExport | R::Event | R::Slot
+            R::Param | R::PublicPart | R::PartExport | R::Event | R::Slot | R::SlotField
         ) && let Some(owner) = reference.owner.as_deref()
             && matches!(
                 self.tag(document, offset, owner)?,
@@ -177,7 +177,7 @@ fn valid_name(kind: SymbolKind, name: &str) -> bool {
 }
 
 /// Plan a rename over explicitly supplied physical source projections. Every
-/// projection must be syntactically valid and have its exact source revision
+/// connected projection must be syntactically valid and have its exact source revision
 /// represented consistently. Returned edits are pinned to their source revisions.
 /// No writes occur. Semantic compilation of the candidate projections belongs to
 /// the host before publication.
@@ -213,34 +213,6 @@ pub fn plan_rename_with_catalog(
     if scopes.len() != projections.len() {
         return Err(RenameError::Conflict);
     }
-    let mut revisions = BTreeMap::new();
-    for projection in projections {
-        let index = projection.index;
-        if !index.parse().is_ok() {
-            return Err(RenameError::Damaged(index.uri().to_owned()));
-        }
-        if let Some(previous) = revisions.insert(index.uri(), index.revision())
-            && previous != index.revision()
-        {
-            return Err(RenameError::Stale(index.uri().to_owned()));
-        }
-    }
-    for (projection, scope) in projections.iter().zip(scopes) {
-        for import in projection.index.imports() {
-            if !projection.imports.contains_key(&import.path)
-                && scope.import_packages.contains_key(&import.path)
-            {
-                continue;
-            }
-            let uri = projection
-                .imports
-                .get(&import.path)
-                .ok_or_else(|| RenameError::MissingProjection(import.path.clone()))?;
-            if !revisions.contains_key(uri.as_str()) {
-                return Err(RenameError::MissingProjection(uri.clone()));
-            }
-        }
-    }
     let resolver = Resolver {
         projections,
         catalog,
@@ -253,6 +225,9 @@ pub fn plan_rename_with_catalog(
         .filter(|(_, projection)| projection.index.uri() == document)
     {
         let index = projection.index;
+        if !index.parse().is_ok() {
+            return Err(RenameError::Damaged(document.to_owned()));
+        }
         if index.revision() != revision {
             return Err(RenameError::Stale(document.to_owned()));
         }
@@ -282,6 +257,66 @@ pub fn plan_rename_with_catalog(
     }
     let target = target.ok_or(RenameError::Missing)?;
     let target_index = projections[target.0].index;
+    // Follow importers of the actual declaration, then their dependencies.
+    // A sibling that merely shares an import cannot reference this declaration.
+    let mut importers = BTreeMap::<&str, Vec<&str>>::new();
+    let mut dependencies = BTreeMap::<&str, Vec<&str>>::new();
+    for projection in projections {
+        let from = projection.index.uri();
+        for to in projection.imports.values() {
+            dependencies.entry(from).or_default().push(to);
+            importers.entry(to).or_default().push(from);
+        }
+    }
+    let mut connected = std::collections::BTreeSet::new();
+    let mut pending = vec![target_index.uri()];
+    while let Some(uri) = pending.pop() {
+        if connected.insert(uri) {
+            pending.extend(importers.remove(uri).unwrap_or_default());
+        }
+    }
+    pending.extend(connected.iter().copied());
+    while let Some(uri) = pending.pop() {
+        for dependency in dependencies.remove(uri).unwrap_or_default() {
+            if connected.insert(dependency) {
+                pending.push(dependency);
+            }
+        }
+    }
+    let mut revisions = BTreeMap::new();
+    for projection in projections {
+        let index = projection.index;
+        if !connected.contains(index.uri()) {
+            continue;
+        }
+        if !index.parse().is_ok() {
+            return Err(RenameError::Damaged(index.uri().to_owned()));
+        }
+        if let Some(previous) = revisions.insert(index.uri(), index.revision())
+            && previous != index.revision()
+        {
+            return Err(RenameError::Stale(index.uri().to_owned()));
+        }
+    }
+    for (projection, scope) in projections.iter().zip(scopes) {
+        if !connected.contains(projection.index.uri()) {
+            continue;
+        }
+        for import in projection.index.imports() {
+            if !projection.imports.contains_key(&import.path)
+                && scope.import_packages.contains_key(&import.path)
+            {
+                continue;
+            }
+            let uri = projection
+                .imports
+                .get(&import.path)
+                .ok_or_else(|| RenameError::MissingProjection(import.path.clone()))?;
+            if !revisions.contains_key(uri.as_str()) {
+                return Err(RenameError::MissingProjection(uri.clone()));
+            }
+        }
+    }
     let declaration = &target_index.symbols[target.1];
     if target_index.symbols.iter().enumerate().any(|(id, other)| {
         id != target.1
@@ -291,7 +326,20 @@ pub fn plan_rename_with_catalog(
     }) {
         return Err(RenameError::Ambiguous);
     }
-    if matches!(declaration.kind, S::Keymap | S::SlotBinding) {
+    if declaration.kind == S::SlotBinding {
+        // A named binder is lexical. Its payload key belongs to the slot API.
+        let slot = target_index.references.iter().find(|r| {
+            r.kind == ReferenceKind::Slot
+                && covers(declaration.scope, r.span.bytes.start)
+                && r.span.bytes.start < declaration.span.bytes.start
+        });
+        if let Some(slot) = slot
+            && resolver.resolve(target.0, slot)?.is_none()
+        {
+            return Err(RenameError::Unsupported(declaration.kind));
+        }
+    }
+    if declaration.kind == S::Keymap {
         return Err(RenameError::Unsupported(declaration.kind));
     }
     let name_kind = if declaration.kind == S::SelectiveAlias {
@@ -306,7 +354,15 @@ pub fn plan_rename_with_catalog(
     } else {
         declaration.kind
     };
-    if !valid_name(name_kind, new_name) {
+    let reserved_slot_key = declaration.kind == S::Field
+        && matches!(new_name, "anchor" | "handle" | "part" | "relay")
+        && (SymbolSite {
+            index: target_index,
+            id: target.1,
+        })
+        .syntax()
+        .is_some_and(|node| node.kind() == SyntaxKind::SlotHeadArg);
+    if reserved_slot_key || !valid_name(name_kind, new_name) {
         return Err(RenameError::InvalidName(new_name.to_owned()));
     }
     if declaration.kind == S::Template {
@@ -326,6 +382,9 @@ pub fn plan_rename_with_catalog(
     let mut physical_edits: BTreeMap<&str, Vec<TextEdit>> = BTreeMap::new();
     for (document_id, projection) in projections.iter().enumerate() {
         let index = projection.index;
+        if !connected.contains(index.uri()) {
+            continue;
+        }
         let mut edits = Vec::new();
         if index.uri() == target_index.uri() {
             if matches!(declaration.kind, S::PrivatePart | S::PublicPart)
@@ -349,8 +408,12 @@ pub fn plan_rename_with_catalog(
                 id != target.1
                     && other.name == renamed
                     && same_namespace(declaration.kind, other.kind)
-                    && (covers(declaration.scope, other.scope.start)
-                        || covers(other.scope, declaration.scope.start))
+                    && if declaration.kind == S::Field {
+                        declaration.scope == other.scope
+                    } else {
+                        covers(declaration.scope, other.scope.start)
+                            || covers(other.scope, declaration.scope.start)
+                    }
             }) {
                 return Err(RenameError::Conflict);
             }
@@ -452,6 +515,9 @@ pub fn plan_rename_with_catalog(
         }
     }
     for (id, (before, after)) in projections.iter().zip(&candidates).enumerate() {
+        if !connected.contains(before.index.uri()) {
+            continue;
+        }
         if before.index.symbols.len() != after.index.symbols.len()
             || before.index.references.len() != after.index.references.len()
         {

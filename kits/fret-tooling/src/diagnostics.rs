@@ -505,7 +505,21 @@ fn syntax_quick_fix(index: &DocumentIndex, syntax: &fret_syntax::Diagnostic) -> 
     let start = range.start as usize;
     let end = range.end as usize;
     let subject = text.get(start..end)?;
-    let (title, edits) = if syntax.message.starts_with("event names use snake_case") {
+    let (title, edits) = if syntax.code == fret_syntax::DiagnosticCode::InvalidColor {
+        let digits = subject.strip_prefix('#')?;
+        if !matches!(digits.len(), 2 | 5 | 7) || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let replacement = format!("{subject}{}", digits.chars().last()?);
+        (
+            format!("Complete color as {replacement}"),
+            vec![TextEdit {
+                start,
+                end,
+                replacement,
+            }],
+        )
+    } else if syntax.message.starts_with("event names use snake_case") {
         let replacement = subject.replace('-', "_");
         if replacement == subject {
             return None;

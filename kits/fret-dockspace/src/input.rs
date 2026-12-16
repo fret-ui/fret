@@ -3,13 +3,14 @@
 use std::time::Duration;
 
 use dockspace::{
-    CloseOutcome, CloseScope, DesktopDragInput, DockEffect, DockError, Dockspace, DragModifiers,
-    DragSource, DragUpdate, FloatingId, ItemId, LayoutMetrics, LogicalPoint, NodeId,
+    Axis, CloseOutcome, CloseScope, DesktopDragInput, DockEffect, DockError, Dockspace,
+    DragModifiers, DragSource, DragUpdate, FloatingId, ItemId, LayoutMetrics, LogicalPoint, NodeId,
     SplitterAdjustment, SplitterId, SurfaceId, TabKey,
 };
 use dockspace_chrome::TabStripHit;
 use fret_core::{
-    InputDeviceId, KeyCode, NavDirection, PointerButton, PointerId, SeatId, input::GestureSlop,
+    InputDeviceId, KeyCode, KeyStroke, Modifiers, NavDirection, PointerButton, PointerId, SeatId,
+    input::GestureSlop,
 };
 
 use crate::{DockChromeState, PanePlacement, PointerClearance, SolvedSurface, SurfaceHit};
@@ -101,9 +102,20 @@ pub struct DockInputController {
     primary_press: Option<(SeatId, DockPointerButton)>,
     pressed_close: Option<(SurfaceId, TabPress)>,
     splitter_click: Option<SplitterClick>,
+    keyboard: Option<KeyboardResize>,
     slop: f64,
     middle_press: Option<MiddlePress>,
     last_drag_update: Option<DragUpdate>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct KeyboardResize {
+    seat: SeatId,
+    surface: SurfaceId,
+    id: SplitterId,
+    axis: Axis,
+    origin: f64,
+    delta: f64,
 }
 
 /// A button edge qualified by its physical pointer. A plain [`PointerButton`]
@@ -254,6 +266,7 @@ impl DockInputController {
         clearance: PointerClearance,
         metrics: &dyn LayoutMetrics,
     ) -> Result<(PointerRoute, DockInputOutcome), DockError> {
+        let metrics = &surface.pane_metrics().with_chrome(metrics);
         let press = button.into();
         let edge = press.edge;
         let button = edge.button;
@@ -303,6 +316,9 @@ impl DockInputController {
             return Ok((PointerRoute::Blocked, outcome));
         }
 
+        if self.keyboard.take().is_some() {
+            outcome.repaint |= dock.commit_resize()?;
+        }
         let previous = self.splitter_click.take();
         let sid = surface.surface();
         let layout = surface.layout();
@@ -566,6 +582,7 @@ impl DockInputController {
         metrics: &dyn LayoutMetrics,
         desktop: Option<DesktopDragInput>,
     ) -> Result<DockInputOutcome, DockError> {
+        let metrics = &surface.pane_metrics().with_chrome(metrics);
         let mut outcome = DockInputOutcome::default();
         let sample = sample.into();
         if self.primary_press != Some((sample.seat, sample.edge)) {
@@ -668,6 +685,7 @@ impl DockInputController {
         button: impl Into<DockPress>,
         metrics: &dyn LayoutMetrics,
     ) -> Result<DockInputOutcome, DockError> {
+        let metrics = &surface.pane_metrics().with_chrome(metrics);
         let mut outcome = DockInputOutcome::default();
         let sample = button.into();
         let edge = sample.edge;
@@ -841,6 +859,7 @@ impl DockInputController {
         self.last_drag_update = None;
         self.splitter_click = None;
         self.pressed_close = None;
+        self.keyboard = None;
         dock.cancel_all_gestures();
     }
 
@@ -853,8 +872,185 @@ impl DockInputController {
         chrome.close_popup() || had
     }
 
+    /// The divider currently owned by keyboard input, for chrome focus indicators.
+    pub fn focused_splitter(&self) -> Option<SplitterId> {
+        self.keyboard.map(|resize| resize.id)
+    }
+
+    /// F6 cycles through operable dividers. Arrows move by 8 logical points,
+    /// Shift+Arrow by 32. Enter commits, Space equalizes and Escape rolls back.
+    pub fn handle_stroke(
+        &mut self,
+        dock: &mut Dockspace,
+        chrome: &mut DockChromeState,
+        surface: &SolvedSurface,
+        seat: SeatId,
+        stroke: &KeyStroke,
+    ) -> Result<Option<DockInputOutcome>, DockError> {
+        let mods = stroke.modifiers;
+        if mods.alt || mods.ctrl || mods.meta {
+            return Ok(None);
+        }
+        if !chrome.has_open_popup()
+            && self.primary_press.is_none()
+            && self.middle_press.is_none()
+            && self.resize_key(dock, surface, seat, &stroke.key, mods.shift)?
+        {
+            return Ok(Some(DockInputOutcome {
+                repaint: true,
+                manipulating: self.keyboard.is_some(),
+                ..Default::default()
+            }));
+        }
+        self.popup_key(dock, chrome, surface, seat, &stroke.key)
+    }
+
+    fn resize_key(
+        &mut self,
+        dock: &mut Dockspace,
+        surface: &SolvedSurface,
+        seat: SeatId,
+        key: &KeyCode,
+        shift: bool,
+    ) -> Result<bool, DockError> {
+        let layout = surface.layout();
+        let metrics = surface.pane_metrics();
+        if let Some(resize) = self.keyboard {
+            if resize.seat != seat || resize.surface != layout.surface {
+                return Ok(false);
+            }
+            if dock.active_resize_target()
+                != Some(dockspace::ActiveResizeTarget::Splitter(resize.id))
+            {
+                self.keyboard = None;
+                return Ok(false);
+            }
+            if !layout
+                .all_splitters()
+                .any(|s| s.id == resize.id && s.operable)
+            {
+                self.keyboard = None;
+                dock.cancel_resize();
+                return Ok(true);
+            }
+        } else if dock.has_active_gesture() {
+            return Ok(false);
+        }
+        if *key == KeyCode::Function(6) {
+            let current = self.keyboard.map(|r| r.id);
+            let dividers = || layout.all_splitters().filter(|s| s.operable);
+            let count = dividers().count();
+            if count == 0 {
+                return Ok(false);
+            }
+            let pos = dividers().position(|s| Some(s.id) == current);
+            let next = if shift {
+                (pos.unwrap_or(0) + count - 1) % count
+            } else {
+                pos.map_or(0, |i| (i + 1) % count)
+            };
+            let Some(split) = dividers().nth(next) else {
+                return Ok(false);
+            };
+            if self.keyboard.take().is_some() {
+                dock.commit_resize()?;
+            }
+            self.splitter_click = None;
+            dock.begin_splitter_resize(
+                layout.surface,
+                split.id,
+                LogicalPoint::new(0., 0.)?,
+                layout.bounds,
+                layout.direction,
+                metrics,
+            )?;
+            self.keyboard = Some(KeyboardResize {
+                seat,
+                surface: layout.surface,
+                id: split.id,
+                axis: split.axis,
+                origin: match split.axis {
+                    Axis::Horizontal => split.draw_bounds.x(),
+                    Axis::Vertical => split.draw_bounds.y(),
+                },
+                delta: 0.,
+            });
+            return Ok(true);
+        }
+        let Some(resize) = &mut self.keyboard else {
+            return Ok(false);
+        };
+        match key {
+            KeyCode::Arrow(direction) => {
+                use NavDirection::{Down, Left, Right, Up};
+                let sign = match (resize.axis, direction) {
+                    (Axis::Horizontal, Left) | (Axis::Vertical, Up) => -1.,
+                    (Axis::Horizontal, Right) | (Axis::Vertical, Down) => 1.,
+                    _ => return Ok(false),
+                };
+                let delta = resize.delta + sign * if shift { 32. } else { 8. };
+                let point = match resize.axis {
+                    Axis::Horizontal => LogicalPoint::new(delta, 0.)?,
+                    Axis::Vertical => LogicalPoint::new(0., delta)?,
+                };
+                dock.update_resize(point, metrics)?;
+                // Do not accumulate invisible overshoot at a constraint. The
+                // next opposite arrow must move immediately, even on key repeat.
+                let solved =
+                    dock.solve(layout.surface, layout.bounds, layout.direction, metrics)?;
+                if let Some(split) = solved.all_splitters().find(|s| s.id == resize.id) {
+                    let position = match resize.axis {
+                        Axis::Horizontal => split.draw_bounds.x(),
+                        Axis::Vertical => split.draw_bounds.y(),
+                    };
+                    resize.delta = position - resize.origin;
+                }
+            }
+            KeyCode::Escape => {
+                self.keyboard = None;
+                dock.cancel_resize();
+            }
+            KeyCode::Space => {
+                let id = resize.id;
+                self.keyboard = None;
+                dock.commit_resize()?;
+                dock.adjust_splitter(
+                    layout.surface,
+                    id,
+                    SplitterAdjustment::Equalize { all: false },
+                    layout.bounds,
+                    layout.direction,
+                    metrics,
+                )?;
+            }
+            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Tab => {
+                self.keyboard = None;
+                dock.commit_resize()?;
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
     /// Routes a key down. `None` lets the focused pane handle the key.
     pub fn handle_key(
+        &mut self,
+        dock: &mut Dockspace,
+        chrome: &mut DockChromeState,
+        surface: &SolvedSurface,
+        seat: SeatId,
+        key: &KeyCode,
+    ) -> Result<Option<DockInputOutcome>, DockError> {
+        self.handle_stroke(
+            dock,
+            chrome,
+            surface,
+            seat,
+            &KeyStroke::logical(key.clone(), Modifiers::default()),
+        )
+    }
+
+    fn popup_key(
         &mut self,
         dock: &mut Dockspace,
         chrome: &mut DockChromeState,

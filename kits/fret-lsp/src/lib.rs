@@ -4,6 +4,7 @@
 mod actions;
 mod assist;
 mod bindings;
+mod color;
 mod files;
 mod index;
 mod inlay;
@@ -198,6 +199,7 @@ impl LanguageServer for Backend {
                     ),
                     ..CompletionOptions::default()
                 }),
+                color_provider: Some(true.into()),
                 hover_provider: Some(HoverProviderCapability::Simple(true)),
                 document_symbol_provider: Some(OneOf::Left(true)),
                 definition_provider: Some(OneOf::Left(true)),
@@ -449,7 +451,9 @@ impl LanguageServer for Backend {
                 scope: &scope,
                 linked: project.linked(&uri),
             };
-            let (span, contents) = if let Some(hover) = assist.hover(byte) {
+            let (span, contents) = if let Some(hover) =
+                color::hover(&project.index, index, byte).or_else(|| assist.hover(byte))
+            {
                 hover
             } else {
                 let documents = project
@@ -499,6 +503,37 @@ impl LanguageServer for Backend {
         self.work(move |workspace| {
             let locations = workspace.definitions(&params.text_document_position_params);
             (!locations.is_empty()).then_some(GotoDefinitionResponse::Array(locations))
+        })
+        .await
+    }
+
+    async fn document_color(&self, params: DocumentColorParams) -> Result<Vec<ColorInformation>> {
+        self.work(move |workspace| {
+            let Some((project, uri, source)) = workspace.document(&params.text_document.uri) else {
+                return Vec::new();
+            };
+            project
+                .index
+                .semantic(&uri)
+                .map_or_else(Vec::new, |doc| color::colors(&project.index, doc, source))
+        })
+        .await
+    }
+
+    async fn color_presentation(
+        &self,
+        params: ColorPresentationParams,
+    ) -> Result<Vec<ColorPresentation>> {
+        self.work(move |workspace| {
+            let Some((_, _, source)) = workspace.document(&params.text_document.uri) else {
+                return Vec::new();
+            };
+            if positions::span(source, params.range).and_then(|s| range(source, s))
+                != Some(params.range)
+            {
+                return Vec::new();
+            }
+            vec![color::presentation(params.color, params.range)]
         })
         .await
     }

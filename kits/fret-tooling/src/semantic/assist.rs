@@ -120,7 +120,7 @@ impl DocumentIndex {
         use DescriptorSiteKind as D;
         let mut sites = Vec::new();
         for node in self.parse.root().descendants() {
-            if ancestor(&node, K::ErrorNode).is_some() {
+            if node.kind() == K::ErrorNode {
                 continue;
             }
             let context = bytes(node.range());

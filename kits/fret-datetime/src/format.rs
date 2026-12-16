@@ -270,7 +270,7 @@ impl CalendarLocaleLabels {
             am: SmolStr::new_static(data.am),
             pm: SmolStr::new_static(data.pm),
             eras: data.eras.map(SmolStr::new_static),
-            first_day_of_week: Weekday::Monday.wrapping_add(i32::from(data.first_day_of_week)),
+            first_day_of_week: Weekday::Monday.wrapping_add(i32::from(data.week_start(locale))),
         }
     }
 

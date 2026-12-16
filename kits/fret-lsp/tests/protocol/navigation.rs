@@ -632,3 +632,106 @@ export component Another() { lib::Card() }
         .await;
     assert_eq!(result["error"]["code"], -32801, "{result}");
 }
+
+#[tokio::test]
+async fn exported_slot_and_payload_rename_across_files_with_unrelated_damage() {
+    let (_dir, root) = temp_workspace();
+    let leaf = r#"@fret(1)
+export component Field() { col { slot editor(label: "Label") } }
+"#;
+    let main = r#"@fret(1)
+import "./leaf.fret" as ui
+export component Main() {
+    state editor: String = "hello"
+    col {
+        ui::Field() { fill editor(label: outer) {
+            col {
+                text(outer)
+                ui::Field() { fill editor(label: inner) { text(inner) } }
+            }
+        } }
+        text(editor)
+    }
+}
+"#;
+    let leaf_path = root.join("leaf.fret");
+    let main_path = root.join("main.fret");
+    let broken_path = root.join("other.fret");
+    let broken = "@fret(1)\ncomponent Other() { row(";
+    for (path, text) in [
+        (&main_path, main),
+        (&leaf_path, leaf),
+        (&broken_path, broken),
+    ] {
+        fs::write(path, text).unwrap();
+    }
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&uri(&main_path), 2, main).await;
+    lsp.open(&uri(&broken_path), 3, broken).await;
+    for (word, new_name, expected) in [
+        ("editor(label:", "body", 3),
+        ("label: outer", "caption", 3),
+        ("outer)", "local", 2),
+    ] {
+        let mut params = at(&uri(&main_path), main, main.find(word).unwrap() + 1);
+        params["newName"] = json!(new_name);
+        let result = lsp.request("textDocument/rename", params).await;
+        let mut count = 0;
+        for change in result["documentChanges"].as_array().unwrap() {
+            let edits = change["edits"].as_array().unwrap();
+            count += edits.len();
+            for edit in edits {
+                assert_eq!(edit["newText"], new_name);
+                if change["textDocument"]["uri"] == uri(&main_path).as_str() {
+                    assert!((5..=8).contains(&edit["range"]["start"]["line"].as_u64().unwrap()));
+                } else {
+                    assert_eq!(change["textDocument"]["uri"], uri(&leaf_path).as_str());
+                }
+            }
+        }
+        assert_eq!(count, expected, "{word}: {result}");
+    }
+}
+
+#[tokio::test]
+async fn local_navigation_survives_incomplete_delimiters_literals_and_paths() {
+    let (_dir, root) = temp_workspace();
+    let mut lsp = Session::new(&root).await;
+    for (i, tail) in ["row {", "text(", "text(\"open", "row(bg: $ui.surface."]
+        .into_iter()
+        .enumerate()
+    {
+        let path = uri(&root.join(format!("broken{i}.fret")));
+        let text = format!(
+            "@fret(1)\ncomponent Main() {{\n state amount: Number = 0.5\n row(opacity: amount)\n {tail}"
+        );
+        lsp.open(&path, 1, &text).await;
+        let cursor = text.rfind("amount").unwrap() + 2;
+        let params = at(&path, &text, cursor);
+        let definition = lsp.request("textDocument/definition", params.clone()).await;
+        assert_eq!(
+            definition[0]["range"]["start"],
+            position(&text, text.find("amount").unwrap()),
+            "{tail}"
+        );
+        assert!(
+            !lsp.request("textDocument/hover", params.clone())
+                .await
+                .is_null()
+        );
+        let items = lsp.request("textDocument/completion", params.clone()).await;
+        assert!(
+            items
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["label"] == "amount"),
+            "{tail}: {items}"
+        );
+        assert!(
+            lsp.request("textDocument/prepareRename", params)
+                .await
+                .is_null()
+        );
+    }
+}

@@ -209,3 +209,92 @@ export component Main() { row(opacity: 1.0) }
         }
     }
 }
+
+#[tokio::test]
+async fn document_colors_resolve_token_chains_and_present_exact_utf16_ranges() {
+    let (_dir, root) = temp_workspace();
+    let path = uri(&root.join("colors.fret"));
+    let text = r#"@fret(1)
+tokens Palette as theme {
+    base: Color = #f08
+    color: Color = $theme.base
+}
+export component Main() {
+    col {
+        text("🐈 #fff", color: $theme.color)
+        row(bg: #123456)
+        row(bg: #abcdef80)
+        row(bg: #abc8)
+        row(bg: srgba(1.0, 0.0, 0.0, 0.5))
+        row(bg: linear_rgba(0.0, 1.0, 0.0, 1.0))
+        row(bg: oklch(0.5, 0.0, 90deg))
+        row(bg: mix_color(#000, #fff, 0.5))
+        row(bg: with_alpha($theme.color, 0.25))
+    }
+}
+"#;
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&path, 1, text).await;
+    let colors = lsp
+        .request(
+            "textDocument/documentColor",
+            json!({"textDocument":{"uri":path}}),
+        )
+        .await;
+    assert_eq!(colors.as_array().unwrap().len(), 11, "{colors}");
+    assert_eq!(colors[0]["color"], colors[1]["color"]);
+    assert_eq!(colors[0]["color"], colors[2]["color"]);
+    assert_eq!(colors[6]["color"]["alpha"], 0.5);
+    assert_eq!(colors[7]["color"]["green"], 1.0);
+    assert!((colors[9]["color"]["red"].as_f64().unwrap() - 0.73536).abs() < 0.0001);
+    assert_eq!(colors[10]["color"]["alpha"], 0.25);
+    let start = text.find("$theme.color").unwrap();
+    let range = json!({"start":position(text,start),"end":position(text,start+12)});
+    assert_eq!(colors[2]["range"], range);
+    let hover = lsp
+        .request("textDocument/hover", at(&path, text, start + 8))
+        .await;
+    assert!(
+        hover["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("#ff0088")
+    );
+    let result = lsp
+        .request(
+            "textDocument/colorPresentation",
+            json!({"textDocument":{"uri":path},"range":range,"color":colors[4]["color"]}),
+        )
+        .await;
+    assert_eq!(
+        result[0]["textEdit"],
+        json!({"range":range,"newText":"#abcdef80"})
+    );
+    assert!(fret_syntax::parse_expr(result[0]["label"].as_str().unwrap()).is_ok());
+}
+
+#[tokio::test]
+async fn incomplete_hex_fix_only_replaces_the_color_candidate() {
+    let (_dir, root) = temp_workspace();
+    let path = uri(&root.join("main.fret"));
+    let text = "@fret(1)\nexport component Main() { text(\"🐈\", color: #12345) }";
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&path, 4, text).await;
+    let diagnostics = lsp.diagnostics(&path, Some(4)).await;
+    let issue = diagnostics
+        .iter()
+        .find(|d| d["code"] == "syntax.invalid-color")
+        .unwrap();
+    let start = text.find('#').unwrap();
+    let range = json!({"start":position(text,start),"end":position(text,start+6)});
+    let actions = lsp
+        .request(
+            "textDocument/codeAction",
+            json!({"textDocument":{"uri":path},"range":range,"context":{"diagnostics":[issue]}}),
+        )
+        .await;
+    assert_eq!(
+        actions[0]["edit"]["documentChanges"][0]["edits"][0],
+        json!({"range":range,"newText":"#123455"})
+    );
+}
