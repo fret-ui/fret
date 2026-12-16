@@ -986,7 +986,7 @@ impl HeadlessEditor {
     }
 }
 
-pub(super) fn capture_workbench(dir: &std::path::Path) -> Result<()> {
+pub(super) fn capture_workbench(dir: &std::path::Path, without_plugins: bool) -> Result<()> {
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
     let info = adapter.get_info();
@@ -996,7 +996,9 @@ pub(super) fn capture_workbench(dir: &std::path::Path) -> Result<()> {
     );
     let mut gpu = Gpu::new(&adapter)?;
     let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
-    super::plugins::register(&mut editor.app.workspace.panels)?;
+    if !without_plugins {
+        super::plugins::register(&mut editor.app.workspace.panels)?;
+    }
     let mut surfaces = editor.open_panels(&mut scene, None)?;
     let settle = Duration::from_millis(200);
     editor.frame(SCENE, &mut scene, SIZE, settle)?;
@@ -1057,8 +1059,25 @@ pub(super) fn capture_workbench(dir: &std::path::Path) -> Result<()> {
         [504, 320],
         &dir.join("editor-plugin-asset-deps.png"),
     )?;
-    editor.app.workspace.focus(super::Focus::Panel(id));
-    keyed_click(&mut editor, SCENE, &mut scene, "palette-open")?;
+    let narrow = [260, 850];
+    editor.scaled_frame(id, ui, narrow, 2., 1.)?;
+    gpu.dump_frame(
+        &mut editor,
+        id,
+        ui,
+        narrow,
+        &dir.join("editor-plugin-asset-deps-narrow-2x.png"),
+    )?;
+    let mut modifiers = ui.tree.shortcut_platform().primary_modifiers();
+    modifiers.shift = true;
+    key(
+        &mut editor,
+        id,
+        ui,
+        KeyCode::Character("p".into()),
+        modifiers,
+    )?;
+    editor.frame(SCENE, &mut scene, SIZE, settle)?;
     editor.frame(SCENE, &mut scene, SIZE, settle)?;
     gpu.dump_frame(
         &mut editor,
@@ -1209,10 +1228,7 @@ pub(super) fn run(enforce_budget: bool, dump_dir: Option<std::path::PathBuf>) ->
         editor.choose_stage(&mut preview)?;
         let stage = editor
             .app
-            .workspace
-            .studio
-            .catalog
-            .remove(super::studio::STAGE)
+            .edit_catalog(|catalog| catalog.remove(super::studio::STAGE))
             .ok_or("Missing Stage fixture")?;
         gpu.dump_frame(
             &mut editor,
@@ -1221,7 +1237,7 @@ pub(super) fn run(enforce_budget: bool, dump_dir: Option<std::path::PathBuf>) ->
             preview_size,
             &dir.join("editor-preview-missing.png"),
         )?;
-        editor.app.workspace.studio.catalog.insert(stage)?;
+        editor.app.edit_catalog(|catalog| catalog.insert(stage))?;
         editor
             .app
             .workspace
@@ -1847,10 +1863,15 @@ mod tests {
     fn a01_catalog_removal_preserves_reference_and_relinks_on_insert() -> Result<()> {
         let (mut editor, mut scene, _, mut preview) = HeadlessEditor::new()?;
         editor.choose_stage(&mut preview)?;
-        let stage = editor.app.workspace.studio.catalog.remove(STAGE).unwrap();
+        let stage = editor
+            .app
+            .edit_catalog(|catalog| catalog.remove(STAGE))
+            .unwrap();
         for (present, status) in [(false, "Missing: stage"), (true, "Stage")] {
             if present {
-                editor.app.workspace.studio.catalog.insert(stage.clone())?;
+                editor
+                    .app
+                    .edit_catalog(|catalog| catalog.insert(stage.clone()))?;
             }
             editor.frame(PREVIEW, &mut preview, [432, 400], Duration::ZERO)?;
             editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
@@ -1888,14 +1909,19 @@ mod tests {
     fn a01_same_length_replacement_updates_type_and_relinks_without_editing() -> Result<()> {
         let (mut editor, mut scene, _, mut preview) = HeadlessEditor::new()?;
         editor.choose_stage(&mut preview)?;
-        let mut stage = editor.app.workspace.studio.catalog.remove(STAGE).unwrap();
+        let mut stage = editor
+            .app
+            .edit_catalog(|catalog| catalog.remove(STAGE))
+            .unwrap();
         for (kind, name, status, field_status) in [
             ("Texture", "Backdrop", "Incompatible: stage", "incompatible"),
             ("Mesh", "New stage", "New stage", "resolved"),
         ] {
             stage.asset_type = kind.into();
             stage.name = name.into();
-            editor.app.workspace.studio.catalog.insert(stage.clone())?;
+            editor
+                .app
+                .edit_catalog(|catalog| catalog.insert(stage.clone()))?;
             editor.frame(PREVIEW, &mut preview, [432, 400], Duration::ZERO)?;
             editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
             assert_eq!(
@@ -1913,7 +1939,10 @@ mod tests {
             assert!(labelled(&scene, name).is_ok());
             assert_eq!(editor.app.workspace.document.targets.preview.mesh, "stage");
             assert_eq!(editor.app.workspace.document.history.undo_len(), 1);
-            editor.app.workspace.studio.catalog.remove(STAGE).unwrap();
+            editor
+                .app
+                .edit_catalog(|catalog| catalog.remove(STAGE))
+                .unwrap();
         }
         Ok(())
     }
@@ -1940,11 +1969,12 @@ mod tests {
             style.overflow_y = Overflow::Clip;
         })?;
         assert!(scene.tree.scroll_viewport_rect(assets.view).is_none());
-        workspace
-            .studio
-            .catalog
-            .remove(super::super::studio::OPTICS)
+        editor
+            .app
+            .edit_catalog(|catalog| catalog.remove(super::super::studio::OPTICS))
             .unwrap();
+        let workspace = &mut editor.app.workspace;
+        let assets = &mut workspace.assets;
         workspace.studio.sync_catalog(&mut scene.store);
         assets.sync(
             &mut scene.tree,
@@ -2897,14 +2927,21 @@ mod tests {
         for (text_scale, hud_scale) in [(1.0, 1.0), (1.5, 1.0), (2.0, 1.0), (2.0, 1.25)] {
             let (mut editor, _, _, mut preview) = HeadlessEditor::new()?;
             for asset in [STAGE, super::super::studio::PROXY_MESH] {
-                assert!(editor.app.workspace.studio.catalog.remove(asset).is_some());
+                assert!(
+                    editor
+                        .app
+                        .edit_catalog(|catalog| catalog.remove(asset))
+                        .is_some()
+                );
             }
             for index in 0..21 {
-                editor.app.workspace.studio.catalog.insert(AssetInfo {
-                    id: AssetId(10_000 + index),
-                    reference: format!("orbit-{index:02}").into(),
-                    name: format!("Orbit {index:02}").into(),
-                    asset_type: "Mesh".into(),
+                editor.app.edit_catalog(|catalog| {
+                    catalog.insert(AssetInfo {
+                        id: AssetId(10_000 + index),
+                        reference: format!("orbit-{index:02}").into(),
+                        name: format!("Orbit {index:02}").into(),
+                        asset_type: "Mesh".into(),
+                    })
                 })?;
             }
             let screen = UiSurface::ScreenOverlay {
@@ -4307,6 +4344,14 @@ mod tests {
         command: &str,
     ) -> Result<Vec<HostCommand>> {
         open_palette(editor, scene)?;
+        submit_palette(editor, scene, command)
+    }
+
+    fn submit_palette(
+        editor: &mut HeadlessEditor,
+        scene: &mut HostedSurface,
+        command: &str,
+    ) -> Result<Vec<HostCommand>> {
         let panel = super::super::palette::panel(scene).ok_or("Missing palette panel")?;
         assert!(scene.tree.layers().contains(panel));
         assert!(

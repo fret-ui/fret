@@ -47,6 +47,9 @@ pub(super) fn compile_skin(
 }
 
 pub(super) struct WorkbenchInspector {
+    document: fret_inspector::DocumentId,
+    folds: std::collections::BTreeMap<fret_inspector::DocumentId, fret_inspector::SectionFolds>,
+    catalog_stamp: Option<(u64, u64)>,
     session: InspectorSession,
     color: ColorPickerSession<ColorEditTarget>,
     material: BundleMaterialBinding,
@@ -109,12 +112,15 @@ impl WorkbenchInspector {
             .find_by_key(mount_root, "property-inspector")
             .ok_or("Missing inspector root")?;
         let mut controller = InspectorController::default();
-        controller.folds = document.inspector_folds.clone();
+
         controller.set_soft_bounds(SIZE, SIZE_SOFT_LIMITS);
         let session = InspectorSession::attach(&ui.tree, &mut ui.store, mount, root, controller)?;
         ui.controls
             .attach(&mut ui.tree, &mut ui.store, session.mount())?;
         let mut inspector = Self {
+            document: document.targets.document,
+            folds: Default::default(),
+            catalog_stamp: None,
             session,
             color: ColorPickerSession::default(),
             material,
@@ -123,13 +129,18 @@ impl WorkbenchInspector {
         Ok(inspector)
     }
 
+    pub fn needs_catalog(&self, catalog: &super::studio::Catalog) -> bool {
+        self.catalog_stamp != Some(catalog.stamp())
+    }
+
     pub fn publish_catalog(
         &mut self,
         ui: &mut HostedSurface,
-        catalog: &fret_inspector::asset::AssetCatalog,
+        catalog: &super::studio::Catalog,
     ) -> Result<()> {
         self.session
             .publish_with_catalog(&mut ui.tree, &mut ui.store, catalog)?;
+        self.catalog_stamp = Some(catalog.stamp());
         Ok(())
     }
 
@@ -189,13 +200,12 @@ impl WorkbenchInspector {
         selected: &[TargetId],
     ) -> Result<()> {
         let controller = self.session.controller_mut();
-        if controller
-            .targets()
-            .first()
-            .is_some_and(|target| target.document != document.targets.document)
-        {
+        if self.document != document.targets.document {
             controller.set_pin(InspectorPin::FollowSelection);
-            controller.folds = document.inspector_folds.clone();
+            self.folds
+                .insert(self.document, std::mem::take(&mut controller.folds));
+            self.document = document.targets.document;
+            controller.folds = self.folds.remove(&self.document).unwrap_or_default();
         }
         let previous = controller.targets().to_vec();
         controller.set_selection(document.targets.document, selected.iter().copied());
@@ -207,7 +217,20 @@ impl WorkbenchInspector {
         self.refresh(ui, document)
     }
 
+    pub fn retire(&mut self, ui: &mut HostedSurface, document: &Document) -> Result<()> {
+        self.cancel_color(ui)?;
+        self.session
+            .controller_mut()
+            .set_pin(InspectorPin::FollowSelection);
+        self.set_selection(ui, document, &[])
+    }
+
+    pub fn target_refs(&self) -> &[fret_inspector::TargetRef] {
+        self.session.controller().targets()
+    }
+
     pub fn refresh(&mut self, ui: &mut HostedSurface, document: &Document) -> Result<()> {
+        self.catalog_stamp = None;
         self.session
             .controller_mut()
             .set_field_driven(super::model::DRAW_DIAMETER, true);
@@ -297,6 +320,25 @@ impl WorkbenchInspector {
         if !item.is_deliverable_in(&ui.tree) {
             return Ok((changed, None));
         }
+
+        if let UiAction::Trigger {
+            source,
+            action,
+            payload: Some(value),
+            ..
+        } = &item.action
+            && self.session.mount().is_live_node(*source)
+            && ui.store.action_interner().resolve(*action) == Some("editor.inspector_section")
+            && let Some(group) = value.as_str()
+        {
+            self.session
+                .controller_mut()
+                .toggle_section(&fret_inspector::GroupId(group.into()));
+
+            self.session.publish(&mut ui.tree, &mut ui.store)?;
+            self.flush(ui)?;
+            return Ok((false, None));
+        }
         if self.handle_picker_action(ui, &item, document)? {
             changed |= self.apply_color_events(ui, document)?;
             return Ok((changed, None));
@@ -323,10 +365,7 @@ impl WorkbenchInspector {
                 return Ok((false, Some(item.action)));
             }
             Some(InspectorAction::Handled) => {
-                let folds = &self.session.controller().folds;
-                if document.inspector_folds != *folds {
-                    document.inspector_folds.clone_from(folds);
-                }
+                self.catalog_stamp = None;
             }
             Some(InspectorAction::Applied(edit)) => {
                 changed |= !edit.applied.changes.is_empty();

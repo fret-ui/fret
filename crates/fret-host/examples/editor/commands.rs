@@ -108,10 +108,9 @@ pub(super) fn toggle_visibility(
     _: &mut ClipboardService,
     commands: &mut Vec<HostCommand>,
 ) -> Result<()> {
-    let id = workspace.studio.commands.context().document;
-    if let Some(doc) = workspace.document.get_mut(id)
-        && let Some(&target) = doc.targets.roots.first()
-        && doc.toggle_visibility(target)?
+    let context = workspace.studio.commands.context();
+    if let Some(doc) = workspace.document.get_mut(context.document)
+        && doc.toggle_targets(&context.targets)?
     {
         workspace.sync_document(ui)?;
         commands.extend(

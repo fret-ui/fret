@@ -17,6 +17,14 @@ extern outliner_query: String = "editor.outliner_query"
 
 extern outliner_selection: List<RowKey> = "editor.outliner_selection"
 
+struct MoveRequest {
+    sources: List<RowKey>
+    target: RowKey
+    zone: String
+}
+
+action move_rows(MoveRequest) = "editor.outliner_drop"
+
 struct RenameRequest {
     key: RowKey
     label: String
@@ -79,12 +87,16 @@ export component EditorOutliner() {
         @theme(
             apply: $env.prefers_high_contrast || current_theme == "high_contrast" ? studio_high_contrast : current_theme == "light" ? studio_light : null,
         ) {
+        on drop(sources, target, zone) => emit move_rows(
+            { sources: sources, target: target, zone: zone },
+        )
         on delete(keys) => emit delete_selection(keys)
         on rename(key, label) => emit commit_rename({ key: key, label: label })
     }
 }
 
 component Outline() wraps headless::TreeView {
+    event drop(sources: List<RowKey>, target: RowKey, zone: String)
     event delete(keys: List<RowKey>)
     event rename(key: RowKey, label: String)
 

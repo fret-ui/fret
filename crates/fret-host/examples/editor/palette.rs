@@ -12,7 +12,7 @@ use super::{find, get_str, set_label, set_value};
 
 use super::{
     ClipboardService, HostCommand, Result, SurfaceId, Workspace,
-    panels::{CommandContext, Focus, PanelCommand, PluginPanel},
+    panels::{CommandContext, Focus, PanelCommand},
 };
 use std::{collections::BTreeMap, sync::RwLock};
 
@@ -27,7 +27,7 @@ pub(super) type Callback = fn(
 #[derive(Clone, Copy)]
 pub(super) enum Execution {
     Core(Callback),
-    Plugin(SurfaceId, fn(&mut dyn PluginPanel)),
+    Plugin(SurfaceId, &'static str),
 }
 
 struct Entry {
@@ -39,7 +39,7 @@ struct Entry {
 pub(super) struct CommandRegistry {
     entries: BTreeMap<u32, Entry>,
     context: Arc<RwLock<CommandContext>>,
-    pub dirty: bool,
+    pub revision: u64,
 }
 
 impl CommandRegistry {
@@ -47,10 +47,14 @@ impl CommandRegistry {
         Self {
             entries: BTreeMap::new(),
             context: Arc::new(RwLock::new(CommandContext {
-                focus: Focus::Viewport,
+                surface: super::SCENE,
+                instance: None,
+                seat: SeatId::PRIMARY,
+                targets: Default::default(),
+                focus: Focus::Scene,
                 document,
             })),
-            dirty: false,
+            revision: 0,
         }
     }
 
@@ -59,15 +63,19 @@ impl CommandRegistry {
     }
 
     pub fn context(&self) -> CommandContext {
-        *self.context.read().unwrap()
+        self.context.read().unwrap().clone()
     }
 
     pub fn focus(&mut self, context: CommandContext) {
         let mut current = self.context.write().unwrap();
-        if current.focus != context.focus || current.document != context.document {
+        if *current != context {
             *current = context;
-            self.dirty = true;
+            self.revision += 1;
         }
+    }
+
+    pub fn invalidate(&mut self) {
+        self.revision += 1;
     }
 
     pub fn execution(&self, action: ActionId) -> Option<Execution> {
@@ -94,7 +102,7 @@ impl CommandRegistry {
             },
         );
         ui.tree.commands_mut().register(descriptor);
-        self.dirty = true;
+        self.revision += 1;
         Ok(())
     }
 
@@ -103,42 +111,103 @@ impl CommandRegistry {
         ui: &mut HostedSurface,
         surface: SurfaceId,
         command: &PanelCommand,
+        name: &str,
     ) -> Result<()> {
-        let id = ui.store.action_interner_mut().intern(command.id);
+        let id = ui.store.action_interner_mut().intern(name);
         let context = Arc::clone(&self.context);
         let available = command.available;
         let descriptor = CommandDescriptor::new(id, command.label)
-            .with_availability(move |_, _, _| available(*context.read().unwrap(), surface));
+            .with_availability(move |_, _, _| available(context.read().unwrap().clone(), surface));
         self.register(
             ui,
             descriptor,
             command.category,
-            Execution::Plugin(surface, command.run),
+            Execution::Plugin(surface, command.id),
         )?;
         if let Some(shortcut) = &command.shortcut {
             self.entries.get_mut(&id.0).unwrap().shortcut = Some(shortcut.clone());
-            ui.tree
-                .keymap_mut()
-                .bind(fret_core::KeyBinding::new(shortcut.clone(), id));
         }
+        self.rebind(ui);
         Ok(())
+    }
+
+    fn rebind(&self, ui: &mut HostedSurface) {
+        let shortcuts = self.entries.iter().filter_map(|(&id, entry)| {
+            Some(fret_core::KeyBinding::new(
+                entry.shortcut.clone()?,
+                ActionId(id),
+            ))
+        });
+        install_shortcuts(ui, shortcuts);
     }
 
     pub fn unregister(&mut self, ui: &mut HostedSurface, surface: SurfaceId) {
         self.entries.retain(|&action, entry| {
             if matches!(entry.execution, Execution::Plugin(owner, _) if owner == surface) {
+                ui.tree.commands_mut().remap(ActionId(action), None);
                 ui.tree.commands_mut().remove(ActionId(action));
                 false
             } else {
                 true
             }
         });
-        self.dirty = true;
+        self.revision += 1;
+        self.rebind(ui);
         refresh(ui, self);
     }
 }
 
-const OPEN: &str = "editor.palette_open";
+pub(super) fn install_shortcuts(
+    ui: &mut HostedSurface,
+    extra: impl IntoIterator<Item = fret_core::KeyBinding>,
+) {
+    use fret_core::{KeyBinding, KeyChord, KeyCode, KeyStroke, Modifiers, ShortcutStroke};
+    let mut bindings = Vec::new();
+    for (name, key, shift, label) in [
+        (OPEN, "p", true, "Open command palette"),
+        ("editor.undo", "z", false, "Undo"),
+        ("editor.redo", "y", false, "Redo"),
+        ("editor.redo", "z", true, "Redo"),
+        ("editor.mark_saved", "s", false, "Mark saved"),
+        ("editor.visual_inspector", "", false, "Visual inspector"),
+    ] {
+        let id = ui.store.action_interner_mut().intern(name);
+        if ui.tree.commands().get(id).is_none() {
+            ui.tree
+                .commands_mut()
+                .register(CommandDescriptor::new(id, label));
+        }
+        let stroke = KeyStroke::logical(
+            if key.is_empty() {
+                KeyCode::Function(12)
+            } else {
+                KeyCode::Character(key.into())
+            },
+            Modifiers {
+                shift,
+                ..Default::default()
+            },
+        );
+        let mut binding = KeyBinding::new(
+            KeyChord::single(ShortcutStroke {
+                primary: !key.is_empty(),
+                stroke,
+            }),
+            id,
+        );
+        binding.allow_in_text_input = name == OPEN;
+        bindings.push(binding);
+    }
+    bindings.extend(extra);
+    // This example owns the surface's host bindings. The authored root mount
+    // republishes its own shortcuts on flush, so leave that map independent.
+    ui.tree.keymap_mut().clear();
+    for binding in bindings {
+        ui.tree.keymap_mut().bind(binding);
+    }
+}
+
+pub(super) const OPEN: &str = "editor.palette_open";
 
 pub(super) fn control(ui: &HostedSurface) -> Option<&ControlState> {
     let trigger = find(ui, "palette-open").ok()?;
@@ -213,6 +282,7 @@ pub(super) fn register(ui: &mut HostedSurface) {
     ui.tree
         .commands_mut()
         .register(CommandDescriptor::new(action, "Open command palette"));
+    install_shortcuts(ui, []);
     if let Some(panel) = panel(ui)
         && let Ok(fade) = KeyframeTrack::new(
             MotionProperty::Opacity,
@@ -245,17 +315,23 @@ pub(super) fn refresh(ui: &mut HostedSurface, registry: &CommandRegistry) {
     let Some(panel) = panel(ui) else {
         return;
     };
+    let ctx = registry.context();
+    let seat = ctx.seat;
     let open = is_open(ui, panel);
     let Some(context) = open
-        .then(|| {
-            ui.tree
-                .layer_command_context(panel, SeatId::PRIMARY)
-                .cloned()
-        })
+        .then(|| ui.tree.layer_command_context(panel, seat).cloned())
         .flatten()
         .or_else(|| {
             ui.tree
-                .capture_command_context(ui.root, SeatId::PRIMARY, ui.tree.focused())
+                .capture_command_context(
+                    ui.root,
+                    seat,
+                    if ctx.surface == super::SCENE {
+                        ui.tree.focused_for_seat(seat)
+                    } else {
+                        Some(ui.root)
+                    },
+                )
                 .map(Arc::new)
         })
     else {
@@ -338,6 +414,20 @@ pub(super) fn refresh(ui: &mut HostedSurface, registry: &CommandRegistry) {
     set_value(&mut ui.store, "editor.palette_rows", UiValue::List(rows));
 }
 
+pub(super) fn open_from_panel(ui: &mut HostedSurface, registry: &CommandRegistry) {
+    let seat = registry.context().seat;
+    if let Some(panel) = panel(ui)
+        && let Some(ctx) = ui
+            .tree
+            .capture_command_context(ui.root, seat, Some(ui.root))
+    {
+        let _ = ui.tree.set_next_layer_command_context(panel, Arc::new(ctx));
+        set_label(&mut ui.store, "editor.palette_query", "");
+        refresh(ui, registry);
+        set_value(&mut ui.store, "editor.palette_open", true.into());
+    }
+}
+
 pub(super) fn handle(
     ui: &mut HostedSurface,
     action: &UiAction,
@@ -371,7 +461,7 @@ pub(super) fn handle(
             if !is_open(ui, panel) {
                 if let Some(context) = command_context.clone().or_else(|| {
                     ui.tree
-                        .capture_command_context(ui.root, *seat, ui.tree.focused())
+                        .capture_command_context(ui.root, *seat, ui.tree.focused_for_seat(*seat))
                         .map(Arc::new)
                 }) {
                     let _ = ui.tree.set_next_layer_command_context(panel, context);
@@ -400,6 +490,9 @@ pub(super) fn handle(
                 .or_else(first_enabled)
                 .and_then(|key| u32::try_from(key).ok())
                 .map(ActionId);
+            if *seat != registry.context().seat {
+                return true;
+            }
             let context = ui.tree.layer_command_context(panel, *seat).cloned();
             if let Some((id, context)) = id.zip(context)
                 && ui

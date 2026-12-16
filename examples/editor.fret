@@ -507,6 +507,10 @@ export component EditorPreview() {
 
 extern readonly panel_caption: String = "editor.panel_caption"
 
+extern readonly panel_unavailable: Bool? = "editor.panel_unavailable"
+
+action panel_unpin() = "editor.panel_unpin"
+
 export component DetachedInspector() {
     col(skin: WorkbenchScreen, overflow: .clip)
         @theme(
@@ -522,12 +526,32 @@ export component DetachedInspector() {
                 selectable: false,
             )
         }
-        host_slot &fields(key: "panel-fields", w: .fill, h: 1fr, bg: $Studio.surface.panel)
+        if panel_unavailable == true {
+            button(
+                key: "panel-unpin",
+                a11y_label: "Follow active document",
+                pad: 10dp,
+                bg: $Studio.surface.control,
+            ) {
+                on click => emit panel_unpin()
+                text("Follow active document", selectable: false)
+            }
+        }
+        host_slot &fields(
+            key: "panel-fields",
+            display: panel_unavailable == true ? .none : .auto,
+            w: .fill,
+            h: 1fr,
+            bg: $Studio.surface.panel,
+        )
     }
 }
 
 export component MissingPanel() {
-    col(skin: WorkbenchScreen, pad: 16dp) {
+    col(skin: WorkbenchScreen, pad: 16dp)
+        @theme(
+            apply: $env.prefers_high_contrast || current_theme == "high_contrast" ? studio::studio_high_contrast : current_theme == "light" ? studio::studio_light : null,
+        ) {
         text(panel_caption, color: $Studio.status.warning, selectable: true)
     }
 }

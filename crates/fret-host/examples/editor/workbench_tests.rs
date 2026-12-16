@@ -397,10 +397,13 @@ fn x01_plugin_tracks_catalog_executes_command_and_reclaims_moved_slot_once() -> 
     editor.app.workspace.activate(&mut scene, DocumentId(1))?;
     editor.frame(id, ui, [452, 840], Duration::ZERO)?;
     assert!(has_preview(ui));
-    let stage = editor.app.workspace.studio.catalog.remove(STAGE).unwrap();
+    let stage = editor
+        .app
+        .edit_catalog(|catalog| catalog.remove(STAGE))
+        .unwrap();
     editor.frame(id, ui, [452, 840], Duration::ZERO)?;
     assert_eq!(status(ui).as_deref(), Some("Missing"));
-    editor.app.workspace.studio.catalog.insert(stage)?;
+    editor.app.edit_catalog(|catalog| catalog.insert(stage))?;
     editor.frame(id, ui, [452, 840], Duration::ZERO)?;
     assert_eq!(status(ui).as_deref(), Some("Resolved"));
     editor.dispatch(id, ui, InputEvent::WindowFocus(true))?;
@@ -408,7 +411,24 @@ fn x01_plugin_tracks_catalog_executes_command_and_reclaims_moved_slot_once() -> 
         editor.app.workspace.studio.commands.context().focus,
         panels::Focus::Panel(id)
     );
-    palette(&mut editor, &mut scene, "Missing only")?;
+    key(
+        &mut editor,
+        id,
+        ui,
+        KeyCode::Character("p".into()),
+        Modifiers {
+            shift: true,
+            ..primary()
+        },
+    )?;
+    assert!(
+        editor.app.workspace.pending_palette.is_some(),
+        "plugin shortcut not routed"
+    );
+    editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+    assert!(editor.app.workspace.origin.is_some());
+    editor.frame(SCENE, &mut scene, SIZE, Duration::from_millis(200))?;
+    submit_palette(&mut editor, &mut scene, "Missing only")?;
     editor.frame(id, ui, [452, 840], Duration::ZERO)?;
     assert_eq!(status(ui), None);
     let first = archive(&editor)?;
@@ -525,5 +545,851 @@ fn p01_host_snapshot_retains_simultaneous_inspector_splits() -> Result<()> {
     assert!(a.width > 0. && b.width > 0.);
     assert!(a.x + a.width <= b.x);
     assert!(a.intersection(b).is_none());
+    Ok(())
+}
+
+#[test]
+fn gradient_survives_document_round_trip() -> Result<()> {
+    let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+    let ramp = find(&scene, "gradient-ramp")?;
+    let original = editor.app.workspace.document.gradient.snapshot();
+    assert!(scene.tree.set_focus_in(scene.root, ramp));
+    key(
+        &mut editor,
+        SCENE,
+        &mut scene,
+        KeyCode::Insert,
+        Default::default(),
+    )?;
+    let ws = &mut editor.app.workspace;
+    let edited = ws.document.gradient.snapshot();
+    assert_ne!(original, edited);
+    assert!(ws.document.history.is_dirty());
+    ws.activate(&mut scene, DocumentId(2))?;
+    assert_eq!(ws.canvas.gradient.snapshot(), original);
+    assert!(ws.document.any_dirty());
+    ws.activate(&mut scene, DocumentId(1))?;
+    assert_eq!(ws.canvas.gradient.snapshot(), edited);
+    assert_eq!(ws.document.history.undo_len(), 1);
+    assert!(ws.replay(&mut scene, super::super::HistoryDirection::Undo)?);
+    assert_eq!(ws.canvas.gradient.snapshot(), original);
+    assert!(!ws.document.any_dirty());
+    Ok(())
+}
+
+fn shortcut(
+    editor: &mut HeadlessEditor,
+    id: SurfaceId,
+    ui: &mut HostedSurface,
+    letter: &str,
+) -> Result<Vec<HostCommand>> {
+    key(
+        editor,
+        id,
+        ui,
+        KeyCode::Character(letter.into()),
+        Modifiers {
+            shift: true,
+            ..primary()
+        },
+    )
+}
+
+#[test]
+fn inspector_command_uses_exact_target() -> Result<()> {
+    let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+    let mut surfaces = editor.open_panels(&mut scene, None)?;
+    let label = editor
+        .app
+        .workspace
+        .hierarchy
+        .row_part(&RowKey::Uint(7), "label")
+        .unwrap();
+    click(&mut editor, SCENE, &mut scene, label)?;
+    let id = editor.app.workspace.panels.id(panels::ACTIVE).unwrap();
+    let ui = surfaces.get_mut(&id).unwrap();
+    editor.frame(id, ui, [452, 840], Duration::ZERO)?;
+    shortcut(&mut editor, id, ui, "p")?;
+    editor.frame(SCENE, &mut scene, SIZE, Duration::from_millis(200))?;
+    let ctx = editor.app.workspace.studio.commands.context();
+    assert_eq!(ctx.surface, id);
+    assert_eq!(&*ctx.targets, &[TargetId(7)]);
+    submit_palette(&mut editor, &mut scene, "Toggle inspected visibility")?;
+    for object in &editor.app.workspace.document.targets.objects {
+        assert_eq!(object.visible, object.id != 7);
+    }
+    Ok(())
+}
+
+#[test]
+fn scene_shortcut_retires_foreign_inspector_context() -> Result<()> {
+    let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+    let mut surfaces = editor.open_panels(&mut scene, None)?;
+    let ws = &mut editor.app.workspace;
+    let id = ws.panels.id(panels::PINNED).unwrap();
+    ws.document.toggle_visibility(1)?;
+    ws.activate(&mut scene, DocumentId(2))?;
+    ws.document.toggle_visibility(2)?;
+    for letter in ["s", "z"] {
+        editor.dispatch(
+            id,
+            surfaces.get_mut(&id).unwrap(),
+            InputEvent::WindowFocus(true),
+        )?;
+        assert_eq!(
+            editor.app.workspace.studio.commands.context().document,
+            DocumentId(1)
+        );
+        let assets = find(&scene, "assets-listbox")?;
+        assert!(scene.tree.set_focus_in(scene.root, assets));
+        key(
+            &mut editor,
+            SCENE,
+            &mut scene,
+            KeyCode::Character(letter.into()),
+            primary(),
+        )?;
+        let ws = &editor.app.workspace;
+        assert_eq!(ws.studio.commands.context().document, DocumentId(2));
+        assert!(ws.document.get(DocumentId(1)).unwrap().history.is_dirty());
+        assert_eq!(
+            ws.document.get(DocumentId(1)).unwrap().history.undo_len(),
+            1
+        );
+        assert_eq!(ws.document.history.is_dirty(), letter == "z");
+    }
+    assert_eq!(editor.app.workspace.document.history.undo_len(), 0);
+    Ok(())
+}
+
+#[test]
+fn palette_opens_from_every_focused_surface() -> Result<()> {
+    let (mut editor, mut scene, logs, preview) = HeadlessEditor::new()?;
+    plugins::register(&mut editor.app.workspace.panels)?;
+    let mut surfaces = editor.open_panels(&mut scene, None)?;
+    surfaces.extend([(CONSOLE, logs), (PREVIEW, preview)]);
+    editor.app.workspace.activate(&mut scene, DocumentId(2))?;
+    let pinned = editor.app.workspace.panels.id(panels::PINNED).unwrap();
+    assert_eq!(surfaces.len(), 5);
+    for (id, mut ui) in surfaces {
+        editor.dispatch(id, &mut ui, InputEvent::WindowFocus(true))?;
+        let commands = shortcut(&mut editor, id, &mut ui, "p")?;
+        assert!(
+            commands
+                .iter()
+                .any(|c| matches!(c, HostCommand::Show(SCENE))),
+            "{id:?}"
+        );
+        editor.frame(SCENE, &mut scene, SIZE, Duration::from_millis(200))?;
+        let ctx = editor.app.workspace.studio.commands.context();
+        assert_eq!(ctx.surface, id);
+        assert_eq!(ctx.document, DocumentId(if id == pinned { 1 } else { 2 }));
+        assert_eq!(scene.tree.focused(), Some(palette_search(&scene)?));
+        key(
+            &mut editor,
+            SCENE,
+            &mut scene,
+            KeyCode::Escape,
+            Default::default(),
+        )?;
+        editor.frame(SCENE, &mut scene, SIZE, Duration::from_millis(200))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn t04_real_enter_commit_and_filtered_replay() -> Result<()> {
+    let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+    for filtered in [false, true] {
+        if filtered {
+            keyed_click(&mut editor, SCENE, &mut scene, "outline-search")?;
+            enter(&mut editor, SCENE, &mut scene, "Antenna")?;
+        }
+        let old = editor.app.workspace.document.targets.objects[7]
+            .name
+            .clone();
+        let new = if filtered {
+            "Filtered antenna"
+        } else {
+            "Antenna X"
+        };
+        let label = editor
+            .app
+            .workspace
+            .hierarchy
+            .row_part(&RowKey::Uint(7), "label")
+            .unwrap();
+        click(&mut editor, SCENE, &mut scene, label)?;
+        for (operation, expected) in [("edit", new), ("z", &*old), ("y", new)] {
+            let before = editor.app.workspace.hierarchy.work;
+            if operation == "edit" {
+                key(
+                    &mut editor,
+                    SCENE,
+                    &mut scene,
+                    KeyCode::Function(2),
+                    Default::default(),
+                )?;
+                enter(&mut editor, SCENE, &mut scene, new)?;
+            } else {
+                key(
+                    &mut editor,
+                    SCENE,
+                    &mut scene,
+                    KeyCode::Character(operation.into()),
+                    primary(),
+                )?;
+            }
+            editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+            let ws = &editor.app.workspace;
+            assert_eq!(ws.document.targets.objects[7].name, expected);
+            let after = ws.hierarchy.work;
+            assert_eq!(after.reset_count - before.reset_count, 0);
+            assert_eq!(after.delta_commit_count - before.delta_commit_count, 1);
+            assert_eq!(after.projected_rows - before.projected_rows, 1);
+            assert_eq!(after.slot_validations - before.slot_validations, 1);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn filtered_drag_uses_captured_keys() -> Result<()> {
+    let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+    for id in [3, 6, 10] {
+        editor
+            .app
+            .workspace
+            .document
+            .rename(id, &format!("Match {id}"))?;
+    }
+    editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+    keyed_click(&mut editor, SCENE, &mut scene, "outline-search")?;
+    enter(&mut editor, SCENE, &mut scene, "Match")?;
+    let select = |scene: &mut HostedSurface, ids: &[u64]| {
+        super::super::set_value(
+            &mut scene.store,
+            "editor.outliner_selection",
+            UiValue::List(ids.iter().copied().map(UiValue::from).collect()),
+        )
+    };
+    select(&mut scene, &[3, 6, 9]);
+    editor.frame(SCENE, &mut scene, SIZE, Duration::from_millis(300))?;
+    let rows = &editor.app.workspace.hierarchy;
+    assert!(rows.row(9).is_none());
+    let start = center(&scene, rows.row(3).unwrap());
+    let end = center(&scene, rows.row(10).unwrap());
+    point(
+        &mut editor,
+        SCENE,
+        &mut scene,
+        PointerPhase::Down(PointerButton::Primary),
+        start,
+    )?;
+    point(
+        &mut editor,
+        SCENE,
+        &mut scene,
+        PointerPhase::Move([end[0] - start[0], end[1] - start[1]]),
+        end,
+    )?;
+    assert!(scene.tree.drag_over().is_some());
+    select(&mut scene, &[3, 9]);
+    editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+    point(
+        &mut editor,
+        SCENE,
+        &mut scene,
+        PointerPhase::Up(PointerButton::Primary),
+        end,
+    )?;
+    let objects = &editor.app.workspace.document.targets.objects;
+    assert_eq!(objects[3].parent, Some(10));
+    assert_eq!(objects[6].parent, Some(10));
+    assert_eq!(objects[9].parent, Some(8));
+    Ok(())
+}
+
+#[test]
+fn outliner_round_trip_retires_rename_and_restores_view() -> Result<()> {
+    let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+    let fold = editor
+        .app
+        .workspace
+        .hierarchy
+        .row_part(&RowKey::Uint(10), "trigger")
+        .unwrap();
+    click(&mut editor, SCENE, &mut scene, fold)?;
+    let panel = editor.app.workspace.hierarchy.panel;
+    assert!(scene.tree.set_scroll_offset(panel, [0., 70.]));
+    editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+    let label = editor
+        .app
+        .workspace
+        .hierarchy
+        .row_part(&RowKey::Uint(7), "label")
+        .unwrap();
+    click(&mut editor, SCENE, &mut scene, label)?;
+    key(
+        &mut editor,
+        SCENE,
+        &mut scene,
+        KeyCode::Function(2),
+        Default::default(),
+    )?;
+    editor.dispatch(SCENE, &mut scene, InputEvent::TextCommit("stale".into()))?;
+    let input = scene.tree.focused().unwrap();
+    let offset = scene.tree.scroll_offset(panel);
+    editor.app.workspace.activate(&mut scene, DocumentId(2))?;
+    assert!(scene.tree.kind(input).is_none());
+    key(
+        &mut editor,
+        SCENE,
+        &mut scene,
+        KeyCode::Enter,
+        Default::default(),
+    )?;
+    assert_eq!(
+        editor.app.workspace.document.targets.objects[7].name,
+        "Antenna"
+    );
+    assert!(
+        editor
+            .app
+            .workspace
+            .hierarchy
+            .view()
+            .row(&RowKey::Uint(10).focus_key())
+            .unwrap()
+            .expanded
+    );
+    editor.app.workspace.activate(&mut scene, DocumentId(1))?;
+    for _ in 0..3 {
+        editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+    }
+    let ws = &editor.app.workspace;
+    assert_eq!(ws.selected, [TargetId(7)]);
+    assert!(
+        !ws.hierarchy
+            .view()
+            .row(&RowKey::Uint(10).focus_key())
+            .unwrap()
+            .expanded
+    );
+    assert_eq!(scene.tree.scroll_offset(ws.hierarchy.panel), offset);
+    Ok(())
+}
+
+#[test]
+fn deleted_target_and_closed_document_retire_pins() -> Result<()> {
+    let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+    let mut surfaces = editor.open_panels(&mut scene, None)?;
+    let [pin, follow] =
+        [panels::PINNED, panels::ACTIVE].map(|key| editor.app.workspace.panels.id(key).unwrap());
+    assert!(editor.app.workspace.document.delete(&[0])?);
+    for id in [pin, follow] {
+        editor.frame(
+            id,
+            surfaces.get_mut(&id).unwrap(),
+            [452, 840],
+            Duration::ZERO,
+        )?;
+    }
+    let ws = &mut editor.app.workspace;
+    assert_eq!(
+        ws.panels.instances[&pin].status,
+        panels::Status::TargetDeleted
+    );
+    assert_eq!(
+        ws.panels
+            .instances
+            .get_mut(&follow)
+            .unwrap()
+            .inspector()
+            .unwrap()
+            .targets(),
+        [TargetId(10)]
+    );
+    ws.focus(panels::Focus::Inspector(panels::DocumentBinding::Pinned(
+        DocumentId(1),
+    )));
+    assert!(ws.studio.commands.context().targets.is_empty());
+    assert!(ws.replay(&mut scene, super::super::HistoryDirection::Undo)?);
+    let ui = surfaces.get_mut(&pin).unwrap();
+    editor.frame(pin, ui, [452, 840], Duration::ZERO)?;
+    assert_eq!(
+        editor.app.workspace.panels.instances[&pin].status,
+        panels::Status::Ready
+    );
+    palette(&mut editor, &mut scene, "Close document")?;
+    editor.frame(pin, ui, [452, 840], Duration::ZERO)?;
+    let ws = &editor.app.workspace;
+    assert!(ws.document.get(DocumentId(1)).is_none());
+    assert_eq!(
+        ws.panels.instances[&pin].status,
+        panels::Status::DocumentUnavailable
+    );
+    assert_eq!(
+        get_str(&ui.store, "editor.panel_caption"),
+        Some("Document unavailable")
+    );
+    keyed_click(&mut editor, pin, ui, "panel-unpin")?;
+    assert_eq!(
+        editor.app.workspace.panels.instances[&pin].binding,
+        panels::DocumentBinding::FollowActive
+    );
+    assert_eq!(
+        get_str(&ui.store, "editor.panel_caption"),
+        Some("Active: Orbital Rig")
+    );
+    Ok(())
+}
+
+#[test]
+fn catalog_change_invalidates_all_consumers() -> Result<()> {
+    use fret_inspector::asset::AssetCatalog;
+    let (mut editor, mut scene, _, mut preview) = HeadlessEditor::new()?;
+    plugins::register(&mut editor.app.workspace.panels)?;
+    let mut surfaces = editor.open_panels(&mut scene, None)?;
+    editor.choose_stage(&mut preview)?;
+    let old = editor.app.workspace.studio.catalog.stamp();
+    let replacement =
+        AssetCatalog::new(super::super::studio::project_assets().map(|mut asset| {
+            if asset.id == STAGE {
+                asset.reference = "alternate".into();
+                asset.name = "Alternate".into();
+            }
+            asset
+        }))?;
+    assert_eq!(old.1, replacement.revision());
+    editor.app.edit_catalog(|catalog| *catalog = replacement);
+    let ws = &editor.app.workspace;
+    assert_ne!(old, ws.studio.catalog.stamp());
+    for id in [SCENE, PREVIEW].into_iter().chain(surfaces.keys().copied()) {
+        assert!(
+            ws.pending_redraws
+                .iter()
+                .any(|cmd| matches!(cmd,HostCommand::Redraw(owner) if *owner==id))
+        );
+    }
+    editor.frame(PREVIEW, &mut preview, [432, 400], Duration::ZERO)?;
+    editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+    assert_eq!(
+        get_str(&preview.store, "editor.preview_status"),
+        Some("Missing: stage")
+    );
+    assert!(labelled(&scene, "Alternate").is_ok());
+    let plugin = editor
+        .app
+        .workspace
+        .panels
+        .id(plugins::asset_dependencies::KEY)
+        .unwrap();
+    for (id, ui) in &mut surfaces {
+        editor.frame(*id, ui, [452, 840], Duration::ZERO)?;
+    }
+    let store = &surfaces[&plugin].store;
+    assert!(
+        store
+            .get(store.find_path("dependencies.rows").unwrap())
+            .unwrap()
+            .as_list()
+            .unwrap()
+            .iter()
+            .filter_map(UiValue::as_object)
+            .any(|row| row["reference"].as_str() == Some("stage")
+                && row["status"].as_str() == Some("Missing"))
+    );
+    Ok(())
+}
+
+#[test]
+fn folds_are_local_to_instance_and_document_and_preview_clears_feedback() -> Result<()> {
+    let (mut editor, mut scene, _, mut preview) = HeadlessEditor::new()?;
+    let mut surfaces = editor.open_panels(&mut scene, None)?;
+    let [pin, follow] =
+        [panels::PINNED, panels::ACTIVE].map(|key| editor.app.workspace.panels.id(key).unwrap());
+    let ui = surfaces.get_mut(&follow).unwrap();
+    let node = labelled(ui, "Rendering")?;
+    click(&mut editor, follow, ui, node)?;
+    editor.frame(follow, ui, [452, 840], Duration::from_millis(200))?;
+    let expanded = |ui: &HostedSurface| {
+        ui.tree
+            .pseudo_state(labelled(ui, "Rendering").unwrap())
+            .contains(PseudoState::OPEN)
+    };
+    assert!(!expanded(ui));
+    assert!(expanded(&surfaces[&pin]));
+    editor.app.preview.feedback(&mut preview, "Stale feedback");
+    editor.frame(PREVIEW, &mut preview, [432, 400], Duration::ZERO)?;
+    let stale = |ui: &HostedSurface| {
+        ui.tree.node_ids().any(|n| {
+            ui.tree.eligibility(n).is_painted()
+                && ui
+                    .tree
+                    .text_content(n)
+                    .is_some_and(|s| s.as_str() == "Stale feedback")
+        })
+    };
+    assert!(stale(&preview));
+    for doc in [2, 1] {
+        editor.app.workspace.activate(&mut scene, DocumentId(doc))?;
+        editor.frame(PREVIEW, &mut preview, [432, 400], Duration::ZERO)?;
+        assert!(!stale(&preview));
+        let ui = surfaces.get_mut(&follow).unwrap();
+        editor.frame(follow, ui, [452, 840], Duration::from_millis(200))?;
+        assert_eq!(expanded(ui), doc == 2);
+    }
+    Ok(())
+}
+
+fn filter_state(ui: &HostedSurface) -> bool {
+    ui.store
+        .get(ui.store.find_path("dependencies.filter").unwrap())
+        .unwrap()
+        .as_bool()
+        .unwrap()
+}
+
+#[test]
+fn disabled_plugin_command_cannot_execute_locally() -> Result<()> {
+    use plugins::asset_dependencies::{KEY, registration};
+    let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+    let mut collision = registration();
+    collision.commands[0].id = "editor.outliner_eye";
+    assert!(
+        editor
+            .app
+            .workspace
+            .panels
+            .register_plugin(collision)
+            .is_err()
+    );
+    let mut disabled = registration();
+    disabled.commands[0].available = |_, _| fret_core::CommandAvailability::Disabled {
+        reason: Some("Unavailable".into()),
+    };
+    editor.app.workspace.panels.register_plugin(disabled)?;
+    let mut surfaces = editor.open_panels(&mut scene, None)?;
+    let id = editor.app.workspace.panels.id(KEY).unwrap();
+    let ui = surfaces.get_mut(&id).unwrap();
+    shortcut(&mut editor, id, ui, "m")?;
+    assert!(!filter_state(ui));
+    keyed_click(&mut editor, id, ui, "missing-only")?;
+    assert_eq!(
+        editor.app.workspace.panels.instances[&id]
+            .save()?
+            .opaque_state(),
+        [0]
+    );
+    Ok(())
+}
+
+#[test]
+fn close_disable_reenable_live_plugin() -> Result<()> {
+    use fret_core::behaviors::KeepLifecycle;
+    use plugins::asset_dependencies::{KEY, TOGGLE};
+    let (mut editor, mut scene, console, preview) = HeadlessEditor::new()?;
+    plugins::register(&mut editor.app.workspace.panels)?;
+    let surfaces = editor.open_panels(&mut scene, None)?;
+    let id = editor.app.workspace.panels.id(KEY).unwrap();
+    let action = scene.store.action_interner().lookup(TOGGLE).unwrap();
+    let mut host = fret_host::AppHost::new(config("Editor", SIZE), scene)
+        .with_tab(CONSOLE, console, KeepLifecycle::Keep)
+        .with_tab(PREVIEW, preview, KeepLifecycle::Keep);
+    for (id, ui) in surfaces {
+        host = host.with_tab(id, ui, KeepLifecycle::Keep);
+    }
+    let (host, _) = editor
+        .app
+        .layout
+        .as_mut()
+        .unwrap()
+        .install(host, &editor.app.workspace.panels)?;
+    let mut session = host.into_session()?;
+    session.prepare_show(editor.app.as_mut(), id)?;
+    let before = session.snapshot_workspace()?;
+    shortcut(&mut editor, id, session.surface_mut(id).unwrap(), "m")?;
+    assert!(filter_state(session.surface_mut(id).unwrap()));
+    for enabled in [false, true] {
+        let scene = session.surface_mut(SCENE).unwrap();
+        let app = &mut *editor.app;
+        app.layout.as_mut().unwrap().toggle(
+            &mut app.workspace,
+            scene,
+            &mut editor.text,
+            &mut Vec::new(),
+        )?;
+        assert_ne!(app.workspace.studio.commands.context().surface, id);
+        assert_eq!(scene.tree.commands().get(action).is_some(), enabled);
+        assert_eq!(app.workspace.panels.id(KEY), Some(id));
+        let ui = session.surface_mut(id).unwrap();
+        editor.frame(id, ui, [452, 840], Duration::ZERO)?;
+        if enabled {
+            assert!(filter_state(ui));
+        } else {
+            assert!(
+                get_str(&ui.store, "editor.panel_caption")
+                    .unwrap()
+                    .contains("Unavailable")
+            );
+            assert!(find(ui, "missing-only").is_err());
+        }
+        assert_eq!(session.snapshot_workspace()?, before);
+    }
+    let ui = session.surface_mut(id).unwrap();
+    shortcut(&mut editor, id, ui, "m")?;
+    assert!(!filter_state(ui));
+    editor.app.on_surface_destroyed(id, ui);
+    let scene = session.surface_mut(SCENE).unwrap();
+    editor.frame(SCENE, scene, SIZE, Duration::ZERO)?;
+    assert!(scene.tree.commands().get(action).is_none());
+    assert_ne!(editor.app.workspace.studio.commands.context().surface, id);
+    assert!(editor.app.workspace.panels.id(KEY).is_none());
+    Ok(())
+}
+
+#[test]
+fn plugin_rebind_retires_old_chords() -> Result<()> {
+    use plugins::asset_dependencies::{KEY, KIND, TOGGLE, registration};
+    let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+    plugins::register(&mut editor.app.workspace.panels)?;
+    let _surfaces = editor.open_panels(&mut scene, None)?;
+    let id = editor.app.workspace.panels.id(KEY).unwrap();
+    let action = scene.store.action_interner().lookup(TOGGLE).unwrap();
+    for replacement in [Some("k"), None] {
+        let app = &mut *editor.app;
+        let layout = app.layout.as_mut().unwrap();
+        layout.disable(&mut app.workspace, &mut scene, KIND)?;
+        let mut plugin = registration();
+        let cmd = &mut plugin.commands[0];
+        cmd.available = |_, _| fret_core::CommandAvailability::Enabled;
+        cmd.shortcut = replacement.map(|letter| {
+            fret_core::KeyChord::single(fret_core::ShortcutStroke {
+                primary: true,
+                stroke: KeyStroke::logical(
+                    KeyCode::Character(letter.into()),
+                    Modifiers {
+                        shift: true,
+                        ..Default::default()
+                    },
+                ),
+            })
+        });
+        app.workspace.panels.register_plugin(plugin)?;
+        let mut surfaces = layout.mount(&mut app.workspace, &mut scene, &mut editor.text)?;
+        assert_eq!(surfaces[0].0, id);
+        let ui = &mut surfaces[0].1;
+        let ctx = scene
+            .tree
+            .capture_command_context(scene.root, fret_core::SeatId::PRIMARY, None)
+            .unwrap();
+        assert_eq!(
+            scene
+                .tree
+                .effective_command_shortcut(action, &ctx)
+                .is_some(),
+            replacement.is_some()
+        );
+        let initial = filter_state(ui);
+        shortcut(&mut editor, SCENE, &mut scene, "m")?;
+        editor.frame(id, ui, [452, 840], Duration::ZERO)?;
+        assert_eq!(filter_state(ui), initial);
+        shortcut(&mut editor, SCENE, &mut scene, "k")?;
+        editor.frame(id, ui, [452, 840], Duration::ZERO)?;
+        assert_eq!(filter_state(ui), initial ^ replacement.is_some());
+    }
+    Ok(())
+}
+
+#[test]
+fn plugin_restore_is_atomic() -> Result<()> {
+    use fret_dockspace::PanelState;
+    use plugins::asset_dependencies::{KEY, KIND, TOGGLE};
+    let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+    let ws = &mut editor.app.workspace;
+    plugins::register(&mut ws.panels)?;
+    let mut layout = docking::DockWorkspace::open(None, &ws.panels)?;
+    let key = ExternalKey::from(KEY);
+    let item = layout.slots.item(&key).unwrap();
+    let second = ExternalKey::from(panels::ACTIVE);
+    let other = layout.slots.item(&second).unwrap();
+    layout
+        .slots
+        .register(other, second.clone(), PanelState::new(KIND, 1, vec![1])?)?;
+    layout
+        .slots
+        .register(item, key.clone(), PanelState::new(KIND, 1, vec![9])?)?;
+    assert!(layout.mount(ws, &mut scene, &mut editor.text).is_err());
+    assert!(ws.panels.instances.is_empty());
+    assert!(
+        scene
+            .store
+            .action_interner()
+            .lookup(TOGGLE)
+            .is_none_or(|id| scene.tree.commands().get(id).is_none())
+    );
+    layout
+        .slots
+        .register(item, key.clone(), PanelState::new(KIND, 1, vec![0])?)?;
+    let mut surfaces = PanelSurfaces::from_iter(layout.mount(ws, &mut scene, &mut editor.text)?);
+    let [a, b] = [KEY, panels::ACTIVE].map(|name| ws.panels.id(name).unwrap());
+    assert_ne!(a, b);
+    assert!(!filter_state(&surfaces[&a]) && filter_state(&surfaces[&b]));
+    shortcut(&mut editor, b, surfaces.get_mut(&b).unwrap(), "m")?;
+    assert!(!filter_state(&surfaces[&a]) && !filter_state(&surfaces[&b]));
+    let future = PanelState::new(KIND, 2, vec![0, 255, 42])?;
+    layout.slots.register(item, key.clone(), future.clone())?;
+    let bytes = serde_json::to_vec(&layout.slots.snapshot(&layout.dock)?.into_archive())?;
+    let (mut restored, mut scene, _, _) = HeadlessEditor::new()?;
+    plugins::register(&mut restored.app.workspace.panels)?;
+    let _surfaces = restored.open_panels(&mut scene, Some(&bytes))?;
+    let registry = &restored.app.workspace.panels;
+    let panel = &registry.instances[&registry.id(KEY).unwrap()];
+    assert!(matches!(panel.content, panels::Content::Placeholder(_)));
+    assert_eq!(panel.save()?, future);
+    assert!(docking::DockWorkspace::open(Some(&bytes[..bytes.len() - 1]), registry).is_err());
+    Ok(())
+}
+
+#[test]
+fn archive_preserves_migration_metadata() -> Result<()> {
+    use fret_dockspace::PanelState;
+    use plugins::asset_dependencies::{KEY, KIND, registration};
+    let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+    let ws = &mut editor.app.workspace;
+    let mut plugin = registration();
+    plugin.factory = |_| panic!("Disabled plugin factory invoked");
+    ws.panels.register_plugin(plugin)?;
+    let initial = docking::DockWorkspace::open(None, &ws.panels)?;
+    let saved = initial.dock.save_document(&initial.keys, Some(37))?;
+    let pair = serde_json::to_vec(&(&saved, serde_json::json!({})))?;
+    let mut layout = docking::DockWorkspace::open(Some(&pair), &ws.panels)?;
+    for (key, kind) in [
+        (KEY, KIND),
+        (panels::PINNED, "Inspector"),
+        (panels::ACTIVE, "Inspector"),
+    ] {
+        let item = layout.slots.item(&ExternalKey::from(key)).unwrap();
+        assert_eq!(layout.slots.state(item).unwrap().kind(), kind);
+    }
+    let key = ExternalKey::from(panels::PINNED);
+    let item = layout.slots.item(&key).unwrap();
+    let state = PanelState::new("Inspector", 8, vec![0xff, 7, 0])?;
+    layout.slots.register(item, key.clone(), state.clone())?;
+    layout.disable(ws, &mut scene, KIND)?;
+    let _surfaces = layout.mount(ws, &mut scene, &mut editor.text)?;
+    assert!(matches!(
+        ws.panels.instances[&ws.panels.id(KEY).unwrap()].content,
+        panels::Content::Placeholder(_)
+    ));
+    assert_eq!(
+        ws.panels.instances[&ws.panels.id(panels::PINNED).unwrap()].save()?,
+        state
+    );
+    let raw = layout
+        .dock
+        .save_document(&layout.keys, None)?
+        .to_json_bytes()?;
+    let bytes = layout.save_committed(&raw, &ws.panels)?;
+    let restored = docking::DockWorkspace::open(Some(&bytes), &ws.panels)?;
+    assert_eq!(
+        restored
+            .slots
+            .snapshot(&restored.dock)?
+            .into_archive()
+            .layout()
+            .app_version,
+        Some(37)
+    );
+    assert_eq!(
+        restored.slots.state(restored.slots.item(&key).unwrap()),
+        Some(&state)
+    );
+    Ok(())
+}
+
+#[test]
+fn dependencies_theme_keyboard_geometry_matrix() -> Result<()> {
+    let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+    plugins::register(&mut editor.app.workspace.panels)?;
+    let mut surfaces = editor.open_panels(&mut scene, None)?;
+    let id = editor
+        .app
+        .workspace
+        .panels
+        .id(plugins::asset_dependencies::KEY)
+        .unwrap();
+    let ui = surfaces.get_mut(&id).unwrap();
+    for (width, scale, rtl, theme) in [
+        (504, 1., false, "dark"),
+        (240, 1., true, "light"),
+        (240, 2., false, "high_contrast"),
+        (260, 2., true, "high_contrast"),
+    ] {
+        editor.app.theme = theme;
+        ui.store.set_localizer(if rtl {
+            Some(Box::new(PseudoLocalizer::new(
+                EnglishWorkbench,
+                Direction::Rtl,
+            )))
+        } else {
+            None
+        });
+        editor.scaled_frame(id, ui, [width, 1050], scale, 1.)?;
+        assert_eq!(ui.tree.root_direction() == Direction::Rtl, rtl);
+        let rect = |text: &str| {
+            let node = ui
+                .tree
+                .node_ids()
+                .find(|&n| {
+                    ui.tree.eligibility(n).is_painted()
+                        && ui.tree.text_content(n).is_some_and(|s| s.as_str() == text)
+                })
+                .unwrap_or_else(|| panic!("Missing {text}"));
+            let r = ui.tree.visual_bounds(node).unwrap();
+            assert!(
+                r.x >= -0.01
+                    && r.x + r.width <= width as f32 + 0.01
+                    && r.height >= 12. * scale
+                    && r.y >= 0.
+                    && r.y + r.height <= 1050.,
+                "{text} {r:?} at {width} / {scale}"
+            );
+            r
+        };
+        let toggle = ui.tree.visual_bounds(find(ui, "missing-only")?).unwrap();
+        assert!(toggle.x >= 0. && toggle.x + toggle.width <= width as f32 && toggle.width >= 24.);
+        assert!(rect("Missing only").intersection(toggle).is_none());
+        for (slot, status) in [
+            ("Environment", "Resolved"),
+            ("Guide camera", "Missing"),
+            ("Calibration map", "Incompatible"),
+        ] {
+            let badge = rect(status);
+            assert!(badge.width > status.len() as f32 * 4. * scale);
+            assert!(rect(slot).intersection(badge).is_none());
+        }
+        assert!(rect("guide-camera").intersection(rect("Missing")).is_none());
+    }
+    key(&mut editor, id, ui, KeyCode::Tab, Default::default())?;
+    assert_eq!(ui.tree.focused(), Some(find(ui, "missing-only")?));
+    for (code, state) in [(KeyCode::Space, true), (KeyCode::Enter, false)] {
+        key(&mut editor, id, ui, code, Default::default())?;
+        assert_eq!(filter_state(ui), state);
+    }
+    shortcut(&mut editor, id, ui, "m")?;
+    assert!(filter_state(ui));
+    let rows = ui
+        .store
+        .get(ui.store.find_path("dependencies.rows").unwrap())
+        .unwrap()
+        .as_list()
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].as_object().unwrap()["status"].as_str(),
+        Some("Missing")
+    );
     Ok(())
 }

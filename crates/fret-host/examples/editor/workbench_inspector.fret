@@ -8,7 +8,6 @@ import { StudioTokens, StudioDensityTokens as Density } from "@fret_ui/studio/th
 import {
     studio_light,
     studio_high_contrast,
-    InspectorSection,
     ToggleButton,
     IconButton,
     InspectorField,
@@ -481,6 +480,42 @@ component FieldLayout(field: InspectorField) {
     }
 }
 
+action fold_section(String) = "editor.inspector_section"
+
+component DocumentSection(label: String, expanded: Bool) wraps headless::Collapsible {
+    event open_change(value: Bool)
+
+    col(w: .fill, open: expanded) {
+        on open_change(value) => emit self::open_change(value)
+        row(
+            w: .fill,
+            h: clamp($Density.density.section, .fit, .unbounded),
+            align_y: .center,
+            pad_x: $StudioTokens.space.sm,
+            gap: $StudioTokens.space.sm,
+            a11y_label: label,
+            bg: $StudioTokens.surface.section,
+        ) as part trigger {
+            when .hover { bg: $StudioTokens.surface.hover }
+            when .pressed { bg: $StudioTokens.surface.pressed }
+            when .focus_visible {
+                outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus }
+            }
+            icon(
+                expanded ? $Icons.chevron_down : $Icons.chevron_right,
+                size: 14dp,
+                mirror_rtl: true,
+                a11y: .decorative,
+                hit: .none,
+            )
+            text(label, w: 1fr, truncate: true, font_weight: 600, selectable: false)
+        }
+        col(w: .fill, gap: $StudioTokens.space.xs) as part content {
+            slot
+        }
+    }
+}
+
 export component PropertyInspector() {
     state query: String = ""
     state pinned: Bool = false
@@ -553,7 +588,8 @@ export component PropertyInspector() {
                         )
                     }
                     for group in studio_model.groups key group.id {
-                        InspectorSection(label: group.label, default_expanded: group.expanded) {
+                        DocumentSection(label: group.label, expanded: group.expanded) {
+                            on open_change(value) => emit fold_section(group.label)
                             fill {
                                 for field in group.fields key field.id {
                                     FieldLayout(field: field) {

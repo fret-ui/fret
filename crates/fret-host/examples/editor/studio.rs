@@ -41,10 +41,46 @@ pub(super) const STAGE: AssetId = AssetId(701);
 pub(super) const OPTICS: AssetId = AssetId(502);
 pub(super) const PROXY_MESH: AssetId = AssetId(903);
 
+pub(super) struct Catalog {
+    inventory: AssetCatalog,
+    generation: u64,
+}
+impl std::ops::Deref for Catalog {
+    type Target = AssetCatalog;
+    fn deref(&self) -> &Self::Target {
+        &self.inventory
+    }
+}
+impl Catalog {
+    pub fn stamp(&self) -> (u64, u64) {
+        (self.generation, self.inventory.revision())
+    }
+}
+
+impl super::Editor {
+    pub(super) fn edit_catalog<T>(&mut self, edit: impl FnOnce(&mut AssetCatalog) -> T) -> T {
+        let catalog = &mut self.workspace.studio.catalog;
+        let result = edit(&mut catalog.inventory);
+        // A replacement inventory may have the same numerical revision.
+        catalog.generation += 1;
+        let redraws = [super::SCENE, super::PREVIEW]
+            .into_iter()
+            .chain(self.workspace.panels.instances.keys().copied())
+            .map(super::HostCommand::Redraw)
+            .collect();
+        if let Some(proxy) = &self.proxy {
+            let _ = proxy.send_event(super::HostEvent::Commands(redraws));
+        } else {
+            self.workspace.pending_redraws = redraws;
+        }
+        result
+    }
+}
+
 pub(super) struct Studio {
-    pub catalog: AssetCatalog,
+    pub catalog: Catalog,
     pub commands: super::palette::CommandRegistry,
-    inventory_revision: u64,
+    inventory_revision: (u64, u64),
     folder: &'static str,
     context_panel: NodeId,
     menu_scope: NodeId,
@@ -252,6 +288,14 @@ impl Command {
 }
 
 impl Studio {
+    pub fn menu_open(&self, ui: &HostedSurface) -> bool {
+        self.context_menu_mounted(&ui.tree)
+            || ui.tree.surface_layers(ui.root).any(|layer| {
+                ui.tree.eligibility(layer.root).is_focus_eligible()
+                    && successors(Some(layer.root), |&node| ui.tree.parent(node))
+                        .any(|node| node == self.menu_scope)
+            })
+    }
     pub fn context_menu_mounted(&self, tree: &UiTree) -> bool {
         tree.layers().contains(self.context_panel)
     }
@@ -383,6 +427,16 @@ impl Studio {
                 super::Workspace::switch_document as super::palette::Callback,
             ),
             (
+                "editor.close_document",
+                "Close document",
+                super::Workspace::close_document,
+            ),
+            (
+                "editor.toggle_plugin",
+                "Toggle asset dependencies plugin",
+                super::Workspace::toggle_plugin,
+            ),
+            (
                 "editor.save_workspace",
                 "Save workspace",
                 super::Workspace::save_workspace,
@@ -404,8 +458,8 @@ impl Studio {
         let descriptor = CommandDescriptor::new(id, "Toggle inspected visibility")
             .with_availability(move |_, _, _| {
                 availability(
-                    matches!(focus.read().unwrap().focus, super::Focus::Inspector(_)),
-                    "Focus an inspector",
+                    !focus.read().unwrap().targets.is_empty(),
+                    "No live inspected object",
                 )
             });
         registry.register(
@@ -416,8 +470,11 @@ impl Studio {
         )?;
         let studio = Self {
             commands: registry,
-            catalog: AssetCatalog::new(project_assets())?,
-            inventory_revision: 0,
+            catalog: Catalog {
+                inventory: AssetCatalog::new(project_assets())?,
+                generation: 1,
+            },
+            inventory_revision: (0, 0),
             folder: "all",
             context_panel: find(ui, "context_panel")?,
             menu_scope: find(ui, "menu_bar")?,
@@ -431,7 +488,7 @@ impl Studio {
     }
 
     pub fn sync_catalog(&mut self, store: &mut DataStore) {
-        if self.inventory_revision != self.catalog.revision() {
+        if self.inventory_revision != self.catalog.stamp() {
             self.publish_inventory(store);
         }
     }
@@ -442,7 +499,7 @@ impl Studio {
         // Keep the scene's default mesh first across catalog changes.
         assets.sort_by_key(|a| a.id != STAGE);
         set_asset_folder(store, self.folder, assets.into_iter());
-        self.inventory_revision = self.catalog.revision();
+        self.inventory_revision = self.catalog.stamp();
     }
 
     pub fn update_history_availability(&self, document: &Document) -> bool {
@@ -454,7 +511,7 @@ impl Studio {
     }
 
     pub fn refresh_toolbar(&self, ui: &mut HostedSurface) {
-        let Some(context) = toolbar_context(ui, SeatId::PRIMARY) else {
+        let Some(context) = toolbar_context(ui, self.commands.context().seat) else {
             return;
         };
         let mut disabled = [false; TOOLBAR_COMMANDS.len()];
@@ -472,6 +529,7 @@ impl Studio {
     }
 
     pub fn refresh_menu_bar(&self, ui: &mut HostedSurface, snap: bool) {
+        let seat = self.commands.context().seat;
         let panel = ui
             .tree
             .surface_layers(ui.root)
@@ -482,14 +540,10 @@ impl Studio {
             })
             .map(|layer| layer.root);
         let opening = panel
-            .and_then(|panel| {
-                ui.tree
-                    .layer_command_context(panel, SeatId::PRIMARY)
-                    .cloned()
-            })
+            .and_then(|panel| ui.tree.layer_command_context(panel, seat).cloned())
             .or_else(|| {
                 ui.tree
-                    .capture_command_context(ui.root, SeatId::PRIMARY, None)
+                    .capture_command_context(ui.root, seat, None)
                     .map(Arc::new)
             });
         let menus = menu_bar(
@@ -845,7 +899,7 @@ fn set_asset_folder(store: &mut DataStore, name: &str, assets: impl Iterator<Ite
     );
 }
 
-fn project_assets() -> impl Iterator<Item = AssetInfo> {
+pub(super) fn project_assets() -> impl Iterator<Item = AssetInfo> {
     [
         (STAGE, "stage", "Stage", "Mesh"),
         (OPTICS, "optics", "Optics", "Material"),
@@ -941,18 +995,9 @@ fn list(items: impl IntoIterator<Item = UiValue>) -> UiValue {
     UiValue::List(items.into_iter().collect())
 }
 
-pub(super) fn register_history(ui: &mut HostedSurface) {
-    for command in [UNDO, REDO] {
-        let action = ui.store.action_interner_mut().intern(command.name);
-        ui.tree
-            .commands_mut()
-            .register(CommandDescriptor::new(action, command.label));
-    }
-}
-
 pub(super) struct Preview {
     document: fret_inspector::DocumentId,
-    catalog_revision: u64,
+    catalog_revision: (u64, u64),
     pub mount: MountedBlueprint,
     skin: MountedBlueprint,
     inspector: InspectorController,
@@ -973,12 +1018,12 @@ impl Preview {
     pub fn new(
         blueprint: UiBlueprint,
         skin: UiBlueprint,
-        catalog: &AssetCatalog,
+        catalog: &Catalog,
         document: &Document,
         text: &mut TextLayoutCache,
     ) -> Result<(Self, Box<HostedSurface>)> {
         let (mut ui, mount) = mount_surface(blueprint, "EditorPreview", DataStore::new(), text)?;
-        register_history(&mut ui);
+        super::palette::install_shortcuts(&mut ui, []);
         let fields = find(&ui, "preview_fields")?;
         let module = compile_skin(skin)?;
         let skin = module.mount(
@@ -1054,7 +1099,7 @@ impl Preview {
             reference: SmolStr::default(),
             query: SmolStr::default(),
             revision: 0,
-            catalog_revision: catalog.revision(),
+            catalog_revision: catalog.stamp(),
         };
         preview.refresh_reference(&mut ui, catalog, document)?;
         ui.layout(super::screen([432, 400]), text)?;
@@ -1069,7 +1114,7 @@ impl Preview {
     pub fn route_input(
         &mut self,
         ui: &mut HostedSurface,
-        catalog: &AssetCatalog,
+        catalog: &Catalog,
         event: &InputEvent,
     ) -> Result<bool> {
         if !ui.tree.layers().contains(self.panel)
@@ -1094,7 +1139,7 @@ impl Preview {
     pub fn settle_input(
         &mut self,
         ui: &mut HostedSurface,
-        catalog: &AssetCatalog,
+        catalog: &Catalog,
         response: &mut InputResponse,
     ) -> Result<()> {
         for attempt in ui
@@ -1126,7 +1171,7 @@ impl Preview {
     pub fn semantic(
         &mut self,
         ui: &mut HostedSurface,
-        catalog: &AssetCatalog,
+        catalog: &Catalog,
         request: SemanticActionRequest,
     ) -> bool {
         ui.tree.layers().contains(self.panel)
@@ -1143,11 +1188,12 @@ impl Preview {
     pub fn prepare(
         &mut self,
         ui: &mut HostedSurface,
-        catalog: &AssetCatalog,
+        catalog: &Catalog,
         document: &Document,
     ) -> Result<()> {
         if self.document != document.targets.document {
             self.close_picker(ui);
+            self.feedback(ui, "");
             self.inspector
                 .set_selection(document.targets.document, [PREVIEW_OBJECT]);
             self.refresh_reference(ui, catalog, document)?;
@@ -1169,7 +1215,7 @@ impl Preview {
             self.browser_row_height = browser_row_height;
             self.refresh_assets(ui, catalog)?;
         }
-        if self.catalog_revision != catalog.revision()
+        if self.catalog_revision != catalog.stamp()
             || self.revision != document.targets.preview.mesh_revision
         {
             self.refresh_reference(ui, catalog, document)?;
@@ -1188,7 +1234,7 @@ impl Preview {
     pub fn actions(
         &mut self,
         ui: &mut HostedSurface,
-        catalog: &AssetCatalog,
+        catalog: &Catalog,
         document: &mut Document,
         actions: Vec<PublishedAction>,
     ) -> Result<bool> {
@@ -1310,7 +1356,7 @@ impl Preview {
         let _ = ui.store.set(self.open, false.into());
     }
 
-    fn feedback(&self, ui: &mut HostedSurface, message: &str) {
+    pub(super) fn feedback(&self, ui: &mut HostedSurface, message: &str) {
         let _ = self.skin.set_local(
             &mut ui.store,
             self.skin.root_instance(),
@@ -1322,7 +1368,7 @@ impl Preview {
     fn refresh_reference(
         &mut self,
         ui: &mut HostedSurface,
-        catalog: &AssetCatalog,
+        catalog: &Catalog,
         document: &Document,
     ) -> Result<()> {
         let preview = &document.targets.preview;
@@ -1337,11 +1383,11 @@ impl Preview {
         };
         set_label(&mut ui.store, "editor.preview_status", status);
         self.refresh_assets(ui, catalog)?;
-        self.catalog_revision = catalog.revision();
+        self.catalog_revision = catalog.stamp();
         Ok(())
     }
 
-    fn refresh_assets(&mut self, ui: &mut HostedSurface, catalog: &AssetCatalog) -> Result<()> {
+    fn refresh_assets(&mut self, ui: &mut HostedSurface, catalog: &Catalog) -> Result<()> {
         self.picker.refresh(
             &mut ui.tree,
             &mut ui.store,

@@ -121,11 +121,14 @@ pub(super) struct DockWorkspace {
     pub dock: Dockspace,
     pub slots: PanelSlots,
     pub keys: ItemKeyMap,
+    app_version: Option<u32>,
+    reserved: std::collections::BTreeMap<ExternalKey, PaneId>,
 }
 
 impl DockWorkspace {
     pub fn open(snapshot: Option<&[u8]>, registry: &PanelRegistry) -> Result<Self> {
         let limits = PanelArchiveLimits::default();
+        let mut app_version = None;
         let archive = match snapshot {
             Some(bytes) if bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'[') => {
                 let mut decoder = serde_json::Deserializer::from_slice(bytes);
@@ -137,12 +140,17 @@ impl DockWorkspace {
                 // Bare host layouts predate panel descriptors. Preserve the legacy
                 // treatment of unbound names only during this one-time import.
                 let mut keys = ItemKeyMap::new();
-                let (layout, _) = DockDocument::from_json_slice(bytes)?.into_layout_with_policy(
+                let saved = DockDocument::from_json_slice(bytes)?;
+                app_version = saved.app_version;
+                let (layout, _) = saved.into_layout_with_policy(
                     &mut keys,
                     dockspace::UnknownKeyPolicy::Prune,
                     |key| {
                         panel_id(key.as_str()).is_some()
-                            || matches!(key.as_str(), ACTIVE | PINNED)
+                            || matches!(
+                                key.as_str(),
+                                ACTIVE | PINNED | super::plugins::asset_dependencies::KEY
+                            )
                             || registry
                                 .plugins
                                 .values()
@@ -156,6 +164,12 @@ impl DockWorkspace {
                 let mut keys = ItemKeyMap::new();
                 let mut tabs = PANES.map(|(_, key, _)| keys.ensure_item(key)).to_vec();
                 tabs.extend([PINNED, ACTIVE].map(|key| keys.ensure_item(key)));
+                if !registry
+                    .plugins
+                    .contains_key(super::plugins::asset_dependencies::KIND)
+                {
+                    tabs.push(keys.ensure_item(super::plugins::asset_dependencies::KEY));
+                }
                 tabs.extend(
                     registry
                         .plugins
@@ -174,8 +188,9 @@ impl DockWorkspace {
             }
         };
         let mut keys = ItemKeyMap::new();
+        let app_version = app_version.or(archive.layout().app_version);
         archive.layout().clone().into_layout(&mut keys, |_| true)?;
-        let (dock, slots) =
+        let (dock, mut slots) =
             PanelDocument::import(archive, limits)?.restore(dock_policy(), |kind| {
                 panel_id(kind).is_some()
                     || kind == "Inspector"
@@ -184,7 +199,44 @@ impl DockWorkspace {
         if slots.item(&ExternalKey::from("scene")).is_none() {
             return Err("Scene must remain open".into());
         }
-        Ok(Self { dock, slots, keys })
+        slots.set_app_version(app_version);
+        for item in dock.all_items() {
+            let key = keys.key_of(item).ok_or("Missing panel key")?;
+            let state = slots.state(item).ok_or("Missing panel state")?;
+            if state.state_version() == 0
+                && state.kind() == key.as_str()
+                && state.opaque_state().is_empty()
+            {
+                let canonical = match key.as_str() {
+                    ACTIVE | PINNED => Some("Inspector"),
+                    super::plugins::asset_dependencies::KEY => {
+                        Some(super::plugins::asset_dependencies::KIND)
+                    }
+                    name => registry
+                        .plugins
+                        .values()
+                        .find(|p| p.key == name)
+                        .map(|p| p.kind),
+                };
+                if let Some(kind) = canonical {
+                    slots.register(item, key.clone(), PanelState::new(kind, 0, vec![])?)?;
+                }
+            }
+            if panel_id(key.as_str()).is_none()
+                && slots
+                    .state(item)
+                    .is_some_and(|s| !registry.supports(key, s))
+            {
+                slots.disable(item);
+            }
+        }
+        Ok(Self {
+            dock,
+            slots,
+            keys,
+            app_version,
+            reserved: Default::default(),
+        })
     }
 
     fn from_layout(
@@ -200,9 +252,11 @@ impl DockWorkspace {
                 registry.instances[&id].save()?
             } else if matches!(name, ACTIVE | PINNED) {
                 PanelState::new("Inspector", 1, vec![])?
+            } else if name == super::plugins::asset_dependencies::KEY {
+                PanelState::new(super::plugins::asset_dependencies::KIND, 0, vec![])?
             } else if let Some(plugin) = registry.plugins.values().find(|plugin| plugin.key == name)
             {
-                (plugin.factory)(None)?.save()?
+                PanelState::new(plugin.kind, 0, vec![])?
             } else {
                 PanelState::new(name, 0, vec![])?
             };
@@ -216,6 +270,10 @@ impl DockWorkspace {
     pub fn save_committed(&self, json: &[u8], registry: &PanelRegistry) -> Result<Vec<u8>> {
         let (dock, keys) = read_document(json)?;
         let mut slots = PanelSlots::with_limits(PanelArchiveLimits::default());
+        slots.set_app_version(
+            self.app_version
+                .or(DockDocument::from_json_slice(json)?.app_version),
+        );
         for item in dock.all_items() {
             let key = keys.key_of(item).ok_or("Missing saved panel key")?;
             let state = if let Some(id) = registry.id(key.as_str()) {
@@ -236,87 +294,124 @@ impl DockWorkspace {
         scene: &mut HostedSurface,
         text: &mut TextLayoutCache,
     ) -> Result<Vec<(PaneId, Box<HostedSurface>)>> {
-        let mut pending = std::collections::HashSet::new();
-        for plugin in workspace.panels.plugins.values() {
-            if let Some(id) = workspace.panels.id(plugin.key)
-                && matches!(
-                    workspace.panels.instances[&id].content,
-                    super::panels::Content::Plugin(_)
-                )
-            {
-                continue;
-            }
-            for command in &plugin.commands {
-                if !pending.insert(command.id)
-                    || scene
-                        .store
-                        .action_interner()
-                        .lookup(command.id)
-                        .is_some_and(|id| scene.tree.commands().get(id).is_some())
-                {
-                    return Err("Duplicate workbench command".into());
-                }
-            }
-        }
-        let mut surfaces = Vec::new();
+        use super::panels::Content;
+        let mut staged = Vec::new();
+        let mut next = workspace.panels.next_id;
+        let mut names = std::collections::HashSet::new();
         for item in self.dock.all_items() {
             let key = self.keys.key_of(item).ok_or("Missing panel key")?;
             if panel_id(key.as_str()).is_some() {
                 continue;
             }
             let state = self.slots.state(item).ok_or("Missing panel state")?;
-            let kind = state.kind().to_owned();
-            let enabled =
-                kind == "Inspector" || workspace.panels.plugins.contains_key(kind.as_str());
-            if let Some(id) = workspace.panels.id(key.as_str())
-                && !(enabled
-                    && matches!(
+            let existing = workspace.panels.id(key.as_str());
+            let enabled = workspace.panels.supports(key, state);
+            if let Some(id) = existing
+                && (!enabled
+                    || !matches!(
                         workspace.panels.instances[&id].content,
-                        super::panels::Content::Placeholder(_)
+                        Content::Placeholder(_)
                     ))
             {
                 continue;
             }
-            let state = if enabled {
-                self.slots
-                    .reclaim(item, &kind)
-                    .ok_or("Panel already claimed")?
-            } else {
-                self.slots.state(item).ok_or("Missing placeholder")?
-            };
-            let mounted = workspace.panels.mount(
+            let id = existing
+                .or_else(|| self.reserved.get(key).copied())
+                .unwrap_or_else(|| {
+                    let id = PaneId(next);
+                    next += 1;
+                    id
+                });
+            let (mut instance, mut ui) = workspace.panels.build(
                 key.clone(),
                 state,
                 &workspace.panel_sources,
                 &workspace.document,
                 text,
-            );
-            let (id, mut ui) = match mounted {
-                Ok(pair) => pair,
-                Err(error) => {
-                    self.slots.disable(item);
+            )?;
+            instance.prepare(&mut ui, &workspace.document, &workspace.studio.catalog)?;
+            if instance.plugin_kind.is_some() {
+                ui.flush_with_mount_deltas(text, [&mut instance.mount], |_, _, _, _| {})?;
+            }
+            let mut descriptors = Vec::new();
+            if let Some(kind) = instance.plugin_kind {
+                let plugin = &workspace.panels.plugins[kind];
+                let mut bindings = Vec::new();
+                for command in &plugin.commands {
+                    let name = if key.as_str() == plugin.key {
+                        command.id.to_owned()
+                    } else {
+                        format!("workbench.{}.{}", id.0, command.id)
+                    };
+                    if !names.insert(name.clone())
+                        || scene
+                            .store
+                            .action_interner()
+                            .lookup(&name)
+                            .is_some_and(|a| scene.tree.commands().get(a).is_some())
+                    {
+                        return Err("Duplicate workbench command".into());
+                    }
+                    let action = ui.store.action_interner_mut().intern(command.id);
+                    let focus = workspace.studio.commands.focus_reader();
+                    let available = command.available;
+                    ui.tree.commands_mut().register(
+                        fret_core::CommandDescriptor::new(action, command.label).with_availability(
+                            move |_, _, _| available(focus.read().unwrap().clone(), id),
+                        ),
+                    );
+                    if let Some(chord) = &command.shortcut {
+                        bindings.push(fret_core::KeyBinding::new(chord.clone(), action));
+                    }
+                    descriptors.push((name, command));
+                }
+                super::palette::install_shortcuts(&mut ui, bindings);
+            }
+            staged.push((item, id, instance, ui, descriptors));
+        }
+        // Publish and validate the entire batch first. No slot, ID or placeholder changes
+        // until every factory and descriptor has succeeded.
+        let mut installed = Vec::new();
+        for (_, id, _, _, descriptors) in &staged {
+            installed.push(*id);
+            for (name, command) in descriptors {
+                if let Err(error) = workspace
+                    .studio
+                    .commands
+                    .register_panel(scene, *id, command, name)
+                {
+                    for id in installed {
+                        workspace.studio.commands.unregister(scene, id);
+                    }
                     return Err(error);
                 }
-            };
-            if let Some(plugin) = workspace.panels.plugins.get(kind.as_str()) {
-                for command in &plugin.commands {
-                    let action = ui.store.action_interner_mut().intern(command.id);
-                    ui.tree
-                        .commands_mut()
-                        .register(fret_core::CommandDescriptor::new(action, command.label));
-                    if let Some(chord) = &command.shortcut {
-                        ui.tree
-                            .keymap_mut()
-                            .bind(fret_core::KeyBinding::new(chord.clone(), action));
-                    }
-                    workspace
-                        .studio
-                        .commands
-                        .register_panel(scene, id, command)?;
-                }
             }
-            let instance = workspace.panels.instances.get_mut(&id).unwrap();
-            instance.prepare(&mut ui, &workspace.document, &workspace.studio.catalog)?;
+        }
+        let mut claimed = Vec::new();
+        for (item, _, instance, _, _) in &staged {
+            if matches!(instance.content, Content::Placeholder(_)) {
+                continue;
+            }
+            let kind = instance.plugin_kind.unwrap_or("Inspector");
+            if self.slots.reclaim(*item, kind).is_none() {
+                for item in claimed {
+                    self.slots.disable(item);
+                }
+                for id in installed {
+                    workspace.studio.commands.unregister(scene, id);
+                }
+                return Err("Panel already claimed".into());
+            }
+            claimed.push(*item);
+        }
+        workspace.panels.next_id = next;
+        let mut surfaces = Vec::new();
+        for (item, id, instance, ui, _) in staged {
+            if matches!(instance.content, Content::Placeholder(_)) {
+                self.slots.disable(item);
+            }
+            self.reserved.remove(&instance.key);
+            workspace.panels.instances.insert(id, instance);
             surfaces.push((id, ui));
         }
         Ok(surfaces)
@@ -348,20 +443,55 @@ impl DockWorkspace {
         scene: &mut HostedSurface,
         kind: &str,
     ) -> Result<()> {
-        let Some(plugin) = workspace.panels.plugins.get(kind) else {
-            return Ok(());
-        };
-        if let Some(item) = self.slots.item(&ExternalKey::from(plugin.key)) {
-            if let Some(id) = workspace.panels.id(plugin.key) {
-                let panel = &workspace.panels.instances[&id];
-                self.slots
-                    .register(item, panel.key.clone(), panel.save()?)?;
-                workspace.studio.commands.unregister(scene, id);
-                workspace.panels.instances.remove(&id);
+        let mut saved = Vec::new();
+        for (&id, panel) in &workspace.panels.instances {
+            if panel.plugin_kind == Some(kind) {
+                let item = self.slots.item(&panel.key).ok_or("Unknown plugin slot")?;
+                saved.push((id, item, panel.key.clone(), panel.save()?));
             }
+        }
+        for (id, item, key, state) in saved {
+            self.slots.register(item, key.clone(), state)?;
             self.slots.disable(item);
+            self.reserved.insert(key, id);
+            workspace.retire_focus(id);
+            workspace.studio.commands.unregister(scene, id);
+            workspace.panels.instances.remove(&id);
         }
         workspace.panels.plugins.remove(kind);
+        Ok(())
+    }
+
+    pub fn toggle(
+        &mut self,
+        workspace: &mut Workspace,
+        scene: &mut HostedSurface,
+        text: &mut TextLayoutCache,
+        commands: &mut Vec<super::HostCommand>,
+    ) -> Result<()> {
+        use super::plugins::asset_dependencies::KIND;
+        let enabling = !workspace.panels.plugins.contains_key(KIND);
+        if enabling {
+            super::plugins::register(&mut workspace.panels)?;
+        } else {
+            self.disable(workspace, scene, KIND)?;
+        }
+        let surfaces = match self.mount(workspace, scene, text) {
+            Ok(surfaces) => surfaces,
+            Err(error) => {
+                if enabling {
+                    workspace.panels.plugins.remove(KIND);
+                }
+                return Err(error);
+            }
+        };
+        for (id, ui) in surfaces {
+            // Dock bindings retain the same SurfaceId. Swap in the host-owned slot
+            // before its next frame or input, even if the tab is currently hidden.
+            workspace.replacements.insert(id, ui);
+            commands.push(super::HostCommand::Redraw(id));
+        }
+        commands.push(super::HostCommand::Redraw(super::SCENE));
         Ok(())
     }
 

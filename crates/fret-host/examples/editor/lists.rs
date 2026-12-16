@@ -25,7 +25,18 @@ use fret_inspector::TargetId;
 
 const INDENT: f32 = 12.0;
 const DROP_ACTION: &str = "editor.outliner_drop";
+#[derive(Clone, Copy, Default, Debug)]
+pub(super) struct Work {
+    pub reset_count: usize,
+    pub delta_commit_count: usize,
+    pub projected_rows: usize,
+    pub slot_validations: usize,
+}
+
 pub(super) struct Hierarchy {
+    module: Arc<CompiledModule>,
+    restore_scroll: Option<[f32; 2]>,
+    pub work: Work,
     pub mount: MountedBlueprint,
     pub outline: NodeId,
     pub panel: NodeId,
@@ -100,6 +111,9 @@ impl Hierarchy {
             control,
             base,
             document: None,
+            module,
+            work: Work::default(),
+            restore_scroll: document.outliner_scroll,
             last_delta: TreeDeltaStats::default(),
             expansion: Vec::new(),
             capabilities: ui.tree.intern_state_attr_channel("outliner-capabilities"),
@@ -112,11 +126,8 @@ impl Hierarchy {
         };
         ui.tree.set_control_hidden(sticky, true);
         hierarchy.sync_document(ui, document)?;
-        let selection = document.targets.roots.first().map(|&id| (id as u64).into());
-        let _ = ui.store.set(
-            selection_path,
-            UiValue::List(selection.into_iter().collect()),
-        );
+        let selection = document.selection.iter().map(|id| id.0.into()).collect();
+        let _ = ui.store.set(selection_path, UiValue::List(selection));
         hierarchy.flush(&mut ui.tree, &mut ui.store)?;
         Ok(hierarchy)
     }
@@ -139,7 +150,7 @@ impl Hierarchy {
     pub fn sync_document(&mut self, ui: &mut HostedSurface, document: &mut Document) -> Result<()> {
         let targets = &document.targets;
         if self.document != Some(targets.document) {
-            self.expansion.clear();
+            self.expansion = std::mem::take(&mut document.expansion);
             self.reset_rows(ui, document)?;
             self.document = Some(targets.document);
         } else if document.changes.is_empty() {
@@ -173,6 +184,9 @@ impl Hierarchy {
                     .collect();
                 self.base.commit_tree_deltas(tree, store, control, batch)
             }?;
+            self.work.delta_commit_count += 1;
+            self.work.slot_validations += self.last_delta.slot_validations();
+            self.work.projected_rows += self.last_delta.projected();
         }
         let removed = document
             .changes
@@ -237,6 +251,8 @@ impl Hierarchy {
 
     fn reset_rows(&mut self, ui: &mut HostedSurface, document: &Document) -> Result<()> {
         let targets = &document.targets;
+        self.work.reset_count += 1;
+        self.last_delta = TreeDeltaStats::default();
         self.expansion.resize(targets.objects.len(), None);
         let mut rows = Vec::with_capacity(targets.objects.len());
         let mut pending: Vec<_> = targets.roots.iter().rev().copied().collect();
@@ -254,6 +270,7 @@ impl Hierarchy {
             rows.push(row);
             pending.extend(object.children.iter().rev().copied());
         }
+        self.work.projected_rows += rows.len();
         self.base
             .set_tree_view_rows_by_key(&mut ui.tree, &mut ui.store, self.control, rows)?;
         let _ = self
@@ -263,20 +280,37 @@ impl Hierarchy {
         Ok(())
     }
 
+    pub fn leave_document(&mut self, ui: &mut HostedSurface, document: &mut Document) {
+        document.outliner_scroll = Some(ui.tree.scroll_offset(self.panel));
+        for (id, object) in document.targets.objects.iter().enumerate() {
+            if !object.children.is_empty()
+                && let Some(row) = self.view().row(&RowKey::Uint(id as u64).focus_key())
+            {
+                self.expansion[id] = Some(row.expanded);
+            }
+        }
+        document.expansion = std::mem::take(&mut self.expansion);
+        self.pending_keyboard_follow = None;
+        self.input = None;
+        // Retire rename, drag leases and row occupants together. Identical RowKeys in
+        // the next document must never inherit an old controller or action source.
+        ui.tree.cancel_gestures_for_node(self.outline, true);
+        self.base
+            .unmount(&mut ui.tree, &mut ui.store, &mut self.mount);
+    }
+
     pub fn select_document(
         &mut self,
         ui: &mut HostedSurface,
         document: &mut Document,
     ) -> Result<()> {
-        let _ = ui.store.set(self.query, "".into());
-        self.set_query(ui, self.query)?;
-        self.sync_document(ui, document)?;
-        let selection = document.targets.roots.first().map(|&id| (id as u64).into());
-        let _ = ui.store.set(
-            self.selection_path,
-            UiValue::List(selection.into_iter().collect()),
-        );
-        self.flush(&mut ui.tree, &mut ui.store)?;
+        let parent = super::find(ui, "outliner_mount")?;
+        let mut next = Self::mount(ui, parent, self.module.clone(), document)?;
+        next.work.reset_count += self.work.reset_count;
+        next.work.delta_commit_count += self.work.delta_commit_count;
+        next.work.slot_validations += self.work.slot_validations;
+        next.work.projected_rows += self.work.projected_rows;
+        *self = next;
         Ok(())
     }
 
@@ -304,6 +338,11 @@ impl Hierarchy {
     }
 
     fn sync(&mut self, ui: &mut HostedSurface) -> Result<()> {
+        if ui.tree.scroll_limit(self.panel)[1] > 0.
+            && let Some(offset) = self.restore_scroll.take()
+        {
+            let _ = ui.tree.set_scroll_offset(self.panel, offset);
+        }
         let geometry = (
             ui.tree.scroll_viewport_rect(self.panel),
             ui.tree.scroll_offset(self.panel),
@@ -541,46 +580,6 @@ impl Hierarchy {
         action: &UiAction,
         document: &mut Document,
     ) -> Result<bool> {
-        // Core publishes the validated row drop before the independent controller
-        // sees PointerUp. Multi-row handles are private arena slots.
-        if let UiAction::DragDrop {
-            source: Some(source),
-            target,
-            surface,
-            payload,
-            zone,
-            ..
-        } = action
-            && *surface == ui.surface_origin()
-            && payload.kind.0 == 1_179_796_820 // EditorOutliner drag_kind
-            && let Some(from) = self.view().row_typed_key(*source).and_then(object_index)
-            && let Some(to) = self.view().row_typed_key(*target).and_then(object_index)
-        {
-            let zone = match zone {
-                fret_core::input::DropZone::Before => Destination::Before,
-                fret_core::input::DropZone::After => Destination::After,
-                fret_core::input::DropZone::Inside => Destination::Inside,
-            };
-            if payload.handles.len() == 1 && payload.handles[0] == ui.tree.semantics_id(*source) {
-                return document.reparent(&[from], to, zone);
-            }
-            // Arena indices are private and recycled after a delta. The accepted
-            // selection supplies the stable keys for a validated multi-row drop.
-            if payload.handles.len() > 1
-                && let Some(selected) = self
-                    .base
-                    .state(self.control)
-                    .and_then(|state| state.accepted_value().as_list())
-                && let Some(ids) = selected
-                    .iter()
-                    .map(|key| usize::try_from(key.as_u64()?).ok())
-                    .collect::<Option<Vec<_>>>()
-                && ids.contains(&from)
-            {
-                return document.reparent(&ids, to, zone);
-            }
-            return Ok(false);
-        }
         let UiAction::Trigger {
             source,
             action,

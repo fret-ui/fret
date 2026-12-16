@@ -233,6 +233,12 @@ impl HistoryDirection {
 }
 
 struct Workspace {
+    pending_redraws: Vec<HostCommand>,
+    pending_palette: Option<CommandContext>,
+    origin: Option<CommandContext>,
+    toggle_requested: bool,
+    retired: Vec<SurfaceId>,
+    replacements: std::collections::BTreeMap<SurfaceId, Box<HostedSurface>>,
     panels: panels::PanelRegistry,
     panel_sources: Box<panels::PanelSources>,
     mount: MountedBlueprint,
@@ -240,7 +246,8 @@ struct Workspace {
     inspector: WorkbenchInspector,
     document: model::DocumentStore,
     selected: Vec<TargetId>,
-    palette_revision: u64,
+    chrome_revision: (u64, u64, u64),
+    pending_inspect: bool,
     active: usize,
     pending_rename: Option<RowKey>,
     close_decision: Option<CloseDecision>,
@@ -316,6 +323,12 @@ impl Workspace {
         primary.layout(screen(SIZE), text)?;
         let scene_revision = document.revision;
         let workspace = Box::new(Self {
+            pending_redraws: Vec::new(),
+            pending_palette: None,
+            origin: None,
+            toggle_requested: false,
+            retired: Vec::new(),
+            replacements: Default::default(),
             panels: panels::PanelRegistry::default(),
             panel_sources,
             mount,
@@ -323,7 +336,8 @@ impl Workspace {
             inspector,
             document: model::DocumentStore::new(document),
             selected,
-            palette_revision: scene_revision,
+            chrome_revision: (0, 0, 0),
+            pending_inspect: false,
             active: active.unwrap_or_default(),
             pending_rename: None,
             close_decision: None,
@@ -359,6 +373,17 @@ impl Workspace {
                 ui.tree.queued_authored_input().0.len(),
                 ui.tree.pending_actions().len(),
             );
+            // The host has drained the native queue. Restore the validated drop for
+            // TreeView to translate its captured drag keys into the authored event.
+            if matches!(event, InputEvent::PointerUp { .. })
+                && let Some(index) = published.iter().position(|item| {
+                    item.is_deliverable_in(&ui.tree)
+                        && matches!(&item.action,
+                        UiAction::DragDrop { payload, .. } if payload.kind.0 == 1_179_796_820)
+                })
+            {
+                ui.tree.emit_action(published.remove(index).action);
+            }
             self.hierarchy.input(ui, event, response, &self.document);
             // The independent TreeView routes after native dispatch. Settle its authored
             // intents here, before another surface can observe or replay the document.
@@ -384,7 +409,11 @@ impl Workspace {
             self.diagnostics.record_action(&ui.store, &item.action);
         }
         self.scene_dirty |= self.inspector.apply_color_events(ui, &mut self.document)?;
+        let batch_document = self.document.targets.document;
         for item in published {
+            if batch_document != self.document.targets.document {
+                break;
+            }
             let (changed, action) = self.inspector.apply_action(ui, &mut self.document, item)?;
             self.scene_dirty |= changed;
             if let Some(action) = action {
@@ -422,18 +451,27 @@ impl Workspace {
         clipboard: &mut ClipboardService,
         commands: &mut Vec<HostCommand>,
     ) -> Result<()> {
-        if let UiAction::Trigger { action: id, .. } = &action
+        if let UiAction::Trigger {
+            action: id, seat, ..
+        } = &action
             && let Some(execution) = self.studio.commands.execution(*id)
         {
+            let context = self.studio.commands.context();
+            if context.seat != *seat
+                || !self.valid_context(&context)
+                || self
+                    .origin
+                    .as_ref()
+                    .is_some_and(|origin| !self.valid_context(origin) || *origin != context)
+            {
+                return Ok(());
+            }
             return match execution {
                 palette::Execution::Core(callback) => {
                     callback(self, ui, action, clipboard, commands)
                 }
-                palette::Execution::Plugin(surface, callback) => {
-                    if let Some(panel) = self.panels.instances.get_mut(&surface) {
-                        panel.run(callback);
-                        commands.push(HostCommand::Redraw(surface));
-                    }
+                palette::Execution::Plugin(surface, name) => {
+                    self.run_plugin(surface, name, commands);
                     Ok(())
                 }
             };
@@ -459,13 +497,64 @@ impl Workspace {
         _: &mut ClipboardService,
         commands: &mut Vec<HostCommand>,
     ) -> Result<()> {
-        let next = if self.document.targets.document == model::DOCUMENT {
-            fret_inspector::DocumentId(2)
-        } else {
-            model::DOCUMENT
+        let Some(next) = self.document.other() else {
+            return Ok(());
         };
         self.activate(ui, next)?;
         commands.push(HostCommand::Redraw(PREVIEW));
+        Ok(())
+    }
+
+    fn toggle_plugin(
+        &mut self,
+        _: &mut HostedSurface,
+        _: UiAction,
+        _: &mut ClipboardService,
+        _: &mut Vec<HostCommand>,
+    ) -> Result<()> {
+        self.toggle_requested = true;
+        Ok(())
+    }
+
+    fn close_document(
+        &mut self,
+        ui: &mut HostedSurface,
+        _: UiAction,
+        _: &mut ClipboardService,
+        commands: &mut Vec<HostCommand>,
+    ) -> Result<()> {
+        let id = self.studio.commands.context().document;
+        if self
+            .document
+            .get(id)
+            .is_none_or(|doc| doc.history.is_dirty())
+        {
+            set_label(
+                &mut ui.store,
+                "editor.status",
+                "Save changes before closing",
+            );
+            return Ok(());
+        }
+        if id == self.document.targets.document {
+            let Some(next) = self.document.other() else {
+                return Ok(());
+            };
+            self.activate(ui, next)?;
+        }
+        if self.document.close_document(id) {
+            self.focus(Focus::Scene);
+            self.studio.commands.invalidate();
+            self.pending_palette = None;
+            commands.extend(
+                self.panels
+                    .instances
+                    .keys()
+                    .copied()
+                    .chain([SCENE, PREVIEW])
+                    .map(HostCommand::Redraw),
+            );
+        }
         Ok(())
     }
 
@@ -473,25 +562,17 @@ impl Workspace {
         if id == self.document.targets.document {
             return Ok(());
         }
+        if self.document.get(id).is_none() {
+            return Err("Unknown document".into());
+        }
+        self.canvas.end_drag(&mut ui.tree, false);
         self.inspector.cancel_color(ui)?;
+        self.hierarchy.leave_document(ui, &mut self.document);
         self.document.activate(id)?;
         self.pending_rename = None;
         self.hierarchy.select_document(ui, &mut self.document)?;
-        self.selected = self
-            .document
-            .targets
-            .roots
-            .first()
-            .map(|&id| TargetId(id as u64))
-            .into_iter()
-            .collect();
-        self.active = self
-            .document
-            .targets
-            .roots
-            .first()
-            .copied()
-            .unwrap_or_default();
+        self.selected.clone_from(&self.document.selection);
+        self.active = self.selected.first().map_or(0, |id| id.0 as usize);
         self.inspector
             .set_selection(ui, &self.document, &self.selected)?;
         self.canvas = CanvasEditors::new(
@@ -501,7 +582,8 @@ impl Workspace {
         );
         self.scene_dirty = true;
         self.scene_revision = self.document.revision;
-        self.focus(self.studio.commands.context().focus);
+        let context = self.studio.commands.context();
+        self.set_focus(context.surface, context.focus, context.seat);
         self.update_history_label(ui);
         set_label(
             &mut ui.store,
@@ -513,19 +595,158 @@ impl Workspace {
     }
 
     fn focus(&mut self, focus: Focus) {
+        let surface = match focus {
+            Focus::Panel(id) => id,
+            Focus::Inspector(panels::DocumentBinding::Pinned(_)) => {
+                self.panels.id(panels::PINNED).unwrap_or(SCENE)
+            }
+            _ => SCENE,
+        };
+        self.set_focus(surface, focus, fret_core::SeatId::PRIMARY);
+    }
+
+    fn context_for(
+        &self,
+        surface: SurfaceId,
+        focus: Focus,
+        seat: fret_core::SeatId,
+    ) -> CommandContext {
         let active = self.document.targets.document;
-        let document = match focus {
-            Focus::Inspector(binding) => binding.resolve(active),
-            Focus::Panel(id) => self
+        let current = self.studio.commands.context();
+        let mut targets = if current.targets.is_empty() {
+            current.targets.clone()
+        } else {
+            Arc::default()
+        };
+        let mut document = active;
+        if let Focus::Inspector(binding) = focus {
+            document = binding.resolve(active);
+            let inspector = if surface == SCENE {
+                Some(&self.inspector)
+            } else {
+                self.panels
+                    .instances
+                    .get(&surface)
+                    .and_then(|p| match &p.content {
+                        panels::Content::Inspector(inspector)
+                            if p.binding == binding && p.status == panels::Status::Ready =>
+                        {
+                            Some(inspector.as_ref())
+                        }
+                        _ => None,
+                    })
+            };
+            if let Some((doc, inspector)) = self.document.get(document).zip(inspector) {
+                let refs = inspector.target_refs();
+                if refs
+                    .iter()
+                    .all(|r| r.document == document && doc.live(r.target))
+                {
+                    targets = if refs
+                        .iter()
+                        .map(|r| r.target)
+                        .eq(current.targets.iter().copied())
+                    {
+                        current.targets
+                    } else {
+                        refs.iter().map(|r| r.target).collect()
+                    };
+                }
+            }
+        }
+        CommandContext {
+            instance: self.panels.instances.get(&surface).map(|panel| panel.tree),
+            focus,
+            document,
+            targets,
+            surface,
+            seat,
+        }
+    }
+
+    fn retire_focus(&mut self, id: SurfaceId) {
+        self.replacements.remove(&id);
+        if self.studio.commands.context().surface == id {
+            self.focus(Focus::Scene);
+        }
+        if self
+            .pending_palette
+            .as_ref()
+            .is_some_and(|ctx| ctx.surface == id)
+        {
+            self.pending_palette = None;
+        }
+        self.studio.commands.invalidate();
+    }
+
+    fn flush_retired(&mut self, scene: &mut HostedSurface) {
+        for surface in self.retired.drain(..) {
+            self.studio.commands.unregister(scene, surface);
+        }
+    }
+
+    fn set_focus(&mut self, surface: SurfaceId, focus: Focus, seat: fret_core::SeatId) {
+        let ctx = self.context_for(surface, focus, seat);
+        self.studio.commands.focus(ctx);
+    }
+
+    fn valid_context(&self, ctx: &CommandContext) -> bool {
+        self.document.get(ctx.document).is_some()
+            && self.panels.route(ctx.surface).is_some()
+            && self
                 .panels
                 .instances
-                .get(&id)
-                .map_or(active, |panel| panel.binding.resolve(active)),
-            _ => active,
+                .get(&ctx.surface)
+                .is_none_or(|p| p.parked.is_none() && p.focus(ctx.surface) == ctx.focus)
+            && *ctx == self.context_for(ctx.surface, ctx.focus, ctx.seat)
+    }
+
+    fn scene_focus(&self, ui: &HostedSurface, target: Option<NodeId>) -> Focus {
+        let tree = &ui.tree;
+        let classify = |node| {
+            std::iter::successors(Some(node), |&n| tree.parent(n)).find_map(|n| {
+                if n == self.hierarchy.outline {
+                    Some(Focus::Outliner)
+                } else if n == self.viewport {
+                    Some(Focus::Viewport)
+                } else if tree.key(n) == Some("inspector_fields") {
+                    Some(Focus::Inspector(panels::DocumentBinding::FollowActive))
+                } else {
+                    None
+                }
+            })
         };
-        self.studio
-            .commands
-            .focus(CommandContext { focus, document });
+        target
+            .and_then(|node| {
+                classify(node).or_else(|| {
+                    std::iter::successors(tree.nearest_scope(node), |&scope| {
+                        tree.scope_record(scope)?.logical_parent
+                    })
+                    .filter_map(|scope| tree.scope_record(scope)?.logical_opener)
+                    .filter(|opener| opener.is_live_in(tree))
+                    .find_map(|opener| classify(opener.node))
+                })
+            })
+            .unwrap_or(Focus::Scene)
+    }
+
+    fn run_plugin(&mut self, surface: SurfaceId, name: &str, commands: &mut Vec<HostCommand>) {
+        let ctx = self.studio.commands.context();
+        if !self.valid_context(&ctx) {
+            return;
+        }
+        if let Some(panel) = self.panels.instances.get_mut(&surface)
+            && let Some(kind) = panel.plugin_kind
+            && let Some(cmd) = self
+                .panels
+                .plugins
+                .get(kind)
+                .and_then(|plugin| plugin.commands.iter().find(|cmd| cmd.id == name))
+            && (cmd.available)(ctx, surface) == fret_core::CommandAvailability::Enabled
+        {
+            panel.run(cmd.run);
+            commands.push(HostCommand::Redraw(surface));
+        }
     }
 
     fn scene_action(
@@ -548,6 +769,10 @@ impl Workspace {
         if self.hierarchy.apply_drop(ui, &action, &mut self.document)? {
             set_label(&mut ui.store, "editor.status", "Objects moved");
             return Ok(());
+        }
+        if matches!(&action, UiAction::Trigger{action,..} if ui.store.action_interner().resolve(*action)==Some(palette::OPEN))
+        {
+            self.origin = Some(self.studio.commands.context());
         }
         if palette::handle(ui, &action, &self.studio.commands) {
             return Ok(());
@@ -754,6 +979,9 @@ impl Workspace {
         if selection != self.selected {
             self.inspector
                 .set_selection(ui, &self.document, &selection)?;
+            self.document.selection.clone_from(&selection);
+            self.document.selection_revision += 1;
+            self.studio.commands.invalidate();
             self.selected = selection;
             set_label(
                 &mut ui.store,
@@ -815,29 +1043,36 @@ impl Workspace {
         if snap != self.camera.snap {
             self.camera.snap = snap;
             self.scene_dirty = true;
-            self.studio.refresh_menu_bar(ui, snap);
+            self.studio.commands.invalidate();
         }
     }
 
     fn update_history_label(&mut self, ui: &mut HostedSurface) {
-        let focused = self
-            .document
-            .get(self.studio.commands.context().document)
-            .unwrap_or(&self.document);
+        let ctx = self.studio.commands.context();
+        let focused = self.document.get(ctx.document).unwrap_or(&self.document);
+        // Menu, toolbar and palette use the same invalidation boundary. A pinned
+        // document can change history without advancing the Scene revision.
+        let revisions = (
+            self.studio.commands.revision,
+            self.document.revision,
+            focused.revision,
+        );
         let changed = self.studio.update_history_availability(focused);
-        if changed || self.palette_revision != self.document.revision || self.studio.commands.dirty
-        {
-            self.studio.commands.dirty = false;
-            self.palette_revision = self.document.revision;
+        if changed || self.chrome_revision != revisions {
+            if matches!(ctx.focus, Focus::Inspector(_)) && !self.valid_context(&ctx) {
+                let mut live = self.context_for(ctx.surface, ctx.focus, ctx.seat);
+                if self.origin.is_some() {
+                    live.targets = Default::default();
+                }
+                self.studio.commands.focus(live);
+            }
+            self.chrome_revision = (self.studio.commands.revision, revisions.1, revisions.2);
             if palette::panel(ui).is_some_and(|panel| palette::is_open(ui, panel)) {
                 palette::refresh(ui, &self.studio.commands);
             }
+            self.studio.refresh_menu_bar(ui, self.camera.snap);
+            self.studio.refresh_toolbar(ui);
         }
-        if !changed {
-            return;
-        }
-        self.studio.refresh_menu_bar(ui, self.camera.snap);
-        self.studio.refresh_toolbar(ui);
     }
 
     fn draw_scene(
@@ -1079,7 +1314,7 @@ impl Editor {
         set_label(&mut store, "editor.window_action", "Float Pane");
         let (mut console_ui, console_mount) =
             mount_surface(blueprint.clone(), "EditorConsole", store, text)?;
-        studio::register_history(&mut console_ui);
+        palette::install_shortcuts(&mut console_ui, []);
         let console = Console::new(
             &console_ui,
             &console_mount,
@@ -1175,6 +1410,9 @@ impl Editor {
 
     fn prepare_instance(&mut self, id: SurfaceId, ui: &mut HostedSurface) -> Result<()> {
         let workspace = &mut self.workspace;
+        if let Some(mut next) = workspace.replacements.remove(&id) {
+            std::mem::swap(ui, &mut next);
+        }
         if let Some(panel) = workspace.panels.instances.get_mut(&id) {
             panel.prepare(ui, &workspace.document, &workspace.studio.catalog)?;
         }
@@ -1193,10 +1431,36 @@ impl Editor {
             self.pending_close.is_some().into(),
         );
         self.workspace.sync_document(ui)?;
+        self.workspace.flush_retired(ui);
+        if std::mem::take(&mut self.workspace.pending_inspect) {
+            let ws = &mut self.workspace;
+            ws.diagnostics.toggle(
+                ui,
+                &mut [
+                    &mut ws.mount,
+                    &mut ws.hierarchy.mount,
+                    ws.inspector.skin_mount(),
+                ],
+            )?;
+        }
+        if let Some(ctx) = self.workspace.pending_palette.take()
+            && self.workspace.valid_context(&ctx)
+        {
+            self.workspace.origin = Some(ctx.clone());
+            self.workspace.studio.commands.focus(ctx);
+            self.workspace.update_history_label(ui);
+            palette::open_from_panel(ui, &self.workspace.studio.commands);
+        }
         self.workspace.studio.sync_catalog(&mut ui.store);
-        self.workspace
+        if self
+            .workspace
             .inspector
-            .publish_catalog(ui, &self.workspace.studio.catalog)?;
+            .needs_catalog(&self.workspace.studio.catalog)
+        {
+            self.workspace
+                .inspector
+                .publish_catalog(ui, &self.workspace.studio.catalog)?;
+        }
         self.workspace.update_snap(ui);
         self.workspace.update_history_label(ui);
         if ui.tree.bounds(ui.root).is_none_or(|bounds| {
@@ -1424,6 +1688,11 @@ impl HostApp for Editor {
         id: SurfaceId,
         runtime: &mut UiSurfaceRuntime<'_>,
     ) -> std::result::Result<(), BlueprintError> {
+        // A hidden tab can be laid out before the host hands its surface back
+        // for input or rendering. Never flush a replacement into the retired tree.
+        if self.workspace.replacements.contains_key(&id) {
+            return Ok(());
+        }
         set_label(runtime.frame.store, "editor.theme", self.theme);
         match self.workspace.panels.route(id) {
             Some(Route::Scene) => {
@@ -1602,8 +1871,38 @@ impl HostApp for Editor {
         device: InputDeviceId,
         event: &InputEvent,
     ) -> bool {
-        if self.workspace.panels.instances.contains_key(&id) {
+        if id == SCENE {
+            self.workspace.flush_retired(ui);
+        } else if self.workspace.panels.instances.contains_key(&id) {
             report(self.prepare_instance(id, ui));
+        }
+        if matches!(
+            event,
+            InputEvent::KeyDown { .. } | InputEvent::WindowFocus(true)
+        ) {
+            let seat = ui.tree.seat_for_input(event, device);
+            if id == SCENE {
+                if !self.workspace.studio.menu_open(ui)
+                    && !palette::panel(ui).is_some_and(|p| palette::is_open(ui, p))
+                    && self.workspace.pending_palette.is_none()
+                {
+                    self.workspace.origin = None;
+                    let focus = self
+                        .workspace
+                        .scene_focus(ui, ui.tree.focused_for_seat(seat));
+                    self.workspace.set_focus(id, focus, seat);
+                }
+            } else {
+                let focus = self
+                    .workspace
+                    .panels
+                    .instances
+                    .get(&id)
+                    .map_or(Focus::Panel(id), |panel| panel.focus(id));
+                self.workspace.set_focus(id, focus, seat);
+            }
+        }
+        if self.workspace.panels.instances.contains_key(&id) {
             if let Some(inspector) = self
                 .workspace
                 .panels
@@ -1681,7 +1980,8 @@ impl HostApp for Editor {
     ) -> bool {
         if let Some(panel) = self.workspace.panels.instances.get(&id) {
             let focus = panel.focus(id);
-            self.workspace.focus(focus);
+            self.workspace
+                .set_focus(id, focus, fret_core::SeatId::PRIMARY);
             report(self.prepare_instance(id, ui));
             return self
                 .workspace
@@ -1719,48 +2019,96 @@ impl HostApp for Editor {
         text: &mut TextLayoutCache,
     ) -> Vec<HostCommand> {
         let mut commands = Vec::new();
+        commands.append(&mut self.workspace.pending_redraws);
         let revision = (
             self.workspace.document.targets.document,
             self.workspace.document.revision,
+            self.workspace.document.selection_revision,
         );
-        let focus_event = matches!(
-            event,
-            Some(InputEvent::PointerDown { .. } | InputEvent::WindowFocus(true))
-        ) || matches!(event, Some(InputEvent::KeyDown { stroke, .. }) if !stroke.modifiers.shortcut());
-        if focus_event {
-            if id == SCENE {
-                if !palette::panel(ui).is_some_and(|panel| palette::is_open(ui, panel)) {
-                    let target = response.target.or_else(|| ui.tree.focused());
-                    let focus = std::iter::successors(target, |&node| ui.tree.parent(node))
-                        .find_map(|node| {
-                            if node == self.workspace.hierarchy.outline {
-                                Some(Focus::Outliner)
-                            } else if node == self.workspace.viewport {
-                                Some(Focus::Viewport)
-                            } else if ui.tree.key(node) == Some("inspector_fields") {
-                                Some(Focus::Inspector(panels::DocumentBinding::FollowActive))
-                            } else {
-                                None
-                            }
-                        });
-                    if let Some(focus) = focus {
-                        self.workspace.focus(focus);
-                    }
-                }
-            } else {
+        let seat = event.map_or(fret_core::SeatId::PRIMARY, |event| {
+            ui.tree.seat_for_input(event, response.pointer_device)
+        });
+        if id == SCENE {
+            if self.workspace.studio.menu_open(ui) {
+                self.workspace
+                    .origin
+                    .get_or_insert_with(|| self.workspace.studio.commands.context());
+            } else if !palette::panel(ui).is_some_and(|panel| palette::is_open(ui, panel))
+                && matches!(event, Some(InputEvent::PointerDown { .. }))
+            {
+                self.workspace.origin = None;
+                let focus = self.workspace.scene_focus(ui, response.target);
+                self.workspace.set_focus(id, focus, seat);
+            }
+        } else {
+            if matches!(
+                event,
+                Some(
+                    InputEvent::PointerDown { .. }
+                        | InputEvent::WindowFocus(true)
+                        | InputEvent::KeyDown { .. }
+                )
+            ) {
                 let focus = self
                     .workspace
                     .panels
                     .instances
                     .get(&id)
                     .map_or(Focus::Panel(id), |panel| panel.focus(id));
-                self.workspace.focus(focus);
+                self.workspace.set_focus(id, focus, seat);
+            }
+            for item in ui.published_actions() {
+                if !item.is_deliverable_in(&ui.tree) {
+                    continue;
+                }
+                let UiAction::Trigger { action, seat, .. } = &item.action else {
+                    continue;
+                };
+                let Some(name) = ui.store.action_interner().resolve(*action) else {
+                    continue;
+                };
+                let focus = self
+                    .workspace
+                    .panels
+                    .instances
+                    .get(&id)
+                    .map_or(Focus::Panel(id), |p| p.focus(id));
+                self.workspace.set_focus(id, focus, *seat);
+                match name {
+                    palette::OPEN => {
+                        self.workspace.pending_palette =
+                            Some(self.workspace.studio.commands.context());
+                        commands.extend([HostCommand::Show(SCENE), HostCommand::Redraw(SCENE)]);
+                    }
+                    "editor.visual_inspector" => {
+                        self.workspace.pending_inspect = true;
+                        commands.extend([HostCommand::Show(SCENE), HostCommand::Redraw(SCENE)]);
+                    }
+                    "editor.mark_saved" => {
+                        let ctx = self.workspace.studio.commands.context();
+                        if self.workspace.valid_context(&ctx)
+                            && let Some(doc) = self.workspace.document.get_mut(ctx.document)
+                            && let Some(ticket) = doc.history.begin_save()
+                        {
+                            doc.history.finish_save(ticket, true);
+                            commands.push(HostCommand::Redraw(SCENE));
+                        }
+                    }
+                    _ => self.workspace.run_plugin(id, name, &mut commands),
+                }
             }
         }
         match self.workspace.panels.route(id) {
             Some(Route::Scene) => {
-                commands = report(self.workspace.actions(ui, event, response, clipboard, text))
-                    .unwrap_or_default();
+                commands.extend(
+                    report(self.workspace.actions(ui, event, response, clipboard, text))
+                        .unwrap_or_default(),
+                );
+                if std::mem::take(&mut self.workspace.toggle_requested)
+                    && let Some(layout) = &mut self.layout
+                {
+                    report(layout.toggle(&mut self.workspace, ui, text, &mut commands));
+                }
                 if let Some(decision) = self.workspace.close_decision.take()
                     && let Some(plan) = self.pending_close.take()
                 {
@@ -1813,15 +2161,25 @@ impl HostApp for Editor {
                     .unwrap_or(false)
                 {
                     commands.extend([HostCommand::Redraw(id), HostCommand::Redraw(SCENE)]);
+                    let focus = panel.focus(id);
+                    workspace.set_focus(id, focus, seat);
                     report(self.prepare_instance(id, ui));
                 }
             }
             None => {}
         }
+        if matches!(self.workspace.panels.instances.get(&id), Some(panel) if panel.plugin_kind.is_some())
+            && commands
+                .iter()
+                .any(|cmd| matches!(cmd,HostCommand::Redraw(owner) if *owner == id))
+        {
+            report(self.prepare_instance(id, ui));
+        }
         if revision
             != (
                 self.workspace.document.targets.document,
                 self.workspace.document.revision,
+                self.workspace.document.selection_revision,
             )
         {
             commands.extend(
@@ -1834,7 +2192,7 @@ impl HostApp for Editor {
             );
         }
         if id != SCENE
-            && self.workspace.studio.commands.dirty
+            && self.workspace.chrome_revision.0 != self.workspace.studio.commands.revision
             && !commands
                 .iter()
                 .any(|cmd| matches!(cmd, HostCommand::Redraw(SCENE)))
@@ -1950,8 +2308,19 @@ impl HostApp for Editor {
     }
 
     fn on_surface_destroyed(&mut self, id: SurfaceId, ui: &mut HostedSurface) {
-        if let Some(panel) = self.workspace.panels.instances.get_mut(&id) {
-            if matches!(panel.content, panels::Content::Placeholder(_)) {
+        if id != SCENE {
+            self.workspace.retire_focus(id);
+        }
+        if self.workspace.panels.instances.contains_key(&id) {
+            let panel = self.workspace.panels.instances.get_mut(&id).unwrap();
+            if matches!(
+                panel.content,
+                panels::Content::Placeholder(_) | panels::Content::Plugin(_)
+            ) {
+                self.workspace.retired.push(id);
+                if let Some(proxy) = &self.proxy {
+                    let _ = proxy.send_event(HostEvent::Commands(vec![HostCommand::Redraw(SCENE)]));
+                }
                 if let Some(layout) = &mut self.layout {
                     report(layout.discard(&panel.key));
                 }
@@ -2418,7 +2787,7 @@ pub(super) fn run() -> Result<()> {
         return Err(USAGE.into());
     }
     if let Some(dir) = panel_dump {
-        return headless::capture_workbench(&dir);
+        return headless::capture_workbench(&dir, without_plugins);
     }
     if let Some(dir) = reel_dir {
         return headless::capture_reel(&dir);
@@ -2431,18 +2800,14 @@ pub(super) fn run() -> Result<()> {
     if let Some(path) = archive_path {
         editor.archive_path = path;
     }
-    plugins::register(&mut editor.workspace.panels)?;
+    if !without_plugins {
+        plugins::register(&mut editor.workspace.panels)?;
+    }
     let snapshot = workspace.map(std::fs::read).transpose()?;
     let mut layout = Box::new(docking::DockWorkspace::open(
         snapshot.as_deref(),
         &editor.workspace.panels,
     )?);
-    if without_plugins {
-        let kinds: Vec<_> = editor.workspace.panels.plugins.keys().copied().collect();
-        for kind in kinds {
-            layout.disable(&mut editor.workspace, &mut primary, kind)?;
-        }
-    }
     let panels = layout.mount(&mut editor.workspace, &mut primary, &mut text)?;
     let popup_fallback =
         (mode == Some(SmokeMode::Commands)).then(|| smoke_popup_content(&mut console.tree));

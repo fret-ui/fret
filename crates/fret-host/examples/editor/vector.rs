@@ -2,18 +2,18 @@ use super::{
     HistoryDirection,
     model::{Document, DocumentEdit},
 };
-use std::convert::Infallible;
+#[cfg(test)]
+use fret_canvas::EditTransaction;
 
 use fret_canvas::{
-    BezierCurve, CanvasCmd, CurveKeyId, EditTransaction, GradientInterpolation, GradientRamp,
-    GradientSnapshot, GradientStop, GradientStopId, Painter2D, Stroke, TangentMode, TangentSide,
-    ViewPanner,
+    BezierCurve, CanvasCmd, CurveKeyId, GradientInterpolation, GradientRamp, GradientStop,
+    GradientStopId, Painter2D, Stroke, TangentMode, TangentSide, ViewPanner,
 };
 use fret_core::input::CaptureRequest;
 use fret_core::{
     DirtyFlags, InputDeviceId, InputEvent, KeyCode, NavDirection, NodeId, NodeStyle, PointerButton,
     PointerId, UiTree,
-    behaviors::{EditHistory, Interaction},
+    behaviors::Interaction,
     input::{KeyStroke, PointerCapture, PointerLockCursor},
     paint::{PaintOverlay, PaintOverlayContext},
 };
@@ -24,7 +24,6 @@ use fret_render::{
 
 const INSET: f32 = 10.0;
 const HIT_RADIUS: f32 = 8.0;
-const MAX_EDITS: usize = 64;
 
 #[derive(Debug)]
 pub(super) struct CanvasEditors {
@@ -37,7 +36,7 @@ pub(super) struct CanvasEditors {
     stop_selection: Option<GradientStopId>,
     capture: Option<Capture>,
     curve_revision: u64,
-    gradient_history: EditHistory<EditTransaction<GradientSnapshot>>,
+    gradient_revision: u64,
     painter: Painter2D,
 }
 
@@ -90,16 +89,9 @@ impl CanvasEditors {
         let mut curve = BezierCurve::new(0.0..=1.0, 0.0..=1.0).expect("valid curve ranges");
         curve.restore(&document.curve.snapshot());
         let middle = curve.keys()[1].id;
-        // The initial gradient is editable document content. The skin supplies the chrome.
-        let mut gradient = GradientRamp::new(
-            Color::from_srgb8(51, 91, 179, 255),
-            Color::from_srgb8(250, 184, 94, 255),
-        )
-        .expect("valid ramp colors");
-        let stop = gradient.add_stop(0.46).expect("finite stop offset");
-        gradient.set_color(stop, Color::from_srgb8(180, 91, 151, 255));
-        gradient.set_interpolation(GradientInterpolation::Oklab);
-
+        let mut gradient = super::model::initial_gradient();
+        gradient.restore(&document.gradient.snapshot());
+        let stop = gradient.stops()[1].id;
         Self {
             curve_plot,
             gradient_ramp,
@@ -110,12 +102,24 @@ impl CanvasEditors {
             stop_selection: Some(stop),
             capture: None,
             curve_revision: document.curve_revision,
-            gradient_history: EditHistory::new(MAX_EDITS),
+            gradient_revision: document.gradient_revision,
             painter: Painter2D::new(),
         }
     }
 
     pub fn sync_curve(&mut self, tree: &mut UiTree, document: &Document) {
+        if self.gradient_revision != document.gradient_revision {
+            if self
+                .capture
+                .is_some_and(|capture| matches!(capture.drag, Drag::Gradient(..)))
+            {
+                self.end_drag(tree, false);
+            }
+            self.gradient.restore(&document.gradient.snapshot());
+            self.gradient_revision = document.gradient_revision;
+            self.reconcile_selection();
+            tree.mark_dirty(self.gradient_ramp, DirtyFlags::PAINT);
+        }
         if self.curve_revision != document.curve_revision {
             if self
                 .capture
@@ -188,23 +192,16 @@ impl CanvasEditors {
                         if repeat {
                             return Some(node);
                         }
-                        if pane == Pane::Gradient {
-                            if !replay_edit(&mut self.gradient_history, redo, |snapshot| {
-                                self.gradient.restore(snapshot)
-                            }) {
-                                return None;
-                            }
-                            self.reconcile_selection();
-                            tree.mark_dirty(node, DirtyFlags::PAINT);
-                            return Some(node);
-                        }
                         let (direction, entry) = if redo {
                             (HistoryDirection::Redo, document.history.redo_entry())
                         } else {
                             (HistoryDirection::Undo, document.history.undo_entry())
                         };
-                        // Non-curve commands must continue through the workspace's normal routing.
-                        if !matches!(entry.map(|e| e.commands()), Some([DocumentEdit::Curve(_)])) {
+                        if !matches!(
+                            (pane, entry.map(|e| e.commands())),
+                            (Pane::Curve, Some([DocumentEdit::Curve(_)]))
+                                | (Pane::Gradient, Some([DocumentEdit::Gradient(_)]))
+                        ) {
                             return None;
                         }
                         super::report(document.replay(direction));
@@ -217,6 +214,22 @@ impl CanvasEditors {
                 _ => None,
             }
         }?;
+        if node == self.gradient_ramp
+            && self.capture.is_none()
+            && self.gradient.active_gesture().is_some()
+        {
+            if self
+                .gradient
+                .pending_transaction()
+                .is_none_or(|edit| document.commit_gradient(edit))
+            {
+                self.gradient.finalize_gesture();
+                self.gradient_revision = document.gradient_revision;
+            } else {
+                self.gradient.rollback_gesture();
+                self.reconcile_selection();
+            }
+        }
         // A pointer gesture is a draft until release. Keyboard edits settle in the same call.
         if node == self.curve_plot
             && self.capture.is_none()
@@ -502,7 +515,7 @@ impl CanvasEditors {
         })
     }
 
-    fn end_drag(&mut self, tree: &mut UiTree, commit: bool) -> Option<NodeId> {
+    pub(super) fn end_drag(&mut self, tree: &mut UiTree, commit: bool) -> Option<NodeId> {
         let capture = self.capture?;
         let node = self.node(capture.drag.pane());
         let _ = tree.release_pointer_capture_for_device(capture.device, capture.id, node);
@@ -519,7 +532,10 @@ impl CanvasEditors {
                 self.curve.rollback_gesture();
             }
             (Drag::Curve(..), true) => {}
-            (Drag::Gradient(..), _) => self.settle_gradient_edit(commit),
+            (Drag::Gradient(..), false) => {
+                self.gradient.rollback_gesture();
+            }
+            (Drag::Gradient(..), true) => {}
             (Drag::Pan, true) => {
                 self.view
                     .panner
@@ -532,19 +548,6 @@ impl CanvasEditors {
             }
         }
         self.reconcile_selection();
-    }
-
-    fn settle_gradient_edit(&mut self, commit: bool) {
-        if commit
-            && self
-                .gradient
-                .pending_transaction()
-                .is_none_or(|edit| record_edit(&mut self.gradient_history, edit))
-        {
-            self.gradient.finalize_gesture();
-        } else {
-            self.gradient.rollback_gesture();
-        }
     }
 
     fn reconcile_selection(&mut self) {
@@ -704,7 +707,7 @@ impl CanvasEditors {
             };
             self.gradient.set_interpolation(mode);
         }
-        self.settle_gradient_edit(true);
+
         true
     }
 }
@@ -983,42 +986,6 @@ impl CurveView {
             x / f64::from(self.plot.width),
             1.0 - y / f64::from(self.plot.height),
         ]
-    }
-}
-
-fn record_edit<T: PartialEq>(
-    history: &mut EditHistory<EditTransaction<T>>,
-    edit: EditTransaction<T>,
-) -> bool {
-    let current = history
-        .undo_entry()
-        .map(|entry| &entry.commands()[0].after)
-        .or_else(|| {
-            history
-                .redo_entry()
-                .map(|entry| &entry.commands()[0].before)
-        });
-    if current.is_some_and(|current| current != &edit.before) {
-        return false;
-    }
-    history.push(edit);
-    true
-}
-
-fn replay_edit<T>(
-    history: &mut EditHistory<EditTransaction<T>>,
-    redo: bool,
-    restore: impl FnOnce(&T),
-) -> bool {
-    let apply = |edits: &[EditTransaction<T>]| {
-        let edit = &edits[0];
-        restore(if redo { &edit.after } else { &edit.before });
-        Ok::<_, Infallible>(())
-    };
-    if redo {
-        history.try_redo(apply).unwrap()
-    } else {
-        history.try_undo(apply).unwrap()
     }
 }
 
@@ -1419,10 +1386,13 @@ mod tests {
         assert_ne!(scene.canvas.gradient.snapshot(), begin);
         assert_eq!(scene.pointer(up, end), Some(ramp));
         assert_eq!(scene.canvas.gradient.snapshot(), begin);
-        assert_eq!(scene.canvas.gradient_history.undo_len(), 0);
-        assert_eq!(scene.canvas.gradient_history.redo_len(), 1);
-        let redo = scene.canvas.gradient_history.redo_entry().unwrap();
-        assert_eq!(redo.commands()[0].after, accepted);
+        assert_eq!(scene.document.history.undo_len(), 0);
+        assert_eq!(scene.document.history.redo_len(), 1);
+        let redo = scene.document.history.redo_entry().unwrap();
+        let [DocumentEdit::Gradient(edit)] = redo.commands() else {
+            panic!("Missing gradient redo")
+        };
+        assert_eq!(edit.after, accepted);
         assert!(scene.tree.pointer_capture(PointerId::Mouse).is_none());
     }
 

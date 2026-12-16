@@ -1,4 +1,7 @@
-use fret_canvas::{BezierCurve, CurveSnapshot, EditTransaction};
+use fret_canvas::{
+    BezierCurve, CurveSnapshot, EditTransaction, GradientInterpolation, GradientRamp,
+    GradientSnapshot,
+};
 use fret_core::UiValue;
 use fret_data::{
     FieldKind, UiReflect, UiSchema, fret_schema,
@@ -6,8 +9,8 @@ use fret_data::{
 };
 use fret_inspector::{
     DocumentEdit as PropertyEdit, DocumentEditSink, DocumentId, EditHistory, EditValue,
-    HistoryEntry, HistorySink, InspectorTargets, MergeMode, ReflectedSink, SectionFolds,
-    TargetEdit, TargetId, TargetRef, TransactionSink,
+    HistoryEntry, HistorySink, InspectorTargets, MergeMode, ReflectedSink, TargetEdit, TargetId,
+    TargetRef, TransactionSink,
 };
 use fret_render::Color;
 
@@ -49,6 +52,7 @@ pub(super) enum DocumentEdit {
     Property(PropertyEdit),
     Structure(hierarchy::Structure),
     Curve(EditTransaction<CurveSnapshot>),
+    Gradient(EditTransaction<GradientSnapshot>),
 }
 
 impl From<PropertyEdit> for DocumentEdit {
@@ -131,7 +135,12 @@ pub(super) struct Document {
     pub changes: Vec<RowChange>,
     pub curve: BezierCurve,
     pub curve_revision: u64,
-    pub inspector_folds: SectionFolds,
+    pub gradient: GradientRamp,
+    pub gradient_revision: u64,
+    pub selection: Vec<TargetId>,
+    pub selection_revision: u64,
+    pub expansion: Vec<Option<bool>>,
+    pub outliner_scroll: Option<[f32; 2]>,
 }
 
 impl Default for Document {
@@ -163,7 +172,12 @@ impl Document {
             changes: Vec::new(),
             curve: initial_curve(),
             curve_revision: 0,
-            inspector_folds: SectionFolds::default(),
+            gradient: initial_gradient(),
+            gradient_revision: 0,
+            selection: vec![TargetId(0)],
+            selection_revision: 0,
+            expansion: Vec::new(),
+            outliner_scroll: None,
         }
     }
 }
@@ -207,6 +221,16 @@ impl Document {
         true
     }
 
+    pub fn commit_gradient(&mut self, edit: EditTransaction<GradientSnapshot>) -> bool {
+        if self.gradient.snapshot() != edit.before {
+            return false;
+        }
+        self.gradient.restore(&edit.after);
+        self.record("Edit gradient", DocumentEdit::Gradient(edit));
+        self.gradient_revision = self.revision;
+        true
+    }
+
     fn record(&mut self, label: &str, edit: DocumentEdit) {
         self.history
             .entries
@@ -215,28 +239,39 @@ impl Document {
     }
 
     pub fn toggle_visibility(&mut self, index: usize) -> Result<bool> {
-        let Some(object) = self
-            .targets
-            .objects
-            .get(index)
-            .filter(|object| object.alive)
-        else {
+        self.toggle_targets(&[TargetId(index as u64)])
+    }
+
+    pub fn live(&self, target: TargetId) -> bool {
+        usize::try_from(target.0)
+            .ok()
+            .and_then(|idx| self.targets.objects.get(idx))
+            .is_some_and(|obj| obj.alive)
+    }
+
+    pub fn toggle_targets(&mut self, targets: &[TargetId]) -> Result<bool> {
+        if targets.is_empty() || !targets.iter().all(|&id| self.live(id)) {
             return Ok(false);
-        };
-        let visible = object.visible;
-        let change = TargetEdit {
-            target: TargetRef {
-                document: self.targets.document,
-                target: TargetId(object.id as u64),
-            },
-            before: EditValue::Field(visible.into()),
-            after: EditValue::Field((!visible).into()),
-        };
+        }
+        let changes = targets
+            .iter()
+            .map(|&target| {
+                let visible = self.targets.objects[target.0 as usize].visible;
+                TargetEdit {
+                    target: TargetRef {
+                        document: self.targets.document,
+                        target,
+                    },
+                    before: EditValue::Field(visible.into()),
+                    after: EditValue::Field((!visible).into()),
+                }
+            })
+            .collect();
         self.edit(|sink| {
             sink.apply(PropertyEdit {
                 label: "Toggle visibility".into(),
                 path: VISIBLE.into(),
-                changes: vec![change],
+                changes,
             })
         })
         .map_err(|issue| issue.message.to_string())?;
@@ -250,6 +285,8 @@ impl Document {
             curve,
             changes,
             curve_revision,
+            gradient,
+            gradient_revision,
             ..
         } = self;
         let next = history.entries.version() + 1;
@@ -259,6 +296,19 @@ impl Document {
                 [DocumentEdit::Structure(edit)] => {
                     targets.apply_structure(edit, redo)?;
                     targets.record_structure(edit, redo, changes);
+                    Ok(())
+                }
+                [DocumentEdit::Gradient(edit)] => {
+                    let (from, to) = if redo {
+                        (&edit.before, &edit.after)
+                    } else {
+                        (&edit.after, &edit.before)
+                    };
+                    if gradient.snapshot() != *from {
+                        return Err("Stale gradient edit".into());
+                    }
+                    gradient.restore(to);
+                    *gradient_revision = next;
                     Ok(())
                 }
                 [DocumentEdit::Curve(edit)] => {
@@ -295,6 +345,20 @@ impl Document {
         self.revision = history.entries.version();
         Ok(changed)
     }
+}
+
+pub(super) fn initial_gradient() -> GradientRamp {
+    // The initial gradient is editable document content. The skin supplies the chrome.
+    let mut gradient = GradientRamp::new(
+        Color::from_srgb8(51, 91, 179, 255),
+        Color::from_srgb8(250, 184, 94, 255),
+    )
+    .expect("valid ramp colors");
+    let stop = gradient.add_stop(0.46).expect("finite stop offset");
+    gradient.set_color(stop, Color::from_srgb8(180, 91, 151, 255));
+    gradient.set_interpolation(GradientInterpolation::Oklab);
+
+    gradient
 }
 
 fn initial_curve() -> BezierCurve {
@@ -693,6 +757,22 @@ impl DocumentStore {
             self.others.insert(old.targets.document, old);
         }
         Ok(())
+    }
+
+    pub fn close_document(&mut self, id: DocumentId) -> bool {
+        if id == self.active.targets.document {
+            let Some((_, next)) = self.others.pop_first() else {
+                return false;
+            };
+            self.active = next;
+            true
+        } else {
+            self.others.remove(&id).is_some()
+        }
+    }
+
+    pub fn other(&self) -> Option<DocumentId> {
+        self.others.keys().next().copied()
     }
 
     pub fn any_dirty(&self) -> bool {

@@ -20,6 +20,7 @@ pub fn registration() -> Plugin {
         title: "Asset dependencies",
         source: include_str!("asset_dependencies.fret"),
         template: "Dependencies",
+        state_version: 1,
         factory: |state| {
             let missing_only = match state.map(|s| (s.state_version(), s.opaque_state())) {
                 None | Some((0, [])) | Some((1, [0])) => false,
@@ -63,7 +64,7 @@ struct Dependencies {
 }
 
 impl PluginPanel for Dependencies {
-    fn publish(&self, context: PanelContext<'_>, store: &mut DataStore) {
+    fn publish(&self, context: PanelContext<'_>, store: &mut DataStore) -> Result<()> {
         let mut rows = Vec::new();
         let mut push = |id: u64, slot: &str, reference: &str, field: &FieldKind| {
             let status = match context.catalog.reference_state(field, reference) {
@@ -102,8 +103,11 @@ impl PluginPanel for Dependencies {
             ("dependencies.rows", UiValue::List(rows.into())),
         ] {
             let path = store.path(name);
-            let _ = store.set(path, value);
+            if store.get(path) != Some(&value) && !store.set(path, value) {
+                return Err(format!("Failed to publish {name}").into());
+            }
         }
+        Ok(())
     }
 
     fn action(&mut self, action: &str) -> bool {
