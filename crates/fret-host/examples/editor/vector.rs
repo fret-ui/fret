@@ -182,11 +182,23 @@ impl CanvasEditors {
                     if !tree.can_interact_in(root, node, Interaction::Edit) {
                         return None;
                     }
-                    if pane == Pane::Curve
-                        && tree.shortcut_platform().is_primary(stroke.modifiers)
-                        && character(&stroke.key, "z")
-                    {
-                        let (direction, entry) = if stroke.modifiers.shift {
+                    let primary = tree.shortcut_platform().is_primary(stroke.modifiers);
+                    let redo = character(&stroke.key, "y") || stroke.modifiers.shift;
+                    if primary && (character(&stroke.key, "z") || character(&stroke.key, "y")) {
+                        if repeat {
+                            return Some(node);
+                        }
+                        if pane == Pane::Gradient {
+                            if !replay_edit(&mut self.gradient_history, redo, |snapshot| {
+                                self.gradient.restore(snapshot)
+                            }) {
+                                return None;
+                            }
+                            self.reconcile_selection();
+                            tree.mark_dirty(node, DirtyFlags::PAINT);
+                            return Some(node);
+                        }
+                        let (direction, entry) = if redo {
                             (HistoryDirection::Redo, document.history.redo_entry())
                         } else {
                             (HistoryDirection::Undo, document.history.undo_entry())
@@ -536,10 +548,17 @@ impl CanvasEditors {
     }
 
     fn reconcile_selection(&mut self) {
-        self.curve_selection = self
-            .curve_selection
-            .filter(|target| self.curve.keys().iter().any(|key| key.id == target.key()))
-            .or_else(|| self.curve.keys().first().map(|key| CurvePoint::Key(key.id)));
+        self.curve_selection = self.curve_selection.and_then(|point| {
+            let id = point.key();
+            self.curve.key_index(id)?;
+            if let CurvePoint::Handle(_, side) = point {
+                let index = usize::from(side == TangentSide::Out);
+                if curve_handles(&self.curve, id)[index].is_none() {
+                    return Some(CurvePoint::Key(id));
+                }
+            }
+            Some(point)
+        });
         self.stop_selection = self
             .stop_selection
             .filter(|&id| self.gradient.stops().iter().any(|stop| stop.id == id))
@@ -548,13 +567,6 @@ impl CanvasEditors {
 
     fn keyboard(&mut self, tree: &UiTree, pane: Pane, stroke: &KeyStroke, repeat: bool) -> bool {
         let modifiers = stroke.modifiers;
-        if tree.shortcut_platform().is_primary(modifiers) && character(&stroke.key, "z") {
-            replay_edit(&mut self.gradient_history, modifiers.shift, |snapshot| {
-                self.gradient.restore(snapshot);
-            });
-            self.reconcile_selection();
-            return true;
-        }
         if modifiers.ctrl || modifiers.meta || modifiers.alt {
             return false;
         }
@@ -997,16 +1009,16 @@ fn replay_edit<T>(
     history: &mut EditHistory<EditTransaction<T>>,
     redo: bool,
     restore: impl FnOnce(&T),
-) {
+) -> bool {
     let apply = |edits: &[EditTransaction<T>]| {
         let edit = &edits[0];
         restore(if redo { &edit.after } else { &edit.before });
         Ok::<_, Infallible>(())
     };
     if redo {
-        let _ = history.try_redo(apply);
+        history.try_redo(apply).unwrap()
     } else {
-        let _ = history.try_undo(apply);
+        history.try_undo(apply).unwrap()
     }
 }
 
@@ -1214,6 +1226,73 @@ mod tests {
                 },
                 &mut self.document,
             )
+        }
+    }
+
+    #[test]
+    fn curve_history_shortcuts_suppress_repeats_and_support_primary_y() {
+        let mut scene = Scene::new();
+        let plot = scene.canvas.curve_plot;
+        assert!(scene.tree.set_focus_in(scene.root, plot));
+        assert_eq!(
+            scene.key(KeyCode::Character("m".into()), Modifiers::default()),
+            Some(plot)
+        );
+        let primary = scene.tree.shortcut_platform().primary_modifiers();
+        for (letter, before, after) in [("z", 1, 0), ("y", 0, 1)] {
+            let key = KeyCode::Character(letter.into());
+            let event = InputEvent::KeyDown {
+                stroke: KeyStroke::logical(key.clone(), primary),
+                repeat: true,
+            };
+            assert_eq!(
+                scene.canvas.input(
+                    &mut scene.tree,
+                    scene.root,
+                    InputDeviceId::DEFAULT,
+                    &event,
+                    &mut scene.document
+                ),
+                Some(plot)
+            );
+            assert_eq!(scene.document.history.cursor(), before);
+            assert_eq!(scene.key(key, primary), Some(plot));
+            assert_eq!(scene.document.history.cursor(), after);
+        }
+    }
+
+    #[test]
+    fn curve_replay_retires_handles_whose_adjacent_segment_disappears() {
+        for (endpoint, side) in [(0, TangentSide::In), (2, TangentSide::Out)] {
+            let mut scene = Scene::new();
+            let curve = &mut scene.canvas.curve;
+            let middle = curve.keys()[1].id;
+            let removed = curve.keys()[endpoint].id;
+            assert!(curve.begin_gesture());
+            assert!(curve.delete_key(removed));
+            let edit = curve.commit_gesture().unwrap();
+            assert!(scene.document.commit_curve(edit.clone()));
+            assert!(scene.document.commit_curve(edit.clone()));
+            assert_eq!(scene.document.history.undo_len(), 1);
+            assert_eq!(scene.document.revision, 1);
+            assert!(scene.document.commit_curve(EditTransaction {
+                before: edit.after.clone(),
+                after: edit.after.clone()
+            }));
+            assert_eq!(scene.document.revision, 1);
+            assert!(scene.document.replay(HistoryDirection::Undo).unwrap());
+            scene.canvas.sync_curve(&mut scene.tree, &scene.document);
+            scene.canvas.curve_selection = Some(CurvePoint::Handle(middle, side));
+            assert!(scene.document.replay(HistoryDirection::Redo).unwrap());
+            scene.canvas.sync_curve(&mut scene.tree, &scene.document);
+            assert_eq!(scene.canvas.curve_selection, Some(CurvePoint::Key(middle)));
+            scene.canvas.curve_selection = Some(CurvePoint::Handle(removed, side));
+            scene.canvas.reconcile_selection();
+            assert_eq!(scene.canvas.curve_selection, None);
+            let mut conflict = Document::default();
+            conflict.curve.set_tangent_mode(middle, TangentMode::Broken);
+            assert!(!conflict.commit_curve(edit));
+            assert_eq!(conflict.history.undo_len(), 0);
         }
     }
 

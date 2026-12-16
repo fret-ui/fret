@@ -234,7 +234,7 @@ struct Workspace {
     inspector: WorkbenchInspector,
     document: Document,
     selected: Vec<TargetId>,
-    outliner_selection: Option<UiValue>,
+    palette_revision: u64,
     active: usize,
     pending_rename: Option<RowKey>,
     close_decision: Option<CloseDecision>,
@@ -311,7 +311,7 @@ impl Workspace {
             inspector,
             document,
             selected,
-            outliner_selection: None,
+            palette_revision: scene_revision,
             active: active.unwrap_or_default(),
             pending_rename: None,
             close_decision: None,
@@ -335,13 +335,31 @@ impl Workspace {
         event: Option<&InputEvent>,
         response: &mut InputResponse,
         clipboard: &mut ClipboardService,
+        text: &mut TextLayoutCache,
     ) -> Result<Vec<HostCommand>> {
         let mut commands = Vec::new();
         self.sync_document(ui)?;
+        let mut published = ui.take_published_actions();
         if let Some(event) = event {
             self.diagnostics.route_input(ui, event, response)?;
             self.assets.input(ui, event, response)?;
-            self.hierarchy.input(ui, event, response);
+            let pending = (
+                ui.tree.queued_authored_input().0.len(),
+                ui.tree.pending_actions().len(),
+            );
+            self.hierarchy.input(ui, event, response, &self.document);
+            // The independent TreeView routes after native dispatch. Settle its authored
+            // intents here, before another surface can observe or replay the document.
+            if ui.tree.queued_authored_input().0.len() > pending.0
+                || ui.tree.pending_actions().len() > pending.1
+            {
+                let batch = ui.publish_with_controller_mount(
+                    text,
+                    [&mut self.mount, self.inspector.skin_mount()],
+                    self.hierarchy.controller_mount(),
+                )?;
+                published.extend(batch.actions);
+            }
             self.diagnostics.record_input(ui, event, response);
         }
         self.scene_dirty |= self
@@ -350,7 +368,6 @@ impl Workspace {
         if let Some(event) = event {
             self.inspector.route_input(ui, event, response)?;
         }
-        let published = ui.take_published_actions();
         for item in &published {
             self.diagnostics.record_action(&ui.store, &item.action);
         }
@@ -359,7 +376,17 @@ impl Workspace {
             let (changed, action) = self.inspector.apply_action(ui, &mut self.document, item)?;
             self.scene_dirty |= changed;
             if let Some(action) = action {
+                let start = ui.tree.pending_actions().len();
                 self.scene_action(ui, action, clipboard, &mut commands)?;
+                // Core validates the command and restores focus before emitting its trigger.
+                // Consume just that invocation, preserving unrelated queued effects.
+                if let Some(command) = take_new_trigger(&mut ui.tree, start, |action| {
+                    matches!(action, UiAction::Trigger { command_context: Some(_), action, .. }
+                        if studio::is_editor_command(&ui.store, *action))
+                }) {
+                    self.diagnostics.record_action(&ui.store, &command);
+                    self.scene_action(ui, command, clipboard, &mut commands)?;
+                }
             }
         }
         self.hierarchy.sync_document(ui, &self.document)?;
@@ -422,10 +449,7 @@ impl Workspace {
             }
             action => action,
         };
-        if self
-            .studio
-            .handle_action(ui, &action, clipboard, &self.document)?
-        {
+        if self.studio.handle_action(ui, &action, clipboard)? {
             return Ok(());
         }
         let edit_key = ui.controls.edit_key_for_action(&action);
@@ -455,9 +479,12 @@ impl Workspace {
                     && let Some(label) =
                         fields.get("label").and_then(UiValue::as_str).map(str::trim)
                     && let Some(index) = lists::object_index(&key)
-                    && self.document.rename(index, label)?
                 {
-                    self.refresh_inspector(ui)?;
+                    if !self.document.can_rename(index) {
+                        lists::unavailable(ui);
+                    } else if self.document.rename(index, label)? {
+                        self.refresh_inspector(ui)?;
+                    }
                 }
             }
             Some("editor.rename") => {
@@ -466,10 +493,12 @@ impl Workspace {
                     .and_then(RowKey::from_value)
                     .or_else(context_row)
                 {
-                    if self.studio.context_menu_mounted(&ui.tree) {
+                    if !lists::object_index(&key).is_some_and(|id| self.document.can_rename(id)) {
+                        lists::unavailable(ui);
+                    } else if self.studio.context_menu_mounted(&ui.tree) {
                         self.pending_rename = Some(key);
                     } else {
-                        self.hierarchy.start_rename(ui, &key);
+                        self.hierarchy.start_rename(ui, &key, &self.document);
                     }
                 }
             }
@@ -507,6 +536,8 @@ impl Workspace {
                         "editor.status",
                         format!("Object moved to layer {layer}"),
                     );
+                } else {
+                    lists::unavailable(ui);
                 }
             }
             Some("editor.reset_camera") => {
@@ -567,7 +598,9 @@ impl Workspace {
             Some("editor.asset_zoom_out") => self.assets.zoom_by(-1)?,
             Some("editor.select_asset") => {
                 if let Some(key) = payload.as_ref().and_then(UiValue::as_u64) {
-                    set_value(&mut ui.store, "editor.active_asset", key.into());
+                    self.assets
+                        .select(&RowKey::Uint(key), ui.tree.input_modifiers());
+                    self.assets.publish_selection(&mut ui.store);
                 }
             }
             Some("editor.select_assets") => {
@@ -585,13 +618,11 @@ impl Workspace {
                         .and_then(fret_base::Collection::highlighted_row_key)
                     {
                         self.assets.select(key, ui.tree.input_modifiers());
-                        set_value(&mut ui.store, "editor.active_asset", key.to_value());
                     } else {
                         self.assets.merge_visible_selection(keys);
                     }
-                    let canonical = self.assets.selection_value();
+                    let canonical = self.assets.publish_selection(&mut ui.store);
                     let path = ui.store.path("editor.grid_selection");
-                    let _ = ui.store.set(path, canonical.clone());
                     if let Some(key) = edit_key
                         && let Some(revision) = ui.store.revision(path)
                     {
@@ -626,10 +657,10 @@ impl Workspace {
                 }
             }
             Some("editor.mark_saved") => {
-                let Some(revision) = self.document.history.begin_save() else {
+                let Some(ticket) = self.document.history.begin_save() else {
                     return Ok(());
                 };
-                self.document.history.finish_save(revision, true);
+                self.document.history.finish_save(ticket, true);
                 set_label(&mut ui.store, "editor.status", "Save point set");
             }
             Some("editor.help") => set_label(
@@ -644,16 +675,29 @@ impl Workspace {
 
     fn sync_outliner_selection(&mut self, ui: &mut HostedSurface) -> Result<()> {
         self.hierarchy.sync_settled_navigation(ui);
-        if let Some((accepted, ids)) = self
+        if let Some(ids) = self
             .hierarchy
-            .selection_since(self.outliner_selection.as_ref())
+            .selection_change(&self.selected, &self.document)
         {
-            self.set_selection(ui, ids.into_iter().map(|id| TargetId(id as u64)).collect())?;
-            self.outliner_selection = Some(accepted);
+            self.set_selection(ui, ids)?;
         } else if let Some(active) = self.hierarchy.active_id(&ui.tree) {
-            self.active = active;
+            self.set_active(active);
         }
         Ok(())
+    }
+
+    fn set_active(&mut self, active: usize) {
+        if self.active != active
+            && self
+                .document
+                .targets
+                .objects
+                .get(active)
+                .is_some_and(|o| o.alive)
+        {
+            self.active = active;
+            self.scene_dirty = true;
+        }
     }
 
     fn set_selection(&mut self, ui: &mut HostedSurface, selection: Vec<TargetId>) -> Result<()> {
@@ -662,7 +706,7 @@ impl Workspace {
             .active_id(&ui.tree)
             .or_else(|| selection.first().map(|id| id.0 as usize))
         {
-            self.active = active;
+            self.set_active(active);
         }
         if selection != self.selected {
             self.inspector
@@ -699,15 +743,15 @@ impl Workspace {
     }
 
     fn delete(&mut self, ui: &mut HostedSurface, keys: &[UiValue]) -> Result<()> {
-        let ids: Vec<_> = keys
+        if let Some(ids) = keys
             .iter()
-            .filter_map(UiValue::as_u64)
-            .map(|id| id as usize)
-            .collect();
-        if self.document.delete(&ids)? {
-            self.set_selection(ui, Vec::new())?;
-            self.hierarchy.sync_document(ui, &self.document)?;
-            self.scene_dirty = true;
+            .map(|key| usize::try_from(key.as_u64()?).ok())
+            .collect::<Option<Vec<_>>>()
+            && self.document.delete(&ids)?
+        {
+            self.sync_document(ui)?;
+        } else {
+            lists::unavailable(ui);
         }
         Ok(())
     }
@@ -733,7 +777,14 @@ impl Workspace {
     }
 
     fn update_history_label(&mut self, ui: &mut HostedSurface) {
-        if !self.studio.update_history_availability(&self.document) {
+        let changed = self.studio.update_history_availability(&self.document);
+        if self.palette_revision != self.document.revision {
+            self.palette_revision = self.document.revision;
+            if palette::panel(ui).is_some_and(|panel| palette::is_open(ui, panel)) {
+                palette::refresh(ui);
+            }
+        }
+        if !changed {
             return;
         }
         self.studio.refresh_menu_bar(ui, self.camera.snap);
@@ -1093,7 +1144,9 @@ impl Editor {
         if !self.workspace.studio.context_menu_mounted(&ui.tree)
             && let Some(key) = self.workspace.pending_rename.take()
         {
-            self.workspace.hierarchy.start_rename(ui, &key);
+            self.workspace
+                .hierarchy
+                .start_rename(ui, &key, &self.workspace.document);
         }
         Ok(())
     }
@@ -1314,11 +1367,7 @@ impl HostApp for Editor {
                 }
 
                 report(palette::fit_results(runtime.frame.tree, *palette_results));
-                report(hierarchy.project(
-                    runtime.frame.tree,
-                    runtime.frame.store,
-                    &document.targets.objects,
-                ));
+                report(hierarchy.project(runtime.frame.tree, runtime.frame.store, document));
                 inspector.retire_closed_color(runtime.frame.tree, runtime.frame.store)?;
                 report(diagnostics.sync(
                     runtime.frame.tree,
@@ -1473,18 +1522,10 @@ impl HostApp for Editor {
         if self.workspace.inspector.semantic(ui, request) {
             return true;
         }
-        let Some(selection) = self.workspace.hierarchy.semantic(ui, request) else {
+        if !self.workspace.hierarchy.semantic(ui, request) {
             return false;
-        };
-        report(
-            self.workspace.set_selection(
-                ui,
-                selection
-                    .into_iter()
-                    .map(|id| TargetId(id as u64))
-                    .collect(),
-            ),
-        );
+        }
+        report(self.workspace.sync_outliner_selection(ui));
         true
     }
 
@@ -1495,12 +1536,12 @@ impl HostApp for Editor {
         event: Option<&InputEvent>,
         response: &mut InputResponse,
         clipboard: &mut ClipboardService,
-        _text: &mut TextLayoutCache,
+        text: &mut TextLayoutCache,
     ) -> Vec<HostCommand> {
         let mut commands = Vec::new();
         match id {
             SCENE => {
-                commands = report(self.workspace.actions(ui, event, response, clipboard))
+                commands = report(self.workspace.actions(ui, event, response, clipboard, text))
                     .unwrap_or_default();
                 if let Some(decision) = self.workspace.close_decision.take()
                     && let Some(plan) = self.pending_close.take()
@@ -1758,6 +1799,28 @@ impl PaintOverlay for Editor {
 
 fn report<T, E: std::fmt::Display>(result: std::result::Result<T, E>) -> Option<T> {
     result.map_err(|error| eprintln!("editor: {error}")).ok()
+}
+
+// Take an immediate controller result without draining older actions or their edit stamps.
+fn take_new_trigger(
+    tree: &mut UiTree,
+    start: usize,
+    matches: impl Fn(&UiAction) -> bool,
+) -> Option<UiAction> {
+    let index = start
+        + tree
+            .pending_actions()
+            .get(start..)?
+            .iter()
+            .position(matches)?;
+    let action = tree.pending_actions()[index].clone();
+    let mut i = 0;
+    tree.retain_actions(|_| {
+        let keep = i != index;
+        i += 1;
+        keep
+    });
+    Some(action)
 }
 
 fn route_editor_binding(

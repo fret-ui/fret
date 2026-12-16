@@ -181,6 +181,17 @@ impl AssetBrowser {
         }
     }
 
+    pub fn publish_selection(&self, store: &mut DataStore) -> UiValue {
+        let selection = self.selection_value();
+        set_value(store, "editor.grid_selection", selection.clone());
+        let active = self
+            .grid
+            .selection_cursor()
+            .map_or(UiValue::Null, RowKey::to_value);
+        set_value(store, "editor.active_asset", active);
+        selection
+    }
+
     pub fn selection_value(&self) -> UiValue {
         let mut keys: Vec<_> = self.grid.selected().iter().map(RowKey::to_value).collect();
         keys.sort_unstable_by_key(UiValue::as_u64);
@@ -199,9 +210,7 @@ impl AssetBrowser {
         if self.marquee.is_some_and(|drag| !drag.pointer.is_live(tree)) {
             self.cancel_marquee(tree);
         }
-        let Some(bounds) = tree.scroll_viewport_rect(self.view) else {
-            return Ok(());
-        };
+        let bounds = tree.scroll_viewport_rect(self.view);
         let inventory = store
             .find_path("editor.asset_inventory")
             .and_then(|path| store.get(path));
@@ -216,11 +225,12 @@ impl AssetBrowser {
             }
             _ => None,
         };
-        if self.scroll_request.is_none() {
+        if bounds.is_some() && self.scroll_request.is_none() {
             self.grid
                 .scroll_to(tree.scroll_offset(self.view).map(f64::from));
         }
-        let viewport = [bounds.width, bounds.height].map(f64::from);
+        // Inventory and selection remain live while the pane has no layout.
+        let viewport = bounds.map_or(self.viewport, |b| [b.width, b.height].map(f64::from));
         if replacement.is_some() || viewport != self.viewport {
             let anchor = self.scroll_anchor();
             if viewport != self.viewport {
@@ -234,6 +244,9 @@ impl AssetBrowser {
             } else {
                 self.restore_anchor(anchor, &[]);
             }
+        }
+        if bounds.is_none() {
+            return Ok(());
         }
         if let Some(target) = self.scroll_request {
             let _ = tree.set_scroll_offset(self.view, target.map(|value| value as f32));
@@ -384,15 +397,7 @@ impl AssetBrowser {
                 })
                 .collect(),
         }])?;
-        set_value(store, "editor.grid_selection", self.selection_value());
-        if let Some(id) = store
-            .find_path("editor.active_asset")
-            .and_then(|p| store.get(p))
-            .and_then(UiValue::as_u64)
-            && self.grid.cell_of(&RowKey::Uint(id)).is_none()
-        {
-            set_value(store, "editor.active_asset", UiValue::Null);
-        }
+        self.publish_selection(store);
         let previous = self.inventory.replace(rows);
         self.window_rows = None;
         self.restore_anchor(anchor, previous.as_deref().unwrap_or_default());
@@ -421,11 +426,7 @@ impl AssetBrowser {
                     && let Some(end) = self.content_point(&ui.tree, point)
                 {
                     self.grid.select_marquee(drag.anchor, end, drag.additive);
-                    set_value(
-                        &mut ui.store,
-                        "editor.grid_selection",
-                        self.selection_value(),
-                    );
+                    self.publish_selection(&mut ui.store);
                     response.consumed = true;
                 }
                 self.cancel_marquee(&mut ui.tree);

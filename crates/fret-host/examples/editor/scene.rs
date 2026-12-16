@@ -264,44 +264,7 @@ impl SceneGpu {
         active: usize,
         selected: &[TargetId],
     ) {
-        let aspect = self.extent[0] as f32 / self.extent[1] as f32;
-        let yaw = if camera.snap {
-            const STEP: f32 = TAU / 24.0;
-            (camera.yaw / STEP).round() * STEP
-        } else {
-            camera.yaw
-        };
-        let camera = [yaw, camera.pitch, camera.distance, aspect];
-        let first = active / GROUP_SIZE * GROUP_SIZE;
-        let objects = objects[first..objects.len().min(first + GROUP_SIZE)]
-            .iter()
-            .flat_map(|object| {
-                let [x, y, z] = object.position;
-                let selected = selected
-                    .binary_search_by_key(&(object.id as u64), |id| id.0)
-                    .is_ok();
-                [
-                    [x, y, z, object.size as f32],
-                    object.rotation,
-                    object.tint.to_array(),
-                    [
-                        f32::from(object.visible && object.alive),
-                        f32::from(selected),
-                        0.0,
-                        0.0,
-                    ],
-                ]
-            });
-        let mut data = [0; UNIFORM_SIZE];
-        let uniforms = std::iter::once(camera).chain(objects).flatten();
-        for (bytes, value) in data
-            .as_chunks_mut::<{ size_of::<f32>() }>()
-            .0
-            .iter_mut()
-            .zip(uniforms)
-        {
-            bytes.copy_from_slice(&value.to_le_bytes());
-        }
+        let data = scene_uniforms(self.extent, camera, objects, active, selected);
         queue.write_buffer(&self.uniform, 0, &data);
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -335,6 +298,91 @@ impl SceneGpu {
         pass.draw(0..6, 0..1);
         pass.draw(0..36, 1..GROUP_SIZE as u32 + 1);
     }
+}
+
+fn unit_quaternion(rotation: [f32; 4]) -> [f32; 4] {
+    // Scale before squaring so finite edits near either end of f32 remain usable.
+    let scale = rotation.iter().map(|v| v.abs()).fold(0.0, f32::max);
+    if scale == 0.0 {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
+    let scaled = rotation.map(|v| v / scale);
+    let length = scaled.iter().map(|v| v * v).sum::<f32>().sqrt();
+    scaled.map(|v| v / length)
+}
+
+fn scene_uniforms(
+    extent: [u32; 2],
+    camera: &Camera,
+    objects: &[SceneObject],
+    active: usize,
+    selected: &[TargetId],
+) -> [u8; UNIFORM_SIZE] {
+    let aspect = extent[0] as f32 / extent[1] as f32;
+    let yaw = if camera.snap {
+        const STEP: f32 = TAU / 24.0;
+        (camera.yaw / STEP).round() * STEP
+    } else {
+        camera.yaw
+    };
+    let camera = [yaw, camera.pitch, camera.distance, aspect];
+    let first = active / GROUP_SIZE * GROUP_SIZE;
+    let objects = objects[first..objects.len().min(first + GROUP_SIZE)]
+        .iter()
+        .flat_map(|object| {
+            let [x, y, z] = object.position;
+            let selected = selected
+                .binary_search_by_key(&(object.id as u64), |id| id.0)
+                .is_ok();
+            [
+                [x, y, z, object.size as f32],
+                unit_quaternion(object.rotation),
+                object.tint.to_array(),
+                [
+                    f32::from(object.visible && object.alive),
+                    f32::from(selected),
+                    0.0,
+                    0.0,
+                ],
+            ]
+        });
+    let mut data = [0; UNIFORM_SIZE];
+    let uniforms = std::iter::once(camera).chain(objects).flatten();
+    for (bytes, value) in data
+        .as_chunks_mut::<{ size_of::<f32>() }>()
+        .0
+        .iter_mut()
+        .zip(uniforms)
+    {
+        bytes.copy_from_slice(&value.to_le_bytes());
+    }
+    data
+}
+
+#[test]
+fn v01_quaternion_and_uniform_layout_are_adapter_independent() {
+    assert_eq!(unit_quaternion([0.0; 4]), [0.0, 0.0, 0.0, 1.0]);
+    for scale in [f32::MIN_POSITIVE, 1.0, f32::MAX] {
+        let [x, y, z, w] = unit_quaternion([0.0, scale, 0.0, scale]);
+        assert_eq!([x, z], [0.0; 2]);
+        assert!((1.0 - 2.0 * y * y).abs() < 1e-6);
+        assert!((-2.0 * w * y + 1.0).abs() < 1e-6);
+    }
+    let mut objects = [SceneObject::new(0), SceneObject::new(1)];
+    objects[0].rotation = [0.0, 3.0, 0.0, 4.0];
+    let data = scene_uniforms([800, 400], &Camera::default(), &objects, 0, &[TargetId(0)]);
+    assert_eq!(data.len(), 16 + 10 * 64);
+    let row = |offset: usize| -> [f32; 4] {
+        std::array::from_fn(|i| {
+            let start = offset + i * 4;
+            f32::from_le_bytes(data[start..start + 4].try_into().unwrap())
+        })
+    };
+    assert_eq!(row(0)[3], 2.0);
+    assert_eq!(row(32), [0.0, 0.6, 0.0, 0.8]);
+    assert_eq!(row(48), objects[0].tint.to_array());
+    assert_eq!(row(64), [1.0, 1.0, 0.0, 0.0]);
+    assert_eq!(row(96), [0.0, 0.0, 0.0, 1.0]);
 }
 
 pub(super) fn texture(
@@ -421,10 +469,7 @@ fn rotate(q: vec4f, v: vec3f) -> vec3f {
     if object.flags.x == 0.0 {
         return Vertex(vec4f(3,3,1,1), vec3f(0.0), vec3f(0.0), 0u);
     }
-    let r = abs(object.rotation);
-    let scale = max(max(r.x, r.y), max(r.z, r.w));
-    var q = vec4f(0,0,0,1);
-    if scale > 0.0 { q = normalize(object.rotation / scale); }
+    let q = object.rotation;
     let point = (rotate(q, POINTS[TRIANGLES[vertex]]) + vec3f(0,1,0)) * object.transform.w * 0.5;
     let ring = f32(i) * 0.6981317;
     let radius = select(2.4 + 0.35 * f32(i % 2u), 0.0, i == 0u);

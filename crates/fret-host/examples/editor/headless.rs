@@ -566,14 +566,33 @@ fn scene_pixels(gpu: &Gpu, bounds: Rect) -> Result<Vec<[u8; 4]>> {
     Ok(pixels)
 }
 
+enum SceneUpdate {
+    Orbit,
+    PointerOrbit,
+    ReplaceView,
+}
+
 fn check_scene_update(
     editor: &mut HeadlessEditor,
     ui: &mut HostedSurface,
     gpu: &mut Gpu,
     size: [u32; 2],
     phase: &str,
-    replace_view: bool,
+    update: SceneUpdate,
 ) -> Result<FrameStats> {
+    let viewport = editor.app.workspace.viewport;
+    let pointer = PointerId::Mouse;
+    let primary = PointerButton::Primary;
+    let routed = matches!(update, SceneUpdate::PointerOrbit);
+    let input = offscreen_input(ui.root, size);
+    let start = center(ui, viewport);
+    if routed {
+        let down = PointerPhase::Down(primary).at(pointer, start);
+        editor.dispatch_input(SCENE, ui, input, down)?;
+        if ui.tree.pointer_capture(pointer).map(|owner| owner.target) != Some(viewport) {
+            return Err("Orbit did not capture the viewport pointer".into());
+        }
+    }
     let mut warm = false;
     for _ in 0..16 {
         let before = ui.draw_list().cache_key();
@@ -605,13 +624,26 @@ fn check_scene_update(
         .then(|| scene_pixels(gpu, bounds))
         .transpose()?;
     let workspace = &mut editor.app.workspace;
-    let _old_scene = if replace_view {
+    let _old_scene = if matches!(update, SceneUpdate::ReplaceView) {
         workspace.gpu.take()
     } else {
         None
     };
-    workspace.camera.orbit(58.0, 21.0);
-    workspace.scene_dirty = true;
+    let end = [start[0] + 58.0, start[1] + 21.0];
+    if routed {
+        let yaw = workspace.camera.yaw;
+        let movement = PointerPhase::Move([58.0, 21.0]).at(pointer, end);
+        let (response, _) = editor.dispatch_input(SCENE, ui, input, movement)?;
+        if !response.consumed
+            || editor.app.workspace.camera.yaw == yaw
+            || !editor.app.workspace.scene_dirty
+        {
+            return Err("Captured motion did not orbit and dirty the scene".into());
+        }
+    } else {
+        workspace.camera.orbit(58.0, 21.0);
+        workspace.scene_dirty = true;
+    }
     let (stats, submission) = gpu.frame(editor, SCENE, ui, size)?;
     if ui.draw_list().cache_key() != key {
         return Err(format!("{phase} re-extracted the editor UI").into());
@@ -623,6 +655,12 @@ fn check_scene_update(
         return Err(format!("{phase} did not reuse the prepared editor UI: {stats:?}").into());
     }
     gpu.wait(submission)?;
+    if routed {
+        editor.dispatch_input(SCENE, ui, input, PointerPhase::Up(primary).at(pointer, end))?;
+        if ui.tree.pointer_capture(pointer).is_some() {
+            return Err("Orbit retained capture after release".into());
+        }
+    }
     let pixel_result = if let Some(before) = before {
         let changed = before
             .iter()
@@ -658,9 +696,24 @@ fn check_scene_redraws(
     ui: &mut HostedSurface,
     gpu: &mut Gpu,
 ) -> Result<()> {
-    check_scene_update(editor, ui, gpu, SIZE, "scene orbit", false)?;
+    check_scene_update(editor, ui, gpu, SIZE, "scene orbit", SceneUpdate::Orbit)?;
+    check_scene_update(
+        editor,
+        ui,
+        gpu,
+        SIZE,
+        "captured pointer orbit",
+        SceneUpdate::PointerOrbit,
+    )?;
     let before = viewport_extent(editor, ui)?;
-    check_scene_update(editor, ui, gpu, NARROW_SIZE, "resized scene orbit", false)?;
+    check_scene_update(
+        editor,
+        ui,
+        gpu,
+        NARROW_SIZE,
+        "resized scene orbit",
+        SceneUpdate::Orbit,
+    )?;
     if viewport_extent(editor, ui)? == before {
         return Err("Resizing the editor did not resize the 3D viewport".into());
     }
@@ -672,7 +725,14 @@ fn check_scene_redraws(
             .node_mut(viewport)?
             .edit_style(|style| style.isolation = Isolation::Isolate)?;
     }
-    let stats = check_scene_update(editor, ui, gpu, NARROW_SIZE, "scene view replacement", true)?;
+    let stats = check_scene_update(
+        editor,
+        ui,
+        gpu,
+        NARROW_SIZE,
+        "scene view replacement",
+        SceneUpdate::ReplaceView,
+    )?;
     if isolate && (stats.layer_pass_count == 0 || stats.peak_offscreen_attachment_bytes == 0) {
         return Err("The isolated editor viewport did not record its layer prepass".into());
     }
@@ -1030,6 +1090,289 @@ mod tests {
         Ok(())
     }
 
+    fn dispatch_key_down(
+        editor: &mut HeadlessEditor,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        key: KeyCode,
+        modifiers: Modifiers,
+    ) -> Result<()> {
+        let size = if id == PREVIEW { [432, 400] } else { SIZE };
+        let input = frame_input(ui.root, size);
+        let event = InputEvent::KeyDown {
+            stroke: KeyStroke::logical(key, modifiers),
+            repeat: false,
+        };
+        let (response, _) = editor.dispatch_input(id, ui, input, event)?;
+        assert!(!response.suppressed);
+        Ok(())
+    }
+
+    fn dispatch_click(
+        editor: &mut HeadlessEditor,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        node: NodeId,
+    ) -> Result<()> {
+        let size = if id == PREVIEW { [432, 400] } else { SIZE };
+        let input = frame_input(ui.root, size);
+        let p = center(ui, node);
+        for phase in [
+            PointerPhase::Down(PointerButton::Primary),
+            PointerPhase::Up(PointerButton::Primary),
+        ] {
+            let (response, _) =
+                editor.dispatch_input(id, ui, input, phase.at(PointerId::Mouse, p))?;
+            assert!(!response.suppressed);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn d01_delete_preview_undo_redo_without_scene_publication_between_inputs() -> Result<()> {
+        let (mut editor, mut scene, _, mut preview) = HeadlessEditor::new()?;
+        let label = editor
+            .app
+            .workspace
+            .hierarchy
+            .row_part(&RowKey::Uint(0), "label")
+            .unwrap();
+        click(&mut editor, SCENE, &mut scene, label)?;
+        dispatch_key_down(
+            &mut editor,
+            SCENE,
+            &mut scene,
+            KeyCode::Delete,
+            Modifiers::default(),
+        )?;
+        assert!(!editor.app.workspace.document.targets.objects[0].alive);
+        for (letter, alive, cursor) in [("z", true, 0), ("y", false, 1)] {
+            dispatch_key_down(
+                &mut editor,
+                PREVIEW,
+                &mut preview,
+                KeyCode::Character(letter.into()),
+                primary(),
+            )?;
+            assert_eq!(
+                editor.app.workspace.document.targets.objects[0].alive,
+                alive
+            );
+            assert_eq!(editor.app.workspace.document.history.cursor(), cursor);
+        }
+        editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+        assert_eq!(editor.app.workspace.document.history.undo_len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn d01_toolbar_undo_then_preview_redo_without_scene_frame() -> Result<()> {
+        let (mut editor, mut scene, _, mut preview) = HeadlessEditor::new()?;
+        editor.app.workspace.document.toggle_visibility(0)?;
+        editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+        let tools = labelled(&scene, "Viewport tools")?;
+        let undo = scene
+            .tree
+            .node_ids()
+            .find(|&node| {
+                scene
+                    .tree
+                    .semantic_node(node)
+                    .and_then(|s| s.label)
+                    .as_deref()
+                    == Some("Undo")
+                    && std::iter::successors(scene.tree.parent(node), |&n| scene.tree.parent(n))
+                        .any(|n| n == tools)
+            })
+            .ok_or("Missing toolbar Undo button")?;
+        dispatch_click(&mut editor, SCENE, &mut scene, undo)?;
+        assert!(editor.app.workspace.document.targets.objects[0].visible);
+        assert_eq!(editor.app.workspace.document.history.redo_len(), 1);
+        dispatch_key_down(
+            &mut editor,
+            PREVIEW,
+            &mut preview,
+            KeyCode::Character("y".into()),
+            primary(),
+        )?;
+        assert!(!editor.app.workspace.document.targets.objects[0].visible);
+        Ok(())
+    }
+
+    #[test]
+    fn d01_preview_mouse_pick_then_scene_undo_without_preview_frame() -> Result<()> {
+        let (mut editor, mut scene, _, mut preview) = HeadlessEditor::new()?;
+        let trigger = editor.app.preview.trigger;
+        click(&mut editor, PREVIEW, &mut preview, trigger)?;
+        editor.frame(
+            PREVIEW,
+            &mut preview,
+            [432, 400],
+            Duration::from_millis(200),
+        )?;
+        let row = editor
+            .app
+            .preview
+            .picker
+            .result_row(&preview.tree, STAGE)
+            .unwrap();
+        dispatch_click(&mut editor, PREVIEW, &mut preview, row)?;
+        assert_eq!(editor.app.workspace.document.targets.preview.mesh, "stage");
+        assert_eq!(editor.app.workspace.document.history.undo_len(), 1);
+        dispatch_key_down(
+            &mut editor,
+            SCENE,
+            &mut scene,
+            KeyCode::Character("z".into()),
+            primary(),
+        )?;
+        assert!(
+            editor
+                .app
+                .workspace
+                .document
+                .targets
+                .preview
+                .mesh
+                .is_empty()
+        );
+        editor.frame(PREVIEW, &mut preview, [432, 400], Duration::ZERO)?;
+        assert_eq!(editor.app.workspace.document.history.redo_len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn active_only_navigation_dirties_the_viewport() -> Result<()> {
+        let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+        let workspace = &mut editor.app.workspace;
+        let outline = workspace.hierarchy.outline;
+        let id = workspace.hierarchy.controls().control(outline).unwrap();
+        workspace.scene_dirty = false;
+        assert!(workspace.hierarchy.controls().focus_tree_item_by_key(
+            &mut scene.tree,
+            scene.root,
+            id,
+            &RowKey::Uint(10),
+            fret_core::SeatId::PRIMARY
+        ));
+        workspace.hierarchy.prepare(&mut scene, Duration::ZERO)?;
+        workspace.sync_outliner_selection(&mut scene)?;
+        assert_eq!(workspace.active, 10);
+        assert_eq!(workspace.selected, [TargetId(0)]);
+        assert!(workspace.scene_dirty);
+        Ok(())
+    }
+
+    #[test]
+    fn d02_context_delete_preserves_other_selection_and_undo_restores_fold() -> Result<()> {
+        let (mut editor, mut scene, _, mut preview) = HeadlessEditor::new()?;
+        let fold = editor
+            .app
+            .workspace
+            .hierarchy
+            .row_part(&RowKey::Uint(1), "trigger")
+            .unwrap();
+        click(&mut editor, SCENE, &mut scene, fold)?;
+        let a = editor
+            .app
+            .workspace
+            .hierarchy
+            .row_part(&RowKey::Uint(0), "label")
+            .unwrap();
+        click(&mut editor, SCENE, &mut scene, a)?;
+        editor.open_outliner_context(&mut scene, 1)?;
+        editor.frame(SCENE, &mut scene, SIZE, Duration::from_millis(150))?;
+        let delete = labelled(&scene, "Delete")?;
+        dispatch_click(&mut editor, SCENE, &mut scene, delete)?;
+        let workspace = &editor.app.workspace;
+        assert!(!workspace.document.targets.objects[1].alive);
+        assert_eq!(workspace.selected, [TargetId(0)]);
+        assert_eq!(workspace.inspector.targets(), [TargetId(0)]);
+        assert!(
+            scene
+                .tree
+                .pseudo_state(workspace.hierarchy.row(0).unwrap())
+                .contains(PseudoState::SELECTED)
+        );
+        editor.frame(SCENE, &mut scene, SIZE, Duration::from_millis(200))?;
+        assert!(editor.app.workspace.hierarchy.row(1).is_none());
+        dispatch_key_down(
+            &mut editor,
+            PREVIEW,
+            &mut preview,
+            KeyCode::Character("z".into()),
+            primary(),
+        )?;
+        editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+        let hierarchy = &editor.app.workspace.hierarchy;
+        assert!(
+            !hierarchy
+                .view()
+                .row(&RowKey::Uint(1).focus_key())
+                .unwrap()
+                .expanded
+        );
+        assert!(hierarchy.row(2).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn locked_outliner_row_rejects_rename_delete_layer_and_drop() -> Result<()> {
+        let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+        let label = editor
+            .app
+            .workspace
+            .hierarchy
+            .row_part(&RowKey::Uint(1), "label")
+            .unwrap();
+        click(&mut editor, SCENE, &mut scene, label)?;
+        editor.app.workspace.document.toggle_lock(1)?;
+        editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+        for code in [KeyCode::Function(2), KeyCode::Delete] {
+            key(&mut editor, SCENE, &mut scene, code, Modifiers::default())?;
+            assert_eq!(
+                scene.tree.focused(),
+                Some(editor.app.workspace.hierarchy.outline)
+            );
+            assert_eq!(
+                super::super::get_str(&scene.store, "editor.status"),
+                Some("Object is locked or unavailable")
+            );
+        }
+        let doc = &mut editor.app.workspace.document;
+        assert!(!doc.rename(1, "Rejected")?);
+        assert!(!doc.delete(&[1, 8])?);
+        assert_eq!(doc.next_layer(1)?, None);
+        assert!(!doc.reparent(&[1], 8, model::Destination::Inside)?);
+        assert!(!doc.reparent(&[8], 1, model::Destination::Inside)?);
+        assert!(!doc.reparent(&[8], 2, model::Destination::Before)?);
+        assert_eq!(doc.history.undo_len(), 1);
+        let row = editor.app.workspace.hierarchy.row(1).unwrap();
+        let layer = scene.tree.find_by_key(row, "outline-layer").unwrap();
+        assert!(
+            scene
+                .tree
+                .pseudo_state(layer)
+                .contains(PseudoState::DISABLED)
+        );
+        editor.open_outliner_context(&mut scene, 1)?;
+        let items = scene
+            .store
+            .get(scene.store.find_path("editor.context_items").unwrap())
+            .unwrap()
+            .as_list()
+            .unwrap();
+        for label in ["Rename", "Delete"] {
+            let entry = items
+                .iter()
+                .filter_map(|item| item.as_object())
+                .find(|row| row.get("label").and_then(|v| v.as_str()) == Some(label))
+                .unwrap();
+            assert_eq!(entry["disabled"].as_bool(), Some(true));
+        }
+        Ok(())
+    }
+
     fn cross_panel_order(scene_first: bool) -> Result<()> {
         let (mut editor, mut scene, _, mut preview) = HeadlessEditor::new()?;
         let label = editor
@@ -1218,6 +1561,89 @@ mod tests {
     }
 
     #[test]
+    fn a01_same_length_replacement_updates_type_and_relinks_without_editing() -> Result<()> {
+        let (mut editor, mut scene, _, mut preview) = HeadlessEditor::new()?;
+        editor.choose_stage(&mut preview)?;
+        let mut stage = editor.app.workspace.studio.catalog.remove(STAGE).unwrap();
+        for (kind, name, status, field_status) in [
+            ("Texture", "Backdrop", "Incompatible: stage", "incompatible"),
+            ("Mesh", "New stage", "New stage", "resolved"),
+        ] {
+            stage.asset_type = kind.into();
+            stage.name = name.into();
+            editor.app.workspace.studio.catalog.insert(stage.clone())?;
+            editor.frame(PREVIEW, &mut preview, [432, 400], Duration::ZERO)?;
+            editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+            assert_eq!(
+                super::super::get_str(&preview.store, "editor.preview_status"),
+                Some(status)
+            );
+            let [_, skin] = editor.app.preview.mounts();
+            let inventory = skin
+                .get_local(&preview.store, skin.root_instance(), "inventory")
+                .unwrap()
+                .as_object()
+                .unwrap();
+            assert_eq!(inventory["status"].as_str(), Some(field_status));
+            assert_eq!(inventory["reference"].as_str(), Some("stage"));
+            assert!(labelled(&scene, name).is_ok());
+            assert_eq!(editor.app.workspace.document.targets.preview.mesh, "stage");
+            assert_eq!(editor.app.workspace.document.history.undo_len(), 1);
+            editor.app.workspace.studio.catalog.remove(STAGE).unwrap();
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a02_inventory_retains_survivors_and_retires_cursor_without_geometry() -> Result<()> {
+        use fret_core::{UiValue, layout::Overflow};
+        let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+        let stage = labelled(&scene, "Stage")?;
+        click(&mut editor, SCENE, &mut scene, stage)?;
+        scene.tree.set_input_modifiers(primary());
+        let optics = labelled(&scene, "Optics")?;
+        click(&mut editor, SCENE, &mut scene, optics)?;
+        let workspace = &mut editor.app.workspace;
+        let assets = &mut workspace.assets;
+        assert_eq!(assets.grid.selected().len(), 2);
+        let active = scene.store.find_path("editor.active_asset").unwrap();
+        assert_eq!(
+            scene.store.get(active),
+            Some(&UiValue::U64(super::super::studio::OPTICS.0))
+        );
+        scene.tree.node_mut(assets.view)?.edit_style(|style| {
+            style.overflow_x = Overflow::Clip;
+            style.overflow_y = Overflow::Clip;
+        })?;
+        assert!(scene.tree.scroll_viewport_rect(assets.view).is_none());
+        workspace
+            .studio
+            .catalog
+            .remove(super::super::studio::OPTICS)
+            .unwrap();
+        workspace.studio.sync_catalog(&mut scene.store);
+        assets.sync(
+            &mut scene.tree,
+            &mut scene.store,
+            &mut scene.controls,
+            &workspace.mount,
+        )?;
+        assert_eq!(
+            assets.selection_value(),
+            UiValue::List([STAGE.0.into()].into())
+        );
+        assert_eq!(
+            scene
+                .store
+                .get(scene.store.find_path("editor.grid_selection").unwrap()),
+            Some(&assets.selection_value())
+        );
+        assert!(assets.grid.selection_cursor().is_none());
+        assert_eq!(scene.store.get(active), Some(&UiValue::Null));
+        Ok(())
+    }
+
+    #[test]
     fn a02_replacement_clears_removed_selection_and_active_key() -> Result<()> {
         let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
         let stage = labelled(&scene, "Stage")?;
@@ -1253,6 +1679,24 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn c01_empty_gradient_history_routes_undo_to_document() -> Result<()> {
+        let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+        assert!(editor.app.workspace.document.toggle_visibility(0)?);
+        let gradient = find(&scene, "gradient-ramp")?;
+        assert!(scene.tree.set_focus_in(scene.root, gradient));
+        dispatch_key_down(
+            &mut editor,
+            SCENE,
+            &mut scene,
+            KeyCode::Character("z".into()),
+            primary(),
+        )?;
+        assert_eq!(editor.app.workspace.document.history.redo_len(), 1);
+        assert!(editor.app.workspace.document.targets.objects[0].visible);
         Ok(())
     }
 
@@ -1349,10 +1793,55 @@ mod tests {
     }
 
     #[test]
+    fn v01_rotation_edit_and_replay_dirty_the_scene_without_a_gpu() -> Result<()> {
+        let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+        let y = labelled(&scene, "Rotation Y")?;
+        click(&mut editor, SCENE, &mut scene, y)?;
+        editor.app.workspace.scene_dirty = false;
+        enter(&mut editor, SCENE, &mut scene, "0.42")?;
+        let workspace = &mut editor.app.workspace;
+        assert!(workspace.scene_dirty);
+        assert_eq!(
+            workspace.document.targets.objects[0].rotation,
+            [0.0, 0.42, 0.0, 1.0]
+        );
+        workspace.scene_dirty = false;
+        assert!(workspace.replay(&mut scene, super::super::HistoryDirection::Undo)?);
+        assert!(workspace.scene_dirty);
+        assert_eq!(
+            workspace.document.targets.objects[0].rotation,
+            [0.0, 0.0, 0.0, 1.0]
+        );
+        Ok(())
+    }
+
+    fn unavailable_gpu(error: impl Into<Box<dyn std::error::Error>>) -> Result<()> {
+        let error = error.into();
+        if std::env::var_os("FRET_REQUIRE_GPU").is_some() {
+            return Err(error);
+        }
+        eprintln!("Skipping editor pixel readback: {error}");
+        Ok(())
+    }
+
+    #[test]
     fn v01_rotation_edit_changes_viewport_pixels_and_undo_restores_them() -> Result<()> {
-        let instance = wgpu::Instance::default();
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends =
+            (wgpu::Instance::enabled_backend_features() - wgpu::Backends::NOOP).with_env();
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = match pollster::block_on(instance.request_adapter(&Default::default())) {
+            Ok(adapter) => adapter,
+            Err(error) => return unavailable_gpu(error),
+        };
         let mut gpu = Gpu::new(&adapter)?;
+        if !gpu.reads_pixels {
+            return unavailable_gpu("Adapter does not support pixel readback");
+        }
+        // Probe transfer support separately. Rendering and pixel assertions always fail hard.
+        if let Err(error) = gpu.pixels() {
+            return unavailable_gpu(error);
+        }
         assert!(gpu.reads_pixels);
         let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
         let mut render = |editor: &mut HeadlessEditor, scene: &mut HostedSurface| {
@@ -1412,6 +1901,12 @@ mod tests {
         let (mut editor, mut ui, _, _) = HeadlessEditor::new()?;
         if let Some(adapter) = adapter {
             let mut gpu = Gpu::new(&adapter)?;
+            if gpu.reads_pixels
+                && let Err(error) = gpu.pixels()
+            {
+                unavailable_gpu(error)?;
+                gpu.reads_pixels = false;
+            }
             return check_scene_redraws(&mut editor, &mut ui, &mut gpu);
         }
         let mut extent = None;
@@ -1601,7 +2096,29 @@ mod tests {
         )?;
         assert!(editor.app.workspace.document.targets.objects[0].alive);
         assert!(!editor.app.workspace.document.history.is_dirty());
-        enter(&mut editor, SCENE, &mut scene, "Renamed from menu")?;
+        key(
+            &mut editor,
+            SCENE,
+            &mut scene,
+            KeyCode::Character("a".into()),
+            primary(),
+        )?;
+        editor.dispatch(
+            SCENE,
+            &mut scene,
+            InputEvent::TextCommit("Renamed from menu".into()),
+        )?;
+        dispatch_key_down(
+            &mut editor,
+            SCENE,
+            &mut scene,
+            KeyCode::Enter,
+            Default::default(),
+        )?;
+        assert_eq!(
+            editor.app.workspace.document.targets.objects[0].name,
+            "Renamed from menu"
+        );
         editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
         assert_eq!(
             editor.app.workspace.document.targets.objects[0].name,
@@ -1727,7 +2244,11 @@ mod tests {
                 std::iter::successors(Some(entry), |&node| scene.tree.parent(node))
                     .any(|node| node == layer.root)
             );
-            click(&mut editor, SCENE, &mut scene, entry)?;
+            dispatch_click(&mut editor, SCENE, &mut scene, entry)?;
+            assert_eq!(
+                editor.app.workspace.document.history.is_dirty(),
+                item == "Redo"
+            );
             assert_eq!(
                 editor.app.workspace.document.targets.objects[0].visible, expected_visibility,
                 "{item}"
@@ -2538,6 +3059,17 @@ mod tests {
             editor.app.workspace.assets.selection_value(),
             UiValue::List((0..2 * lanes as u64).map(UiValue::from).collect())
         );
+        let endpoint = 2 * lanes as u64 - 1;
+        assert_eq!(
+            editor.app.workspace.assets.grid.selection_cursor(),
+            Some(&RowKey::Uint(endpoint))
+        );
+        assert_eq!(
+            scene
+                .store
+                .get(scene.store.find_path("editor.active_asset").unwrap()),
+            Some(&UiValue::U64(endpoint))
+        );
         for index in lanes..3 * lanes {
             let tile = labelled(&scene, &format!("Test asset {index}"))?;
             assert_eq!(
@@ -2647,6 +3179,16 @@ mod tests {
             assert_eq!(
                 editor.app.workspace.assets.selection_value(),
                 UiValue::List(expected.into_iter().map(UiValue::from).collect()),
+            );
+            assert_eq!(
+                editor.app.workspace.assets.grid.selection_cursor(),
+                Some(&RowKey::Uint(second))
+            );
+            assert_eq!(
+                scene
+                    .store
+                    .get(scene.store.find_path("editor.active_asset").unwrap()),
+                Some(&UiValue::U64(second))
             );
         }
         Ok(())
@@ -2841,6 +3383,18 @@ mod tests {
         assert!(!expanded(&editor));
         editor.frame(SCENE, &mut scene, SIZE, Duration::from_millis(1))?;
         assert!(expanded(&editor));
+        let input = frame_input(scene.root, SIZE);
+        editor.dispatch_input(
+            SCENE,
+            &mut scene,
+            input,
+            PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, end),
+        )?;
+        assert_eq!(
+            editor.app.workspace.document.targets.objects[1].parent,
+            Some(10)
+        );
+        assert_eq!(editor.app.workspace.document.history.undo_len(), 1);
         Ok(())
     }
 
@@ -2927,6 +3481,15 @@ mod tests {
             .hierarchy
             .row_part(&RowKey::Uint(0), "label")
             .ok_or("Missing restored row text")?;
+        let Some(fret_core::NodeKind::RichText(restored)) = scene.tree.kind(label) else {
+            return Err("Search cleanup changed the row template".into());
+        };
+        assert!(
+            restored
+                .spans
+                .iter()
+                .all(|span| span.color.is_none() && span.weight.is_none())
+        );
         click(editor, SCENE, scene, label)?;
         assert_eq!(
             scene.tree.focused(),
@@ -3236,6 +3799,64 @@ mod tests {
         super::super::palette::control(scene)
             .and_then(|state| state.part(fret_base::PartId("input")))
             .ok_or_else(|| "Missing palette query".into())
+    }
+
+    #[test]
+    fn open_palette_tracks_cross_panel_undo_while_preserving_query_and_cursor() -> Result<()> {
+        use super::super::{get_str, palette};
+        let (mut editor, mut scene, _, mut preview) = HeadlessEditor::new()?;
+        editor.app.workspace.document.toggle_visibility(0)?;
+        open_palette(&mut editor, &mut scene)?;
+        editor.frame(SCENE, &mut scene, SIZE, Duration::from_millis(150))?;
+        editor.dispatch(SCENE, &mut scene, InputEvent::TextCommit("o".into()))?;
+        key(
+            &mut editor,
+            SCENE,
+            &mut scene,
+            KeyCode::Arrow(NavDirection::Down),
+            Default::default(),
+        )?;
+        let control = scene
+            .controls
+            .control(palette::control(&scene).unwrap().node())
+            .unwrap();
+        let active = |ui: &HostedSurface| {
+            ui.controls
+                .collection(control)
+                .unwrap()
+                .highlighted_row_key()
+                .cloned()
+        };
+        let cursor = active(&scene).ok_or("Palette has no active command")?;
+        let disabled = |ui: &HostedSurface, label: &str| {
+            ui.store
+                .get(ui.store.find_path("editor.palette_rows").unwrap())
+                .unwrap()
+                .as_list()
+                .unwrap()
+                .iter()
+                .filter_map(|item| item.as_object())
+                .find(|row| row["label"].as_str() == Some(label))
+                .unwrap()["disabled"]
+                .as_bool()
+                .unwrap()
+        };
+        assert!(!disabled(&scene, "Undo") && disabled(&scene, "Redo"));
+        for (letter, undone) in [("z", true), ("y", false)] {
+            dispatch_key_down(
+                &mut editor,
+                PREVIEW,
+                &mut preview,
+                KeyCode::Character(letter.into()),
+                primary(),
+            )?;
+            editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+            assert_eq!(disabled(&scene, "Undo"), undone);
+            assert_eq!(disabled(&scene, "Redo"), !undone);
+            assert_eq!(get_str(&scene.store, "editor.palette_query"), Some("o"));
+            assert_eq!(active(&scene).as_ref(), Some(&cursor));
+        }
+        Ok(())
     }
 
     #[test]

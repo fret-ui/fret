@@ -27,7 +27,7 @@ pub(super) fn panel(ui: &HostedSurface) -> Option<NodeId> {
     control(ui)?.part(PartId("content"))
 }
 
-fn is_open(ui: &HostedSurface, panel: NodeId) -> bool {
+pub(super) fn is_open(ui: &HostedSurface, panel: NodeId) -> bool {
     ui.tree.layers().contains(panel) && !ui.tree.pseudo_state(panel).contains(PseudoState::EXITING)
 }
 

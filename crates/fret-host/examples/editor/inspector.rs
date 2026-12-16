@@ -162,6 +162,16 @@ impl WorkbenchInspector {
         self.color.capture_text_commits(tree, store);
     }
 
+    #[cfg(test)]
+    pub fn targets(&self) -> Vec<TargetId> {
+        self.session
+            .controller()
+            .targets()
+            .iter()
+            .map(|t| t.target)
+            .collect()
+    }
+
     pub fn set_selection(
         &mut self,
         ui: &mut HostedSurface,

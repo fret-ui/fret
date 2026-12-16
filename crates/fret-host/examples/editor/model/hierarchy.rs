@@ -93,27 +93,18 @@ impl Targets {
         std::iter::successors(self.objects[id].parent, |&p| self.objects[p].parent)
     }
 
-    fn top_level(&self, ids: &[usize]) -> Option<Vec<usize>> {
+    fn top_level(&self, ids: &[usize]) -> Vec<usize> {
         let sources: HashSet<_> = ids.iter().copied().collect();
         let mut roots = Vec::new();
         for &id in &sources {
-            if self.live(id)?.locked {
-                return None;
-            }
             if !self.ancestors(id).any(|p| sources.contains(&p)) {
                 roots.push(id);
             }
         }
-        Some(roots)
+        roots
     }
 
     fn plan_move(&self, ids: &[usize], target: usize, zone: Destination) -> Option<Vec<Link>> {
-        if self.live(target)?.locked
-            || ids.contains(&target)
-            || self.ancestors(target).any(|p| ids.contains(&p))
-        {
-            return None;
-        }
         let mut to = match zone {
             Destination::Inside => Placement {
                 parent: Some(target),
@@ -122,11 +113,8 @@ impl Targets {
             Destination::Before | Destination::After => self.placement(target)?,
         };
         to.index += usize::from(zone == Destination::After);
-        if to.parent.is_some_and(|id| self.objects[id].locked) {
-            return None;
-        }
         let mut roots = Vec::new();
-        for id in self.top_level(ids)? {
+        for id in self.top_level(ids) {
             let from = self.placement(id)?;
             let mut order = vec![from.index];
             for parent in self.ancestors(id) {
@@ -289,14 +277,38 @@ impl Document {
         Ok(id)
     }
 
+    fn editable(&self, id: usize) -> bool {
+        self.targets.live(id).is_some_and(|object| !object.locked)
+    }
+
+    pub fn can_rename(&self, id: usize) -> bool {
+        self.editable(id)
+    }
+
+    pub fn can_change_layer(&self, id: usize) -> bool {
+        self.editable(id)
+    }
+
+    pub fn can_delete(&self, ids: &[usize]) -> bool {
+        !ids.is_empty() && ids.iter().all(|&id| self.editable(id))
+    }
+
+    pub fn can_reparent(&self, ids: &[usize], target: usize, zone: Destination) -> bool {
+        self.can_delete(ids)
+            && self.editable(target)
+            && !ids.contains(&target)
+            && !self.targets.ancestors(target).any(|p| ids.contains(&p))
+            && (zone == Destination::Inside
+                || self.targets.objects[target]
+                    .parent
+                    .is_none_or(|p| self.editable(p)))
+    }
+
     pub fn rename(&mut self, id: usize, name: &str) -> Result<bool> {
-        let Some(o) = self
-            .targets
-            .live(id)
-            .filter(|o| !o.locked && !name.is_empty() && o.name != name)
-        else {
+        if !self.can_rename(id) || name.trim().is_empty() || self.targets.objects[id].name == name {
             return Ok(false);
-        };
+        }
+        let o = &self.targets.objects[id];
         self.structure(
             "Rename",
             Structure::Rename {
@@ -308,9 +320,10 @@ impl Document {
     }
 
     pub fn next_layer(&mut self, id: usize) -> Result<Option<u8>> {
-        let Some(o) = self.targets.live(id).filter(|o| !o.locked) else {
+        if !self.can_change_layer(id) {
             return Ok(None);
-        };
+        }
+        let o = &self.targets.objects[id];
         let after = o.layer % 4 + 1;
         self.structure(
             "Change layer",
@@ -337,10 +350,12 @@ impl Document {
     }
 
     pub fn delete(&mut self, ids: &[usize]) -> Result<bool> {
-        let Some(roots) = self.targets.top_level(ids).filter(|ids| !ids.is_empty()) else {
+        if !self.can_delete(ids) {
             return Ok(false);
-        };
-        let links = roots
+        }
+        let links = self
+            .targets
+            .top_level(ids)
             .into_iter()
             .map(|id| Link {
                 id,
@@ -352,6 +367,9 @@ impl Document {
     }
 
     pub fn reparent(&mut self, ids: &[usize], target: usize, zone: Destination) -> Result<bool> {
+        if !self.can_reparent(ids, target, zone) {
+            return Ok(false);
+        }
         let Some(links) = self.targets.plan_move(ids, target, zone) else {
             return Ok(false);
         };
@@ -448,13 +466,35 @@ mod tests {
     }
 
     #[test]
+    fn d04_same_revision_retry_rejects_late_and_duplicate_callbacks() -> Result<()> {
+        let mut doc = Document::default();
+        doc.toggle_visibility(0)?;
+        let history = &mut doc.history;
+        let failed = history.begin_save().unwrap();
+        assert!(history.begin_save().is_none());
+        history.finish_save(failed, false);
+        let retry = history.begin_save().unwrap();
+        assert_eq!(retry.revision, failed.revision);
+        assert!(retry.request_id > failed.request_id);
+        history.finish_save(failed, true);
+        assert!(history.is_dirty());
+        assert_eq!(history.in_flight_save, Some(retry));
+        history.finish_save(retry, true);
+        assert!(!history.is_dirty());
+        let third = history.begin_save().unwrap();
+        history.finish_save(retry, false);
+        assert_eq!(history.in_flight_save, Some(third));
+        Ok(())
+    }
+
+    #[test]
     fn d04_async_save_records_the_captured_state_only_on_success() -> Result<()> {
         let mut doc = Document::default();
         for _ in 0..8 {
             doc.toggle_visibility(0)?;
         }
         let saved = doc.history.begin_save().unwrap();
-        assert_eq!(saved, 8);
+        assert_eq!(saved.revision, 8);
         doc.toggle_visibility(1)?;
         assert_eq!(doc.revision, 9);
         doc.history.finish_save(saved, true);

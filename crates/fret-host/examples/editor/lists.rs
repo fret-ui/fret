@@ -19,8 +19,9 @@ use fret_data::{
 use fret_host::session::HostedSurface;
 use fret_render::{Color, DrawList, Rect};
 
-use super::model::{Destination, Document, SceneObject};
+use super::model::{Destination, Document};
 use super::{Result, output_color};
+use fret_inspector::TargetId;
 
 const INDENT: f32 = 12.0;
 const DROP_ACTION: &str = "editor.outliner_drop";
@@ -36,6 +37,9 @@ pub(super) struct Hierarchy {
     control: ControlId,
     base: BaseRuntime,
     revision: Option<u64>,
+    row_ids: Vec<usize>,
+    expansion: Vec<Option<bool>>,
+    capabilities: fret_core::AttrChannel,
 
     input: Option<ControlInputSnapshot>,
     pending_keyboard_follow: Option<(Option<RowKey>, SeatId)>,
@@ -96,6 +100,9 @@ impl Hierarchy {
             control,
             base,
             revision: None,
+            row_ids: Vec::new(),
+            expansion: Vec::new(),
+            capabilities: ui.tree.intern_state_attr_channel("outliner-capabilities"),
 
             input: None,
             pending_keyboard_follow: None,
@@ -135,6 +142,16 @@ impl Hierarchy {
             return Ok(());
         }
         let targets = &document.targets;
+        // Object slots are stable, including while a deleted subtree is detached.
+        self.expansion.resize(targets.objects.len(), None);
+        for &id in &self.row_ids {
+            if !targets.objects[id].children.is_empty()
+                && let Some(row) = self.view().row(&RowKey::Uint(id as u64).focus_key())
+            {
+                self.expansion[id] = Some(row.expanded);
+            }
+        }
+        self.row_ids.clear();
         let mut rows = Vec::with_capacity(targets.objects.len());
         let mut pending: Vec<_> = targets.roots.iter().rev().copied().collect();
         let mut locked = Vec::new();
@@ -144,10 +161,8 @@ impl Hierarchy {
             if object.locked {
                 locked.push(key.clone());
             }
-            let expanded = self
-                .view()
-                .row(&key.focus_key())
-                .map_or(!object.children.is_empty(), |row| row.expanded);
+            self.row_ids.push(id);
+            let expanded = self.expansion[id].unwrap_or(!object.children.is_empty());
             let mut row = TreeRow::new_typed(key, object.name.as_str());
             row.parent = object.parent.map(|id| RowKey::Uint(id as u64));
             row.expanded = expanded;
@@ -227,19 +242,36 @@ impl Hierarchy {
         ui: &mut HostedSurface,
         event: &InputEvent,
         response: &mut InputResponse,
+        document: &Document,
     ) {
         let Some(state) = self.input.take() else {
             return;
         };
+        if let InputEvent::KeyDown { stroke, .. } = event
+            && stroke.key == KeyCode::Function(2)
+            && let Some(focus) = ui.tree.focused()
+            && (focus == self.outline || self.view().row_typed_key(focus).is_some())
+            && !ui.tree.is_text_editing(focus)
+        {
+            let target = self
+                .view()
+                .row_typed_key(focus)
+                .or_else(|| self.view().pending_focus_row_key(SeatId::PRIMARY))
+                .or_else(|| self.active_key(&ui.tree));
+            if !target
+                .and_then(object_index)
+                .is_some_and(|id| document.can_rename(id))
+            {
+                unavailable(ui);
+                response.consumed = true;
+                return;
+            }
+        }
         let previous = self.active_key(&ui.tree).cloned();
         let accessory_click = matches!((event, response.target),
             (InputEvent::PointerDown { .. } | InputEvent::PointerUp { .. }, Some(target))
                 if accessory(&ui.tree, target));
-        let drop_release = matches!(event, InputEvent::PointerUp { .. })
-            && ui.tree.pending_actions().iter().any(|action| {
-                matches!(action, UiAction::DragDrop { target, .. } if self.view().row_typed_key(*target).is_some())
-            });
-        if !accessory_click || drop_release {
+        if !accessory_click {
             self.base
                 .route_input(&mut ui.tree, &mut ui.store, ui.root, event, state, response);
         }
@@ -335,38 +367,47 @@ impl Hierarchy {
         }
     }
 
-    pub fn selection_since(&self, previous: Option<&UiValue>) -> Option<(UiValue, Vec<usize>)> {
-        let accepted = self.base.state(self.control)?.accepted_value();
-        (Some(accepted) != previous).then(|| (accepted.clone(), Self::selection_ids(accepted)))
+    pub fn selection_change(
+        &self,
+        selected: &[TargetId],
+        document: &Document,
+    ) -> Option<Vec<TargetId>> {
+        let accepted = self.base.state(self.control)?.accepted_value().as_list()?;
+        let live_id = |value: &UiValue| {
+            let id = value.as_u64()?;
+            document
+                .targets
+                .objects
+                .get(usize::try_from(id).ok()?)?
+                .alive
+                .then_some(id)
+        };
+        // Selection order can differ from the viewport's sorted set of stable IDs.
+        if selected.len() == accepted.len()
+            && accepted.iter().zip(selected).all(|(key, target)| {
+                live_id(key).is_some_and(|id| {
+                    id == target.0 || selected.binary_search_by_key(&id, |t| t.0).is_ok()
+                })
+            })
+        {
+            return None;
+        }
+        let live = accepted.iter().filter_map(live_id);
+        let mut ids: Vec<_> = live.map(TargetId).collect();
+        ids.sort_unstable_by_key(|id| id.0);
+        (ids != selected).then_some(ids)
     }
 
-    fn selection_ids(selection: &UiValue) -> Vec<usize> {
-        let mut ids: Vec<_> = selection
-            .as_list()
-            .unwrap_or_default()
-            .iter()
-            .filter_map(UiValue::as_u64)
-            .filter_map(|key| usize::try_from(key).ok())
-            .collect();
-        ids.sort_unstable();
-        ids
-    }
-
-    pub fn semantic(
-        &mut self,
-        ui: &mut HostedSurface,
-        request: SemanticActionRequest,
-    ) -> Option<Vec<usize>> {
-        self.base.dispatch_semantic(
-            &mut ui.tree,
-            &mut ui.store,
-            ui.root,
-            SeatId::PRIMARY,
-            request,
-        )?;
-        Some(Self::selection_ids(
-            self.base.state(self.control)?.accepted_value(),
-        ))
+    pub fn semantic(&mut self, ui: &mut HostedSurface, request: SemanticActionRequest) -> bool {
+        self.base
+            .dispatch_semantic(
+                &mut ui.tree,
+                &mut ui.store,
+                ui.root,
+                SeatId::PRIMARY,
+                request,
+            )
+            .is_some()
     }
 
     pub fn set_query(&mut self, ui: &mut HostedSurface, path: PathId) -> Result<()> {
@@ -392,7 +433,11 @@ impl Hierarchy {
         object_index(self.active_key(tree)?)
     }
 
-    pub fn start_rename(&mut self, ui: &mut HostedSurface, key: &RowKey) {
+    pub fn start_rename(&mut self, ui: &mut HostedSurface, key: &RowKey, document: &Document) {
+        if !object_index(key).is_some_and(|id| document.can_rename(id)) {
+            unavailable(ui);
+            return;
+        }
         self.base.rename_tree_row_by_key(
             &mut ui.tree,
             &mut ui.store,
@@ -409,6 +454,41 @@ impl Hierarchy {
         action: &UiAction,
         document: &mut Document,
     ) -> Result<bool> {
+        // Core publishes the validated row drop before the independent controller
+        // sees PointerUp. Single drags carry the source identity, multi-drags carry
+        // indices in the TreeView model, not document IDs.
+        if let UiAction::DragDrop {
+            source: Some(source),
+            target,
+            surface,
+            payload,
+            zone,
+            ..
+        } = action
+            && *surface == ui.surface_origin()
+            && payload.kind.0 == 1_179_796_820 // EditorOutliner drag_kind
+            && let Some(from) = self.view().row_typed_key(*source).and_then(object_index)
+            && let Some(to) = self.view().row_typed_key(*target).and_then(object_index)
+        {
+            let zone = match zone {
+                fret_core::input::DropZone::Before => Destination::Before,
+                fret_core::input::DropZone::After => Destination::After,
+                fret_core::input::DropZone::Inside => Destination::Inside,
+            };
+            if payload.handles.len() == 1 && payload.handles[0] == ui.tree.semantics_id(*source) {
+                return document.reparent(&[from], to, zone);
+            }
+            if payload.handles.len() > 1
+                && let Some(ids) = payload
+                    .handles
+                    .iter()
+                    .map(|&handle| self.row_ids.get(usize::try_from(handle).ok()?).copied())
+                    .collect::<Option<Vec<_>>>()
+            {
+                return document.reparent(&ids, to, zone);
+            }
+            return Ok(false);
+        }
         let UiAction::Trigger {
             source,
             action,
@@ -455,7 +535,7 @@ impl Hierarchy {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        objects: &[SceneObject],
+        document: &Document,
     ) -> Result<()> {
         let ink = output_color(&self.mount, "match_color")?;
         self.paint.color = output_color(&self.mount, "guide_color")?;
@@ -477,9 +557,16 @@ impl Hierarchy {
             {
                 self.paint.rows.insert(slot, (info.depth, guides));
             }
-            let Some(object) = object_index(key).and_then(|id| objects.get(id)) else {
+            let Some(index) = object_index(key) else {
                 continue;
             };
+            let object = &document.targets.objects[index];
+            for (name, enabled) in [
+                ("editor.rename", document.can_rename(index)),
+                ("editor.delete", document.can_delete(&[index])),
+            ] {
+                tree.set_state_attr(item, self.capabilities, name, enabled.then_some("enabled"));
+            }
             let bits = [!object.visible, object.locked, object.layer != 1];
             let mount = view.row_mount(address).ok_or("Missing mounted row")?;
             for ((id, field), checked) in [
@@ -497,31 +584,47 @@ impl Hierarchy {
                 }
                 if let Some(button) = tree.find_by_key(item, id) {
                     tree.set_pseudo_state(button, PseudoState::CHECKED, checked);
+                    if id == "outline-layer" {
+                        tree.set_pseudo_state(
+                            button,
+                            PseudoState::DISABLED,
+                            !document.can_change_layer(index),
+                        );
+                    }
                 }
             }
             if let Some(node) = self.row_part(key, "label") {
                 let editing = tree.state_attr(item, "data-editing") == Some("true");
                 tree.set_control_hidden(node, editing);
                 if let Some(matched) = info.matched {
-                    let rich = RichText {
-                        text: info.row.label.clone(),
-                        spans: matched
-                            .byte_ranges
-                            .iter()
-                            .cloned()
-                            .map(|range| TextSpan {
-                                range,
-                                color: Some(ink),
-                                weight: Some(FontWeight::SEMI_BOLD),
-                                ..Default::default()
-                            })
-                            .collect(),
-                        inline_boxes: Vec::new(),
-                    };
-                    if !matches!(tree.kind(node), Some(NodeKind::RichText(old)) if **old == rich) {
+                    let spans = matched.byte_ranges.iter().cloned().map(|range| TextSpan {
+                        range,
+                        color: Some(ink),
+                        weight: Some(FontWeight::SEMI_BOLD),
+                        ..Default::default()
+                    });
+                    if !matches!(tree.kind(node), Some(NodeKind::RichText(old))
+                        if old.text == info.row.label && old.spans.iter().cloned().eq(spans.clone()))
+                    {
                         tree.node_mut(node)?
-                            .set_kind(NodeKind::RichText(Arc::new(rich)))?;
+                            .set_kind(NodeKind::RichText(Arc::new(RichText {
+                                text: info.row.label.clone(),
+                                spans: spans.collect(),
+                                inline_boxes: Vec::new(),
+                            })))?;
                     }
+                } else if let Some(NodeKind::RichText(old)) = tree.kind(node)
+                    // The template also owns an unstyled span. Clearing that span on
+                    // every flush invalidates the retained text and glyph uploads.
+                    && old.spans.iter().any(|span| span.weight == Some(FontWeight::SEMI_BOLD) && span.color.is_some())
+                {
+                    // Keep the authored rich-text node kind so pooled rows remain compatible.
+                    tree.node_mut(node)?
+                        .set_kind(NodeKind::RichText(Arc::new(RichText {
+                            text: info.row.label.clone(),
+                            spans: Vec::new(),
+                            inline_boxes: Vec::new(),
+                        })))?;
                 }
             }
         }
@@ -600,6 +703,14 @@ impl PaintOverlay for GuidePaint {
             );
         }
     }
+}
+
+pub(super) fn unavailable(ui: &mut HostedSurface) {
+    super::set_label(
+        &mut ui.store,
+        "editor.status",
+        "Object is locked or unavailable",
+    );
 }
 
 pub(super) fn object_index(key: &RowKey) -> Option<usize> {

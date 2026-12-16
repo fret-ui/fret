@@ -27,7 +27,7 @@ use fret_inspector::{
     InspectorController,
     asset::{
         ASSET_DRAG, AssetAssignment, AssetCatalog, AssetCatalogError, AssetId, AssetInfo,
-        AssetPicker, AssetPickerConfig,
+        AssetPicker, AssetPickerConfig, AssetReference,
     },
 };
 
@@ -233,7 +233,6 @@ impl Studio {
             let action = ui.store.action_interner_mut().intern(command.name);
             let descriptor = CommandDescriptor::new(action, command.label);
             let role = match command.name {
-                "editor.rename" | "editor.delete" => Some(SemanticsRole::TreeItem),
                 "editor.copy_asset" => Some(SemanticsRole::Button),
                 _ => None,
             };
@@ -241,6 +240,19 @@ impl Studio {
                 Some(role) => descriptor.with_enablement(move |tree, context, _| {
                     find_role(tree, context.target(), role).is_some()
                 }),
+                None if matches!(command.name, "editor.rename" | "editor.delete") => descriptor
+                    .with_availability(move |tree, context, _| {
+                        let row = find_role(tree, context.target(), SemanticsRole::TreeItem);
+                        if row.is_some_and(|row| {
+                            tree.state_attr(row, command.name) == Some("enabled")
+                        }) {
+                            CommandAvailability::Enabled
+                        } else {
+                            CommandAvailability::Disabled {
+                                reason: Some("Object is locked or unavailable".into()),
+                            }
+                        }
+                    }),
                 None if command.name == COPY_FIELD.name => {
                     descriptor.with_enablement(|tree, context, _| {
                         property_name(tree, context.target()).is_some()
@@ -377,7 +389,6 @@ impl Studio {
         ui: &mut HostedSurface,
         action: &UiAction,
         clipboard: &mut ClipboardService,
-        document: &Document,
     ) -> Result<bool> {
         let UiAction::Trigger {
             action,
@@ -471,7 +482,6 @@ impl Studio {
                 }
             }
             Some("editor.toolbar_command") => {
-                self.update_history_availability(document);
                 if let Some(id) = command
                     && let Some(context) = toolbar_context(ui, *seat)
                 {
@@ -519,6 +529,13 @@ fn toolbar_context(ui: &HostedSurface, seat: SeatId) -> Option<CommandContext> {
 
 pub(super) fn snap_action(ui: &HostedSurface) -> Option<ActionId> {
     action_id(ui, SNAP.name)
+}
+
+pub(super) fn is_editor_command(store: &DataStore, id: ActionId) -> bool {
+    store
+        .action_interner()
+        .resolve(id)
+        .is_some_and(|name| COMMANDS.iter().any(|c| c.name == name))
 }
 
 fn action_id(ui: &HostedSurface, name: &str) -> Option<ActionId> {
@@ -1036,7 +1053,7 @@ impl Preview {
                     _ => {}
                 }
             }
-            let request = self.picker.request(&ui.tree, &ui.controls, &action);
+            let mut request = self.picker.request(&ui.tree, &ui.controls, &action);
             let assignment = match &action {
                 UiAction::DragDrop {
                     target,
@@ -1059,6 +1076,7 @@ impl Preview {
                     == Some("editor.preview_result") =>
                 {
                     let semantics_id = ui.tree.semantics_id(*source);
+                    let start = ui.tree.pending_actions().len();
                     self.picker.dispatch_semantic(
                         &mut ui.tree,
                         &mut ui.store,
@@ -1072,7 +1090,10 @@ impl Preview {
                             numeric: None,
                         },
                     );
-                    continue;
+                    request = super::take_new_trigger(&mut ui.tree, start, |action| {
+                        matches!(action, UiAction::Trigger { source, .. } if *source == self.picker.parts().results)
+                    }).and_then(|pick| self.picker.request(&ui.tree, &ui.controls, &pick));
+                    request.map(|request| request.assignment)
                 }
                 _ => request.map(|request| request.assignment),
             };
@@ -1138,21 +1159,14 @@ impl Preview {
         let preview = &document.targets.preview;
         self.reference = preview.mesh.as_str().into();
         self.revision = preview.mesh_revision;
-        if preview.mesh.is_empty() {
-            set_label(
-                &mut ui.store,
-                "editor.preview_status",
-                "Drop a Mesh from the Asset Browser",
-            );
-        } else if let Some(asset) = catalog.by_reference(&preview.mesh) {
-            set_label(&mut ui.store, "editor.preview_status", &asset.name);
-        } else {
-            set_label(
-                &mut ui.store,
-                "editor.preview_status",
-                format!("Missing: {}", preview.mesh),
-            );
-        }
+        let status = match catalog.reference_state(&self.field, &self.reference) {
+            AssetReference::Empty => "Drop a Mesh from the Asset Browser".to_owned(),
+            AssetReference::Resolved(asset) => asset.name.to_string(),
+            AssetReference::Missing(reference) => format!("Missing: {reference}"),
+            AssetReference::Incompatible(asset) => format!("Incompatible: {}", asset.reference),
+            _ => "Unavailable asset".to_owned(),
+        };
+        set_label(&mut ui.store, "editor.preview_status", status);
         self.refresh_assets(ui, catalog)?;
         self.catalog_revision = catalog.revision;
         Ok(())

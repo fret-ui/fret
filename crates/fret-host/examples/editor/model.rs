@@ -57,11 +57,18 @@ impl From<PropertyEdit> for DocumentEdit {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SaveTicket {
+    request_id: u64,
+    revision: u64,
+}
+
 // The synchronous history save point cannot name an older state captured by an async save.
 pub(super) struct DocumentHistory {
     entries: EditHistory<DocumentEdit>,
     saved_revision: Option<u64>,
-    in_flight_save: Option<u64>,
+    in_flight_save: Option<SaveTicket>,
+    last_save_id: u64,
 }
 
 impl DocumentHistory {
@@ -90,19 +97,23 @@ impl DocumentHistory {
         Some(self.entries.revision()) != self.saved_revision
     }
 
-    pub fn begin_save(&mut self) -> Option<u64> {
+    pub fn begin_save(&mut self) -> Option<SaveTicket> {
         if self.in_flight_save.is_some() {
             return None;
         }
-        self.in_flight_save = Some(self.entries.revision());
+        self.last_save_id = self.last_save_id.checked_add(1)?;
+        self.in_flight_save = Some(SaveTicket {
+            request_id: self.last_save_id,
+            revision: self.entries.revision(),
+        });
         self.in_flight_save
     }
 
-    pub fn finish_save(&mut self, revision: u64, succeeded: bool) {
-        if self.in_flight_save == Some(revision) {
+    pub fn finish_save(&mut self, ticket: SaveTicket, succeeded: bool) {
+        if self.in_flight_save == Some(ticket) {
             self.in_flight_save = None;
             if succeeded {
-                self.saved_revision = Some(revision);
+                self.saved_revision = Some(ticket.revision);
             }
         }
     }
@@ -126,6 +137,7 @@ impl Default for Document {
                 entries: EditHistory::default(),
                 saved_revision: Some(0),
                 in_flight_save: None,
+                last_save_id: 0,
             },
             revision: 0,
             hierarchy_revision: 0,
@@ -155,6 +167,12 @@ impl Document {
     }
 
     pub fn commit_curve(&mut self, edit: EditTransaction<CurveSnapshot>) -> bool {
+        if self.curve.active_gesture().is_some() {
+            return false;
+        }
+        if self.curve.matches_snapshot(&edit.after) {
+            return true;
+        }
         if !self.curve.replay_transaction(&edit) {
             return false;
         }
