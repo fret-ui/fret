@@ -75,7 +75,7 @@ export(package) component AssetPickerPoolRow() {
     state row_key: String = ""
     state label: String = ""
 
-    row(
+    row &option(
         w: 1fr,
         h: option_height($StudioDensityTokens.density.row, $view.text_a11y_scale, $view.hud_scale) * 1px,
         align_y: .center,
@@ -91,7 +91,9 @@ export(package) component AssetPickerPoolRow() {
             selectable: false,
             a11y: .decorative,
             a11y_label: "",
-        ) as export part label: Skin<Paint, Typography>
+        ) @visual_from(&option, .disabled) as export part label: Skin<Paint, Typography> {
+            when .disabled { color: $StudioTokens.text.disabled }
+        }
     }
 }
 

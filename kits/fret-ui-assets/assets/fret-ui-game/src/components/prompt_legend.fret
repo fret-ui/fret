@@ -5,7 +5,16 @@ import { GameViewportTokens } from "../themes/desktop.fret"
 
 import { ActionPromptChip } from "./combat_vitals.fret"
 
-export enum PromptDevice { Keyboard, Gamepad, Xbox, PlayStation, Nintendo, SteamDeck, Generic }
+export enum PromptDevice {
+    Keyboard,
+    Gamepad,
+    Xbox,
+    PlayStation,
+    Nintendo,
+    SteamDeck,
+    Generic,
+    Touch,
+}
 
 export struct PromptBinding {
     id: RowKey
@@ -18,6 +27,7 @@ export struct PromptBinding {
 export fn prompt_glyph(device: PromptDevice, keyboard: String, gamepad: String) -> String {
     match device {
         .Keyboard => keyboard,
+        .Touch => "Tap",
         .Xbox => gamepad,
         .PlayStation => match gamepad {
             "Y" => "△",

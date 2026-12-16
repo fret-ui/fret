@@ -1074,7 +1074,14 @@ impl Lints<'_, '_> {
                         literal(&expr).is_some_and(|tok| matches!(tok.text(), "true" | "false"));
                     (!static_bool).then_some(expr.syntax().clone())
                 });
+            // An explicitly non-dismissible busy modal is released by its host.
+            let busy_barrier = is_true(actual(node, "aria_busy"))
+                && is_false(actual(node, "dismiss_on_escape"))
+                && is_false(actual(node, "dismiss_on_backdrop"))
+                && actual(node, "layer")
+                    .is_some_and(|value| dot(&value).as_deref() == Some("modal"));
             if let Some(open_site) = readonly_dynamic_open
+                && !busy_barrier
                 && !is_true(actual(node, "delegate_dismiss"))
                 && !is_true(actual(node, "delegate_close"))
                 && !node.body().is_some_and(|body| {

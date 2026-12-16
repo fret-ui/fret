@@ -3,7 +3,7 @@ import { GameTokens, GameViewportTokens, HudActionSkin, HudProgress } from "@fre
 
 keyframes show_confirm { from { opacity: 1.0 } to { opacity: 1.0 } }
 
-/// Attach HoldProgressMount to the root for controller-owned progress.
+/// The headless controller drives the optional fill and second-confirm prompt.
 /// Pass progress and readiness to present a host-owned hold.
 export component HoldAction(
     label: String = "Hold to Confirm",
@@ -15,6 +15,7 @@ export component HoldAction(
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::HoldButton {
     event press()
+    state confirmed_label: String = ""
     state confirmations: Int = 0
     let prompt = ready ? "Confirm again" : label
 
@@ -28,7 +29,8 @@ export component HoldAction(
         ...root,
     ) as export part root: Skin<Paint, Typography, Motion> {
         on press => {
-            set confirmations = confirmations + 1
+            set confirmations = confirmed_label == label ? confirmations + 1 : 1
+            set confirmed_label = label
             emit self::press()
         }
         row &trigger(
@@ -47,8 +49,22 @@ export component HoldAction(
                     text_align: .center,
                     font_weight: 600,
                     selectable: false,
-                )
+                ) @visual_from(&trigger, .checked) {
+                    when .checked { opacity: 0.0 }
+                }
                 if progress == null && !ready {
+                    text(
+                        "Confirm again",
+                        opacity: 0.0,
+                        truncate: true,
+                        text_align: .center,
+                        font_weight: 600,
+                        selectable: false,
+                    )
+                        @visual_from(&trigger, .checked)
+                        as export part hold_ready: Skin<Paint, Typography> {
+                        when .checked { opacity: 1.0 }
+                    }
                     row(
                         w: .fill,
                         h: .fill,
@@ -100,7 +116,7 @@ export component HoldAction(
             size: 0dp,
             role: .status,
             aria_live: .polite,
-            a11y_label: confirmations == 0 ? "" : confirmations == 1 ? f"{label}. Confirmed" : f"{label}. Confirmed {confirmations} times",
+            a11y_label: confirmations == 0 ? "" : confirmations == 1 ? f"{confirmed_label}. Confirmed" : f"{confirmed_label}. Confirmed {confirmations} times",
         )
     }
 }

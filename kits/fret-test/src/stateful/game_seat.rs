@@ -97,7 +97,7 @@ pub(super) fn replay(mode: u8, frames: &mut FrameAudit<'_>, observed: &mut Obser
     let aim = [center[0] + dx, center[1]];
     let aimed_at = node(&ui, sector);
 
-    assert!(dispatch_device(&mut ui, SLOT_MOUSE, DOWN.at(MOUSE, start)).consumed);
+    begin_slot_drag(&mut ui, start);
     frames.present(&mut ui, STORM_STEP, "slot pickup");
     assert_eq!(trigger(&mut ui, "picked", slot_seat).as_str(), Some(from));
     assert_pick(&ui, bag, from, to, false);
@@ -270,9 +270,15 @@ pub(super) fn replay(mode: u8, frames: &mut FrameAudit<'_>, observed: &mut Obser
         frames.present(&mut ui, STORM_STEP, "fresh radial release after seat reuse");
         accept_string(&mut ui, radial, wheel_seat, sector);
     } else {
-        dispatch_device(&mut ui, SLOT_MOUSE, DOWN.at(MOUSE, start));
+        begin_slot_drag(&mut ui, start);
         frames.present(&mut ui, STORM_STEP, "fresh pickup after seat reuse");
         assert_eq!(trigger(&mut ui, "picked", slot_seat).as_str(), Some(from));
+        dispatch_device(
+            &mut ui,
+            SLOT_MOUSE,
+            PointerPhase::Move([dest[0] - start[0], 0.0]).at(MOUSE, dest),
+        );
+        assert_pick(&ui, bag, from, to, true);
         drop_slot(&mut ui, frames, slot_seat, dest, from, to);
     }
 
@@ -317,6 +323,14 @@ fn arm_capture(ui: &mut FretTester, capture: ControlId, target: NodeId) {
         .consumed
     );
     assert!(ui.base.input_capture_is_armed(capture));
+}
+
+fn begin_slot_drag(ui: &mut FretTester, start: [f32; 2]) {
+    assert!(dispatch_device(ui, SLOT_MOUSE, DOWN.at(MOUSE, start)).consumed);
+    assert!(ui.take_output().actions.is_empty());
+    let dx = ui.tree.gesture_slop(MOUSE) + 1.0;
+    let moved = PointerPhase::Move([dx, 0.0]).at(MOUSE, [start[0] + dx, start[1]]);
+    assert!(dispatch_device(ui, SLOT_MOUSE, moved).consumed);
 }
 
 fn drop_slot(

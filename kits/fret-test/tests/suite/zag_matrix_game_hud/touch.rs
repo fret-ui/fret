@@ -120,15 +120,25 @@ export component Scene() {
     assert_eq!(native.node(stick_node).role(), Role::Group);
     assert!(native.node(cast).is_disabled());
     assert!(!native.node(cast).supports_action(Action::Click));
-    assert_eq!(
-        ui.tree
-            .style(cast)
-            .unwrap()
-            .decoration
-            .unwrap()
-            .border_style,
-        BorderStyle::Dashed
-    );
+    for (hc, expected) in [
+        (false, BorderStyle::Solid),
+        (true, BorderStyle::Dashed),
+        (false, BorderStyle::Solid),
+    ] {
+        let mut env = super::environment((500., 280.));
+        env.high_contrast = hc;
+        ui.set_environment(env);
+        present(&mut ui);
+        assert_eq!(
+            ui.tree
+                .style(cast)
+                .unwrap()
+                .decoration
+                .unwrap_or_default()
+                .border_style,
+            expected
+        );
+    }
     let resting = ui.tree.style(thumb).unwrap().background;
     let owner = OwnerStamp {
         node: stick_node,

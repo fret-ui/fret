@@ -61,10 +61,10 @@ pub(crate) const SPEC: ControlSpec = ControlSpec {
         PropSpec::new("drop-rejected", PropType::Bool),
     ],
     projections: &[
-        project(None, R::ListBox, P::INVALID, ROOT_OUTPUTS),
+        project(None, R::Grid, P::INVALID, ROOT_OUTPUTS),
         project(
             Some(SLOT),
-            R::Option,
+            R::GridCell,
             P::INVALID.union(P::SELECTED),
             SLOT_OUTPUTS,
         ),
@@ -74,7 +74,7 @@ pub(crate) const SPEC: ControlSpec = ControlSpec {
     ..ControlSpec::leaf("slot_transfer", ControlKind::SlotTransfer)
 };
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct SlotOccupant {
     identity: OccupantId,
     key: RowKey,
@@ -112,6 +112,7 @@ struct ActivePick {
     hovered: Option<SlotOccupant>,
     pending: Option<[f32; 2]>,
     tapped: bool,
+    rejected: Rejection,
 }
 
 impl ActivePick {
@@ -149,6 +150,23 @@ impl ActivePick {
 
     fn is_live(&self, tree: &UiTree, keys: &FxHashMap<NodeId, RowKey>, root: NodeId) -> bool {
         self.source_is_eligible(tree, keys, root) && self.drag_is_live(tree)
+    }
+
+    fn preview(
+        &mut self,
+        target: Option<SlotOccupant>,
+        source: ChangeSource,
+    ) -> Option<(EditOrigin, UiValue)> {
+        self.rejected = Rejection::default();
+        self.hovered = target;
+        let slot = self.hovered.as_ref()?;
+        let origin = EditOrigin {
+            target: slot.node(),
+            surface: self.surface,
+            seat: self.seat(),
+            source,
+        };
+        Some((origin, transfer_payload(&self.source.key, &slot.key)))
     }
 
     fn retire(&mut self, tree: &mut UiTree) {
@@ -213,6 +231,12 @@ impl ActivePick {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+struct Rejection {
+    preview: bool,
+    drop: bool,
+}
+
 #[derive(Debug)]
 pub(crate) struct SlotTransfer {
     enabled: bool,
@@ -240,8 +264,20 @@ impl SlotTransfer {
     pub(crate) fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
         self.enabled = prop.bool("enabled", true);
         self.wrap = prop.bool("wrap", true);
-        self.preview_rejected = prop.bool("preview-rejected", false);
-        self.drop_rejected = prop.bool("drop-rejected", false);
+        let preview = prop.bool("preview-rejected", false);
+        let drop = prop.bool("drop-rejected", false);
+        // Host flags are level signals. Only changes since this exact preview
+        // began belong to its source and target occupants.
+        if let Some(pick) = self.active.as_mut().filter(|pick| pick.hovered.is_some()) {
+            if preview != self.preview_rejected {
+                pick.rejected.preview = preview;
+            }
+            if drop != self.drop_rejected {
+                pick.rejected.drop = drop;
+            }
+        }
+        self.preview_rejected = preview;
+        self.drop_rejected = drop;
     }
 
     pub(super) fn reset(&mut self, tree: &mut UiTree) {
@@ -279,21 +315,25 @@ impl SlotTransfer {
     pub(crate) fn accepts(&self, value: &UiValue) -> bool {
         matches!(value, UiValue::Null)
     }
+}
 
-    fn drop_allowed(&self) -> bool {
-        !self.preview_rejected && !self.drop_rejected
+impl Rejection {
+    fn allowed(self) -> bool {
+        !self.preview && !self.drop
     }
 
-    fn project_rejection(&self, projection: &mut Projection) {
-        projection.pseudo.set(P::INVALID, !self.drop_allowed());
-        if self.preview_rejected {
+    fn project(self, projection: &mut Projection) {
+        projection.pseudo.set(P::INVALID, !self.allowed());
+        if self.preview {
             projection.attr("data-preview-rejected", "true");
         }
-        if self.drop_rejected {
+        if self.drop {
             projection.attr("data-drop-rejected", "true");
         }
     }
+}
 
+impl SlotTransfer {
     pub(crate) fn project(
         &self,
         projector: &ControlProjector,
@@ -314,7 +354,15 @@ impl SlotTransfer {
         if active.is_some() {
             root_proj.attr("data-transfer-active", "true");
         }
-        self.project_rejection(&mut root_proj);
+        let rejection = match active {
+            Some(pick) if drop_target.is_some() => pick.rejected,
+            Some(_) => Rejection::default(),
+            None => Rejection {
+                preview: self.preview_rejected,
+                drop: self.drop_rejected,
+            },
+        };
+        rejection.project(&mut root_proj);
         projector.project(tree, &SPEC, control.root, None, root_proj);
 
         for binding in &control.parts {
@@ -332,7 +380,7 @@ impl SlotTransfer {
             slot_proj.pseudo.set(P::SELECTED, picked);
             if picked {
                 slot_proj.semantics.description = Some(
-                    if self.drop_allowed() {
+                    if rejection.allowed() {
                         "Picked up"
                     } else {
                         "Drop rejected"
@@ -342,8 +390,8 @@ impl SlotTransfer {
                 slot_proj.attr("data-picked", "true");
             }
             if targeted {
-                self.project_rejection(&mut slot_proj);
-                if self.drop_allowed() {
+                rejection.project(&mut slot_proj);
+                if rejection.allowed() {
                     slot_proj.attr("data-drop-target", "true");
                 }
             }
@@ -467,6 +515,7 @@ impl SlotTransfer {
             drag: pointer.map(|p| p.0),
             pending: pointer.map(|p| p.1),
             tapped: false,
+            rejected: Rejection::default(),
             hovered: None,
         });
         runtime.picked_transfers.insert(id);
@@ -530,15 +579,7 @@ impl SlotTransfer {
         if pick.hovered == hovered {
             return;
         }
-        pick.hovered = hovered;
-        if let Some(slot) = &pick.hovered {
-            let origin = EditOrigin {
-                target: slot.node(),
-                surface: pick.surface,
-                seat: pick.seat(),
-                source: input.source(),
-            };
-            let payload = transfer_payload(&pick.source.key, &slot.key);
+        if let Some((origin, payload)) = pick.preview(hovered, input.source()) {
             let _ = runtime.emit_control_action(input.tree, id, origin, "preview", Some(payload));
         }
         runtime.project(input.tree, id);
@@ -552,16 +593,33 @@ impl SlotTransfer {
         destination: Option<SlotOccupant>,
         source: ChangeSource,
     ) {
+        // A coalesced drag may arrive directly from the source. Tab and
+        // accessibility focus can likewise bypass directional navigation.
+        // Never replace a pressed tap target or a recycled preview on release.
+        if (pick.drag.is_none() || (!pick.tapped && pick.hovered.is_none()))
+            && let Some(slot) = &destination
+            && pick.source.node() != slot.node()
+            && pick
+                .hovered
+                .as_ref()
+                .is_none_or(|old| old.node() != slot.node())
+            && matches!(&runtime.controls[id].behavior, Behavior::SlotTransfer(st)
+                if pick.source_is_eligible(tree, &st.keys, runtime.controls[id].root))
+            && let Some((origin, payload)) = pick.preview(Some(slot.clone()), source)
+        {
+            let _ = runtime.emit_control_action(tree, id, origin, "preview", Some(payload));
+        }
         runtime.picked_transfers.remove(&id);
         pick.retire(tree);
         let control = &runtime.controls[id];
-        let rejected = destination.is_some()
-            && matches!(&control.behavior, Behavior::SlotTransfer(st) if !st.drop_allowed());
+        let rejected =
+            destination.is_some() && destination == pick.hovered && !pick.rejected.allowed();
         let destination = destination.filter(|slot| {
             slot.node() != pick.source.node()
                 && matches!(
                     &control.behavior,
-                    Behavior::SlotTransfer(st) if st.enabled && st.drop_allowed()
+                    Behavior::SlotTransfer(st) if st.enabled && !rejected
+                        && pick.hovered.as_ref() == Some(slot)
                         && pick.source_is_eligible(tree, &st.keys, control.root)
                         && slot.is_current(tree, &st.keys, control.root)
                 )
@@ -707,6 +765,7 @@ impl SlotTransfer {
                         && let Some(pick) = st.active.as_mut().filter(|p| p.tapped)
                     {
                         pick.drag = Some(drag);
+                        Self::update_preview(runtime, id, input, Some(slot));
                         return true;
                     }
                     Self::cancel_active(runtime, input.tree, id, pointer.source());
@@ -774,7 +833,6 @@ impl SlotTransfer {
                 };
                 let dest = input
                     .hit_at(*point)
-                    .or(input.target)
                     .and_then(|node| {
                         Self::find_slot_ancestor(input.tree, &runtime.controls[id], node)
                     })
@@ -995,36 +1053,33 @@ impl SlotTransfer {
             let Some(origin) = tree.bounds(slots[index]) else {
                 return false;
             };
-            let down = direction == NavDirection::Down;
-            // Use actual row bands so wrapping, uneven heights and partial final rows work in RTL too.
-            slots
+            let mut cells: SmallVec<[NodeId; 16]> = slots
                 .iter()
                 .copied()
-                .filter_map(|node| {
-                    let rect = tree.bounds(node)?;
-                    if rect.y < origin.y + origin.height && rect.y + rect.height > origin.y
-                        || node == slots[index]
-                        || !tree.can_interact_for_seat(surface, seat, node, Interaction::Focus)
-                    {
-                        return None;
-                    }
-                    let dy = if down {
-                        rect.y - origin.y
-                    } else {
-                        origin.y - rect.y
-                    };
-                    if dy <= 0.0 && !st.wrap {
-                        return None;
-                    }
-                    let dx = (rect.x + rect.width * 0.5 - origin.x - origin.width * 0.5).abs();
-                    Some((node, dy <= 0.0, dy, dx))
-                })
-                .min_by(|a, b| {
-                    a.1.cmp(&b.1)
-                        .then(a.2.total_cmp(&b.2))
-                        .then(a.3.total_cmp(&b.3))
-                })
-                .map(|p| p.0)
+                .filter(|&node| tree.can_interact_for_seat(surface, seat, node, Interaction::Focus))
+                .collect();
+            let rows: SmallVec<[&[NodeId]; 8]> =
+                tree.visual_grid_rows(control.root, &mut cells).collect();
+            let Some(current) = rows.iter().position(|row| row.contains(&slots[index])) else {
+                return false;
+            };
+            let down = direction == NavDirection::Down;
+            let next = if down {
+                (current + 1) % rows.len()
+            } else {
+                (current + rows.len() - 1) % rows.len()
+            };
+            if next == current || (!st.wrap && (next > current) != down) {
+                return false;
+            }
+            let distance = |node| {
+                let rect = tree.bounds(node).unwrap_or_default();
+                (rect.x + rect.width * 0.5 - origin.x - origin.width * 0.5).abs()
+            };
+            rows[next]
+                .iter()
+                .copied()
+                .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
         } else {
             let Some(step) = inline_step(direction, is_rtl(tree, control.root)).map(isize::from)
             else {

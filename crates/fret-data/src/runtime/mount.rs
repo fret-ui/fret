@@ -2565,6 +2565,7 @@ impl MountedBundle {
         self.refresh_virtual_geometry(tree, store)?;
         self.refresh_dirty(tree, store)?;
         self.refresh_dirty_effects(tree, store)?;
+        self.settle_modal_barriers(tree);
         self.reap_exit_removals(tree, store);
         self.refresh_event_environment();
         self.publish_motion_faults(store);

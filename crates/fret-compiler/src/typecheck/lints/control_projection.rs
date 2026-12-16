@@ -15,7 +15,8 @@ pub(super) fn states(controller: Controller, part: Option<&str>) -> &'static [&'
         }
         (RadioGroup | ToggleGroup, Some("item")) => &["checked", "invalid"],
         (CheckboxGroup | RadioGroup | ToggleGroup, None) => &["invalid"],
-        (HoldButton, None | Some("trigger")) => &["active"],
+        (HoldButton, Some("trigger")) => &["active", "checked"],
+        (HoldButton, None) => &["active"],
         (TextEdit, None) => &["invalid"],
         (Field, None | Some("input" | "error")) | (Fieldset | Form, None) => &["invalid"],
         (PinInput, Some("input")) => &["invalid"],
@@ -63,7 +64,7 @@ pub(super) fn states(controller: Controller, part: Option<&str>) -> &'static [&'
         (TreeView, Some("toggle")) => &["checked"],
         (Carousel, Some("slide" | "dot")) => &["active"],
         (Carousel, None | Some("autoplay_toggle")) => &["checked"],
-        (SlotTransfer, Some("slot")) => &["dragging", "drop_target", "invalid"],
+        (SlotTransfer, Some("slot")) => &["dragging", "drop_target", "selected", "invalid"],
         (InputCapture, None | Some("trigger")) => &["active"],
         _ => &[],
     }

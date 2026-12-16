@@ -53,14 +53,10 @@ export component InventoryTransfer(
         preview_rejected: preview_rejected,
         drop_rejected: drop_rejected,
         gap: $GameTokens.space_sm * $GameViewportTokens.scale,
-        role: .listbox,
+        role: .grid,
         a11y_label: label,
         ...root,
     ) as export part root: Skin<Paint> {
-        when drop_rejected {
-            aria_live: .polite
-            a11y_label: f"{label}, Drop rejected"
-        }
         on pickup(source) => emit self::pickup(source)
         on preview(from: source, to: destination) => emit self::preview(
             { from: source, to: destination },
@@ -74,7 +70,7 @@ export component InventoryTransfer(
                 w: clamp(0px, max(72dp, 3rem) * $GameViewportTokens.scale, 100%),
                 h: clamp(64dp * $GameViewportTokens.scale, .fit, .unbounded),
                 skin: TransferSlotSkin(high_contrast: $env.prefers_high_contrast),
-                role: .option,
+                role: .grid_cell,
                 a11y_label: item.label,
                 disabled: !enabled,
                 item_key: item.id,

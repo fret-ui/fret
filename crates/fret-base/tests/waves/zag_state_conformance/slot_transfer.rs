@@ -636,6 +636,12 @@ fn tap_picks_once_after_release_and_a_second_tap_drops() {
         ["Item picked up"]
     );
     scene.pointer("text", PointerPhase::Down(PointerButton::Primary));
+    assert_trigger(
+        &mut scene,
+        "previewed",
+        SeatId::PRIMARY,
+        transfer(7_i64.into(), "7".into()),
+    );
     scene.pointer("text", PointerPhase::Up(PointerButton::Primary));
     assert_trigger(
         &mut scene,
@@ -689,5 +695,122 @@ export component Main() {
                 .consumed
         );
         assert_eq!(scene.tree.focused(), Some(target));
+    }
+}
+
+#[test]
+fn captured_second_tap_cannot_drop_in_empty_space_or_on_a_different_occupant() {
+    for recycle in [false, true] {
+        let mut scene = inventory(UiValue::I64(7), false);
+        scene.pointer("source", PointerPhase::Down(PointerButton::Primary));
+        scene.pointer("source", PointerPhase::Up(PointerButton::Primary));
+        assert_trigger(&mut scene, "picked", SeatId::PRIMARY, 7_i64.into());
+        scene.pointer("text", PointerPhase::Down(PointerButton::Primary));
+        assert_trigger(
+            &mut scene,
+            "previewed",
+            SeatId::PRIMARY,
+            transfer(7_i64.into(), "7".into()),
+        );
+        let target = scene.node("text");
+        assert!(scene.tree.pointer_capture(PointerId::Mouse).is_some());
+        let point = if recycle {
+            scene.tree.retire_occupant(target).unwrap();
+            scene.center("text")
+        } else {
+            [-10., -10.]
+        };
+        scene.send(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, point));
+        assert_trigger(&mut scene, "cancelled", SeatId::PRIMARY, 7_i64.into());
+        assert_eq!(scene.tree.pointer_capture(PointerId::Mouse), None);
+    }
+}
+
+#[test]
+fn keyboard_refusal_is_scoped_to_the_previewed_occupants() {
+    for rejection in ["refused_preview", "refused_drop"] {
+        let source = inventory_source("Int", false);
+        let source = source.replace(
+            "item_key: \"7\", w: 80px, h: 32px) as export part slot",
+            r#"item_key: "7", w: 80px, h: 32px) as export part slot
+            row(key: "other", item_key: "C", w: 80px, h: 32px) as export part slot"#,
+        );
+        let mut scene = Scene::new(
+            &source,
+            &[
+                ("item", 7_i64.into()),
+                ("refused_preview", false.into()),
+                ("refused_drop", false.into()),
+            ],
+        );
+        scene.pointer("source", PointerPhase::Down(PointerButton::Primary));
+        scene.pointer("source", PointerPhase::Up(PointerButton::Primary));
+        assert_trigger(&mut scene, "picked", SeatId::PRIMARY, 7_i64.into());
+        assert!(scene.key(KeyCode::Arrow(NavDirection::Right)).consumed);
+        assert_trigger(
+            &mut scene,
+            "previewed",
+            SeatId::PRIMARY,
+            transfer(7_i64.into(), "7".into()),
+        );
+        update(&mut scene, rejection, true.into());
+        assert!(
+            scene
+                .tree
+                .pseudo_state(scene.node("text"))
+                .contains(PseudoState::INVALID)
+        );
+        scene.pointer("other", PointerPhase::Down(PointerButton::Primary));
+        let proposal = transfer(7_i64.into(), "C".into());
+        assert_trigger(&mut scene, "previewed", SeatId::PRIMARY, proposal.clone());
+        assert!(
+            !scene
+                .tree
+                .pseudo_state(scene.node("other"))
+                .contains(PseudoState::INVALID)
+        );
+        scene.pointer("other", PointerPhase::Up(PointerButton::Primary));
+        assert_trigger(&mut scene, "moved", SeatId::PRIMARY, proposal);
+    }
+}
+
+#[test]
+fn vertical_navigation_groups_uneven_rows_before_measuring_columns() {
+    for dir in ["ltr", "rtl"] {
+        let mut scene = Scene::new(
+            &format!(
+                r#"@fret(1)
+export component Main() {{
+    slot_transfer(direction: .{dir}) {{
+        col {{
+            row {{
+                frame(key: "a", item_key: "a", w: 64px, h: 48px) as part slot
+                frame(key: "b", item_key: "b", w: 64px, h: 48px) as part slot
+            }}
+            row(align_y: .center) {{
+                frame(item_key: "c", w: 64px, h: 88px) as part slot
+                frame(key: "d", item_key: "d", w: 64px, h: 32px) as part slot
+            }}
+            row {{
+                frame(key: "e", item_key: "e", w: 64px, h: 48px) as part slot
+                frame(item_key: "f", w: 64px, h: 48px, display: .none) as part slot
+            }}
+        }}
+    }}
+}}"#
+            ),
+            &[],
+        );
+        let start = scene.node("b");
+        focus(&mut scene, SeatId::PRIMARY, start);
+        for (direction, expected) in [
+            (NavDirection::Down, "d"),
+            (NavDirection::Up, "b"),
+            (NavDirection::Up, "e"),
+            (NavDirection::Down, "a"),
+        ] {
+            assert!(scene.key(KeyCode::Arrow(direction)).consumed);
+            assert_eq!(scene.tree.focused(), Some(scene.node(expected)), "{dir}");
+        }
     }
 }

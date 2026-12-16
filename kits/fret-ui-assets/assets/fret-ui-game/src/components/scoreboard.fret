@@ -44,21 +44,26 @@ component ScoreboardCells(
     local: Bool = false,
 ) {
     let ink = header ? $GameTokens.muted : $GameTokens.ink
-    row &player_row(
+    flow &player_row(
+        dir: .row,
+        wrap: true,
         key: id,
         w: .fill,
         gap: $GameTokens.space_xs,
         pad_y: $GameTokens.space_xs,
         pad_x: $GameTokens.space_sm,
-        align_y: .center,
+        align_y: .start,
         role: .row,
         aria_current: local,
         bg: local ? $GameTokens.local_row : null,
         border_bottom_width: header ? $GameTokens.outline_width : 0dp,
         border_color: $GameTokens.outline,
-    ) as export part row_ink: Skin<Paint, Typography> {
-        HudLabel(
-            label: rank,
+    ) @container(axis: .inline) as export part row_ink: Skin<Paint, Typography> {
+        text(
+            rank,
+            font_size: $GameTokens.label_size * $GameViewportTokens.scale,
+            selectable: false,
+            truncate: true,
             w: clamp(
                 2.25rem * $GameViewportTokens.scale,
                 $GameTokens.rank_width * $GameViewportTokens.scale,
@@ -69,16 +74,34 @@ component ScoreboardCells(
             font_numeric: .tabular,
             text_align: .end,
             max_lines: 1,
-        )
-        HudLabel(
-            label: callsign,
+        ) {
+            when container.w < 440dp {
+                w: 30%
+                text_align: .start
+            }
+            when $view.text_a11y_scale > 1.25 {
+                w: 30%
+                text_align: .start
+            }
+        }
+        text(
+            callsign,
+            font_size: $GameTokens.label_size * $GameViewportTokens.scale,
+            selectable: false,
+            truncate: true,
             w: 1fr,
             color: ink,
             role: header ? .columnheader : .cell,
             max_lines: 1,
-        )
-        HudLabel(
-            label: kda,
+        ) {
+            when container.w < 440dp { w: 70% - $GameTokens.space_xs }
+            when $view.text_a11y_scale > 1.25 { w: 70% - $GameTokens.space_xs }
+        }
+        text(
+            kda,
+            font_size: $GameTokens.label_size * $GameViewportTokens.scale,
+            selectable: false,
+            truncate: true,
             w: clamp(
                 $GameTokens.label_size * 4.5 * $GameViewportTokens.scale,
                 $GameTokens.kda_width * $GameViewportTokens.scale,
@@ -90,9 +113,15 @@ component ScoreboardCells(
             text_align: .end,
             direction: .ltr,
             max_lines: 1,
-        )
-        HudLabel(
-            label: ping,
+        ) {
+            when container.w < 440dp { w: 49% }
+            when $view.text_a11y_scale > 1.25 { w: 49% }
+        }
+        text(
+            ping,
+            font_size: $GameTokens.label_size * $GameViewportTokens.scale,
+            selectable: false,
+            truncate: true,
             w: clamp(
                 3.5rem * $GameViewportTokens.scale,
                 $GameTokens.ping_width * $GameViewportTokens.scale,
@@ -103,7 +132,10 @@ component ScoreboardCells(
             font_numeric: .tabular,
             text_align: .end,
             max_lines: 1,
-        )
+        ) {
+            when container.w < 440dp { w: 51% - $GameTokens.space_xs }
+            when $view.text_a11y_scale > 1.25 { w: 51% - $GameTokens.space_xs }
+        }
     }
 }
 

@@ -97,7 +97,8 @@ export component StatDiffCard(
             )
         }
         for stat in stats key stat.id {
-            let delta = stat.candidate - stat.equipped
+            let raw_delta = stat.candidate - stat.equipped
+            let delta = abs(raw_delta) < 0.05 ? 0.0 : raw_delta
             let improvement = stat.lower_is_better ? -delta : delta
             let sign = delta > 0.0 ? "+" : ""
             let change = f"{sign}{delta:.1}{stat.unit}"

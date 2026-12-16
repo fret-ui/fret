@@ -51,16 +51,23 @@ component RadialMenuView(
     event cancel()
     let count = max(2, len(items))
     let dense = count > 4
-    let diameter = size * $GameViewportTokens.scale
-    let radius = diameter * (dense ? 0.355 : 0.35)
-    let chord = 2.0 * radius * sin(0.5turn / count)
+    let crowded = count > 8
+    let step = 2.0 * sin(0.5turn / count)
+    // Reserve one scaled line plus the wedge border inside a 4:3 chip.
+    // Its diagonal must fit both the chord and the space to the rim.
+    let line = (size <= 180 ? 9.2 : 12.65) * $view.text_a11y_scale
+    let span = max(48.0, (line + 9.5) / 0.60) * $GameViewportTokens.scale
+    let requested = size * $GameViewportTokens.scale
+    let radius = max(requested * (dense ? 0.355 : 0.35), crowded ? (span + 2.0) / step : 0.0)
+    let diameter = crowded ? max(requested, radius * 2.0 + span + 6.0) : requested
+    let chord = radius * step
     // Bound the chip diagonal by both the adjacent-center chord and the wheel rim.
     let chip_span = max(0.0, min(chord - 1.0, diameter - 2.0 * radius - 4.0))
     let hub_span = max(0.0, 2.0 * radius - chip_span - 4.0)
 
     stack &wheel(
-        w: size * 1dp * $GameViewportTokens.scale,
-        h: size * 1dp * $GameViewportTokens.scale,
+        w: diameter * 1dp,
+        h: diameter * 1dp,
         skin: HudFocusSkin,
         bg: $GameTokens.panel,
         border: { width: $GameTokens.outline_width, color: $GameTokens.outline },
@@ -95,8 +102,8 @@ component RadialMenuView(
                 let y = sin(angle) * radius * 1dp
                 stack &sector(
                     skin: RadialWedgeSkin(high_contrast: $env.prefers_high_contrast, cue: cue),
-                    w: chip_span * 0.916dp,
-                    h: clamp(chip_span * 0.40dp, .fit, .unbounded),
+                    w: chip_span * (crowded ? 0.80dp : 0.916dp),
+                    h: crowded ? chip_span * 0.60dp : clamp(chip_span * 0.40dp, .fit, .unbounded),
                     anchor: .center,
                     offset_x: x,
                     offset_y: y,

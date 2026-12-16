@@ -72,6 +72,11 @@ export component ChatOverlay(
         a11y_label: label,
         ...root,
     ) as export part root: Skin<Paint, Typography, Motion> {
+        on cancel => {
+            if open {
+                emit self::close()
+            }
+        }
         if len(messages) > 0 {
             scroll_view &log(
                 axis: .y,
@@ -110,7 +115,6 @@ export component ChatOverlay(
         }
         if open {
             row(w: .fill, gap: $GameTokens.space_xs, align_y: .center) {
-                on cancel => emit self::close()
                 ChatInput(value <=> draft, label: input_label, placeholder: placeholder)
                     as export part input = input: Skin<Paint, Typography, Motion> {
                     on submit => {

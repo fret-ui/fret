@@ -146,9 +146,10 @@ impl BaseRuntime {
                 self.clear_radial_surface(input.tree, input.surface, Some(seat));
             }
             if let Some(id) = focused.or(aimed.filter(|_| cancel || raw_east)) {
-                self.clear_radial_seat(input.tree, id, input.surface, seat);
-                // Core already bubbles Cancel from the focused branch for Escape and normalized Cancel.
-                if (raw_east || focused.is_none()) && !input.cleanup_only {
+                let released = self.clear_radial_seat(input.tree, id, input.surface, seat);
+                // Core publishes the pointer owner's Cancel on capture release.
+                // Escape and normalized Cancel also route through the focused branch.
+                if !released && (raw_east || focused.is_none()) && !input.cleanup_only {
                     let origin = EditOrigin {
                         target: self.controls[id].root,
                         surface: input.surface,
@@ -780,7 +781,7 @@ impl BaseRuntime {
         id: ControlId,
         surface: NodeId,
         seat: SeatId,
-    ) {
+    ) -> bool {
         for press in self.menus.radial_triggers.values_mut().filter(|press| {
             press.seat.seat == seat
                 && press
@@ -791,6 +792,17 @@ impl BaseRuntime {
             press.owner = None;
         }
         self.clear_radial_aim(tree, id, surface, seat);
+        if let Some(control) = self.controls.get_mut(id)
+            && let Behavior::Menus(menu) = &mut control.behavior
+            && let Some(session) = menu
+                .pointer
+                .take_if(|session| session.surface() == surface && session.seat() == seat)
+        {
+            self.menus.radials.remove(&session.contact());
+            session.release(tree, control.root);
+            return true;
+        }
+        false
     }
 
     fn set_radial_aim(

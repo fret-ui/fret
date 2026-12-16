@@ -12,60 +12,68 @@ export component TransitionCurtain(
     loading_text: String? = null,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
-    stack &curtain(w: .fill, h: .fill, ...root, hit: covered ? .opaque : .none)
+    stack &curtain(w: .fill, h: .fill, ...root, hit: .passthrough)
         @portal_host(space: .local, clip: .surface, modal: .surface)
         as export part root: Skin<Paint, Typography, Motion> {
-        if covered {
-            col &cover(
-                key: "game-curtain",
-                skin: HudTypography,
-                size: .fill,
-                pad: $GameTokens.space_lg * $GameViewportTokens.scale,
-                gap: $GameTokens.space_md * $GameViewportTokens.scale,
-                align_x: .center,
-                align_y: .center,
-                bg: $GameTokens.curtain,
-                hit: .opaque,
-                layer: .modal,
-                open: true,
-                focusable: true,
-                autofocus: true,
-                dismiss_on_escape: false,
-                dismiss_on_backdrop: false,
-                role: .group,
-                a11y_label: label,
-                aria_busy: true,
-            )
-                @portal(to: &curtain)
-                @focus(remember: true)
-                @animation(frames: hud_fade_in, track: "cover", duration: 180ms, phase: .enter)
-                @animation(
-                    frames: hud_fade_out,
-                    track: "uncover",
-                    duration: 180ms,
-                    curve: .ease_in,
-                    phase: .exit,
+        // The modal owns input until its last visual child finishes exiting.
+        stack &blocker(
+            size: .fill,
+            hit: .opaque,
+            layer: .modal,
+            open: covered,
+            focusable: true,
+            autofocus: true,
+            dismiss_on_escape: false,
+            dismiss_on_backdrop: false,
+            aria_busy: true,
+        ) @portal(to: &curtain) @focus(remember: true) {
+            if covered {
+                col &cover(
+                    key: "game-curtain",
+                    skin: HudTypography,
+                    size: .fill,
+                    pad: $GameTokens.space_lg * $GameViewportTokens.scale,
+                    gap: $GameTokens.space_md * $GameViewportTokens.scale,
+                    align_x: .center,
+                    align_y: .center,
+                    bg: $GameTokens.curtain,
+                    role: .group,
+                    a11y_label: label,
+                    aria_busy: true,
                 )
-                as export part cover: Skin<Paint, Typography, Motion> {
-                if tip != "" {
-                    HudLabel(
-                        label: tip,
-                        w: clamp(0dp, 100%, $GameTokens.banner_width * $GameViewportTokens.scale),
-                        text_align: .center,
-                        truncate: false,
+                    @animation(frames: hud_fade_in, track: "cover", duration: 180ms, phase: .enter)
+                    @animation(
+                        frames: hud_fade_out,
+                        track: "uncover",
+                        duration: 180ms,
+                        curve: .ease_in,
+                        phase: .exit,
                     )
-                }
-                slot loading {
-                    text(
-                        loading_text ?? label,
-                        key: "game-curtain-loading",
-                        color: $GameTokens.ink,
-                        font_size: $GameTokens.title_size * $GameViewportTokens.scale,
-                        font_weight: 600,
-                        text_align: .center,
-                        overflow_wrap: .anywhere,
-                        selectable: false,
-                    )
+                    as export part cover: Skin<Paint, Typography, Motion> {
+                    if tip != "" {
+                        HudLabel(
+                            label: tip,
+                            w: clamp(
+                                0dp,
+                                100%,
+                                $GameTokens.banner_width * $GameViewportTokens.scale,
+                            ),
+                            text_align: .center,
+                            truncate: false,
+                        )
+                    }
+                    slot loading {
+                        text(
+                            loading_text ?? label,
+                            key: "game-curtain-loading",
+                            color: $GameTokens.ink,
+                            font_size: $GameTokens.title_size * $GameViewportTokens.scale,
+                            font_weight: 600,
+                            text_align: .center,
+                            overflow_wrap: .anywhere,
+                            selectable: false,
+                        )
+                    }
                 }
             }
         }

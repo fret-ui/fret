@@ -480,7 +480,10 @@ fn moving_targets_and_damage_slots_at_120hz_keep_layout_and_work_bounded() {
             .expect("painted damage number");
         for (observed, expected) in [
             (
-                [marker.x, marker.y],
+                [
+                    marker.x + marker.width * 0.5,
+                    marker.y + marker.height * 0.5,
+                ],
                 targets[0].expect("first target").position(),
             ),
             (

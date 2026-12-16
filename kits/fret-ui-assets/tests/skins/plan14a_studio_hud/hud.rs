@@ -431,6 +431,13 @@ fn default_hold_action_shows_progress_and_only_confirms_on_press() {
     ui.dispatch(start.clone());
     for _ in 0..4 {
         ui.pump(Duration::from_millis(32)).unwrap();
+        let native = ui
+            .tree
+            .state_attr(trigger, "data-progress")
+            .unwrap()
+            .parse::<f32>()
+            .unwrap();
+        assert!((fraction(&ui) - native).abs() < 0.001);
         assert!(projection.project(&mut ui.tree));
     }
     assert!((0.3..0.8).contains(&fraction(&ui)), "{}", fraction(&ui));
@@ -582,6 +589,17 @@ fn reduced_motion_hold_waits_for_a_second_discrete_confirmation() {
         assert_eq!(ui.tree.visual_bounds(fill).unwrap().width, active_width);
     }
     assert_eq!(ui.tree.state_attr(trigger, "data-state"), Some("ready"));
+    assert_eq!(
+        ui.tree.semantic_node(trigger).unwrap().label.as_deref(),
+        Some("Confirm again. Hold to Confirm")
+    );
+    assert!(ui.tree.node_ids().any(|id| {
+        ui.tree.eligibility(id).is_painted()
+            && ui
+                .tree
+                .text_content(id)
+                .is_some_and(|t| t.as_str() == "Confirm again")
+    }));
     assert!(triggers(&mut ui).is_empty());
     ui.dispatch(confirm);
     ui.pump(Duration::from_millis(32)).unwrap();
@@ -785,6 +803,9 @@ fn assert_hud_cue_profile(item_type: &str, call: &str, event: &str, label: &str)
             } else {
                 labelled(&ui, label)
             };
+            if item_type == "Quest" {
+                assert_eq!(ui.tree.semantic_node(target).unwrap().pressed, Some(false));
+            }
             let seat = if gamepad { SeatId(1) } else { SeatId::PRIMARY };
             if gamepad && radial {
                 radial_confirm(&mut ui, target, seat, [1.0, 0.0]);

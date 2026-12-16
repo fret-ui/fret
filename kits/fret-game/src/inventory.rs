@@ -424,7 +424,12 @@ impl InventoryGrid {
         event: &InputEvent,
         sink: &mut S,
     ) -> Result<bool, InventoryPlaceError<S::Rejection>> {
-        self.handle_input_with_tree(None, event, sink)
+        self.handle_input_with_tree(
+            None,
+            event.explicit_seat().unwrap_or(SeatId::PRIMARY),
+            event,
+            sink,
+        )
     }
 
     /// Handles an event routed to this grid. When input discovers a retired grab, it cancels
@@ -435,12 +440,24 @@ impl InventoryGrid {
         event: &InputEvent,
         sink: &mut S,
     ) -> Result<bool, InventoryPlaceError<S::Rejection>> {
-        self.handle_input_with_tree(Some(tree), event, sink)
+        self.handle_device_input(tree, fret_core::input::InputDeviceId::DEFAULT, event, sink)
+    }
+
+    /// Routes a physical device using the same seat mapping as `UiTree::dispatch`.
+    pub fn handle_device_input<S: TransactionSink<InventoryMove> + ?Sized>(
+        &mut self,
+        tree: &UiTree,
+        device: fret_core::input::InputDeviceId,
+        event: &InputEvent,
+        sink: &mut S,
+    ) -> Result<bool, InventoryPlaceError<S::Rejection>> {
+        self.handle_input_with_tree(Some(tree), tree.seat_for_input(event, device), event, sink)
     }
 
     fn handle_input_with_tree<S: TransactionSink<InventoryMove> + ?Sized>(
         &mut self,
         tree: Option<&UiTree>,
+        seat: SeatId,
         event: &InputEvent,
         sink: &mut S,
     ) -> Result<bool, InventoryPlaceError<S::Rejection>> {
@@ -450,7 +467,6 @@ impl InventoryGrid {
         if self.cancel_unverified_grab(tree) {
             return Ok(false);
         }
-        let seat = event.explicit_seat().unwrap_or(SeatId::PRIMARY);
         let owns_grab = self
             .edit
             .baseline()
@@ -758,6 +774,46 @@ mod tests {
         fn apply(&mut self, _: InventoryMove) -> Result<(), ()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn mapped_keyboard_cannot_change_another_seats_grab() {
+        use fret_core::{KeyStroke, Modifiers, input::InputDeviceId};
+        let mut tree = UiTree::new();
+        let keyboard = InputDeviceId(42);
+        tree.set_pointer_device_seat(keyboard, SeatId(2));
+        let mut grid = InventoryGrid::new(3, 3).unwrap();
+        grid.set_item(
+            1,
+            InventoryPlacement::new(GridCell { column: 0, row: 0 }, [2, 1]),
+        )
+        .unwrap();
+        let key = |key| InputEvent::KeyDown {
+            stroke: KeyStroke::logical(key, Modifiers::default()),
+            repeat: false,
+        };
+        assert!(
+            grid.handle_input_in(&tree, &key(KeyCode::Enter), &mut Sink)
+                .unwrap()
+        );
+        let original = grid.preview().unwrap();
+        for code in [
+            KeyCode::Escape,
+            KeyCode::Enter,
+            KeyCode::Character("r".into()),
+            KeyCode::Arrow(NavDirection::Right),
+        ] {
+            assert!(
+                !grid
+                    .handle_device_input(&tree, keyboard, &key(code), &mut Sink)
+                    .unwrap()
+            );
+            assert_eq!(grid.preview(), Some(original));
+        }
+        assert!(
+            grid.handle_input_in(&tree, &key(KeyCode::Escape), &mut Sink)
+                .unwrap()
+        );
     }
 
     #[test]

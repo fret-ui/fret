@@ -2286,9 +2286,11 @@ fn radial_cancel_reaches_the_focused_wheel_once_for_escape_and_east() {
     let (mut tree, mut store, mut mounted, mut runtime) = mount_base(
         r#"@fret(1)
 action closed()
+action selected()
 export component Main() {
     radial_menu(key: "wheel", w: 240px, h: 240px, value: "") {
         on cancel => emit closed()
+        on change => emit selected()
         frame(item_key: "map", w: 40px, h: 30px) as part item
     }
 }"#,
@@ -2312,15 +2314,26 @@ export component Main() {
             device: ActiveInputDevice::Gamepad,
         },
     ] {
-        assert!(send(&mut runtime, &mut tree, &mut store, root, event).consumed);
-        let actions: Vec<_> = store
-            .publish_frame(&mut tree, [&mut mounted])
-            .unwrap()
-            .into_actions()
-            .collect();
-        assert!(
-            matches!(actions.as_slice(), [UiAction::Trigger {action,..}] if store.action_interner().resolve(*action)==Some("closed")),
-            "{actions:?}"
-        );
+        for pressed in [false, true] {
+            let [down, up] = crate::common::click_events([205., 120.]);
+            if pressed {
+                assert!(send(&mut runtime, &mut tree, &mut store, root, down).consumed);
+                assert!(tree.pointer_capture(PointerId::Mouse).is_some());
+            }
+            assert!(send(&mut runtime, &mut tree, &mut store, root, event.clone()).consumed);
+            assert_eq!(tree.pointer_capture(PointerId::Mouse), None);
+            if pressed {
+                send(&mut runtime, &mut tree, &mut store, root, up);
+            }
+            let actions: Vec<_> = store
+                .publish_frame(&mut tree, [&mut mounted])
+                .unwrap()
+                .into_actions()
+                .collect();
+            assert!(
+                matches!(actions.as_slice(), [UiAction::Trigger {action,..}] if store.action_interner().resolve(*action)==Some("closed")),
+                "{event:?} pressed={pressed}: {actions:?}"
+            );
+        }
     }
 }

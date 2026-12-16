@@ -563,6 +563,13 @@ export component Scene() {
     required_text(&ui, "×2");
     let relay = only(&ui, button("Relay, ▲ Rare"));
     let beacon = only(&ui, button("Beacon, Cooldown, queue available"));
+    let before = required_bounds(&ui, relay);
+    assert_eq!(before.height, required_bounds(&ui, beacon).height);
+    let grid = ui
+        .tree
+        .parent(ui.tree.parent(ui.tree.parent(relay).unwrap()).unwrap())
+        .unwrap();
+    let grid_before = required_bounds(&ui, grid);
     for label in ["Ward, Insufficient resource", "Dash, Cooldown"] {
         assert!(
             ui.tree
@@ -587,6 +594,11 @@ export component Scene() {
     assert!(ui.tree.pseudo_state(beacon).contains(PseudoState::SELECTED));
     assert!(find_plain_text(&ui.tree, "Equipped relay").is_none());
     required_text(&ui, "Signals allies");
+    assert_eq!(required_bounds(&ui, grid), grid_before);
+    assert_eq!(required_bounds(&ui, relay), before);
+    assert!(ui.store.set(equipped, 2u64.into()));
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(required_bounds(&ui, grid), grid_before);
     assert_layout_clean(&mut ui, [500, 320], 1.0, "inventory grid");
 }
 
@@ -712,45 +724,60 @@ export component Scene() {
         TransitionCurtain(covered: covered)
     }
 }"#;
-    let mut store = DataStore::new();
-    let covered = store.path("covered");
-    assert!(store.set(covered, false.into()));
-    let mut ui = SceneBuilder::new(source, [480, 320]).store(store).mount();
-    let button = only(
-        &ui,
-        Finder::Label("Resume").and(Finder::Role(SemanticsRole::Button)),
-    );
-    let rect = required_bounds(&ui, button);
-    let center = [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5];
-    assert!(ui.tree.set_focus_in(ui.root(), button));
-    for active in [true, false] {
-        assert!(ui.store.set(covered, active.into()));
-        ui.pump_until_settled().unwrap();
-        assert_eq!(ui.tree.focused() == Some(button), !active);
-        for event in [
-            PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, center),
-            PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, center),
-            InputEvent::KeyDown {
-                stroke: KeyStroke::logical(KeyCode::Enter, Modifiers::default()),
-                repeat: false,
-            },
-            InputEvent::GamepadButton {
-                seat: SeatId::PRIMARY,
-                button: KeyCode::GamepadSouth,
-                pressed: true,
-                repeat: false,
-            },
-        ] {
-            ui.dispatch(event);
-            ui.pump(Duration::ZERO).unwrap();
-        }
-        let output = ui.take_output();
-        assert_eq!(
-            output.actions.len(),
-            if active { 0 } else { 3 },
-            "{:?}",
-            output.actions
+    for reduced in [false, true] {
+        let mut store = DataStore::new();
+        let covered = store.path("covered");
+        assert!(store.set(covered, false.into()));
+        let mut ui = SceneBuilder::new(source, [480, 320])
+            .store(store)
+            .reduced_motion(reduced)
+            .mount();
+        let button = only(
+            &ui,
+            Finder::Label("Resume").and(Finder::Role(SemanticsRole::Button)),
         );
+        let rect = required_bounds(&ui, button);
+        let center = [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5];
+        assert!(ui.tree.set_focus_in(ui.root(), button));
+        for (active, blocked, elapsed) in [
+            (Some(true), true, 180),
+            (Some(false), !reduced, if reduced { 0 } else { 90 }),
+            (None, false, 90),
+        ] {
+            if let Some(active) = active {
+                assert!(ui.store.set(covered, active.into()));
+            }
+            ui.pump(Duration::ZERO).unwrap();
+            ui.pump(Duration::from_millis(elapsed)).unwrap();
+            assert_eq!(ui.tree.focused() == Some(button), !blocked);
+            for event in [
+                PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, center),
+                PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, center),
+                InputEvent::KeyDown {
+                    stroke: KeyStroke::logical(KeyCode::Enter, Modifiers::default()),
+                    repeat: false,
+                },
+                InputEvent::GamepadButton {
+                    seat: SeatId::PRIMARY,
+                    button: KeyCode::GamepadSouth,
+                    pressed: true,
+                    repeat: false,
+                },
+            ] {
+                ui.dispatch(event);
+                ui.pump(Duration::ZERO).unwrap();
+            }
+            let output = ui.take_output();
+            assert_eq!(
+                output.actions.len(),
+                if blocked { 0 } else { 3 },
+                "{:?}",
+                output.actions
+            );
+            if reduced && active == Some(false) {
+                break;
+            }
+        }
     }
 }
 
@@ -886,18 +913,22 @@ export component Scene() {
 fn hud_chat_focus_escape_and_quest_tracking_are_accessible() {
     let source = r#"@fret(1)
 import { ChatOverlay, QuestTracker } from "@fret_ui/hud_recipes"
+extern readonly chatting: Bool
 action close_chat()
 export component Scene() {
     state draft: String = ""
     col(size: .fill) {
-        ChatOverlay(key: "chat", open: true, draft <=> draft) { on close => emit close_chat() }
+        ChatOverlay(key: "chat", open: chatting, messages: [{id: 1u64, author: "Kai", body: "Hello"}], draft <=> draft) { on close => emit close_chat() }
         QuestTracker(show_track: true, quests: [
             {id: 1u64, label: "Relay", tracked: true},
             {id: 2u64, label: "Beacon"},
         ])
     }
 }"#;
-    let mut ui = SceneBuilder::new(source, [640, 480]).mount();
+    let mut store = DataStore::new();
+    let chatting = store.path("chatting");
+    assert!(store.set(chatting, false.into()));
+    let mut ui = SceneBuilder::new(source, [640, 480]).store(store).mount();
     use fret_game::{
         chat::{ChatOverlay, ChatTiming},
         stack::{ActivatableStack, InputRoutePolicy},
@@ -918,6 +949,10 @@ export component Scene() {
     )
     .unwrap();
     assert!(chat.set_open(&mut ui.tree, &mut stack, true).unwrap());
+    assert!(ui.tree.find_by_key(root, "hud-chat-input").is_none());
+    assert!(ui.store.set(chatting, true.into()));
+    ui.pump(Duration::ZERO).unwrap();
+    stack.refresh(&mut ui.tree).unwrap();
     assert_eq!(ui.tree.focused(), Some(keyed(&ui, "hud-chat-input")));
     for (name, tracked) in [("Untrack: Relay", true), ("Track: Beacon", false)] {
         let button = only(&ui, Finder::Label(name));
@@ -928,4 +963,319 @@ export component Scene() {
     }
     key_down(&mut ui, KeyCode::Escape);
     assert_action(&mut ui, "close_chat", None);
+    let log = only(
+        &ui,
+        Finder::Role(SemanticsRole::List).and(Finder::Label("Chat")),
+    );
+    assert!(ui.tree.set_focus_in(root, log));
+    stack.refresh(&mut ui.tree).unwrap();
+    assert_eq!(ui.tree.focused(), Some(log));
+    key_down(&mut ui, KeyCode::Escape);
+    assert_action(&mut ui, "close_chat", None);
+}
+
+#[test]
+fn hud_markers_project_four_edges_at_device_scale_and_follow_live_locale() {
+    let source = r#"@fret(1)
+import { WorldMarkerPool, NameplatePool } from "@fret_ui/hud_recipes"
+export component Scene() {
+    stack(w: $view.w, h: $view.h, bg: #132534) {
+        WorldMarkerPool(markers: [
+            {id: 1u64, x: 320, y: 20, label: "North", offscreen: true},
+            {id: 2u64, x: 320, y: 380, label: "South", offscreen: true},
+            {id: 3u64, x: 620, y: 200, label: "East", offscreen: true},
+            {id: 4u64, x: 20, y: 200, label: "West", offscreen: true},
+            {id: 5u64, x: 208, y: 128, label: "Ridge", distance: "120 m"},
+            {id: 6u64, x: 415, y: 300, label: "Camp", distance: "40 m"},
+        ])
+        NameplatePool(plates: [{id: 1u64, x: 422, y: 88, name: "Scout"}])
+    }
+}"#;
+    for scale in [1.0, 1.5] {
+        let mut ui =
+            SceneBuilder::new(source, [(640. * scale) as u32, (400. * scale) as u32]).mount();
+        ui.set_environment(fret_data::SurfaceEnvironment::new(
+            ViewportMetrics::new([640. * scale, 400. * scale]),
+            96.,
+            scale,
+        ));
+        ui.pump(Duration::ZERO).unwrap();
+        ui.pump(Duration::ZERO).unwrap();
+        assert_eq!(ui.store.evaluation_faults(), Default::default());
+        let pool = required_bounds(&ui, keyed(&ui, "hud-world-markers"));
+        assert_eq!([pool.width, pool.height], [640. * scale, 400. * scale]);
+        for (index, (x, y, dx, dy)) in [
+            (320., 20., 0., -1.),
+            (320., 380., 0., 1.),
+            (620., 200., 1., 0.),
+            (20., 200., -1., 0.),
+            (208., 128., 1., 0.),
+            (415., 300., 1., 0.),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let pin = keyed(&ui, &format!("hud-marker-{index}"));
+            let rect = ui.tree.paint_bounds(pin).unwrap();
+            assert!(
+                (rect.x + rect.width * 0.5 - x * scale).abs() < 0.001
+                    && (rect.y + rect.height * 0.5 - y * scale).abs() < 0.001,
+                "pin {index} scale {scale} {rect:?}"
+            );
+            let [glyph, label] = ui.tree.children(pin) else {
+                panic!("missing marker parts")
+            };
+            let angle = ui.tree.transform(*glyph).unwrap_or_default().rotation;
+            assert!(
+                (angle.cos() - dx).abs() < 0.001 && (angle.sin() - dy).abs() < 0.001,
+                "pin {index} {angle}"
+            );
+            let label = ui.tree.paint_bounds(*label).unwrap();
+            assert!(
+                label.width > 0.
+                    && label.height > 0.
+                    && label.x >= 0.
+                    && label.y >= 0.
+                    && label.x + label.width <= 640. * scale
+                    && label.y + label.height <= 400. * scale,
+                "{index}: {label:?}"
+            );
+            assert_eq!(label.y < rect.y, y > 200.);
+        }
+        capture_fixture(&mut ui, &format!("world-markers-four-edges-{scale}x.png"));
+        let label = ui.tree.parent(required_text(&ui, "Ridge")).unwrap();
+        let plate = ui.tree.parent(required_text(&ui, "Scout")).unwrap();
+        for dir in [Direction::Ltr, Direction::Rtl] {
+            craft_harness::set_fixture_locale(&mut ui.store, dir);
+            ui.pump(Duration::ZERO).unwrap();
+            for node in [plate, label] {
+                assert_eq!(ui.tree.resolved_layout_direction(node), dir);
+            }
+        }
+    }
+}
+
+#[test]
+fn hud_controller_projects_one_center_and_restores_scoped_marker_parts() {
+    use fret_game::{
+        mount::GameHudMount,
+        spatial::{OffscreenIndicator, WorldMarkerPlacement, WorldMarkerProjection},
+    };
+    let source = r#"@fret(1)
+import { HudSafeFrame } from "@fret_ui/game"
+import { WorldMarkerPool } from "@fret_ui/hud_recipes"
+export component Scene() {
+    HudSafeFrame(w: 640dp, h: 400dp, high_contrast: true) {
+        fill content {
+            WorldMarkerPool(markers: [{id: 1u64, x: 280, y: 140, label: "Outpost", distance: "80 m"}])
+        }
+    }
+}"#;
+    let mut ui = craft_harness::mount_tracked(
+        package_fixtures::fixture(source),
+        "Scene",
+        (640., 400.),
+        package_fixtures::standard_tags(),
+        DataStore::new(),
+    );
+    ui.pump(Duration::ZERO).unwrap();
+    let pool = keyed(&ui, "hud-world-markers");
+    let pin = keyed(&ui, "hud-marker-0");
+    let [glyph, label]: [_; 2] = ui.tree.children(pin).try_into().unwrap();
+    let original = ui.tree.paint_bounds(pin).unwrap();
+    let mut mount = ui
+        .with_mount(|tree, store, _, mounted| GameHudMount::attach(tree, store, mounted, pool))
+        .unwrap()
+        .unwrap();
+    let sample = WorldMarkerProjection {
+        id: 1,
+        placement: WorldMarkerPlacement::Offscreen(OffscreenIndicator {
+            position: [18., 128.],
+            angle_rad: std::f32::consts::PI,
+            behind_camera: false,
+        }),
+        occluded: true,
+    };
+    assert!(mount.project_world_markers(&mut ui.tree, &[Some(sample)]));
+    ui.pump(Duration::ZERO).unwrap();
+    let rect = ui.tree.paint_bounds(pin).unwrap();
+    let viewport = ui.tree.paint_bounds(pool).unwrap();
+    assert!(
+        (rect.x + rect.width * 0.5 - viewport.x - 18.).abs() < 0.001
+            && (rect.y + rect.height * 0.5 - viewport.y - 128.).abs() < 0.001,
+        "{rect:?} {viewport:?}"
+    );
+    assert_eq!(ui.tree.style(pin).unwrap().opacity, 1.);
+    assert_eq!(ui.tree.text_content(glyph).unwrap().as_str(), "→");
+    let caption = ui.tree.paint_bounds(label).unwrap();
+    assert!(
+        caption.x >= viewport.x && caption.x + caption.width <= viewport.x + viewport.width,
+        "{caption:?} {viewport:?} {:?}",
+        ui.tree.local_bounds(label)
+    );
+    assert!(
+        ui.tree
+            .paint_bounds(required_text(&ui, "Outpost"))
+            .unwrap()
+            .x
+            < ui.tree.paint_bounds(required_text(&ui, "80 m")).unwrap().x
+    );
+    assert!(mount.project_world_markers(&mut ui.tree, &[]));
+    ui.with_mount(|tree, store, _, mounted| {
+        mount.sync(
+            tree,
+            store,
+            mounted,
+            &fret_data::patch::MountDelta {
+                props_changed: vec![pin],
+                ..Default::default()
+            },
+        )
+    })
+    .unwrap()
+    .unwrap();
+    mount.detach(&mut ui.tree);
+    assert_eq!(ui.tree.paint_bounds(pin).unwrap(), original);
+    assert_eq!(ui.tree.text_content(glyph).unwrap().as_str(), "◆");
+    assert!(ui.tree.eligibility(pin).is_a11y_projected());
+}
+
+#[test]
+fn hud_dense_tv_wheels_keep_every_chip_separate_at_double_scale() {
+    for count in [16, 24] {
+        let items = (0..count)
+            .map(|i| format!(r#"{{ id: "{i}", label: "A{i}" }}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        let source = format!(
+            r#"@fret(1)
+import {{ tv }} from "@fret_ui/game/themes"
+import {{ RadialWheel }} from "@fret_ui/hud_recipes"
+export component Scene() {{
+    stack(w: $view.w, h: $view.h, bg: #132534) @theme(apply: [tv]) {{
+        RadialWheel(items: [{items}], start_angle: 17, anchor: .center)
+    }}
+}}"#
+        );
+        let mut ui = SceneBuilder::new(&source, [800, 800])
+            .font_scale(2.)
+            .mount();
+        let wheel = required_bounds(&ui, only(&ui, Finder::Role(SemanticsRole::Menu)));
+        let mut rects = Vec::new();
+        for node in Finder::Role(SemanticsRole::MenuItem).find(&ui.snapshot()) {
+            let rect = required_bounds(&ui, node);
+            assert!(
+                rects.iter().all(|&other| !rects_overlap(rect, other, 0.0)),
+                "{rect:?} {rects:?}"
+            );
+            assert!(
+                rect.x >= wheel.x
+                    && rect.y >= wheel.y
+                    && rect.x + rect.width <= wheel.x + wheel.width
+                    && rect.y + rect.height <= wheel.y + wheel.height
+            );
+            let chip = required_bounds(&ui, ui.tree.find_by_key(node, "radial-chip").unwrap());
+            assert!(chip.y >= rect.y && chip.y + chip.height <= rect.y + rect.height);
+            rects.push(rect);
+        }
+        assert_eq!(rects.len(), count);
+        capture_fixture(&mut ui, &format!("radial-wheel-tv-{count}-2x.png"));
+    }
+}
+
+#[test]
+fn hud_touch_prompts_and_subprecision_deltas_match_accessible_readouts() {
+    let source = r#"@fret(1)
+import { PromptLegend, StatDiffCard } from "@fret_ui/game"
+import { CrossHotbar } from "@fret_ui/hud_recipes"
+export component Scene() {
+    col(size: .fill) {
+        PromptLegend(device: .Touch, prompts: [{id: 1u64, action_label: "Map", keyboard: "M", gamepad: "Y"}])
+        CrossHotbar(device: .Touch, left: {north: {id: 1u64, label: "Jump"}})
+        StatDiffCard(stats: [
+            {id: 1u64, label: "Speed", equipped: 1.0, candidate: 1.04},
+            {id: 2u64, label: "Cost", equipped: 1.0, candidate: 0.96, lower_is_better: true}
+        ])
+    }
+}"#;
+    let ui = SceneBuilder::new(source, [720, 700]).mount();
+    required_text(&ui, "Tap");
+    only(&ui, Finder::Label("↑, Left, Jump"));
+    let cells = Finder::Label("Unchanged, 0.0").find(&ui.snapshot());
+    assert_eq!(cells.len(), 2);
+    for cell in cells {
+        assert_eq!(ui.tree.text_content(cell).unwrap().as_str(), "0.0");
+    }
+}
+
+#[test]
+fn hud_uncontrolled_confirmation_keeps_the_original_action_name() {
+    let source = r#"@fret(1)
+import { HoldAction } from "@fret_ui/hud_recipes"
+extern readonly title: String
+action confirmed()
+export component Scene() {
+    HoldAction(label: title, hold_ms: 200) { on press => emit confirmed() }
+}"#;
+    let mut store = DataStore::new();
+    let title = store.path("title");
+    assert!(store.set(title, "Extract".into()));
+    let mut ui = SceneBuilder::new(source, [360, 180]).store(store).mount();
+    let trigger = only(&ui, Finder::Role(SemanticsRole::Button));
+    assert!(ui.tree.set_focus_in(ui.root(), trigger));
+    let confirm = InputEvent::Confirm {
+        device: fret_core::ActiveInputDevice::Gamepad,
+        seat: SeatId::PRIMARY,
+    };
+    ui.dispatch(confirm.clone());
+    for _ in 0..8 {
+        ui.pump(Duration::from_millis(32)).unwrap();
+    }
+    assert_eq!(ui.tree.state_attr(trigger, "data-state"), Some("ready"));
+    let prompt = required_text(&ui, "Confirm again");
+    assert_eq!(ui.tree.style(prompt).unwrap().opacity, 1.0);
+    assert!(ui.take_output().actions.is_empty());
+    ui.dispatch(confirm);
+    ui.pump(Duration::ZERO).unwrap();
+    assert_action(&mut ui, "confirmed", None);
+    assert!(ui.store.set(title, "Delete".into()));
+    ui.pump(Duration::ZERO).unwrap();
+    only(&ui, Finder::Label("Extract. Confirmed"));
+    assert!(
+        Finder::Label("Delete. Confirmed")
+            .find(&ui.snapshot())
+            .is_empty()
+    );
+}
+
+#[test]
+fn hud_scoreboard_stacks_metrics_at_320dp_and_double_text_scale() {
+    let source = r#"@fret(1)
+import { Scoreboard } from "@fret_ui/game"
+export component Scene() {
+    Scoreboard(teams: [{id: 1u64, label: "Azure", faction: .Friendly, affiliation: "01", players: [
+        {id: 1u64, rank: 1, callsign: "Kestrel", kills: 12, deaths: 2, assists: 5, ping_ms: 42},
+        {id: 2u64, rank: 2, callsign: "Lumen", kills: 9, deaths: 3, assists: 4, ping_ms: 38}
+    ]}])
+}"#;
+    let mut ui = SceneBuilder::new(source, [320, 550]).font_scale(2.).mount();
+    for labels in [
+        ["Rank", "Callsign", "K / D / A", "Ping (ms)"],
+        ["1", "Kestrel", "12 / 2 / 5", "42"],
+    ] {
+        let [rank, name, kda, ping] =
+            labels.map(|text| required_bounds(&ui, required_text(&ui, text)));
+        assert!(
+            name.width >= 150. && name.x >= rank.x + rank.width && name.x + name.width <= 320.,
+            "{rank:?} {name:?}"
+        );
+        assert!(
+            kda.y >= name.y + name.height
+                && kda.y == ping.y
+                && ping.x >= kda.x + kda.width
+                && ping.x + ping.width <= 320.,
+            "{name:?} {kda:?} {ping:?}"
+        );
+    }
+    capture_fixture(&mut ui, "scoreboard-320dp-2x.png");
 }

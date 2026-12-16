@@ -1023,21 +1023,41 @@ fn marker_pool_rotates_about_each_edge_center_and_recycles_the_onscreen_diamond(
         assert!(mount.project_world_markers(&mut ui.tree, &[Some(sample)]));
         ui.pump(Duration::ZERO).unwrap();
         assert_eq!(text(&ui, glyph), "→");
-        let draw = ui.draw_list();
-        assert!(
-            draw.commands().iter().any(|command| {
-                let fret_render::DrawCmd::PushTransform(id) = *command else {
-                    return false;
-                };
-                let matrix = draw.transform(id).unwrap();
-                (matrix[0][0] - dx).abs() < 1e-5
-                    && (matrix[0][1] - dy).abs() < 1e-5
-                    && (matrix[3][0] + 14. * (dx - dy) - edge.position[0]).abs() < 0.01
-                    && (matrix[3][1] + 14. * (dx + dy) - edge.position[1]).abs() < 0.01
-            }),
-            "the rendered glyph's positive X axis must point outward"
-        );
         let bounds = ui.tree.paint_bounds(pin).unwrap();
+        let draw = ui.draw_list();
+        // Compose nested transforms so a due-east arrow with identity rotation
+        // is checked at its draw site just like the other three directions.
+        let mut pose = fret_render::Affine2d::IDENTITY;
+        let mut stack = Vec::new();
+        let mut outward = false;
+        for command in draw.commands() {
+            match *command {
+                fret_render::DrawCmd::PushTransform(id) => {
+                    stack.push(pose);
+                    let m = draw.transform(id).unwrap();
+                    let column = |i: usize| [m[i][0], m[i][1]];
+                    pose = pose.compose(fret_render::Affine2d::from_cols(
+                        column(0),
+                        column(1),
+                        column(3),
+                    ));
+                }
+                fret_render::DrawCmd::PopTransform => pose = stack.pop().unwrap(),
+                fret_render::DrawCmd::GlyphRun { .. } => {
+                    let [x, y] = pose.point([14., 14.]);
+                    let [a, b, ..] = pose.to_cols_array();
+                    outward |= (a - dx).abs() < 1e-5
+                        && (b - dy).abs() < 1e-5
+                        && (x - edge.position[0]).abs() < 0.01
+                        && (y - edge.position[1]).abs() < 0.01;
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            outward,
+            "the rendered glyph's positive X axis must point outward at {edge:?}"
+        );
         assert!(
             (bounds.x + 14. - edge.position[0]).abs() < 0.01
                 && (bounds.y + 14. - edge.position[1]).abs() < 0.01,

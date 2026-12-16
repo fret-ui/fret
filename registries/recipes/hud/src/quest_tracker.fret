@@ -26,11 +26,13 @@ export struct Quest {
     objectives: List<QuestObjective> = []
 }
 
-component QuestToggle(quest: Quest, label: String, cue: HudCueProfile?) wraps headless::Toggle {
+component QuestToggle(quest: Quest, label: String, cue: HudCueProfile?, feedback: HudFeedback?) wraps headless::Toggle {
     event toggle()
     row(
         skin: HudActionSkin(high_contrast: $env.prefers_high_contrast),
         value: quest.tracked,
+        cue_asset: feedback?.asset,
+        cue_haptic: feedback?.haptic ?? "light",
         selected: quest.tracked,
         a11y_label: f"{label}: {quest.label}",
         color: cue == HudCueProfile::Click && quest.tracked ? $HudCueTokens.click : $GameTokens.ink,
@@ -105,24 +107,13 @@ export component QuestTracker(
                         }
                     }
                     if show_track {
-                        if let sound = feedback {
-                            HudButton(
-                                label: quest.tracked ? tracked_label : track_label,
-                                selected: quest.tracked,
-                                accessible_label: f"{quest.tracked ? tracked_label : track_label}: {quest.label}",
-                                cue_asset: sound.asset,
-                                cue_haptic: sound.haptic,
-                            ) as export part track = trigger: Skin<Paint, Typography, Motion> {
-                                on press => emit self::track(quest.id)
-                            }
-                        } else {
-                            QuestToggle(
-                                quest: quest,
-                                label: quest.tracked ? tracked_label : track_label,
-                                cue: cue,
-                            ) as export part track = trigger: Skin<Paint, Typography, Motion> {
-                                on toggle => emit self::track(quest.id)
-                            }
+                        QuestToggle(
+                            quest: quest,
+                            label: quest.tracked ? tracked_label : track_label,
+                            cue: cue,
+                            feedback: feedback,
+                        ) as export part track = trigger: Skin<Paint, Typography, Motion> {
+                            on toggle => emit self::track(quest.id)
                         }
                     }
                 }

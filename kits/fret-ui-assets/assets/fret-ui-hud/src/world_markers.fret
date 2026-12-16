@@ -22,10 +22,15 @@ export component WorldMarkerPool(
     label: String = "World markers",
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::GameWorldMarkers {
+    let surface_rtl = $view.is_rtl
+    // Positions are in dp. Viewport token lengths carry px even at unit density.
+    let view_width = $view.w / 1px / $view.hud_scale
+    let view_height = $view.h / 1px / $view.hud_scale
     stack &markers(
+        high_contrast: $GameTokens.high_contrast || $env.prefers_high_contrast,
         key: "hud-world-markers",
-        w: .fill,
-        h: .fill,
+        w: clamp(0dp, $view.w, 100%),
+        h: clamp(0dp, $view.h, 100%),
         overflow: .clip,
         hit: .none,
         role: .group,
@@ -73,27 +78,27 @@ export component WorldMarkerPool(
                     font_size: 16dp * $GameViewportTokens.scale,
                     color: $GameTokens.ink,
                     transform: {
-                        rotate: offscreen ? atan2(y - $view.h / 2dp, x - $view.w / 2dp) : 0rad,
+                        rotate: offscreen ? atan2(y - view_height / 2.0, x - view_width / 2.0) : 0rad,
                     },
                     selectable: false,
                     a11y: .decorative,
-                )
+                ) as export part glyph: Skin<Paint, Typography, Motion>
                 if caption != "" || distance != "" {
-                    let half_width = min($view.w / 2, 96dp * $GameViewportTokens.scale)
-                    let center = clamp(half_width, x * 1dp, $view.w - half_width)
+                    let half_width = min(view_width / 2.0, 96.0 * $GameViewportTokens.scale)
+                    let center = clamp(half_width, x, view_width - half_width)
                     row(
-                        w: clamp(0dp, .fit, 2 * half_width),
+                        w: clamp(0dp, .fit, 2dp * half_width),
                         anchor: .center,
-                        offset_x: center - x * 1dp,
-                        offset_y: y > $view.h / 2dp ? -30dp * $GameViewportTokens.scale : 30dp * $GameViewportTokens.scale,
+                        offset_x: (center - x) * 1dp,
+                        offset_y: y > view_height / 2.0 ? -30dp * $GameViewportTokens.scale : 30dp * $GameViewportTokens.scale,
                         bg: $GameTokens.panel,
                         pad_x: $GameTokens.space_xs,
                         gap: $GameTokens.space_xs,
                         color: $GameTokens.ink,
                         font_size: $GameTokens.label_size * $GameViewportTokens.scale,
-                        direction: $view.is_rtl ? .rtl : .ltr,
+                        direction: surface_rtl ? .rtl : .ltr,
                         a11y: .decorative,
-                    ) {
+                    ) as export part marker_label: Skin<Paint, Typography> {
                         if caption != "" {
                             text(caption, truncate: true, selectable: false)
                         }

@@ -243,6 +243,9 @@ The other four craft rules listed here default to `warn`.
 
 | Check | Status | Reproduction and expected behavior |
 | --- | --- | --- |
+| Modal input during exit | HUD craft oracle | Uncover `TransitionCurtain` at 480×320. At 90 ms the live busy modal must still block clicks, Enter and gamepad South while its visual child fades. Return focus at 180 ms or immediately with reduced motion. |
+| Physical marker coordinates and locale | HUD craft oracle | Populate all four edges of `WorldMarkerPool` at 640×400 dp, at 1× and 1.5× density. Normalize viewport pixels before comparing dp coordinates. Rotate only the glyph and preserve surface direction for text through a live locale change. |
+| Scaled HUD geometry | HUD craft oracle | Use 2× text on a 320 dp `Scoreboard` and a TV `RadialWheel` with 16 or 24 items starting at 17 degrees. Reserve a second line for metrics and bound wedge diagonals by the chord between centers. |
 | `studio-caption-ink` | Implemented in `studio_reasons_use_caption_ink_in_all_palettes` | Render a standalone `PropertyRow` and the `Vec4Row` reason slot at 1× on Dark, Light and High Contrast. Require the resolved secondary ink, 0.6875rem caption size and at least 4.5:1 against the panel. Set both properties on the slot's text leaf. |
 | `studio-inline-option-activation` | Implemented in the Studio registry and Core pointer tests | Select a sibling, click a disclosure or edit a label in an inline Listbox, then press Enter or Escape. The button owns expansion, the editor owns the caret and the original selection stays intact. |
 | `concentric-radius-mismatch` | Preview `FRT-RT-006` | Check measured inset and corner radii in Combobox, CommandPalette, and Accordion. Match concentric radii or round the exposed corners. |

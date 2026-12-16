@@ -800,6 +800,39 @@ impl NodeId {
 }
 
 impl UiTree {
+    /// Partitions realized grid cells by overlapping vertical layout bands, then
+    /// orders each row from inline start. Callers supply visible cells only.
+    pub fn visual_grid_rows<'a>(
+        &self,
+        grid: NodeId,
+        cells: &'a mut [NodeId],
+    ) -> impl Iterator<Item = &'a [NodeId]> {
+        let rtl = self.resolved_layout_direction(grid) == crate::Direction::Rtl;
+        let bounds = move |id| self.bounds(id).unwrap_or_default();
+        cells.sort_unstable_by(|&a, &b| bounds(a).y.total_cmp(&bounds(b).y));
+        let mut rest = cells;
+        std::iter::from_fn(move || {
+            let first = bounds(*rest.first()?);
+            let mut bottom = first.y + first.height;
+            let mut count = 1;
+            for &id in &rest[1..] {
+                let rect = bounds(id);
+                if rect.y >= bottom {
+                    break;
+                }
+                bottom = bottom.max(rect.y + rect.height);
+                count += 1;
+            }
+            let (row, tail) = std::mem::take(&mut rest).split_at_mut(count);
+            rest = tail;
+            row.sort_unstable_by(|&a, &b| {
+                let order = bounds(a).x.total_cmp(&bounds(b).x);
+                if rtl { order.reverse() } else { order }
+            });
+            Some(&*row)
+        })
+    }
+
     pub(crate) fn clear_semantic_announcement_for_exit(&mut self, id: NodeId) {
         self.a11y_changes.announcements.clear(id);
     }

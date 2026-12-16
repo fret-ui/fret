@@ -41,7 +41,13 @@ export component Scene() {
         MountOptions::default(),
     );
     let expected = [
-        "Equipped", "New", "Change", "Damage", "0%", "123.45%", "+123.45%",
+        "Equipped",
+        "New",
+        "Change",
+        "Damage",
+        "0%",
+        "123.45%",
+        "▲ +123.5%",
     ]
     .map(|label| {
         let node = ui
