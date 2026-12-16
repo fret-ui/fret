@@ -665,3 +665,25 @@ export component Main() {{ col &panel {{ {} {} }} }}"#,
         }
     }
 }
+
+#[test]
+fn reload_drops_external_handles_but_rows_require_complete_mappings() {
+    let mut tree = UiTree::new();
+    let [staged, live, external] =
+        std::array::from_fn(|_| tree.spawn(fret_core::NodeKind::Box, Default::default()));
+    let ids = [(staged, live)].into_iter().collect();
+    for policy in [MissingHandle::Remove, MissingHandle::Error] {
+        let mut frames = [Instance::default()];
+        frames[0].bind_handle("child".into(), staged);
+        frames[0].bind_handle("external".into(), external);
+        let result = remap_handles(&mut frames, &ids, policy);
+        match policy {
+            MissingHandle::Remove => {
+                result.unwrap();
+                assert_eq!(frames[0].named_handle("child"), Some(live));
+                assert_eq!(frames[0].named_handle("external"), None);
+            }
+            MissingHandle::Error => assert!(result.is_err()),
+        }
+    }
+}

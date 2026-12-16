@@ -6,7 +6,7 @@ use fret_core::{
 use fret_data::patch::SubtreeBindings;
 
 use crate::{
-    OverlayOpenState, PortDelta,
+    OverlayOpenState,
     overlay::{self, FloatingRequest},
     projector::activation,
 };
@@ -366,11 +366,7 @@ impl BaseRuntime {
                 layers.guarded_revision = Some(revision);
                 control.value_state.source = pending.payload.previous_source;
                 control.value_state.reason = pending.payload.previous_reason;
-                self.delta.ports.retain(|change| {
-                    !matches!(change, PortDelta::ValueChanged {
-                        control, current: UiValue::Bool(false), revision: changed_revision, ..
-                    } if *control == id && *changed_revision == revision)
-                });
+                self.delta.retract_close(id, revision);
             }
             if !committed && let Some(release) = layers.release.take() {
                 layers.recover_swipe(tree, Some(release));

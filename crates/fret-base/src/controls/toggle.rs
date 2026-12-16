@@ -1,3 +1,4 @@
+use crate::controls::props::value_props;
 use fret_core::{
     ChangeReason, EditPhase, FocusMode, PseudoState, UiTree, input::ControlKeys,
     semantics::SemanticsRole,
@@ -37,12 +38,8 @@ pub(crate) const SPEC: ControlSpec = ControlSpec {
     ports: &value_ports(VALUE),
     schema_parts: &schema_parts(PARTS),
     properties: &[
-        VALUE
-            .value_and_default_properties()
-            .expect("port declares a default")[0],
-        VALUE
-            .value_and_default_properties()
-            .expect("port declares a default")[1],
+        value_props(VALUE)[0],
+        value_props(VALUE)[1],
         PropSpec::new("cue-asset", PropType::Asset),
         PropSpec::new("cue-haptic", PropType::Text),
     ],

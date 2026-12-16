@@ -7,7 +7,7 @@ use std::{
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::commit::{ProjectionOwnership, retire_subtree};
+use super::commit::{order_children, retire_subtree};
 use super::*;
 use crate::runtime::mount::{
     Instance, LiveBinding, Retained,
@@ -493,7 +493,7 @@ impl MountedBundle {
         }
         plan.reverse_exits(self, tree);
         MountCommitPipeline::begin(self, tree, store);
-        let scoped = plan.scoped.take().ok_or(rom::INVALID)?;
+        let scoped = plan.scoped.as_ref().ok_or(rom::INVALID)?;
         let edits = &scoped.edits;
         let nodes = &scoped.nodes;
         let frames = &scoped.frames;
@@ -551,7 +551,7 @@ impl MountedBundle {
         self.clear_event_routes(tree, store);
         let previous_events = self.event_scope.take();
         let mut orders = FxHashMap::<NodeId, (Vec<NodeId>, Vec<NodeId>)>::default();
-        let mut ids = FxHashMap::default();
+        let ids = candidate.bind_staged_nodes(self, &plan, &staging, tree, anchors)?;
         let mut reopened_motion = BTreeMap::new();
         self.row_exits.retain_mut(|exit| {
             if plan.reopened_roots.contains(&exit.root) {
@@ -562,56 +562,13 @@ impl MountedBundle {
             }
         });
         for (index, node) in candidate.nodes.iter_mut().enumerate() {
-            let staged_node = node.node;
-            let previous = plan.previous[index].map(|prior| &mut self.nodes[prior]);
-            let reopening = plan.reopening.get(&index);
-            if let Some(previous) = previous {
-                node.node = previous.node;
-                ProjectionOwnership::capture(previous).restore(node);
-                node.visible = previous.visible;
-                node.exiting = previous.exiting && tree.is_exiting_snapshot(node.node);
-                node.projected_text_hash = previous.projected_text_hash;
-                node.host_slot_style = previous.host_slot_style.take();
-                node.motion = previous.motion.take();
-            } else if let Some(exit) = reopening {
-                node.node = exit.node;
-                exit.projection.restore(node);
-                node.visible = true;
-                node.motion = reopened_motion.remove(&node.node);
-            } else {
-                node.node = tree.spawn(node.defaults.kind.clone(), node.defaults.style.clone());
-                ProjectionOwnership::default().restore(node);
-                node.visible = false;
-                node.projected_text_hash = None;
-                node.host_slot_style = None;
-                node.motion = None;
-                if node.defaults.semantics.is_some() {
-                    tree.node_mut(node.node)
-                        .map_err(tree_error)?
-                        .set_semantics(node.defaults.semantics.clone())
-                        .map_err(tree_error)?;
-                }
-            }
-            node.material = matches!(node.defaults.kind, super::super::NodeKind::Box)
-                && matches!(
-                    tree.kind(node.node),
-                    Some(super::super::NodeKind::Custom { .. })
-                );
-            if let Some(key) = staging
-                .key(staged_node)
-                .filter(|key| tree.key(node.node) != Some(key))
-            {
-                tree.node_mut(node.node)
-                    .map_err(tree_error)?
-                    .set_key(key)
-                    .map_err(tree_error)?;
-            }
-            ids.insert(staged_node, node.node);
-        }
-        for (staged, anchor) in anchors.into_inner().unwrap_or_else(PoisonError::into_inner) {
-            if let Some(&live) = ids.get(&staged) {
-                let _ = anchor.set(live);
-            }
+            node.restore_projection(
+                tree,
+                plan.previous[index].map(|prior| &mut self.nodes[prior]),
+                plan.reopening.get(&index),
+                false,
+                reopened_motion.remove(&node.node),
+            );
         }
         candidate.queries.rebase(next_node);
         let query_hosts = candidate
@@ -625,6 +582,17 @@ impl MountedBundle {
             .map(|index| self.nodes[index].node)
             .filter(|node| !saved.contains(node))
             .collect();
+        let mut record_order = |tree: &UiTree, parent| {
+            orders.entry(parent).or_insert_with(|| {
+                let previous = tree
+                    .children(parent)
+                    .iter()
+                    .copied()
+                    .filter(|&child| self.node_index(child).is_some())
+                    .collect();
+                (previous, Vec::new())
+            });
+        };
         for (index, node) in candidate.nodes.iter().enumerate() {
             let parent = node.parent.map_or_else(
                 || scoped.parent(self, index),
@@ -633,16 +601,7 @@ impl MountedBundle {
             let previous =
                 plan.previous[index].and_then(|prior| tree.parent(self.nodes[prior].node));
             structure.record_parent(node.node, previous, Some(parent));
-            orders.entry(parent).or_insert_with(|| {
-                (
-                    tree.children(parent)
-                        .iter()
-                        .copied()
-                        .filter(|&child| self.node_index(child).is_some())
-                        .collect(),
-                    Vec::new(),
-                )
-            });
+            record_order(tree, parent);
             if tree.parent(node.node) != Some(parent) {
                 tree.append_child(parent, node.node).map_err(tree_error)?;
             }
@@ -651,16 +610,7 @@ impl MountedBundle {
             let parent = tree.parent(node);
             structure.record_parent(node, parent, None);
             if let Some(parent) = parent.filter(|parent| !removed.contains(parent)) {
-                orders.entry(parent).or_insert_with(|| {
-                    (
-                        tree.children(parent)
-                            .iter()
-                            .copied()
-                            .filter(|&child| self.node_index(child).is_some())
-                            .collect(),
-                        Vec::new(),
-                    )
-                });
+                record_order(tree, parent);
             }
         }
         self.control_changes.structure.merge(structure);
@@ -685,19 +635,7 @@ impl MountedBundle {
                     exit.motion.insert(node.node, motion);
                 }
             }
-            let running = exit
-                .participants
-                .iter()
-                .rev()
-                .fold(false, |running, &node| {
-                    tree.start_branch_exit(node) | running
-                });
-            if running {
-                tree.set_pseudo_state(
-                    exit.root,
-                    fret_core::PseudoState::EXITING | fret_core::PseudoState::ENDING,
-                    true,
-                );
+            if exit.start(tree, false) {
                 self.row_exits.push(exit);
             } else {
                 retire_subtree(tree, store, exit.root);
@@ -741,16 +679,6 @@ impl MountedBundle {
                     .handles
                     .retain(|_, (_, node)| !removed.contains(node) && !saved.contains(node));
             }
-        }
-        for frame in &mut candidate.instances {
-            frame.handles.retain(|_, (_, node)| {
-                if let Some(&id) = ids.get(node) {
-                    *node = id;
-                    true
-                } else {
-                    false
-                }
-            });
         }
         for (&old, staged) in scoped.context_frames.iter().zip(&mut candidate.instances) {
             self.instances[old]
@@ -887,33 +815,12 @@ impl MountedBundle {
                 original.iter().copied(),
                 ordered.iter().copied(),
             );
-            let current = tree.children(parent);
-            let mut order = Vec::with_capacity(current.len());
             let host_container = self
                 .node_index(parent)
                 .is_some_and(|index| self.nodes[index].host_container);
-            if host_container {
-                let mut authored = ordered.into_iter();
-                for &child in current {
-                    if self.node_index(child).is_some() {
-                        order.extend(authored.next());
-                    } else {
-                        order.push(child);
-                    }
-                }
-                order.extend(authored);
-            } else {
-                order.extend(ordered);
-                order.extend(
-                    current
-                        .iter()
-                        .copied()
-                        .filter(|&child| self.node_index(child).is_none()),
-                );
-            }
-            if current != order {
-                tree.reorder_children(parent, &order).map_err(tree_error)?;
-            }
+            order_children(tree, parent, ordered, host_container, |id| {
+                self.node_index(id).is_some()
+            })?;
         }
         self.structure_environment = candidate.structure_environment;
         self.structure_direction = candidate.structure_direction;

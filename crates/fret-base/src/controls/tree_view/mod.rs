@@ -8,7 +8,7 @@ mod rename;
 mod row_pool;
 mod swipe;
 
-use crate::controls::props::TypedProps;
+use crate::controls::props::{TypedProps, value_props};
 use std::{
     fmt,
     iter::successors,
@@ -121,12 +121,8 @@ pub(crate) const TREE_VIEW: ControlSpec = ControlSpec {
         ..crate::spec::TagMetadata::EMPTY
     },
     properties: &[
-        ROW_VALUE
-            .value_and_default_properties()
-            .expect("port declares a default")[0],
-        ROW_VALUE
-            .value_and_default_properties()
-            .expect("port declares a default")[1],
+        value_props(ROW_VALUE)[0],
+        value_props(ROW_VALUE)[1],
         PropSpec::new("row-height", PropType::Scalar),
         PropSpec::new("row-template", PropType::Text),
         PropSpec::new("row-capacity", PropType::Value(ValueKind::I64)),
@@ -527,7 +523,7 @@ impl TreeView {
         let height = row_height(Some(&prop.raw("row-height")));
         let indentation = prop.nonnegative_pixels("indentation", 0.0);
         let drag_kind = prop
-            .i64("drag-kind")
+            .u64("drag-kind")
             .and_then(|value| u32::try_from(value).ok())
             .map(DragKindId)
             .filter(|kind| !matches!(*kind, DragKindId::DOCK | DragKindId::EXTERNAL_FILES));

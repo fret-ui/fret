@@ -357,13 +357,17 @@ impl BaseRuntime {
         request: LayerWrite,
     ) -> Option<EditKey> {
         let control = self.controls.get(request.id)?;
-        if !control.can_write(store)
-            || tree.semantic_flags(control.root).contains(Flags::READ_ONLY)
+        let Behavior::Layers(layers) = &control.behavior else {
+            return None;
+        };
+        let open = control
+            .edit_channel(store, layers.requested_open, None)
+            .propose(request.open)?;
+        if tree.semantic_flags(control.root).contains(Flags::READ_ONLY)
             || !request.allow_unavailable
                 && tree
                     .semantic_flags(control.root)
                     .intersects(Flags::HIDDEN | Flags::DISABLED)
-            || matches!(&control.behavior, Behavior::Layers(layers) if layers.requested_open == request.open)
             || control
                 .draft_phase()
                 .is_some_and(|phase| phase != crate::DraftPhase::Editing)
@@ -384,11 +388,7 @@ impl BaseRuntime {
                 seat: request.seat,
                 source: request.source,
             },
-            EditProposal::absolute(
-                UiValue::Bool(request.open),
-                EditPhase::Commit,
-                request.reason,
-            ),
+            EditProposal::absolute(UiValue::Bool(open), EditPhase::Commit, request.reason),
             |runtime, tree, key, _| {
                 let Behavior::Layers(layers) = &mut runtime.controls[request.id].behavior else {
                     return;

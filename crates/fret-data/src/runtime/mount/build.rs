@@ -1,4 +1,4 @@
-//! Cold instantiation of a checked preorder template.
+//! Shared expansion of a checked preorder template for new and retained trees.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -120,6 +120,55 @@ pub(super) fn virtual_sources(
         sources.insert(slot, VirtualSource { name, ty, handle });
     }
     Ok(sources)
+}
+
+impl NodeDefaults {
+    // Reload may need the staged kind (for example a resolved material).
+    // Reparent survivors only after all identities have been resolved.
+    pub(super) fn admit_node(
+        &self,
+        tree: &mut UiTree,
+        retained: Option<NodeId>,
+        kind: &super::NodeKind,
+        parent: Option<NodeId>,
+        key: Option<&str>,
+    ) -> Result<NodeId, BundleError> {
+        let node = if let Some(node) = retained {
+            node
+        } else {
+            let node = tree.spawn(kind.clone(), self.style.clone());
+            if let Some(parent) = parent
+                && let Err(error) = tree.append_child(parent, node)
+            {
+                let _ = tree.remove_subtree(node);
+                return Err(tree_error(error));
+            }
+            if self.semantics.is_some() {
+                tree.node_mut(node)
+                    .map_err(tree_error)?
+                    .set_semantics(self.semantics.clone())
+                    .map_err(tree_error)?;
+            }
+            node
+        };
+        if tree.key(node) != key {
+            let mut target = tree.node_mut(node).map_err(tree_error)?;
+            match key {
+                Some(key) => target.set_key(key),
+                None => target.clear_key(),
+            }
+            .map_err(tree_error)?;
+        }
+        Ok(node)
+    }
+}
+
+pub(super) fn initial_theme_scope(
+    tree: &mut UiTree,
+    node: NodeId,
+) -> Result<fret_core::runtime::ThemeScopeId, BundleError> {
+    tree.mount_theme_scope(node, super::ThemeContextId(0), [0; 4])
+        .ok_or_else(|| QUOTA.into())
 }
 
 struct Build<'a> {
@@ -501,27 +550,14 @@ impl MountedBundle {
         }
         self.refresh_globals(tree, store, true);
         let root = self.root;
-        let mut build = Build {
-            mount: self,
+        let mut build = Build::new(
+            self,
             tree,
             store,
-            defaults: BTreeMap::new(),
             input_roles,
-            branches: Vec::new(),
-            loop_dags: Vec::new(),
-            scopes: Vec::new(),
-            ports: BTreeMap::new(),
-            controller_scopes: BTreeMap::new(),
-            slot_theme_roots: BTreeMap::new(),
-            public_parts: BTreeMap::new(),
-            settled_branches: BTreeMap::new(),
-            edit_pins: previous.and_then(|(_, reconcile)| reconcile.edit_pins),
-            prior_state: retained_state,
-            prior_layout: prior_state
-                .as_ref()
-                .zip(previous.and_then(|(_, reconcile)| reconcile.prior_tree)),
-            seeded_entry: false,
-        };
+            prior_state.as_ref(),
+            previous.map(|(_, reconcile)| reconcile),
+        );
         if reset
             || !previous.is_some_and(|(prior, ..)| {
                 Arc::ptr_eq(&prior.rom, &build.mount.rom)
@@ -638,25 +674,15 @@ impl MountedBundle {
             .map_or_else(BTreeMap::new, |dirty| {
                 dirty.scope_branch_selections(current, scopes.indices)
             });
-        let mut build = Build {
-            mount: self,
+        let mut build = Build::new(
+            self,
             tree,
             store,
-            defaults: BTreeMap::new(),
-            input_roles: &current.input_roles,
-            branches: Vec::new(),
-            loop_dags: Vec::new(),
-            scopes: Vec::new(),
-            ports: BTreeMap::new(),
-            controller_scopes: BTreeMap::new(),
-            slot_theme_roots: BTreeMap::new(),
-            public_parts: BTreeMap::new(),
-            settled_branches,
-            edit_pins: None,
-            prior_state: Some(&prior),
-            prior_layout: reconcile.prior_tree.map(|tree| (&prior, tree)),
-            seeded_entry: true,
-        };
+            &current.input_roles,
+            Some(&prior),
+            Some(reconcile),
+        );
+        build.settled_branches = settled_branches;
         let staging_direction = build.tree.root_direction();
         let locale = build.tree.root_locale().map(SmolStr::new);
         for &index in scopes.indices {
@@ -738,23 +764,65 @@ impl MountedBundle {
     }
 }
 
-impl Build<'_> {
+impl<'a> Build<'a> {
+    fn new(
+        mount: &'a mut MountedBundle,
+        tree: &'a mut UiTree,
+        store: &'a DataStore,
+        input_roles: &'a [(SmolStr, fret_core::SeatId)],
+        prior: Option<&'a super::reload::PriorState<'a>>,
+        reconcile: Option<super::BundleReconcile<'a>>,
+    ) -> Self {
+        let super::BundleReconcile {
+            replacement: _,
+            reset,
+            force: _,
+            inherited_themes: _,
+            dormant_children: _,
+            retained_output: _,
+            controller_outputs: _,
+            input_seats: _,
+            admission: _,
+            restricted_interaction: _,
+            edit_pins,
+            window_only: _,
+            prior_tree,
+            scopes,
+        } = reconcile.unwrap_or_default();
+        Self {
+            mount,
+            tree,
+            store,
+            input_roles,
+            defaults: BTreeMap::new(),
+            branches: Vec::new(),
+            loop_dags: Vec::new(),
+            scopes: Vec::new(),
+            ports: BTreeMap::new(),
+            controller_scopes: BTreeMap::new(),
+            slot_theme_roots: BTreeMap::new(),
+            public_parts: BTreeMap::new(),
+            settled_branches: BTreeMap::new(),
+            edit_pins,
+            prior_state: prior.filter(|_| !reset),
+            prior_layout: prior.zip(prior_tree),
+            seeded_entry: scopes.is_some(),
+        }
+    }
+
     fn finish(self) -> Result<(), BundleError> {
-        let build = self;
-        let loop_dags = build.loop_dags;
-        let branches = build.branches;
-        build.mount.scopes = build.scopes;
-        build.mount.branches = branches;
-        build.mount.loop_dags = loop_dags;
-        build.mount.link_structure()?;
-        let mut selectors = build
-            .mount
+        let mount = self.mount;
+        mount.scopes = self.scopes;
+        mount.branches = self.branches;
+        mount.loop_dags = self.loop_dags;
+        mount.link_structure()?;
+        let mut selectors = mount
             .nodes
             .iter()
             .flat_map(|node| &node.props)
             .filter(|prop| {
                 matches!(
-                    build.mount.bundle.string(prop.binding.name),
+                    mount.bundle.string(prop.binding.name),
                     Some("@theme:apply" | "key" | "open" | "visible" | "display")
                 )
             })
@@ -765,19 +833,16 @@ impl Build<'_> {
                     .chain(std::iter::once((Some(prop.instance), prop.binding.dag)))
             })
             .collect();
-        let schemas = build
-            .mount
-            .walk_property_reads(&mut selectors)
-            .theme_schemas;
-        build.mount.extend_structural_theme_schemas(schemas);
-        build.mount.nodes.shrink_to_fit();
-        for (index, node) in build.mount.nodes.iter_mut().enumerate() {
+        let schemas = mount.walk_property_reads(&mut selectors).theme_schemas;
+        mount.extend_structural_theme_schemas(schemas);
+        mount.nodes.shrink_to_fit();
+        for (index, node) in mount.nodes.iter_mut().enumerate() {
             node.features = super::dirty::Features::read(&node.props);
             if node.features.has(super::dirty::Features::FOCUS_REQUEST) {
-                build.mount.focus_sites.push(index as u32);
+                mount.focus_sites.push(index as u32);
             }
         }
-        build.mount.reindex_nodes();
+        mount.reindex_nodes();
         Ok(())
     }
     fn settle_branches(&mut self) -> Result<bool, BundleError> {
@@ -1195,41 +1260,41 @@ impl Build<'_> {
                     });
                 }
             }
-            rom::COMPONENT | rom::COMPONENT_BODY | rom::NODE_BODY | rom::BODY | rom::FILL => {
-                let remaining_rev = children_rev(self.owner(&site)?, index);
+            rom::COMPONENT
+            | rom::COMPONENT_BODY
+            | rom::NODE_BODY
+            | rom::BODY
+            | rom::FILL
+            | rom::ELSE
+            | rom::ARM
+            | rom::WHEN => {
+                let owner = self.owner(&site)?;
+                if tag == rom::WHEN {
+                    let dag = *owner
+                        .payload(&owner.records[index])
+                        .first()
+                        .ok_or(rom::INVALID)?;
+                    if style::container_condition(&self.mount.bundle, dag) {
+                        return Ok(());
+                    }
+                    site.gates.push(Guard {
+                        instance: site.instance,
+                        dag,
+                        sense: true,
+                    });
+                }
+                let remaining_rev = children_rev(owner, index);
                 if !remaining_rev.is_empty() {
                     stack.push(Step::Items {
                         remaining_rev,
                         site,
-                        handle_provide: true,
+                        handle_provide: !matches!(tag, rom::ELSE | rom::ARM | rom::WHEN),
                     });
                 }
             }
             rom::CONSUME => self.consume(index, &site)?,
             rom::STATE | rom::LET | rom::COMPUTED | rom::OUT | rom::PURE_ALIAS => {
                 self.eval_decl(index, tag, &site)?;
-            }
-            rom::WHEN => {
-                let (dag, remaining_rev) = {
-                    let owner = self.owner(&site)?;
-                    let record = owner.records.get(index).ok_or(rom::INVALID)?;
-                    let dag = *owner.payload(record).first().ok_or(rom::INVALID)?;
-                    (dag, children_rev(owner, index))
-                };
-                if !style::container_condition(&self.mount.bundle, dag) {
-                    site.gates.push(Guard {
-                        instance: site.instance,
-                        dag,
-                        sense: true,
-                    });
-                    if !remaining_rev.is_empty() {
-                        stack.push(Step::Items {
-                            remaining_rev,
-                            site,
-                            handle_provide: false,
-                        });
-                    }
-                }
             }
             rom::IF | rom::MATCH => {
                 let mut branch = Branch {
@@ -1255,16 +1320,6 @@ impl Build<'_> {
                     stack.push(Step::Record {
                         index: branch.selected as usize,
                         site,
-                    });
-                }
-            }
-            rom::ELSE | rom::ARM => {
-                let remaining_rev = children_rev(self.owner(&site)?, index);
-                if !remaining_rev.is_empty() {
-                    stack.push(Step::Items {
-                        remaining_rev,
-                        site,
-                        handle_provide: false,
                     });
                 }
             }
@@ -2100,42 +2155,22 @@ impl Build<'_> {
                 editor: style::text_editor_config(symbol),
             })
         });
-        let node = self
-            .tree
-            .spawn(defaults.kind.clone(), defaults.style.clone());
-        if let Err(error) = self.tree.append_child(site.parent_node, node) {
-            let _ = self.tree.remove_subtree(node);
-            return Err(tree_error(error));
-        }
+        let node = defaults.admit_node(
+            self.tree,
+            None,
+            &defaults.kind,
+            Some(site.parent_node),
+            node_key.as_ref().and_then(UiValue::as_str),
+        )?;
         if site.theme_parent != site.parent {
             let parent = site
                 .theme_parent
                 .map_or(self.mount.root, |index| self.mount.nodes[index].node);
             self.tree.set_node_theme_parent(node, Some(parent));
         }
-        if let Some(key) = node_key.as_ref().and_then(UiValue::as_str) {
-            self.tree
-                .node_mut(node)
-                .map_err(tree_error)?
-                .set_key(key)
-                .map_err(tree_error)?;
-        }
-        let theme_scope = if has_theme {
-            Some(
-                self.tree
-                    .mount_theme_scope(node, super::ThemeContextId(0), [0; 4])
-                    .ok_or(QUOTA)?,
-            )
-        } else {
-            None
-        };
-        if defaults.semantics.is_some() {
-            self.tree
-                .node_mut(node)
-                .map_err(tree_error)?
-                .set_semantics(defaults.semantics.clone())
-                .map_err(tree_error)?;
-        }
+        let theme_scope = has_theme
+            .then(|| initial_theme_scope(self.tree, node))
+            .transpose()?;
         let parent = self.mount.nodes.len();
         if spec.is_some_and(crate::patch::TagSpec::is_part_boundary) {
             let scope = site.controller.map_or(site.instance, |(_, scope)| scope);

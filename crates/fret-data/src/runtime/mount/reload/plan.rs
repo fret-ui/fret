@@ -370,6 +370,7 @@ impl MountedBundle {
                 let old = &self.nodes[index];
                 !node_key_changed
                     && old.tag == node.tag
+                    && old.defaults.semantics == node.defaults.semantics
                     && old.secret == node.secret
                     && tree.kind(old.node).is_some_and(|live| {
                         let live = if old.material {
@@ -490,43 +491,20 @@ impl MountedBundle {
                 }
             }
         }
-        for layer in tree.layers().paint_order() {
-            let root = layer.root;
-            if tree.layer_open_generation(root).is_none() || !tree.can_retain_exit(root) {
-                continue;
-            }
-            let Some(owner) = self
-                .node_index(root)
-                .and_then(|index| self.layer_part_owner(index))
-            else {
-                continue;
-            };
-            let Some(property) = self.presence_property(owner) else {
-                continue;
-            };
-            let old = self.nodes[owner].node;
-            if self
-                .active_property(store, old, property)
-                .and_then(UiValue::as_bool)
-                != Some(true)
-            {
-                continue;
-            }
-            if let Some(index) = next_by_old.get(&owner).copied()
-                && candidate.presence_property(index) == Some(property)
-                && candidate
-                    .candidate_property(
-                        Some(&prior_state),
-                        store,
-                        candidate.nodes[index].node,
-                        property,
-                    )
-                    .and_then(UiValue::as_bool)
-                    == Some(false)
-            {
-                closing_layers.push(root);
-            }
-        }
+        self.collect_layer_closes(tree, store, &mut closing_layers, |owner, property| {
+            next_by_old.get(&owner).is_some_and(|&index| {
+                candidate.presence_property(index) == Some(property)
+                    && candidate
+                        .candidate_property(
+                            Some(&prior_state),
+                            store,
+                            candidate.nodes[index].node,
+                            property,
+                        )
+                        .and_then(UiValue::as_bool)
+                        == Some(false)
+            })
+        });
 
         let mut retiring = BTreeSet::new();
         let mut retiring_roots = Vec::new();

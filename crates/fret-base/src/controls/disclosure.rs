@@ -1,4 +1,5 @@
-use crate::controls::props::TypedProps;
+use crate::controls::props::OPEN;
+use crate::controls::props::{TypedProps, value_props};
 use fret_core::behaviors::PanelPresence;
 
 use std::{collections::hash_map::Entry, time::Duration};
@@ -27,13 +28,6 @@ use crate::{
     registry::{CONTENT, TRIGGER, project, schema_parts, value_ports},
 };
 
-const OPEN: ControlPortSpec = ControlPortSpec {
-    phase: fret_data::schema::PortPhase::Presence,
-    name: "open",
-    default_prop: Some("default-open"),
-    request_action: Some("open_change"),
-    kind: PortKind::Bool,
-};
 const VALUES: ControlPortSpec = ControlPortSpec::value(PortKind::Value);
 const HEADING: PartId = PartId("heading");
 const ATTRS: &[&str] = &["data-state", "data-orientation"];
@@ -62,10 +56,8 @@ pub(crate) const COLLAPSIBLE: ControlSpec = ControlSpec {
     schema_parts: &schema_parts(PARTS),
     ports: &value_ports(OPEN),
     properties: &[
-        OPEN.value_and_default_properties()
-            .expect("port declares a default")[0],
-        OPEN.value_and_default_properties()
-            .expect("port declares a default")[1],
+        value_props(OPEN)[0],
+        value_props(OPEN)[1],
         AXIS,
         REVEAL,
         PropSpec::new("atomic-change", PropType::Bool),
@@ -90,12 +82,8 @@ pub(crate) const ACCORDION: ControlSpec = ControlSpec {
     ],
     ports: &value_ports(VALUES),
     properties: &[
-        VALUES
-            .value_and_default_properties()
-            .expect("port declares a default")[0],
-        VALUES
-            .value_and_default_properties()
-            .expect("port declares a default")[1],
+        value_props(VALUES)[0],
+        value_props(VALUES)[1],
         AXIS,
         REVEAL,
         PropSpec::new("multiple", PropType::Bool),
@@ -458,7 +446,7 @@ impl Disclosure {
                 return value.clone();
             }
             let mut seen = FxHashSet::default();
-            return Self::members(value)
+            return crate::controls::props::list_or_single(value)
                 .iter()
                 .filter(|item| {
                     RowKey::from_value(item)
@@ -469,7 +457,7 @@ impl Disclosure {
                 .into();
         }
         let first = |value: &UiValue| {
-            Self::members(value)
+            crate::controls::props::list_or_single(value)
                 .iter()
                 .find(|item| self.has_key(item))
                 .cloned()
@@ -487,12 +475,6 @@ impl Disclosure {
             .unwrap_or_default()
     }
 
-    fn members(value: &UiValue) -> &[UiValue] {
-        value
-            .as_list()
-            .unwrap_or_else(|| std::slice::from_ref(value))
-    }
-
     fn sync_selection(&mut self, value: &UiValue, parts: &[PartBinding]) {
         if !self.accordion || self.last_accepted.as_ref() == Some(value) {
             return;
@@ -503,7 +485,10 @@ impl Disclosure {
             triggers: &self.triggers,
         };
         self.selection.clear(&mut self.selection_delta);
-        for key in Self::members(value).iter().filter_map(RowKey::from_value) {
+        for key in crate::controls::props::list_or_single(value)
+            .iter()
+            .filter_map(RowKey::from_value)
+        {
             self.selection
                 .add(&key, &topology, &mut self.selection_delta);
         }
@@ -756,33 +741,20 @@ impl BaseRuntime {
             })
         };
         disclosure.sync_selection(&canonical, &control.parts);
-        let accepted = &mut control.value_state.accepted;
-        if *accepted != canonical {
-            let raw = std::mem::replace(accepted, canonical.clone());
-            if let Some(PortDelta::ValueChanged {
-                control: changed,
-                current,
-                previous,
-                ..
-            }) = self.delta.ports.last_mut()
-                && *changed == id
-                && *current == raw
-            {
-                *current = canonical.clone();
-                if *previous == *current {
-                    self.delta.ports.pop();
-                }
-            } else if let Some(port) = control.spec.value_port() {
-                self.delta.ports.push(PortDelta::ValueChanged {
-                    control: id,
-                    port: port.name,
-                    previous: raw,
-                    current: canonical.clone(),
-                    revision: control.value_state.revision,
-                    source: control.value_state.source,
-                    reason: control.value_state.reason,
-                });
-            }
+        if let Some(raw) =
+            self.delta
+                .normalize_value(id, &mut control.value_state.accepted, &canonical, true)
+            && let Some(port) = control.spec.value_port()
+        {
+            self.delta.ports.push(PortDelta::ValueChanged {
+                control: id,
+                port: port.name,
+                previous: raw,
+                current: canonical.clone(),
+                revision: control.value_state.revision,
+                source: control.value_state.source,
+                reason: control.value_state.reason,
+            });
         }
         disclosure.last_accepted = (!control.value_state.secret).then_some(canonical);
         let mut recoveries = smallvec::SmallVec::<[_; 2]>::new();

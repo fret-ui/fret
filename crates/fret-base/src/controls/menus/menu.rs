@@ -322,7 +322,7 @@ impl BaseRuntime {
             };
             self.cancel(tree, id, true);
             let control = &self.controls[id];
-            if matches!(control.port, crate::ValuePort::Local(_)) {
+            if control.self_backed() {
                 self.publish_value(
                     id,
                     UiValue::Bool(false),
@@ -758,11 +758,7 @@ impl BaseRuntime {
             menu.guarded_revision = Some(revision);
         }
         control.value_state.accepted = UiValue::Bool(true);
-        self.delta.ports.retain(|change| {
-            !matches!(change, crate::PortDelta::ValueChanged {
-                control, current: UiValue::Bool(false), revision: changed_revision, ..
-            } if *control == id && *changed_revision == revision)
-        });
+        self.delta.retract_close(id, revision);
     }
 
     fn unlink_menu_child(&mut self, parent: Option<ControlId>, id: ControlId) {

@@ -1,4 +1,4 @@
-use crate::controls::props::TypedProps;
+use crate::controls::props::{TypedProps, value_props};
 use std::time::Duration;
 
 use fret_core::{
@@ -63,10 +63,8 @@ pub(crate) const SPEC: ControlSpec = ControlSpec {
     schema_parts: &schema_parts(PARTS),
     ports: &value_ports(PAGE),
     properties: &[
-        PAGE.value_and_default_properties()
-            .expect("port declares a default")[0],
-        PAGE.value_and_default_properties()
-            .expect("port declares a default")[1],
+        value_props(PAGE)[0],
+        value_props(PAGE)[1],
         PropSpec::new("orientation", PropType::Enum(&["horizontal", "vertical"])),
         PropSpec::new("wrap", PropType::Bool),
         PropSpec::new("loop", PropType::Bool),

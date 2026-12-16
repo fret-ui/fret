@@ -1,4 +1,4 @@
-use crate::controls::props::TypedProps;
+use crate::controls::props::{TypedProps, value_props};
 use std::{borrow::Cow, fmt, sync::Arc};
 
 use fret_core::{
@@ -87,12 +87,8 @@ pub(crate) const FIELD: ControlSpec = ControlSpec {
     ports: &value_ports(TEXT_VALUE),
     schema_parts: &schema_parts(FIELD_PARTS),
     properties: &[
-        TEXT_VALUE
-            .value_and_default_properties()
-            .expect("port declares a default")[0],
-        TEXT_VALUE
-            .value_and_default_properties()
-            .expect("port declares a default")[1],
+        value_props(TEXT_VALUE)[0],
+        value_props(TEXT_VALUE)[1],
         PropSpec::new("required", PropType::Bool),
         PropSpec::new("required-message", PropType::Text),
         PropSpec::new("valid", PropType::Bool),
@@ -151,12 +147,8 @@ pub(crate) const PIN_INPUT: ControlSpec = ControlSpec {
     ],
     schema_parts: &schema_parts(PIN_PARTS),
     properties: &[
-        TEXT_VALUE
-            .value_and_default_properties()
-            .expect("port declares a default")[0],
-        TEXT_VALUE
-            .value_and_default_properties()
-            .expect("port declares a default")[1],
+        value_props(TEXT_VALUE)[0],
+        value_props(TEXT_VALUE)[1],
         PropSpec::new("length", PropType::Value(fret_data::ValueKind::I64)),
         PropSpec::new(
             "pattern",
@@ -265,8 +257,7 @@ impl PinInput {
         !self.is_private(tree, control)
             && self.input(tree).is_some()
             && control
-                .draft_value()
-                .unwrap_or_else(|| control.accepted_value())
+                .logical_value()
                 .as_str()
                 .is_some_and(|text| !text.is_empty() && text.chars().count() < self.length)
     }
@@ -521,6 +512,20 @@ fn pin_slot_text(tree: &UiTree, slot: NodeId, input: Option<NodeId>) -> Option<N
         pending.extend(tree.children(node).iter().rev().copied());
     }
     None
+}
+
+impl ControlState {
+    fn text_channel(
+        &self,
+        store: &DataStore,
+    ) -> crate::controls::controlled::ControlledChannel<&str> {
+        self.edit_channel(
+            store,
+            self.accepted_value().as_str().unwrap_or_default(),
+            self.draft_value()
+                .map(|value| value.as_str().unwrap_or_default()),
+        )
+    }
 }
 
 fn bool_attr(value: bool) -> &'static str {
@@ -797,20 +802,14 @@ impl FormBehavior {
     pub(crate) fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
         if let Self::Field(field) = self {
             field.required = prop.bool("required", false);
-            field.required_message = prop
-                .smol_str("required-message")
-                .filter(|text| !text.is_empty());
+            field.required_message = prop.nonempty("required-message");
             field.external_valid = prop.opt_bool("valid");
-            field.external_error =
-                prop.smol_str("error")
-                    .filter(|text| !text.is_empty())
-                    .map(|message| WriteRejection {
-                        code: prop
-                            .smol_str("error-code")
-                            .filter(|text| !text.is_empty())
-                            .unwrap_or_else(|| "external".into()),
-                        message,
-                    });
+            field.external_error = prop.nonempty("error").map(|message| WriteRejection {
+                code: prop
+                    .nonempty("error-code")
+                    .unwrap_or_else(|| "external".into()),
+                message,
+            });
         } else if let Self::PinInput(pin) = self {
             pin.length = prop
                 .i64("length")
@@ -1486,7 +1485,7 @@ impl BaseRuntime {
             return;
         };
         let control = &self.controls[id];
-        if control.secret || !control.local_edited || !matches!(control.port, ValuePort::Local(_)) {
+        if control.secret || !control.local_edited || !control.self_backed() {
             return;
         }
         let Some(text) = control
@@ -1558,10 +1557,10 @@ impl BaseRuntime {
     fn sync_pin_input(&mut self, tree: &mut UiTree, id: ControlId) {
         let control = &mut self.controls[id];
         let accepted = control.accepted_value().clone();
-        let value = control.draft_value().unwrap_or(&accepted).clone();
+        let value = control.logical_value().clone();
         let writable = control.writable();
         let private = control.secret;
-        let local = matches!(control.port, ValuePort::Local(_));
+        let local = control.self_backed();
         let invalid = control.issue().is_some();
         let key = control.edit_key();
         let Behavior::Form(behavior) = &mut control.behavior else {
@@ -1989,12 +1988,7 @@ impl BaseRuntime {
         private: bool,
     ) -> (Option<FieldValue>, Option<WriteRejection>, bool) {
         let value = if let Some(control) = nested.filter(|_| !private) {
-            Some(FieldValue::Value(
-                control
-                    .draft_value()
-                    .unwrap_or_else(|| control.accepted_value())
-                    .clone(),
-            ))
+            Some(FieldValue::Value(control.logical_value().clone()))
         } else {
             tree.marked_range_utf16(target).is_none().then(|| {
                 if let Some(text) = tree
@@ -2949,12 +2943,7 @@ impl BaseRuntime {
                 pin.queued
                     .as_ref()
                     .map(|queued| queued.payload.text.as_str())
-                    .or_else(|| {
-                        control
-                            .draft_value()
-                            .unwrap_or_else(|| control.accepted_value())
-                            .as_str()
-                    })
+                    .or_else(|| control.logical_value().as_str())
             };
             pin.filter_pasted_editor(tree, paste, previous);
         }
@@ -3025,7 +3014,8 @@ impl BaseRuntime {
             self.project(tree, id);
             return escape && (pending || restore);
         }
-        if !control.can_write(input.store) {
+        let mut channel = control.text_channel(input.store);
+        if !channel.writable() {
             return false;
         }
         pin.filter_editor(tree, node);
@@ -3053,12 +3043,7 @@ impl BaseRuntime {
         };
         let draft = edit.draft();
         let pending = control.edit_key().is_some();
-        let changed = control
-            .draft_value()
-            .unwrap_or_else(|| control.accepted_value())
-            .as_str()
-            .unwrap_or_default()
-            != draft;
+        let changed = channel.propose(draft).is_some();
         let submit = match policy {
             CommitPolicy::Change => changed || confirm,
             CommitPolicy::Blur => blurred,
@@ -3200,70 +3185,38 @@ impl BaseRuntime {
         if !self.owns(tree, store) || tree.marked_range_utf16(editor).is_some() {
             return;
         }
+        let origin = EditOrigin {
+            target: editor,
+            surface,
+            seat: SeatId::PRIMARY,
+            source,
+        };
         if source == ChangeSource::Programmatic {
-            let _ = self.update_number_text(
-                tree,
-                store,
-                EditOrigin {
-                    target: editor,
-                    surface,
-                    seat: SeatId::PRIMARY,
-                    source,
-                },
-                true,
-                ChangeReason::Typing,
-            );
+            let _ = self.update_number_text(tree, store, origin, true, ChangeReason::Typing);
         }
-        if let Some(id) = self.pin_input_at(tree, editor) {
+        let pin_id = self.pin_input_at(tree, editor);
+        let commit = if let Some(id) = pin_id {
             let control = &self.controls[id];
-            if let Some(pin) = self.pin_input(id) {
+            self.pin_input(id).is_some_and(|pin| {
                 pin.filter_editor(tree, editor);
-                if !pin.is_private(tree, control)
+                !pin.is_private(tree, control)
                     && !control.waiting_for_receipt()
-                    && let Some(edit) = tree.text_edit(editor)
-                    && control.accepted_value().as_str() != Some(edit.draft())
-                {
-                    let value = UiValue::from(edit.draft());
-                    self.handle_with_reason(
-                        tree,
-                        store,
-                        surface,
-                        ControlInput {
-                            target: editor,
-                            source,
-                            seat: SeatId::PRIMARY,
-                            event: ControlEvent::Commit(value),
-                        },
-                        ChangeReason::Typing,
-                    );
-                }
-            }
-            if self.controls[id].waiting_for_receipt()
-                && self
-                    .pin_input(id)
-                    .is_some_and(|pin| !pin.is_private(tree, &self.controls[id]))
-            {
-                self.queue_pin_edit(
-                    tree,
-                    id,
-                    EditOrigin {
-                        target: editor,
-                        surface,
-                        seat: SeatId::PRIMARY,
-                        source,
-                    },
-                    ChangeReason::Typing,
-                );
-            }
-            self.project(tree, id);
-        } else if let Some(id) = self.text_field_at(tree, editor)
-            && let Some(edit) = tree.text_edit(editor)
-            && self.controls[id]
-                .displayed_value()
-                .as_str()
-                .unwrap_or_default()
-                != edit.draft()
-        {
+                    && tree
+                        .text_edit(editor)
+                        .is_some_and(|edit| control.accepted_value().as_str() != Some(edit.draft()))
+            })
+        } else {
+            self.text_field_at(tree, editor).is_some_and(|id| {
+                tree.text_edit(editor).is_some_and(|edit| {
+                    self.controls[id]
+                        .displayed_value()
+                        .as_str()
+                        .unwrap_or_default()
+                        != edit.draft()
+                })
+            })
+        };
+        if commit && let Some(edit) = tree.text_edit(editor) {
             let value = UiValue::from(edit.draft());
             self.handle_with_reason(
                 tree,
@@ -3271,16 +3224,27 @@ impl BaseRuntime {
                 surface,
                 ControlInput {
                     target: editor,
-                    seat: SeatId::PRIMARY,
                     source,
+                    seat: origin.seat,
                     event: ControlEvent::Commit(value),
                 },
                 ChangeReason::Typing,
             );
-        } else if source == ChangeSource::Mouse
+        }
+        if let Some(id) = pin_id {
+            if self.controls[id].waiting_for_receipt()
+                && self
+                    .pin_input(id)
+                    .is_some_and(|pin| !pin.is_private(tree, &self.controls[id]))
+            {
+                self.queue_pin_edit(tree, id, origin, ChangeReason::Typing);
+            }
+            self.project(tree, id);
+        } else if !commit
+            && source == ChangeSource::Mouse
             && let Some(owner) = self.part_owner(editor)
         {
-            self.semantic_collection_edit(tree, surface, SeatId::PRIMARY, owner.control, editor);
+            self.semantic_collection_edit(tree, surface, origin.seat, owner.control, editor);
         }
         let mut targets = FieldTargets::default();
         for field in self.fields_at(tree, editor) {
@@ -3369,7 +3333,8 @@ impl BaseRuntime {
         if control.waiting_for_receipt() {
             return enter;
         }
-        if !control.can_write(input.store) {
+        let mut channel = control.text_channel(input.store);
+        if !channel.writable() {
             return false;
         }
         let policy = match control.port {
@@ -3384,10 +3349,7 @@ impl BaseRuntime {
         let Some(text) = tree.text_edit(node).map(|edit| edit.draft()) else {
             return false;
         };
-        let current = control
-            .draft_value()
-            .unwrap_or_else(|| control.accepted_value());
-        let changed = current.as_str().unwrap_or_default() != text;
+        let changed = channel.propose(text).is_some();
         let confirm = enter && !editing;
         let submit = primary_submit
             || match policy {

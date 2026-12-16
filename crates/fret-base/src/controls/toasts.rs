@@ -1,3 +1,4 @@
+use crate::controls::props::value_props;
 use crate::controls::props::{TypedProps, scaled_pixels};
 use fret_core::behaviors::{PanelExit, PanelPresence};
 
@@ -84,12 +85,8 @@ pub(crate) const TOAST_VIEWPORT: ControlSpec = ControlSpec {
     parked_input_keepalive: false,
     metadata: crate::spec::TagMetadata::EMPTY,
     properties: &[
-        EXPANDED
-            .value_and_default_properties()
-            .expect("port declares a default")[0],
-        EXPANDED
-            .value_and_default_properties()
-            .expect("port declares a default")[1],
+        value_props(EXPANDED)[0],
+        value_props(EXPANDED)[1],
         PropSpec::new("queue-capacity", PropType::Scalar),
         PropSpec::new("visible-count", PropType::Scalar),
         PropSpec::new("peek-size", PropType::Scalar),
@@ -139,12 +136,8 @@ pub(crate) const METER: ControlSpec = ControlSpec {
     schema_parts: &schema_parts(METER_PARTS),
     ports: &value_ports(METER_VALUE),
     properties: &[
-        METER_VALUE
-            .value_and_default_properties()
-            .expect("port declares a default")[0],
-        METER_VALUE
-            .value_and_default_properties()
-            .expect("port declares a default")[1],
+        value_props(METER_VALUE)[0],
+        value_props(METER_VALUE)[1],
         PropSpec::new("min", PropType::Scalar),
         PropSpec::new("max", PropType::Scalar),
         PropSpec::new("minimum", PropType::Scalar),
@@ -1234,9 +1227,7 @@ impl Default for Meter {
 
 impl Meter {
     fn from_props(prop: TypedProps<impl Fn(&str) -> UiValue>) -> Self {
-        let [min, max] = prop.numeric_bounds();
-        let min = min.unwrap_or(0.0);
-        let max = max.unwrap_or(1.0).max(min);
+        let [min, max] = prop.numeric_bounds(0.0, 1.0);
         let low = prop.f64("low", min).clamp(min, max);
         let high = prop.f64("high", max).clamp(low, max);
         let optimum = prop.f64("optimum", min.midpoint(max)).clamp(min, max);
@@ -1247,9 +1238,8 @@ impl Meter {
             high,
             optimum,
             invalid_reading: prop
-                .raw("invalid-reading")
-                .as_str()
-                .map_or_else(|| SmolStr::new_static("Unavailable"), SmolStr::new),
+                .smol_str("invalid-reading")
+                .unwrap_or_else(|| SmolStr::new_static("Unavailable")),
             value_text: prop.smol_str("value-text"),
         }
     }

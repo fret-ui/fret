@@ -104,12 +104,44 @@ pub(crate) struct BundleReconcile<'a> {
     pub(crate) scopes: Option<super::build::ScopeSelection<'a>>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum MissingHandle {
+    // Scoped candidates can carry handles outside the published range.
+    Remove,
+    // A newly published row must own every staged handle.
+    Error,
+}
+
+pub(super) fn remap_handles(
+    instances: &mut [Instance],
+    ids: &rustc_hash::FxHashMap<NodeId, NodeId>,
+    missing: MissingHandle,
+) -> Result<(), BundleError> {
+    for instance in instances {
+        let remap = |node: &mut NodeId| -> Result<(), BundleError> {
+            *node = *ids.get(node).ok_or(rom::INVALID)?;
+            Ok(())
+        };
+        match missing {
+            MissingHandle::Remove => instance.handles.retain(|_, (_, node)| remap(node).is_ok()),
+            MissingHandle::Error => {
+                for (_, node) in instance.handles.values_mut() {
+                    remap(node)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+type StagedAnchors = std::sync::Mutex<BTreeMap<NodeId, Arc<std::sync::OnceLock<NodeId>>>>;
+
 pub(crate) struct PreparedReload {
     candidate: Box<MountedBundle>,
     staging: scoped::Staging,
     plan: Box<ReloadPlan>,
     events: Option<super::events::PreparedEvents>,
-    anchors: std::sync::Mutex<BTreeMap<NodeId, Arc<std::sync::OnceLock<NodeId>>>>,
+    anchors: StagedAnchors,
 }
 
 #[derive(Default)]
@@ -274,9 +306,7 @@ impl<'a> BundleCandidate<'a> {
             return self.current.is_live_node(staged).then_some(staged);
         };
         let index = self.mount().node_index(staged)?;
-        prepared.plan.previous[index]
-            .map(|prior| self.current.nodes[prior].node)
-            .or_else(|| prepared.plan.reopening.get(&index).map(|exit| exit.node))
+        prepared.plan.retained(self.current, index)
     }
 
     pub(crate) fn staged(self, previous: NodeId) -> Option<NodeId> {
@@ -879,9 +909,7 @@ impl MountedBundle {
             self.prepare_reload(bundle, entry, store, options, tree, reconcile)?;
         let plan = self.plan_reload(&mut candidate, &staging, tree, store, reconcile)?;
         candidate.admit_virtual_extents(staging.tree_mut()?, tree, store, |index| {
-            plan.previous[index]
-                .map(|prior| self.nodes[prior].node)
-                .or_else(|| plan.reopening.get(&index).map(|exit| exit.node))
+            plan.retained(self, index)
         })?;
         Ok(Box::new(PreparedReload {
             candidate,
@@ -1078,11 +1106,14 @@ impl MountedBundle {
                 prior_ids.push((id, layer.id));
             }
         }
-        candidate.refresh(staged, store)?;
-        candidate.install_layout_scopes(staged, store, Some(self))?;
-        // The staged topology must admit every query scope before the live tree is edited.
+        // The initial refresh settled lexical inputs. Restored geometry and Mods
+        // can still change that projection before admission.
+        if !candidate.virtual_windows.is_empty() || !prior_ids.is_empty() {
+            candidate.refresh(staged, store)?;
+            candidate.link_choreography(staged, store)?;
+            candidate.install_layout_scopes(staged, store, Some(self))?;
+        }
         candidate.install_queries(staged, store)?;
-        candidate.link_choreography(staged, store)?;
         if reconcile.input_seats.is_none() {
             for (role, seat) in &candidate.input_roles {
                 let generation = self

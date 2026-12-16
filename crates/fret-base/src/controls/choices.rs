@@ -1,4 +1,4 @@
-use crate::controls::props::TypedProps;
+use crate::controls::props::{TypedProps, value_props};
 use std::time::Duration;
 
 use fret_core::{
@@ -28,7 +28,7 @@ use super::{
 use crate::{
     ControlEvent, ControlId, ControlInput, ControlKind, ControlPartSpec, ControlPortSpec,
     ControlProjector, ControlSpec, ControlState, DraftPhase, EditKey, EditOrigin, EditProposal,
-    PartCardinality as Count, PortDelta, PortKind, RowKey, ValuePort,
+    PartCardinality as Count, PortDelta, PortKind, RowKey,
     controls::{Behavior, pointer_lease::KeyPressLease},
     logical_axis::{drag_sign, is_rtl},
     pending_intent::DeferredActivations,
@@ -182,13 +182,7 @@ pub(crate) const SWITCH: ControlSpec = ControlSpec {
     ports: &value_ports(BOOL),
     parts: &SWITCH_PARTS,
     schema_parts: &schema_parts(SWITCH_PARTS),
-    properties: &[
-        BOOL.value_and_default_properties()
-            .expect("port declares a default")[0],
-        BOOL.value_and_default_properties()
-            .expect("port declares a default")[1],
-        ENTER,
-    ],
+    properties: &[value_props(BOOL)[0], value_props(BOOL)[1], ENTER],
     projections: &[
         project(None, Role::Box, ON_OFF, STATUS),
         project(Some(TRIGGER), Role::Switch, ON_OFF, STATUS),
@@ -205,9 +199,7 @@ pub(crate) const CHECKBOX: ControlSpec = ControlSpec {
     ports: &value_ports(VALUE),
     parts: &CHECK_PARTS,
     schema_parts: &schema_parts(CHECK_PARTS),
-    properties: &VALUE
-        .value_and_default_properties()
-        .expect("port declares a default"),
+    properties: &value_props(VALUE),
     projections: &[
         project(None, Role::Box, CHECKED, STATUS),
         project(Some(TRIGGER), Role::CheckBox, CHECKED, STATUS),
@@ -242,12 +234,8 @@ pub(crate) const RADIO_GROUP: ControlSpec = ControlSpec {
     ports: &value_ports(VALUE),
     schema_parts: &schema_parts(RADIO_PARTS),
     properties: &[
-        VALUE
-            .value_and_default_properties()
-            .expect("port declares a default")[0],
-        VALUE
-            .value_and_default_properties()
-            .expect("port declares a default")[1],
+        value_props(VALUE)[0],
+        value_props(VALUE)[1],
         ORIENTATION,
         PropSpec::new("activation", PropType::Enum(&["automatic", "manual"])),
         ENTER,
@@ -275,12 +263,8 @@ pub(crate) const TOGGLE_GROUP: ControlSpec = ControlSpec {
     schema_parts: &schema_parts(ITEM_PARTS),
     ports: &value_ports(VALUE),
     properties: &[
-        VALUE
-            .value_and_default_properties()
-            .expect("port declares a default")[0],
-        VALUE
-            .value_and_default_properties()
-            .expect("port declares a default")[1],
+        value_props(VALUE)[0],
+        value_props(VALUE)[1],
         ORIENTATION,
         PropSpec::new("multiple", PropType::Bool),
         PropSpec::new("allow-empty", PropType::Bool),
@@ -722,7 +706,8 @@ impl Choices {
         match self.kind {
             ControlKind::Switch => matches!(value, UiValue::Bool(_)),
             ControlKind::Checkbox => matches!(value, UiValue::Bool(_) | UiValue::Null),
-            ControlKind::ToggleGroup if self.multiple => value.as_list().is_some_and(|items| {
+            ControlKind::ToggleGroup if self.multiple => {
+                let items = crate::controls::props::list_or_single(value);
                 let mut previous = None;
                 (self.allow_empty || !items.is_empty() || self.item_keys.is_empty())
                     && items.iter().all(|item| {
@@ -735,7 +720,7 @@ impl Choices {
                         previous = Some(index);
                         ordered
                     })
-            }),
+            }
             _ if self.multiple => value
                 .as_list()
                 .is_some_and(|items| items.iter().all(|item| RowKey::from_value(item).is_some())),
@@ -828,7 +813,7 @@ impl Choices {
                 } else {
                     selected.into_iter().next().unwrap_or(UiValue::Null)
                 };
-                (next != *value).then_some(next)
+                Some(next)
             }
             _ => None,
         }
@@ -858,9 +843,7 @@ impl Choices {
         }
         if self.kind == ControlKind::ToggleGroup && self.multiple {
             let key = item_key(self, control, target)?;
-            let keys = current
-                .as_list()
-                .unwrap_or_default()
+            let keys = crate::controls::props::list_or_single(current)
                 .iter()
                 .filter_map(RowKey::from_value);
             let remove = keys.clone().any(|selected| selected == *key);
@@ -1260,11 +1243,21 @@ fn items<'a>(
 }
 
 fn selection_keys(value: &UiValue) -> FxHashSet<RowKey> {
-    if let Some(values) = value.as_list() {
-        values.iter().filter_map(RowKey::from_value).collect()
-    } else {
-        RowKey::from_value(value).into_iter().collect()
-    }
+    crate::controls::props::list_or_single(value)
+        .iter()
+        .filter_map(RowKey::from_value)
+        .collect()
+}
+
+fn keyboard_click(tree: &mut UiTree, surface: NodeId, seat: SeatId, target: NodeId) {
+    let source = ChangeSource::Keyboard;
+    let point = tree.bounds(target).map_or([0.0; 2], |rect| {
+        [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5]
+    });
+    let _ = tree.emit_cue(target, CueTrigger::Click, source, seat, point);
+    let _ = tree.with_input_origin(surface, seat, |tree| {
+        tree.trigger_for_seat(target, &EventKind::Click, source, seat)
+    });
 }
 
 fn button_trigger(control: &ControlState) -> NodeId {
@@ -1379,14 +1372,7 @@ impl BaseRuntime {
         let Behavior::Choices(choices) = &control.behavior else {
             return None;
         };
-        if !control.can_write(store)
-            || !tree.can_interact_for_seat(
-                origin.surface,
-                origin.seat,
-                origin.target,
-                Interaction::Edit,
-            )
-        {
+        if !self.value_edit_allowed(tree, store, id, origin, None) {
             return None;
         }
         let value = choices.selection(tree, control, origin.surface, origin.seat, origin.target)?;
@@ -1394,7 +1380,7 @@ impl BaseRuntime {
             return None;
         }
         let proposal = EditProposal::absolute(value, EditPhase::Commit, reason);
-        self.commit_atomic_edit(tree, store, id, origin, proposal)
+        self.commit_atomic_edit_with(tree, store, id, origin, proposal, |_, _, _, _| {})
     }
 
     fn activate_focused_choice(
@@ -1408,13 +1394,7 @@ impl BaseRuntime {
         let Behavior::Choices(choices) = &control.behavior else {
             return;
         };
-        if !control.can_write(store)
-            || !tree.can_interact_for_seat(
-                origin.surface,
-                origin.seat,
-                origin.target,
-                Interaction::Edit,
-            )
+        if !self.value_edit_allowed(tree, store, id, origin, None)
             || choices.duplicates.contains(&origin.target)
         {
             return;
@@ -1510,22 +1490,15 @@ impl BaseRuntime {
             }
         }
         let control = &self.controls[id];
-        if matches!(control.port(), ValuePort::Local(_))
+        if control.self_backed()
             && let Behavior::Choices(choices) = &control.behavior
             && let Some(next) = choices.normalize(tree, control)
         {
             let control = &mut self.controls[id];
-            let previous = std::mem::replace(&mut control.accepted, next.clone());
-            if let Some(index) = self.delta.ports.iter().rposition(|delta| {
-                matches!(delta, PortDelta::ValueChanged { control, current, .. } if *control == id && *current == previous)
-            }) {
-                if let PortDelta::ValueChanged { previous, current, .. } = &mut self.delta.ports[index] {
-                    *current = next;
-                    if previous == current {
-                        self.delta.ports.remove(index);
-                    }
-                }
-            } else {
+            if let Some(previous) =
+                self.delta
+                    .normalize_value(id, &mut control.accepted, &next, false)
+            {
                 self.delta.ports.push(PortDelta::ValueChanged {
                     control: id,
                     port: "value",
@@ -1974,13 +1947,7 @@ impl BaseRuntime {
                 }
             } else if control.writable() {
                 let source = ChangeSource::Keyboard;
-                let point = tree.bounds(target).map_or([0.0; 2], |rect| {
-                    [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5]
-                });
-                let _ = tree.emit_cue(target, CueTrigger::Click, source, seat, point);
-                let _ = tree.with_input_origin(surface, seat, |tree| {
-                    tree.trigger_for_seat(target, &EventKind::Click, source, seat)
-                });
+                keyboard_click(tree, surface, seat, target);
                 self.handle_with_reason(
                     tree,
                     input.store,
@@ -2023,13 +1990,7 @@ impl BaseRuntime {
         }) && self.button_space.0.remove(index).live(tree, control)
         {
             let source = ChangeSource::Keyboard;
-            let point = tree.bounds(target).map_or([0.0; 2], |rect| {
-                [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5]
-            });
-            let _ = tree.emit_cue(target, CueTrigger::Click, source, seat, point);
-            let _ = tree.with_input_origin(surface, seat, |tree| {
-                tree.trigger_for_seat(target, &EventKind::Click, source, seat)
-            });
+            keyboard_click(tree, surface, seat, target);
             emit_press(tree, control, id, target, surface, seat, source);
         }
         true

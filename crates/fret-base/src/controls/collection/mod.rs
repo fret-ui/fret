@@ -8,7 +8,7 @@ mod selection;
 mod virtual_item;
 mod virtual_window;
 
-use crate::controls::props::TypedProps;
+use crate::controls::props::{TypedProps, value_props};
 use std::{iter::successors, ops::Range, sync::Arc};
 
 use fret_core::{
@@ -110,12 +110,8 @@ const OPTION_PROJECTION: crate::ProjectionSpec =
 const GROUP_PROJECTION: crate::ProjectionSpec = project(Some(GROUP), Role::Group, P::empty(), &[]);
 const COMMAND_INK_STATE: &[&str] = &["data-disabled"];
 const SELECTION_PROPERTIES: &[PropSpec] = &[
-    VALUE
-        .value_and_default_properties()
-        .expect("port declares a default")[0],
-    VALUE
-        .value_and_default_properties()
-        .expect("port declares a default")[1],
+    value_props(VALUE)[0],
+    value_props(VALUE)[1],
     PropSpec::new("multiple", PropType::Bool),
 ];
 const CLOSE_ON_SELECT: PropSpec = PropSpec::new("close-on-select", PropType::Bool);
@@ -173,12 +169,8 @@ const COMBOBOX_PARTS: [ControlPartSpec; 12] = {
     ]
 };
 const EDITOR_PROPERTIES: [PropSpec; 4] = [
-    VALUE
-        .value_and_default_properties()
-        .expect("port declares a default")[0],
-    VALUE
-        .value_and_default_properties()
-        .expect("port declares a default")[1],
+    value_props(VALUE)[0],
+    value_props(VALUE)[1],
     PropSpec::new("open", PropType::Bool),
     PropSpec::new("placement-gap", PropType::Scalar),
 ];

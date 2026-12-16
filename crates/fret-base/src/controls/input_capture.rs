@@ -3,7 +3,7 @@
 //! Arms on activation, intercepts the next key chord, mouse button, or gamepad input before
 //! normal UI/menu routing can consume or leak it, and cancels cleanly on Escape/Cancel/blur.
 
-use crate::controls::props::TypedProps;
+use crate::controls::props::{TypedProps, value_props};
 use fret_core::{
     ChangeReason, ChangeSource, FocusMode, InputDeviceId, InputEvent, InputResponse,
     InputRoutePolicy, InputRoutingVerdict, KeyStroke, NodeId, OccupantId, PointerId,
@@ -52,12 +52,8 @@ pub(crate) const SPEC: ControlSpec = ControlSpec {
     ],
     focus_owner: Some(TRIGGER),
     properties: &[
-        VALUE
-            .value_and_default_properties()
-            .expect("port declares a default")[0],
-        VALUE
-            .value_and_default_properties()
-            .expect("port declares a default")[1],
+        value_props(VALUE)[0],
+        value_props(VALUE)[1],
         PropSpec::new("allow-modifiers", PropType::Bool),
     ],
     projections: &[
