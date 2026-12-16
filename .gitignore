@@ -9,3 +9,4 @@ __pycache__/
 
 /benches/fret-bench/target/
 /kits/target/
+.fret-transaction.lock
