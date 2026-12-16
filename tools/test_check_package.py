@@ -182,6 +182,15 @@ class PackageArchiveTests(unittest.TestCase):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, f"test path included: {path}"):
                 self.verify(self.archive(extra={**files, path: b""}))
 
+    def test_feature_test_support_modules_are_allowed(self):
+        for lib_rs in (
+            b'#[cfg(feature = "test-support")]\npub mod test_support;\n',
+            b'#[cfg(any(test, feature = "test-support"))]\npub mod test_support;\n',
+            b'#[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]\npub mod test_support;\n',
+        ):
+            with self.subTest(lib_rs=lib_rs):
+                self.verify(self.archive(extra={"src/lib.rs": lib_rs, "src/test_support.rs": b""}))
+
 
 class PublishWorkspaceTests(unittest.TestCase):
     def package(self, name, *, version="0.1.0", workspace="root", publish=None, dependencies=()):

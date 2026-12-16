@@ -46,7 +46,7 @@ ttf-noto-sans = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 allocation-counter = { workspace = true }
 # Enable the published GPU harness for this crate's own integration tests.
-fret-wgpu = { version = "0.1.0", path = ".", features = ["test-support"] }
+fret-wgpu = { path = ".", features = ["test-support"] }
 wgpu = { workspace = true, features = ["default", "noop", "counters"] }
 font-test-data = { workspace = true }
 png = { workspace = true }

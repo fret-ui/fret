@@ -915,6 +915,8 @@ fn app_schema_resolves_its_dependency_facade_independently_of_cli_root() {
                 "cardinality": "any", "anchored": false, "repeatable": false, "part": null, "parts": [], "capability_mask": 0},
             {"name": "label", "fields": [], "required": false, "has_fallback": false,
                 "cardinality": "any", "anchored": false, "repeatable": false, "part": null, "parts": [], "capability_mask": 0},
+            {"name": "reset", "fields": [], "required": false, "has_fallback": true,
+                "cardinality": "any", "anchored": false, "repeatable": false, "part": null, "parts": [], "capability_mask": 0},
             {"name": "submit", "fields": [], "required": false, "has_fallback": true,
                 "cardinality": "any", "anchored": false, "repeatable": false, "part": null, "parts": [], "capability_mask": 0}
         ])

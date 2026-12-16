@@ -1,6 +1,6 @@
 # Plan 25: Component-by-Component & Core UI Infrastructure Craft Alignment
 
-> **Status**: In Progress (branched from `main` after Wave D14 completion)
+> **Status**: Completed (All 7 waves `C1`–`C7` audited, visually verified on GPU, and merged to `main`)
 > **Scope**: Methodical, deep, component-by-component and core-infrastructure polishing across `fret-core`, `fret-base`, `fret-compiler`, vertical kits (`fret-datetime`, `fret-table`, `fret-grid`, `fret-graph`, `fret-timeline`, `fret-dockspace`, `fret-game`), and all official registries (`@fret_ui/app`, `@fret_ui/studio`, `@fret_ui/game`, `@fret_ui/hud`).
 > **Benchmarks**: Direct alignment against Floating UI, Base UI, Zag.js, React Aria, Embla Carousel, WAI-ARIA APG 1.2, Blender 4.x, Figma, Zed, Godot Editor, `gpui-kit`, and [Component Craft Standards](../component-craft-standards.md).
 
@@ -16,15 +16,15 @@
 
 ## Wave Roadmap (`C1` → `C7`)
 
-| Wave | Focus Area | Primary Crates / Registries | Industry References |
-| --- | --- | --- | --- |
-| **C1** | Core UI Infra + Compiler Craft Ratchets | `fret-core`, `fret-base`, `fret-data`, `fret-compiler` | Floating UI (`flip`, `shift`, `arrow`, `safePolygon`), Base UI, WAI-ARIA APG |
-| **C2** | Deep `Carousel` + App Overlays, Display & Navigation | `fret-base`, `@fret_ui/app` | Zag.js `carousel`, Embla Carousel, Base UI, coss-ui, Linear |
-| **C3** | Deep DateTime Suite (`Calendar`, `DateField`, `DatePicker`, `DateTimePicker`, `TimePicker`) | `kits/fret-datetime`, `@fret_ui/app` | React Aria (`calendar`, `datepicker`), Zag.js (`date-picker`, `date-input`) |
-| **C4** | Specialized Forms (`PinInput`/`SecretPinInput`, `TagInput`/`Tag`, `SearchInput`, `FileDropzone`, `Form`/`Fieldset`/`InputGroup`) | `fret-core`, `fret-base`, `@fret_ui/app` | Zag.js (`pin-input`, `tags-input`, `file-upload`), Base UI, React Aria |
-| **C5** | Studio Workbench Core (`ScrubNumber`, `InspectorCheckbox`, `OutlinerRow`, `ColorPicker`, `ContextMenu`, `PropertyRow`, `LogConsole`, `Density`) | `fret-inspector`, `@fret_ui/studio`, `examples/editor` | Blender 4.x, Figma, Zed, `gpui-kit`, Zag.js `color-picker` |
-| **C6** | Studio Domain Kits (`NodeGraph`, `Dockspace`, `TimelineEditor`, `DataTable`, `AssetGrid`) | `kits/fret-{graph,dockspace,timeline,table,grid}`, `@fret_ui/studio` | Blender 4.x, Godot Editor, Figma, Zed, `gpui-kit` |
-| **C7** | Game UI & HUD Suite (`WorldMarkerPool`, `SlotTransfer`, `NameplatePool`, `CastBar`, `TransitionCurtain`, `ResourceBar`, `RadialWheel`, `HoldAction`, `Inventory`, `TouchControls`) | `kits/fret-game`, `fret-base`, `@fret_ui/game`, `@fret_ui/hud` | AAA PC / Console / Handheld / TV HUD & multi-seat accessibility |
+| Wave | Focus Area | Primary Crates / Registries | Industry References | Status |
+| --- | --- | --- | --- | --- |
+| **C1** | Core UI Infra + Compiler Craft Ratchets | `fret-core`, `fret-base`, `fret-data`, `fret-compiler` | Floating UI (`flip`, `shift`, `arrow`, `safePolygon`), Base UI, WAI-ARIA APG | Completed (`761df0585d`) |
+| **C2** | Deep `Carousel` + App Overlays, Display & Navigation | `fret-base`, `@fret_ui/app` | Zag.js `carousel`, Embla Carousel, Base UI, coss-ui, Linear | Completed (`34d3d3c92b`) |
+| **C3** | Deep DateTime Suite (`Calendar`, `DateField`, `DatePicker`, `DateTimePicker`, `TimePicker`) | `kits/fret-datetime`, `@fret_ui/app` | React Aria (`calendar`, `datepicker`), Zag.js (`date-picker`, `date-input`) | Completed (`761df0585d`) |
+| **C4** | Specialized Forms (`PinInput`/`SecretPinInput`, `TagInput`/`Tag`, `SearchInput`, `FileDropzone`, `Form`/`Fieldset`/`InputGroup`) | `fret-core`, `fret-base`, `@fret_ui/app` | Zag.js (`pin-input`, `tags-input`, `file-upload`), Base UI, React Aria | Completed (`60ca608fe3`) |
+| **C5** | Studio Workbench Core (`ScrubNumber`, `InspectorCheckbox`, `OutlinerRow`, `ColorPicker`, `ContextMenu`, `PropertyRow`, `LogConsole`, `Density`) | `fret-inspector`, `@fret_ui/studio`, `examples/editor` | Blender 4.x, Figma, Zed, `gpui-kit`, Zag.js `color-picker` | Completed (`74568f2262`) |
+| **C6** | Studio Domain Kits (`NodeGraph`, `Dockspace`, `TimelineEditor`, `DataTable`, `AssetGrid`) | `kits/fret-{graph,dockspace,timeline,table,grid}`, `@fret_ui/studio` | Blender 4.x, Godot Editor, Figma, Zed, `gpui-kit` | Completed (`3213a579b5`) |
+| **C7** | Game UI & HUD Suite (`WorldMarkerPool`, `SlotTransfer`, `NameplatePool`, `CastBar`, `TransitionCurtain`, `ResourceBar`, `RadialWheel`, `HoldAction`, `Inventory`, `TouchControls`) | `kits/fret-game`, `fret-base`, `@fret_ui/game`, `@fret_ui/hud` | AAA PC / Console / Handheld / TV HUD & multi-seat accessibility | Completed (`8fb2dcb1c4`) |
 
 ---
 

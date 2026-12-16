@@ -68,6 +68,12 @@ Distilled from real downstream 3D engine integration audits and Bevy/wgpu embedd
     device, queue, and HDR/MSAA targets without readback, and bridge asset reload and reflection.
   - Publish a compatibility matrix for adjacent `wgpu` versions that makes explicit
     which pairings share an actual device and queue.
+- **`[NEXT]` Downstream Editor Embedding Ergonomics & Stack-Budget Hardening (`fret-compiler`, `fret-data`, `fret-core`, `fret-host`, `fret-ui-assets`, `@fret_ui/studio`)**
+  - **Debug 1 MiB stack-frame audit**: box large recursive compiler/mount/layout frames across `fret-compiler`, `fret-data`, and `fret-core` so unoptimized Windows debug binaries with the default 1 MiB main-thread stack compile and mount full Studio workbenches without requiring custom thread stack sizes.
+  - **Window chrome slots & offscreen dock composite helper (`fret-host`)**: add typed `WindowChromeSlots` (top MenuBar/Play Bar + bottom StatusBar surrounding a non-zero dock `work_rect`) and a single-call `HostSession::capture_dock_composite(...)` helper for deterministic multi-pane visual regression tests.
+  - **Shared read-only `DataStore` fallback across dock panes (`fret-host`, `fret-data`)**: let docked panes read shared host-published state cleanly without duplicating stores per pane.
+  - **Borrowed `PackageSourceProvider` & zero-copy tag compilation (`fret-data`, `kits/fret-ui-assets`)**: add a borrowed `PackageSourceProvider` trait in `fret-data` and a zero-copy `BuiltinAssetProvider::compile_app_with_tags` helper in `kits/fret-ui-assets` to avoid cloning source buffers during multi-pane startup.
+  - **`studio::ToolStrip` desktop toolbar ergonomics (`@fret_ui/studio`)**: add platform-native shortcut formatting (`Primary+S` -> `Ctrl+S` / `⌘S`), hover/focus tooltips, compact icon-only mode, and visual group separators.
 
 ---
 

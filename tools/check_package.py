@@ -45,6 +45,32 @@ VERSION_COMPARATOR = re.compile(
 )
 
 
+def test_or_support_cfg(tokens: list[str]) -> bool | None:
+    """Evaluate a cfg predicate with test=false and feature="test-support"=false."""
+    if tokens == ["test"] or tokens == ["feature", "=", '"test-support"']:
+        return False
+    if len(tokens) < 3 or tokens[1] != "(" or tokens[-1] != ")":
+        return None
+    depth = 0
+    start = 2
+    values = []
+    for index in range(start, len(tokens) - 1):
+        token = tokens[index]
+        if token == "," and depth == 0:
+            values.append(test_or_support_cfg(tokens[start:index]))
+            start = index + 1
+        depth += (token == "(") - (token == ")")
+    if start < len(tokens) - 1:
+        values.append(test_or_support_cfg(tokens[start:-1]))
+    if tokens[0] == "not" and len(values) == 1:
+        return None if values[0] is None else not values[0]
+    if tokens[0] == "all":
+        return False if False in values else (True if all(v is True for v in values) else None)
+    if tokens[0] == "any":
+        return True if True in values else (False if all(v is False for v in values) else None)
+    return None
+
+
 def module_children(
     source: str,
     sources: dict[PurePosixPath, bytes],
@@ -65,8 +91,8 @@ def module_children(
             if end is None:
                 break
             attr = tokens[bracket + 1:end]
-            if attr[:2] == ["cfg", "("] and "test" in attr:
-                test_guard |= production_cfg(attr[2:-1]) is False
+            if attr[:2] == ["cfg", "("] and ("test" in attr or '"test-support"' in attr):
+                test_guard |= test_or_support_cfg(attr[2:-1]) is False
             if len(attr) == 3 and attr[:2] == ["path", "="]:
                 if literal := re.fullmatch(r'(?:r?#*)"(.*)"#*', attr[2], re.DOTALL):
                     override = literal[1]
@@ -137,6 +163,7 @@ def check_archive(
     expected: dict[str, bytes],
     *,
     check_assets: bool = False,
+    allow_test_support_module: bool = False,
     entry_files: tuple[str, ...] = ("src/lib.rs",),
     build_files: tuple[str, ...] = (),
 ) -> None:
@@ -191,7 +218,21 @@ def check_archive(
     except (EOFError, OSError, tarfile.TarError, zlib.error) as error:
         raise ValueError(f"{path.name}: invalid archive: {error}") from error
     if test_files:
-        stray = sorted(test_files - test_module_files(sources, entry_files))
+        allowed = test_module_files(sources, entry_files)
+        if allow_test_support_module:
+            pending = [(PurePosixPath(name), PurePosixPath(name).parent) for name in entry_files if PurePosixPath(name) in sources]
+            seen = set()
+            while pending:
+                mod_path, mod_dir = pending.pop()
+                if mod_path in seen:
+                    continue
+                seen.add(mod_path)
+                if mod_path.name == "test_support.rs":
+                    allowed.add(mod_path)
+                source = sources[mod_path].decode("utf-8")
+                for child_path, child_dir, _ in module_children(source, sources, mod_dir, mod_path.parent, False):
+                    pending.append((child_path, child_dir))
+        stray = sorted(test_files - allowed)
         if stray:
             raise ValueError(f"{path.name}: test path included: {', '.join(map(str, stray))}")
     missing = sorted(required - found)
@@ -346,7 +387,14 @@ def check_package_archive(path: Path, package: dict, *, licensed: bool) -> None:
         if {"test", "bench", "example"}.isdisjoint(kind):
             source = Path(target["src_path"]).relative_to(crate_dir).as_posix()
             (build_files if "custom-build" in kind else entries).append(source)
-    check_archive(path, expected, check_assets=check_assets, entry_files=tuple(entries), build_files=tuple(build_files))
+    check_archive(
+        path,
+        expected,
+        check_assets=check_assets,
+        allow_test_support_module=package["name"] == "fret-test",
+        entry_files=tuple(entries),
+        build_files=tuple(build_files),
+    )
 
 
 def registry_assets() -> dict[str, bytes]:

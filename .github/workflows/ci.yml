@@ -431,6 +431,7 @@ jobs:
             --config 'patch.crates-io.fret-driver.path="crates/fret-driver"'
           # Core crates and sibling kits are unpublished until release; resolve normalized manifests locally.
           cargo package --manifest-path kits/Cargo.toml --workspace \
+            --exclude fret-timeline-test-fixtures \
             --locked --no-verify --target-dir "$CARGO_TARGET_DIR/ci-package-kits" \
             --config 'patch.crates-io.fret-base.path="crates/fret-base"' \
             --config 'patch.crates-io.fret-a11y.path="crates/fret-a11y"' \
@@ -449,6 +450,8 @@ jobs:
             --config 'patch.crates-io.fret-datetime.path="kits/fret-datetime"' \
             --config 'patch.crates-io.fret-derive.path="kits/fret-derive"' \
             --config 'patch.crates-io.fret-fluent.path="kits/fret-fluent"' \
+            --config 'patch.crates-io.fret-game.path="kits/fret-game"' \
+            --config 'patch.crates-io.fret-graph.path="kits/fret-graph"' \
             --config 'patch.crates-io.fret-grid.path="kits/fret-grid"' \
             --config 'patch.crates-io.fret-table.path="kits/fret-table"' \
             --config 'patch.crates-io.fret-test.path="kits/fret-test"' \
