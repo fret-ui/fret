@@ -334,7 +334,16 @@ fn decimal_add(a: f64, b: f64) -> f64 {
             return sum / scale;
         }
     }
-    a + b
+    // Once the absolute decimal lattice exceeds f64 integer precision,
+    // check the representable distance from the origin of this step.
+    let sum = a + b;
+    if b > 0.0 && sum - a < b {
+        sum.next_up()
+    } else if b < 0.0 && sum - a > b {
+        sum.next_down()
+    } else {
+        sum
+    }
 }
 fn decimal_sub(a: f64, b: f64) -> f64 {
     decimal_add(a, -b)
@@ -3271,7 +3280,20 @@ impl BaseRuntime {
             return None;
         };
         let target = range.target(control, request.target)?;
-        let (next, value) = range.semantic(control, target.node, request)?;
+        // AccessKit may also supply a rounded absolute hint. Directional
+        // slider actions must use the keyboard's decimal step and thumb choice.
+        let (next, value) = if matches!(range.model, Model::Slider(_))
+            && matches!(request.action, A::INCREMENT | A::DECREMENT)
+        {
+            let direction = if request.action == A::INCREMENT {
+                NavDirection::Up
+            } else {
+                NavDirection::Down
+            };
+            range.key_value(tree, control, target, &KeyCode::Arrow(direction), false)?
+        } else {
+            range.semantic(control, target.node, request)?
+        };
         self.commit_range(
             tree,
             store,

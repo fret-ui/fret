@@ -516,7 +516,7 @@ impl MountedTable {
         self.park_recycled_focus(tree, window);
         let mut editing = std::mem::take(&mut self.editing);
         self.editing_pins(tree, window, &columns, &mut editing.pins);
-        let slots = ResidentSlots::new(window, &columns, &mut editing);
+        let slots = ResidentSlots::new(window, &columns, &mut editing, &self.table);
         let [width, height] = window.viewport;
         let sticky_row = slots.rows.iter().find(|row| row.sticky);
         let header = window.sticky_inset;
@@ -652,7 +652,7 @@ impl MountedTable {
         }
         let hierarchical = self.table.hierarchical();
         self.publish_collection_semantics(tree, Some(window));
-        let header_count = self.publish_header_semantics(tree, window, &columns)?;
+        let header_count = self.publish_header_semantics(tree, window, &columns, slots.pins)?;
         self.refresh_gesture_window(tree, window, &columns);
         self.row_targets.clear();
         self.cell_targets.clear();
@@ -734,11 +734,21 @@ impl MountedTable {
                     );
                     let selected = self.table.is_cell_selected(&key);
                     tree.set_pseudo_state(node, PseudoState::SELECTED, selected);
-                    let mut sem = tree.authored_semantics(node).cloned().unwrap_or_default();
-                    sem.flags.set(SemanticsFlags::SELECTED, selected);
-                    sem.set_column_header_targets(self.header_scratch.targets(column.index));
-                    sem.actions.insert(SemanticsActions::ACTIVATE);
-                    tree.node_mut(node)?.set_semantics(Some(sem))?;
+                    let targets = self.header_scratch.targets(column.index);
+                    let current = tree.authored_semantics(node);
+                    if !current.is_some_and(|sem| {
+                        sem.flags.contains(SemanticsFlags::SELECTED) == selected
+                            && sem.actions.contains(SemanticsActions::ACTIVATE)
+                            && sem
+                                .column_header_targets()
+                                .eq(targets.map_or(&[][..], |p| p.as_ref()).iter().copied())
+                    }) {
+                        let mut sem = current.cloned().unwrap_or_default();
+                        sem.flags.set(SemanticsFlags::SELECTED, selected);
+                        sem.set_shared_column_header_targets(targets.cloned());
+                        sem.actions.insert(SemanticsActions::ACTIVATE);
+                        tree.node_mut(node)?.set_semantics(Some(sem))?;
+                    }
                     if tree.focus_mode(node) == fret_core::FocusMode::None {
                         tree.set_control_focus_mode(
                             node,
@@ -1032,6 +1042,7 @@ impl<'a> ResidentSlots<'a> {
         window: &'a TableWindow,
         columns: &'a [VisibleColumn],
         scratch: &'a mut EditingScratch,
+        table: &Table,
     ) -> Self {
         let EditingScratch { pins, rows } = scratch;
         // The pins double as the extra column list, grouped by projected row.
@@ -1049,6 +1060,47 @@ impl<'a> ResidentSlots<'a> {
                     rows.extend_from_slice(&window.rows);
                 }
                 rows.insert(index, row.clone());
+            }
+        }
+        // Keep only the missing ancestors of resident rows. They reuse the
+        // same keyed row slot on re-entry without materializing offscreen cells.
+        if table.hierarchical() {
+            for row in window.rows.iter().chain(pins.iter().map(|(row, _)| row)) {
+                let mut child = &row.row;
+                while let Some(index) = table
+                    .parent_key(child)
+                    .and_then(|key| table.row_index(&key))
+                {
+                    let current = if rows.is_empty() {
+                        &window.rows
+                    } else {
+                        &*rows
+                    };
+                    let Err(at) = current.binary_search_by_key(&index, |r| r.index) else {
+                        break;
+                    };
+                    let Some(parent) = table.projected_rows.get(index) else {
+                        break;
+                    };
+                    if parent.depth >= child.depth {
+                        break;
+                    }
+                    if rows.is_empty() {
+                        rows.extend_from_slice(&window.rows);
+                    }
+                    rows.insert(
+                        at,
+                        VisibleRow {
+                            row: parent.clone(),
+                            index,
+                            y: -1.0,
+                            height: 0.0,
+                            sticky: false,
+                            visible: false,
+                        },
+                    );
+                    child = parent;
+                }
             }
         }
         Self {
@@ -1071,12 +1123,11 @@ impl<'a> ResidentSlots<'a> {
             let start = self.pins.partition_point(|(pin, _)| pin.index < row.index);
             let pins = &self.pins[start..];
             let extra = &pins[..pins.partition_point(|(pin, _)| pin.index == row.index)];
-            let columns = if extra.is_empty()
-                || self
-                    .window
-                    .rows
-                    .binary_search_by_key(&row.index, |row| row.index)
-                    .is_ok()
+            let columns = if self
+                .window
+                .rows
+                .binary_search_by_key(&row.index, |row| row.index)
+                .is_ok()
             {
                 self.columns
             } else {

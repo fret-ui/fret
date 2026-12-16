@@ -338,7 +338,10 @@ impl TextEditState {
         let start = range.start;
         let edit = (removed != text).then(|| Edit::new(start, removed, text));
         let changed = self.document.replace(range, text);
-        let after = replacement_caret(self.draft(), start, text);
+        let at = start + text.len();
+        let context = self.document.offsets.context(self.draft(), at);
+        let after =
+            EditSelection::at(context + grapheme_ceil(&self.draft()[context..], at - context));
         if let Some(edit) = edit {
             self.document.share_source = false;
             self.document.history.record(
@@ -1313,11 +1316,14 @@ impl UiTree {
             bytes: selection.map(|p| p.byte),
             affinity: selection.map(|p| p.affinity),
         };
-        if !selection
-            .bytes
-            .into_iter()
-            .all(|byte| is_grapheme_boundary(edit.draft(), byte))
-        {
+        if !selection.bytes.into_iter().all(|byte| {
+            let text = edit.draft();
+            if !text.is_char_boundary(byte) {
+                return false;
+            }
+            let context = edit.document.offsets.context(text, byte);
+            is_grapheme_boundary(&text[context..], byte - context)
+        }) {
             return false;
         }
         edit.document.history.stop_coalescing();
@@ -1524,7 +1530,24 @@ impl UiTree {
                             boundary
                         }
                     } else {
-                        step_text(text, caret, backwards, word)
+                        if word {
+                            step_text(text, caret, backwards, true)
+                        } else {
+                            let context = edit.document.offsets.context(text, caret);
+                            let local = &text[context..];
+                            context
+                                + adjacent_boundary(
+                                    local,
+                                    caret - context,
+                                    backwards,
+                                    super::offsets::visit,
+                                )
+                                .unwrap_or(if backwards {
+                                    0
+                                } else {
+                                    local.len()
+                                })
+                        }
                     };
                     range = other.min(caret)..other.max(caret);
                 }

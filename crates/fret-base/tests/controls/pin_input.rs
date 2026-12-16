@@ -1451,3 +1451,57 @@ fn typing_parts_of_one_cluster_preserves_the_following_slot() {
         assert_eq!(ui.draft(), "BC");
     }
 }
+
+#[test]
+fn contextual_pin_splices_preserve_single_undo() {
+    for (length, before, caret, input, expected) in [
+        (2, "👩B", 2, "‍💻", "👩‍💻B"),
+        (3, "🇨AB", 2, "🇺🇸", "🇨🇺🇸B"),
+        (3, "eAB", 1, "́", "éAB"),
+        (3, "👩💻B", 2, "‍", "👩‍💻B"),
+        (4, "ABCD", 1, "XY", "AXYD"),
+    ] {
+        for paste in [false, true] {
+            let mut ui = PinUi::new(
+                &format!(r#"length: {length}, pattern: "any", default_value: "{before}""#),
+                INLINE_SLOTS,
+            );
+            ui.focus();
+            ui.select([caret; 2]);
+            if paste {
+                assert!(ui.paste_through_host(input));
+            } else {
+                ui.type_text(input);
+            }
+            assert_eq!(ui.draft(), expected);
+            ui.shortcut("z");
+            assert_eq!(ui.draft(), before);
+        }
+    }
+}
+
+#[test]
+fn pin_ime_combining_and_unchanged_family_slots() {
+    let mut ui = PinUi::new(
+        r#"length: 3, pattern: "any", default_value: "eAB""#,
+        INLINE_SLOTS,
+    );
+    ui.focus();
+    ui.select([1; 2]);
+    ui.dispatch(InputEvent::ImePreedit {
+        text: "あ".into(),
+        selection_utf16: None,
+    });
+    ui.type_text("́");
+    assert_eq!(ui.draft(), "éAB");
+    ui.shortcut("z");
+    assert_eq!(ui.draft(), "eAB");
+    ui.select([0; 2]);
+    ui.type_text("👩‍👩‍👧‍👦");
+    ui.key(KeyCode::Modifier);
+    let stats = allocation_counter::measure(|| {
+        ui.key(KeyCode::Modifier);
+    });
+    assert_eq!(stats.bytes_total, 0, "{stats:?}");
+    assert_eq!(ui.slot_text()[0], "👩‍👩‍👧‍👦");
+}

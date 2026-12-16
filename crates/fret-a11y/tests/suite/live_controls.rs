@@ -1095,3 +1095,119 @@ export component Main() {
         ui.refresh(&mut consumer);
     }
 }
+
+#[test]
+fn slider_native_steps_match_keyboard_collisions() {
+    use fret_core::NavDirection;
+    for mode in ["push", "swap"] {
+        let source=r#"@fret(1)
+extern channels: List<Number>
+export component Main() {
+    slider(key: "slider", value <=> channels, min: 0, max: 1, step: 0.1, collision: "@mode@", min_steps_between_values: 1, w: 280px, h: 40px) {
+        row(w: 280px,h: 30px) as export part track {
+            row as export part fill
+            row(key: "first",w: 12px,h: 18px,a11y_label: "First") as export part thumb
+            row(key: "second",w: 12px,h: 18px,a11y_label: "Second") as export part thumb
+        }
+    }
+}"#.replace("@mode@",mode);
+        for (action, key, target) in [
+            (Action::Increment, NavDirection::Up, "first"),
+            (Action::Decrement, NavDirection::Down, "second"),
+        ] {
+            let run = |native: bool| {
+                let mut ui = Ui::with_values(
+                    &source,
+                    &[(
+                        "channels",
+                        UiValue::List([0.2, 0.35].into_iter().map(UiValue::F64).collect()),
+                    )],
+                );
+                ui.layout();
+                ui.focus(target);
+                let id = ui.base.control(ui.node("slider")).unwrap();
+                let _consumer = ui.consumer();
+                if native {
+                    let request = ActionRequest {
+                        action,
+                        target_node: ui.id(target),
+                        target_tree: TreeId::ROOT,
+                        data: None,
+                    };
+                    let ActionResult::Widget(step) = ui.bridge.action(&mut ui.tree, request) else {
+                        panic!("missing slider action")
+                    };
+                    assert!(
+                        ui.base
+                            .dispatch_semantic_detailed(
+                                &mut ui.tree,
+                                &mut ui.store,
+                                ui.mount.root(),
+                                SeatId::PRIMARY,
+                                step
+                            )
+                            .handled
+                    );
+                } else {
+                    ui.key(KeyCode::Arrow(key));
+                }
+                let state = ui.base.state(id).unwrap();
+                assert!(state.edit_key().is_some());
+                (
+                    state.displayed_value().clone(),
+                    ui.tree.focused_for_seat(SeatId::PRIMARY) == Some(ui.node("first")),
+                )
+            };
+            assert_eq!(run(true), run(false));
+        }
+    }
+}
+
+#[test]
+fn native_pin_replacement_joins_or_overwrites_at_the_published_selection() {
+    for (length, before, selection, input, expected) in [
+        (3, "eAB", [1, 1], "\u{301}", "éAB"),
+        (4, "ABCD", [1, 1], "XY", "AXYD"),
+        (4, "ABCD", [1, 3], "X", "AXD"),
+        (2, "👩B", [2, 2], "\u{200d}💻", "👩‍💻B"),
+        (3, "🇨AB", [2, 2], "🇺🇸", "🇨🇺🇸B"),
+    ] {
+        let mut ui = Ui::new(&format!(
+            r#"@fret(1)
+export component Main() {{
+    pin_input(key: "pin", length: {length}, pattern: "any", default_value: "{before}") {{
+        text_input(key: "entry", w: 140px, h: 30px) as export part input
+    }}
+}}
+"#
+        ));
+        ui.layout();
+        ui.focus("entry");
+        let editor = ui.node("entry");
+        assert!(ui.tree.set_text_selection_utf16(editor, selection));
+        let _consumer = ui.consumer();
+        let request = ActionRequest {
+            action: Action::ReplaceSelectedText,
+            target_node: ui.id("entry"),
+            target_tree: TreeId::ROOT,
+            data: Some(ActionData::Value(input.into())),
+        };
+        assert_eq!(
+            ui.bridge.action(&mut ui.tree, request),
+            ActionResult::TextEdited(editor)
+        );
+        ui.base.notify_text_edited(
+            &mut ui.tree,
+            &mut ui.store,
+            ui.mount.root(),
+            editor,
+            ChangeSource::Programmatic,
+        );
+        assert_eq!(ui.tree.text_edit(editor).unwrap().draft(), expected);
+        let id = ui.base.control(ui.node("pin")).unwrap();
+        assert_eq!(
+            ui.base.state(id).unwrap().accepted_value().as_str(),
+            Some(expected)
+        );
+    }
+}

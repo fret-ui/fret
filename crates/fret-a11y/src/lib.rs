@@ -1144,8 +1144,7 @@ impl Accessibility {
                     .filter(|sem| sem.role == SemanticsRole::Row)
                     .and_then(|sem| sem.size_of_set);
                 let role = semantic.as_ref().map(|sem| role(sem, false));
-                let table_boundary =
-                    |role| matches!(role, Role::Table | Role::Grid | Role::TreeGrid | Role::Row);
+                let table_boundary = |role| table_like(role) || role == Role::Row;
                 if old_columns != columns
                     || old
                         .as_ref()
@@ -1259,7 +1258,7 @@ impl Accessibility {
                     node.add_action(Action::ScrollIntoView);
                 }
             }
-            if matches!(node.role(), Role::Table | Role::Grid | Role::TreeGrid)
+            if table_like(node.role())
                 && node.column_count().is_none()
                 && let Some(columns) = pass.column_count_from_rows(id)
             {
@@ -2127,7 +2126,7 @@ fn role(semantic: &SemanticsNode, editable: bool) -> Role {
         R::Slider => Role::Slider,
         R::RadioButton => Role::RadioButton,
         R::RadioGroup => Role::RadioGroup,
-        R::Table if semantic.tree_grid => Role::TreeGrid,
+        R::Table | R::Grid if semantic.tree_grid => Role::TreeGrid,
         R::Table => Role::Table,
         R::Grid => Role::Grid,
         R::Row => Role::Row,
@@ -2324,16 +2323,22 @@ fn project_node(tree: &UiTree, id: NodeId, semantic: &SemanticsNode) -> Node {
             HasPopup::Dialog => accesskit::HasPopup::Dialog,
         });
     }
+    if let Some(span) = semantic.col_span {
+        node.set_column_span(span);
+    }
+    if let Some(span) = semantic.row_span {
+        node.set_row_span(span);
+    }
     if let Some(level) = semantic.level {
         node.set_level(level);
     }
     if let Some(size) = semantic.size_of_set {
         node.set_size_of_set(size);
-        if matches!(role, Role::Table | Role::Grid | Role::TreeGrid) {
+        if table_like(role) {
             node.set_row_count(size);
         }
     }
-    if matches!(role, Role::Table | Role::Grid | Role::TreeGrid)
+    if table_like(role)
         && let Some(columns) = semantic
             .properties
             .as_ref()
@@ -2434,3 +2439,7 @@ const BOOL_FIELDS: [BoolField; 3] = [
     (F::READ_ONLY, Node::set_read_only),
     (F::MODAL, Node::set_modal),
 ];
+
+fn table_like(role: Role) -> bool {
+    matches!(role, Role::Table | Role::Grid | Role::TreeGrid)
+}

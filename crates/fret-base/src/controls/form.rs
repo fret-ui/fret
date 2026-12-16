@@ -306,7 +306,7 @@ impl PinInput {
         let mut chars = text
             .grapheme_indices(true)
             .take(self.length)
-            .map(|(byte, g)| (byte, SmolStr::new(g)))
+            .map(|(byte, g)| (byte, g.len()))
             .collect::<SmallVec<[_; MAX_PIN_LENGTH]>>()
             .into_iter();
         let mut visible_caret_slot = None;
@@ -343,7 +343,19 @@ impl PinInput {
                 let value = match ch {
                     _ if private && in_range => PIN_BULLET,
                     Some(_) if self.mask => PIN_BULLET,
-                    Some((_, ref ch)) => ch.as_str(),
+                    Some((start, len)) => {
+                        let Some(edit) = input.and_then(|id| tree.text_edit(id)) else {
+                            continue;
+                        };
+                        let value = &edit.draft()[start..start + len];
+                        if matches!(tree.text_content(target), Some(TextContent::Plain(old)) if old == value)
+                        {
+                            continue;
+                        }
+                        let value = SmolStr::new(value);
+                        set_pin_text(tree, target, &value);
+                        continue;
+                    }
                     _ => "",
                 };
                 set_pin_text(tree, target, value);
@@ -443,6 +455,9 @@ impl PinInput {
             return;
         };
         let draft = edit.draft();
+        if self.accepts(draft) && draft.chars().all(|ch| PinPattern::normalize(ch) == ch) {
+            return;
+        }
         let mut text = fret_core::runtime::SecretScratch::with_capacity(draft.len());
         push_filtered_limited(&mut text, self.pattern, draft, self.max_length());
         if text.as_str() == draft {

@@ -726,3 +726,41 @@ fn announcements_discard_private_hidden_and_recycled_surface_messages() {
         0
     );
 }
+
+#[test]
+fn inherited_hidden_headers_and_parents_leave_no_snapshot_relations() {
+    let mut tree = UiTree::new();
+    let wrapper = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let target = tree
+        .spawn_child(wrapper, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    tree.node_mut(target)
+        .unwrap()
+        .set_semantics(Some(SemanticsNode::new(R::ColumnHeader)))
+        .unwrap();
+    let cell = tree.spawn(NodeKind::Box, NodeStyle::default());
+    tree.node_mut(cell)
+        .unwrap()
+        .set_semantics(Some(SemanticsNode::new(R::Cell).with(|sem| {
+            sem.set_column_header_targets([target]);
+            sem.row_parent = Some(target);
+        })))
+        .unwrap();
+    for hidden in [false, true, false] {
+        tree.set_aria_hidden(wrapper, hidden);
+        let snapshot = tree.snapshot(SnapshotMode::Public);
+        let sem = &snapshot
+            .nodes
+            .iter()
+            .find(|n| n.id == cell)
+            .unwrap()
+            .semantics;
+        for node in [sem, &tree.semantic_node(cell).unwrap()] {
+            assert_eq!(
+                node.column_header_targets().next(),
+                (!hidden).then_some(target)
+            );
+            assert_eq!(node.row_parent, (!hidden).then_some(target));
+        }
+    }
+}

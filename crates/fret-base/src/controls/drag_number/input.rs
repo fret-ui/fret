@@ -151,9 +151,18 @@ impl BaseRuntime {
         let Some(control) = self.controls.get_mut(id) else {
             return false;
         };
+        let ime = control
+            .part(INPUT)
+            .filter(|&node| tree.text_commit_is_ime(node))
+            .and_then(|node| tree.text_ime_epoch(node));
         let Behavior::DragNumber(number) = &mut control.behavior else {
             return false;
         };
+        if let Some(epoch) = ime
+            && !matches!(number.ime_syntax,Some((saved,_)) if saved == epoch)
+        {
+            number.ime_syntax = Some((epoch, number.format.syntax()));
+        }
         number.format = format;
         self.project(tree, id);
         true
@@ -237,10 +246,23 @@ impl BaseRuntime {
         } else {
             EditPhase::Live
         };
-        let partial = !submit && number.format.syntax().partial(&text);
+        let syntax = control
+            .draft
+            .as_ref()
+            .and_then(|draft| number.text_edit.filter(|edit| edit.tx == draft.key.tx))
+            .map(|edit| edit.syntax)
+            .or_else(|| {
+                number
+                    .ime_syntax
+                    .filter(|(epoch, _)| tree.text_ime_epoch(node) == Some(*epoch))
+                    .map(|(_, syntax)| syntax)
+            })
+            .unwrap_or_else(|| number.format.syntax());
+        let partial = syntax.partial(number.strip_unit(&text));
         let value = drag_number::step(
             number,
             drag_number::Event::Text {
+                syntax,
                 text: &text,
                 phase,
                 reason,
@@ -261,7 +283,15 @@ impl BaseRuntime {
         if draft.reason != ChangeReason::ImeCommit || !submit {
             draft.reason = reason;
         }
-        if partial {
+        if let Behavior::DragNumber(number) = &mut control.behavior {
+            number.text_edit = Some(super::NumericEdit {
+                tx: draft.key.tx,
+                syntax,
+                partial,
+            });
+            number.ime_syntax = None;
+        }
+        if partial && !submit {
             draft.text = Some(text);
             control.value_state.issue = None;
             self.project(tree, id);

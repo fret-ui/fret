@@ -563,18 +563,18 @@ impl UiTree {
             } else {
                 self.text_snap(node).map_or(view.content, |snap| snap.rect(view.content))
             };
-            let is_caret = marked.is_none();
+            // The candidate follows a single caret, including during preedit.
             // A singular projection can leave a diagonal line with a nonempty AABB.
-            let collapsed_mark = !is_caret && (candidate.width <= 0.0 || candidate.height <= 0.0
+            let collapsed_mark = marked.is_some() && (candidate.width <= 0.0 || candidate.height <= 0.0
                 || world.homography().inverse().is_none());
             let (area, clipped_content) = clip_cursor_area(
                 world.bounds(candidate)?,
                 world.bounds(content_clip)?,
-                is_caret,
+                true,
             );
             let (mut cursor_area, clipped_surface) = self.clip_in_surface(node).map_or_else(
                 || (Rect::new(area.x, area.y, 0.0, 0.0), true),
-                |clip| clip_cursor_area(area, clip, is_caret),
+                |clip| clip_cursor_area(area, clip, true),
             );
             let clipped = collapsed_mark || clipped_content || clipped_surface || cursor_area.height <= 0.0;
             if clipped {
@@ -916,6 +916,22 @@ mod tests {
         let tight = tree.ime_query(id, &mut cache).unwrap();
         assert!(!tight.clipped);
         assert!(tight.cursor_area.height > 0.0);
+    }
+
+    #[test]
+    fn ime_anchor_at_tight_edge_matches_preedit() {
+        let (mut tree, id) = editor("");
+        tree.node_mut(id)
+            .unwrap()
+            .set_bounds(Rect::new(110.0, 18.0, 0.0, 28.0))
+            .unwrap();
+        let mut cache = TextLayoutCache::new();
+        let caret = tree.ime_query(id, &mut cache).unwrap();
+        assert!(preedit(&mut tree, id, "a", Some(Utf16Range::new(0, 0))));
+        let marked = tree.ime_query(id, &mut cache).unwrap();
+        assert!(!caret.clipped);
+        assert_eq!(caret.clipped, marked.clipped);
+        assert_eq!(caret.cursor_area, marked.cursor_area);
     }
 
     #[test]

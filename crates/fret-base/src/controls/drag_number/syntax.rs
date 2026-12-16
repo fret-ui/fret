@@ -1,6 +1,10 @@
 //! Explicit, host-selected decimal syntax. No ambient locale or global state.
+use smallvec::SmallVec;
 use smol_str::SmolStr;
-use std::borrow::Cow;
+// Unicode 17, General_Category=Nd, decimal value zero. Numeric also
+// includes fractions, circled numbers and non-positional numerals.
+const DECIMAL_ZEROES: &str =
+    "0٠۰߀०০੦૦୦௦౦೦൦෦๐໐༠၀႐០᠐᥆᧐᪀᪐᭐᮰᱀᱐꘠꣐꤀꧐꧰꩐꯰０𐒠𐴰𐵀𑁦𑃰𑄶𑇐𑋰𑑐𑓐𑙐𑛀𑛐𑛚𑜰𑣠𑥐𑯰𑱐𑵐𑶠\u{11de0}𑽐𖄰𖩠𖫀𖭐𖵰𜳰𝟎𝟘𝟢𝟬𝟶𞅀𞋰𞓰𞗱𞥐🯰";
 
 /// State of a localized decimal literal while editing.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -70,8 +74,7 @@ impl NumberSyntax {
         };
         if group == Some(decimal)
             || decimal.is_whitespace()
-            || !(0..10).all(|i| char::from_u32(zero as u32 + i).is_some_and(char::is_numeric))
-            || zero.is_ascii_digit() && zero != '0'
+            || !DECIMAL_ZEROES.contains(zero)
             || [Some(decimal), group]
                 .into_iter()
                 .flatten()
@@ -87,32 +90,50 @@ impl NumberSyntax {
         }
         char::from_digit((c as u32).checked_sub(self.zero as u32)?, 10)
     }
+    pub(super) fn strip_mark(self, text: &str) -> &str {
+        if self == Self::AR_EG {
+            text.strip_prefix('\u{61c}').unwrap_or(text)
+        } else {
+            text
+        }
+    }
+    pub(super) fn minus(self, text: &str) -> Option<&str> {
+        text.strip_prefix('-').or_else(|| {
+            if self == Self::AR_EG {
+                text.strip_prefix('−')
+            } else {
+                None
+            }
+        })
+    }
     // Normalize only the literal. Arithmetic operators, constants and unit names
     // remain in the original input, even if a unit contains punctuation.
-    pub(super) fn literal(self, input: &str) -> Option<(Cow<'_, str>, usize)> {
-        if self == Self::ASCII {
-            let n = input
-                .bytes()
-                .take_while(|c| c.is_ascii_digit() || *c == b'.')
-                .count();
-            return Some((Cow::Borrowed(&input[..n]), n));
-        }
-        let mut result = String::new();
+    fn literal(self, input: &str) -> Option<(SmallVec<[u8; 64]>, usize)> {
+        let mut result = SmallVec::new();
         let mut end = 0;
         let mut grouped = false;
         let mut digits = 0;
         let mut fraction = false;
         for (i, c) in input.char_indices() {
             if let Some(d) = self.digit(c) {
-                result.push(d);
+                result.push(d as u8);
                 digits += 1;
             } else if c == self.decimal && !fraction {
                 if grouped && digits != 3 {
                     return None;
                 }
                 fraction = true;
-                result.push('.');
-            } else if self.group == Some(c) {
+                result.push(b'.');
+            } else if self.group == Some(c) || self == Self::FR_FR && c == ' ' {
+                if c.is_whitespace()
+                    && input[i + c.len_utf8()..]
+                        .chars()
+                        .next()
+                        .and_then(|ch| self.digit(ch))
+                        .is_none()
+                {
+                    break;
+                }
                 if fraction || digits == 0 || digits > 3 || grouped && digits != 3 {
                     return None;
                 }
@@ -126,14 +147,17 @@ impl NumberSyntax {
         if grouped && !fraction && digits != 3 {
             return None;
         }
-        Some((Cow::Owned(result), end))
+        Some((result, end))
     }
     pub(super) fn partial(self, text: &str) -> bool {
-        let text = text.trim();
-        if matches!(text, "-" | "+") {
+        let text = self.strip_mark(text.trim());
+        if self.minus(text) == Some("") || text == "+" {
             return true;
         }
-        let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+        let unsigned = self
+            .minus(text)
+            .or_else(|| text.strip_prefix('+'))
+            .unwrap_or(text);
         let stem = if let Some(integer) = unsigned.strip_suffix(self.decimal) {
             if integer.is_empty() {
                 return true;
@@ -149,21 +173,20 @@ impl NumberSyntax {
             };
             mantissa
         };
-        self.literal(stem).is_some_and(|(literal, n)| {
-            n == stem.len() && literal.bytes().any(|b| b.is_ascii_digit())
-        })
+        self.literal(stem)
+            .is_some_and(|(literal, n)| n == stem.len() && literal.iter().any(u8::is_ascii_digit))
     }
     /// Classifies a single signed literal including an optional exponent.
     pub fn parse(self, text: &str, min: f64, max: f64) -> NumberParseStatus {
         use NumberParseStatus::*;
-        let text = text.trim();
+        let text = self.strip_mark(text.trim());
         if text.is_empty() {
             return Empty;
         }
         if self.partial(text) {
             return Partial;
         }
-        let (sign, text) = if let Some(s) = text.strip_prefix('-') {
+        let (sign, text) = if let Some(s) = self.minus(text) {
             (-1.0, s)
         } else {
             (1.0, text.strip_prefix('+').unwrap_or(text))
@@ -192,18 +215,17 @@ impl NumberSyntax {
                 .map(char::len_utf8)
                 .sum::<usize>();
             if digits > 0 {
-                if self == Self::ASCII {
-                    literal = Cow::Borrowed(&text[..at + digits]);
-                } else {
-                    literal.to_mut().push_str(&text[end..at]);
-                    literal
-                        .to_mut()
-                        .extend(text[at..at + digits].chars().filter_map(|c| self.digit(c)));
-                }
+                literal.extend_from_slice(&bytes[end..at]);
+                literal.extend(
+                    text[at..at + digits]
+                        .chars()
+                        .filter_map(|c| self.digit(c))
+                        .map(|c| c as u8),
+                );
                 end = at + digits;
             }
         }
-        Some((literal.parse().ok()?, end))
+        Some((std::str::from_utf8(&literal).ok()?.parse().ok()?, end))
     }
 }
 
@@ -244,7 +266,7 @@ impl NumberFormatOptions {
             return text;
         }
         let integer = text.find('.').unwrap_or(text.len());
-        let mut out = String::new();
+        let mut out = smol_str::SmolStrBuilder::new();
         for (i, c) in text.char_indices() {
             if c.is_ascii_digit() {
                 if grouping

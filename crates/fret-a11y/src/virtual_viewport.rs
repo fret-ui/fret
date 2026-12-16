@@ -85,7 +85,7 @@ pub(super) struct WindowItem {
 impl WindowItem {
     pub(super) fn stub(&self, owner: Role, count: usize, available: bool) -> Node {
         let mut node = Node::new(match owner {
-            Role::Table | Role::Grid => Role::Row,
+            role if super::table_like(role) => Role::Row,
             Role::Tree => Role::TreeItem,
             Role::ListBox => Role::ListBoxOption,
             _ => Role::ListItem,
@@ -337,7 +337,7 @@ impl Window {
             |description| format!("{description}. {count} rows"),
         );
         node.set_description(without_inline_objects(&description).as_ref());
-        if matches!(node.role(), Role::Table | Role::Grid) {
+        if super::table_like(node.role()) {
             node.set_row_count(count);
         } else {
             node.set_size_of_set(count);

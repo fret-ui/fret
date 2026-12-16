@@ -1196,3 +1196,26 @@ fn localized_number_uses_one_unit_and_precision_for_paste_ime_and_step() {
     );
     assert_eq!(ui.draft(editor), "3,50 kg");
 }
+
+#[test]
+fn ime_keeps_number_syntax_until_commit() {
+    use fret_base::{NumberFormatOptions as F, NumberSyntax as S};
+    for (start, end, literal) in [(S::EN_US, S::DE_DE, "1.234"), (S::DE_DE, S::EN_US, "1,234")] {
+        let mut ui = Ui::new(NUMBER);
+        let id = ui.control("number");
+        let editor = ui.node("number-editor");
+        assert!(ui.base.set_number_format(&mut ui.tree, id, F::new(start)));
+        ui.focus("number-editor");
+        ui.tree.set_text_editing(editor, true);
+        ui.select(editor, 0, ui.draft(editor).len());
+        ui.preedit(literal, None);
+        assert!(ui.base.set_number_format(&mut ui.tree, id, F::new(end)));
+        assert!(ui.commit(literal).consumed);
+        ui.tree.finish_ime_key_sequence(ui.mount.root());
+        ui.key(KeyCode::Enter);
+        assert_eq!(
+            ui.base.state(id).unwrap().accepted_value(),
+            &UiValue::F64(1.234)
+        );
+    }
+}

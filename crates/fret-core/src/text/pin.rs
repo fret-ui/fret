@@ -1,7 +1,7 @@
 //! PIN normalization shared by typed, clipboard and semantic edits.
 use super::TextEditState;
 use std::{borrow::Cow, ops::Range};
-use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete, UnicodeSegmentation};
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Debug, Default, Clone, Copy)]
 /// Accepted character set of a segmented PIN editor.
@@ -76,67 +76,58 @@ impl PinPattern {
         length: usize,
         edit: &TextEditState,
         text: &'a str,
-        typing: bool,
+        _typing: bool,
     ) -> (Cow<'a, str>, Option<[usize; 2]>) {
         let draft = edit.draft();
         let ime = edit.marked_range().or_else(|| edit.pending_ime_range());
         let range = ime.clone().unwrap_or_else(|| edit.selection());
-        let filtered = self.filter(text);
-        let max = length;
-        let fit = |text: Cow<'a, str>, slots, bytes: Range<usize>, selection| {
-            let mut text = limit_pin_replacement(text, slots);
-            let end = edit.limit_replacement(&bytes, &text).len();
-            if end == 0 {
-                return (Cow::Borrowed(""), None);
+        let mut filtered = self.filter(text);
+        let mut bytes = range.clone();
+        // Measure growth with both neighbors. An odd RI prefix can change
+        // boundaries even within a multi-scalar insertion.
+        let slots_after = |span: Range<usize>, value: &str| {
+            if draft.is_ascii() && value.is_ascii() {
+                return draft.len() - span.len() + value.len();
             }
-            truncate(&mut text, end);
-            (text, selection)
+            let mut candidate = super::buffer::EditBuffer::from(draft);
+            candidate.replace(span, value);
+            self.slots(&candidate)
         };
-        if ime.is_none() && !filtered.is_empty() {
-            let count = self.slots(&filtered);
-            // A keyboard can deliver one cluster in several commits. Extending
-            // the previous slot must not overwrite its neighbor.
-            if matches!(self, Self::Any)
-                && typing
-                && count == 1
-                && range.is_empty()
-                && length > 0
-                && joins_previous(&draft[..range.start], &filtered)
-            {
-                return fit(filtered, 1, range, None);
-            }
-            if count >= length {
-                return fit(
-                    filtered,
-                    max,
-                    0..draft.len(),
-                    Some([0, edit.utf16_offset(draft.len())]),
-                );
-            }
-            if typing && range.is_empty() && count == 1 && max > 0 {
-                let caret = edit.caret_utf16();
-                if let Some(ch) = draft[edit.caret()..].graphemes(true).next() {
-                    return fit(
-                        filtered,
-                        1,
-                        edit.caret()..edit.caret() + ch.len(),
-                        Some([caret, caret + ch.encode_utf16().count()]),
-                    );
-                }
-                if self.slots(draft) == max
-                    && let Some(ch) = draft.graphemes(true).next_back()
-                {
-                    return fit(
-                        filtered,
-                        1,
-                        edit.caret() - ch.len()..edit.caret(),
-                        Some([caret - ch.encode_utf16().count(), caret]),
-                    );
+        let count = self.slots(&filtered);
+        if ime.is_none() && count > 0 {
+            let occupied = self.slots(draft);
+            let growth = slots_after(range.clone(), &filtered).saturating_sub(occupied);
+            if count >= length && (!range.is_empty() || growth >= length) {
+                bytes = 0..draft.len();
+            } else if range.is_empty() && growth > 0 {
+                if range.start < draft.len() {
+                    bytes.end = draft[range.start..]
+                        .grapheme_indices(true)
+                        .nth(growth)
+                        .map_or(draft.len(), |(i, _)| range.start + i);
+                } else if occupied == length {
+                    bytes.start = draft
+                        .grapheme_indices(true)
+                        .rev()
+                        .nth(growth - 1)
+                        .map_or(0, |(i, _)| i);
                 }
             }
         }
-        let retained = retained_pin_characters(draft, range.clone());
-        fit(filtered, max.saturating_sub(retained), range, None)
+        // Recheck the actual splice with its newly exposed right edge before history.
+        let end = edit.limit_replacement(&bytes, &filtered).len();
+        truncate(&mut filtered, end);
+        filtered = limit_pin_replacement(filtered, length.saturating_add(1));
+        while !filtered.is_empty() && slots_after(bytes.clone(), &filtered) > length {
+            let end = filtered
+                .grapheme_indices(true)
+                .next_back()
+                .map_or(0, |(i, _)| i);
+            truncate(&mut filtered, end);
+        }
+        let selection = (!filtered.is_empty() && bytes != range)
+            .then(|| [edit.utf16_offset(bytes.start), edit.utf16_offset(bytes.end)]);
+        (filtered, selection)
     }
 
     /// Normalizes an authoritative PIN subject to independent slot and scalar limits.
@@ -160,16 +151,6 @@ impl PinPattern {
     }
 }
 
-fn joins_previous(prefix: &str, inserted: &str) -> bool {
-    let mut cursor = GraphemeCursor::new(prefix.len(), prefix.len() + inserted.len(), true);
-    loop {
-        match cursor.is_boundary(inserted, prefix.len()) {
-            Err(GraphemeIncomplete::PreContext(end)) => cursor.provide_context(&prefix[..end], 0),
-            result => return result == Ok(false),
-        }
-    }
-}
-
 fn limit_pin_replacement(mut text: Cow<'_, str>, maximum: usize) -> Cow<'_, str> {
     let end = if text.is_ascii() {
         (text.len() > maximum).then_some(maximum)
@@ -189,6 +170,7 @@ fn truncate(text: &mut Cow<'_, str>, end: usize) {
     }
 }
 
+#[cfg(test)]
 fn retained_pin_characters(draft: &str, selection: Range<usize>) -> usize {
     if draft.is_ascii() {
         draft.len() - selection.len()

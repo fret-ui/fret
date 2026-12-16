@@ -2751,3 +2751,134 @@ fn decimal_collisions_share_pointer_key_and_semantic_limits() {
         }
     }
 }
+
+#[test]
+fn locale_changes_apply_after_the_current_numeric_transaction() {
+    use fret_base::{NumberFormatOptions as F, NumberSyntax as S};
+    for (start, end, decimal) in [(S::EN_US, S::DE_DE, "."), (S::DE_DE, S::EN_US, ",")] {
+        for expression in [false, true] {
+            let mut ui = Surface::new(
+                &number_source("default_value: 20", r#"min: 0, max: 2000, unit: "kg""#),
+                &[],
+            );
+            let id = ui.runtime.control(ui.node("caliper")).unwrap();
+            assert!(
+                ui.runtime
+                    .set_number_format(&mut ui.tree, id, F::new(start))
+            );
+            ui.type_number("42");
+            for partial in [format!("1{decimal} kg"), "1e- kg".into()] {
+                ui.type_number(&partial);
+                assert!(ui.state("caliper").issue().is_none());
+                ui.key(
+                    KeyCode::Arrow(fret_core::NavDirection::Up),
+                    Modifiers::default(),
+                );
+                assert_eq!(ui.state("caliper").draft_text(), Some(partial.as_str()));
+                assert_eq!(ui.state("caliper").accepted_value(), &UiValue::I64(20));
+            }
+            let literal = format!("1{decimal}234");
+            if !expression {
+                ui.type_number(&literal);
+            }
+            assert!(ui.runtime.set_number_format(&mut ui.tree, id, F::new(end)));
+            if expression {
+                ui.type_number(&format!("{literal} kg * 2 kg"));
+            }
+            ui.key(KeyCode::Enter, Modifiers::default());
+            assert_eq!(
+                ui.state("caliper").accepted_value(),
+                &UiValue::F64(if expression { 2.468 } else { 1.234 })
+            );
+            ui.type_number(&literal);
+            ui.key(KeyCode::Enter, Modifiers::default());
+            assert_eq!(ui.state("caliper").accepted_value(), &UiValue::F64(1234.0));
+        }
+    }
+}
+
+#[test]
+fn localized_scrub_moves_have_no_warmed_allocations() {
+    use fret_base::{NumberFormatOptions as F, NumberSyntax as S};
+    for syntax in [S::DE_DE, S::FR_FR, S::AR_EG] {
+        let mut ui = Surface::new(
+            &number_source("default_value: 20", "min: 0, max: 2000, precision: 2"),
+            &[],
+        );
+        let id = ui.runtime.control(ui.node("caliper")).unwrap();
+        assert!(
+            ui.runtime
+                .set_number_format(&mut ui.tree, id, F::new(syntax).with_grouping(true))
+        );
+        let start = ui.center("knurl");
+        assert!(ui.pointer(PointerButton::Primary, start, true));
+        let mut from = start;
+        for i in 1..=10 {
+            let to = [start[0] + i as f32 * 10.0, start[1]];
+            let stats = allocation_counter::measure(|| {
+                assert!(ui.motion(from, to));
+            });
+            if i > 2 {
+                assert_eq!(stats.count_total, 0, "{syntax:?} {stats:?}");
+            }
+            from = to;
+        }
+        assert!(ui.pointer(PointerButton::Primary, from, false));
+        assert_eq!(ui.state("caliper").accepted_value(), &UiValue::F64(120.0));
+    }
+}
+
+#[test]
+fn large_origin_keeps_minimum_slider_spacing() {
+    let origin = 1e14;
+    for mode in ["push", "swap", "none"] {
+        let source = SLIDER
+            .replace("@COLLISION@", mode)
+            .replace("min: 0,", "min: 100000000000000,")
+            .replace("max: 100,", "max: 100000000000001,")
+            .replace("step: 5,", "step: 0.02,")
+            .replace("min_steps_between_values: 2", "min_steps_between_values: 1")
+            .lines()
+            .filter(|line| !line.contains("peg-c"))
+            .collect::<Vec<_>>()
+            .join(
+                "
+",
+            );
+        let mut ui = Surface::new(&source, &[("channels", values(&[origin, origin + 0.04]))]);
+        ui.focus("peg-a");
+        ui.key(KeyCode::Arrow(NavDirection::Up), Modifiers::default());
+        let numbers = ui.state("beam").displayed_value().as_list().unwrap();
+        let [UiValue::F64(a), UiValue::F64(b)] = numbers else {
+            panic!("missing thumbs")
+        };
+        assert!(b - a >= 0.02, "{mode}: {a} {b}");
+    }
+}
+
+#[test]
+fn localized_expression_allows_unit_spaces_and_locale_aliases() {
+    use fret_base::{NumberFormatOptions as F, NumberSyntax as S};
+    for (syntax, text, expected) in [
+        (S::FR_FR, "1 234,5 kg + 2 kg", 1236.5),
+        (S::FR_FR, "1 234,5 kg + 2 kg", 1236.5),
+        (S::AR_EG, "\u{61c}−١٢٫٥ kg + ٢ kg", -10.5),
+        (S::new(',', Some(' '), '0').unwrap(), "1 234,5 + 2", 1236.5),
+    ] {
+        let mut ui = Surface::new(
+            &number_source("default_value: 20", r#"min: -2000, max: 2000, unit: "kg""#),
+            &[],
+        );
+        let id = ui.runtime.control(ui.node("caliper")).unwrap();
+        assert!(
+            ui.runtime
+                .set_number_format(&mut ui.tree, id, F::new(syntax))
+        );
+        ui.type_number(text);
+        ui.key(KeyCode::Enter, Modifiers::default());
+        assert_eq!(
+            ui.state("caliper").accepted_value(),
+            &UiValue::F64(expected)
+        );
+    }
+}

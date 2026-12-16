@@ -253,7 +253,9 @@ impl UiTree {
         }
         if snapshot.nodes.iter().any(|node| {
             let sem = &node.semantics;
-            sem.labelled_by_targets().next().is_some()
+            sem.row_parent.is_some()
+                || sem.column_header_targets().next().is_some()
+                || sem.labelled_by_targets().next().is_some()
                 || sem.described_by_targets().next().is_some()
                 || sem
                     .properties

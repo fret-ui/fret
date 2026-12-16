@@ -815,7 +815,14 @@ fn tree_grid_exposes_rows_and_distinct_visible_column_labels() {
             s.properties_mut().column_count = Some(3);
         }),
     );
-    let outer = add(grid, SemanticsNode::new(R::ColumnHeader));
+    let wrapper = add(grid, SemanticsNode::new(R::Box));
+    let outer = add(
+        wrapper,
+        SemanticsNode::new(R::ColumnHeader).with(|s| {
+            s.col_span = Some(3);
+            s.row_span = Some(2);
+        }),
+    );
     let leaf = add(grid, SemanticsNode::new(R::ColumnHeader));
     let group = add(
         grid,
@@ -842,6 +849,8 @@ fn tree_grid_exposes_rows_and_distinct_visible_column_labels() {
     let mut projection = Projection::new(TreeId::ROOT);
     let initial = projection.update(&mut tree, root);
     let get = |id| node(&initial, projection.id(id));
+    assert_eq!(get(outer).column_span(), Some(3));
+    assert_eq!(get(outer).row_span(), Some(2));
     assert_eq!(get(grid).role(), Role::TreeGrid);
     assert_eq!(get(grid).row_count(), Some(100000));
     assert_eq!(get(grid).column_count(), Some(3));
@@ -861,4 +870,19 @@ fn tree_grid_exposes_rows_and_distinct_visible_column_labels() {
         [projection.id(leaf)]
     );
     assert!(!delta.nodes.iter().any(|(id, _)| *id == projection.id(row)));
+    tree.set_aria_hidden(outer, false);
+    projection.update(&mut tree, root);
+    tree.set_aria_hidden(wrapper, true);
+    assert_eq!(
+        tree.semantic_node(cell)
+            .unwrap()
+            .column_header_targets()
+            .collect::<Vec<_>>(),
+        [leaf]
+    );
+    let delta = projection.update(&mut tree, root);
+    assert_eq!(
+        node(&delta, projection.id(cell)).labelled_by(),
+        [projection.id(leaf)]
+    );
 }
