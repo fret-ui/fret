@@ -40,7 +40,9 @@ impl TextPresentation {
                     links.get(node)?.parent
                 })
                 .any(|node| semantics.get(node).is_some_and(is_secret));
-        let mask = secret.then(|| config.unwrap_or_default().mask);
+        // Static protected text uses the same bullet as authored redactions. Only
+        // editors have a configurable mask (a larger black circle by default).
+        let mask = secret.then(|| config.map_or('•', |config| config.mask));
         let single_line = config.is_some_and(|config| !config.multiline);
         Self {
             mask: mask.map(|ch| {

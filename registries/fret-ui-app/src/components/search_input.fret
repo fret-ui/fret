@@ -73,8 +73,7 @@ export component SearchInput(
                 key: "search_clear",
                 skin: FocusSkin(validates: false),
                 border: { width: 1px, color: #00000000 },
-                w: 24dp,
-                h: 24dp,
+                size: $env.pointer_coarse ? 44dp : 24dp,
                 align_x: .center,
                 align_y: .center,
                 radius: $AppTokens.radius.xs,
@@ -88,6 +87,11 @@ export component SearchInput(
                 when !.active || .readonly { display: .none }
                 @transition(prop: .bg, duration: 80ms, curve: .ease_out)
                 when .hover && !.disabled { bg: $AppTokens.surface.hover }
+                when (.hover || .pressed) && !.disabled {
+                    when $env.prefers_high_contrast || $AppTokens.border.strong == $AppTokens.text.primary {
+                        border_color: $AppTokens.text.primary
+                    }
+                }
                 when .pressed && !.disabled {
                     bg: $AppTokens.surface.pressed
                     @transition(prop: .bg, duration: 0ms, curve: .linear)

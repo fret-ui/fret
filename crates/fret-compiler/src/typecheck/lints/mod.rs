@@ -189,6 +189,24 @@ fn is_false(expression: Option<Expr>) -> bool {
         .is_some_and(|value| value.text() == "false")
 }
 
+fn relation_string(expr: Expr) -> bool {
+    match ungroup(expr) {
+        Some(Expr::Format(_)) => true,
+        Some(Expr::Ternary(condition)) => condition.operands().skip(1).any(relation_string),
+        Some(Expr::Match(choice)) => choice
+            .arms()
+            .filter_map(|arm| arm.value())
+            .any(relation_string),
+        Some(expr) => {
+            literal(&expr).is_some_and(|token| matches!(token.kind(), K::String | K::Raw))
+        }
+        None => false,
+    }
+}
+
+const RELATION_RULE: &str = "invalid_a11y_relation_ref";
+const RELATION_MESSAGE: &str = "accessibility relations require a scoped &handle reference";
+
 fn is_a11y_relation_prop(name: &str) -> bool {
     matches!(
         name,
@@ -213,7 +231,14 @@ impl crate::typecheck::Checker<'_> {
         if is_a11y_relation_prop(property)
             && crate::typecheck::types::base(ty) == crate::typecheck::TY_STRING_ID
         {
-            self.lint(site, node, "invalid_a11y_relation_ref", "accessibility relations require a scoped &handle reference, not a string expression");
+            let range = node.range();
+            if !self.diagnostics.iter().any(|d| {
+                d.code == RELATION_RULE
+                    && d.path == self.path(site.module)
+                    && d.span == Some((range.start, range.end))
+            }) {
+                self.lint(site, node, RELATION_RULE, RELATION_MESSAGE);
+            }
         }
     }
 }
@@ -969,6 +994,22 @@ impl Lints<'_, '_> {
     }
 
     fn node<'a>(&mut self, node: &'a ast::Node, mut layout: Layout<'a>) {
+        for arg in node.actuals().iter().flat_map(ast::Actuals::arguments) {
+            if key(arg.key()).as_deref().is_some_and(is_a11y_relation_prop)
+                && let Some(expr) = actual_value(&arg)
+                && relation_string(expr.clone())
+            {
+                let site = expr.syntax();
+                let range = site.range();
+                if !self.diagnostics.iter().any(|d| {
+                    d.code == RELATION_RULE
+                        && d.path == self.path
+                        && d.span == Some((range.start, range.end))
+                }) {
+                    self.emit(RELATION_RULE, site, RELATION_MESSAGE);
+                }
+            }
+        }
         let is_portal = has_directive(node, BuiltinDirective::Portal);
         if is_portal {
             layout.parent = None;

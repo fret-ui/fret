@@ -175,6 +175,7 @@ impl BaseRuntime {
                 }
             }
         }
+        collection.repair_chip_cursor(tree);
         if let Some((port, writer)) = open_port {
             // Optional two-way bindings can have a destination before their first value.
             if matches!(port, ValuePort::TwoWay { .. }) && collection.authored_open.is_none() {
@@ -537,7 +538,7 @@ impl BaseRuntime {
             .as_ref()
             .is_none_or(|old| !same_selection(old, &control.value_state.accepted))
         {
-            collection.sync_selection(&control.value_state.accepted);
+            collection.sync_selection(tree, &control.value_state.accepted);
         }
         if !collection.palette() && !collection.querying && !collection.has_active_ime(tree) {
             collection.inline_input_value = if collection.editable()

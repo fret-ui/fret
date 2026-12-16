@@ -2453,3 +2453,27 @@ fn interactive_nodes_retain_their_own_pointer_and_keyboard_feedback() {
 }
 
 mod craft;
+
+#[test]
+fn relation_strings_are_checked_once_even_in_unused_generic_bodies() {
+    for expr in [r#""bad""#, r#"f"{label}""#, r#"label == "" ? null : "bad""#] {
+        let output = check(
+            &format!(
+                r#"component Unused<T>(value: T, label: String) {{ row(labelled_by: {expr}) }}
+export component App() {{ row(described_by: "bad") }}
+"#
+            ),
+            "",
+        );
+        assert_eq!(
+            output
+                .diagnostics
+                .iter()
+                .filter(|d| d.code == "invalid_a11y_relation_ref")
+                .count(),
+            2,
+            "{:?}",
+            output.diagnostics
+        );
+    }
+}

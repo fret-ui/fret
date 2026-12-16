@@ -8,6 +8,7 @@ mod control;
 mod drag;
 pub mod edge_scroll;
 mod files;
+pub use files::FileMetadata;
 mod gamepad;
 mod gestures;
 mod hit;
@@ -1556,6 +1557,7 @@ pub type DropAllowed<'a> =
     dyn Fn(&UiTree, Option<NodeId>, NodeId, &DragPayload, DropZone) -> bool + 'a;
 
 struct InputFilters<'a, 'b> {
+    files: &'a [FileMetadata],
     drop: Option<&'a DropAllowed<'a>>,
     hit: Option<&'a HitFilter<'a>>,
     hover: HoverTracking,
@@ -1597,6 +1599,8 @@ enum HoverTracking {
 #[derive(Clone, Copy, Default)]
 #[non_exhaustive]
 pub struct DispatchOptions<'a> {
+    /// Host observations in the same order as the external file paths.
+    pub files: &'a [FileMetadata],
     /// Optional host validation of the model-level drop policy after core hit testing.
     pub drop_allowed: Option<&'a DropAllowed<'a>>,
     /// Optional additional admission filter for pointer hits.
@@ -1604,6 +1608,13 @@ pub struct DispatchOptions<'a> {
 }
 
 impl<'a> DispatchOptions<'a> {
+    /// Attaches host file observations to this dispatch only.
+    #[must_use]
+    pub fn with_file_metadata(mut self, files: &'a [FileMetadata]) -> Self {
+        self.files = files;
+        self
+    }
+
     /// Adds host validation for model-level drop destinations.
     #[must_use]
     pub fn with_drop_allowed(mut self, drop_allowed: &'a DropAllowed<'a>) -> Self {
@@ -2678,13 +2689,7 @@ impl UiTree {
             pointer.device.unwrap_or_default(),
             options.hit_filter,
         );
-        self.dispatch_input_with_context(
-            context,
-            sample,
-            options.drop_allowed,
-            pointer.collect_gestures,
-            None,
-        )
+        self.dispatch_input_with_options(context, sample, options, pointer.collect_gestures, None)
     }
 
     /// Routes an adapter-stamped press through ordinary input and gesture collection.
@@ -2699,10 +2704,10 @@ impl UiTree {
     ) -> InputResponse {
         let sample = event.into();
         let context = self.input_context(root, &sample.event, key.device, options.hit_filter);
-        self.dispatch_input_with_context(
+        self.dispatch_input_with_options(
             context,
             sample,
-            options.drop_allowed,
+            options,
             pointer.collect_gestures,
             Some(key),
         )
@@ -2716,6 +2721,28 @@ impl UiTree {
         context: InputContext<'_>,
         sample: InputSample,
         drop_allowed: Option<&DropAllowed<'_>>,
+        collect_gestures: Option<&'a mut GestureCollection<'a>>,
+        key: Option<PointerSequenceKey>,
+    ) -> InputResponse {
+        self.dispatch_input_with_options(
+            context,
+            sample,
+            DispatchOptions {
+                drop_allowed,
+                ..Default::default()
+            },
+            collect_gestures,
+            key,
+        )
+    }
+
+    /// Routes a preclassified sample using the context's hit filter and the supplied drop policies.
+    #[must_use]
+    pub fn dispatch_input_with_options<'a>(
+        &mut self,
+        context: InputContext<'_>,
+        sample: InputSample,
+        options: DispatchOptions<'_>,
         collect_gestures: Option<&'a mut GestureCollection<'a>>,
         key: Option<PointerSequenceKey>,
     ) -> InputResponse {
@@ -2739,7 +2766,8 @@ impl UiTree {
             context,
             sample.event,
             InputFilters {
-                drop: drop_allowed,
+                files: options.files,
+                drop: options.drop_allowed,
                 hit: hit_filter,
                 hover: HoverTracking::Surface,
                 pointer: PointerDispatchOptions {
@@ -2805,6 +2833,7 @@ impl UiTree {
             context,
             event,
             InputFilters {
+                files: options.files,
                 drop: options.drop_allowed,
                 hit: context.hit_filter,
                 hover,
@@ -2841,6 +2870,7 @@ impl UiTree {
                 sample,
                 Modifiers::default(),
                 DispatchOptions {
+                    files: filters.files,
                     drop_allowed: filters.drop,
                     hit_filter,
                 },
@@ -3008,11 +3038,11 @@ impl UiTree {
                 InputEvent::ExternalFileHover {
                     paths,
                     point: [x, y],
-                } => self.hover_external_files(root, [x, y], &paths, filters.hit),
+                } => self.hover_external_files(root, [x, y], &paths, filters.files, filters.hit),
                 InputEvent::ExternalFileDrop {
                     paths,
                     point: [x, y],
-                } => self.drop_external_files(root, [x, y], paths, filters.hit),
+                } => self.drop_external_files(root, [x, y], paths, filters.files, filters.hit),
                 InputEvent::ExternalFileLeave => self.leave_external_files(root),
                 InputEvent::GamepadAxis { seat, axis, value } => {
                     self.route_gamepad_axis(root, seat, axis, value)

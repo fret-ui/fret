@@ -89,3 +89,18 @@ pub fn blueprint(project: &ProjectCompilation) -> UiBlueprint {
         .unwrap()
         .unwrap_or_else(|| panic!("{:?}", project.diagnostics))
 }
+
+/// A composite Field has a value owner and exactly one native input.
+#[track_caller]
+pub fn field_editor(ui: &FretTester) -> fret_core::NodeId {
+    let inputs = parts(ui, "input").collect::<Vec<_>>();
+    assert_eq!(inputs.len(), 2);
+    let mut editors = inputs.into_iter().filter(|&id| {
+        ui.tree
+            .text_edit(id)
+            .is_some_and(|edit| edit.config().is_some())
+    });
+    let editor = editors.next().unwrap();
+    assert!(editors.next().is_none());
+    editor
+}

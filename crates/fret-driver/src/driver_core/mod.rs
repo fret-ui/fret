@@ -13,7 +13,9 @@ mod scroll;
 pub use clock::{SurfaceClock, sequential_frame_clock};
 pub use effects::redraw_after_input;
 pub use effects::{PlatformEffect, PlatformEffects};
-pub use input::{DriverInput, InputTarget, dispatch_cleanup, dispatch_input};
+pub use input::{
+    DriverInput, InputTarget, dispatch_cleanup, dispatch_input, dispatch_input_with_files,
+};
 pub use mobile::mobile_frame;
 pub use motion::MouseMotion;
 pub use motion::MouseMotionBatch;

@@ -41,6 +41,12 @@ impl Collection {
         .then_some(node)
     }
 
+    pub(super) fn repair_chip_cursor(&mut self, tree: &UiTree) {
+        if self.parts.chip_cursor.is_some() && self.active_chip(tree).is_none() {
+            self.parts.chip_cursor = None;
+        }
+    }
+
     pub(super) fn active_chip(&self, tree: &UiTree) -> Option<NodeId> {
         let (seat, key) = self.parts.chip_cursor.as_ref()?;
         if tree.focused_for_seat(*seat) != self.parts.input {

@@ -20,6 +20,7 @@ pub(super) fn states(controller: Controller, part: Option<&str>) -> &'static [&'
         (TextEdit, None) => &["invalid"],
         (Field, None | Some("input" | "error")) | (Fieldset | Form, None) => &["invalid"],
         (PinInput, Some("input")) => &["invalid"],
+        (PinInput, Some("caret")) => &["active"],
         (PinInput, Some("slot")) => &["active", "selected"],
         (DragNumber, None | Some("input" | "handle" | "decrease" | "increase")) => {
             &["dragging", "indeterminate", "invalid"]
@@ -37,8 +38,9 @@ pub(super) fn states(controller: Controller, part: Option<&str>) -> &'static [&'
         ) => &["active", "invalid"],
         (Meter, None | Some("fill" | "reading")) | (Listbox, None) => &["invalid"],
         (Select | Combobox | Autocomplete | CommandPalette, None | Some("trigger" | "content"))
-        | (Combobox | Autocomplete | CommandPalette, Some("input"))
+        | (Autocomplete | CommandPalette, Some("input"))
         | (CommandPalette, Some("results")) => &["open", "invalid"],
+        (Combobox, Some("input")) => &["open", "invalid", "active"],
         (Combobox, Some("chip")) => &["active"],
         (Listbox | Select | Combobox | Autocomplete | CommandPalette, Some("option")) => {
             &["selected", "active"]

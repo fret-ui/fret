@@ -562,7 +562,7 @@ impl BaseRuntime {
             collection.free_text = free_text
                 .filter(|text| control.value_state.accepted.as_str() == Some(text.as_str()));
         }
-        collection.sync_selection(&control.value_state.accepted);
+        collection.sync_selection(tree, &control.value_state.accepted);
         if close {
             self.close_collection(
                 tree,

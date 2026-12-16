@@ -7,13 +7,16 @@ const click_cue: AssetRef<Cue> = "cues/click.wav"
 
 export component Form(
     label: String = "",
-    show_label: Bool = false,
+    show_label: Bool = true,
     show_submit: Bool = false,
     submit_label: String = "Submit",
+    show_reset: Bool = false,
+    reset_label: String = "Reset",
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Form {
     event submit()
+    event reset()
     col(
         key: "form",
         w: 100%,
@@ -26,12 +29,27 @@ export component Form(
         a11y_label: label,
     ) as export part root: Skin<Layout, Paint> {
         on submit => emit self::submit()
+        on reset => emit self::reset()
         if show_label {
             col(display: .contents) as part label {
                 slot label
             }
         }
         slot
+        slot reset {
+            if show_reset {
+                row(
+                    w: .fit,
+                    skin: [ButtonSurfaceSkin, ButtonSizeSkin],
+                    align_x: .center,
+                    align_y: .center,
+                    a11y_label: reset_label,
+                    disabled: disabled,
+                ) as export part reset: Skin<Paint, Typography> {
+                    text(reset_label, selectable: false)
+                }
+            }
+        }
         slot submit {
             if show_submit {
                 row(

@@ -200,6 +200,9 @@ impl Collection {
         accepted: &UiValue,
         seat: SeatId,
     ) -> Option<usize> {
+        if self.active_chip(tree).is_some() {
+            return None;
+        }
         self.current_index(tree, accepted, seat)
             .filter(|&index| self.eligibility(tree, index).is_selectable())
             .or_else(|| {
@@ -426,7 +429,7 @@ impl Collection {
         selection.set_cursor(seat, cursor);
         self.selection = selection;
         self.selection_delta = delta;
-        self.sync_selection(accepted);
+        self.sync_selection(tree, accepted);
         Some((value, proposal))
     }
 }
@@ -705,7 +708,7 @@ pub(in crate::runtime) fn row_keys(value: &UiValue) -> impl Iterator<Item = RowK
 }
 
 impl Collection {
-    pub(super) fn sync_selection(&mut self, accepted: &UiValue) {
+    pub(super) fn sync_selection(&mut self, tree: &UiTree, accepted: &UiValue) {
         if self.free_text.as_deref() != accepted.as_str() {
             self.free_text = None;
         }
@@ -715,6 +718,7 @@ impl Collection {
             row_keys(accepted).filter(|_| self.free_text.is_none()),
         );
         self.selection_stamp = Some(accepted.clone());
+        self.repair_chip_cursor(tree);
     }
 
     pub(super) fn selection_writable(&self, tree: &UiTree, control: &ControlState) -> bool {

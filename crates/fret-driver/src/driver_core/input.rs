@@ -127,6 +127,15 @@ fn note_touch(touches: &mut Vec<PointerId>, event: &InputEvent, origin: InputOri
 }
 
 pub fn dispatch_input(
+    target: InputTarget<'_>,
+    input: DriverInput<'_>,
+    clipboard: impl FnOnce(Option<&str>) -> Option<String>,
+) -> InputResponse {
+    dispatch_input_with_files(target, input, &[], clipboard)
+}
+
+/// Dispatches native input with the host's current observations of any external paths.
+pub fn dispatch_input_with_files(
     InputTarget {
         tree,
         store,
@@ -140,6 +149,7 @@ pub fn dispatch_input(
         scroll,
         pointer,
     }: DriverInput<'_>,
+    files: &[fret_core::input::FileMetadata],
     clipboard: impl FnOnce(Option<&str>) -> Option<String>,
 ) -> InputResponse {
     note_touch(active_touches, event, origin);
@@ -192,7 +202,7 @@ pub fn dispatch_input(
             store,
             root,
             event.clone().with_origin(origin),
-            Default::default(),
+            fret_core::DispatchOptions::default().with_file_metadata(files),
             before,
         )
     };
@@ -200,7 +210,7 @@ pub fn dispatch_input(
         match request.intent() {
             ClipboardIntent::Paste => {
                 if let Some(text) = clipboard(None) {
-                    let _ = tree.apply_clipboard_paste(request, &text);
+                    let _ = controls.apply_clipboard_paste(tree, request, &text);
                 }
             }
             intent => {
@@ -233,6 +243,72 @@ mod tests {
     };
 
     use super::{DriverInput, InputTarget, dispatch_cleanup, dispatch_input};
+
+    #[test]
+    fn driver_pin_paste_and_undo_are_one_edit() {
+        let bundle = FretBundle::compile_single_module(
+            r#"@fret(1)
+export component Main() {
+    pin_input(length: 6, pattern: "numeric", default_value: "123456") {
+        text_input(key: "editor", w: 160px, h: 32px) as export part input
+    }
+}"#,
+        )
+        .unwrap();
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let mut controls = BaseRuntime::default();
+        let mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default()
+                    .with_tags(CONTROL_TAGS)
+                    .with(|options| options.capture_properties = true),
+            )
+            .unwrap();
+        controls
+            .attach_bundle(&mut tree, &mut store, &mount)
+            .unwrap();
+        tree.layout(LayoutPass::new(ViewportMetrics::new([320.0, 240.0])));
+        controls.sync_layout(&mut tree);
+        let editor = mount
+            .live_nodes()
+            .find(|&id| tree.key(id) == Some("editor"))
+            .unwrap();
+        assert!(tree.set_focus_in(mount.root(), editor));
+        assert!(tree.set_text_selection_utf16(editor, [2, 4]));
+        let mut active_touches = Vec::new();
+        for (letter, expected) in [("v", "987654"), ("z", "123456")] {
+            let stroke = fret_core::KeyStroke::logical(
+                fret_core::KeyCode::Character(letter.into()),
+                tree.shortcut_platform().primary_modifiers(),
+            );
+            let event = InputEvent::KeyDown {
+                stroke,
+                repeat: false,
+            };
+            let response = dispatch_input(
+                InputTarget {
+                    tree: &mut tree,
+                    store: &mut store,
+                    controls: &mut controls,
+                    root: mount.root(),
+                    active_touches: &mut active_touches,
+                },
+                DriverInput {
+                    event: &event,
+                    origin: InputOrigin::Real,
+                    scroll: None,
+                    pointer: (None, None),
+                },
+                |_| Some("９８-７６５４".into()),
+            );
+            assert!(response.consumed);
+            assert_eq!(tree.text_edit(editor).unwrap().draft(), expected);
+        }
+    }
 
     #[test]
     fn dispatch_input_forwards_pointer_sequence_credentials_to_staged_capture() {

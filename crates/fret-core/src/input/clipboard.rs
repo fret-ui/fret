@@ -122,6 +122,28 @@ impl UiTree {
             })
     }
 
+    /// Applies an editor-specific replacement after validating the original selection and seat.
+    #[must_use]
+    pub fn apply_clipboard_paste_in_range(
+        &mut self,
+        request: ClipboardRequest,
+        range: crate::Utf16Range,
+        text: &str,
+    ) -> bool {
+        let root = request.input.surface.node;
+        request.intent == ClipboardIntent::Paste
+            && self.clipboard_request_is_current(request, Interaction::Edit)
+            && self.with_input_origin(root, request.input.seat.seat, |tree| {
+                tree.replace_text_in_range_utf16(
+                    root,
+                    request.target(),
+                    range,
+                    text,
+                    ChangeSource::Keyboard,
+                )
+            })
+    }
+
     /// Pastes clipboard text into the same focused editor and selection that requested it.
     #[must_use]
     pub fn apply_clipboard_paste(&mut self, request: ClipboardRequest, text: &str) -> bool {

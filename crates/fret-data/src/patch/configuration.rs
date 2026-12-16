@@ -19,6 +19,7 @@ struct FilePolicy {
     accept: SmolStr,
     multiple: bool,
     max_files: Option<SmolStr>,
+    max_file_size: Option<SmolStr>,
 }
 
 impl DragConfig {
@@ -68,6 +69,10 @@ impl DragConfig {
                 files = Some(FilePolicy {
                     accept: policy.get("accept")?.as_str()?.into(),
                     multiple: policy.get("multiple")?.as_bool()?,
+                    max_file_size: policy
+                        .get("max_file_size")
+                        .and_then(UiValue::as_i64)
+                        .map(|n| smol_str::format_smolstr!("{}", n.max(0))),
                     max_files: policy
                         .get("max_files")
                         .and_then(UiValue::as_i64)
@@ -146,6 +151,12 @@ impl DragConfig {
                 channel,
                 "data-multiple",
                 files.map(|rules| if rules.multiple { "true" } else { "false" }),
+            );
+            tree.set_state_attr(
+                id,
+                channel,
+                "data-max-file-size",
+                files.and_then(|rules| rules.max_file_size.as_deref()),
             );
             tree.set_state_attr(
                 id,

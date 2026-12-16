@@ -9,6 +9,8 @@ mod geometry;
 mod gestures;
 mod history;
 mod ime;
+mod pin;
+pub use pin::PinPattern;
 mod reveal;
 mod rich;
 mod semantics;

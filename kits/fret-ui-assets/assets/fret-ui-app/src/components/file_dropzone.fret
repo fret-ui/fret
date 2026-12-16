@@ -13,6 +13,7 @@ export component FileDropzone(
     accept: String = "",
     multiple: Bool = true,
     max_files: Int? = null,
+    max_file_size: Int? = null,
     disabled: Bool = false,
     invalid: Bool = false,
     error: String = "",
@@ -23,7 +24,8 @@ export component FileDropzone(
     event browse()
     event drop()
     let contrast = $env.prefers_high_contrast || $AppTokens.border.strong == $AppTokens.text.primary
-    col(w: 100%, skin: AppTextSkin, ...root, disabled: disabled) as export part root: Skin<Paint> {
+    col(w: 100%, gap: $AppTokens.space.xs, skin: AppTextSkin, ...root, disabled: disabled)
+        as export part root: Skin<Paint> {
         button &target(
             key: "file_dropzone",
             w: 100%,
@@ -39,6 +41,7 @@ export component FileDropzone(
                 accept: accept,
                 multiple: multiple,
                 max_files: max_files,
+                max_file_size: max_file_size,
             },
             aria_invalid: invalid || error != "",
             a11y_label: show_browse ? browse_label : label,

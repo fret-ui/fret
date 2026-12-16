@@ -18,10 +18,7 @@ use fret_data::{
     patch::{CompiledModule, CustomTagSpec, EnvironmentScope, MountOptions},
 };
 use fret_render::{Color, Rect};
-use fret_test::{
-    Finder, FretTester,
-    golden::{CpuGoldenRenderer, RgbaImage},
-};
+use fret_test::{Finder, FretTester, golden::RgbaImage};
 use fret_tooling::oracle::{
     LayoutInput, LayoutIssue, LayoutIssueKind, LayoutPolicy, OracleVerdict, TextContrastInput,
     TextContrastPaint, inspect_layout_in_viewport, inspect_text_contrast,
@@ -503,7 +500,17 @@ pub fn save_fixture_capture(image: &RgbaImage, name: &str) {
 pub fn capture_fixture(ui: &mut FretTester, name: &str) {
     if let Some(path) = capture_path(name) {
         ui.pump(Duration::ZERO).unwrap();
-        let image = CpuGoldenRenderer::default().capture(ui).unwrap().image;
+        #[cfg(feature = "registry-goldens")]
+        let image = fret_test::golden::GoldenRenderer::new()
+            .unwrap()
+            .capture(ui, ui.viewport().size.map(|n| n as u32))
+            .unwrap()
+            .image;
+        #[cfg(not(feature = "registry-goldens"))]
+        let image = fret_test::golden::CpuGoldenRenderer::default()
+            .capture(ui)
+            .unwrap()
+            .image;
         save_capture(&image, &path);
     }
 }

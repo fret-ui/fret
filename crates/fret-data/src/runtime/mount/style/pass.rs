@@ -412,20 +412,44 @@ impl MountedBundle {
         self.presentation_sites = super::super::presentation_reload::Sites::build(self);
     }
 
-    fn sync_visual_links(&self, tree: &mut UiTree) {
-        for node in &self.nodes {
+    fn sync_visual_links(&mut self, tree: &mut UiTree) {
+        // Resolve a single nested editor at structural binding time. A group keeps its
+        // own focus-within state and only borrows the editor's visual field flags.
+        let instances = &self.instances;
+        for node in &mut self.nodes {
             if tree.kind(node.node).is_none() {
                 continue;
             }
             let mut target = None;
             let mut mask = 0u16;
-            for source in &node.visual_sources {
-                let Some(id) = self
-                    .scoped_handle(source.instance, source.target)
-                    .filter(|&id| id != node.node && tree.kind(id).is_some())
-                else {
+            for source in &mut node.visual_sources {
+                source.editor = None;
+                let Some(id) = std::iter::successors(instances.get(source.instance), |frame| {
+                    instances.get(frame.lexical_parent?)
+                })
+                .find_map(|frame| frame.handles.get(&source.target).map(|&(_, node)| node))
+                .filter(|&id| id != node.node && tree.kind(id).is_some()) else {
                     continue;
                 };
+                if source.mask & super::EDITOR_STATES == super::EDITOR_STATES
+                    && tree.text_edit(id).is_none()
+                {
+                    let mut pending =
+                        smallvec::SmallVec::<[NodeId; 8]>::from_slice(tree.children(id));
+                    while let Some(child) = pending.pop() {
+                        if tree
+                            .text_edit(child)
+                            .is_some_and(|edit| edit.config().is_some())
+                        {
+                            if source.editor.replace(child).is_some() {
+                                source.editor = None;
+                                break;
+                            }
+                        } else {
+                            pending.extend_from_slice(tree.children(child));
+                        }
+                    }
+                }
                 match target {
                     None => {
                         target = Some(id);
@@ -621,9 +645,21 @@ impl MountedBundle {
                 if tree.authored_layout_direction(node.node) != previous_direction {
                     dirty.direction_changed(tree, node.node);
                 }
-                dirty.spacer_parent_changed(tree, node.node);
+                let updated = node.node;
+                dirty.spacer_parent_changed(tree, updated);
                 dirty.collect_pseudo(self, tree);
                 dirty.update_values(self, store, tree);
+                for reader in dirty.take_editor_readers(updated, index) {
+                    self.refresh_one_node(
+                        reader,
+                        tree,
+                        store,
+                        (usage, computed, &mut reads),
+                        refresh,
+                    )?;
+                    self.last_flush_nodes += 1;
+                    dirty.mark_effects(&self.nodes[reader], reader);
+                }
             }
         }
         for layer in self.mods.iter_mut().filter(|layer| layer.active) {

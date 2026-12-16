@@ -1730,7 +1730,9 @@ impl Accessibility {
                     }
                 } else {
                     let range = tree.selected_range_utf16(id)?;
-                    let replacement = text::pin_replacement(tree, id, &value);
+                    let (replacement, selection) = text::pin_replacement(tree, id, &value);
+                    let range = selection
+                        .map_or(range, |[start, end]| fret_core::Utf16Range::new(start, end));
                     if !value.is_empty() && replacement.is_empty() {
                         return Some(ActionResult::Handled);
                     }

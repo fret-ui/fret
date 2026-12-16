@@ -77,6 +77,7 @@ const STATUS: &[&str] = &[
     "data-loading",
     "data-composing",
     "data-open",
+    "data-active",
 ];
 const ROW_STATUS: &[&str] = &[
     "data-state",

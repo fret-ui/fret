@@ -497,6 +497,8 @@ fn pseudo_bits(tree: &UiTree, id: NodeId, state: PseudoState) -> u16 {
     mask
 }
 
+const EDITOR_STATES: u16 = (1 << 4) | (1 << 5) | (1 << 14);
+
 fn visual_source_bits(tree: &UiTree, id: NodeId, state: PseudoState) -> u16 {
     let mut mask = pseudo_bits(tree, id, state);
     if state.contains(PseudoState::FOCUS_WITHIN) {
@@ -575,6 +577,9 @@ fn projected_pseudo_from(
                 tree.pseudo_state(target)
             };
             let mut bits = visual_source_bits(tree, target, state | force(target));
+            if let Some(editor) = source.editor {
+                bits |= pseudo_bits_for_node(tree, editor, force(editor)) & EDITOR_STATES;
+            }
             if target == node.node {
                 match direction_override {
                     LayoutDirection::Rtl => bits |= 1 << 6,
@@ -633,6 +638,7 @@ fn pseudo_mask(state: PseudoState) -> u16 {
 pub(super) struct VisualSource {
     pub(super) instance: usize,
     pub(super) target: u64,
+    pub(super) editor: Option<NodeId>,
     pub(super) mask: u16,
 }
 
@@ -681,6 +687,7 @@ pub(super) fn visual_sources(bundle: &FretBundle, props: &[super::Property]) -> 
             sources.push(VisualSource {
                 instance: prop.instance,
                 target: value,
+                editor: None,
                 mask: 0,
             });
             directive = prop.directive;

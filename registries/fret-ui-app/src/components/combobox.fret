@@ -154,6 +154,55 @@ export component TagInput(
     local_filter: Bool = true,
     close_on_select: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Field {
+    event dismiss()
+    event create(String)
+    col(w: 100%, ...root, disabled: disabled, required: required, error: error, a11y_label: label) {
+        TagEditor(
+            items: items,
+            value <=>? value,
+            label: label,
+            description: description,
+            error: error,
+            placeholder: placeholder,
+            empty_label: empty_label,
+            results_height: results_height,
+            open <=>? open,
+            disabled: disabled,
+            required: required,
+            loading: loading,
+            local_filter: local_filter,
+            close_on_select: close_on_select,
+        ) as part input = host {
+            on dismiss => emit self::dismiss()
+            on create(query) => emit self::create(query)
+            export part frame = frame
+            export part chip = chip
+            export part chip_remove = chip_remove
+            export part input = input
+            export part content = content
+            export part option = option
+            export part option_label = option_label
+            export part empty = empty
+        }
+    }
+}
+
+component TagEditor(
+    items: List<ChoiceItem>,
+    inout value: List<RowKey> = [],
+    label: String = "Tags",
+    description: String = "",
+    error: String = "",
+    placeholder: String = "Find tags",
+    empty_label: String = "No matching tags",
+    results_height: Length? = null,
+    inout open: Bool? = null,
+    disabled: Bool = false,
+    required: Bool = false,
+    loading: Bool = false,
+    local_filter: Bool = true,
+    close_on_select: Bool = false,
 ) wraps headless::Combobox {
     event dismiss()
     event create(String)
@@ -163,7 +212,6 @@ export component TagInput(
         gap: $AppTokens.space.xs,
         skin: AppTextSkin,
         text_style: $AppTokens.font.body,
-        ...root,
         multiple: true,
         loading: loading,
         local_filter: local_filter,
@@ -174,7 +222,9 @@ export component TagInput(
         disabled: disabled,
         aria_invalid: error != "",
         a11y_label: label,
-    ) @portal_host(space: .local, clip: .surface, modal: .surface) {
+    )
+        as export part host: Skin<Paint>
+        @portal_host(space: .local, clip: .surface, modal: .surface) {
         on create(query) => emit self::create(query)
         if label != "" {
             text &tag_label(label, font_weight: 500, overflow_wrap: .anywhere, selectable: false)
@@ -190,7 +240,7 @@ export component TagInput(
             focus_mode: .click,
             forward_focus: &input,
             w: 100%,
-            gap: $AppTokens.space.xs,
+            gap: $AppTokens.space.sm,
             skin: FieldSkin(invalid: error != "", high_contrast: $env.prefers_high_contrast),
             h: clamp($AppDensityTokens.control.height, .fit, .unbounded),
             aria_invalid: error != "",
@@ -248,7 +298,9 @@ export component TagInput(
                 labelled_by: label != "" ? &tag_label : null,
                 described_by: description != "" ? &tag_hint : null,
                 aria_errormessage: error != "" ? &tag_error : null,
-            ) as export part input: Skin<Paint, Typography>
+            ) as export part input: Skin<Paint, Typography> {
+                when .active { caret_color: #00000000 }
+            }
         }
         if description != "" {
             text &tag_hint(

@@ -90,6 +90,7 @@ pub(in crate::browser) fn attributes<E>(
     });
     let role_name = match role {
         None | Some(Role::Auto | Role::Box | Role::Custom | Role::Text) => None,
+        Some(Role::SearchBox) => Some("searchbox"),
         Some(role) => Role::AUTHORED_NAMES
             .iter()
             .copied()
@@ -248,6 +249,10 @@ pub(in crate::browser) fn attributes<E>(
         ("aria-disabled", flag(Flags::DISABLED)),
         ("aria-readonly", flag(Flags::READ_ONLY)),
         ("aria-invalid", flag(Flags::INVALID)),
+        (
+            "aria-errormessage",
+            properties.and_then(|p| target(p.error_message?)),
+        ),
         ("aria-selected", flag(Flags::SELECTED)),
         (
             "aria-required",
@@ -335,6 +340,31 @@ mod tests {
         fn get(&self, name: &str) -> Option<&str> {
             self.0.get(name).map(String::as_str)
         }
+    }
+
+    #[test]
+    fn searchbox_error_follows_live_dom_ids_and_is_removed_on_clear() {
+        let mut tree = UiTree::new();
+        let error = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let mut dom = Attributes::default();
+        let mut search = SemanticsNode::new(Role::SearchBox);
+        dom.apply(Some(&search), &HashMap::new());
+        assert_eq!(dom.get("role"), Some("searchbox"));
+        assert_eq!(dom.get("aria-errormessage"), None);
+        for id in ["error-1", "error-2"] {
+            let ids = HashMap::from([(error, id.to_owned())]);
+            search.properties_mut().error_message = Some(error);
+            dom.apply(Some(&search), &ids);
+            assert_eq!(dom.get("aria-errormessage"), Some(id));
+            dom.apply(Some(&search), &HashMap::new());
+            assert_eq!(dom.get("aria-errormessage"), None);
+            dom.apply(Some(&search), &ids);
+            search.properties = None;
+            dom.apply(Some(&search), &ids);
+            assert_eq!(dom.get("aria-errormessage"), None);
+        }
+        dom.apply(None, &HashMap::new());
+        assert_eq!(dom.get("role"), None);
     }
 
     #[test]

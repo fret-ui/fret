@@ -348,7 +348,20 @@ pub(super) fn dispatch_surface_input(
     let inspector = (origin != InputOrigin::TouchEmulated)
         .then(|| ui.capture_inspector_input(event))
         .flatten();
-    let response = crate::driver_core::dispatch_input(
+    use fret_core::input::FileMetadata;
+    let files: Vec<_> = match event {
+        InputEvent::ExternalFileHover { paths, .. }
+        | InputEvent::ExternalFileDrop { paths, .. } => paths
+            .iter()
+            .map(|path| match std::fs::metadata(path) {
+                Ok(info) if info.is_file() => FileMetadata::Regular(info.len()),
+                Ok(_) => FileMetadata::NonFile,
+                Err(_) => FileMetadata::Unknown,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let response = crate::driver_core::dispatch_input_with_files(
         crate::driver_core::InputTarget {
             tree: &mut ui.tree,
             store: &mut ui.store,
@@ -362,6 +375,7 @@ pub(super) fn dispatch_surface_input(
             scroll,
             pointer,
         },
+        &files,
         clipboard,
     );
     #[cfg(feature = "devtools")]

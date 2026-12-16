@@ -455,26 +455,41 @@ impl BaseRuntime {
                 .is_some_and(|(id, target)| {
                     self.collection(id).is_some_and(|collection| {
                         collection.editor_owner(&self.controls[id]) == Some(target)
-                            && (collection.open.presented
-                                && (collection
-                                    .pending_focus_index_for_seat(input.tree, input.seat)
-                                    .is_some()
-                                    || collection
-                                        .activation_index(
-                                            input.tree,
-                                            self.controls[id].accepted_value(),
-                                            input.seat,
-                                        )
+                            && (collection.active_chip(input.tree).is_some()
+                                || collection.open.presented
+                                    && (collection
+                                        .pending_focus_index_for_seat(input.tree, input.seat)
                                         .is_some()
-                                        && (collection.kind == ControlKind::Autocomplete
-                                            && collection.explicit_highlight
-                                            || collection.kind == ControlKind::Combobox))
+                                        || collection
+                                            .activation_index(
+                                                input.tree,
+                                                self.controls[id].accepted_value(),
+                                                input.seat,
+                                            )
+                                            .is_some()
+                                            && (collection.kind == ControlKind::Autocomplete
+                                                && collection.explicit_highlight
+                                                || collection.kind == ControlKind::Combobox))
                                 || collection.multi_combobox()
                                     && !collection.loading
                                     && !collection.filter_query.is_empty()
                                     && self.control_action_route(id, target, CREATE).is_some())
                     })
                 })
+    }
+
+    fn project_chip_navigation(&self, tree: &mut UiTree, id: ControlId) {
+        if let (Some(projector), Some(collection)) = (&self.projector, self.collection(id)) {
+            collection.project_chip_navigation(projector, tree, &self.controls[id]);
+        }
+    }
+
+    fn clear_chip_cursor(&mut self, tree: &mut UiTree, id: ControlId) {
+        if let Some(collection) = self.collection_mut(id)
+            && collection.parts.chip_cursor.take().is_some()
+        {
+            self.project_chip_navigation(tree, id);
+        }
     }
 
     // The input remains the sole tab stop. Publish the roving chip through its active descendant.
@@ -503,19 +518,26 @@ impl BaseRuntime {
             } if stroke.modifiers.without_locks() == Modifiers::default() => Some(&stroke.key),
             _ => None,
         };
-        let at_start = input
-            .tree
-            .text_edit(target)
-            .is_some_and(|edit| edit.selection() == (0..0));
+        let at_start = input.before == Some(target) && input.editor_at_start;
+        if active.is_some() && matches!(key, Some(KeyCode::Enter | KeyCode::NumpadEnter)) {
+            return true;
+        }
         let backspace = matches!(key, Some(KeyCode::Backspace))
             && collection.inline_input_value.is_empty()
             && at_start;
         let remove = backspace
             || active.is_some() && matches!(key, Some(KeyCode::Backspace | KeyCode::Delete));
-        let left = matches!(key, Some(KeyCode::Arrow(NavDirection::Left))) && at_start;
-        let right = active.is_some() && matches!(key, Some(KeyCode::Arrow(NavDirection::Right)));
-        if !(left || right || remove) {
-            if collection.parts.chip_cursor.is_some()
+        let flow = input.tree.parent(target).unwrap_or(target);
+        let (previous, next) = if input.tree.resolved_layout_direction(flow).is_rtl() {
+            (NavDirection::Right, NavDirection::Left)
+        } else {
+            (NavDirection::Left, NavDirection::Right)
+        };
+        let backward = matches!(key, Some(KeyCode::Arrow(dir)) if *dir == previous)
+            && (active.is_some() || at_start);
+        let forward = active.is_some() && matches!(key, Some(KeyCode::Arrow(dir)) if *dir == next);
+        if !(backward || forward || remove) {
+            if active.is_some()
                 && matches!(
                     input.event,
                     InputEvent::KeyDown { .. }
@@ -523,11 +545,7 @@ impl BaseRuntime {
                         | InputEvent::PointerDown { .. }
                 )
             {
-                self.collection_mut(id)
-                    .expect("collection exists")
-                    .parts
-                    .chip_cursor = None;
-                self.project(input.tree, id);
+                self.clear_chip_cursor(input.tree, id);
             }
             return false;
         }
@@ -544,7 +562,7 @@ impl BaseRuntime {
         let next = if let Some(current) = active {
             if remove {
                 Some(current.clone())
-            } else if right {
+            } else if forward {
                 mounted.find(|key| key == current);
                 mounted.next()
             } else {
@@ -582,7 +600,7 @@ impl BaseRuntime {
             .expect("collection exists")
             .parts
             .chip_cursor = next.map(|key| (seat, key));
-        self.project(input.tree, id);
+        self.project_chip_navigation(input.tree, id);
         true
     }
 
@@ -615,11 +633,7 @@ impl BaseRuntime {
             let control = &self.controls[id];
             let focused = input.tree.focused_for_seat(seat);
             if collection.parts.chip_cursor.is_some() && focused != collection.parts.input {
-                self.collection_mut(id)
-                    .expect("collection exists")
-                    .parts
-                    .chip_cursor = None;
-                self.project(input.tree, id);
+                self.clear_chip_cursor(input.tree, id);
             } else if !collection.popup() {
                 let entered = focused.is_some_and(|node| within(input.tree, node, control.root));
                 if entered && collection.focus_seat.is_none() {
@@ -790,7 +804,9 @@ impl BaseRuntime {
                 && matches!(input.event, InputEvent::TextCommit(_))
                 && input.tree.marked_range_utf16(target).is_none()
             {
-                return self.update_collection_query(input, id, target);
+                let changed = self.update_collection_query(input, id, target);
+                self.clear_chip_cursor(input.tree, id);
+                return changed;
             }
             if editable {
                 if matches!(input.key(), Some(KeyCode::Escape))
@@ -799,6 +815,7 @@ impl BaseRuntime {
                     self.sync_collection_editor_text(input.tree, id, target);
                 } else {
                     self.read_collection_editor(input.tree, id, target, QueryUpdate::Preedit);
+                    self.clear_chip_cursor(input.tree, id);
                 }
             }
             return false;
@@ -812,9 +829,7 @@ impl BaseRuntime {
         {
             return false;
         }
-        if editable && collection.multi_combobox() && self.route_chip_key(input, id, target) {
-            return true;
-        }
+        let multi = collection.multi_combobox();
         if editable
             && matches!(
                 input.event,
@@ -822,6 +837,9 @@ impl BaseRuntime {
             )
         {
             self.update_collection_query(input, id, target);
+        }
+        if editable && multi && self.route_chip_key(input, id, target) {
+            return true;
         }
         if matches!(
             input.event,
@@ -1089,7 +1107,7 @@ impl BaseRuntime {
                 };
                 collection.selection = selection;
                 collection.selection_delta = delta;
-                collection.sync_selection(&control.value_state.accepted);
+                collection.sync_selection(input.tree, &control.value_state.accepted);
                 return self
                     .submit_collection_value(
                         input.tree,

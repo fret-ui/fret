@@ -1153,6 +1153,11 @@ impl UiTree {
     }
 
     accessors! {
+        /// Returns only the live, immediate write channel of a protected editor.
+        pub fn secret_change_path(&self, id: NodeId) -> Option<crate::PathId> = {
+            let binding = self.write_binding(id, "value")?;
+            (self.secret_text(id) && binding.commit == CommitPolicy::Change && !self.text_commit_is_ime(id)).then_some(binding.path)
+        };
         /// Reports whether the editor has active marked text or a pending IME-owned commit range.
         pub fn text_commit_is_ime(&self, id: NodeId) -> bool = self.active_text_edit(id)
             .is_some_and(|edit| edit.marked_range().is_some() || edit.pending_ime_range().is_some());

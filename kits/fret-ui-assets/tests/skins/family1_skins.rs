@@ -39,7 +39,7 @@ action save() = "save"
 
 export component Main() {
     col(w: 350px, h: 380px, gap: 10px) @theme(apply: studio_dark) {
-        Form(show_label: true, show_submit: true) {
+        Form(show_submit: true) {
             on submit => emit save()
             fill label {
                 text &heading("Project settings", key: "heading")

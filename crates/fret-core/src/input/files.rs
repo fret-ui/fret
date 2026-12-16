@@ -9,6 +9,17 @@ use crate::{
 use super::hover::FilteredHoverTarget;
 use super::{DragKindId, HitFilter, InputResponse, UiAction};
 
+/// Optional host observation for one external path. The runtime never opens files.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FileMetadata {
+    /// The platform did not provide metadata.
+    Unknown,
+    /// A regular file with the given size in bytes.
+    Regular(u64),
+    /// A directory or other non-regular entry.
+    NonFile,
+}
+
 #[derive(Clone)]
 pub(super) struct FileHover {
     pub(super) root: NodeId,
@@ -16,6 +27,7 @@ pub(super) struct FileHover {
     target: Option<NodeId>,
     filtered: bool,
     paths: std::sync::Arc<[PathBuf]>,
+    metadata: std::sync::Arc<[FileMetadata]>,
     rejected: bool,
 }
 
@@ -43,6 +55,7 @@ impl UiTree {
         root: NodeId,
         point: [f32; 2],
         paths: &[PathBuf],
+        metadata: &[FileMetadata],
         filter: Option<&HitFilter<'_>>,
     ) -> InputResponse {
         if paths.is_empty() || self.kind(root).is_none() || !point.into_iter().all(f32::is_finite) {
@@ -58,8 +71,20 @@ impl UiTree {
                 .input
                 .file_hover
                 .as_ref()
-                .filter(|over| over.paths.as_ref() == paths)
+                .filter(|over| {
+                    // Path equality ignores trailing separators, which affect file eligibility.
+                    over.paths
+                        .iter()
+                        .map(|path| path.as_os_str())
+                        .eq(paths.iter().map(|path| path.as_os_str()))
+                })
                 .map_or_else(|| paths.into(), |over| over.paths.clone()),
+            metadata: self
+                .input
+                .file_hover
+                .as_ref()
+                .filter(|over| over.metadata.as_ref() == metadata)
+                .map_or_else(|| metadata.into(), |over| over.metadata.clone()),
             rejected: false,
         }));
         InputResponse::routed(target, false)
@@ -70,6 +95,7 @@ impl UiTree {
         root: NodeId,
         point: [f32; 2],
         paths: Vec<PathBuf>,
+        metadata: &[FileMetadata],
         filter: Option<&HitFilter<'_>>,
     ) -> InputResponse {
         self.leave_external_files(root);
@@ -77,7 +103,7 @@ impl UiTree {
             .then(|| self.file_target(root, point, filter))
             .flatten();
         if let Some(target) = target {
-            if !self.accepts_files(target, &paths) {
+            if !self.accepts_files(target, &paths, metadata) {
                 self.announce(root, "File drop rejected", LiveRegion::Polite);
                 return InputResponse::routed(None, false);
             }
@@ -183,6 +209,14 @@ impl UiTree {
         }
     }
 
+    /// Probes the current receiver without updating hover, emitting actions or announcing a drop.
+    pub fn external_file_target(&self, root: NodeId, point: [f32; 2]) -> Option<NodeId> {
+        if self.kind(root).is_none() || !point.into_iter().all(f32::is_finite) {
+            return None;
+        }
+        self.file_target(root, point, None)
+    }
+
     fn file_target(
         &self,
         root: NodeId,
@@ -199,7 +233,7 @@ impl UiTree {
         .map(|(target, _)| target)
     }
 
-    fn accepts_files(&self, target: NodeId, paths: &[PathBuf]) -> bool {
+    fn accepts_files(&self, target: NodeId, paths: &[PathBuf], metadata: &[FileMetadata]) -> bool {
         if paths.len() > 1 && self.state_attr(target, "data-multiple") == Some("false")
             || self
                 .state_attr(target, "data-max-files")
@@ -208,15 +242,47 @@ impl UiTree {
         {
             return false;
         }
-        let Some(accept) = self
+        let max_size = self
+            .state_attr(target, "data-max-file-size")
+            .and_then(|s| s.parse::<u64>().ok());
+        let accept = self
             .state_attr(target, "data-accept")
-            .filter(|value| !value.trim().is_empty())
-        else {
-            return true;
-        };
-        paths.iter().all(|path| {
-            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            .filter(|s| !s.trim().is_empty());
+        if !metadata.is_empty() && metadata.len() != paths.len() {
+            return false;
+        }
+        paths.iter().enumerate().all(|(index, path)| {
+            match metadata
+                .get(index)
+                .copied()
+                .unwrap_or(FileMetadata::Unknown)
+            {
+                FileMetadata::NonFile => return false,
+                FileMetadata::Unknown if max_size.is_some() => return false,
+                FileMetadata::Regular(size) if max_size.is_some_and(|max| size > max) => {
+                    return false;
+                }
+                _ => {}
+            }
+            let Some(name) = path.file_name() else {
                 return false;
+            };
+            let raw = path.as_os_str().as_encoded_bytes();
+            if !raw.ends_with(name.as_encoded_bytes()) || raw.ends_with(b"\\") {
+                return false;
+            }
+            let Some(name) = name.to_str() else {
+                return accept.is_none();
+            };
+            if name.trim().is_empty()
+                || name
+                    .rsplit_once('.')
+                    .is_some_and(|(stem, _)| stem.trim_matches('.').trim().is_empty())
+            {
+                return false;
+            }
+            let Some(accept) = accept else {
+                return true;
             };
             accept.split(',').map(str::trim).any(|rule| {
                 let extension = rule
@@ -224,7 +290,7 @@ impl UiTree {
                     .unwrap_or(rule)
                     .trim_start_matches('.');
                 !extension.is_empty()
-                    && name.len() > extension.len()
+                    && name.len() > extension.len() + 1
                     && name
                         .get(name.len() - extension.len() - 1..)
                         .and_then(|suffix| suffix.strip_prefix('.'))
@@ -237,7 +303,7 @@ impl UiTree {
         if let Some(over) = &mut hover {
             over.rejected = over
                 .target
-                .is_some_and(|node| !self.accepts_files(node, &over.paths));
+                .is_some_and(|node| !self.accepts_files(node, &over.paths, &over.metadata));
         }
         let old = std::mem::replace(&mut self.input.file_hover, hover);
         let status = |over: &FileHover| Some((over.target?, over.rejected, over.root));
