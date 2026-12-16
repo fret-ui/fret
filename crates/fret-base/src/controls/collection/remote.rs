@@ -1,0 +1,285 @@
+use std::hash::{Hash, Hasher};
+
+use super::*;
+
+/// A settled collection update. The host can supply localized messages without
+/// exposing the query or any item text to its formatter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CollectionAnnouncement {
+    /// Number of matching candidates, excluding selected-tag metadata.
+    #[non_exhaustive]
+    ResultsAvailable {
+        /// Full count, including options outside the mounted window.
+        count: usize,
+    },
+    /// The host failed to load the current page.
+    LoadFailed,
+}
+
+impl Default for CollectionAnnouncement {
+    fn default() -> Self {
+        Self::ResultsAvailable { count: 0 }
+    }
+}
+
+type Format = dyn Fn(CollectionAnnouncement) -> String + Send + Sync;
+
+#[derive(Default)]
+pub(crate) struct AnnouncementFormatter(Option<Box<Format>>);
+
+impl std::fmt::Debug for AnnouncementFormatter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AnnouncementFormatter")
+            .field("custom", &self.0.is_some())
+            .finish()
+    }
+}
+
+impl AnnouncementFormatter {
+    fn format(&self, message: CollectionAnnouncement) -> String {
+        if let Some(format) = &self.0 {
+            return format(message);
+        }
+        match message {
+            CollectionAnnouncement::ResultsAvailable { count: 1 } => {
+                "1 result available".to_owned()
+            }
+            CollectionAnnouncement::ResultsAvailable { count } => {
+                format!("{count} results available")
+            }
+            CollectionAnnouncement::LoadFailed => "Failed to load results".to_owned(),
+        }
+    }
+}
+
+impl BaseRuntime {
+    /// Installs the formatter used by this runtime's editable collections.
+    pub fn set_announcement_formatter(
+        &mut self,
+        format: impl Fn(CollectionAnnouncement) -> String + Send + Sync + 'static,
+    ) {
+        self.floating.announcements.0 = Some(Box::new(format));
+    }
+
+    /// Restores the built-in English messages.
+    pub fn clear_announcement_formatter(&mut self) {
+        self.floating.announcements.0 = None;
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct RemoteResults {
+    pub(super) revision: Option<u64>,
+    pub(super) versioned: bool,
+    pub(super) stale_delivery: bool,
+    pub(super) loading: bool,
+    pub(super) error: bool,
+    rejected_future: Option<(u64, Vec<RowKey>)>,
+    pub(super) last_settled_highlight_key: Option<RowKey>,
+    pub(super) ordered_keys: Option<u64>,
+    last_settled: Option<SettledResults>,
+    pub(super) failure: Option<SmolStr>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct SettledResults {
+    revision: u64,
+    count: usize,
+    ordered_keys: u64,
+}
+
+impl RemoteResults {
+    pub(super) fn configure(
+        &mut self,
+        props: TypedProps<impl Fn(&str) -> UiValue>,
+        query: u64,
+        declarative: bool,
+        page_keys: impl FnOnce() -> Vec<RowKey>,
+    ) {
+        if declarative {
+            self.versioned = true;
+            let revision = props.u64("results-revision");
+            // Re-evaluating an unrelated binding is not a new delivery. Only a
+            // different token or a new keyed page can replace an early response.
+            if let Some(token) = revision.filter(|&r| r > query) {
+                self.rejected_future = Some((token, page_keys()));
+                self.stale_delivery = true;
+                return;
+            }
+            self.stale_delivery = revision != Some(query)
+                || self
+                    .rejected_future
+                    .as_ref()
+                    .is_some_and(|(token, keys)| *token == query && *keys == page_keys());
+            if self.stale_delivery {
+                return;
+            }
+            self.rejected_future = None;
+            self.revision = revision;
+        }
+        self.loading = props.bool("loading", false);
+        self.error = props.bool("error", false);
+    }
+}
+
+impl Collection {
+    pub(super) fn sync_announcement(
+        &mut self,
+        tree: &mut UiTree,
+        root: NodeId,
+        formatter: &AnnouncementFormatter,
+    ) {
+        if !self.editable() {
+            return;
+        }
+        let failed = self.results_error();
+        let new_failure = failed && self.remote.failure.is_none();
+        if new_failure {
+            self.remote.failure = Some(formatter.format(CollectionAnnouncement::LoadFailed).into());
+        } else if !failed {
+            self.remote.failure = None;
+        }
+        if self.loading() || self.composing(tree) {
+            return;
+        }
+        let message = if let Some(failure) = &self.remote.failure {
+            if !new_failure || !self.open.presented {
+                return;
+            }
+            failure.to_string()
+        } else {
+            let ordered_keys = *self.remote.ordered_keys.get_or_insert_with(|| {
+                let mut hash = rustc_hash::FxHasher::default();
+                if self.kind == ControlKind::CommandPalette && !self.authored_palette {
+                    for result in &self.results {
+                        result.action.hash(&mut hash);
+                    }
+                } else if let Some(visible) = &self.visible {
+                    for &index in visible {
+                        self.items[index].key.hash(&mut hash);
+                    }
+                } else {
+                    for item in &self.items {
+                        item.key.hash(&mut hash);
+                    }
+                }
+                hash.finish()
+            });
+            let count = self.len();
+            let settled = SettledResults {
+                revision: self.query_revision,
+                count,
+                ordered_keys,
+            };
+            if self.remote.last_settled.as_ref() == Some(&settled) {
+                return;
+            }
+            let initial = self.remote.last_settled.replace(settled).is_none();
+            if !self.open.presented || initial && !self.querying && self.query_revision == 0 {
+                return;
+            }
+            formatter.format(CollectionAnnouncement::ResultsAvailable { count })
+        };
+        tree.announce(
+            tree.interaction_root(root),
+            message,
+            fret_core::semantics::LiveRegion::Polite,
+        );
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct ChipMetadata {
+    label: Option<SmolStr>,
+    removable: bool,
+    pub(super) reason: Option<SmolStr>,
+}
+
+impl Collection {
+    /// Monotonic token for the committed query. Capture this with the query
+    /// when starting a search and return it as results_revision with its rows.
+    /// Preedit does not advance the token. Revision zero denotes initial results.
+    pub fn query_revision(&self) -> u64 {
+        self.query_revision
+    }
+
+    /// The last accepted remote revision, or None for an unversioned source.
+    pub fn results_revision(&self) -> Option<u64> {
+        self.remote.revision
+    }
+
+    /// True while the host is loading or a matching response is outstanding.
+    pub fn loading(&self) -> bool {
+        self.remote.stale_delivery
+            || self.remote.loading
+            || self.remote.versioned && self.remote.revision != Some(self.query_revision)
+    }
+
+    /// Whether the current batch failed. A pending newer query supersedes that error.
+    pub fn results_error(&self) -> bool {
+        self.remote.error && !self.loading()
+    }
+
+    pub(super) fn blocked(&self) -> bool {
+        self.loading() || self.remote.error
+    }
+
+    // A skin mounts chip parts in value order. selected_items contains records
+    // keyed by id, independent of the option parts and their logical topology.
+    pub(super) fn configure_chips(&mut self, source: UiValue) {
+        self.has_chip_metadata |= source.as_list().is_some();
+        // An omitted record withdraws its label, never an explicit denial.
+        self.selected_items.retain(|key, item| {
+            item.label = None;
+            !item.removable && self.selection.contains(key)
+        });
+        for item in source.as_list().unwrap_or_default() {
+            let Some(fields) = item.as_object() else {
+                continue;
+            };
+            let Some(key) = fields.get("id").and_then(RowKey::from_value) else {
+                continue;
+            };
+            let Some(label) = fields.get("label").and_then(UiValue::as_str) else {
+                continue;
+            };
+            let reason = fields
+                .get("reason")
+                .and_then(UiValue::as_str)
+                .filter(|s| !s.is_empty())
+                .map(SmolStr::new);
+            let removable = fields
+                .get("removable")
+                .and_then(UiValue::as_bool)
+                .unwrap_or(true)
+                && fields.get("disabled").and_then(UiValue::as_bool) != Some(true);
+            self.selected_items.insert(
+                key,
+                ChipMetadata {
+                    label: Some(label.into()),
+                    removable,
+                    reason,
+                },
+            );
+        }
+    }
+
+    pub(super) fn item_label(&self, key: &RowKey) -> Option<&SmolStr> {
+        self.selected_items
+            .get(key)
+            .and_then(|item| item.label.as_ref())
+            .or_else(|| self.indices.get(key).map(|&index| &self.items[index].label))
+    }
+
+    pub(super) fn removable(&self, tree: &UiTree, key: &RowKey) -> bool {
+        self.selected_items
+            .get(key)
+            .is_none_or(|item| item.removable)
+            && self.parts.chips.get(key).is_none_or(|&node| {
+                !tree
+                    .pseudo_state(node)
+                    .intersects(P::DISABLED | P::READ_ONLY)
+            })
+    }
+}

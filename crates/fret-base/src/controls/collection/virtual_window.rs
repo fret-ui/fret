@@ -105,11 +105,17 @@ impl Collection {
     }
 
     pub(super) fn sync_row_visibility(&self, tree: &mut UiTree) {
-        if self.registered_palette() {
-            return;
-        }
         for &row in &self.rows {
-            if self.live_row(tree, row) {
+            if !self.live_row(tree, row) {
+                continue;
+            }
+            // A loading row was inert in the previous projection. Restore its
+            // eligibility before reanchoring the highlight, including when a
+            // keyed node survives the response and moves to another position.
+            if !self.blocked() && tree.control_semantics(row.node).is_some_and(|s| s.inert) {
+                tree.set_control_semantics(row.node, None);
+            }
+            if !self.registered_palette() {
                 let visible = self.position(self.row_index(row)).is_some();
                 tree.set_control_hidden(row.node, !visible);
             }
@@ -362,6 +368,7 @@ impl Collection {
 
     pub(super) fn clear_focus(&mut self) {
         self.active = None;
+        self.remote.last_settled_highlight_key = None;
         self.keyboard_hover = None;
         self.focus.clear();
         self.focus.clear_cursors();

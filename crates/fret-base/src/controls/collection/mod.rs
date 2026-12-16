@@ -4,6 +4,7 @@ mod input;
 mod parts;
 mod popup;
 mod projection;
+mod remote;
 mod selection;
 mod virtual_item;
 mod virtual_window;
@@ -43,6 +44,9 @@ use editor::QueryUpdate;
 use input::{CollectionOpenIntent, SelectPress};
 use parts::{CollectionParts, text_label};
 use popup::CollectionOpenRequest;
+pub(crate) use remote::AnnouncementFormatter;
+pub use remote::CollectionAnnouncement;
+use remote::RemoteResults;
 pub(super) use selection::{
     KeyOrder, ordered_selection, prepare_range_cursor, propose_select_all,
     repair_selection_endpoints, row_keys, same_selection, sync_selection_readback,
@@ -75,6 +79,7 @@ const STATUS: &[&str] = &[
     "data-count",
     "data-empty",
     "data-loading",
+    "data-error",
     "data-composing",
     "data-open",
     "data-active",
@@ -168,11 +173,17 @@ const COMBOBOX_PARTS: [ControlPartSpec; 12] = {
         ControlPartSpec::new(LOADING.0, Count::ZeroOrOne),
     ]
 };
-const EDITOR_PROPERTIES: [PropSpec; 4] = [
+const RESULTS_REVISION: PropSpec = PropSpec::new("results-revision", PropType::Any);
+const LOADING_PROP: PropSpec = PropSpec::new("loading", PropType::Bool);
+const ERROR_PROP: PropSpec = PropSpec::new("error", PropType::Bool);
+const EDITOR_PROPERTIES: [PropSpec; 7] = [
     value_props(VALUE)[0],
     value_props(VALUE)[1],
     PropSpec::new("open", PropType::Bool),
     PropSpec::new("placement-gap", PropType::Scalar),
+    RESULTS_REVISION,
+    LOADING_PROP,
+    ERROR_PROP,
 ];
 const PALETTE_PARTS: [ControlPartSpec; 10] = [
     TRIGGER_PART,
@@ -187,6 +198,9 @@ const PALETTE_PARTS: [ControlPartSpec; 10] = [
     ControlPartSpec::new(CLOSE.0, Count::ZeroOrOne),
 ];
 const PALETTE_PROPERTIES: &[PropSpec] = &[
+    RESULTS_REVISION,
+    LOADING_PROP,
+    ERROR_PROP,
     PropSpec::new("open", PropType::Bool),
     PropSpec::new("query", PropType::Text),
     PropSpec::new("presentation", PropType::Text),
@@ -287,7 +301,10 @@ pub(crate) const COMBOBOX: ControlSpec = ControlSpec {
         EDITOR_PROPERTIES[3],
         SELECTION_PROPERTIES[2],
         CLOSE_ON_SELECT,
-        PropSpec::new("loading", PropType::Bool),
+        RESULTS_REVISION,
+        LOADING_PROP,
+        ERROR_PROP,
+        PropSpec::new("selected-items", PropType::Any),
         PropSpec::new("local-filter", PropType::Bool),
     ],
     keyed_parts: &[OPTION, CHIP, CHIP_REMOVE],
@@ -301,6 +318,17 @@ pub(crate) const COMBOBOX: ControlSpec = ControlSpec {
             label,
             option,
             group,
+            project(
+                Some(CHIP),
+                Role::Auto,
+                P::empty(),
+                &[
+                    "data-active",
+                    "data-label",
+                    "data-disabled",
+                    "data-disabled-reason",
+                ],
+            ),
             project(Some(CHIP_REMOVE), Role::Button, P::empty(), &[]),
         ]
     },
@@ -402,6 +430,17 @@ pub struct CommandMatch {
 }
 
 /// Retained interaction and presentation state for a selection or command control.
+///
+/// A catalog-authored remote editor binds integer `results_revision` (initially
+/// zero) alongside its option page. Bind `loading` and `error` to suspend activation
+/// and result announcements during a fetch or retry. For remote filtering set
+/// `local_filter` to false on the combobox. Return rows and revision together.
+///
+/// A multi-select skin mounts its `chip` parts in accepted value order. Optional
+/// `selected_items` records supply `id`, `label`, `removable` (default true), `disabled`
+/// and an optional `reason` for unavailable tags. Label lookup falls back to the
+/// candidate page and then the key. A withdrawn record keeps an explicit denial
+/// until the host restores permission or removes the selection. Only options count.
 #[derive(Debug)]
 pub struct Collection {
     kind: ControlKind,
@@ -410,14 +449,16 @@ pub struct Collection {
     multiple: bool,
     click_replaces: bool,
     inline_editor: Option<NodeId>,
-    loading: bool,
+    remote: RemoteResults,
+    has_chip_metadata: bool,
+    selected_items: FxHashMap<RowKey, remote::ChipMetadata>,
     filter_locally: bool,
     close_on_select: bool,
     chip_keys: FxHashMap<NodeId, RowKey>,
     external: bool,
     authored_virtual: bool,
     items: Vec<OptionItem>,
-    deferred_items: Option<Vec<OptionItem>>,
+    deferred_items: Option<(Option<u64>, Vec<OptionItem>)>,
     indices: FxHashMap<RowKey, usize>,
     rows: Vec<Row>,
     authored_keys: FxHashMap<NodeId, RowKey>,
@@ -439,6 +480,7 @@ pub struct Collection {
     select_press: Option<SelectPress>,
     content: Option<NodeId>,
     opening_seat: SeatId,
+    select_opener: Option<(OccupantId, u64)>,
     focus_seat: Option<SeatId>,
     exiting: bool,
     authored_palette: bool,
@@ -474,7 +516,6 @@ pub struct Collection {
     command_aliases: FxHashMap<ActionId, Vec<SmolStr>>,
     result_offset: usize,
     result_slots: FxHashMap<NodeId, ActionId>,
-    last_announced_filter: Option<(usize, bool)>,
 }
 
 impl Collection {
@@ -490,7 +531,9 @@ impl Collection {
             multiple: false,
             click_replaces: false,
             inline_editor: None,
-            loading: false,
+            remote: RemoteResults::default(),
+            has_chip_metadata: false,
+            selected_items: FxHashMap::default(),
             filter_locally: true,
             close_on_select: kind != ControlKind::Listbox,
             chip_keys: FxHashMap::default(),
@@ -519,6 +562,7 @@ impl Collection {
             select_press: None,
             content: None,
             opening_seat: SeatId::PRIMARY,
+            select_opener: None,
             focus_seat: None,
             exiting: false,
             authored_palette: false,
@@ -554,7 +598,6 @@ impl Collection {
             command_aliases: FxHashMap::default(),
             result_offset: 0,
             result_slots: FxHashMap::default(),
-            last_announced_filter: None,
         }
     }
 
@@ -564,7 +607,9 @@ impl Collection {
             self.filter_locally = filter_locally;
             self.filter_options();
         }
-        self.loading = prop.bool("loading", false);
+        if self.kind == ControlKind::Combobox {
+            self.configure_chips(prop.raw("selected-items"));
+        }
         self.multiple = matches!(
             self.kind,
             ControlKind::Listbox | ControlKind::Select | ControlKind::Combobox

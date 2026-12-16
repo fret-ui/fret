@@ -48,6 +48,9 @@ impl Collection {
     }
 
     pub(super) fn replace_items(&mut self, items: Vec<OptionItem>) -> Vec<OptionItem> {
+        if self.blocked() && self.remote.last_settled_highlight_key.is_none() {
+            self.remote.last_settled_highlight_key = self.highlighted_row_key().cloned();
+        }
         let previous = std::mem::replace(&mut self.items, items);
         self.indices.clear();
         self.indices.extend(
@@ -70,10 +73,13 @@ impl Collection {
         let mut focus = std::mem::take(&mut self.focus);
         focus.retain(|request| self.reveal_index(tree, request).is_some());
         self.focus = focus;
-        self.explicit_highlight &= self
-            .active
-            .is_some_and(|index| self.enabled_live(tree, index));
-        if !self.multiple {
+        self.explicit_highlight &= self.remote.last_settled_highlight_key.is_some()
+            || self
+                .active
+                .is_some_and(|index| self.enabled_live(tree, index));
+        // Multi-combobox membership is owned by the accepted value. A page
+        // replacement is not evidence that an off-page chip was deleted.
+        if !self.multiple || self.multi_combobox() {
             return;
         }
         let order: Vec<_> = previous.iter().map(|item| item.key.clone()).collect();
@@ -222,6 +228,17 @@ impl Collection {
         self.focus
             .cursor(seat)
             .and_then(|key| self.indices.get(key).copied())
+            // A remote replacement can move the default highlight before the
+            // opening seat has navigated. Follow its key for Enter and arrows,
+            // without borrowing another seat's explicit cursor.
+            .or_else(|| {
+                self.active.filter(|_| {
+                    self.remote.versioned
+                        && self.open.presented
+                        && self.opening_seat == seat
+                        && self.focus.cursors().next().is_none()
+                })
+            })
             .or_else(|| self.selected_index(tree, accepted))
             .or_else(|| self.initial_active(tree))
     }
@@ -305,19 +322,18 @@ impl Collection {
         seat: SeatId,
         index: usize,
     ) -> bool {
-        if self.popup() && !self.open.presented || !self.eligibility(tree, index).is_selectable() {
+        if self.blocked()
+            || self.popup() && !self.open.presented
+            || !self.eligibility(tree, index).is_selectable()
+        {
             return false;
         }
         if let Some(node) = self.bound_node(tree, index) {
             return !self.multi_combobox()
                 || tree.can_interact_for_seat(surface, seat, node, Interaction::Edit);
         }
-        if !self.external && self.editable() && !self.authored_palette {
-            return self.parts.input.is_some_and(|editor| {
-                tree.can_interact_for_seat(surface, seat, editor, Interaction::Edit)
-            });
-        }
-        !self.external && !self.authored_palette
+        // Registered commands may run outside their reusable display slots.
+        self.registered_palette()
     }
 
     pub(super) fn eligibility(&self, tree: &UiTree, index: usize) -> ItemEligibility {
@@ -333,13 +349,17 @@ impl Collection {
             let Some(item) = self.items.get(index) else {
                 return ItemEligibility::empty();
             };
-            (item.disabled, None)
+            let locked = self.multi_combobox()
+                && self.selection.contains(&item.key)
+                && !self.removable(tree, &item.key);
+            (item.disabled || locked, None)
         };
         // A command can enter the result set before its reusable slot is rebound.
         let node = self.bound_node(tree, index).filter(|node| {
             action.is_none_or(|action| self.result_slots.get(node) == Some(&action))
         });
-        let visible = self.position(index).is_some()
+        let visible = (node.is_some() || self.external || self.registered_palette())
+            && self.position(index).is_some()
             && node.is_none_or(|node| {
                 if self.popup() && !self.open.presented {
                     let content = self.content.or(self.parts.content);
@@ -351,6 +371,7 @@ impl Collection {
                 }
             });
         let enabled = visible
+            && !self.blocked()
             && !disabled
             && node.is_none_or(|node| !tree.pseudo_state(node).contains(P::DISABLED));
         let mut eligibility = ItemEligibility::EXISTS;
@@ -394,6 +415,9 @@ impl Collection {
     ) -> Option<(UiValue, SeatSelectionCursor<RowKey>)> {
         let item = self.items.get(index)?;
         let key = &item.key;
+        if self.multi_combobox() && self.selection.contains(key) && !self.removable(tree, key) {
+            return None;
+        }
         let mut selection = std::mem::take(&mut self.selection);
         let mut delta = std::mem::take(&mut self.selection_delta);
         let topology = OptionsTopology::new(self, tree);
@@ -899,7 +923,7 @@ impl BaseRuntime {
         id: ControlId,
         items: Vec<CollectionItem>,
     ) -> bool {
-        self.replace_collection_items(tree, id, items)
+        self.replace_collection_items(tree, id, items, None)
     }
 
     /// Supplies the ordered model for a virtual collection with typed keys.
@@ -909,7 +933,20 @@ impl BaseRuntime {
         id: ControlId,
         items: Vec<CollectionItem<RowKey>>,
     ) -> bool {
-        self.replace_collection_items(tree, id, items)
+        self.replace_collection_items(tree, id, items, None)
+    }
+
+    /// Atomically supplies a remote virtual page for the committed query. Seed
+    /// with revision zero before editing to suppress local announcements. Late
+    /// pages are rejected before they can change a row, cursor or announcement.
+    pub fn set_collection_results<Key: Into<RowKey>>(
+        &mut self,
+        tree: &mut UiTree,
+        id: ControlId,
+        revision: u64,
+        items: Vec<CollectionItem<Key>>,
+    ) -> bool {
+        self.replace_collection_items(tree, id, items, Some(revision))
     }
 
     fn replace_collection_items<Key: Into<RowKey>>(
@@ -917,6 +954,7 @@ impl BaseRuntime {
         tree: &mut UiTree,
         id: ControlId,
         items: Vec<CollectionItem<Key>>,
+        revision: Option<u64>,
     ) -> bool {
         if self.owner.is_none_or(|owner| owner.0 != tree.id()) {
             return false;
@@ -927,7 +965,9 @@ impl BaseRuntime {
         let Behavior::Collection(collection) = &control.behavior else {
             return false;
         };
-        if control.part(CONTENT).is_none()
+        if revision.is_some_and(|r| !collection.editable() || r != collection.query_revision)
+            || revision.is_none() && collection.remote.versioned
+            || control.part(CONTENT).is_none()
             || control.part(OPTION).is_some() && !collection.authored_virtual
         {
             return false;
@@ -955,12 +995,21 @@ impl BaseRuntime {
         {
             return false;
         }
+        let settled = revision.is_some() && collection.remote.revision != revision;
+        if revision.is_some() {
+            collection.remote.versioned = true;
+            collection.remote.revision = revision;
+            collection.remote.stale_delivery = false;
+        }
         if collection.external && collection.items == items {
             collection.deferred_items = None;
+            if settled {
+                self.project(tree, id);
+            }
             return true;
         }
         if collection.exiting {
-            collection.deferred_items = Some(items);
+            collection.deferred_items = Some((revision, items));
             return true;
         }
         let first_window = !collection.external;

@@ -81,6 +81,7 @@ impl Collection {
     }
 
     pub(super) fn filter_options(&mut self) {
+        self.remote.ordered_keys = None;
         self.positions.clear();
         self.visible = (self.filter_locally && !self.filter_query.is_empty()).then(|| {
             self.items
@@ -109,24 +110,37 @@ impl Collection {
         self.editor_edited = false;
         self.explicit_highlight = false;
         self.inline_input_value = SmolStr::default();
-        self.filter_query = SmolStr::default();
+        self.clear_query();
         self.visible = None;
         self.positions.clear();
         self.active = None;
         self.result_offset = 0;
         self.results.clear();
         self.command_indices.clear();
-        self.last_announced_filter = None;
+    }
+
+    pub(super) fn clear_query(&mut self) {
+        if !self.filter_query.is_empty() {
+            self.commit_query(SmolStr::default());
+        }
+    }
+
+    fn commit_query(&mut self, query: SmolStr) {
+        if self.remote.versioned && !self.blocked() {
+            self.remote.last_settled_highlight_key = self.highlighted_row_key().cloned();
+        }
+        self.query_revision = self.query_revision.saturating_add(1);
+        self.filter_query = query;
+        self.remote.ordered_keys = None;
     }
 
     fn apply_query(&mut self, tree: &UiTree, query: SmolStr) {
-        self.query_revision = self.query_revision.wrapping_add(1);
+        self.commit_query(query);
         self.querying = true;
         self.reveal_after_layout = true;
         self.explicit_highlight = false;
         self.result_offset = 0;
         self.wheel_remainder = 0.0;
-        self.filter_query = query;
         self.active = None;
         self.focus.clear();
         self.focus.clear_cursors();
@@ -180,7 +194,10 @@ impl BaseRuntime {
         key: &UiValue,
     ) -> Option<EditKey> {
         let collection = self.collection(id)?;
-        if !collection.multi_combobox() || collection.composing(tree) {
+        if !collection.multi_combobox()
+            || collection.composing(tree)
+            || !collection.removable(tree, &RowKey::from_value(key)?)
+        {
             return None;
         }
         let keys = self.state(id)?.accepted_value().as_list()?;
@@ -243,7 +260,9 @@ impl BaseRuntime {
         }
         collection.inline_input_value = text.clone();
         if matches!(update, QueryUpdate::Preedit)
-            || collection.querying && collection.filter_query == text
+            || collection.querying
+                && collection.filter_query == text
+                && !matches!(update, QueryUpdate::Committed)
             || !(changed || collection.querying || matches!(update, QueryUpdate::Committed))
         {
             return false;
@@ -304,28 +323,6 @@ impl BaseRuntime {
             seat,
             tree.active_input_device_for_seat(seat).source(),
         );
-        if let Some(collection) = self.collection_mut(id) {
-            let filtered = !collection.filter_query.is_empty();
-            let count = if collection.registered_palette() {
-                collection.results.len()
-            } else {
-                collection
-                    .visible
-                    .as_ref()
-                    .map_or(collection.items.len(), Vec::len)
-            };
-            let next = (count, filtered);
-            if (filtered || collection.last_announced_filter.is_some())
-                && collection.last_announced_filter != Some(next)
-            {
-                collection.last_announced_filter = filtered.then_some(next);
-                let message = match count {
-                    1 => "1 result available".to_owned(),
-                    n => format!("{n} results available"),
-                };
-                tree.announce(surface, message, fret_core::semantics::LiveRegion::Polite);
-            }
-        }
         self.project(tree, id);
         true
     }

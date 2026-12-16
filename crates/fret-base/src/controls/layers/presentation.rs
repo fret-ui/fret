@@ -595,6 +595,7 @@ impl BaseRuntime {
         let changed: SmallVec<[ControlId; 4]> = self
             .anchored_overlays
             .iter()
+            .chain(&self.floating.collections)
             .filter_map(|&id| {
                 let control = self.controls.get(id)?;
                 let owner = match &control.behavior {

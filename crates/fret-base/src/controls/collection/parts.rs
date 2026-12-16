@@ -205,6 +205,45 @@ impl BaseRuntime {
                         && interactive_modal_close(tree, close, content)
                 });
         }
+        if collection.editable() {
+            let declarative = collection.remote.versioned && !collection.external
+                || mount.has_authored_prop(store, control.root, "results-revision");
+            collection.remote.configure(
+                TypedProps::new(|name: &str| {
+                    mount
+                        .active_prop(store, control.root, name)
+                        .unwrap_or_default()
+                }),
+                collection.query_revision,
+                declarative,
+                || {
+                    control
+                        .parts
+                        .iter()
+                        .filter(|p| p.owner.part == OPTION)
+                        .filter_map(|p| {
+                            mount
+                                .active_prop(store, p.node, "item-key")
+                                .as_ref()
+                                .and_then(RowKey::from_value)
+                        })
+                        .collect()
+                },
+            );
+            if collection.remote.stale_delivery && !collection.external {
+                // The host may have reused even a matching key with different
+                // text or permissions. Keep the accepted model, detach all slots.
+                for binding in control.parts.iter().filter(|p| p.owner.part == OPTION) {
+                    tree.set_control_hidden(binding.node, true);
+                    tree.set_control_pointer_focus(binding.node, None);
+                    tree.set_control_semantics(binding.node, None);
+                }
+                collection.rows.clear();
+                collection.index_rows();
+                collection.deferred_items = None;
+                return;
+            }
+        }
         collection.authored_virtual |= control.parts.iter().any(|part| {
             part.owner.part == OPTION && mount.virtual_row_lease_for_node(tree, part.node).is_some()
         });
@@ -380,7 +419,8 @@ impl BaseRuntime {
         let mut previous = None;
         if !collection.external && !collection.registered_palette() {
             if collection.exiting {
-                collection.deferred_items = (collection.items != items).then_some(items);
+                collection.deferred_items =
+                    (collection.items != items).then_some((collection.remote.revision, items));
             } else if collection.items != items {
                 previous = Some(collection.replace_items(items));
             }
@@ -458,7 +498,7 @@ impl BaseRuntime {
         if collection.content != content {
             collection.clear_select_press(tree);
             collection.open_request = None;
-            self.anchored_overlays.remove(&id);
+            self.floating.collections.remove(&id);
             if collection.popup() {
                 if let Some(previous) = collection.content {
                     self.floating.unregister(tree, previous);
@@ -511,7 +551,7 @@ impl BaseRuntime {
                 && collection.accepts_close_readback(tree, &mut self.menus)
             {
                 collection.close(tree, &mut self.owners, &mut self.floating);
-                self.anchored_overlays.remove(&id);
+                self.floating.collections.remove(&id);
             }
         }
         if collection.embedded
@@ -565,7 +605,14 @@ impl BaseRuntime {
             }
         }
         collection.sync_row_visibility(tree);
-        if !collection.registered_palette()
+        if !collection.blocked()
+            && let Some(key) = collection.remote.last_settled_highlight_key.take()
+        {
+            collection.active = collection.focus_index(tree, &key);
+            collection.explicit_highlight &= collection.active.is_some();
+        }
+        if (!collection.registered_palette() || collection.remote.versioned)
+            && !collection.blocked()
             && (collection.focus_seat.is_some() || collection.open.presented)
             && collection.pending_focus_index(tree).is_none()
             && collection
@@ -576,6 +623,7 @@ impl BaseRuntime {
                 .selected_index(tree, &control.value_state.accepted)
                 .or_else(|| collection.initial_active(tree));
         }
+        collection.sync_announcement(tree, control.root, &self.floating.announcements);
         if collection.registered_palette() {
             collection.fit_command_window(collection.reveal_after_layout);
             collection.sync_command_slots(tree);

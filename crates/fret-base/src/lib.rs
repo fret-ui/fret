@@ -37,7 +37,10 @@ pub use fret_data::WriterAuthority;
 pub use fret_data::schema::{ControlAttachError, ControlAttachErrorKind};
 pub use fuzzy::{FuzzyMatch, fuzzy_match};
 pub use mounted_parts::MountedParts;
-pub use overlay::{AnchorSource, DismissAttempt, DismissReason, OverlayOpenState};
+pub use overlay::{
+    AnchorSource, DismissAttempt, DismissReason, OverlayExitCompleted, OverlayExitObserver,
+    OverlayExitReason, OverlayOpenState,
+};
 pub use port::{LocalSlotId, PortDelta, PortMode, ReadPort, ValuePort};
 pub use projector::{ControlProjector, Projection};
 pub use registry::{
@@ -46,7 +49,8 @@ pub use registry::{
 };
 pub use row_key::RowKey;
 pub use runtime::collection::{
-    CachedEligibility, Collection, CollectionItem, CommandMatch, VirtualFocusAnchor,
+    CachedEligibility, Collection, CollectionAnnouncement, CollectionItem, CommandMatch,
+    VirtualFocusAnchor,
 };
 pub use runtime::form::{FieldValidationState, ValidationKey};
 pub use runtime::toasts::{Toast, ToastId, ToastPresentation, ToastTimer};

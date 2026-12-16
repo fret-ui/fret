@@ -159,7 +159,7 @@ impl BaseRuntime {
         collection.observed_open = Some(false);
         if collection.accepts_close_readback(tree, &mut self.menus) {
             collection.close(tree, &mut self.owners, &mut self.floating);
-            self.anchored_overlays.remove(&id);
+            self.floating.collections.remove(&id);
         }
     }
 
@@ -170,7 +170,7 @@ impl BaseRuntime {
     }
 
     pub(in crate::runtime) fn retire_collection(&mut self, tree: &mut UiTree, id: ControlId) {
-        self.anchored_overlays.remove(&id);
+        self.floating.collections.remove(&id);
         let Some(control) = self.controls.get_mut(id) else {
             return;
         };
@@ -426,7 +426,7 @@ impl BaseRuntime {
             }
             tree.set_control_hidden(content, false);
             collection.open.set_presented(presented);
-            self.anchored_overlays.insert(id);
+            self.floating.collections.insert(id);
         }
         collection.embedded_context = embedded_context;
         collection.opening_seat = seat;
@@ -445,6 +445,11 @@ impl BaseRuntime {
             && let Some(owner) = owner.filter(|&node| tree.focused_for_seat(seat) != Some(node))
         {
             let _ = tree.set_focus_for_seat(surface, seat, owner);
+        }
+        if collection.kind == ControlKind::Select {
+            collection.select_opener = owner
+                .and_then(|node| tree.occupant_id(node))
+                .map(|opener| (opener, tree.focus_intent_revision_for_seat(seat)));
         }
         true
     }
@@ -541,11 +546,10 @@ impl BaseRuntime {
             // Keep the accepted option as the accessible active descendant while
             // restoring the unfiltered list for the next query.
             collection.inline_input_value = SmolStr::default();
-            collection.filter_query = SmolStr::default();
+            collection.clear_query();
             collection.filter_options();
             collection.querying = false;
             collection.editor_edited = false;
-            collection.last_announced_filter = None;
             collection.parts.chip_cursor = None;
         }
         if let Some((_, cursor)) = cursor {
@@ -660,7 +664,7 @@ impl BaseRuntime {
             return;
         };
         collection.close(tree, &mut self.owners, &mut self.floating);
-        self.anchored_overlays.remove(&id);
+        self.floating.collections.remove(&id);
         self.cancel(tree, id, false);
     }
 
@@ -837,14 +841,18 @@ impl Collection {
     ) {
         self.exiting = false;
         if self.kind == ControlKind::Autocomplete && self.querying {
-            self.filter_query = SmolStr::default();
+            self.clear_query();
             self.visible = None;
             self.positions.clear();
         } else {
             self.reset_search();
         }
         self.query_read_pending = self.bound_query.is_some();
-        if let Some(items) = self.deferred_items.take() {
+        if let Some((revision, items)) = self.deferred_items.take()
+            && !self.remote.stale_delivery
+            && revision == self.remote.revision
+            && revision.is_none_or(|token| token == self.query_revision)
+        {
             if self.external {
                 self.replace_external_items(tree, items, self.parts.trigger, owners);
             } else {
@@ -868,6 +876,17 @@ impl Collection {
                 let _ = floating.retire(tree, content);
             }
             self.exiting = tree.pseudo_state(content).contains(P::EXITING);
+        }
+        // A virtual row can keep the focused slot while its item changes.
+        // Recover only the opening seat's unchanged focus, never a later user choice.
+        let seat = self.opening_seat;
+        if let Some((opener, intent)) = self.select_opener.take()
+            && !opener.is_live_in(tree)
+            && tree.focused_for_seat(seat) == Some(opener.node)
+            && tree.focus_intent_revision_for_seat(seat) == intent
+        {
+            tree.clear_focus_for_seat(seat);
+            tree.recover_reset_focus(seat, opener.node, |node| node == opener.node);
         }
         self.open.set_requested_open(false);
         self.reveal_after_layout = false;

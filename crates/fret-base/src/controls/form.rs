@@ -3391,7 +3391,12 @@ impl BaseRuntime {
         enter && (confirm || phase.is_some())
     }
 
-    pub(super) fn route_form(&mut self, input: &mut RoutedInput<'_>, action_start: usize) -> bool {
+    pub(super) fn route_form(
+        &mut self,
+        input: &mut RoutedInput<'_>,
+        action_start: usize,
+        allow_submit: bool,
+    ) -> bool {
         let seat = input.seat;
         let source = input.source();
         let tree = &mut *input.tree;
@@ -3426,6 +3431,9 @@ impl BaseRuntime {
         let Some(editor) = input.before else {
             return false;
         };
+        if !allow_submit {
+            return false;
+        }
         let primary_submit = primary_multiline_submit(tree, editor, input.event);
         // Enter that confirmed a Field-owned `.enter`/`.session` edit (or another
         // editor like number, PIN, or collection) commits that field without
