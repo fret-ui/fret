@@ -269,7 +269,16 @@ fn glyph_selection_pointer_and_ime_use_the_same_physical_origin() {
         );
         let query = tree.ime_query(field, &mut cache).unwrap();
         assert_eq!(query.marked_range_utf16, Some(Utf16Range::new(1, 2)));
-        assert_eq!(query.cursor_area, range);
+        assert_eq!(
+            tree.bounds_for_range_utf16(field, Utf16Range::new(1, 2), &mut cache),
+            Some(range)
+        );
+        assert_eq!(
+            query.cursor_area,
+            tree.bounds_for_range_utf16(field, Utf16Range::new(2, 2), &mut cache)
+                .unwrap()
+        );
+        near(query.cursor_area.x, range.x + range.width);
     }
 }
 
@@ -532,8 +541,19 @@ fn active_preedit_tracks_ancestor_scroll_without_repainting_or_layout() {
     let after = tree.ime_query(root, &mut cache).unwrap();
     assert!((before.cursor_area.y - after.cursor_area.y - 6.5).abs() <= 1.0 / 1.5);
     assert_eq!(before.marked_range_utf16, after.marked_range_utf16);
+    let mark = tree
+        .bounds_for_range_utf16(field, Utf16Range::new(1, 2), &mut cache)
+        .unwrap();
     assert_eq!(
-        tree.bounds_for_range_utf16(field, Utf16Range::new(1, 2), &mut cache),
+        (mark.x + mark.width, mark.y, mark.height),
+        (
+            after.cursor_area.x,
+            after.cursor_area.y,
+            after.cursor_area.height
+        )
+    );
+    assert_eq!(
+        tree.bounds_for_range_utf16(field, Utf16Range::new(2, 2), &mut cache),
         Some(after.cursor_area)
     );
 }

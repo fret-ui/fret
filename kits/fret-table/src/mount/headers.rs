@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
+    sync::Arc,
 };
 
 use fret_core::{
@@ -38,6 +39,11 @@ impl ManagedSort {
 pub(super) struct HeaderScratch {
     offsets: HashMap<NodeId, [NodeId; 3]>,
     managed_sort: HashMap<NodeId, ManagedSort>,
+    rows: Vec<NodeId>,
+    labels: Vec<(usize, usize, NodeId)>,
+    paths: Vec<(usize, Arc<[NodeId]>)>,
+    resident: Vec<usize>,
+    unkeyed: HashMap<NodeId, ColumnKey>,
     columns: Vec<NodeId>,
     pending: Vec<NodeId>,
     previous: HashMap<NodeId, ColumnKey>,
@@ -53,6 +59,32 @@ fn release_offsets(tree: &mut UiTree, [clip, column, divider]: [NodeId; 3]) {
 }
 
 impl HeaderScratch {
+    pub(super) fn targets(&self, index: usize) -> Option<&Arc<[NodeId]>> {
+        self.paths
+            .binary_search_by_key(&index, |p| p.0)
+            .ok()
+            .map(|i| &self.paths[i].1)
+    }
+
+    fn share_paths(&mut self) {
+        self.labels.sort_unstable();
+        let mut n = 0;
+        for group in self.labels.chunk_by(|a, b| a.0 == b.0) {
+            let rank = group[0].0;
+            let ids = group.iter().map(|entry| entry.2);
+            if let Some((key, path)) = self.paths.get_mut(n) {
+                *key = rank;
+                if !path.iter().copied().eq(ids.clone()) {
+                    *path = ids.collect();
+                }
+            } else {
+                self.paths.push((rank, ids.collect()));
+            }
+            n += 1;
+        }
+        self.paths.truncate(n);
+    }
+
     pub(super) fn retain_offsets(
         &mut self,
         tree: &mut UiTree,
@@ -130,15 +162,23 @@ impl MountedTable {
         tree: &mut UiTree,
         window: &TableWindow,
         window_columns: &[VisibleColumn],
+        pins: &[(crate::VisibleRow, VisibleColumn)],
     ) -> Result<usize, TreeError> {
         self.header_scratch
             .retain_offsets(tree, self.semantic_root, |_| true);
+        self.header_scratch.labels.clear();
         let Some(root) = self.semantic_root else {
+            self.header_scratch.paths.clear();
             return Ok(0);
         };
         let HeaderScratch {
             offsets,
             managed_sort,
+            rows,
+            labels,
+            resident,
+            unkeyed,
+            paths,
             columns,
             pending,
             previous,
@@ -147,18 +187,96 @@ impl MountedTable {
             ranked,
         } = &mut self.header_scratch;
         columns.clear();
+        unkeyed.retain(|node, _| tree.kind(*node).is_some());
+        resident.clear();
+        resident.extend(
+            window_columns
+                .iter()
+                .map(|col| col.index)
+                .chain(pins.iter().map(|(_, col)| col.index)),
+        );
+        resident.sort_unstable();
+        resident.dedup();
         ranks.clear();
         ranked.clear();
-        let header = tree.children(root).iter().copied().find(|&node| {
+        rows.clear();
+        for &node in tree.children(root) {
             if node == self.root || !has_role(tree, node, SemanticsRole::Row) {
-                return false;
+                continue;
             }
+            columns.clear();
             collect_column_headers(tree, node, columns, pending);
-            !columns.is_empty()
-        });
+            if !columns.is_empty() {
+                rows.push(node);
+            }
+        }
+        // The last physical header row owns resizing and sorting. Earlier rows
+        // contribute spanning labels, using the solved logical column ranks.
+        let header = rows.last().copied();
+        let mut projected_rows = 0;
+        for (depth, &row) in rows.iter().enumerate() {
+            columns.clear();
+            collect_column_headers(tree, row, columns, pending);
+            let projected =
+                fret_core::NodeEligibility::projects_semantics(tree.semantic_flags(row));
+            projected_rows += usize::from(projected);
+            if Some(row) == header {
+                break;
+            }
+            if !projected {
+                continue;
+            }
+            let mut sem = tree.authored_semantics(row).cloned().unwrap_or_default();
+            sem.position_in_set = Some(projected_rows);
+            sem.size_of_set = Some(window.column_count);
+            tree.node_mut(row)?.set_semantics(Some(sem))?;
+            let spans = window
+                .header_groups
+                .get(depth)
+                .map_or(&[][..], |group| group.cells.as_slice());
+            for (index, &node) in columns.iter().enumerate() {
+                if !fret_core::NodeEligibility::projects_semantics(tree.semantic_flags(node)) {
+                    continue;
+                }
+                // Pinning can split one keyed group into several logical spans.
+                // A hidden or missing group must not fall back to a sibling's rank.
+                let mut first = None;
+                let mut col_span = None;
+                let mut row_span = None;
+                for (slot, span) in spans.iter().enumerate() {
+                    let key = match &span.kind {
+                        crate::HeaderKind::Group { key, .. } => key.as_str(),
+                        crate::HeaderKind::Leaf(key) => key.as_str(),
+                        crate::HeaderKind::Placeholder(_) => continue,
+                    };
+                    if !span.visible || tree.key(node).map_or(index != slot, |k| key != k) {
+                        continue;
+                    }
+                    // Expose the first contiguous segment on this physical node.
+                    // All segments contribute labels, but never bridge unrelated columns.
+                    if first.is_none() {
+                        first = Some(span.first_column);
+                        col_span = Some(span.col_span);
+                        row_span = Some(span.row_span);
+                    }
+                    let start = resident.partition_point(|&rank| rank < span.first_column);
+                    for &rank in resident[start..]
+                        .iter()
+                        .take_while(|&&rank| rank < span.first_column + span.col_span)
+                    {
+                        labels.push((rank, depth, node));
+                    }
+                }
+                let mut sem = tree.authored_semantics(node).cloned().unwrap_or_default();
+                sem.col_span = col_span;
+                sem.row_span = row_span;
+                sem.position_in_set = first.map(|rank| rank + 1);
+                tree.node_mut(node)?.set_semantics(Some(sem))?;
+            }
+        }
         self.header_keys
             .retain(|node, _| tree.kind(*node).is_some());
-        let count = window.row_count + usize::from(header.is_some());
+        let count = window.row_count + projected_rows;
         let keyed = header.is_some_and(|header| {
             columns.iter().any(|&column| {
                 header_divider(tree, header, column).is_some()
@@ -175,7 +293,7 @@ impl MountedTable {
                 sort.restore(tree, node)?;
             }
         }
-        let column_count = if keyed {
+        let column_count = if keyed || !self.table.columns().is_empty() {
             window.column_count
         } else {
             window.column_count.max(columns.len())
@@ -190,6 +308,7 @@ impl MountedTable {
         std::mem::swap(&mut self.previous_hidden_headers, &mut self.hidden_headers);
         self.resize_targets.clear();
         let Some(header) = header else {
+            paths.clear();
             for (column, [_, clip, divider]) in offsets.drain() {
                 release_offsets(tree, [clip, column, divider]);
             }
@@ -203,7 +322,7 @@ impl MountedTable {
             return Ok(0);
         };
         let mut sem = tree.authored_semantics(header).cloned().unwrap_or_default();
-        sem.position_in_set = Some(1);
+        sem.position_in_set = Some(projected_rows);
         sem.size_of_set = Some(column_count);
         tree.node_mut(header)?.set_semantics(Some(sem))?;
         visible.clear();
@@ -223,12 +342,15 @@ impl MountedTable {
                 .or_else(|| tree.key(column))
                 .and_then(|key| self.table.column(key))
                 .map(|definition| definition.key.clone());
-            let rank = if keyed {
-                key.as_ref()
-                    .and_then(|key| self.table.column_view().rank(key))
+            let key = if keyed {
+                key
             } else {
-                Some(index)
+                if let Some(def) = self.table.columns().get(index) {
+                    unkeyed.entry(column).or_insert_with(|| def.key.clone());
+                }
+                unkeyed.get(&column).cloned()
             };
+            let rank = key.as_ref().and_then(|k| self.table.column_view().rank(k));
             let mut sem = tree.authored_semantics(column).cloned().unwrap_or_default();
             if let Some((clip, divider)) = header_divider(tree, header, column) {
                 if let Some(style) = tree.style(clip)
@@ -275,7 +397,7 @@ impl MountedTable {
                     column,
                     interactive.then_some(fret_core::FocusMode::All),
                 );
-            } else if keyed && rank.is_none() {
+            } else if rank.is_none() && (keyed || key.is_some()) {
                 tree.set_control_hidden(column, true);
                 self.hidden_headers.insert(column);
             }
@@ -323,23 +445,36 @@ impl MountedTable {
             tree.set_control_hidden(node, false);
         }
         self.previous_hidden_headers.clear();
-        if keyed {
-            order_header_columns(tree, header, ranks, ranked, &mut self.slot_order)?;
+        for &node in columns.iter() {
+            let rank = ranks[&node];
+            if rank != usize::MAX
+                && fret_core::NodeEligibility::projects_semantics(tree.semantic_flags(node))
+            {
+                labels.push((rank, rows.len() - 1, node));
+            }
         }
+        self.header_scratch.share_paths();
+        order_header_columns(
+            tree,
+            header,
+            &self.header_scratch.ranks,
+            &mut self.header_scratch.ranked,
+            &mut self.slot_order,
+        )?;
         self.header_scratch
             .retain_offsets(tree, self.semantic_root, |node| {
                 self.header_targets.contains_key(&node)
             });
         self.fit_header_to_positioned_clips(tree, header, clip_height)?;
+        self.slot_order.clear();
+        self.slot_order.extend_from_slice(&self.header_scratch.rows);
         if root != self.root {
-            reorder_slots(tree, root, &[header, self.root])?;
+            self.slot_order.push(self.root);
         } else {
-            self.slot_order.clear();
-            self.slot_order.push(header);
             self.slot_order.extend(self.bands.iter().flatten().copied());
-            reorder_slots(tree, root, &self.slot_order)?;
         }
-        Ok(1)
+        reorder_slots(tree, root, &self.slot_order)?;
+        Ok(projected_rows)
     }
 
     fn fit_header_to_positioned_clips(
@@ -588,4 +723,64 @@ fn position_inline(
     }
     tree.set_virtual_offset(node, [x as f32, 0.0]);
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn wide_group_materializes_only_resident_relations() {
+    use crate::{ColumnDef, ColumnGroup, ColumnGroupChild, Table, WindowRequest};
+    use fret_core::{NodeKind, NodeStyle, semantics::SemanticsNode};
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let mut mounted = MountedTable::new(root);
+    mounted.semantic_root = Some(root);
+    let columns: Vec<_> = (0..10_000)
+        .map(|i| ColumnDef::new(format!("c{i}"), 48.))
+        .collect();
+    let children = columns
+        .iter()
+        .map(|col| ColumnGroupChild::Leaf(col.key.clone()))
+        .collect();
+    mounted.table = Table::new(columns).unwrap();
+    mounted
+        .table
+        .set_column_groups(vec![ColumnGroup {
+            key: "tools".into(),
+            label: "Tools".into(),
+            children,
+        }])
+        .unwrap();
+    for key in ["tools", "c0"] {
+        let row = tree
+            .spawn_child(root, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let cell = tree
+            .spawn_child(row, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        tree.node_mut(row)
+            .unwrap()
+            .set_semantics(Some(SemanticsNode::new(SemanticsRole::Row)))
+            .unwrap();
+        tree.node_mut(cell)
+            .unwrap()
+            .set_semantics(Some(SemanticsNode::new(SemanticsRole::ColumnHeader)))
+            .unwrap();
+        tree.node_mut(cell).unwrap().set_key(key).unwrap();
+    }
+    for x in [0., 1., 120000.] {
+        let window = mounted.table.window(WindowRequest {
+            viewport: [160., 120.],
+            scroll: [x, 0.],
+            ..Default::default()
+        });
+        assert_eq!(window.header_groups[0].cells[0].col_span, 10000);
+        mounted
+            .publish_header_semantics(&mut tree, &window, &window.columns, &[])
+            .unwrap();
+        assert!(window.columns.len() < 32);
+        assert_eq!(
+            mounted.header_scratch.labels.len(),
+            window.columns.len() + 1
+        );
+    }
 }

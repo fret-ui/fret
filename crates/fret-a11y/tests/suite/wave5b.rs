@@ -651,67 +651,84 @@ fn virtual_rows_keep_logical_focus_and_ids_across_a_100k_scroll() {
 
 #[test]
 fn a_large_reported_viewport_never_queries_or_publishes_more_than_500_stubs() {
-    let mut tree = UiTree::new();
-    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
-    set_semantics(&mut tree, root, SemanticsNode::new(SemanticsRole::Table));
-    let mut text = TextLayoutCache::new();
-    for pinned in [ROWS - 1, 499] {
-        let mut bridge = active_bridge();
-        let stage = |bridge: &mut Accessibility| {
-            let mut lookups = 0;
-            bridge.set_virtual_viewport(
-                &tree,
-                VirtualViewport {
-                    container: root,
-                    total_count: ROWS,
-                    visible: 0..ROWS,
-                    fixed_nodes: &[],
-                    a11y_focused_item: Some((
-                        pinned,
-                        VirtualItem {
-                            key: pinned.to_string().into(),
+    for (role, expected) in [
+        (SemanticsRole::Table, Role::Table),
+        (SemanticsRole::Grid, Role::Grid),
+        (SemanticsRole::Table, Role::TreeGrid),
+    ] {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        set_semantics(
+            &mut tree,
+            root,
+            SemanticsNode::new(role).with(|s| s.tree_grid = expected == Role::TreeGrid),
+        );
+        let mut text = TextLayoutCache::new();
+        for pinned in [ROWS - 1, 499] {
+            let mut bridge = active_bridge();
+            let stage = |bridge: &mut Accessibility| {
+                let mut lookups = 0;
+                bridge.set_virtual_viewport(
+                    &tree,
+                    VirtualViewport {
+                        container: root,
+                        total_count: ROWS,
+                        visible: 0..ROWS,
+                        fixed_nodes: &[],
+                        a11y_focused_item: Some((
+                            pinned,
+                            VirtualItem {
+                                key: pinned.to_string().into(),
+                                node: None,
+                            },
+                        )),
+                    },
+                    |index| {
+                        lookups += 1;
+                        assert!(lookups <= 500);
+                        Some(VirtualItem {
+                            key: index.to_string().into(),
                             node: None,
-                        },
-                    )),
-                },
-                |index| {
-                    lookups += 1;
-                    assert!(lookups <= 500);
-                    Some(VirtualItem {
-                        key: index.to_string().into(),
-                        node: None,
-                    })
-                },
+                        })
+                    },
+                );
+                assert_eq!(lookups, 499);
+            };
+            stage(&mut bridge);
+            let mut consumer = Consumer::default();
+            consumer.apply(bridge.update(&tree, root, &mut text, WINDOW));
+            assert_eq!(
+                consumer
+                    .node(bridge.published_id(root).unwrap())
+                    .data()
+                    .role(),
+                expected
             );
-            assert_eq!(lookups, 499);
-        };
-        stage(&mut bridge);
-        let mut consumer = Consumer::default();
-        consumer.apply(bridge.update(&tree, root, &mut text, WINDOW));
-        let (_, projected) = snapshot(&consumer);
-        assert_eq!(
-            projected
-                .iter()
-                .filter(|node| node.role() == Role::Row)
-                .count(),
-            500
-        );
-        assert!(
-            projected
-                .iter()
-                .any(|node| node.row_index() == Some(pinned))
-        );
-        assert_eq!(
-            consumer
-                .node(bridge.published_id(root).unwrap())
-                .data()
-                .row_count(),
-            Some(ROWS)
-        );
-        assert_eq!(
-            snapshot(&consumer),
-            snapshot(&fresh(&tree, root, &mut text, stage))
-        );
+            let (_, projected) = snapshot(&consumer);
+            assert_eq!(
+                projected
+                    .iter()
+                    .filter(|node| node.role() == Role::Row)
+                    .count(),
+                500
+            );
+            assert!(
+                projected
+                    .iter()
+                    .any(|node| node.row_index() == Some(pinned))
+            );
+            assert_eq!(
+                consumer
+                    .node(bridge.published_id(root).unwrap())
+                    .data()
+                    .row_count(),
+                Some(ROWS)
+            );
+            assert_eq!(
+                snapshot(&consumer),
+                snapshot(&fresh(&tree, root, &mut text, stage))
+            );
+        }
     }
 }
 
@@ -822,7 +839,7 @@ fn scroll_batches_update_one_transform_and_no_text_runs_then_flush_on_settle() {
         updates
             .iter()
             .flat_map(|update| &update.nodes)
-            .any(|(_, node)| node.role() == Role::TextRun)
+            .all(|(_, node)| node.role() != Role::TextRun)
     );
     consumer.apply(updates);
     assert_eq!(
@@ -835,7 +852,7 @@ fn scroll_batches_update_one_transform_and_no_text_runs_then_flush_on_settle() {
             .tree()
             .state()
             .node_by_tree_local_id(run, TreeId::ROOT)
-            .is_none()
+            .is_some()
     );
     let editor = bridge.published_id(row).unwrap();
     let current = ActionRequest {

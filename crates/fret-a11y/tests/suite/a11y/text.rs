@@ -46,7 +46,7 @@ fn accessibility_projects_wrapped_text_before_any_paint_extraction() {
 }
 
 #[test]
-fn typing_retires_text_run_ids_and_updates_the_changed_line_geometry() {
+fn typing_retires_only_changed_line_ids_and_updates_geometry() {
     use fret_core::layout::{LayoutPass, Length, ViewportMetrics};
     use fret_core::text::TextEditConfig;
 
@@ -69,10 +69,10 @@ fn typing_retires_text_run_ids_and_updates_the_changed_line_geometry() {
     let mut bridge = Accessibility::default();
     bridge.set_active(true);
     let initial = update(&mut bridge, &tree, root, &mut text);
-    let &[mut first, mut second] = node(&initial, access_id(&bridge, input)).children() else {
+    let &[mut first, second] = node(&initial, access_id(&bridge, input)).children() else {
         panic!("expected two source lines");
     };
-    let unchanged_line = node(&initial, second);
+    assert_eq!(node(&initial, second).value(), Some("north"));
     let mut right = node(&initial, first).bounds().unwrap().x1;
     let mut source = String::from("ac\n");
     for (i, ch) in "WifXY".chars().enumerate() {
@@ -91,9 +91,9 @@ fn typing_retires_text_run_ids_and_updates_the_changed_line_geometry() {
             panic!("expected two source lines");
         };
         assert!(![first, second].contains(&new_first));
-        assert!(![first, second].contains(&new_second));
-        [first, second] = [new_first, new_second];
-        assert_eq!(node(&delta, second), unchanged_line);
+        assert_eq!(new_second, second);
+        first = new_first;
+        assert!(!delta.nodes.iter().any(|(id, _)| *id == second));
         let run = node(&delta, first);
         assert_eq!(run.value(), Some(source.as_str()));
         let positions = run.character_positions().unwrap();
@@ -259,12 +259,18 @@ fn accesskit_round_trips_both_affinities_at_a_soft_wrap_boundary() {
     bridge.set_active(true);
     let mut published = update(&mut bridge, &tree, root, &mut text);
     let boundary = tree.text_edit(field).unwrap().caret_utf16();
+    let first_len = node(
+        &published,
+        node(&published, access_id(&bridge, field)).children()[0],
+    )
+    .character_lengths()
+    .len();
     let position = |update: &TreeUpdate, field_id, affinity| {
         let runs = node(update, field_id).children();
         match affinity {
             Affinity::Upstream => TextPosition {
                 node: runs[0],
-                character_index: node(update, runs[0]).character_lengths().len(),
+                character_index: first_len,
             },
             Affinity::Downstream => TextPosition {
                 node: runs[1],
@@ -458,14 +464,20 @@ fn splits_visual_lines_into_grapheme_runs_and_round_trips_selection() {
         panic!("expected three republished text runs")
     };
     assert_ne!(access_id(&bridge, input), previous);
-    assert_eq!(delta.nodes.len(), 5);
+    assert_eq!(delta.nodes.len(), 2);
+    assert!(
+        delta
+            .nodes
+            .iter()
+            .all(|(_, node)| node.role() != Role::TextRun)
+    );
     assert_eq!(
         node(&delta, access_id(&bridge, root)).children()[0],
         access_id(&bridge, input)
     );
-    assert_ne!(new_first, first);
-    assert_ne!(new_second, second);
-    assert_ne!(new_last, last);
+    assert_eq!(new_first, first);
+    assert_eq!(new_second, second);
+    assert_eq!(new_last, last);
     assert_eq!(
         updated.text_selection(),
         Some(&TextSelection {

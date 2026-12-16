@@ -314,6 +314,15 @@ records! {
         pub numeric: Option<SemanticsNumeric>,
         /// Current pressed state for a toggle button.
         pub pressed: Option<bool>,
+        /// Whether this table exposes hierarchical rows.
+        pub tree_grid: bool,
+        /// Resident logical parent of a tree grid row, independent of clipping containers.
+        pub row_parent: Option<NodeId>,
+        pub(crate) column_headers: Option<Arc<[NodeId]>>,
+        /// Logical width of a merged cell in columns.
+        pub col_span: Option<usize>,
+        /// Logical height of a merged cell in rows.
+        pub row_span: Option<usize>,
         /// First label target, also exposed for singular consumers.
         pub labelled_by: Option<NodeId>,
         /// First description target, also exposed for singular consumers.
@@ -647,6 +656,48 @@ impl SemanticsNode {
         Arc::make_mut(self.properties.get_or_insert_default())
     }
 
+    /// Column labels from outermost group to leaf, in reading order.
+    pub fn column_header_targets(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.column_headers
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .copied()
+    }
+
+    /// Replaces all column labels and drops duplicate targets.
+    pub fn set_column_header_targets(&mut self, targets: impl IntoIterator<Item = NodeId>) -> bool {
+        let mut next = SmallVec::<[NodeId; 2]>::new();
+        for target in targets {
+            if !next.contains(&target) {
+                next.push(target);
+            }
+        }
+        if self.column_header_targets().eq(next.iter().copied()) {
+            return false;
+        }
+        self.column_headers = (!next.is_empty()).then(|| Arc::from(next.as_slice()));
+        true
+    }
+
+    /// Shares an ordered, distinct column label path across resident cells.
+    pub fn set_shared_column_header_targets(&mut self, targets: Option<Arc<[NodeId]>>) {
+        self.column_headers = targets;
+    }
+
+    fn retain_column_headers(&mut self, valid: impl Fn(NodeId) -> bool) {
+        if let Some(path) = &self.column_headers
+            && path.iter().any(|&id| !valid(id))
+        {
+            let filtered = path
+                .iter()
+                .copied()
+                .filter(|&id| valid(id))
+                .collect::<Arc<[_]>>();
+            self.column_headers = (!filtered.is_empty()).then_some(filtered);
+        }
+    }
+
     /// Label targets in naming order.
     pub fn labelled_by_targets(&self) -> impl Iterator<Item = NodeId> + '_ {
         relation_targets(self.labelled_by, &self.additional_labels)
@@ -672,6 +723,8 @@ impl SemanticsNode {
     }
 
     pub(crate) fn retain_relation_targets(&mut self, valid: impl Fn(NodeId) -> bool) {
+        self.retain_column_headers(&valid);
+        self.row_parent = self.row_parent.filter(|target| valid(*target));
         for (first, rest) in [
             (&mut self.labelled_by, &mut self.additional_labels),
             (&mut self.described_by, &mut self.additional_descriptions),
@@ -693,6 +746,7 @@ impl SemanticsNode {
                 self.live, self.active_descendant, self.level, self.position_in_set, self.size_of_set,
                 self.orientation, self.has_popup, self.multiselectable,
             ),
+            (self.tree_grid,self.row_parent,&self.column_headers,self.col_span,self.row_span),
             (&self.controls, &self.owns, &self.properties, &self.additional_labels, &self.additional_descriptions),
         ).hash(hash);
     }
@@ -1533,6 +1587,16 @@ impl UiTree {
                 ..Default::default()
             });
         }
+        let visible_relation = |target| {
+            if target == id || self.kind(target).is_none() {
+                return false;
+            }
+            let flags = self.semantic_flags(target);
+            crate::NodeEligibility::projects_semantics(flags)
+                && !flags.intersects(F::SECRET | F::AGENT_HIDDEN)
+        };
+        node.retain_column_headers(visible_relation);
+        node.row_parent = node.row_parent.filter(|target| visible_relation(*target));
         if node.role == R::ScrollBar
             && let (Some(orientation), Some(numeric)) = (node.orientation, &mut node.numeric)
         {

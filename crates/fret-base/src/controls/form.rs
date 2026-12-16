@@ -1,5 +1,6 @@
 use crate::controls::props::{TypedProps, value_props};
 use std::{borrow::Cow, fmt, sync::Arc};
+use unicode_segmentation::UnicodeSegmentation;
 
 use fret_core::{
     ChangeReason, ChangeSource, CommitPolicy, EditMode, EditPhase, EventKind, FocusMode,
@@ -250,7 +251,12 @@ impl PinInput {
     }
 
     fn accepts(&self, text: &str) -> bool {
-        text.chars().count() <= self.max_length() && text.chars().all(|ch| self.pattern.accepts(ch))
+        self.pattern.slots(text) <= self.max_length()
+            && self
+                .editor
+                .and_then(|e| e.max_length)
+                .is_none_or(|max| text.chars().count() <= max)
+            && text.chars().all(|ch| self.pattern.accepts(ch))
     }
 
     fn is_partial(&self, tree: &UiTree, control: &ControlState) -> bool {
@@ -259,11 +265,15 @@ impl PinInput {
             && control
                 .logical_value()
                 .as_str()
-                .is_some_and(|text| !text.is_empty() && text.chars().count() < self.length)
+                .is_some_and(|text| !text.is_empty() && self.pattern.slots(text) < self.length)
     }
 
     fn normalized<'a>(&self, text: &'a str) -> Cow<'a, str> {
-        self.pattern.normalized(text, self.max_length())
+        self.pattern.normalized_with_budget(
+            text,
+            self.length,
+            self.editor.and_then(|editor| editor.max_length),
+        )
     }
 
     fn input(&self, tree: &UiTree) -> Option<NodeId> {
@@ -289,13 +299,14 @@ impl PinInput {
         let text = edit.map_or("", |edit| edit.draft());
         let selection = edit.map_or(0..0, |edit| edit.selection());
         let caret = edit.map_or(0, |edit| edit.caret());
-        let caret_slot = text[..caret]
-            .chars()
-            .count()
+        let caret_slot = self
+            .pattern
+            .slots(&text[..caret])
             .min(self.length.saturating_sub(1));
         let mut chars = text
-            .char_indices()
+            .grapheme_indices(true)
             .take(self.length)
+            .map(|(byte, g)| (byte, g.len()))
             .collect::<SmallVec<[_; MAX_PIN_LENGTH]>>()
             .into_iter();
         let mut visible_caret_slot = None;
@@ -316,7 +327,9 @@ impl PinInput {
                 if show_caret {
                     visible_caret_slot = Some(node);
                 }
-                let selected = ch.is_some_and(|(byte, _)| selection.contains(&byte));
+                let selected = ch
+                    .as_ref()
+                    .is_some_and(|(byte, _)| selection.contains(byte));
                 projection.pseudo.set(P::SELECTED, focus && selected);
                 projection.attr("data-filled", bool_attr(ch.is_some()));
                 projection.attr(
@@ -327,11 +340,22 @@ impl PinInput {
             }
             projector.project(tree, control.spec, node, Some(SLOT), projection);
             if let Some(target) = pin_slot_text(tree, node, input) {
-                let mut encoded = [0; 4];
                 let value = match ch {
                     _ if private && in_range => PIN_BULLET,
                     Some(_) if self.mask => PIN_BULLET,
-                    Some((_, ch)) => ch.encode_utf8(&mut encoded),
+                    Some((start, len)) => {
+                        let Some(edit) = input.and_then(|id| tree.text_edit(id)) else {
+                            continue;
+                        };
+                        let value = &edit.draft()[start..start + len];
+                        if matches!(tree.text_content(target), Some(TextContent::Plain(old)) if old == value)
+                        {
+                            continue;
+                        }
+                        let value = SmolStr::new(value);
+                        set_pin_text(tree, target, &value);
+                        continue;
+                    }
                     _ => "",
                 };
                 set_pin_text(tree, target, value);
@@ -384,19 +408,15 @@ impl PinInput {
         let Some((prefix, inserted)) = prefix_and_paste.split_at_checked(start) else {
             return;
         };
-        let replace_all = inserted
-            .chars()
-            .map(PinPattern::normalize)
-            .filter(|&ch| self.pattern.accepts(ch))
-            .take(self.length)
-            .count()
-            == self.length;
+        let mut filtered = fret_core::runtime::SecretScratch::with_capacity(inserted.len());
+        push_filtered_limited(&mut filtered, self.pattern, inserted, self.length);
+        let replace_all = self.pattern.slots(&filtered) == self.length;
         let (prefix, suffix) = if replace_all {
             ("", "")
         } else {
             (prefix, suffix)
         };
-        let retained = prefix.chars().count() + suffix.chars().count();
+        let retained = self.pattern.slots(prefix) + self.pattern.slots(suffix);
         let mut replacement = fret_core::runtime::SecretScratch::with_capacity(inserted.len());
         push_filtered_limited(
             &mut replacement,
@@ -435,6 +455,9 @@ impl PinInput {
             return;
         };
         let draft = edit.draft();
+        if self.accepts(draft) && draft.chars().all(|ch| PinPattern::normalize(ch) == ch) {
+            return;
+        }
         let mut text = fret_core::runtime::SecretScratch::with_capacity(draft.len());
         push_filtered_limited(&mut text, self.pattern, draft, self.max_length());
         if text.as_str() == draft {
@@ -448,13 +471,9 @@ impl PinInput {
             selection.start
         };
         let offset = |byte| {
-            draft[..byte]
-                .chars()
-                .map(PinPattern::normalize)
-                .filter(|&ch| self.pattern.accepts(ch))
-                .take(self.max_length())
-                .map(char::len_utf16)
-                .sum()
+            let mut prefix = fret_core::runtime::SecretScratch::with_capacity(byte);
+            push_filtered_limited(&mut prefix, self.pattern, &draft[..byte], self.max_length());
+            prefix.encode_utf16().count()
         };
         let selection = [offset(anchor), offset(caret)];
         set_pin_editor_text(tree, node, &text);
@@ -468,6 +487,18 @@ fn push_filtered_limited(
     text: &str,
     maximum: usize,
 ) {
+    if matches!(pattern, PinPattern::Any) {
+        for slot in text
+            .graphemes(true)
+            .filter(|g| g.chars().all(|ch| pattern.accepts(ch)))
+            .take(maximum)
+        {
+            for ch in slot.chars() {
+                out.push(PinPattern::normalize(ch));
+            }
+        }
+        return;
+    }
     for ch in text
         .chars()
         .map(PinPattern::normalize)
@@ -1432,7 +1463,7 @@ impl BaseRuntime {
                     && mount.write_binding(input, "value").is_some())
                 .then(|| {
                     tree.text_edit(input)
-                        .is_some_and(|edit| edit.draft().chars().count() == pin.length)
+                        .is_some_and(|edit| pin.pattern.slots(edit.draft()) == pin.length)
                 });
             }
             pin.editor = Some(PinEditor {
@@ -1512,7 +1543,7 @@ impl BaseRuntime {
                     .accepted_value()
                     .as_str()
                     .is_some_and(|value| {
-                        value.chars().count() == pin.length
+                        pin.pattern.slots(value) == pin.length
                             && value.chars().all(|ch| pin.pattern.accepts(ch))
                     })
         })
@@ -2958,7 +2989,7 @@ impl BaseRuntime {
             {
                 let complete = tree
                     .text_edit(node)
-                    .is_some_and(|edit| edit.draft().chars().count() == pin.length);
+                    .is_some_and(|edit| pin.pattern.slots(edit.draft()) == pin.length);
                 let root = control.root;
                 if complete != was_complete
                     && let Behavior::Form(behavior) = &mut self.controls[id].behavior
@@ -3280,7 +3311,12 @@ impl BaseRuntime {
                 })
             && let Some(edit) = input.tree.text_edit(node)
         {
-            let caret = edit.draft().chars().take(index).map(char::len_utf16).sum();
+            let caret = edit
+                .draft()
+                .graphemes(true)
+                .take(index)
+                .map(|g| g.encode_utf16().count())
+                .sum();
             let _ = input.tree.set_text_selection_utf16(node, [caret; 2]);
         }
         if let Some(node) = before

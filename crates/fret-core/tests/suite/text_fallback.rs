@@ -881,8 +881,16 @@ fn single_line_editor_keeps_exact_vertical_geometry_across_font_fallback() {
                     );
                 }
                 let ime = tree.ime_query(field, cache).unwrap();
-                if ime.marked_range_utf16.is_some() {
-                    assert!(ime.cursor_area.width > caret.width);
+                if let Some(mark) = ime.marked_range_utf16 {
+                    assert!(
+                        tree.bounds_for_range_utf16(field, mark, cache)
+                            .unwrap()
+                            .width
+                            > caret.width
+                    );
+                    assert_eq!(ime.cursor_area.x, caret.x);
+                    assert_eq!(ime.cursor_area.width, caret.width);
+                    assert!(!ime.clipped);
                 }
                 (
                     tree.bounds(field).unwrap().height,

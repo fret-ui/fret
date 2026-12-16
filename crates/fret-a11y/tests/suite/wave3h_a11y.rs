@@ -142,7 +142,7 @@ fn select_all(node: NodeRef<'_>) -> ActionRequest {
 }
 
 #[test]
-fn selection_rejects_old_run_positions_before_and_after_cursor_republication() {
+fn selection_rejects_stale_shell_actions_while_retaining_run_ids() {
     let mut editor = Editor::new("a😀e\u{301}z", false);
     editor.layout();
     let mut consumer = Tree::new(editor.publish(), true);
@@ -167,7 +167,8 @@ fn selection_rejects_old_run_positions_before_and_after_cursor_republication() {
     editor.reject(old_replace);
     assert!(lookup(&consumer, shell).is_none());
     let node = editor.node(&consumer);
-    assert!(runs.iter().all(|&id| lookup(&consumer, id).is_none()));
+    assert_eq!(editor.node(&consumer).data().children(), runs);
+    assert!(runs.iter().all(|&id| lookup(&consumer, id).is_some()));
     assert_eq!(editor.act(select_all(node)), ActionResult::Handled);
     assert_eq!(
         editor.tree.selected_range_utf16(editor.id),
@@ -747,5 +748,73 @@ fn live_editor_eligibility_blocks_edits_before_the_consumer_updates() {
             "keep",
             "{barrier:?}"
         );
+    }
+}
+
+#[test]
+fn every_published_endpoint_normalizes_across_runs_and_reverse_selection() {
+    use fret_a11y::accesskit::{TextPosition, TextSelection};
+    let value = format!(
+        "a{}\r\nمرحبا 1234 mixed words at a soft wrap 👩‍💻",
+        "́".repeat(300)
+    );
+    let mut editor = Editor::new(&value, true);
+    editor.layout();
+    let mut consumer = Tree::new(editor.publish(), true);
+    let ids = editor.node(&consumer).data().children().to_vec();
+    let mut endpoints = Vec::new();
+    let mut offset = 0;
+    for &id in &ids {
+        let node = lookup(&consumer, id).unwrap().data();
+        for i in 0..=node.character_lengths().len() {
+            endpoints.push((
+                TextPosition {
+                    node: id,
+                    character_index: i,
+                },
+                offset,
+            ));
+            if let Some(&len) = node.character_lengths().get(i) {
+                offset += usize::from(len);
+            }
+        }
+    }
+    assert_eq!(offset, value.len());
+    assert!(endpoints.len() > 300);
+    for &(position, byte) in &endpoints {
+        let selection = TextSelection {
+            anchor: position,
+            focus: position,
+        };
+        let action = request(
+            editor.node(&consumer),
+            Action::SetTextSelection,
+            Some(ActionData::SetTextSelection(selection)),
+        );
+        assert_eq!(editor.act(action), ActionResult::Handled, "endpoint {byte}");
+        let edit = editor.tree.text_edit(editor.id).unwrap();
+        assert!(edit.selection().is_empty());
+        if byte < 601 {
+            assert!([0, 601].contains(&edit.caret()));
+        }
+        editor.update(&mut consumer);
+        assert_eq!(editor.node(&consumer).data().children(), ids);
+    }
+    for reverse in [false, true] {
+        let (a, b) = (endpoints[1].0, endpoints[2].0);
+        let (anchor, focus) = if reverse { (b, a) } else { (a, b) };
+        let action = request(
+            editor.node(&consumer),
+            Action::SetTextSelection,
+            Some(ActionData::SetTextSelection(TextSelection {
+                anchor,
+                focus,
+            })),
+        );
+        assert_eq!(editor.act(action), ActionResult::Handled);
+        let edit = editor.tree.text_edit(editor.id).unwrap();
+        assert_eq!(edit.selection(), 0..601);
+        assert_eq!(edit.caret(), if reverse { 0 } else { 601 });
+        editor.update(&mut consumer);
     }
 }

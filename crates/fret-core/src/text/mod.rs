@@ -9,6 +9,7 @@ mod geometry;
 mod gestures;
 mod history;
 mod ime;
+mod offsets;
 mod pin;
 pub use pin::PinPattern;
 mod reveal;
@@ -19,7 +20,7 @@ mod style;
 mod typography;
 mod whitespace;
 
-pub use cache::{CjkLocale, FullTextMetrics, GlyphFont, TextLayoutCache};
+pub use cache::{CjkLocale, FullTextMetrics, GlyphFont, SemanticRunStamp, TextLayoutCache};
 pub use effect::{TextEffect, TextModifierRange, TextModifierUnit};
 pub use geometry::Caret;
 pub use ime::{EnterKeyHint, ImeCommitStamp, ImePurpose, ImeQuery, InputMode, Utf16Range};
@@ -471,7 +472,7 @@ records! {
     struct Composition { owned: ime::ImeRange, replaced: buffer::EditBuffer, selection: history::EditSelection }
     #[derive()]
     struct TextDocument {
-        draft: buffer::EditBuffer, selection: history::EditSelection, revision: DocRevision,
+        offsets: offsets::Offsets, draft: buffer::EditBuffer, selection: history::EditSelection, revision: DocRevision,
         content_revision: u64, composition: Option<Composition>, history: history::EditHistory,
         share_source: bool,
     }

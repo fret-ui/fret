@@ -134,8 +134,8 @@ impl SurroundingSnapshot {
         let edit = ui.tree.text_edit(node)?;
         let revision = edit.content_revision();
         let draft = edit.draft();
-        let start_utf16 = draft.get(..start)?.encode_utf16().count();
-        let end_utf16 = start_utf16 + draft.get(start..end)?.encode_utf16().count();
+        let start_utf16 = edit.utf16_at_byte(start)?;
+        let end_utf16 = edit.utf16_at_byte(end)?;
         let selected = draft.get(self.selection.clone())?.to_owned();
         let selection_end = start_utf16 + selected.encode_utf16().count();
         let selection = if self.caret == self.selection.start {
@@ -280,7 +280,7 @@ impl ImeCache {
         send: impl FnMut(ImeUpdate) -> bool,
     ) {
         let query = query.map(|mut query| {
-            query.cursor_area = mapping.physical_rect(query.cursor_area);
+            query.cursor_area = mapping.physical_rect(query.ime_anchor_rect());
             query
         });
         self.sync(query, mapping.dpi(), send);
@@ -310,7 +310,7 @@ impl ImeCache {
             self.last_sent_ime_area = None;
             return;
         }
-        let rect = query.cursor_area;
+        let rect = query.ime_anchor_rect();
         let area = ImeArea {
             physical: [rect.x, rect.y, rect.width, rect.height.max(1.0)],
             dpi,

@@ -86,6 +86,32 @@ pub struct TableRow {
     pub expanded: bool,
 }
 
+impl crate::Table {
+    pub(crate) fn hierarchical(&self) -> bool {
+        self.group_column().is_some()
+            || gridloom_core::DataSource::topology(&self.source()).is_some()
+    }
+
+    /// Resolve a logical parent without walking the filtered row prefix.
+    pub(crate) fn parent_key(&self, row: &TableRow) -> Option<TableRowKey> {
+        if row.depth == 0 {
+            return None;
+        }
+        let TableRowKey::Data(key) = &row.key else {
+            return None;
+        };
+        let source = self.row(key)?;
+        if let Some(parent) = &source.parent {
+            return Some(TableRowKey::Data(parent.clone()));
+        }
+        let column = self.group_column()?;
+        Some(TableRowKey::Group {
+            column: column.clone(),
+            value: GroupValue::of(source.cell(column).unwrap_or(&UiValue::Null)),
+        })
+    }
+}
+
 /// Converts the prepared view to the borrowed slice exposed by the Fret API.
 pub(crate) fn bind_rows(rows: &mut Vec<TableRow>, source: &RowSource<'_>, view: &PreparedView) {
     rows.clear();

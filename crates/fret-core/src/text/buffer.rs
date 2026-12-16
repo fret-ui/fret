@@ -48,13 +48,10 @@ impl ScrubbedHeap {
         let len = self.0.len();
         if len < old_len {
             // The suffix moved left. Volatile-scrub the vacated bytes in place without reallocating.
-            let mut bytes = std::mem::take(&mut self.0).into_bytes();
-            bytes.resize(old_len, 0);
-            bytes[len..old_len].zeroize();
-            bytes.truncate(len);
-            if let Ok(restored) = String::from_utf8(bytes) {
-                self.0 = restored;
-            }
+            self.0
+                .extend(std::iter::repeat_n(char::default(), old_len - len));
+            self.0[len..].zeroize();
+            self.0.truncate(len);
         }
     }
 

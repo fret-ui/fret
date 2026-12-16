@@ -464,3 +464,360 @@ fn unkeyed_headers_release_only_adapter_sort_directions() {
         assert_eq!(sort(tree, qty), Some(Direction::Descending));
     });
 }
+
+#[test]
+fn grouped_headers_and_row_parents_follow_recycled_slots() {
+    use fret_core::{
+        NodeKind, NodeStyle,
+        semantics::{SemanticsFlags as F, SemanticsNode, SemanticsRole as R},
+    };
+    with_mount(true, |tree, mounted, leaf_row| {
+        mounted.table = scaled_model(true, 100_000, true);
+        assert!(mounted.table.set_column_pin("price", ColumnPin::Left));
+        let table = tree.parent(leaf_row).unwrap();
+        let qty = tree.children(leaf_row)[2];
+        let viewport = tree.children(table)[0];
+        let price = tree.children(leaf_row)[1];
+        let parent = tree
+            .spawn_child(table, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let metrics = tree
+            .spawn_child(parent, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        tree.node_mut(parent)
+            .unwrap()
+            .set_semantics(Some(SemanticsNode::new(R::Row)))
+            .unwrap();
+        tree.node_mut(metrics).unwrap().set_key("metrics").unwrap();
+        tree.node_mut(metrics)
+            .unwrap()
+            .set_semantics(Some(SemanticsNode::new(R::ColumnHeader)))
+            .unwrap();
+        tree.reorder_children(table, &[parent, leaf_row, viewport])
+            .unwrap();
+        let mut buffers = TableWindowBuffers::default();
+        for (y, hidden) in [
+            (0., false),
+            (1_200_000., true),
+            (2_000_000., false),
+            (0., false),
+        ] {
+            tree.set_aria_hidden(metrics, hidden);
+            let window = mounted
+                .sync_window_into(tree, request(y), &mut buffers, |_, _| {})
+                .unwrap();
+            assert!(tree.semantic_node(table).unwrap().tree_grid);
+            let mut checked = 0;
+            for row in &window.rows {
+                let Some(node) = mounted.row_node(&row.row.key) else {
+                    continue;
+                };
+                let sem = tree.authored_semantics(node).unwrap();
+                assert_eq!(sem.level, Some(row.row.depth));
+                assert_eq!(sem.position_in_set, Some(row.index + 3));
+                assert_eq!(sem.flags.contains(F::EXPANDED), row.row.expanded);
+                if row.row.depth == 1 && y == 0. {
+                    assert_eq!(sem.row_parent, mounted.row_node(&window.rows[0].row.key));
+                    assert!(sem.row_parent.is_some());
+                }
+                let TableRowKey::Data(key) = &row.row.key else {
+                    continue;
+                };
+                let cell = mounted
+                    .cell_node(&CellKey {
+                        row: key.clone(),
+                        column: "price".into(),
+                    })
+                    .unwrap();
+                let expected = if hidden {
+                    vec![price]
+                } else {
+                    vec![metrics, price]
+                };
+                assert_eq!(
+                    tree.semantic_node(cell)
+                        .unwrap()
+                        .column_header_targets()
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+                let qty_cell = mounted
+                    .cell_node(&CellKey {
+                        row: key.clone(),
+                        column: "qty".into(),
+                    })
+                    .unwrap();
+                let expected = if hidden {
+                    vec![qty]
+                } else {
+                    vec![metrics, qty]
+                };
+                assert_eq!(
+                    tree.semantic_node(qty_cell)
+                        .unwrap()
+                        .column_header_targets()
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+                checked += 1;
+            }
+            assert!(checked > 1);
+        }
+    });
+}
+
+fn header_row(tree: &mut UiTree, table: NodeId, key: &str) -> (NodeId, NodeId) {
+    use fret_core::{
+        NodeKind, NodeStyle,
+        semantics::{SemanticsNode, SemanticsRole as R},
+    };
+    let row = tree
+        .spawn_child(table, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    let header = tree
+        .spawn_child(row, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    tree.node_mut(row)
+        .unwrap()
+        .set_semantics(Some(SemanticsNode::new(R::Row)))
+        .unwrap();
+    tree.node_mut(header).unwrap().set_key(key).unwrap();
+    tree.node_mut(header)
+        .unwrap()
+        .set_semantics(Some(SemanticsNode::new(R::ColumnHeader)))
+        .unwrap();
+    (row, header)
+}
+
+#[test]
+fn three_and_four_level_header_bind_and_layout_remain_allocation_free() {
+    use fret_core::{
+        NodeKind, NodeStyle,
+        semantics::{SemanticsNode, SemanticsRole as R},
+    };
+    for levels in [3, 4] {
+        with_mount(false, |tree, mounted, leaf| {
+            let table = tree.parent(leaf).unwrap();
+            let viewport = tree.children(table)[0];
+            let price = tree.children(leaf)[1];
+            let mut children = vec![
+                ColumnGroupChild::Leaf("price".into()),
+                ColumnGroupChild::Leaf("qty".into()),
+            ];
+            let mut headers = vec![price];
+            let mut order = vec![leaf];
+            for key in ["metrics", "tools", "all"].into_iter().take(levels - 1) {
+                let (row, node) = header_row(tree, table, key);
+                order.push(row);
+                headers.push(node);
+                children = vec![ColumnGroupChild::Group(ColumnGroup {
+                    key: key.into(),
+                    label: key.into(),
+                    children,
+                })];
+            }
+            let ColumnGroupChild::Group(group) = children.remove(0) else {
+                unreachable!()
+            };
+            mounted.table.set_column_groups(vec![group]).unwrap();
+            order.reverse();
+            headers.reverse();
+            order.push(viewport);
+            let name = tree
+                .spawn_child(order[0], NodeKind::Box, NodeStyle::default())
+                .unwrap();
+            tree.node_mut(name).unwrap().set_key("name").unwrap();
+            tree.node_mut(name)
+                .unwrap()
+                .set_semantics(Some(SemanticsNode::new(R::ColumnHeader)))
+                .unwrap();
+            tree.reorder_children(table, &order).unwrap();
+            let mut buffers = TableWindowBuffers::default();
+            let mut sync = |tree: &mut UiTree, mounted: &mut MountedTable, y| {
+                mounted
+                    .sync_window_into(tree, request(y), &mut buffers, |_, _| {})
+                    .unwrap();
+                tree.layout(LayoutPass::new(ViewportMetrics::new([160., 160.])));
+            };
+            for y in 241..245 {
+                sync(tree, mounted, f64::from(y));
+            }
+            let stats = measure(|| {
+                for y in 245..260 {
+                    sync(tree, mounted, f64::from(y));
+                }
+            });
+            assert_eq!(
+                (stats.count_total, stats.bytes_total),
+                (0, 0),
+                "levels={levels}: {stats:?}"
+            );
+            let key = CellKey {
+                row: "record-11".into(),
+                column: "price".into(),
+            };
+            let cell = mounted.cell_node(&key).unwrap();
+            let path = |tree: &UiTree| {
+                tree.semantic_node(cell)
+                    .unwrap()
+                    .column_header_targets()
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(path(tree), headers);
+            assert_eq!(tree.semantic_node(name).unwrap().row_span, Some(levels));
+            assert_eq!(tree.semantic_node(headers[0]).unwrap().col_span, Some(2));
+            tree.set_aria_hidden(order[0], true);
+            sync(tree, mounted, 260.);
+            assert_eq!(path(tree), headers[1..]);
+            assert_eq!(
+                tree.semantic_node(order[1]).unwrap().position_in_set,
+                Some(1)
+            );
+        });
+    }
+}
+
+fn live_table(tree: &mut UiTree, header: NodeId) -> fret_test::FretTester {
+    let root = tree.parent(header).unwrap();
+    fret_test::FretTester::new(std::mem::take(tree), DataStore::new(), root, (160., 160.))
+}
+
+#[test]
+fn unkeyed_headers_bind_to_column_identity_across_reorder_and_hide() {
+    with_mount(false, |tree, mounted, row| {
+        mounted.table = Table::new(
+            ["name", "price", "rank"]
+                .map(|key| ColumnDef::new(key, 40.))
+                .into(),
+        )
+        .unwrap();
+        mounted.table.set_rows(vec![Row::new("data")]).unwrap();
+        let headers = tree.children(row).to_vec();
+        let mut ui = live_table(tree, row);
+        let mut consumer = None;
+        for step in 0..3 {
+            if step == 1 {
+                assert!(mounted.table.move_column("rank", 0));
+            }
+            if step == 2 {
+                assert!(mounted.table.set_column_visible("rank", false));
+            }
+            let window = mounted.table.window(request(0.));
+            mounted
+                .reconcile_nodes(&mut ui.tree, &window, |_, _| {})
+                .unwrap();
+            let live = consumer
+                .get_or_insert_with(|| fret_test::test_support::live_access::LiveAccess::new(&ui));
+            live.replay(&ui);
+            let tree = &ui.tree;
+            for (i, column) in ["name", "price", "rank"].iter().enumerate() {
+                let cell = mounted.cell_node(&CellKey {
+                    row: "data".into(),
+                    column: (*column).into(),
+                });
+                if i == 2 && step == 2 {
+                    assert!(cell.is_none());
+                    continue;
+                }
+                let sem = tree.semantic_node(cell.unwrap()).unwrap();
+                assert_eq!(
+                    live.node(cell.unwrap()).data().labelled_by(),
+                    [live.id(headers[i])]
+                );
+                assert_eq!(
+                    sem.column_header_targets().collect::<Vec<_>>(),
+                    [headers[i]]
+                );
+                assert_eq!(
+                    tree.semantic_node(headers[i]).unwrap().position_in_set,
+                    sem.position_in_set
+                );
+            }
+        }
+    });
+}
+
+#[test]
+fn offscreen_parent_retains_identity_until_reentry() {
+    with_mount(true, |tree, mounted, header| {
+        let mut ui = live_table(tree, header);
+        let mut consumer = None;
+        let mut buffers = TableWindowBuffers::default();
+        let mut parent = None;
+        for y in [0., 960., 0.] {
+            let window = mounted
+                .sync_window_into(
+                    &mut ui.tree,
+                    WindowRequest {
+                        sticky_groups: false,
+                        ..request(y)
+                    },
+                    &mut buffers,
+                    |_, _| {},
+                )
+                .unwrap();
+            assert_eq!(window.rows.iter().any(|r| r.index == 0), y == 0.);
+            let child = window.rows.iter().find(|r| r.row.depth == 1).unwrap();
+            let node = mounted.row_node(&child.row.key).unwrap();
+            let tree = &ui.tree;
+            let current = tree.semantic_node(node).unwrap().row_parent.unwrap();
+            let live = consumer
+                .get_or_insert_with(|| fret_test::test_support::live_access::LiveAccess::new(&ui));
+            live.replay(&ui);
+            assert_eq!(live.node(node).data().member_of(), Some(live.id(current)));
+            assert_eq!(*parent.get_or_insert(current), current);
+            assert_eq!(tree.semantic_node(current).unwrap().level, Some(0));
+            if y == 0. {
+                assert_eq!(mounted.row_node(&window.rows[0].row.key), Some(current));
+            }
+        }
+    });
+}
+
+#[test]
+fn pinned_header_segments_publish_their_own_contiguous_spans() {
+    use fret_core::{
+        NodeKind, NodeStyle,
+        semantics::{SemanticsNode, SemanticsRole as R},
+    };
+    with_mount(false, |tree, mounted, leaf| {
+        let table = tree.parent(leaf).unwrap();
+        let viewport = tree.children(table)[0];
+        mounted
+            .table
+            .set_column_groups(vec![ColumnGroup {
+                key: "tools".into(),
+                label: "Tools".into(),
+                children: ["name", "price", "qty"]
+                    .map(|key| ColumnGroupChild::Leaf(key.into()))
+                    .into(),
+            }])
+            .unwrap();
+        let (row, left) = header_row(tree, table, "tools");
+        tree.node_mut(left).unwrap().clear_key().unwrap();
+        let center = tree
+            .spawn_child(row, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        tree.node_mut(center)
+            .unwrap()
+            .set_semantics(Some(SemanticsNode::new(R::ColumnHeader)))
+            .unwrap();
+        tree.reorder_children(table, &[row, leaf, viewport])
+            .unwrap();
+        let window = mounted.table.window(request(0.));
+        mounted.reconcile_nodes(tree, &window, |_, _| {}).unwrap();
+        let ui = live_table(tree, leaf);
+        let live = fret_test::test_support::live_access::LiveAccess::new(&ui);
+        for (id, start, len) in [(left, 0, 1), (center, 1, 2)] {
+            let sem = ui.tree.semantic_node(id).unwrap();
+            assert_eq!(
+                (sem.position_in_set, sem.col_span, sem.row_span),
+                (Some(start + 1), Some(len), Some(1))
+            );
+            let access = live.node(id);
+            assert_eq!(access.data().column_index(), Some(start));
+            assert_eq!(access.data().column_span(), Some(len));
+            assert_eq!(access.data().row_span(), Some(1));
+        }
+    });
+}
