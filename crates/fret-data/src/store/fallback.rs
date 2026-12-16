@@ -19,6 +19,48 @@ type Wake = Arc<dyn Fn() + Send + Sync>;
 struct PendingInputs {
     names: FxHashSet<SmolStr>,
     wake: Option<Wake>,
+    notified: bool,
+    // A write between drains can take ownership before the next shared publication.
+    overrides: FxHashMap<SmolStr, LocalInput>,
+}
+
+struct LocalInput {
+    path: PathId,
+    writes: bundle_changes::Subscription,
+    shadowed: bool,
+}
+
+impl PendingInputs {
+    fn shadowed(&self, name: &str) -> bool {
+        self.overrides
+            .get(name)
+            .is_some_and(|local| local.shadowed || local.writes.any_pending(|_| true))
+    }
+
+    fn watch(
+        &mut self,
+        changes: &mut bundle_changes::BundleChanges,
+        name: SmolStr,
+        path: PathId,
+        shadowed: bool,
+    ) {
+        if let Entry::Vacant(entry) = self.overrides.entry(name)
+            && let Some(writes) = changes.subscribe(vec![path])
+        {
+            entry.insert(LocalInput {
+                path,
+                writes,
+                shadowed,
+            });
+        }
+    }
+
+    fn refresh(&mut self, name: &str, shadowed: bool) {
+        if let Some(local) = self.overrides.get_mut(name) {
+            local.writes.drain(|_| {});
+            local.shadowed = shadowed;
+        }
+    }
 }
 type Inbox = Mutex<PendingInputs>;
 
@@ -84,12 +126,16 @@ impl SharedReadStore {
         let mut wakes = SmallVec::<[Wake; 8]>::new();
         for reader in source.readers.values().filter_map(Weak::upgrade) {
             let mut pending = reader.lock().unwrap_or_else(PoisonError::into_inner);
-            if pending.names.is_empty()
+            // Keep the name even when suppressed. Only the receiving store can
+            // settle a racing unset or a rolled-back publication authoritatively.
+            pending.names.insert(key.clone());
+            if !pending.notified
+                && !pending.shadowed(name)
                 && let Some(wake) = &pending.wake
             {
                 wakes.push(wake.clone());
+                pending.notified = true;
             }
-            pending.names.insert(key.clone());
         }
         if source.current.is_none() && source.readers.is_empty() {
             sources.remove(name);
@@ -170,8 +216,18 @@ impl DataStore {
                 .inbox
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
+            for name in &fallback.subscriptions {
+                if let Some(path) = self.find_path(name) {
+                    let local = self.has_local_value(path);
+                    pending.watch(&mut self.bundle_changes, name.clone(), path, local);
+                    if local {
+                        pending.names.remove(name);
+                    }
+                }
+            }
             pending.wake = Some(wake.clone());
-            if !pending.names.is_empty() {
+            pending.notified = !pending.names.is_empty();
+            if pending.notified {
                 drop(pending);
                 wake();
             }
@@ -196,6 +252,7 @@ impl DataStore {
         let Some(name) = self.state.interner.resolve(path) else {
             return;
         };
+        let local = self.has_local_value(path);
         let value = self.fallback.as_mut().and_then(|fallback| {
             let mut sources = fallback
                 .publisher
@@ -204,7 +261,14 @@ impl DataStore {
                 .unwrap_or_else(PoisonError::into_inner);
             let key = SmolStr::new(name);
             let source = sources.entry(key.clone()).or_default();
-            if fallback.subscriptions.insert(key) {
+            if fallback.subscriptions.insert(key.clone()) {
+                let mut pending = fallback
+                    .inbox
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if pending.wake.is_some() {
+                    pending.watch(&mut self.bundle_changes, key, path, local);
+                }
                 source
                     .readers
                     .insert(fallback.reader, Arc::downgrade(&fallback.inbox));
@@ -268,12 +332,15 @@ impl DataStore {
             return;
         }
         fallback.publisher.unsubscribe(fallback.reader, name);
-        fallback
+        let mut pending = fallback
             .inbox
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .names
-            .remove(name);
+            .unwrap_or_else(PoisonError::into_inner);
+        pending.names.remove(name);
+        pending.overrides.remove(name);
+        if pending.names.is_empty() {
+            pending.notified = false;
+        }
     }
 
     /// Refreshes borrowed values before synchronous reads. Flush and publication do this automatically.
@@ -297,6 +364,14 @@ impl DataStore {
                 .inbox
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
+            // Equal writes (including explicit null) claim a slot without a revision.
+            for local in pending.overrides.values_mut() {
+                if let Some(index) = self.state.interner.index(local.path) {
+                    local.shadowed = self.state.paths[index].initialized
+                        && self.state.values.shared(index).is_none();
+                }
+            }
+            pending.notified = false;
             staged.extend(pending.names.drain().filter_map(|name| {
                 Some((
                     self.state.interner.id(&name)?,
@@ -344,6 +419,15 @@ impl DataStore {
         if changed {
             slot.revision = slot.revision.wrapping_add(1);
             self.value_changed(path, Some(&old), None);
+        }
+        if let Some(fallback) = &self.fallback
+            && let Some(name) = self.resolve_path(path)
+        {
+            fallback
+                .inbox
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .refresh(name, false);
         }
         changed
     }
@@ -400,6 +484,39 @@ mod tests {
         assert_eq!(a.get(left), Some(&Null));
         drop(a);
         assert!(publisher.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn mixed_publications_wake_once_and_unset_rejoins_the_publisher() {
+        use std::sync::atomic::AtomicUsize;
+        let publisher = SharedReadStore::new();
+        assert!(publisher.set("a", I64(1)));
+        let mut store = DataStore::with_fallback(&publisher);
+        let a = store.path("a");
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let count = wakes.clone();
+        store.set_fallback_waker(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        let b = store.path("b");
+        assert!(store.set(a, Null));
+        assert!(publisher.set("a", I64(2)));
+        assert_eq!(wakes.load(Ordering::Relaxed), 0);
+        assert!(publisher.set("b", I64(3)));
+        assert!(publisher.set("b", I64(4)));
+        assert!(publisher.remove("a"));
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
+        assert_eq!(store.sync_fallback(), 1);
+        assert_eq!(store.get(b), Some(&I64(4)));
+        assert!(!store.set(b, I64(4)));
+        assert_eq!(store.sync_fallback(), 0);
+        assert!(publisher.set("b", I64(5)));
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
+        assert!(store.unset(b));
+        assert_eq!(store.get(b), Some(&I64(5)));
+        assert!(publisher.set("b", I64(6)));
+        assert_eq!(wakes.load(Ordering::Relaxed), 2);
+        assert_eq!(store.sync_fallback(), 1);
     }
 
     #[test]

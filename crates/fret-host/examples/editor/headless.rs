@@ -2503,6 +2503,20 @@ mod tests {
         let context = find(&scene, "context_panel")?;
         editor.frame(SCENE, &mut scene, SIZE, Duration::from_millis(110))?;
         assert!(scene.tree.layers().contains(context));
+        let items = scene
+            .store
+            .get(scene.store.find_path("editor.context_items").unwrap())
+            .unwrap()
+            .as_list()
+            .unwrap();
+        for (label, hint) in [("Rename", "F2"), ("Delete", "Delete")] {
+            let row = items
+                .iter()
+                .filter_map(UiValue::as_object)
+                .find(|row| row["label"].as_str() == Some(label))
+                .unwrap();
+            assert_eq!(row["shortcut"].as_str(), Some(hint));
+        }
         let rename = labelled(&scene, "Rename")?;
         click(&mut editor, SCENE, &mut scene, rename)?;
         editor.frame(SCENE, &mut scene, SIZE, Duration::from_millis(200))?;

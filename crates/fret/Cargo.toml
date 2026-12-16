@@ -8,6 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
+exclude = ["/tests/"]
 documentation = "https://docs.rs/fret"
 keywords = ["ui", "retained-mode", "game", "wgpu"]
 categories = ["gui", "game-development"]
@@ -52,3 +53,11 @@ fret-loader = { workspace = true, optional = true }
 fret-render = { workspace = true, optional = true }
 fret-syntax = { workspace = true, optional = true }
 fret-wgpu = { workspace = true, optional = true }
+
+[[test]]
+name = "api_stability"
+required-features = ["core", "render", "compiler", "host", "loader", "wgpu"]
+
+[[example]]
+name = "installed_profiler"
+required-features = ["core", "render", "host"]

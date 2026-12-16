@@ -723,6 +723,48 @@ impl Default for ExtraDecoration { fn default() -> Self { Self { width: 1.0 } } 
         self.assertIn("Rect needs", errors[0])
 
 
+    def test_production_public_record_counterexamples(self):
+        path = check_boundaries.ROOT / "crates/fret-render/src/types.rs"
+        rect = "pub struct Rect { pub x: f32, pub y: f32, pub width: f32, pub height: f32 }"
+        for source, expected in (
+            ("pub struct Foo { pub bar: u32, #[cfg(test)] hidden: () }", ["Foo"]),
+            ("#[non_exhaustive] pub struct FooConfig(pub bool); "
+             "#[cfg(all(test, unix))] impl Default for FooConfig {}", ["FooConfig"]),
+            ("#[cfg(test)] mod helpers { pub struct Test(pub u8); }", []),
+            ("#[non_exhaustive] pub struct FooSnapshot(pub u8); "
+             "#[non_exhaustive] pub struct FooDescriptor(pub u8);", ["FooSnapshot", "FooDescriptor"]),
+            ("record! { pub struct Generated { item: Vec<u8> } pub struct Private { x: u8; y: u8 } }",
+             ["Generated"]),
+            ("fields_with_defaults! { Position { x: f32 = 0.0, } }", ["Position"]),
+            ("data_records! { #[non_exhaustive] [Default] pub struct FooConfig { pub x: u8 } }", []),
+            ("mod a { mod b { " + rect + " } }", ["a::b::Rect"]),
+            (rect.replace("x: f32", "x: u32"), ["Rect"]),
+            ("#[non_exhaustive] pub struct FooConfig(pub bool); mod other { impl Default for FooConfig {} }",
+             ["FooConfig"]),
+            ("#[cfg(not(test))] pub struct Production(pub u8);", ["Production"]),
+        ):
+            with self.subTest(source=source):
+                errors = []
+                check_boundaries.check_public_structs({path: source}, errors)
+                self.assertEqual([e.split(": ")[1].split()[0] for e in errors], expected)
+
+    def test_external_test_module_is_excluded(self):
+        root = check_boundaries.ROOT / "crates/fret-new/src"
+        errors = []
+        check_boundaries.check_public_structs({
+            root / "lib.rs": "#[cfg(test)] mod fixtures;",
+            root / "fixtures.rs": "pub struct Helper(pub u32);",
+        }, errors)
+        self.assertEqual(errors, [])
+
+    def test_public_struct_allowlists_cannot_grow(self):
+        for table in (check_boundaries.FIXED_RECORDS, check_boundaries.EXISTING_LITERAL_SEAMS):
+            with patch.dict(table, {"extra.rs": {"Extra": "u8"}}):
+                errors = []
+                check_boundaries.check_public_structs({}, errors)
+                self.assertIn("allowlist grew", errors[0])
+
+
 def facade_package():
     manifest = tomllib.loads((check_boundaries.ROOT / "crates/fret/Cargo.toml").read_text())
     return {

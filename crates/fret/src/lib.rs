@@ -30,6 +30,7 @@ pub use fret_compiler as compiler;
 /// assert!(history.complete_save(ticket));
 /// fn label(row: &CommandProjection) -> &str { row.label() }
 /// fn retire(map: &mut fret::core::Keymap, token: KeymapBindingToken) { map.unbind(token); }
+/// let _ = (label, retire);
 /// ```
 ///
 /// Downstream literals cannot assume a fixed set of configuration fields.
@@ -42,27 +43,27 @@ pub use fret_compiler as compiler;
 /// let _ = fret::core::DispatchOptions { ..Default::default() };
 /// ```
 ///
-/// ```compile_fail
+/// ```compile_fail,E0451
 /// let _ = fret::core::behaviors::SaveTicket { request_id: 1, revision: 0 };
 /// ```
 ///
-/// ```compile_fail
+/// ```compile_fail,E0616
 /// fn forge(t: &mut fret::core::behaviors::SaveTicket) { t.revision = 0; }
 /// ```
 ///
-/// ```compile_fail
+/// ```compile_fail,E0423
 /// let _ = fret::core::KeymapBindingToken(0);
 /// ```
 ///
-/// ```compile_fail
+/// ```compile_fail,E0423
 /// let _ = fret::core::KeymapOwnerId(0);
 /// ```
 ///
-/// ```compile_fail
+/// ```compile_fail,E0616
 /// fn read(row: &fret::core::CommandProjection) { let _ = &row.action; }
 /// ```
 ///
-/// ```compile_fail
+/// ```compile_fail,E0616
 /// fn read(buf: &fret::core::CommandProjectionBuffers) { let _ = &buf.rows; }
 /// ```
 #[cfg(feature = "core")]

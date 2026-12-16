@@ -1,8 +1,9 @@
-//! Run this standalone fixture generator with fret-compiler to refresh the archive.
-#![forbid(unsafe_code)]
+// Run standalone with fret-compiler to refresh the archive.
+#[cfg(test)]
+use fret::compiler as fret_compiler;
 use fret_compiler::{CompileOptions, MemoryPackageFs, compile_package};
 
-fn main() {
+fn generate_overlay_bytes() -> Vec<u8> {
     let mut fs = MemoryPackageFs::new();
     fs.insert_text("fret.toml", "[workspace]\nmembers = ['host', 'patch']\n");
     fs.insert_text("host/fret.toml", include_str!("host.toml"));
@@ -18,12 +19,21 @@ fn main() {
         None,
         &CompileOptions::default().with_pack_mod(true),
     );
-    let archive = output
+    output
         .fretpak
-        .unwrap_or_else(|| panic!("{:?}", output.diagnostics));
+        .unwrap_or_else(|| panic!("{:?}", output.diagnostics))
+}
+
+#[test]
+fn overlay_bytes_are_reproducible() {
+    assert_eq!(generate_overlay_bytes(), include_bytes!("overlay.fretpak"));
+}
+
+#[cfg(not(test))]
+fn main() {
     std::fs::write(
         std::path::Path::new(file!()).with_file_name("overlay.fretpak"),
-        archive,
+        generate_overlay_bytes(),
     )
     .unwrap();
 }

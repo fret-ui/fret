@@ -157,6 +157,7 @@ jobs:
 
       - name: Check all hostless, WebGPU and kit crates on wasm32
         run: |
+          cargo check --locked --target wasm32-unknown-unknown -p fret --no-default-features --features "core,render,data,base,wgpu,a11y,canvas,inspector,devtools,source"
           cargo check --locked --target wasm32-unknown-unknown -p fret-syntax -p fret-loader -p fret-compiler -p fret-render -p fret-core -p fret-cpu -p fret-data -p fret-base -p fret-canvas -p fret-inspector -p fret-devtools -p fret-wgpu -p fret-a11y -p fret-driver
           cargo check --locked --target wasm32-unknown-unknown -p fret-wgpu --features vello
           cargo check --locked --target wasm32-unknown-unknown -p fret-wgpu --example embedded_3d_sandbox
@@ -265,6 +266,8 @@ jobs:
         run: |
           cargo nextest run --locked --profile ci -p fret-wgpu --lib
           cargo test --locked --doc --workspace
+          cargo test --locked -p fret --all-features --doc
+          cargo test --locked -p fret --all-features --test api_stability
           cargo test --locked --no-run -p fret-wgpu --features vello
 
       - name: Run companion kits, registry CPU goldens & stateful harness
@@ -378,6 +381,8 @@ jobs:
 
       - name: Run fret-wgpu GPU pixel, Vello & driver surface lifecycle tests
         run: |
+          cargo run --locked -p fret --features host --example installed_profiler
+          FRET_REQUIRE_GPU=1 cargo test --locked -p fret-host --test engine_embedding_contract
           cargo test --locked -p fret-wgpu --test pixel_tests
           cargo test --locked -p fret-wgpu --features vello --test vello_layer
           cargo test --locked -p fret-driver --lib

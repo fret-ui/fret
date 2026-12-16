@@ -79,6 +79,7 @@ pub struct CommandDescriptor {
     pub undo_policy: UndoPolicy,
     icon: Option<SmolStr>,
     category: Option<SmolStr>,
+    shortcut_hint: Option<SmolStr>,
     checked: Option<Arc<Checked>>,
     availability: Option<Arc<Availability>>,
     resolve_args: Option<Arc<Arguments>>,
@@ -107,10 +108,17 @@ impl CommandDescriptor {
             undo_policy: UndoPolicy::None,
             icon: None,
             category: None,
+            shortcut_hint: None,
             checked: None,
             availability: None,
             resolve_args: None,
         }
+    }
+
+    /// Documents a controller-owned shortcut without registering another input route.
+    pub fn with_shortcut_hint(mut self, hint: impl Into<SmolStr>) -> Self {
+        self.shortcut_hint = Some(hint.into());
+        self
     }
 
     /// Sets the icon key used by command surfaces.
@@ -233,6 +241,8 @@ pub struct CommandProjection {
     icon: Option<SmolStr>,
     category: Option<SmolStr>,
     shortcut: String,
+    usable: bool,
+    hint: Option<SmolStr>,
     availability: CommandAvailability,
     checked: Option<bool>,
 }
@@ -256,7 +266,16 @@ impl CommandProjection {
     }
     /// Highest-priority usable shortcut formatted for the tree's platform.
     pub fn shortcut(&self) -> Option<&str> {
-        (!self.shortcut.is_empty()).then_some(self.shortcut.as_str())
+        self.usable.then_some(self.shortcut.as_str())
+    }
+    /// Display label including remaps even when disabled. Falls back to the controller hint.
+    /// Use [Self::shortcut] to check whether a binding wins on this route.
+    pub fn declared_shortcut(&self) -> Option<&str> {
+        if self.shortcut.is_empty() {
+            self.hint.as_deref()
+        } else {
+            Some(&self.shortcut)
+        }
     }
     /// Eligibility and any disabled reason.
     pub fn availability(&self) -> &CommandAvailability {
@@ -542,6 +561,8 @@ impl UiTree {
                 icon: command.icon.clone(),
                 category: command.category.clone(),
                 shortcut: String::new(),
+                usable: false,
+                hint: command.shortcut_hint.clone(),
                 availability,
                 checked,
             },
@@ -575,10 +596,11 @@ impl UiTree {
             )
         });
         let platform = self.shortcut_platform();
-        for (action, chord) in winners {
+        let mut project = |action, chord: &KeyChord, usable| {
             if let Some(index) = lookup(rows, action)
                 && rows[index].shortcut.is_empty()
             {
+                rows[index].usable = usable;
                 super::keys::write_shortcut_label(
                     &mut rows[index].shortcut,
                     chord
@@ -588,6 +610,13 @@ impl UiTree {
                     platform,
                 );
             }
+        };
+        for (action, chord) in winners {
+            project(action, chord, true);
+        }
+        // Retain the effective label when available. A declaration is display-only.
+        for (action, chord) in self.declared_shortcuts(context, explicit) {
+            project(action, chord, false);
         }
     }
 
@@ -859,5 +888,47 @@ impl UiTree {
             });
         });
         CommandAvailability::Enabled
+    }
+}
+
+#[cfg(test)]
+mod shortcut_projection_tests {
+    use super::*;
+    use crate::{KeyCode, KeyStroke, NodeKind, NodeStyle, ShortcutStroke};
+
+    #[test]
+    fn disabled_labels_follow_remaps_without_adding_an_input_route() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let action = ActionId(1);
+        tree.commands_mut().register(
+            CommandDescriptor::new(action, "Rename")
+                .with_shortcut_hint("F2")
+                .with_enablement(|_, _, _| false),
+        );
+        let context = tree
+            .capture_command_context(root, SeatId::PRIMARY, None)
+            .unwrap();
+        let chord = |number| {
+            KeyChord::single(ShortcutStroke {
+                primary: false,
+                stroke: KeyStroke::logical(KeyCode::Function(number), Default::default()),
+            })
+        };
+        let check = |tree: &UiTree, expected: &str| {
+            let row = tree.project_command(action, &context, None).unwrap();
+            assert_eq!(row.declared_shortcut(), Some(expected));
+            assert_eq!(row.shortcut(), None);
+            assert!(tree.effective_command_shortcut(action, &context).is_none());
+        };
+        check(&tree, "F2");
+        let token = tree
+            .keymap_mut()
+            .bind_tracked(KeyBinding::new(chord(3), action));
+        check(&tree, "F3");
+        assert!(tree.commands_mut().remap(action, Some(chord(4))));
+        check(&tree, "F4");
+        assert!(tree.keymap_mut().unbind(token));
+        check(&tree, "F2");
     }
 }

@@ -32,7 +32,6 @@ pub(super) enum Execution {
 
 pub(super) struct CommandRegistry {
     entries: BTreeMap<u32, Execution>,
-    plugin_hints: BTreeMap<u32, fret_core::KeyChord>,
     owners: BTreeMap<SurfaceId, (KeymapOwnerId, Option<KeymapBindingToken>)>,
     pub projections: std::cell::RefCell<CommandProjectionBuffers>,
     context: Arc<RwLock<CommandContext>>,
@@ -43,7 +42,6 @@ impl CommandRegistry {
     pub fn new(document: fret_inspector::DocumentId) -> Self {
         Self {
             entries: BTreeMap::new(),
-            plugin_hints: BTreeMap::new(),
             owners: BTreeMap::new(),
             projections: Default::default(),
             context: Arc::new(RwLock::new(CommandContext {
@@ -120,7 +118,6 @@ impl CommandRegistry {
             Execution::Plugin(surface, command.id),
         )?;
         if let Some(shortcut) = &command.shortcut {
-            self.plugin_hints.insert(id.0, shortcut.clone());
             let first = !self.owners.contains_key(&surface);
             let (owner, single) = self.owners.entry(surface).or_default();
             let binding = fret_core::KeyBinding::new(shortcut.clone(), id);
@@ -140,7 +137,6 @@ impl CommandRegistry {
         }
         self.entries.retain(|&action, execution| {
             if matches!(execution, Execution::Plugin(owner, _) if *owner == surface) {
-                self.plugin_hints.remove(&action);
                 ui.tree.commands_mut().remove(ActionId(action));
                 false
             } else {
@@ -375,15 +371,8 @@ pub(super) fn refresh(ui: &mut HostedSurface, registry: &CommandRegistry) {
             // Studio's CommandItem is a closed record. Keep the full projection for
             // command inspection, and show the reason in the inactive shortcut slot.
             let mut detail = fields.clone();
-            // The detail view also documents a disabled plugin's declared binding.
-            if !enabled
-                && row.shortcut().is_none()
-                && let Some(chord) = registry.plugin_hints.get(&id.0)
-            {
-                detail.insert(
-                    "shortcut".into(),
-                    chord.label(ui.tree.shortcut_platform()).as_str().into(),
-                );
+            if !enabled && let Some(label) = row.declared_shortcut() {
+                detail.insert("shortcut".into(), label.into());
             }
             detail.insert("category".into(), category.into());
             detail.insert("reason".into(), reason.clone());

@@ -299,6 +299,12 @@ impl Studio {
         for command in BUILTINS {
             let action = ui.store.action_interner_mut().intern(command.name);
             let mut descriptor = CommandDescriptor::new(action, command.label);
+            // TreeView owns dispatch for these keys, including editing and locked rows.
+            if command.name == RENAME.name {
+                descriptor = descriptor.with_shortcut_hint("F2");
+            } else if command.name == DELETE.name {
+                descriptor = descriptor.with_shortcut_hint("Delete");
+            }
             if !command.icon.is_empty() {
                 descriptor = descriptor.with_icon(command.icon);
             }
@@ -700,7 +706,7 @@ fn fields(row: &CommandProjection, icons: &CommandIcons) -> [(&'static str, UiVa
         ("label", row.label().into()),
         (
             "shortcut",
-            row.shortcut().map_or(UiValue::Null, UiValue::from),
+            row.declared_shortcut().map_or(UiValue::Null, UiValue::from),
         ),
         (
             "disabled",

@@ -199,6 +199,9 @@ fn p04_live_palette_tracks_focus_document_and_plugin_removal() -> Result<()> {
         .panels
         .id(plugins::asset_dependencies::KEY)
         .unwrap();
+    scene
+        .tree
+        .set_shortcut_platform(fret_core::ShortcutPlatform::Control);
     open_palette(&mut editor, &mut scene)?;
     editor.frame(SCENE, &mut scene, SIZE, Duration::from_millis(160))?;
     editor.dispatch(SCENE, &mut scene, InputEvent::TextCommit("o".into()))?;
@@ -248,6 +251,31 @@ fn p04_live_palette_tracks_focus_document_and_plugin_removal() -> Result<()> {
         assert_eq!(get_str(&scene.store, "editor.palette_query"), Some("o"));
         assert_eq!(cursor(&scene).as_ref(), Some(&initial));
     }
+    assert_eq!(
+        command_row(&scene, label).unwrap()["shortcut"].as_str(),
+        Some("Ctrl+Shift+M")
+    );
+    let toggle = scene
+        .store
+        .action_interner()
+        .lookup(plugins::asset_dependencies::TOGGLE)
+        .unwrap();
+    let chord = fret_core::KeyChord::single(fret_core::ShortcutStroke {
+        primary: true,
+        stroke: KeyStroke::logical(
+            KeyCode::Character("k".into()),
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        ),
+    });
+    assert!(scene.tree.commands_mut().remap(toggle, Some(chord)));
+    editor.app.workspace.focus(panels::Focus::Outliner);
+    editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+    let row = command_row(&scene, label).unwrap();
+    assert_eq!(row["disabled"].as_bool(), Some(true));
+    assert_eq!(row["shortcut"].as_str(), Some("Ctrl+Shift+K"));
     editor.app.workspace.activate(&mut scene, DocumentId(2))?;
     editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
     assert_eq!(

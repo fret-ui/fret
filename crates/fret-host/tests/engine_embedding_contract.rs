@@ -90,7 +90,7 @@ fn confirm(ui: &mut HostedSurface, node: NodeId, seat: SeatId, action: ActionId)
 fn concurrent_huds_studio_viewport_and_app_keep_geometry_and_routes_local() {
     let hud = compile(HUD);
     let studio = compile(
-        "@fret(1)\nexport component Main() { viewport &scene(w: 100vw, h: 100vh); button &orbit }",
+        "@fret(1)\nexport component Main() { viewport &scene(w: 100vw, h: 100vh, interactive: true); button &orbit }",
     );
     let app = compile("@fret(1)\nexport component Main() { button &save }");
     let mut panes = [
@@ -147,6 +147,54 @@ fn concurrent_huds_studio_viewport_and_app_keep_geometry_and_routes_local() {
                 assert_ne!(panes[i].0.tree.id(), other.tree.id());
             }
         }
+    }
+    for (ui, _) in &mut panes {
+        ui.tree.drain_actions().for_each(drop);
+    }
+    // The same physical x falls on opposite sides of the split. Also hit the
+    // larger viewport outside the smaller one's extent.
+    for (pane, point, name) in [
+        (0, [800., 360.], "right"),
+        (1, [800., 540.], "left"),
+        (1, [1440., 900.], "right"),
+    ] {
+        let (ui, m) = &mut panes[pane];
+        let node = m.named_node(name).unwrap();
+        let expected = ActionId(20 + pane as u32);
+        ui.tree.set_click_action(node, Some(expected));
+        for phase in [
+            PointerPhase::Down(PointerButton::Primary),
+            PointerPhase::Up(PointerButton::Primary),
+        ] {
+            let response = ui.tree.dispatch(
+                ui.root,
+                phase.at(PointerId::Mouse, point),
+                Default::default(),
+            );
+            assert_eq!(response.target, Some(node));
+        }
+        assert!(
+            matches!(ui.tree.pending_actions(), [UiAction::Trigger { action, .. }] if *action == expected)
+        );
+        ui.tree.drain_actions().for_each(drop);
+        assert!(
+            panes
+                .iter()
+                .all(|(other, _)| other.tree.pending_actions().is_empty())
+        );
+    }
+    let (ui, _) = &mut panes[2];
+    for phase in [
+        PointerPhase::Down(PointerButton::Primary),
+        PointerPhase::Up(PointerButton::Primary),
+    ] {
+        let response = ui.tree.dispatch(
+            ui.root,
+            phase.at(PointerId::Mouse, [hit.x, hit.y]),
+            Default::default(),
+        );
+        assert_eq!(response.target, Some(scene));
+        assert_eq!(response.viewport_hit, Some((scene, [400., 300.])));
     }
 }
 
@@ -232,21 +280,34 @@ fn preedit(tree: &mut UiTree, root: NodeId, field: NodeId) {
 #[test]
 fn preedit_survives_compatible_reload_and_retires_with_its_owner() {
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
-    let source = |field: &str| {
+    let source = |field: &str, opacity: f32| {
         parse_blueprint(&format!(
-            "@fret(1)\nexport component Main() {{ text_input &{field}(value: \"\"); frame }}"
+            "@fret(1)\nexport component Main() {{ text_input &{field}(value: \"\", opacity: {opacity}); frame }}"
         ))
         .unwrap()
     };
-    let mut m = mount_blueprint(&mut tree, &mut store, source("search"), "Main", None).unwrap();
+    let mut m = mount_blueprint(&mut tree, &mut store, source("search", 1.), "Main", None).unwrap();
     let root = m.root();
     let old = m.named_node("search").unwrap();
     preedit(&mut tree, root, old);
-    patch_blueprint(&mut tree, &mut store, &mut m, source("search")).unwrap();
+    let check_ime = |tree: &UiTree| {
+        assert_eq!(
+            tree.marked_range_utf16(old),
+            Some(fret_core::Utf16Range::new(0, 2))
+        );
+        assert_eq!(
+            tree.selected_range_utf16(old),
+            Some(fret_core::Utf16Range::new(1, 2))
+        );
+    };
+    check_ime(&tree);
+    patch_blueprint(&mut tree, &mut store, &mut m, source("search", 0.75)).unwrap();
+    assert_eq!(tree.style(old).unwrap().opacity, 0.75);
+    check_ime(&tree);
     assert_eq!(tree.focused(), Some(old));
     assert_eq!(tree.text_edit(old).unwrap().draft(), "中文");
     let stale = tree.capture_ime_commit(old).unwrap();
-    patch_blueprint(&mut tree, &mut store, &mut m, source("next_field")).unwrap();
+    patch_blueprint(&mut tree, &mut store, &mut m, source("next_field", 0.75)).unwrap();
     assert!(tree.kind(old).is_none() && tree.text_edit(old).is_none());
     assert_ne!(tree.focused(), Some(old));
     let next = m.named_node("next_field").unwrap();
