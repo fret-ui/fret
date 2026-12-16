@@ -12,8 +12,8 @@ use fret_core::input::{DropTarget, DropZone, ShortcutPlatform};
 use fret_core::semantics::{SemanticActionRequest, SemanticsActions, SemanticsRole};
 use fret_core::text::TextLayoutCache;
 use fret_core::{
-    ActionId, CommandAvailability, CommandContext, CommandDescriptor, InputResponse, NodeId,
-    SeatId, UiAction, UiTree, UiValue,
+    ActionId, CommandAvailability, CommandContext, CommandDescriptor, InputEvent, InputResponse,
+    KeyCode, NavDirection, NodeId, SeatId, UiAction, UiTree, UiValue,
 };
 use fret_data::{
     DataStore, FieldKind, PathId, UiBlueprint, UiReflect,
@@ -26,8 +26,8 @@ use fret_host::session::{ClipboardService, HostedSurface};
 use fret_inspector::{
     InspectorController,
     asset::{
-        ASSET_DRAG, AssetAssignment, AssetCatalog, AssetId, AssetInfo, AssetPicker,
-        AssetPickerConfig,
+        ASSET_DRAG, AssetAssignment, AssetCatalog, AssetCatalogError, AssetId, AssetInfo,
+        AssetPicker, AssetPickerConfig, AssetReference,
     },
 };
 
@@ -41,8 +41,37 @@ pub(super) const STAGE: AssetId = AssetId(701);
 pub(super) const OPTICS: AssetId = AssetId(502);
 pub(super) const PROXY_MESH: AssetId = AssetId(903);
 
+// Track mutations even when the host edits the catalog directly between frames.
+pub(super) struct ProjectCatalog {
+    inner: AssetCatalog,
+    revision: u64,
+}
+
+impl std::ops::Deref for ProjectCatalog {
+    type Target = AssetCatalog;
+    fn deref(&self) -> &AssetCatalog {
+        &self.inner
+    }
+}
+
+impl ProjectCatalog {
+    pub fn insert(&mut self, asset: AssetInfo) -> std::result::Result<(), AssetCatalogError> {
+        self.inner.insert(asset)?;
+        self.revision += 1;
+        Ok(())
+    }
+
+    pub fn remove(&mut self, id: AssetId) -> Option<AssetInfo> {
+        let removed = self.inner.remove(id)?;
+        self.revision += 1;
+        Some(removed)
+    }
+}
+
 pub(super) struct Studio {
-    pub catalog: AssetCatalog,
+    pub catalog: ProjectCatalog,
+    inventory_revision: u64,
+    folder: &'static str,
     context_panel: NodeId,
     menu_scope: NodeId,
     can_undo: Arc<AtomicBool>,
@@ -79,7 +108,9 @@ const DELETE: Command = Command::new("editor.delete", "Delete", "Delete", "trash
 const COPY_ASSET: Command = Command::new("editor.copy_asset", "Copy asset name", "", "copy.svg");
 const COPY_FIELD: Command = Command::new("editor.copy_field", "Copy property name", "", "copy.svg");
 const SNAP: Command = Command::new("editor.toggle_snap", "Snap orbit to 15°", "", "");
-const COMMANDS: [Command; 13] = [
+const CREATE: Command = Command::new("editor.create", "Create object", "", "");
+const COMMANDS: [Command; 14] = [
+    CREATE,
     SAVE,
     FLOAT,
     UNDO,
@@ -185,7 +216,7 @@ impl Studio {
         ] {
             set_value(store, path, value);
         }
-        set_asset_folder(store, "all");
+        set_asset_folder(store, "all", project_assets());
         let tools = toolbar_rows(store, &icons, ShortcutPlatform::default(), |_| false);
         let menus = menu_bar(store, &icons, false, ShortcutPlatform::default(), |_| {
             CommandAvailability::Enabled
@@ -197,12 +228,11 @@ impl Studio {
 
     pub fn new(ui: &mut HostedSurface, document: &Document, icons: CommandIcons) -> Result<Self> {
         let can_undo = Arc::new(AtomicBool::new(document.history.undo_len() != 0));
-        let can_redo = Arc::new(AtomicBool::new(document.history.redo_entry().is_some()));
+        let can_redo = Arc::new(AtomicBool::new(document.history.redo_len() != 0));
         for command in COMMANDS {
             let action = ui.store.action_interner_mut().intern(command.name);
             let descriptor = CommandDescriptor::new(action, command.label);
             let role = match command.name {
-                "editor.rename" | "editor.delete" => Some(SemanticsRole::TreeItem),
                 "editor.copy_asset" => Some(SemanticsRole::Button),
                 _ => None,
             };
@@ -210,6 +240,19 @@ impl Studio {
                 Some(role) => descriptor.with_enablement(move |tree, context, _| {
                     find_role(tree, context.target(), role).is_some()
                 }),
+                None if matches!(command.name, "editor.rename" | "editor.delete") => descriptor
+                    .with_availability(move |tree, context, _| {
+                        let row = find_role(tree, context.target(), SemanticsRole::TreeItem);
+                        if row.is_some_and(|row| {
+                            tree.state_attr(row, command.name) == Some("enabled")
+                        }) {
+                            CommandAvailability::Enabled
+                        } else {
+                            CommandAvailability::Disabled {
+                                reason: Some("Object is locked or unavailable".into()),
+                            }
+                        }
+                    }),
                 None if command.name == COPY_FIELD.name => {
                     descriptor.with_enablement(|tree, context, _| {
                         property_name(tree, context.target()).is_some()
@@ -239,7 +282,12 @@ impl Studio {
             ui.tree.commands_mut().register(descriptor);
         }
         let studio = Self {
-            catalog: AssetCatalog::new(project_assets())?,
+            catalog: ProjectCatalog {
+                inner: AssetCatalog::new(project_assets())?,
+                revision: 0,
+            },
+            inventory_revision: 0,
+            folder: "all",
             context_panel: find(ui, "context_panel")?,
             menu_scope: find(ui, "menu_bar")?,
             can_undo,
@@ -251,9 +299,24 @@ impl Studio {
         Ok(studio)
     }
 
+    pub fn sync_catalog(&mut self, store: &mut DataStore) {
+        if self.inventory_revision != self.catalog.revision {
+            self.publish_inventory(store);
+        }
+    }
+
+    fn publish_inventory(&mut self, store: &mut DataStore) {
+        let all = FieldKind::Asset { types: Vec::new() };
+        let mut assets: Vec<_> = self.catalog.query(&all, "").cloned().collect();
+        // Keep the scene's default mesh first across catalog changes.
+        assets.sort_by_key(|a| a.id != STAGE);
+        set_asset_folder(store, self.folder, assets.into_iter());
+        self.inventory_revision = self.catalog.revision;
+    }
+
     pub fn update_history_availability(&self, document: &Document) -> bool {
         let undo = document.history.undo_len() != 0;
-        let redo = document.history.redo_entry().is_some();
+        let redo = document.history.redo_len() != 0;
         let undo_changed = self.can_undo.swap(undo, Ordering::Relaxed) != undo;
         let redo_changed = self.can_redo.swap(redo, Ordering::Relaxed) != redo;
         undo_changed || redo_changed
@@ -326,7 +389,6 @@ impl Studio {
         ui: &mut HostedSurface,
         action: &UiAction,
         clipboard: &mut ClipboardService,
-        document: &Document,
     ) -> Result<bool> {
         let UiAction::Trigger {
             action,
@@ -420,7 +482,6 @@ impl Studio {
                 }
             }
             Some("editor.toolbar_command") => {
-                self.update_history_availability(document);
                 if let Some(id) = command
                     && let Some(context) = toolbar_context(ui, *seat)
                 {
@@ -451,7 +512,8 @@ impl Studio {
                     .and_then(|key| usize::try_from(key).ok())
                     .and_then(|index| ASSET_FOLDERS.get(index))
                 {
-                    set_asset_folder(&mut ui.store, folder);
+                    self.folder = folder;
+                    self.publish_inventory(&mut ui.store);
                 }
             }
             _ => return Ok(false),
@@ -469,6 +531,13 @@ pub(super) fn snap_action(ui: &HostedSurface) -> Option<ActionId> {
     action_id(ui, SNAP.name)
 }
 
+pub(super) fn is_editor_command(store: &DataStore, id: ActionId) -> bool {
+    store
+        .action_interner()
+        .resolve(id)
+        .is_some_and(|name| COMMANDS.iter().any(|c| c.name == name))
+}
+
 fn action_id(ui: &HostedSurface, name: &str) -> Option<ActionId> {
     let action = ui.store.action_interner().lookup(name)?;
     ui.tree.commands().get(action).map(|_| action)
@@ -484,8 +553,8 @@ fn find_role(tree: &UiTree, node: NodeId, role: SemanticsRole) -> Option<NodeId>
 fn property_name(tree: &UiTree, node: NodeId) -> Option<String> {
     let row = successors(Some(node), |&node| tree.parent(node))
         .find(|&node| tree.key(node) == Some("property"))?;
-    let column = tree.find_by_key(row, "label-column")?;
-    Some(tree.authored_semantics(column)?.label.as_ref()?.to_string())
+    let label = tree.find_by_key(row, "field-name")?;
+    Some(tree.text_content(label)?.as_str().to_owned())
 }
 
 fn primary_shortcut_label(platform: ShortcutPlatform) -> &'static str {
@@ -505,7 +574,7 @@ fn menu_bar(
     let primary = primary_shortcut_label(platform);
     list(
         [
-            (1_u64, "File", &[SAVE, FLOAT][..]),
+            (1_u64, "File", &[SAVE, FLOAT, CREATE][..]),
             (2, "Edit", &[UNDO, REDO][..]),
             (3, "View", &[CONSOLE, RESET_CAMERA, SNAP, INSPECT][..]),
             (4, "Help", &[HELP][..]),
@@ -612,7 +681,7 @@ fn context_point(point: [f32; 2]) -> UiValue {
 
 const ASSET_FOLDERS: [&str; 6] = ["all", "Mesh", "Texture", "Material", "Layout", "Shader"];
 
-fn set_asset_folder(store: &mut DataStore, name: &str) {
+fn set_asset_folder(store: &mut DataStore, name: &str, assets: impl Iterator<Item = AssetInfo>) {
     let mut path = vec![record([("id", 0_u64.into()), ("label", "Project".into())])];
     if let Some(index) = ASSET_FOLDERS
         .iter()
@@ -629,7 +698,7 @@ fn set_asset_folder(store: &mut DataStore, name: &str) {
         store,
         "editor.asset_inventory",
         list(
-            project_assets()
+            assets
                 .filter(|asset| name == "all" || name == asset.asset_type)
                 .map(|asset| {
                     record([
@@ -738,7 +807,17 @@ fn list(items: impl IntoIterator<Item = UiValue>) -> UiValue {
     UiValue::List(items.into_iter().collect())
 }
 
+pub(super) fn register_history(ui: &mut HostedSurface) {
+    for command in [UNDO, REDO] {
+        let action = ui.store.action_interner_mut().intern(command.name);
+        ui.tree
+            .commands_mut()
+            .register(CommandDescriptor::new(action, command.label));
+    }
+}
+
 pub(super) struct Preview {
+    catalog_revision: u64,
     pub mount: MountedBlueprint,
     skin: MountedBlueprint,
     inspector: InspectorController,
@@ -759,17 +838,12 @@ impl Preview {
     pub fn new(
         blueprint: UiBlueprint,
         skin: UiBlueprint,
-        catalog: &AssetCatalog,
+        catalog: &ProjectCatalog,
         document: &Document,
         text: &mut TextLayoutCache,
     ) -> Result<(Self, Box<HostedSurface>)> {
         let (mut ui, mount) = mount_surface(blueprint, "EditorPreview", DataStore::new(), text)?;
-        for command in [UNDO, REDO] {
-            let action = ui.store.action_interner_mut().intern(command.name);
-            ui.tree
-                .commands_mut()
-                .register(CommandDescriptor::new(action, command.label));
-        }
+        register_history(&mut ui);
         let fields = find(&ui, "preview_fields")?;
         let module = compile_skin(skin)?;
         let skin = module.mount(
@@ -782,6 +856,10 @@ impl Preview {
                 ..Default::default()
             },
         )?;
+        ui.tree.node_mut(skin.root())?.edit_style(|style| {
+            style.width = fret_core::layout::Length::Percent(100.0);
+            style.min_width = fret_core::layout::Length::Px(0.0);
+        })?;
         ui.tree.append_child(fields, skin.root())?;
         let panel = find(&ui, "asset-picker-panel")?;
         let trigger = find(&ui, "preview-mesh")?;
@@ -840,6 +918,7 @@ impl Preview {
             reference: SmolStr::default(),
             query: SmolStr::default(),
             revision: 0,
+            catalog_revision: catalog.revision,
         };
         preview.refresh_reference(&mut ui, catalog, document)?;
         ui.layout(super::screen([432, 400]), text)?;
@@ -850,10 +929,36 @@ impl Preview {
         [&mut self.mount, &mut self.skin]
     }
 
+    // The picker owns base dispatch too. Intercept navigation before the host dispatches it.
     pub fn route_input(
         &mut self,
         ui: &mut HostedSurface,
-        catalog: &AssetCatalog,
+        catalog: &ProjectCatalog,
+        event: &InputEvent,
+    ) -> Result<bool> {
+        if !ui.tree.layers().contains(self.panel)
+            || !matches!(event, InputEvent::KeyDown { stroke, .. }
+                if !stroke.modifiers.shortcut() && matches!(stroke.key,
+                    KeyCode::Arrow(NavDirection::Down | NavDirection::Up) | KeyCode::Enter | KeyCode::Escape))
+        {
+            return Ok(false);
+        }
+        self.picker.dispatch(
+            &mut ui.tree,
+            &mut ui.store,
+            &mut ui.controls,
+            &mut self.skin,
+            catalog,
+            event.clone(),
+            Default::default(),
+        )?;
+        Ok(true)
+    }
+
+    pub fn settle_input(
+        &mut self,
+        ui: &mut HostedSurface,
+        catalog: &ProjectCatalog,
         response: &mut InputResponse,
     ) -> Result<()> {
         for attempt in ui
@@ -885,7 +990,7 @@ impl Preview {
     pub fn semantic(
         &mut self,
         ui: &mut HostedSurface,
-        catalog: &AssetCatalog,
+        catalog: &ProjectCatalog,
         request: SemanticActionRequest,
     ) -> bool {
         ui.tree.layers().contains(self.panel)
@@ -902,7 +1007,7 @@ impl Preview {
     pub fn prepare(
         &mut self,
         ui: &mut HostedSurface,
-        catalog: &AssetCatalog,
+        catalog: &ProjectCatalog,
         document: &Document,
     ) -> Result<()> {
         let browser_row_height = preview_browser_row_height(ui);
@@ -921,7 +1026,9 @@ impl Preview {
             self.browser_row_height = browser_row_height;
             self.refresh_assets(ui, catalog)?;
         }
-        if self.revision != document.targets.preview.mesh_revision {
+        if self.catalog_revision != catalog.revision
+            || self.revision != document.targets.preview.mesh_revision
+        {
             self.refresh_reference(ui, catalog, document)?;
         }
         if ui.tree.layers().contains(self.panel) {
@@ -938,12 +1045,12 @@ impl Preview {
     pub fn actions(
         &mut self,
         ui: &mut HostedSurface,
-        catalog: &AssetCatalog,
+        catalog: &ProjectCatalog,
         document: &mut Document,
         actions: Vec<PublishedAction>,
-    ) -> Result<(bool, Vec<HistoryDirection>)> {
+    ) -> Result<bool> {
         let mut changed = false;
-        let mut replays = Vec::new();
+
         for published in actions {
             if !published.is_deliverable_in(&ui.tree) {
                 continue;
@@ -972,7 +1079,7 @@ impl Preview {
                     _ => {}
                 }
             }
-            let request = self.picker.request(&ui.tree, &ui.controls, &action);
+            let mut request = self.picker.request(&ui.tree, &ui.controls, &action);
             let assignment = match &action {
                 UiAction::DragDrop {
                     target,
@@ -995,6 +1102,7 @@ impl Preview {
                     == Some("editor.preview_result") =>
                 {
                     let semantics_id = ui.tree.semantics_id(*source);
+                    let start = ui.tree.pending_actions().len();
                     self.picker.dispatch_semantic(
                         &mut ui.tree,
                         &mut ui.store,
@@ -1008,12 +1116,17 @@ impl Preview {
                             numeric: None,
                         },
                     );
-                    continue;
+                    request = super::take_new_trigger(&mut ui.tree, start, |action| {
+                        matches!(action, UiAction::Trigger { source, .. } if *source == self.picker.parts().results)
+                    }).and_then(|pick| self.picker.request(&ui.tree, &ui.controls, &pick));
+                    request.map(|request| request.assignment)
                 }
                 _ => request.map(|request| request.assignment),
             };
             let Some(assignment) = assignment else {
-                replays.extend(HistoryDirection::from_action(&ui.store, &action));
+                if let Some(direction) = HistoryDirection::from_action(&ui.store, &action) {
+                    changed |= document.replay(direction)?;
+                }
                 continue;
             };
             self.inspector.refresh(&document.targets);
@@ -1046,7 +1159,7 @@ impl Preview {
                 }
             }
         }
-        Ok((changed, replays))
+        Ok(changed)
     }
 
     fn close_picker(&mut self, ui: &mut HostedSurface) {
@@ -1066,19 +1179,23 @@ impl Preview {
     fn refresh_reference(
         &mut self,
         ui: &mut HostedSurface,
-        catalog: &AssetCatalog,
+        catalog: &ProjectCatalog,
         document: &Document,
     ) -> Result<()> {
         let preview = &document.targets.preview;
         self.reference = preview.mesh.as_str().into();
         self.revision = preview.mesh_revision;
-        let name = catalog
-            .by_reference(&preview.mesh)
-            .map_or("Drop a Mesh from the Asset Browser", |asset| {
-                asset.name.as_str()
-            });
-        set_label(&mut ui.store, "editor.preview_status", name);
-        self.refresh_assets(ui, catalog)
+        let status = match catalog.reference_state(&self.field, &self.reference) {
+            AssetReference::Empty => "Drop a Mesh from the Asset Browser".to_owned(),
+            AssetReference::Resolved(asset) => asset.name.to_string(),
+            AssetReference::Missing(reference) => format!("Missing: {reference}"),
+            AssetReference::Incompatible(asset) => format!("Incompatible: {}", asset.reference),
+            _ => "Unavailable asset".to_owned(),
+        };
+        set_label(&mut ui.store, "editor.preview_status", status);
+        self.refresh_assets(ui, catalog)?;
+        self.catalog_revision = catalog.revision;
+        Ok(())
     }
 
     fn refresh_assets(&mut self, ui: &mut HostedSurface, catalog: &AssetCatalog) -> Result<()> {

@@ -1,3 +1,4 @@
+use fret_canvas::{BezierCurve, CurveSnapshot, EditTransaction};
 use fret_core::UiValue;
 use fret_data::{
     FieldKind, UiReflect, UiSchema, fret_schema,
@@ -5,12 +6,11 @@ use fret_data::{
 };
 use fret_inspector::{
     DocumentEdit as PropertyEdit, DocumentEditSink, DocumentId, EditHistory, EditValue,
-    HistorySink, InspectorTargets, ReflectedSink, SectionFolds, TargetEdit, TargetId, TargetRef,
-    TransactionSink,
+    HistoryEntry, HistorySink, InspectorTargets, MergeMode, ReflectedSink, SectionFolds,
+    TargetEdit, TargetId, TargetRef, TransactionSink,
 };
 use fret_render::Color;
 
-use super::lists::TreeReparent;
 use std::{
     borrow::Cow,
     collections::BTreeMap,
@@ -18,6 +18,9 @@ use std::{
 };
 
 use super::{HistoryDirection, Result};
+
+mod hierarchy;
+pub(super) use hierarchy::Destination;
 
 pub(super) const GROUPS: usize = 1_000;
 pub(super) const GROUP_SIZE: usize = 10;
@@ -33,7 +36,7 @@ pub(super) const METADATA: &str = "editor.object.metadata";
 pub(super) const DRAW_DIAMETER: &str = "editor.object.draw_diameter";
 pub(super) const MESH: &str = "editor.preview.mesh";
 pub(super) const SOURCE_MESH: &str = "editor.preview.source_mesh";
-pub(super) const PREVIEW_OBJECT: TargetId = TargetId(10_000);
+pub(super) const PREVIEW_OBJECT: TargetId = TargetId(u64::MAX);
 
 const NAME: &str = "editor.object.name";
 const VISIBLE: &str = "editor.object.visible";
@@ -44,16 +47,8 @@ const PLAYHEAD: KeyframeAddress = KeyframeAddress(0);
 
 pub(super) enum DocumentEdit {
     Property(PropertyEdit),
-    Reparent(TreeReparent),
-    Rename {
-        index: usize,
-        before: String,
-        after: String,
-    },
-    DeleteSubtree {
-        rows: super::lists::DeletedRows,
-        objects: Vec<SceneObject>,
-    },
+    Structure(hierarchy::Structure),
+    Curve(EditTransaction<CurveSnapshot>),
 }
 
 impl From<PropertyEdit> for DocumentEdit {
@@ -62,20 +57,92 @@ impl From<PropertyEdit> for DocumentEdit {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SaveTicket {
+    request_id: u64,
+    revision: u64,
+}
+
+// The synchronous history save point cannot name an older state captured by an async save.
+pub(super) struct DocumentHistory {
+    entries: EditHistory<DocumentEdit>,
+    saved_revision: Option<u64>,
+    in_flight_save: Option<SaveTicket>,
+    last_save_id: u64,
+}
+
+impl DocumentHistory {
+    pub fn undo_len(&self) -> usize {
+        self.entries.undo_len()
+    }
+
+    pub fn redo_len(&self) -> usize {
+        self.entries.redo_len()
+    }
+
+    pub fn undo_entry(&self) -> Option<&HistoryEntry<DocumentEdit>> {
+        self.entries.undo_entry()
+    }
+
+    pub fn redo_entry(&self) -> Option<&HistoryEntry<DocumentEdit>> {
+        self.entries.redo_entry()
+    }
+
+    #[cfg(test)]
+    pub fn cursor(&self) -> usize {
+        self.entries.cursor()
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        Some(self.entries.revision()) != self.saved_revision
+    }
+
+    pub fn begin_save(&mut self) -> Option<SaveTicket> {
+        if self.in_flight_save.is_some() {
+            return None;
+        }
+        self.last_save_id = self.last_save_id.checked_add(1)?;
+        self.in_flight_save = Some(SaveTicket {
+            request_id: self.last_save_id,
+            revision: self.entries.revision(),
+        });
+        self.in_flight_save
+    }
+
+    pub fn finish_save(&mut self, ticket: SaveTicket, succeeded: bool) {
+        if self.in_flight_save == Some(ticket) {
+            self.in_flight_save = None;
+            if succeeded {
+                self.saved_revision = Some(ticket.revision);
+            }
+        }
+    }
+}
+
 pub(super) struct Document {
     pub targets: Targets,
-    pub history: EditHistory<DocumentEdit>,
+    pub history: DocumentHistory,
+    pub revision: u64,
+    pub hierarchy_revision: u64,
+    pub curve: BezierCurve,
+    pub curve_revision: u64,
     pub inspector_folds: SectionFolds,
 }
 
 impl Default for Document {
     fn default() -> Self {
         Self {
-            targets: Targets {
-                objects: (0..GROUPS * GROUP_SIZE).map(SceneObject::new).collect(),
-                preview: PreviewObject::default(),
+            targets: Targets::scene(),
+            history: DocumentHistory {
+                entries: EditHistory::default(),
+                saved_revision: Some(0),
+                in_flight_save: None,
+                last_save_id: 0,
             },
-            history: EditHistory::default(),
+            revision: 0,
+            hierarchy_revision: 0,
+            curve: initial_curve(),
+            curve_revision: 0,
             inspector_folds: SectionFolds::default(),
         }
     }
@@ -83,10 +150,42 @@ impl Default for Document {
 
 impl Document {
     pub fn edit<T>(&mut self, apply: impl FnOnce(&mut DocumentEditSink<'_>) -> T) -> T {
-        apply(&mut HistorySink::new(
-            &mut self.history,
-            &mut ReflectedSink(&mut self.targets),
-        ))
+        self.edit_targets(|targets, history| {
+            apply(&mut HistorySink::new(history, &mut ReflectedSink(targets)))
+        })
+    }
+
+    // Inspector sessions own their transaction sinks. Publish their version at the same
+    // boundary as a direct edit, before the next panel can read the document.
+    pub fn edit_targets<T>(
+        &mut self,
+        apply: impl FnOnce(&mut Targets, &mut EditHistory<DocumentEdit>) -> T,
+    ) -> T {
+        let result = apply(&mut self.targets, &mut self.history.entries);
+        self.revision = self.history.entries.version();
+        result
+    }
+
+    pub fn commit_curve(&mut self, edit: EditTransaction<CurveSnapshot>) -> bool {
+        if self.curve.active_gesture().is_some() {
+            return false;
+        }
+        if self.curve.matches_snapshot(&edit.after) {
+            return true;
+        }
+        if !self.curve.replay_transaction(&edit) {
+            return false;
+        }
+        self.record("Edit curve", DocumentEdit::Curve(edit));
+        self.curve_revision = self.revision;
+        true
+    }
+
+    fn record(&mut self, label: &str, edit: DocumentEdit) {
+        self.history
+            .entries
+            .push_with(label, [edit], MergeMode::Disable, true);
+        self.revision = self.history.entries.version();
     }
 
     pub fn toggle_visibility(&mut self, index: usize) -> Result<bool> {
@@ -118,77 +217,76 @@ impl Document {
         Ok(true)
     }
 
-    pub fn replay(
-        &mut self,
-        direction: HistoryDirection,
-        outliner: impl FnOnce(&DocumentEdit) -> Result<()>,
-    ) -> Result<bool> {
+    pub fn replay(&mut self, direction: HistoryDirection) -> Result<bool> {
         let Self {
-            targets, history, ..
+            targets,
+            history,
+            curve,
+            hierarchy_revision,
+            curve_revision,
+            ..
         } = self;
-        let apply = |edits: &[DocumentEdit]| match edits {
-            [edit @ DocumentEdit::Reparent(_)] => outliner(edit),
-            [
-                edit @ DocumentEdit::Rename {
-                    index,
-                    before,
-                    after,
-                },
-            ] => {
-                let (from, to) = match direction {
-                    HistoryDirection::Undo => (after, before),
-                    HistoryDirection::Redo => (before, after),
-                };
-                let object = targets
-                    .objects
-                    .get_mut(*index)
-                    .filter(|o| o.alive && o.name == *from)
-                    .ok_or("Stale rename")?;
-                outliner(edit)?;
-                object.name.clone_from(to);
-                Ok(())
-            }
-            [edit @ DocumentEdit::DeleteSubtree { objects, .. }] => {
-                let redo = matches!(direction, HistoryDirection::Redo);
-                if objects.iter().any(|o| {
-                    targets
-                        .objects
-                        .get(o.id)
-                        .is_none_or(|current| current.alive != redo)
-                }) {
-                    return Err("Stale subtree".into());
+        let next = history.entries.version() + 1;
+        let redo = matches!(direction, HistoryDirection::Redo);
+        let apply = |edits: &[DocumentEdit]| -> Result<()> {
+            match edits {
+                [DocumentEdit::Structure(edit)] => {
+                    targets.apply_structure(edit, redo)?;
+                    *hierarchy_revision = next;
+                    Ok(())
                 }
-                outliner(edit)?;
-                for object in objects {
-                    let current = &mut targets.objects[object.id];
-                    if redo {
-                        current.alive = false;
+                [DocumentEdit::Curve(edit)] => {
+                    let (from, to) = if redo {
+                        (&edit.before, &edit.after)
                     } else {
-                        current.clone_from(object);
+                        (&edit.after, &edit.before)
+                    };
+                    if !curve.matches_snapshot(from) {
+                        return Err("Stale curve edit".into());
                     }
+                    curve.restore(to);
+                    *curve_revision = next;
+                    Ok(())
                 }
-                Ok(())
+                [DocumentEdit::Property(edit)] => {
+                    let replay = match direction {
+                        HistoryDirection::Undo => edit.reversed(),
+                        HistoryDirection::Redo => edit.clone(),
+                    };
+                    ReflectedSink(targets)
+                        .apply(replay)
+                        .map_err(|issue| issue.message.to_string())?;
+                    Ok(())
+                }
+                _ => Err("Invalid editor history entry".into()),
             }
-            [DocumentEdit::Property(edit)] => {
-                let replay = match direction {
-                    HistoryDirection::Undo => edit.reversed(),
-                    HistoryDirection::Redo => edit.clone(),
-                };
-                ReflectedSink(targets)
-                    .apply(replay)
-                    .map_err(|issue| issue.message.to_string())?;
-                Ok(())
-            }
-            _ => Err("Invalid editor history entry".into()),
         };
-        match direction {
-            HistoryDirection::Undo => history.try_undo(apply),
-            HistoryDirection::Redo => history.try_redo(apply),
-        }
+        let changed = match direction {
+            HistoryDirection::Undo => history.entries.try_undo(apply),
+            HistoryDirection::Redo => history.entries.try_redo(apply),
+        }?;
+        self.revision = history.entries.version();
+        Ok(changed)
     }
 }
 
+fn initial_curve() -> BezierCurve {
+    use fret_canvas::{TangentMode, TangentSide};
+
+    let mut curve = BezierCurve::new(0.0..=1.0, 0.0..=1.0).expect("valid curve ranges");
+    let start = curve.add_key([0.0, 0.12]).expect("unique key");
+    curve.add_key([0.48, 0.60]).expect("unique key");
+    let end = curve.add_key([1.0, 0.88]).expect("unique key");
+    curve.set_tangent_mode(start, TangentMode::Broken);
+    curve.drag_tangent(start, TangentSide::Out, [0.19, 0.0]);
+    curve.set_tangent_mode(end, TangentMode::Broken);
+    curve.drag_tangent(end, TangentSide::In, [-0.17, 0.0]);
+
+    curve
+}
+
 pub(super) struct Targets {
+    pub roots: Vec<usize>,
     pub objects: Vec<SceneObject>,
     pub preview: PreviewObject,
 }
@@ -217,9 +315,13 @@ impl InspectorTargets for Targets {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct SceneObject {
     pub id: usize,
+    pub parent: Option<usize>,
+    pub children: Vec<usize>,
+    pub locked: bool,
+    pub layer: u8,
     pub position: [f32; 3],
     pub size: f64,
     pub visible: bool,
@@ -228,7 +330,7 @@ pub(super) struct SceneObject {
     pub name: String,
     pub alive: bool,
     offset: [f32; 2],
-    rotation: [f32; 4],
+    pub rotation: [f32; 4],
     prefab_size: f64,
     size_override: Option<f64>,
     keyframes: BTreeMap<(&'static str, u64), UiValue>,
@@ -267,6 +369,10 @@ impl SceneObject {
         }
         Self {
             id,
+            parent: None,
+            children: Vec::new(),
+            locked: false,
+            layer: 1,
             position,
             size,
             visible: true,

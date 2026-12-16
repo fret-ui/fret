@@ -1,13 +1,15 @@
 @fret(1)
-import { StudioTokens } from "@fret_ui/studio/themes"
+import { studio_high_contrast, studio_light } from "@fret_ui/studio"
 
-import { PropertyRow } from "@fret_ui/studio"
+import { StudioTokens } from "@fret_ui/studio/themes"
 
 export {
     studio_dark as dark,
     studio_light as light,
     studio_high_contrast as high_contrast,
 } from "@fret_ui/studio"
+
+extern readonly current_theme: String? = "editor.theme"
 
 struct MeshOption {
     id: String
@@ -48,36 +50,58 @@ action activate_result() = "editor.preview_result"
 skin MeshEntry {
     pad_x: $StudioTokens.space.xs
     align_y: .center
-    when .hover { bg: $StudioTokens.surface.hover }
-    when .selected { bg: $StudioTokens.accent.subtle }
 }
 
 component MeshSearch(options: List<MeshOption>, ...root: Props<Layout, Paint, A11y>) wraps headless::Combobox {
     event change(asset: String)
 
-    col(value: "", w: 1fr, h: 28dp, ...root) {
+    col(value: "", w: 1fr, h: clamp(max(28dp, 1.125rem + 8dp), .fit, .unbounded), ...root) {
         text_input(
             w: .fill,
-            h: 28dp,
+            h: clamp(max(28dp, 1.125rem + 8dp), .fit, .unbounded),
+            pad_y: 4dp,
+            pad_x: 4dp,
             bg: $StudioTokens.surface.input,
             color: $StudioTokens.text.primary,
             placeholder: "Search meshes…",
             a11y_label: "Search meshes",
             autofocus: true,
         ) as part input
-        col(w: 240dp, bg: $StudioTokens.surface.overlay) as export part content: Skin<Paint> {
+        col(w: clamp(0dp, 240dp, 100vw), bg: $StudioTokens.surface.overlay)
+            as export part content: Skin<Paint> {
             for mesh in options key mesh.id {
-                text(
-                    mesh.name,
+                row(
                     item_key: mesh.id,
                     skin: MeshEntry,
                     w: .fill,
                     h: 1.5rem * $view.hud_scale,
                     a11y_label: mesh.label,
-                ) as part option
+                ) as part option {
+                    when .hover && !.selected && !.active { bg: $StudioTokens.surface.hover }
+                    when .active {
+                        bg: $StudioTokens.accent.primary
+                        color: $StudioTokens.text.on_accent
+                    }
+                    when .selected && !.active { bg: $StudioTokens.accent.subtle }
+                    when .hover && .selected && !.active {
+                        bg: $StudioTokens.surface.selected_secondary
+                    }
+                    text(mesh.name, w: 1fr, truncate: true, selectable: false)
+                }
             }
         }
     }
+}
+
+skin FieldSkin {
+    w: 1fr
+    h: clamp(28dp, .fit, 64dp)
+    align_y: .center
+    gap: $StudioTokens.space.sm
+    pad_x: $StudioTokens.space.sm
+    bg: $StudioTokens.surface.input
+    border: { width: 1dp, color: $StudioTokens.border.control }
+    radius: $StudioTokens.radius.sm
 }
 
 export component PreviewInspector() {
@@ -85,83 +109,116 @@ export component PreviewInspector() {
     state open: Bool = false
     state feedback: String = ""
 
-    col(w: .fill, gap: $StudioTokens.space.xs, color: $StudioTokens.text.primary) {
-        PropertyRow(label: "Preview Mesh") {
-            fill control {
-                popover(open <=> open, delegate_open: true, delegate_dismiss: true, w: .fill) {
-                    button(
-                        key: "preview-mesh",
-                        value: inventory.status == "empty" ? "Choose mesh…" : inventory.label,
-                        w: .fill,
-                        h: 28dp,
-                        bg: $StudioTokens.surface.control,
-                        skin: MeshEntry,
-                        a11y_label: "Preview Mesh",
-                    ) as part trigger {
-                        on click => emit open_picker()
+    col(
+        w: .fill,
+        gap: $StudioTokens.space.sm,
+        pad: $StudioTokens.space.md,
+        color: $StudioTokens.text.primary,
+        text_style: $StudioTokens.font.body,
+        split_scope: { ratio: 0.32, min: 7rem, max: 14rem, min_field: 96dp, leaf_min: 0dp },
+    )
+        @theme(
+            apply: $env.prefers_high_contrast || current_theme == "high_contrast" ? studio_high_contrast : current_theme == "light" ? studio_light : null,
+        ) {
+        row(w: .fill, gap: $StudioTokens.space.sm, align_y: .center) {
+            text("Preview Mesh", w: .split_lead, selectable: false, truncate: true)
+            popover(open <=> open, delegate_open: true, delegate_dismiss: true, w: 1fr) {
+                button(key: "preview-mesh", skin: FieldSkin, a11y_label: "Preview Mesh")
+                    as part trigger {
+                    when .hover { border_color: $StudioTokens.border.strong }
+                    when .focus_visible {
+                        outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus }
                     }
-                    asset_picker(
-                        key: "asset-picker-panel",
-                        model: inventory,
-                        w: 288dp,
-                        bg: $StudioTokens.surface.overlay,
-                        border: { width: 1dp, color: $StudioTokens.border.control },
-                        radius: $StudioTokens.radius.md,
-                        a11y_label: "Choose a mesh",
-                    ) as part content {
-                        on dismiss => emit dismiss_picker()
-                        col(w: .fill, gap: $StudioTokens.space.xs, pad: $StudioTokens.space.sm) {
-                            row(w: .fill, gap: $StudioTokens.space.xs) {
-                                MeshSearch(options: inventory.options) as part search {
-                                    on change(asset) => emit pick_mesh(asset)
-                                }
-                                button(
-                                    value: "×",
-                                    w: 28dp,
-                                    h: 28dp,
-                                    a11y_label: "Clear mesh",
-                                    disabled: !inventory.can_clear,
-                                ) as part clear {
-                                    on click => emit clear_mesh()
-                                }
+                    on click => emit open_picker()
+                    row(w: .fill, align_y: .center, gap: $StudioTokens.space.sm) {
+                        text(
+                            inventory.status == "empty" ? "Choose mesh…" : inventory.label,
+                            w: 1fr,
+                            truncate: true,
+                            selectable: false,
+                        )
+                        if inventory.status == "missing" || inventory.status == "incompatible" {
+                            row(
+                                bg: $StudioTokens.status.danger_tint,
+                                color: $StudioTokens.status.danger,
+                                radius: $StudioTokens.radius.xs,
+                                pad_x: $StudioTokens.space.sm,
+                                align_y: .center,
+                            ) {
+                                text(
+                                    inventory.status == "missing" ? "Missing" : "Incompatible",
+                                    a11y_role: .status,
+                                    selectable: false,
+                                )
                             }
-                            if len(inventory.options) == 0 {
-                                text("No matching meshes", a11y_role: .status, selectable: false)
+                        }
+                    }
+                }
+                asset_picker(
+                    key: "asset-picker-panel",
+                    model: inventory,
+                    w: clamp(0dp, 288dp, 100vw),
+                    bg: $StudioTokens.surface.overlay,
+                    border: { width: 1dp, color: $StudioTokens.border.control },
+                    radius: $StudioTokens.radius.md,
+                    a11y_label: "Choose a mesh",
+                ) as part content {
+                    on dismiss => emit dismiss_picker()
+                    col(w: .fill, gap: $StudioTokens.space.xs, pad: $StudioTokens.space.sm) {
+                        row(w: .fill, gap: $StudioTokens.space.xs) {
+                            MeshSearch(options: inventory.options) as part search {
+                                on change(asset) => emit pick_mesh(asset)
                             }
-                            scroll_view(
-                                w: .fill,
-                                h: 96dp,
-                                axis: .y,
-                                overscroll: .contain,
-                                bg: $StudioTokens.surface.input,
-                                a11y_label: "Matching meshes",
-                            ) as part results {
-                                stack(w: .fill, h: inventory.result_extent) as part result_rows {
-                                    for mesh in @virtual(
-                                        asset_picker_rows,
-                                        extent: 1.5rem * $view.hud_scale,
-                                        capacity: 8,
-                                        overscan: 1,
-                                        when: inventory.result_extent > 0dp,
-                                    ) {
-                                        frame(
-                                            item_key: f"{mesh.id}",
-                                            skin: MeshEntry,
+                            button(
+                                w: clamp(max(28dp, 1.125rem + 8dp), .fit, .unbounded),
+                                pad: 4dp,
+                                align_x: .center,
+                                align_y: .center,
+                                h: clamp(max(28dp, 1.125rem + 8dp), .fit, .unbounded),
+                                a11y_label: "Clear mesh",
+                                disabled: !inventory.can_clear,
+                            ) as part clear {
+                                on click => emit clear_mesh()
+                                text("×", selectable: false)
+                            }
+                        }
+                        if len(inventory.options) == 0 {
+                            text("No matching meshes", a11y_role: .status, selectable: false)
+                        }
+                        scroll_view(
+                            w: .fill,
+                            h: 96dp,
+                            axis: .y,
+                            overscroll: .contain,
+                            bg: $StudioTokens.surface.input,
+                            a11y_label: "Matching meshes",
+                        ) as part results {
+                            stack(w: .fill, h: inventory.result_extent) as part result_rows {
+                                for mesh in @virtual(
+                                    asset_picker_rows,
+                                    extent: 1.5rem * $view.hud_scale,
+                                    capacity: 8,
+                                    overscan: 1,
+                                    when: inventory.result_extent > 0dp,
+                                ) {
+                                    frame(
+                                        item_key: f"{mesh.id}",
+                                        skin: MeshEntry,
+                                        w: .fill,
+                                        h: mesh.height,
+                                        anchor: .top_start,
+                                        offset_y: mesh.offset,
+                                        hit: .opaque,
+                                    ) as part item {
+                                        when .hover { bg: $StudioTokens.surface.hover }
+                                        on click => emit activate_result()
+                                        text(
+                                            mesh.label,
                                             w: .fill,
-                                            h: mesh.height,
-                                            anchor: .top_start,
-                                            offset_y: mesh.offset,
-                                            hit: .opaque,
-                                        ) as part item {
-                                            on click => emit activate_result()
-                                            text(
-                                                mesh.label,
-                                                w: .fill,
-                                                h: mesh.height,
-                                                truncate: true,
-                                                selectable: false,
-                                            )
-                                        }
+                                            anchor: .start,
+                                            truncate: true,
+                                            selectable: false,
+                                        )
                                     }
                                 }
                             }
@@ -170,8 +227,9 @@ export component PreviewInspector() {
                 }
             }
         }
-        PropertyRow(label: "Source Mesh", read_only: true) {
-            fill control {
+        row(w: .fill, gap: $StudioTokens.space.sm, align_y: .center) {
+            text("Source Mesh", w: .split_lead, selectable: false, truncate: true)
+            row(skin: FieldSkin) {
                 text("Built-in", color: $StudioTokens.text.secondary, selectable: true)
             }
         }

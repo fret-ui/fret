@@ -17,7 +17,6 @@ mod vector;
 
 use std::{
     cell::Cell,
-    collections::VecDeque,
     path::PathBuf,
     rc::Rc,
     sync::{Arc, mpsc},
@@ -51,7 +50,7 @@ use fret_host::session::{
 use fret_host::{
     AppHost, CloseDecision, ClosePlan, CloseReason, HostWindowId, SurfaceId, SurfaceRole,
 };
-use fret_inspector::MergeMode;
+
 use fret_inspector::TargetId;
 use fret_render::{Color, DrawList, Rect, UiSurface};
 use fret_wgpu::{BatchBreak, FrameStats, WgpuUiRenderer};
@@ -61,7 +60,7 @@ use console::{Console, LOG_COUNT};
 use diagnostics::Diagnostics;
 use inspector::WorkbenchInspector;
 use lists::Hierarchy;
-use model::{Document, DocumentEdit};
+use model::Document;
 use scene::{Camera, SceneGpu};
 use studio::{Preview, Studio};
 use vector::CanvasEditors;
@@ -235,12 +234,12 @@ struct Workspace {
     inspector: WorkbenchInspector,
     document: Document,
     selected: Vec<TargetId>,
-    outliner_selection: Option<UiValue>,
+    palette_revision: u64,
     active: usize,
     pending_rename: Option<RowKey>,
     close_decision: Option<CloseDecision>,
-    preview_replays: VecDeque<HistoryDirection>,
-    refresh_after_preview_replay: bool,
+    scene_revision: u64,
+    palette_results: NodeId,
     studio: Studio,
     viewport: NodeId,
     camera: Camera,
@@ -258,16 +257,21 @@ impl Workspace {
         blueprint: UiBlueprint,
         outliner: Arc<CompiledModule>,
         inspector: UiBlueprint,
+        document: Document,
         text: &mut TextLayoutCache,
     ) -> Result<(Box<Self>, Box<HostedSurface>)> {
-        let document = Document::default();
-        let selected = vec![TargetId(0)];
+        let active = document.targets.roots.first().copied();
+        let selected: Vec<_> = active.map(|id| TargetId(id as u64)).into_iter().collect();
         let mut store = DataStore::new();
         let command_icons = Studio::seed(&mut store, &blueprint)?;
         palette::seed(&mut store);
         AssetBrowser::seed(&mut store);
         set_value(&mut store, "editor.devtools_open", false.into());
-        set_label(&mut store, "editor.selection_label", "1 selected");
+        set_label(
+            &mut store,
+            "editor.selection_label",
+            format!("{} selected", selected.len()),
+        );
         let (mut primary, mut mount) = mount_surface(blueprint, "EditorWorkspace", store, text)?;
         let viewport = find(&primary, "viewport")?;
         primary.tree.set_texture_resource(
@@ -278,21 +282,20 @@ impl Workspace {
             },
         )?;
         let outliner_parent = find(&primary, "outliner_mount")?;
-        let hierarchy = Hierarchy::mount(
-            &mut primary,
-            outliner_parent,
-            outliner,
-            &document.targets.objects,
-        )?;
+        let hierarchy = Hierarchy::mount(&mut primary, outliner_parent, outliner, &document)?;
         let fields = find(&primary, "inspector_fields")?;
         let inspector =
             WorkbenchInspector::new(&mut primary, fields, inspector, &document, &selected)?;
         let studio = Studio::new(&mut primary, &document, command_icons)?;
         palette::register(&mut primary);
+        let palette_results = palette::control(&primary)
+            .and_then(|c| c.part(fret_base::PartId("results")))
+            .ok_or("Missing command results")?;
         let diagnostics = Diagnostics::new(find(&primary, "devtools_mount")?);
         let canvas = CanvasEditors::new(
             find(&primary, "curve-plot")?,
             find(&primary, "gradient-ramp")?,
+            &document,
         );
         let assets = AssetBrowser::new(
             find(&primary, "assets-scroll")?,
@@ -301,18 +304,19 @@ impl Workspace {
         )?;
         primary.flush_with_mount_deltas(text, [&mut mount], |_, _, _, _| {})?;
         primary.layout(screen(SIZE), text)?;
+        let scene_revision = document.revision;
         let workspace = Box::new(Self {
             mount,
             hierarchy,
             inspector,
             document,
             selected,
-            outliner_selection: None,
-            active: 0,
+            palette_revision: scene_revision,
+            active: active.unwrap_or_default(),
             pending_rename: None,
             close_decision: None,
-            preview_replays: VecDeque::new(),
-            refresh_after_preview_replay: false,
+            scene_revision,
+            palette_results,
             studio,
             viewport,
             camera: Camera::default(),
@@ -331,15 +335,31 @@ impl Workspace {
         event: Option<&InputEvent>,
         response: &mut InputResponse,
         clipboard: &mut ClipboardService,
+        text: &mut TextLayoutCache,
     ) -> Result<Vec<HostCommand>> {
         let mut commands = Vec::new();
-        if self.sync_preview_history(ui)? {
-            commands.push(HostCommand::Redraw(PREVIEW));
-        }
+        self.sync_document(ui)?;
+        let mut published = ui.take_published_actions();
         if let Some(event) = event {
             self.diagnostics.route_input(ui, event, response)?;
             self.assets.input(ui, event, response)?;
-            self.hierarchy.input(ui, event, response);
+            let pending = (
+                ui.tree.queued_authored_input().0.len(),
+                ui.tree.pending_actions().len(),
+            );
+            self.hierarchy.input(ui, event, response, &self.document);
+            // The independent TreeView routes after native dispatch. Settle its authored
+            // intents here, before another surface can observe or replay the document.
+            if ui.tree.queued_authored_input().0.len() > pending.0
+                || ui.tree.pending_actions().len() > pending.1
+            {
+                let batch = ui.publish_with_controller_mount(
+                    text,
+                    [&mut self.mount, self.inspector.skin_mount()],
+                    self.hierarchy.controller_mount(),
+                )?;
+                published.extend(batch.actions);
+            }
             self.diagnostics.record_input(ui, event, response);
         }
         self.scene_dirty |= self
@@ -348,17 +368,29 @@ impl Workspace {
         if let Some(event) = event {
             self.inspector.route_input(ui, event, response)?;
         }
-        let published = ui.take_published_actions();
         for item in &published {
             self.diagnostics.record_action(&ui.store, &item.action);
         }
-        let (changed, actions) = self
-            .inspector
-            .apply_actions(ui, &mut self.document, published)?;
-        self.scene_dirty |= changed;
-        for action in actions {
-            self.scene_action(ui, action, clipboard, &mut commands)?;
+        self.scene_dirty |= self.inspector.apply_color_events(ui, &mut self.document)?;
+        for item in published {
+            let (changed, action) = self.inspector.apply_action(ui, &mut self.document, item)?;
+            self.scene_dirty |= changed;
+            if let Some(action) = action {
+                let start = ui.tree.pending_actions().len();
+                self.scene_action(ui, action, clipboard, &mut commands)?;
+                // Core validates the command and restores focus before emitting its trigger.
+                // Consume just that invocation, preserving unrelated queued effects.
+                if let Some(command) = take_new_trigger(&mut ui.tree, start, |action| {
+                    matches!(action, UiAction::Trigger { command_context: Some(_), action, .. }
+                        if studio::is_editor_command(&ui.store, *action))
+                }) {
+                    self.diagnostics.record_action(&ui.store, &command);
+                    self.scene_action(ui, command, clipboard, &mut commands)?;
+                }
+            }
         }
+        self.hierarchy.sync_document(ui, &self.document)?;
+        self.scene_revision = self.document.revision;
         self.sync_outliner_selection(ui)?;
         self.update_history_label(ui);
         if self.scene_dirty
@@ -395,13 +427,7 @@ impl Workspace {
             }
             return Ok(());
         }
-        if let Some(edit) = self.hierarchy.drop(ui, &action)? {
-            self.document.history.push_with(
-                "Reparent objects",
-                [DocumentEdit::Reparent(edit)],
-                MergeMode::Disable,
-                true,
-            );
+        if self.hierarchy.apply_drop(ui, &action, &mut self.document)? {
             set_label(&mut ui.store, "editor.status", "Objects moved");
             return Ok(());
         }
@@ -423,10 +449,7 @@ impl Workspace {
             }
             action => action,
         };
-        if self
-            .studio
-            .handle_action(ui, &action, clipboard, &self.document)?
-        {
+        if self.studio.handle_action(ui, &action, clipboard)? {
             return Ok(());
         }
         let edit_key = ui.controls.edit_key_for_action(&action);
@@ -456,21 +479,12 @@ impl Workspace {
                     && let Some(label) =
                         fields.get("label").and_then(UiValue::as_str).map(str::trim)
                     && let Some(index) = lists::object_index(&key)
-                    && let Some(object) = self.document.targets.objects.get_mut(index)
-                    && self.hierarchy.rename(ui, &key, label)?
                 {
-                    let before = std::mem::replace(&mut object.name, label.to_owned());
-                    self.document.history.push_with(
-                        "Rename",
-                        [DocumentEdit::Rename {
-                            index,
-                            before,
-                            after: label.to_owned(),
-                        }],
-                        MergeMode::Disable,
-                        true,
-                    );
-                    self.refresh_inspector(ui)?;
+                    if !self.document.can_rename(index) {
+                        lists::unavailable(ui);
+                    } else if self.document.rename(index, label)? {
+                        self.refresh_inspector(ui)?;
+                    }
                 }
             }
             Some("editor.rename") => {
@@ -479,12 +493,19 @@ impl Workspace {
                     .and_then(RowKey::from_value)
                     .or_else(context_row)
                 {
-                    if self.studio.context_menu_mounted(&ui.tree) {
+                    if !lists::object_index(&key).is_some_and(|id| self.document.can_rename(id)) {
+                        lists::unavailable(ui);
+                    } else if self.studio.context_menu_mounted(&ui.tree) {
                         self.pending_rename = Some(key);
                     } else {
-                        self.hierarchy.start_rename(ui, &key);
+                        self.hierarchy.start_rename(ui, &key, &self.document);
                     }
                 }
+            }
+            Some("editor.create") => {
+                self.document
+                    .create(None, self.document.targets.roots.len(), "New object")?;
+                self.scene_dirty = true;
             }
             Some("editor.delete") => {
                 if let Some(keys) = payload.as_ref().and_then(UiValue::as_list) {
@@ -502,18 +523,21 @@ impl Workspace {
                 }
             }
             Some("editor.outliner_lock") => {
-                if let Some(key) = outliner_key() {
-                    self.hierarchy.toggle_lock(&key);
+                if let Some(index) = outliner_key().as_ref().and_then(lists::object_index) {
+                    self.document.toggle_lock(index)?;
                 }
             }
             Some("editor.outliner_layer") => {
-                if let Some(key) = outliner_key() {
-                    let layer = self.hierarchy.next_layer(key);
+                if let Some(id) = outliner_key().as_ref().and_then(lists::object_index)
+                    && let Some(layer) = self.document.next_layer(id)?
+                {
                     set_label(
                         &mut ui.store,
                         "editor.status",
                         format!("Object moved to layer {layer}"),
                     );
+                } else {
+                    lists::unavailable(ui);
                 }
             }
             Some("editor.reset_camera") => {
@@ -574,7 +598,9 @@ impl Workspace {
             Some("editor.asset_zoom_out") => self.assets.zoom_by(-1)?,
             Some("editor.select_asset") => {
                 if let Some(key) = payload.as_ref().and_then(UiValue::as_u64) {
-                    set_value(&mut ui.store, "editor.active_asset", key.into());
+                    self.assets
+                        .select(&RowKey::Uint(key), ui.tree.input_modifiers());
+                    self.assets.publish_selection(&mut ui.store);
                 }
             }
             Some("editor.select_assets") => {
@@ -592,13 +618,11 @@ impl Workspace {
                         .and_then(fret_base::Collection::highlighted_row_key)
                     {
                         self.assets.select(key, ui.tree.input_modifiers());
-                        set_value(&mut ui.store, "editor.active_asset", key.to_value());
                     } else {
                         self.assets.merge_visible_selection(keys);
                     }
-                    let canonical = self.assets.selection_value();
+                    let canonical = self.assets.publish_selection(&mut ui.store);
                     let path = ui.store.path("editor.grid_selection");
-                    let _ = ui.store.set(path, canonical.clone());
                     if let Some(key) = edit_key
                         && let Some(revision) = ui.store.revision(path)
                     {
@@ -633,7 +657,10 @@ impl Workspace {
                 }
             }
             Some("editor.mark_saved") => {
-                self.document.history.mark_saved();
+                let Some(ticket) = self.document.history.begin_save() else {
+                    return Ok(());
+                };
+                self.document.history.finish_save(ticket, true);
                 set_label(&mut ui.store, "editor.status", "Save point set");
             }
             Some("editor.help") => set_label(
@@ -648,16 +675,29 @@ impl Workspace {
 
     fn sync_outliner_selection(&mut self, ui: &mut HostedSurface) -> Result<()> {
         self.hierarchy.sync_settled_navigation(ui);
-        if let Some((accepted, ids)) = self
+        if let Some(ids) = self
             .hierarchy
-            .selection_since(self.outliner_selection.as_ref())
+            .selection_change(&self.selected, &self.document)
         {
-            self.set_selection(ui, ids.into_iter().map(|id| TargetId(id as u64)).collect())?;
-            self.outliner_selection = Some(accepted);
+            self.set_selection(ui, ids)?;
         } else if let Some(active) = self.hierarchy.active_id(&ui.tree) {
-            self.active = active;
+            self.set_active(active);
         }
         Ok(())
+    }
+
+    fn set_active(&mut self, active: usize) {
+        if self.active != active
+            && self
+                .document
+                .targets
+                .objects
+                .get(active)
+                .is_some_and(|o| o.alive)
+        {
+            self.active = active;
+            self.scene_dirty = true;
+        }
     }
 
     fn set_selection(&mut self, ui: &mut HostedSurface, selection: Vec<TargetId>) -> Result<()> {
@@ -666,7 +706,7 @@ impl Workspace {
             .active_id(&ui.tree)
             .or_else(|| selection.first().map(|id| id.0 as usize))
         {
-            self.active = active;
+            self.set_active(active);
         }
         if selection != self.selected {
             self.inspector
@@ -684,91 +724,35 @@ impl Workspace {
 
     fn replay(&mut self, ui: &mut HostedSurface, direction: HistoryDirection) -> Result<bool> {
         self.inspector.cancel_color(ui)?;
-        let changed = self.document.replay(direction, |edit| {
-            let redo = matches!(direction, HistoryDirection::Redo);
-            match edit {
-                DocumentEdit::Reparent(edit) => self.hierarchy.replay(ui, edit, redo),
-                DocumentEdit::Rename {
-                    index,
-                    before,
-                    after,
-                } => {
-                    if self.hierarchy.rename(
-                        ui,
-                        &RowKey::Uint(*index as u64),
-                        if redo { after } else { before },
-                    )? {
-                        Ok(())
-                    } else {
-                        Err("Missing renamed row".into())
-                    }
-                }
-                DocumentEdit::DeleteSubtree { rows, .. } => {
-                    self.hierarchy.replay_delete(ui, rows, redo)
-                }
-                DocumentEdit::Property(_) => Err("Unexpected outliner edit".into()),
-            }
-        })?;
-        if changed {
-            self.refresh_inspector(ui)?;
-            self.refresh_after_preview_replay = false;
-            self.scene_dirty = true;
-        }
+        let changed = self.document.replay(direction)?;
+        self.sync_document(ui)?;
         Ok(changed)
     }
 
-    fn replay_from_preview(&mut self, direction: HistoryDirection) -> Result<bool> {
-        let entry = match direction {
-            HistoryDirection::Undo => self.document.history.undo_entry(),
-            HistoryDirection::Redo => self.document.history.redo_entry(),
-        };
-        if !self.preview_replays.is_empty()
-            || entry.is_some_and(|entry| !matches!(entry.commands(), [DocumentEdit::Property(_)]))
-        {
-            self.preview_replays.push_back(direction);
-            return Ok(true);
+    fn sync_document(&mut self, ui: &mut HostedSurface) -> Result<()> {
+        if self.scene_revision == self.document.revision {
+            return Ok(());
         }
-        let changed = self
-            .document
-            .replay(direction, |_| Err("Outliner unavailable".into()))?;
-        self.refresh_after_preview_replay |= changed;
-        self.scene_dirty |= changed;
-        Ok(changed)
-    }
-
-    fn sync_preview_history(&mut self, ui: &mut HostedSurface) -> Result<bool> {
-        let mut changed = false;
-        while let Some(direction) = self.preview_replays.pop_front() {
-            changed |= self.replay(ui, direction)?;
-        }
-        if self.refresh_after_preview_replay {
-            self.refresh_inspector(ui)?;
-            self.refresh_after_preview_replay = false;
-        }
-        Ok(changed)
+        self.hierarchy.sync_document(ui, &self.document)?;
+        self.canvas.sync_curve(&mut ui.tree, &self.document);
+        self.sync_outliner_selection(ui)?;
+        self.refresh_inspector(ui)?;
+        self.scene_dirty = true;
+        self.scene_revision = self.document.revision;
+        Ok(())
     }
 
     fn delete(&mut self, ui: &mut HostedSurface, keys: &[UiValue]) -> Result<()> {
-        self.set_selection(ui, Vec::new())?;
-        let rows = self.hierarchy.delete(ui, keys)?;
-        let objects: Vec<_> = rows
-            .indices()
-            .map(|index| {
-                let object = &mut self.document.targets.objects[index];
-                let prior = object.clone();
-                object.alive = false;
-                prior
-            })
-            .collect();
-        if !objects.is_empty() {
-            self.document.history.push_with(
-                "Delete subtree",
-                [DocumentEdit::DeleteSubtree { rows, objects }],
-                MergeMode::Disable,
-                true,
-            );
+        if let Some(ids) = keys
+            .iter()
+            .map(|key| usize::try_from(key.as_u64()?).ok())
+            .collect::<Option<Vec<_>>>()
+            && self.document.delete(&ids)?
+        {
+            self.sync_document(ui)?;
+        } else {
+            lists::unavailable(ui);
         }
-        self.scene_dirty = true;
         Ok(())
     }
 
@@ -793,7 +777,14 @@ impl Workspace {
     }
 
     fn update_history_label(&mut self, ui: &mut HostedSurface) {
-        if !self.studio.update_history_availability(&self.document) {
+        let changed = self.studio.update_history_availability(&self.document);
+        if self.palette_revision != self.document.revision {
+            self.palette_revision = self.document.revision;
+            if palette::panel(ui).is_some_and(|panel| palette::is_open(ui, panel)) {
+                palette::refresh(ui);
+            }
+        }
+        if !changed {
             return;
         }
         self.studio.refresh_menu_bar(ui, self.camera.snap);
@@ -984,6 +975,7 @@ fn smoke_popup_content(tree: &mut UiTree) -> NodeId {
 }
 
 struct Editor {
+    theme: &'static str,
     dock_metrics: fret_host::session::DockMetrics,
     workspace: Box<Workspace>,
     console: Console,
@@ -1021,8 +1013,13 @@ impl Editor {
             inspector,
             preview,
         } = load_editor_sources()?;
-        let (workspace, mut primary) =
-            Workspace::mount(blueprint.clone(), outliner, inspector, text)?;
+        let (workspace, mut primary) = Workspace::mount(
+            blueprint.clone(),
+            outliner,
+            inspector,
+            Document::default(),
+            text,
+        )?;
 
         let mut store = DataStore::new();
         Console::seed(&mut store);
@@ -1031,6 +1028,7 @@ impl Editor {
         set_label(&mut store, "editor.window_action", "Float Pane");
         let (mut console_ui, console_mount) =
             mount_surface(blueprint.clone(), "EditorConsole", store, text)?;
+        studio::register_history(&mut console_ui);
         let console = Console::new(
             &console_ui,
             &console_mount,
@@ -1051,6 +1049,7 @@ impl Editor {
         );
 
         let mut editor = Box::new(Self {
+            theme: "dark",
             dock_metrics: Default::default(),
             workspace,
             console,
@@ -1090,7 +1089,16 @@ impl Editor {
     ) -> Result<()> {
         self.console.input(ui, event, response);
         for published in ui.take_published_actions() {
+            if !published.is_deliverable_in(&ui.tree) {
+                continue;
+            }
             let action = published.action;
+            if let Some(direction) = HistoryDirection::from_action(&ui.store, &action) {
+                if self.workspace.document.replay(direction)? {
+                    commands.extend([HostCommand::Redraw(SCENE), HostCommand::Redraw(PREVIEW)]);
+                }
+                continue;
+            }
             let name = match &action {
                 UiAction::Trigger { action, .. } => ui.store.action_interner().resolve(*action),
                 _ => None,
@@ -1123,6 +1131,8 @@ impl Editor {
             "editor.close_pending",
             self.pending_close.is_some().into(),
         );
+        self.workspace.sync_document(ui)?;
+        self.workspace.studio.sync_catalog(&mut ui.store);
         self.workspace.update_snap(ui);
         self.workspace.update_history_label(ui);
         if ui.tree.bounds(ui.root).is_none_or(|bounds| {
@@ -1136,7 +1146,9 @@ impl Editor {
         if !self.workspace.studio.context_menu_mounted(&ui.tree)
             && let Some(key) = self.workspace.pending_rename.take()
         {
-            self.workspace.hierarchy.start_rename(ui, &key);
+            self.workspace
+                .hierarchy
+                .start_rename(ui, &key, &self.workspace.document);
         }
         Ok(())
     }
@@ -1291,6 +1303,13 @@ impl Editor {
 
 impl HostApp for Editor {
     fn dock_environment(&mut self, preferences: &fret_host::session::HostEnvironment) {
+        self.theme = if preferences.high_contrast {
+            "high_contrast"
+        } else if preferences.theme == Some(winit::window::Theme::Light) {
+            "light"
+        } else {
+            "dark"
+        };
         let direction =
             if fret_data::i18n::document_direction(preferences.locale.as_deref()).is_rtl() {
                 dockspace::LayoutDirection::Rtl
@@ -1326,6 +1345,7 @@ impl HostApp for Editor {
         id: SurfaceId,
         runtime: &mut UiSurfaceRuntime<'_>,
     ) -> std::result::Result<(), BlueprintError> {
+        set_label(runtime.frame.store, "editor.theme", self.theme);
         match id {
             SCENE => {
                 let Workspace {
@@ -1334,6 +1354,7 @@ impl HostApp for Editor {
                     inspector,
                     diagnostics,
                     assets,
+                    palette_results,
                     document,
                     ..
                 } = self.workspace.as_mut();
@@ -1354,13 +1375,44 @@ impl HostApp for Editor {
                 if !runtime.has_flushed() {
                     return Ok(());
                 }
-                report(hierarchy.project(runtime.frame.tree, &document.targets.objects));
+
+                let scale = runtime
+                    .frame
+                    .store
+                    .surface_environment_path(runtime.frame.tree.id(), mount.root(), "$env.scale")
+                    .and_then(|path| runtime.frame.store.get(path))
+                    .and_then(UiValue::as_f64)
+                    .unwrap_or(1.0);
+                report(palette::fit_results(
+                    runtime.frame.tree,
+                    *palette_results,
+                    scale as f32,
+                ));
+                report(hierarchy.project(runtime.frame.tree, runtime.frame.store, document));
                 inspector.retire_closed_color(runtime.frame.tree, runtime.frame.store)?;
                 report(diagnostics.sync(
                     runtime.frame.tree,
                     runtime.frame.store,
                     &mut [mount, &mut hierarchy.mount, inspector.skin_mount()],
                 ));
+                Ok(())
+            }
+            CONSOLE => {
+                runtime.flush([&mut self.console_mount])?;
+                if runtime.is_layout_feedback() {
+                    report(
+                        self.console
+                            .measure_rows(runtime.frame.tree, runtime.frame.store),
+                    );
+                } else {
+                    let rows = &mut self.console.rows;
+                    report(rows.pool.inherit_themes(
+                        runtime.frame.tree,
+                        runtime.frame.store,
+                        &self.console_mount,
+                        rows.content,
+                    ));
+                }
                 Ok(())
             }
             _ => runtime.flush(self.frame_mounts(id)),
@@ -1405,13 +1457,9 @@ impl HostApp for Editor {
         input: SurfaceFrameInput,
         text: &mut TextLayoutCache,
     ) -> fret_host::FrameRequests {
-        let mut siblings = Vec::new();
         match id {
             SCENE => {
                 self.frame_started = Some(Instant::now());
-                if report(self.workspace.sync_preview_history(ui)).unwrap_or_default() {
-                    siblings.push(PREVIEW);
-                }
                 report(self.prepare_scene(ui, input, text));
                 self.workspace
                     .draw_scene(ui, &gpu.device, &gpu.queue, &mut gpu.renderer, encoder);
@@ -1429,9 +1477,7 @@ impl HostApp for Editor {
             }
             _ => {}
         }
-        let mut requests = fret_host::FrameRequests::default();
-        requests.siblings = siblings;
-        requests
+        fret_host::FrameRequests::default()
     }
 
     fn intercept_input(
@@ -1450,9 +1496,18 @@ impl HostApp for Editor {
         device: InputDeviceId,
         event: &InputEvent,
     ) -> bool {
+        if id == PREVIEW {
+            return report(
+                self.preview
+                    .route_input(ui, &self.workspace.studio.catalog, event),
+            )
+            .unwrap_or(false);
+        }
         if id != SCENE {
             return false;
         }
+        report(self.workspace.sync_document(ui));
+        self.workspace.update_history_label(ui);
         self.workspace.assets.cancel_lost_marquee(&mut ui.tree);
         if report(self.workspace.diagnostics.pick_input(
             ui,
@@ -1476,11 +1531,13 @@ impl HostApp for Editor {
                 .record_input(ui, event, &response);
             return true;
         }
-        if let Some(target) = self
-            .workspace
-            .canvas
-            .input(&mut ui.tree, ui.root, device, event)
-        {
+        if let Some(target) = self.workspace.canvas.input(
+            &mut ui.tree,
+            ui.root,
+            device,
+            event,
+            &mut self.workspace.document,
+        ) {
             let mut response = InputResponse::default();
             response.consumed = true;
             response.target = Some(target);
@@ -1511,18 +1568,10 @@ impl HostApp for Editor {
         if self.workspace.inspector.semantic(ui, request) {
             return true;
         }
-        let Some(selection) = self.workspace.hierarchy.semantic(ui, request) else {
+        if !self.workspace.hierarchy.semantic(ui, request) {
             return false;
-        };
-        report(
-            self.workspace.set_selection(
-                ui,
-                selection
-                    .into_iter()
-                    .map(|id| TargetId(id as u64))
-                    .collect(),
-            ),
-        );
+        }
+        report(self.workspace.sync_outliner_selection(ui));
         true
     }
 
@@ -1533,12 +1582,12 @@ impl HostApp for Editor {
         event: Option<&InputEvent>,
         response: &mut InputResponse,
         clipboard: &mut ClipboardService,
-        _text: &mut TextLayoutCache,
+        text: &mut TextLayoutCache,
     ) -> Vec<HostCommand> {
         let mut commands = Vec::new();
         match id {
             SCENE => {
-                commands = report(self.workspace.actions(ui, event, response, clipboard))
+                commands = report(self.workspace.actions(ui, event, response, clipboard, text))
                     .unwrap_or_default();
                 if let Some(decision) = self.workspace.close_decision.take()
                     && let Some(plan) = self.pending_close.take()
@@ -1555,7 +1604,7 @@ impl HostApp for Editor {
             PREVIEW => {
                 report(
                     self.preview
-                        .route_input(ui, &self.workspace.studio.catalog, response),
+                        .settle_input(ui, &self.workspace.studio.catalog, response),
                 );
                 let mut forwarded = Vec::new();
                 for published in ui.take_published_actions() {
@@ -1574,10 +1623,7 @@ impl HostApp for Editor {
                         &mut self.workspace.document,
                         forwarded,
                     )
-                    .and_then(|(mut changed, replays)| {
-                        for direction in replays {
-                            changed |= self.workspace.replay_from_preview(direction)?;
-                        }
+                    .and_then(|changed| {
                         self.prepare_preview(ui)?;
                         Ok(changed)
                     });
@@ -1801,6 +1847,28 @@ fn report<T, E: std::fmt::Display>(result: std::result::Result<T, E>) -> Option<
     result.map_err(|error| eprintln!("editor: {error}")).ok()
 }
 
+// Take an immediate controller result without draining older actions or their edit stamps.
+fn take_new_trigger(
+    tree: &mut UiTree,
+    start: usize,
+    matches: impl Fn(&UiAction) -> bool,
+) -> Option<UiAction> {
+    let index = start
+        + tree
+            .pending_actions()
+            .get(start..)?
+            .iter()
+            .position(matches)?;
+    let action = tree.pending_actions()[index].clone();
+    let mut i = 0;
+    tree.retain_actions(|_| {
+        let keep = i != index;
+        i += 1;
+        keep
+    });
+    Some(action)
+}
+
 fn route_editor_binding(
     ui: &mut HostedSurface,
     action: UiAction,
@@ -1849,11 +1917,44 @@ const EDITOR_REGISTRIES: &[(&str, &str)] = &[
     ("studio", "fret-ui-studio"),
     ("icons", "fret-ui-icons"),
 ];
-fn compile_editor(source: &str) -> Result<UiBlueprint> {
+const CRAFT_LINTS: &[&str] = &[
+    "visual_from_shadows_interactive_pseudo",
+    "unbounded_popup_width",
+    "pressed_shadowed_by_selection",
+    "unemitted_component_event",
+    "hover_overrides_selection_state",
+    "stale_change_prop_emit",
+    "positional_slot_fill_cross_package",
+    "pressed_shadowed_by_state",
+    "border_color_without_border_width",
+    "dead_press_on_primitive",
+    "live_region_label_masks_body",
+    "dead_hit_none_pseudo",
+    "state_border_width_shift",
+    "unbounded_popup_content_width",
+    "string_semantic_prop",
+];
+
+fn compile_module(
+    entry: &str,
+    modules: &[(&str, &str)],
+    tags: &[fret_data::patch::CustomTagSpec],
+) -> Result<UiBlueprint> {
     package::compile(
+        package::Entry {
+            path: entry,
+            deny: CRAFT_LINTS,
+        },
+        modules,
+        EDITOR_REGISTRIES,
+        tags,
+    )
+}
+
+fn compile_editor(source: &str) -> Result<UiBlueprint> {
+    compile_module(
         "editor.fret",
         &[("editor.fret", source)],
-        EDITOR_REGISTRIES,
         &[fret_grid::DATA_GRID_TAG],
     )
 }
@@ -1873,14 +1974,13 @@ fn load_editor_sources() -> Result<EditorSources> {
         .map_err(|error| format!("could not read {}: {error}", path.display()))?;
     Ok(EditorSources {
         workbench: compile_editor(&source)?,
-        outliner: package::compile(
+        outliner: compile_module(
             "outliner.fret",
             &[("outliner.fret", include_str!("outliner.fret"))],
-            EDITOR_REGISTRIES,
             CONTROL_TAGS,
         )?
         .compile(CONTROL_TAGS)?,
-        inspector: package::compile(
+        inspector: compile_module(
             "workbench_inspector.fret",
             &[
                 (
@@ -1889,16 +1989,14 @@ fn load_editor_sources() -> Result<EditorSources> {
                 ),
                 ("inspector_color.fret", include_str!("inspector_color.fret")),
             ],
-            EDITOR_REGISTRIES,
             &inspector::skin_tags(),
         )?,
-        preview: package::compile(
+        preview: compile_module(
             "preview_inspector.fret",
             &[(
                 "preview_inspector.fret",
                 include_str!("preview_inspector.fret"),
             )],
-            EDITOR_REGISTRIES,
             &inspector::skin_tags(),
         )?,
     })

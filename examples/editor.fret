@@ -11,6 +11,8 @@ export {
     studio_high_contrast as high_contrast,
 } from "@fret_ui/studio"
 
+extern readonly current_theme: String? = "editor.theme"
+
 action editor_palette_close() = "editor.palette_close"
 
 action editor_palette_select(RowKey) = "editor.palette_select"
@@ -206,7 +208,9 @@ export component EditorWorkspace() {
     state editor_snap: Bool = false
 
     stack(w: 100vw, h: 100vh)
-        @theme(apply: $env.prefers_high_contrast ? studio::studio_high_contrast : null) {
+        @theme(
+            apply: $env.prefers_high_contrast || current_theme == "high_contrast" ? studio::studio_high_contrast : current_theme == "light" ? studio::studio_light : null,
+        ) {
         col &workspace(w: .fill, h: .fill, skin: WorkbenchScreen) {
             row(skin: WorkbenchToolbar) {
                 studio::MenuBar &editor_menu(menus: editor_menus, key: "menu_bar", w: .fit) {
@@ -425,7 +429,10 @@ export component EditorWorkspace() {
 }
 
 export component EditorConsole() {
-    col &console(skin: WorkbenchScreen) {
+    col &console(skin: WorkbenchScreen)
+        @theme(
+            apply: $env.prefers_high_contrast || current_theme == "high_contrast" ? studio::studio_high_contrast : current_theme == "light" ? studio::studio_light : null,
+        ) {
         row(skin: WorkbenchToolbar) {
             button &console_window(
                 key: "console_window",
@@ -467,7 +474,7 @@ export component EditorConsole() {
                     text("Append entry", selectable: false)
                 }
             }
-            fill rows(_, _, _, _, _, _) {
+            fill rows {
                 host_slot &console_list(key: "console_list", w: .fill)
             }
         }
@@ -475,7 +482,10 @@ export component EditorConsole() {
 }
 
 export component EditorPreview() {
-    col &preview(skin: WorkbenchScreen) {
+    col &preview(skin: WorkbenchScreen)
+        @theme(
+            apply: $env.prefers_high_contrast || current_theme == "high_contrast" ? studio::studio_high_contrast : current_theme == "light" ? studio::studio_light : null,
+        ) {
         row(skin: WorkbenchToolbar) {
             button &preview_window(
                 skin: WorkbenchButton,

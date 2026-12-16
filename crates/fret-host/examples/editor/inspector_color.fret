@@ -59,10 +59,10 @@ export component InspectorColor(
         mixed: mixed,
         sample_scope: "Sample a color from the scene window",
     ) {
-        on open(row) => emit show(row_id)
+        on open(_) => emit show(row_id)
         on dismiss => emit dismiss()
-        on plane_mode_change(mode) => emit picker_command()
-        on readout_change(mode) => emit picker_command()
+        on plane_mode_change(_) => emit picker_command()
+        on readout_change(_) => emit picker_command()
         on save_swatch => emit picker_command()
         on eyedropper => emit picker_command()
         on cancel_eyedropper => emit picker_command()

@@ -6,7 +6,12 @@ import { Icons } from "@fret_ui/icons"
 import { StudioTokens, StudioDensityTokens as Density } from "@fret_ui/studio/themes"
 
 import {
-    WorkbenchInspector,
+    studio_light,
+    studio_high_contrast,
+    InspectorSection,
+    ToggleButton,
+    IconButton,
+    InspectorField,
     InspectorModel as StudioModel,
     InspectorNumeric as StudioNumeric,
     InspectorChannel as StudioChannel,
@@ -21,6 +26,8 @@ export {
     studio_light as light,
     studio_high_contrast as high_contrast,
 } from "@fret_ui/studio"
+
+extern readonly current_theme: String? = "editor.theme"
 
 struct InspectorModel {
     document: u64
@@ -187,7 +194,7 @@ action map_remove(String) = "fret.inspector.map_remove"
 
 skin InspectorInput {
     w: 1fr
-    h: clamp($Density.density.input, .fit, 60dp)
+    h: clamp(max($Density.density.input, 1.125rem + 4dp), .fit, .unbounded)
     pad_x: $StudioTokens.space.sm
     bg: $StudioTokens.surface.input
     border: { width: 1dp, color: $StudioTokens.border.control }
@@ -197,9 +204,9 @@ skin InspectorInput {
     when .disabled { color: $StudioTokens.text.disabled }
 }
 
-skin InspectorCommand(selected: Bool = false) {
-    w: .fit
-    h: clamp($Density.density.input, .fit, 60dp)
+skin InspectorCommand(coarse: Bool) {
+    w: clamp(coarse ? 44dp : $Density.density.input, .fit, .unbounded)
+    h: clamp(coarse ? 44dp : $Density.density.input, .fit, .unbounded)
     pad_x: $StudioTokens.space.xs
     align_x: .center
     align_y: .center
@@ -207,17 +214,14 @@ skin InspectorCommand(selected: Bool = false) {
     color: $StudioTokens.text.secondary
     when .hover && !.disabled { bg: $StudioTokens.surface.hover }
     when .pressed && !.disabled { bg: $StudioTokens.surface.pressed }
-    when selected {
-        bg: $StudioTokens.accent.subtle
-        color: $StudioTokens.accent.primary
-    }
     when .focus_visible { outline: { width: 2dp, offset: -2dp, color: $StudioTokens.border.focus } }
     when .disabled { color: $StudioTokens.text.disabled }
 }
 
-skin NumberHandle(axis: ScrubAxis) {
-    w: 18dp
-    h: .fill
+skin NumberHandle(axis: ScrubAxis, coarse: Bool) {
+    w: clamp(coarse ? 44dp : 18dp, .fit, .unbounded)
+    pad_x: 2dp
+    h: clamp(coarse ? 44dp : 0dp, .fill, .unbounded)
     align_x: .center
     align_y: .center
     bg: $StudioTokens.surface.control
@@ -245,7 +249,7 @@ component InspectorNumber<T>(
     let caption = match axis { .X => "X", .Y => "Y", .Z => "Z", .W => "W", _ => "↔" }
     drag_number &scrub(
         w: 1fr,
-        h: clamp($Density.density.input, .fit, 60dp),
+        h: clamp(max($Density.density.input, 1.125rem + 4dp), .fit, .unbounded),
         inspector_row: row_id,
         focusable: false,
         readonly: read_only,
@@ -264,11 +268,18 @@ component InspectorNumber<T>(
         scrub_group: group,
     ) {
         row(w: 1fr, align_y: .stretch) {
-            text(caption, key: "handle", selectable: false, skin: NumberHandle(axis: axis))
-                as part handle
+            row(key: "handle", skin: NumberHandle(axis: axis, coarse: $env.pointer_coarse))
+                as part handle {
+                text(caption, selectable: false, hit: .none)
+            }
             text_input(
                 key: "input",
                 skin: InspectorInput,
+                h: clamp(
+                    max($env.pointer_coarse ? 44dp : $Density.density.input, 1.125rem + 4dp),
+                    .fit,
+                    .unbounded,
+                ),
                 font_family: $StudioTokens.font.mono,
                 font_numeric: .tabular,
                 direction: .ltr,
@@ -287,18 +298,54 @@ component ToggleField(
     label: String,
     read_only: Bool,
     mixed: Bool,
+    disabled: Bool,
 ) {
-    checkbox(key: "boolean-field", inspector_row: row_id, value <=> value, disabled: read_only) {
+    checkbox(
+        key: "boolean-field",
+        inspector_row: row_id,
+        value <=> value,
+        readonly: read_only,
+        disabled: disabled,
+    ) {
         row(
-            w: $Density.density.input,
-            h: $Density.density.input,
+            w: $env.pointer_coarse ? 44dp : $Density.density.input,
+            h: $env.pointer_coarse ? 44dp : $Density.density.input,
             a11y_label: label,
-            skin: InspectorCommand(selected: value == true || mixed),
+            align_x: .center,
+            align_y: .center,
+            radius: $StudioTokens.radius.xs,
+            border: { width: 1px, color: $StudioTokens.border.control },
+            bg: $StudioTokens.surface.input,
         ) as part trigger {
+            when .checked || value == true || mixed {
+                bg: $StudioTokens.accent.primary
+                color: $StudioTokens.text.on_accent
+            }
+            when .hover && !.disabled && !read_only && !.checked && value != true && !mixed {
+                bg: $StudioTokens.surface.hover
+                border_color: $StudioTokens.border.strong
+            }
+            when read_only { border_color: $StudioTokens.border.strong }
+            when .disabled || disabled {
+                bg: $StudioTokens.surface.control
+                color: $StudioTokens.text.disabled
+                border_color: $StudioTokens.border.subtle
+            }
+            when .pressed && !.disabled && !disabled && !read_only {
+                bg: value == true || mixed ? $StudioTokens.accent.active : $StudioTokens.surface.pressed
+                border_color: $StudioTokens.border.focus
+            }
+            when .focus_visible {
+                outline: {
+                    width: 2px,
+                    offset: -2px,
+                    color: value == true || mixed ? $StudioTokens.text.on_accent : $StudioTokens.border.focus,
+                }
+            }
             if mixed {
-                icon($Icons.minus, size: 12dp, a11y: .decorative)
+                icon($Icons.minus, size: 14dp, a11y: .decorative) as part glyph
             } else if value == true {
-                icon($Icons.check, size: 12dp, a11y: .decorative)
+                icon($Icons.check, size: 14dp, a11y: .decorative) as part glyph
             }
         }
     }
@@ -313,10 +360,9 @@ component VectorRow(
     channels: List<StudioChannel>,
     step: Number,
 ) {
-    grid(key: "axes", w: 1fr, cols: [1fr, 1fr], direction: .ltr, gap: $StudioTokens.space.xs)
-        @container(axis: .inline) {
+    grid(key: "axes", w: 1fr, cols: [1fr, 1fr], direction: .ltr, gap: $StudioTokens.space.xs) {
         when size == 3 { cols: [1fr, 1fr, 1fr] }
-        when size == 4 && container.w >= 246dp { cols: [1fr, 1fr, 1fr, 1fr] }
+        when size == 4 && container.w >= 300dp { cols: [1fr, 1fr, 1fr, 1fr] }
         for binding, channel in bindings key binding.id {
             let index = binding.index
             let axis = rows[index]
@@ -347,11 +393,100 @@ component VectorRow(
     }
 }
 
+component FieldLayout(field: InspectorField) {
+    let status = field.status
+    let stacked = status.can_keyframe || status.keyframed || status.overridden || len(field.axes) > 0
+    let locked = status.read_only || status.driven
+    col(key: "property", w: .fill, gap: $StudioTokens.space.xs) {
+        flow(w: .fill, dir: .row, gap: $StudioTokens.space.xs, self_align_x: .stretch) {
+            when stacked { dir: .col }
+            row(
+                key: "label-column",
+                w: stacked ? .fill : .split_lead,
+                h: clamp($Density.density.input, .fit, .unbounded),
+                gap: $StudioTokens.space.xs,
+                align_y: .center,
+                pad_start: min(field.depth, 3) * 8dp,
+                border_start_width: 2px,
+                border_start_color: status.overridden ? $StudioTokens.override.bar : #0000,
+            ) {
+                text(
+                    field.label,
+                    key: "field-name",
+                    w: 1fr,
+                    color: $StudioTokens.text.secondary,
+                    truncate: true,
+                    selectable: false,
+                )
+                if status.keyframed {
+                    row(
+                        bg: $StudioTokens.surface.control,
+                        radius: $StudioTokens.radius.xs,
+                        pad_x: $StudioTokens.space.xs,
+                        align_y: .center,
+                    ) {
+                        text(
+                            "Keyed",
+                            color: $StudioTokens.keyframe.keyed,
+                            a11y_role: .status,
+                            a11y_label: f"{field.label}: Keyed",
+                            selectable: false,
+                        )
+                    }
+                }
+                if status.overridden {
+                    if let path = field.path {
+                        IconButton(
+                            key: "reset",
+                            label: f"Revert {field.label}",
+                            icon: $Icons.reset,
+                            icon_color: $StudioTokens.override.bar,
+                            disabled: locked,
+                        ) {
+                            on activate => emit reset_field(path)
+                        }
+                    }
+                }
+                if status.can_keyframe || status.keyframed {
+                    IconButton(
+                        key: "keyframe",
+                        label: f"Keyframe {field.label}",
+                        icon: $Icons.keyframe,
+                        icon_color: status.keyframed ? $StudioTokens.keyframe.keyed : $StudioTokens.text.secondary,
+                        disabled: locked,
+                    ) {
+                        on activate => emit keyframe(field.address)
+                    }
+                }
+            }
+            row(w: stacked ? .fill : 1fr, align_y: .center) @container(axis: .inline) {
+                slot
+                if locked {
+                    icon($Icons.lock, size: 13dp, a11y_label: "Read only")
+                }
+            }
+        }
+        if status.mixed {
+            text(
+                "Mixed",
+                color: $StudioTokens.status.warning,
+                selectable: false,
+                a11y_role: .status,
+                a11y_label: f"{field.label}: Mixed values",
+            )
+        }
+        if let reason = status.reason {
+            text(reason, w: 1fr, color: $StudioTokens.text.secondary, selectable: true)
+        }
+    }
+}
+
 export component PropertyInspector() {
     state query: String = ""
     state pinned: Bool = false
     state feedback: String = ""
 
+    let editor_gap = $StudioTokens.space.xs
     reflection_inspector(
         key: "property-inspector",
         model: selection,
@@ -362,191 +497,273 @@ export component PropertyInspector() {
         w: .fill,
         h: .fill,
     ) {
-        WorkbenchInspector(
-            model: studio_model,
-            query <=> query,
-            pinned: pinned,
-            feedback: feedback,
+        col(
             w: .fill,
             h: .fill,
-        ) {
-            on pin => emit inspector_pin()
-            on revert_override(path) => emit reset_field(path)
-            on keyframe(address) => emit keyframe(address)
-            fill editor(field: field) {
-                for binding in field.editors key binding.id {
-                    let index = binding.index
-                    let item = rows[index]
-                    let locked = item.read_only ?? false
-                    let absent = item.optional == true && item.present != true
-                    let mixed = item.state == "mixed"
-                    let caps = field.numeric
-                    if item.id == field.address {
-                        row(w: .fill, align_y: .center, gap: $StudioTokens.space.xs) {
-                            if item.optional == true {
-                                button(
-                                    value: item.present == true ? "−" : "+",
-                                    skin: InspectorCommand,
-                                    a11y_label: item.present == true ? "Remove optional value" : "Add optional value",
-                                    disabled: locked,
-                                ) {
-                                    on click => emit optional_value(item.id)
-                                }
-                            }
-                            if item.kind == "float" {
-                                InspectorNumber(
-                                    target <=> rows[index].number_value,
-                                    row_id: item.id,
-                                    title: item.label,
-                                    caps: caps,
-                                    step: item.step ?? 0.01,
-                                    mixed: mixed,
-                                    read_only: locked || absent,
-                                )
-                            } else if item.kind == "int" {
-                                InspectorNumber(
-                                    target <=> rows[index].int_value,
-                                    row_id: item.id,
-                                    integer: true,
-                                    title: item.label,
-                                    caps: caps,
-                                    step: item.step ?? 1.0,
-                                    mixed: mixed,
-                                    read_only: locked || absent,
-                                )
-                            } else if item.kind == "uint" {
-                                if mixed && item.uint_value == null {
-                                    InspectorNumber(
-                                        target <=> rows[index].number_value,
-                                        row_id: item.id,
-                                        title: item.label,
-                                        caps: caps,
-                                        step: item.step ?? 1.0,
-                                        mixed: mixed,
-                                        read_only: locked || absent,
-                                    )
-                                } else {
-                                    text_input(
-                                        w: 1fr,
-                                        skin: InspectorInput,
-                                        direction: .ltr,
-                                        text_align: .end,
-                                        a11y_label: item.label,
-                                        inspector_row: item.id,
-                                        value <=> rows[index].editor using .enter,
-                                        disabled: locked || absent,
-                                    )
-                                }
-                            } else if item.kind == "vec2" || item.kind == "vec3" || item.kind == "vec4" {
-                                VectorRow(
-                                    bindings: field.axes,
-                                    channels: field.channels,
-                                    path: item.path ?? "",
-                                    label: item.label,
-                                    caps: caps,
-                                    step: item.step ?? 0.01,
-                                    size: item.kind == "vec4" ? 4 : item.kind == "vec3" ? 3 : 2,
-                                )
-                            } else if item.kind == "bool" {
-                                ToggleField(
-                                    value <=> rows[index].bool_value,
-                                    row_id: item.id,
-                                    label: item.label,
-                                    read_only: locked || absent,
-                                    mixed: mixed,
-                                )
-                            } else if item.kind == "string" {
-                                text_input(
-                                    skin: InspectorInput,
-                                    a11y_label: item.label,
-                                    inspector_row: item.id,
-                                    value <=> rows[index].editor using .enter,
-                                    placeholder: mixed ? "—" : "",
-                                    disabled: locked || absent,
-                                )
-                            } else if item.kind == "enum" {
-                                Select::<String>(
-                                    items: item.options ?? [],
-                                    value <=> rows[index].value,
-                                    label: item.label,
-                                    placeholder: mixed ? "Mixed" : "Choose an option",
-                                    disabled: locked || absent,
-                                )
-                            } else if item.kind == "color" || item.kind == "rgb" {
-                                InspectorColor(
-                                    row_id: item.id,
-                                    label: item.label,
-                                    color: item.color_value,
-                                    mixed: mixed,
-                                    read_only: locked,
-                                )
-                            } else if item.kind == "list" || item.kind == "map" {
-                                text(mixed ? "—" : f"{item.count ?? 0}", w: 1fr)
-                                button(
-                                    value: "+",
-                                    skin: InspectorCommand,
-                                    disabled: locked,
-                                    a11y_label: item.kind == "list" ? "Add list item" : "Add map entry",
-                                ) {
-                                    on click => {
-                                        if item.kind == "list" {
-                                            emit list_add(item.id)
-                                        } else {
-                                            emit map_add(item.id)
+            gap: $StudioTokens.space.sm,
+            text_style: $StudioTokens.font.body,
+            color: $StudioTokens.text.primary,
+            bg: $StudioTokens.surface.panel,
+            a11y_label: "Property inspector",
+        )
+            @theme(
+                apply: $env.prefers_high_contrast || current_theme == "high_contrast" ? studio_high_contrast : current_theme == "light" ? studio_light : null,
+            ) {
+            row(
+                w: .fill,
+                pad: $StudioTokens.space.sm,
+                gap: $StudioTokens.space.sm,
+                align_y: .center,
+            ) {
+                text_input(
+                    w: 1fr,
+                    value <=> query using .change,
+                    skin: InspectorInput,
+                    a11y_label: "Filter properties",
+                    placeholder: "Filter properties…",
+                ) as part filter
+                ToggleButton(
+                    key: "inspector-pin",
+                    label: pinned ? "Follow selection" : "Pin inspector",
+                    icon: $Icons.pin,
+                    checked: pinned,
+                    disabled: !pinned && len(studio_model.targets) == 0,
+                ) {
+                    on change => emit inspector_pin()
+                }
+            }
+            scroll_view(w: .fill, h: 1fr, axis: .y) {
+                col(
+                    w: .fill,
+                    h: .fit,
+                    gap: $StudioTokens.space.sm,
+                    pad_x: $StudioTokens.space.sm,
+                    split_scope: {
+                        ratio: 0.34,
+                        min: 72dp,
+                        max: 180dp,
+                        min_field: 112dp,
+                        leaf_min: 0dp,
+                    },
+                ) as part sections {
+                    if len(studio_model.groups) == 0 {
+                        text(
+                            len(studio_model.targets) == 0 ? "No selection" : "No matching properties",
+                            selectable: false,
+                        )
+                    }
+                    for group in studio_model.groups key group.id {
+                        InspectorSection(label: group.label, default_expanded: group.expanded) {
+                            fill {
+                                for field in group.fields key field.id {
+                                    FieldLayout(field: field) {
+                                        for binding in field.editors key binding.id {
+                                            let index = binding.index
+                                            let item = rows[index]
+                                            let locked = item.read_only ?? false
+                                            let absent = item.optional == true && item.present != true
+                                            let mixed = item.state == "mixed"
+                                            let caps = field.numeric
+                                            if item.id == field.address {
+                                                row(w: .fill, align_y: .center, gap: editor_gap) {
+                                                    if item.optional == true {
+                                                        button(
+                                                            skin: InspectorCommand(
+                                                                coarse: $env.pointer_coarse,
+                                                            ),
+                                                            a11y_label: item.present == true ? "Remove optional value" : "Add optional value",
+                                                            disabled: locked,
+                                                        ) {
+                                                            on click => emit optional_value(item.id)
+                                                            text(
+                                                                item.present == true ? "−" : "+",
+                                                                selectable: false,
+                                                            )
+                                                        }
+                                                    }
+                                                    if item.kind == "float" {
+                                                        InspectorNumber(
+                                                            target <=> rows[index].number_value,
+                                                            row_id: item.id,
+                                                            title: item.label,
+                                                            caps: caps,
+                                                            step: item.step ?? 0.01,
+                                                            mixed: mixed,
+                                                            read_only: locked || absent,
+                                                        )
+                                                    } else if item.kind == "int" {
+                                                        InspectorNumber(
+                                                            target <=> rows[index].int_value,
+                                                            row_id: item.id,
+                                                            integer: true,
+                                                            title: item.label,
+                                                            caps: caps,
+                                                            step: item.step ?? 1.0,
+                                                            mixed: mixed,
+                                                            read_only: locked || absent,
+                                                        )
+                                                    } else if item.kind == "uint" {
+                                                        if mixed && item.uint_value == null {
+                                                            InspectorNumber(
+                                                                target <=> rows[index].number_value,
+                                                                row_id: item.id,
+                                                                title: item.label,
+                                                                caps: caps,
+                                                                step: item.step ?? 1.0,
+                                                                mixed: mixed,
+                                                                read_only: locked || absent,
+                                                            )
+                                                        } else {
+                                                            text_input(
+                                                                w: 1fr,
+                                                                skin: InspectorInput,
+                                                                direction: .ltr,
+                                                                text_align: .end,
+                                                                a11y_label: item.label,
+                                                                inspector_row: item.id,
+                                                                value <=> rows[index].editor using .enter,
+                                                                disabled: locked || absent,
+                                                            )
+                                                        }
+                                                    } else if item.kind == "vec2" || item.kind == "vec3" || item.kind == "vec4" {
+                                                        VectorRow(
+                                                            bindings: field.axes,
+                                                            channels: field.channels,
+                                                            path: item.path ?? "",
+                                                            label: item.label,
+                                                            caps: caps,
+                                                            step: item.step ?? 0.01,
+                                                            size: item.kind == "vec4" ? 4 : item.kind == "vec3" ? 3 : 2,
+                                                        )
+                                                    } else if item.kind == "bool" {
+                                                        ToggleField(
+                                                            value <=> rows[index].bool_value,
+                                                            row_id: item.id,
+                                                            label: item.label,
+                                                            read_only: locked,
+                                                            disabled: absent,
+                                                            mixed: mixed,
+                                                        )
+                                                    } else if item.kind == "string" {
+                                                        text_input(
+                                                            skin: InspectorInput,
+                                                            a11y_label: item.label,
+                                                            inspector_row: item.id,
+                                                            value <=> rows[index].editor using .enter,
+                                                            placeholder: mixed ? "—" : "",
+                                                            disabled: locked || absent,
+                                                        )
+                                                    } else if item.kind == "enum" {
+                                                        Select::<String>(
+                                                            items: item.options ?? [],
+                                                            value <=> rows[index].value,
+                                                            label: item.label,
+                                                            placeholder: mixed ? "Mixed" : "Choose an option",
+                                                            disabled: locked || absent,
+                                                        )
+                                                    } else if item.kind == "color" || item.kind == "rgb" {
+                                                        InspectorColor(
+                                                            row_id: item.id,
+                                                            label: item.label,
+                                                            color: item.color_value,
+                                                            mixed: mixed,
+                                                            read_only: locked,
+                                                        )
+                                                    } else if item.kind == "list" || item.kind == "map" {
+                                                        text(
+                                                            mixed ? "—" : f"{item.count ?? 0}",
+                                                            w: 1fr,
+                                                        )
+                                                        button(
+                                                            skin: InspectorCommand(
+                                                                coarse: $env.pointer_coarse,
+                                                            ),
+                                                            disabled: locked,
+                                                            a11y_label: item.kind == "list" ? "Add list item" : "Add map entry",
+                                                        ) {
+                                                            on click => {
+                                                                if item.kind == "list" {
+                                                                    emit list_add(item.id)
+                                                                } else {
+                                                                    emit map_add(item.id)
+                                                                }
+                                                            }
+                                                            text("+", selectable: false)
+                                                        }
+                                                    }
+                                                    if item.list_item == true {
+                                                        button(
+                                                            skin: InspectorCommand(
+                                                                coarse: $env.pointer_coarse,
+                                                            ),
+                                                            a11y_label: "Move list item up",
+                                                            disabled: locked || item.label == "0",
+                                                        ) {
+                                                            on click => emit list_up(item.id)
+                                                            text("↑", selectable: false)
+                                                        }
+                                                        button(
+                                                            skin: InspectorCommand(
+                                                                coarse: $env.pointer_coarse,
+                                                            ),
+                                                            a11y_label: "Move list item down",
+                                                            disabled: locked,
+                                                        ) {
+                                                            on click => emit list_down(item.id)
+                                                            text("↓", selectable: false)
+                                                        }
+                                                        button(
+                                                            skin: InspectorCommand(
+                                                                coarse: $env.pointer_coarse,
+                                                            ),
+                                                            a11y_label: "Remove list item",
+                                                            disabled: locked,
+                                                        ) {
+                                                            on click => emit list_remove(item.id)
+                                                            text("×", selectable: false)
+                                                        }
+                                                    }
+                                                }
+                                            } else if field.kind == .Map && item.role == "map-key" {
+                                                row(w: .fill, gap: editor_gap) {
+                                                    text_input(
+                                                        key: "map-key-edit",
+                                                        skin: InspectorInput,
+                                                        a11y_label: "Map key",
+                                                        inspector_row: item.id,
+                                                        value <=> rows[index].editor using .enter,
+                                                        placeholder: "New key",
+                                                        disabled: locked,
+                                                        aria_invalid: (item.error ?? "") != "",
+                                                    )
+                                                    button(
+                                                        skin: InspectorCommand(
+                                                            coarse: $env.pointer_coarse,
+                                                        ),
+                                                        a11y_label: "Remove map entry",
+                                                        disabled: locked,
+                                                    ) {
+                                                        on click => emit map_remove(item.id)
+                                                        text("×", selectable: false)
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
-                            if item.list_item == true {
-                                button(
-                                    value: "↑",
-                                    skin: InspectorCommand,
-                                    a11y_label: "Move list item up",
-                                    disabled: locked || item.label == "0",
-                                ) {
-                                    on click => emit list_up(item.id)
-                                }
-                                button(
-                                    value: "↓",
-                                    skin: InspectorCommand,
-                                    a11y_label: "Move list item down",
-                                    disabled: locked,
-                                ) {
-                                    on click => emit list_down(item.id)
-                                }
-                                button(
-                                    value: "×",
-                                    skin: InspectorCommand,
-                                    a11y_label: "Remove list item",
-                                    disabled: locked,
-                                ) {
-                                    on click => emit list_remove(item.id)
-                                }
-                            }
-                        }
-                    } else if field.kind == .Map && item.role == "map-key" {
-                        row(w: .fill, gap: $StudioTokens.space.xs) {
-                            text_input(
-                                key: "map-key-edit",
-                                skin: InspectorInput,
-                                a11y_label: "Map key",
-                                inspector_row: item.id,
-                                value <=> rows[index].editor using .enter,
-                                placeholder: "New key",
-                                disabled: locked,
-                                aria_invalid: (item.error ?? "") != "",
-                            )
-                            button(
-                                value: "×",
-                                skin: InspectorCommand,
-                                a11y_label: "Remove map entry",
-                                disabled: locked,
-                            ) {
-                                on click => emit map_remove(item.id)
-                            }
                         }
                     }
                 }
+            }
+            if feedback != "" {
+                text(
+                    feedback,
+                    w: 1fr,
+                    color: $StudioTokens.status.danger,
+                    selectable: true,
+                    a11y_role: .status,
+                ) as part feedback
             }
         }
     }

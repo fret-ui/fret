@@ -27,8 +27,57 @@ pub(super) fn panel(ui: &HostedSurface) -> Option<NodeId> {
     control(ui)?.part(PartId("content"))
 }
 
-fn is_open(ui: &HostedSurface, panel: NodeId) -> bool {
+pub(super) fn is_open(ui: &HostedSurface, panel: NodeId) -> bool {
     ui.tree.layers().contains(panel) && !ui.tree.pseudo_state(panel).contains(PseudoState::EXITING)
+}
+
+// The registry caps the results viewport independently of the current row density.
+// Resolve the cap after the skin flush so a theme change also snaps to whole rows.
+pub(super) fn fit_results(
+    tree: &mut fret_core::UiTree,
+    results: NodeId,
+    scale: f32,
+) -> Result<(), fret_core::TreeError> {
+    use fret_core::layout::{AxisSizing, Length};
+    let Some(AxisSizing::BoundedFit { min, .. }) = tree.style(results).and_then(|s| s.h) else {
+        return Ok(());
+    };
+    let Some(panel) = tree.parent(results) else {
+        return Ok(());
+    };
+    let Some(surface) = tree.layer_surface(panel) else {
+        return Ok(());
+    };
+    let (Some(view), Some(list), Some(popup)) = (
+        tree.visual_bounds(surface),
+        tree.visual_bounds(results),
+        tree.visual_bounds(panel),
+    ) else {
+        return Ok(());
+    };
+    // The authored maximum is independent of previous snaps. Reserve the popup's bottom inset.
+    let bottom = (popup.y + popup.height - list.y - list.height).max(0.0);
+    let cap = (176.0 * scale).min((view.y + view.height - list.y - bottom).max(0.0));
+    let mut origin = None;
+    let mut snapped = cap;
+    for &child in tree.children(results) {
+        let Some(row) = tree.bounds(child).filter(|r| r.height > 0.0) else {
+            continue;
+        };
+        let extent = row.y - *origin.get_or_insert(row.y) + row.height;
+        if extent > cap + 0.01 {
+            break;
+        }
+        snapped = extent;
+    }
+    let sizing = Some(AxisSizing::BoundedFit {
+        min,
+        max: Some(Length::Px(snapped)),
+    });
+    if tree.style(results).is_some_and(|s| s.h != sizing) {
+        tree.node_mut(results)?.edit_style(|s| s.h = sizing)?;
+    }
+    Ok(())
 }
 
 pub(super) fn register(ui: &mut HostedSurface) {
