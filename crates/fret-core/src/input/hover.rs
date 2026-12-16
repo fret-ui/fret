@@ -203,7 +203,7 @@ impl UiTree {
             .pointer_positions
             .iter()
             .map(|p| p.root)
-            .chain(self.input.file_hover.map(|hover| hover.root))
+            .chain(self.input.file_hover.as_ref().map(|hover| hover.root))
             .chain(self.input.root)
         {
             if !roots.contains(&root) {

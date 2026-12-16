@@ -1,7 +1,6 @@
 use fret_core::{
     PointerId,
     input::{CueTrigger, Modifiers, PointerButton},
-    text::TextContent,
 };
 
 use crate::{controls::pointer_lease::PointerLease, virtual_axis::VirtualRange};
@@ -468,6 +467,115 @@ impl BaseRuntime {
                 })
     }
 
+    // The input remains the sole tab stop. Publish the roving chip through its active descendant.
+    fn route_chip_key(
+        &mut self,
+        input: &mut RoutedInput<'_>,
+        id: ControlId,
+        target: NodeId,
+    ) -> bool {
+        let Some(collection) = self.collection(id) else {
+            return false;
+        };
+        let seat = input.seat;
+        let control = &self.controls[id];
+        let active = collection
+            .parts
+            .chip_cursor
+            .as_ref()
+            .filter(|(owner, _)| *owner == seat)
+            .filter(|_| collection.active_chip(input.tree).is_some())
+            .map(|(_, key)| key);
+        let key = match input.event {
+            InputEvent::KeyDown {
+                stroke,
+                repeat: false,
+            } if stroke.modifiers.without_locks() == Modifiers::default() => Some(&stroke.key),
+            _ => None,
+        };
+        let at_start = input
+            .tree
+            .text_edit(target)
+            .is_some_and(|edit| edit.selection() == (0..0));
+        let backspace = matches!(key, Some(KeyCode::Backspace))
+            && collection.inline_input_value.is_empty()
+            && at_start;
+        let remove = backspace
+            || active.is_some() && matches!(key, Some(KeyCode::Backspace | KeyCode::Delete));
+        let left = matches!(key, Some(KeyCode::Arrow(NavDirection::Left))) && at_start;
+        let right = active.is_some() && matches!(key, Some(KeyCode::Arrow(NavDirection::Right)));
+        if !(left || right || remove) {
+            if collection.parts.chip_cursor.is_some()
+                && matches!(
+                    input.event,
+                    InputEvent::KeyDown { .. }
+                        | InputEvent::TextCommit(_)
+                        | InputEvent::PointerDown { .. }
+                )
+            {
+                self.collection_mut(id)
+                    .expect("collection exists")
+                    .parts
+                    .chip_cursor = None;
+                self.project(input.tree, id);
+            }
+            return false;
+        }
+        let Some(keys) = control.accepted_value().as_list() else {
+            return false;
+        };
+        if !collection.parts.authored_chips {
+            return false;
+        }
+        let mut mounted = keys
+            .iter()
+            .filter_map(RowKey::from_value)
+            .filter(|key| collection.mounted_chip(input.tree, key).is_some());
+        let next = if let Some(current) = active {
+            if remove {
+                Some(current.clone())
+            } else if right {
+                mounted.find(|key| key == current);
+                mounted.next()
+            } else {
+                mounted
+                    .take_while(|key| key != current)
+                    .last()
+                    .or_else(|| Some(current.clone()))
+            }
+        } else {
+            mounted.next_back()
+        };
+        if remove {
+            let Some(chip) = next else {
+                return false;
+            };
+            return self
+                .remove_combobox_key(
+                    input.tree,
+                    input.store,
+                    id,
+                    EditOrigin {
+                        target,
+                        surface: input.surface,
+                        seat,
+                        source: input.source(),
+                    },
+                    &chip.to_value(),
+                )
+                .is_some();
+        }
+        if next.is_none() && active.is_none() {
+            return false;
+        }
+        self.collection_mut(id)
+            .expect("collection exists")
+            .parts
+            .chip_cursor = next.map(|key| (seat, key));
+        self.project(input.tree, id);
+        true
+    }
+
     pub(in crate::runtime) fn route_collection(&mut self, input: &mut RoutedInput<'_>) -> bool {
         let seat = input.seat;
         if matches!(input.event, InputEvent::WindowFocus(false)) {
@@ -496,7 +604,13 @@ impl BaseRuntime {
             };
             let control = &self.controls[id];
             let focused = input.tree.focused_for_seat(seat);
-            if !collection.popup() {
+            if collection.parts.chip_cursor.is_some() && focused != collection.parts.input {
+                self.collection_mut(id)
+                    .expect("collection exists")
+                    .parts
+                    .chip_cursor = None;
+                self.project(input.tree, id);
+            } else if !collection.popup() {
                 let entered = focused.is_some_and(|node| within(input.tree, node, control.root));
                 if entered && collection.focus_seat.is_none() {
                     let collection = self.collection_mut(id).expect("collection exists");
@@ -669,43 +783,8 @@ impl BaseRuntime {
         {
             return false;
         }
-        if editable
-            && collection.multi_combobox()
-            && collection.inline_input_value.is_empty()
-            && matches!(input.event, InputEvent::KeyDown { stroke, repeat: false }
-                if stroke.key == KeyCode::Backspace && stroke.modifiers.without_locks() == Modifiers::default())
-            && matches!(input.tree.text_content(target), Some(TextContent::Plain(text)) if text.is_empty())
-            && let Some(key) = self.controls[id]
-                .accepted_value()
-                .as_list()
-                .and_then(|keys| {
-                    keys.iter().rev().find(|value| {
-                        !collection.parts.authored_chips
-                            || RowKey::from_value(value).is_some_and(|key| {
-                                collection.chip_keys.iter().any(|(&node, chip)| {
-                                    *chip == key
-                                        && input.tree.is_painted(node)
-                                        && !input.tree.is_exiting_snapshot(node)
-                                })
-                            })
-                    })
-                })
-                .cloned()
-        {
-            return self
-                .remove_combobox_key(
-                    input.tree,
-                    input.store,
-                    id,
-                    EditOrigin {
-                        target,
-                        surface: input.surface,
-                        seat,
-                        source: input.source(),
-                    },
-                    &key,
-                )
-                .is_some();
+        if editable && collection.multi_combobox() && self.route_chip_key(input, id, target) {
+            return true;
         }
         if editable
             && matches!(

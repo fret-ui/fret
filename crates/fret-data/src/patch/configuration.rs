@@ -10,7 +10,15 @@ use std::sync::Weak;
 pub(crate) struct DragConfig {
     source: Option<DragPayload>,
     target: Option<DropTarget>,
+    files: Option<FilePolicy>,
     preview: Option<NodeId>,
+}
+
+#[derive(Debug, PartialEq)]
+struct FilePolicy {
+    accept: SmolStr,
+    multiple: bool,
+    max_files: Option<SmolStr>,
 }
 
 impl DragConfig {
@@ -50,7 +58,25 @@ impl DragConfig {
                 })
             })
             .flatten();
+        let mut files = None;
         let target = value("drop-kinds").and_then(|kinds| {
+            let kinds = if let Some(policy) = kinds.as_object() {
+                let kind = policy.get("kind")?;
+                if drag_kind(kind)? != DragKindId::EXTERNAL_FILES {
+                    return None;
+                }
+                files = Some(FilePolicy {
+                    accept: policy.get("accept")?.as_str()?.into(),
+                    multiple: policy.get("multiple")?.as_bool()?,
+                    max_files: policy
+                        .get("max_files")
+                        .and_then(UiValue::as_i64)
+                        .map(|n| smol_str::format_smolstr!("{}", n.max(0))),
+                });
+                kind
+            } else {
+                kinds
+            };
             let accepts = if let Some(kinds) = kinds.as_list() {
                 kinds
                     .iter()
@@ -87,6 +113,7 @@ impl DragConfig {
         Self {
             source,
             target,
+            files,
             preview,
         }
     }
@@ -104,6 +131,28 @@ impl DragConfig {
         }
         if self.source.is_some() && self.preview != previous.preview {
             let _ = tree.set_drag_preview(id, self.preview.map(DragPreview::subtree));
+        }
+        if self.files != previous.files {
+            let channel = tree.intern_state_attr_channel("external-file-policy");
+            let files = self.files.as_ref();
+            tree.set_state_attr(
+                id,
+                channel,
+                "data-accept",
+                files.map(|rules| rules.accept.as_str()),
+            );
+            tree.set_state_attr(
+                id,
+                channel,
+                "data-multiple",
+                files.map(|rules| if rules.multiple { "true" } else { "false" }),
+            );
+            tree.set_state_attr(
+                id,
+                channel,
+                "data-max-files",
+                files.and_then(|rules| rules.max_files.as_deref()),
+            );
         }
         if self.target != previous.target {
             tree.set_owned_drop_target(id, self.target.clone(), owner);

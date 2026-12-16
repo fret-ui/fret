@@ -7,8 +7,8 @@ use fret_core::{
     TransactionId, UiAction, UiTree, WriteBinding,
     behaviors::{InputRoutePolicy, Interaction},
     input::{
-        ClipboardRequest, ControlKeys, EditReceiptDependency, InputContext, InputRoutingVerdict,
-        InputSample,
+        ClipboardIntent, ClipboardRequest, ControlKeys, EditReceiptDependency, InputContext,
+        InputRoutingVerdict, InputSample,
     },
     semantics::{ControlSemantics, SemanticsFlags, SemanticsProperties, SemanticsRole as Role},
     text::TextContent,
@@ -167,7 +167,7 @@ pub(crate) const PIN_INPUT: ControlSpec = ControlSpec {
             P::READ_ONLY.union(P::INVALID),
             &["data-pin-pattern", "data-pin-length"],
         ),
-        project(Some(SLOT), Role::Auto, P::empty(), PIN_SLOT_ATTRS),
+        project(Some(SLOT), Role::Auto, P::SELECTED, PIN_SLOT_ATTRS),
     ],
     focus_owner: Some(INPUT),
     active_descendant_target: None,
@@ -191,6 +191,7 @@ pub(crate) struct PinInput {
     mask: bool,
     editor: Option<PinEditor>,
     private_editor: bool,
+    bound_secret_complete: Option<bool>,
     last_accepted: UiValue,
     queued: Option<PendingIntent<PinEdit>>,
 }
@@ -259,11 +260,26 @@ impl PinPattern {
         }
     }
 
+    fn normalize(ch: char) -> char {
+        match ch {
+            '０'..='９' | 'Ａ'..='Ｚ' | 'ａ'..='ｚ' => ((ch as u32 - 0xfee0) as u8) as char,
+            _ => ch,
+        }
+    }
+
     fn filter(self, text: &str) -> Cow<'_, str> {
-        if text.chars().all(|ch| self.accepts(ch)) {
+        if text
+            .chars()
+            .all(|ch| Self::normalize(ch) == ch && self.accepts(ch))
+        {
             Cow::Borrowed(text)
         } else {
-            Cow::Owned(text.chars().filter(|&ch| self.accepts(ch)).collect())
+            Cow::Owned(
+                text.chars()
+                    .map(Self::normalize)
+                    .filter(|&ch| self.accepts(ch))
+                    .collect(),
+            )
         }
     }
 }
@@ -311,16 +327,40 @@ impl PinInput {
         node: NodeId,
         edit: &TextEditState,
         text: &'a str,
-    ) -> Cow<'a, str> {
+        typing: bool,
+    ) -> (Cow<'a, str>, Option<[usize; 2]>) {
         let draft = edit.draft();
-        let range = tree.marked_range_utf16(node).map_or_else(
+        let marked = tree.marked_range_utf16(node);
+        let range = marked.map_or_else(
             || edit.selection(),
             |range| pin_byte_at_utf16(draft, range.start)..pin_byte_at_utf16(draft, range.end),
         );
+        let filtered = self.pattern.filter(text);
+        let max = self.max_length();
+        if marked.is_none() && range.is_empty() && !filtered.is_empty() {
+            let count = filtered.chars().count();
+            if count >= self.length {
+                return (
+                    limit_pin_replacement(filtered, max),
+                    Some([0, draft.encode_utf16().count()]),
+                );
+            }
+            if typing && count == 1 && max > 0 {
+                let caret = edit.caret_utf16();
+                if let Some(ch) = draft[range.start..].chars().next() {
+                    return (filtered, Some([caret, caret + ch.len_utf16()]));
+                }
+                if draft.chars().count() == max
+                    && let Some(ch) = draft.chars().next_back()
+                {
+                    return (filtered, Some([caret - ch.len_utf16(), caret]));
+                }
+            }
+        }
         let retained = retained_pin_characters(draft, range);
-        limit_pin_replacement(
-            self.pattern.filter(text),
-            self.max_length().saturating_sub(retained),
+        (
+            limit_pin_replacement(filtered, max.saturating_sub(retained)),
+            None,
         )
     }
 
@@ -370,6 +410,7 @@ impl PinInput {
             if in_range && !private {
                 let show_caret = focus && selection.is_empty() && i == caret_slot;
                 let selected = ch.is_some_and(|(byte, _)| selection.contains(&byte));
+                projection.pseudo.set(P::SELECTED, focus && selected);
                 projection.attr("data-filled", bool_attr(ch.is_some()));
                 projection.attr("data-active", bool_attr(show_caret || focus && selected));
                 projection.attr("data-caret", bool_attr(show_caret));
@@ -421,6 +462,19 @@ impl PinInput {
         };
         let Some((prefix, inserted)) = prefix_and_paste.split_at_checked(start) else {
             return;
+        };
+        let replace_all = anchor == caret
+            && inserted
+                .chars()
+                .map(PinPattern::normalize)
+                .filter(|&ch| self.pattern.accepts(ch))
+                .take(self.length)
+                .count()
+                == self.length;
+        let (prefix, suffix) = if replace_all {
+            ("", "")
+        } else {
+            (prefix, suffix)
         };
         let retained = prefix.chars().count() + suffix.chars().count();
         let mut replacement = fret_core::runtime::SecretScratch::with_capacity(inserted.len());
@@ -476,6 +530,7 @@ impl PinInput {
         let offset = |byte| {
             draft[..byte]
                 .chars()
+                .map(PinPattern::normalize)
                 .filter(|&ch| self.pattern.accepts(ch))
                 .take(self.max_length())
                 .map(char::len_utf16)
@@ -493,7 +548,12 @@ fn push_filtered_limited(
     text: &str,
     maximum: usize,
 ) {
-    for ch in text.chars().filter(|&ch| pattern.accepts(ch)).take(maximum) {
+    for ch in text
+        .chars()
+        .map(PinPattern::normalize)
+        .filter(|&ch| pattern.accepts(ch))
+        .take(maximum)
+    {
         out.push(ch);
     }
 }
@@ -1454,6 +1514,14 @@ impl BaseRuntime {
                     !previous.is_some_and(|editor| editor.added_secret)
                         && tree.semantic_flags(input).contains(SemanticsFlags::SECRET)
                 });
+            if changed || !initialized {
+                pin.bound_secret_complete = (pin.private_editor
+                    && mount.write_binding(input, "value").is_some())
+                .then(|| {
+                    tree.text_edit(input)
+                        .is_some_and(|edit| edit.draft().chars().count() == pin.length)
+                });
+            }
             pin.editor = Some(PinEditor {
                 occupant,
                 max_length: config.max_length,
@@ -2842,7 +2910,10 @@ impl BaseRuntime {
             return None;
         }
         let edit = tree.text_edit(node)?;
-        let filtered = pin.replacement(tree, node, edit, text);
+        let (filtered, selection) = pin.replacement(tree, node, edit, text, true);
+        if let Some(selection) = selection {
+            let _ = tree.set_text_selection_utf16(node, selection);
+        }
         if !filtered.is_empty() {
             if filtered != text.as_str() {
                 *text = SmolStr::new(filtered.as_ref());
@@ -2883,8 +2954,25 @@ impl BaseRuntime {
         else {
             return tree.apply_clipboard_paste(request, text);
         };
-        let text = pin.replacement(tree, target, edit, text);
-        !text.is_empty() && tree.apply_clipboard_paste(request, &text)
+        let (text, replacement) = pin.replacement(tree, target, edit, text, false);
+        if text.is_empty() {
+            return false;
+        }
+        if let Some([start, end]) = replacement {
+            // Changing selection first would invalidate the original request. Compare the
+            // live stamp, then replace the code in one isolated edit, preserving undo.
+            let root = tree.interaction_root(target);
+            return tree.window_has_focus(root)
+                && tree.request_clipboard(root, ClipboardIntent::Paste) == Some(request)
+                && tree.replace_text_in_range_utf16(
+                    root,
+                    target,
+                    fret_core::Utf16Range::new(start, end),
+                    &text,
+                    ChangeSource::Keyboard,
+                );
+        }
+        tree.apply_clipboard_paste(request, &text)
     }
 
     pub(super) fn project_focused_pin_slots(
@@ -2944,6 +3032,34 @@ impl BaseRuntime {
         }
         if private {
             pin.filter_editor(tree, node);
+            if let Some(was_complete) = pin.bound_secret_complete
+                && tree.marked_range_utf16(node).is_none()
+            {
+                let complete = tree
+                    .text_edit(node)
+                    .is_some_and(|edit| edit.draft().chars().count() == pin.length);
+                let root = control.root;
+                if complete != was_complete
+                    && let Behavior::Form(behavior) = &mut self.controls[id].behavior
+                    && let FormBehavior::PinInput(pin) = behavior.as_mut()
+                {
+                    pin.bound_secret_complete = Some(complete);
+                    if complete {
+                        self.emit_control_action(
+                            tree,
+                            id,
+                            EditOrigin {
+                                target: root,
+                                surface: input.surface,
+                                seat: input.seat,
+                                source,
+                            },
+                            COMPLETE,
+                            None,
+                        );
+                    }
+                }
+            }
             return false;
         }
         let editing = tree.is_text_editing(node);
@@ -3246,6 +3362,30 @@ impl BaseRuntime {
         pin_paste: Option<PinPasteSnapshot>,
     ) -> bool {
         let before = input.before;
+        if let InputEvent::PointerDown {
+            point,
+            button: fret_core::input::PointerButton::Primary,
+            ..
+        } = *input.event
+            && let Some(node) = input.target
+            && input.tree.focused_for_seat(input.seat) == Some(node)
+            && let Some(id) = self.pin_input_at(input.tree, node)
+            && input.tree.marked_range_utf16(node).is_none()
+            && let Some(index) = self.controls[id]
+                .parts
+                .iter()
+                .filter(|part| part.owner.part == SLOT)
+                .position(|slot| {
+                    input
+                        .tree
+                        .bounds(slot.node)
+                        .is_some_and(|bounds| bounds.contains(point[0], point[1]))
+                })
+            && let Some(edit) = input.tree.text_edit(node)
+        {
+            let caret = edit.draft().chars().take(index).map(char::len_utf16).sum();
+            let _ = input.tree.set_text_selection_utf16(node, [caret; 2]);
+        }
         if let Some(node) = before
             && let Some(id) = self.pin_input_at(input.tree, node)
         {
@@ -3609,6 +3749,16 @@ impl BaseRuntime {
 #[cfg(test)]
 mod pin_utf16_tests {
     use super::{pin_byte_at_utf16, retained_pin_characters};
+
+    #[test]
+    fn full_width_pin_characters_normalize_before_filtering() {
+        assert_eq!(super::PinPattern::Numeric.filter("Ａ０９ｚ"), "09");
+        assert_eq!(
+            super::PinPattern::Alphanumeric.filter("ＡＺ-ａｚ１９"),
+            "AZaz19"
+        );
+        assert_eq!(super::PinPattern::Any.filter("字Ａ７"), "字A7");
+    }
 
     #[test]
     fn pin_byte_at_utf16_snaps_mid_surrogate_monotonically() {

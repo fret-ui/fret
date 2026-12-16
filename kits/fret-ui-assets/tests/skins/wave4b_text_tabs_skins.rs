@@ -458,11 +458,12 @@ fn search_hover_keeps_the_focus_border_with_a_direct_high_contrast_import() {
 fn input_affixes_and_stepper_labels_are_readable_in_dark_and_embedded_buttons_are_concentric() {
     let ui = mount(
         "dark",
-        r#"state password: Secret<String> = """#,
+        r#"state password: Secret<String> = ""
+state query: String = "Workspace""#,
         r#"
 InputGroup(prefix_text: "Workspace", suffix_text: "Projects")
 Stepper(steps: [{ id: 1u64, label: "Setup" }], current: 1u64, key: "stepper")
-SearchInput(query: "Workspace")
+SearchInput(query <=> query)
 PasswordInput(value <=> password, show_submit: true)
 Input(read_only: true, value: "Read only")
 "#,
@@ -575,7 +576,7 @@ fn vertical_tabs_place_the_panel_beside_the_strip() {
         "",
         r#"Tabs(
     selected: 1u64,
-    orientation: "vertical",
+    orientation: .Vertical,
     items: [{ id: 1u64, label: "First", content: "Panel content" }],
 )"#,
         320.0,

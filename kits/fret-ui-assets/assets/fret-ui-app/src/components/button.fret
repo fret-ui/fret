@@ -19,24 +19,31 @@ export(package) skin AppTextSkin {
     color: $AppTokens.text.primary
 }
 
-export(package) skin NeutralFocusSkin {
+export(package) skin FocusOutlineSkin(invalid: Bool = false, validates: Bool = true) {
     when .focus_visible && !.disabled {
-        border_color: $AppTokens.border.focus
         outline: {
             width: $AppTokens.focus.halo_width,
             color: with_alpha($AppTokens.border.focus, $AppTokens.focus.halo_alpha),
         }
+        when validates && (invalid || .invalid) {
+            outline: {
+                width: $AppTokens.focus.halo_width,
+                color: with_alpha($AppTokens.status.danger, $AppTokens.focus.halo_alpha),
+            }
+        }
     }
 }
 
+export(package) skin NeutralFocusSkin {
+    ...FocusOutlineSkin(validates: false)
+    when .focus_visible && !.disabled { border_color: $AppTokens.border.focus }
+}
+
 export(package) skin FocusSkin(invalid: Bool = false, validates: Bool = true) {
-    ...NeutralFocusSkin
-    when validates && .focus_visible && !.disabled && (invalid || .invalid) {
-        border_color: $AppTokens.status.danger
-        outline: {
-            width: $AppTokens.focus.halo_width,
-            color: with_alpha($AppTokens.status.danger, $AppTokens.focus.halo_alpha),
-        }
+    ...FocusOutlineSkin(invalid: invalid, validates: validates)
+    when .focus_visible && !.disabled {
+        border_color: $AppTokens.border.focus
+        when validates && (invalid || .invalid) { border_color: $AppTokens.status.danger }
     }
 }
 

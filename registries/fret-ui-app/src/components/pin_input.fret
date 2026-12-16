@@ -1,16 +1,126 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { AppControl, FocusSkin } from "./button.fret"
+import { FocusOutlineSkin } from "./button.fret"
 
 import { Field } from "./field.fret"
+
+export enum PinPattern { Numeric, Alphanumeric, Text }
+
+const pin_indices: List<Int> = [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+]
+
+skin PinSlotSkin(invalid: Bool, high_contrast: Bool) {
+    let contrast = high_contrast || $AppTokens.border.strong == $AppTokens.text.primary
+    align_x: .center
+    align_y: .center
+    radius: $AppTokens.radius.sm
+    bg: $AppTokens.surface.input
+    color: $AppTokens.text.primary
+    text_style: $AppTokens.font.body
+    border: { width: 1px, color: $AppTokens.border.strong }
+    when invalid { border_color: $AppTokens.status.danger }
+    when .active && !.disabled {
+        border_color: invalid ? $AppTokens.status.danger : $AppTokens.border.focus
+        outline: { width: 2px, color: invalid ? $AppTokens.status.danger : $AppTokens.border.focus }
+    }
+    when .disabled {
+        opacity: contrast ? 1.0 : 0.55
+        color: $AppTokens.text.disabled
+        when contrast { border_style: .dashed }
+    }
+}
+
+component PinSlot(private: Bool = false, invalid: Bool, digit_width: Length, digit_height: Length) {
+    stack &pin_slot(
+        w: clamp(0dp, 1fr, digit_width),
+        h: clamp(digit_height, .fit, .unbounded),
+        pad_x: 0px,
+        pad_y: $AppTokens.space.xs,
+        text_align: .center,
+        font_numeric: .tabular,
+        skin: PinSlotSkin(invalid: invalid, high_contrast: $env.prefers_high_contrast),
+        a11y: .decorative,
+    ) as export part slot: Skin<Paint, Typography> {
+        text(private ? "•" : "", selectable: false, a11y: .decorative)
+        // A steady caret remains legible with reduced motion.
+        frame(w: 2dp, h: 1rem, offset_x: -0.5rem, bg: $AppTokens.text.caret, visible: false)
+            @visual_from(&pin_slot, .active, .selected, .disabled) {
+            when .active && !.selected && !.disabled { visible: true }
+        }
+    }
+}
 
 component PinInputControl(
     inout value: String = "",
     label: String,
     invalid: Bool,
     slot_count: Int,
-    pattern: String,
+    pattern: PinPattern,
     separator_at: Int?,
     separator: String,
     mask: Bool,
@@ -19,125 +129,54 @@ component PinInputControl(
 ) wraps headless::PinInput {
     event complete(String)
     let digit_width = max(36dp, 1.5rem)
+    let extra = separator_at != null && separator != "" ? 1rem : 0dp
+    let row_width = (digit_width + $AppTokens.space.xs) * slot_count - $AppTokens.space.xs + extra
     let digit_height = max(44dp, $AppTokens.font.size_md * 1.4 + 2px + 2 * $AppTokens.space.xs)
     col(
         w: 100%,
         gap: $AppTokens.space.xs,
         value <=>? value,
         length: slot_count,
-        pattern: pattern,
+        pattern: match pattern {
+            .Numeric => "numeric",
+            .Alphanumeric => "alphanumeric",
+            .Text => "any",
+        },
         mask: mask,
         disabled: disabled,
         a11y_label: label,
         aria_invalid: invalid,
     ) {
         on complete(code) => emit self::complete(code)
-        stack(w: 100%, h: .fit, direction: .ltr, skin: FocusSkin)
+        stack(w: clamp(0dp, .fit, 100%), h: .fit, direction: .ltr, skin: FocusOutlineSkin)
             @visual_from(&pin_editor, .focus_visible, .invalid) {
             row(
-                w: 100%,
+                w: clamp(0dp, row_width, 100%),
                 gap: $AppTokens.space.xs,
                 align_y: .center,
                 a11y: .decorative,
                 hit: .none,
             ) {
-                for index in [
-                    0,
-                    1,
-                    2,
-                    3,
-                    4,
-                    5,
-                    6,
-                    7,
-                    8,
-                    9,
-                    10,
-                    11,
-                    12,
-                    13,
-                    14,
-                    15,
-                    16,
-                    17,
-                    18,
-                    19,
-                    20,
-                    21,
-                    22,
-                    23,
-                    24,
-                    25,
-                    26,
-                    27,
-                    28,
-                    29,
-                    30,
-                    31,
-                    32,
-                    33,
-                    34,
-                    35,
-                    36,
-                    37,
-                    38,
-                    39,
-                    40,
-                    41,
-                    42,
-                    43,
-                    44,
-                    45,
-                    46,
-                    47,
-                    48,
-                    49,
-                    50,
-                    51,
-                    52,
-                    53,
-                    54,
-                    55,
-                    56,
-                    57,
-                    58,
-                    59,
-                    60,
-                    61,
-                    62,
-                    63,
-                ] key index {
+                for index in pin_indices key index {
                     if index < slot_count {
                         if index > 0 && index == separator_at && separator != "" {
                             text(separator, selectable: false, a11y: .decorative)
                         }
-                        frame(
-                            w: clamp(0px, 1fr, digit_width),
-                            h: clamp(digit_height, .fit, .unbounded),
-                            pad_x: 0px,
-                            pad_y: $AppTokens.space.xs,
-                            text_align: .center,
-                            font_numeric: .tabular,
-                            skin: AppControl(high_contrast: $env.prefers_high_contrast),
-                            a11y: .decorative,
-                        ) as export part slot: Skin<Paint, Typography> {
-                            when .active { border_color: $AppTokens.border.focus }
-                            when invalid { border_color: $AppTokens.status.danger }
-                            text("", selectable: false, a11y: .decorative)
-                        }
+                        PinSlot(
+                            invalid: invalid,
+                            digit_width: digit_width,
+                            digit_height: digit_height,
+                        ) as export part slot = slot: Skin<Paint, Typography>
                     }
                 }
             }
             text_input &pin_editor(
                 w: 100%,
                 h: 100%,
-                // Match the invisible editor's caret stops to the visible digit centers.
                 hit: .force,
                 opacity: 0.0,
                 font_numeric: .tabular,
                 font_size: 1rem,
-                pad_x: mask ? 0px : digit_width * 0.5,
-                letter_spacing: mask ? 0px : digit_width + $AppTokens.space.xs - 0.6rem,
                 autofocus: autofocus,
                 a11y_label: label,
                 aria_invalid: invalid,
@@ -152,7 +191,7 @@ export component PinInput(
     description: String = "",
     error: String = "",
     length: Int = 6,
-    pattern: String = "numeric",
+    pattern: PinPattern = .Numeric,
     separator_at: Int? = null,
     separator: String = "–",
     mask: Bool = false,
@@ -178,6 +217,117 @@ export component PinInput(
                 autofocus: autofocus,
             ) as part input = input {
                 on complete(code) => emit self::complete(code)
+                export part slot = slot
+                export part input = input
+            }
+        }
+    }
+}
+
+component SecretPinControl(
+    inout! value: Secret<String>,
+    label: String,
+    invalid: Bool,
+    slot_count: Int,
+    pattern: PinPattern,
+    separator_at: Int?,
+    separator: String,
+    disabled: Bool,
+    autofocus: Bool,
+) wraps headless::PinInput {
+    event complete()
+    let digit_width = max(36dp, 1.5rem)
+    let extra = separator_at != null && separator != "" ? 1rem : 0dp
+    let row_width = (digit_width + $AppTokens.space.xs) * slot_count - $AppTokens.space.xs + extra
+    let digit_height = max(44dp, $AppTokens.font.size_md * 1.4 + 2px + 2 * $AppTokens.space.xs)
+    col(
+        w: 100%,
+        h: 3rem,
+        overflow: .clip,
+        gap: $AppTokens.space.xs,
+        length: slot_count,
+        pattern: match pattern {
+            .Numeric => "numeric",
+            .Alphanumeric => "alphanumeric",
+            .Text => "any",
+        },
+        mask: true,
+        disabled: disabled,
+        a11y_label: label,
+        aria_invalid: invalid,
+    ) {
+        on complete => emit self::complete()
+        stack(w: clamp(0dp, row_width, 100%), h: 100%, direction: .ltr, skin: FocusOutlineSkin)
+            @visual_from(&pin_editor, .focus_visible, .invalid) {
+            row(
+                w: clamp(0dp, row_width, 100%),
+                gap: $AppTokens.space.xs,
+                align_y: .center,
+                a11y: .decorative,
+                hit: .none,
+            ) {
+                for index in pin_indices key index {
+                    if index < slot_count {
+                        if index > 0 && index == separator_at && separator != "" {
+                            text(separator, selectable: false, a11y: .decorative)
+                        }
+                        PinSlot(
+                            private: true,
+                            invalid: invalid,
+                            digit_width: digit_width,
+                            digit_height: digit_height,
+                        ) as export part slot = slot: Skin<Paint, Typography>
+                    }
+                }
+            }
+            text_input &pin_editor(
+                value <=> value using .change,
+                secret: true,
+                overflow: .clip,
+                w: 100%,
+                h: 100%,
+                hit: .force,
+                opacity: 0.0,
+                font_numeric: .tabular,
+                font_size: 1rem,
+                autofocus: autofocus,
+                a11y_label: label,
+                aria_invalid: invalid,
+            ) as export part input: Skin<Paint>
+        }
+    }
+}
+
+export component SecretPinInput(
+    inout! value: Secret<String>,
+    label: String = "Verification code",
+    description: String = "",
+    error: String = "",
+    length: Int = 6,
+    pattern: PinPattern = .Numeric,
+    separator_at: Int? = null,
+    separator: String = "–",
+    disabled: Bool = false,
+    autofocus: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) {
+    event complete()
+    let slot_count = clamp(1, length, 64)
+    Field(label: label, description: description, error: error, disabled: disabled, ...root)
+        as export part root = root: Skin<Paint> {
+        fill(invalid) {
+            SecretPinControl(
+                value <=> value,
+                label: label,
+                invalid: invalid,
+                slot_count: slot_count,
+                pattern: pattern,
+                separator_at: separator_at,
+                separator: separator,
+                disabled: disabled,
+                autofocus: autofocus,
+            ) as part input = input {
+                on complete => emit self::complete()
                 export part slot = slot
                 export part input = input
             }

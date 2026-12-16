@@ -1085,6 +1085,18 @@ fn new_authoring_lints_catch_real_traps_and_stay_quiet_on_valid_patterns() {
         lint(&bad_ternary, "invalid_a11y_relation_ref"),
         Some(Severity::Warning)
     );
+    for ty in ["String", "String?"] {
+        let bad = check(
+            &format!(
+                "export component App(label: {ty}) {{ col {{ let name = label; row(labelled_by: name) }} }}\n"
+            ),
+            "",
+        );
+        assert_eq!(
+            lint(&bad, "invalid_a11y_relation_ref"),
+            Some(Severity::Warning)
+        );
+    }
     let good_handle = check(
         "export component App(label: String) { col { text &lbl(label); row(labelled_by: label == \"\" ? null : &lbl) } }\n",
         "",

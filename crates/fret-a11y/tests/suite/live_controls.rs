@@ -422,7 +422,7 @@ export component Main() {{
             let entry = ui.id("entry");
             let input = lookup(&consumer, entry).unwrap();
             assert_eq!(input.role(), Role::EditableComboBox);
-            assert_eq!(input.value().as_deref(), Some("Be"));
+            assert_eq!(input.value().as_deref(), Some(""));
             assert_eq!(input.active_descendant().unwrap().locate().0, beta);
             assert_eq!(focus(&consumer), entry);
             assert_eq!(consumer.state().focus().unwrap().locate().0, beta);

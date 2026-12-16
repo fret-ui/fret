@@ -1,11 +1,13 @@
 @fret(1)
+import { LayoutOrientation } from "./separator.fret"
+
 import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens } from "../themes/comfortable.fret"
 
 import { Icons } from "@fret_ui/icons"
 
-import { AppTextSkin, FocusSkin, NeutralFocusSkin } from "./button.fret"
+import { AppTextSkin, FocusSkin, FocusOutlineSkin } from "./button.fret"
 
 export struct TabItem {
     id: RowKey,
@@ -14,6 +16,8 @@ export struct TabItem {
     content: String = "",
     closable: Bool = false
 }
+
+export enum ActivationMode { Automatic, Manual }
 
 skin TabSkin {
     h: clamp($AppDensityTokens.control.height_sm, .fit, 80dp)
@@ -51,13 +55,13 @@ export component Tabs(
     inout selected: RowKey? = null,
     label: String = "Tabs",
     indicator_duration: Int = 160,
-    activation: String = "automatic",
-    orientation: String = "horizontal",
+    activation: ActivationMode = .Automatic,
+    orientation: LayoutOrientation = .Horizontal,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Tabs {
     event change(RowKey)
     event close(RowKey)
-    let vertical = orientation == "vertical"
+    let vertical = orientation == .Vertical
     flow(
         key: "tabs",
         dir: vertical ? .row : .col,
@@ -67,8 +71,8 @@ export component Tabs(
         skin: AppTextSkin,
         ...root,
         value <=>? selected,
-        activation: activation,
-        orientation: orientation,
+        activation: activation == .Manual ? "manual" : "automatic",
+        orientation: orientation == .Vertical ? "vertical" : "horizontal",
         indicator_duration: $env.prefers_reduced_motion ? 0 : indicator_duration,
         a11y_label: label,
     ) as export part root: Skin<Paint> {
@@ -118,7 +122,7 @@ export component Tabs(
                                     disabled: tab.disabled,
                                     w: 24dp,
                                     h: 24dp,
-                                    skin: NeutralFocusSkin,
+                                    skin: FocusOutlineSkin(validates: false),
                                     item_key: tab.id,
                                     a11y_label: f"Close {tab.label}",
                                 ) as export part close: Skin<Paint> {

@@ -43,11 +43,13 @@ impl Collection {
         if let Some(loading) = control.part(LOADING) {
             tree.set_control_hidden(loading, !self.loading);
         }
-        for part in control
-            .parts
-            .iter()
-            .filter(|part| matches!(part.owner.part, GROUP | CONTENT | RESULTS | CHIP_REMOVE))
-        {
+        let chip = self.active_chip(tree);
+        for part in control.parts.iter().filter(|part| {
+            matches!(
+                part.owner.part,
+                GROUP | CONTENT | RESULTS | CHIP | CHIP_REMOVE
+            )
+        }) {
             let mut projection = Projection::default();
             match part.owner.part {
                 GROUP | CONTENT | RESULTS => {
@@ -59,6 +61,15 @@ impl Collection {
                             self.parts.labels.get(&part.node).copied();
                     }
                 }
+                CHIP => {
+                    tree.set_state_attr(
+                        part.node,
+                        projector.channel(),
+                        "data-active",
+                        (chip == Some(part.node)).then_some("true"),
+                    );
+                    continue;
+                }
                 CHIP_REMOVE => {
                     let enabled = self.multi_combobox()
                         && self.selection_writable(tree, control)
@@ -69,16 +80,7 @@ impl Collection {
                         && !tree
                             .pseudo_state(part.node)
                             .intersects(P::DISABLED | P::READ_ONLY);
-                    activation(
-                        tree,
-                        part.node,
-                        if enabled {
-                            FocusMode::All
-                        } else {
-                            FocusMode::None
-                        },
-                        ControlKeys::empty(),
-                    );
+                    activation(tree, part.node, FocusMode::None, ControlKeys::empty());
                     tree.set_focus_on_pointer(part.node, FocusOnPointer::KeepPrior);
                     projection.semantics.actions = activatable(enabled);
                 }
@@ -243,17 +245,32 @@ impl Collection {
             if !self.palette() {
                 tree.set_write_bindings(input, &[]);
             }
-            activation(tree, input, FocusMode::All, self.keys());
+            let chip = self.active_chip(tree);
+            let mut keys = self.keys();
+            if chip.is_some() {
+                keys |= ControlKeys::HORIZONTAL | ControlKeys::DELETE;
+            }
+            activation(tree, input, FocusMode::All, keys);
             if !tree.text_commit_is_ime(input) {
                 set_text(tree, input, self.inline_input_value.as_str());
             }
-            self.project_opener(projector, tree, control, input, INPUT, active);
+            self.project_opener(projector, tree, control, input, INPUT, chip.or(active));
             if tree.focused() == Some(input) && !tree.is_text_editing(input) {
                 tree.set_text_editing(input, true);
             }
         }
         if let Some(trigger) = self.parts.trigger {
-            activation(tree, trigger, FocusMode::All, self.navigation_keys());
+            let mode = if self.multi_combobox()
+                && self
+                    .parts
+                    .input
+                    .is_some_and(|input| within(tree, input, trigger))
+            {
+                FocusMode::Click
+            } else {
+                FocusMode::All
+            };
+            activation(tree, trigger, mode, self.navigation_keys());
             self.project_opener(
                 projector,
                 tree,

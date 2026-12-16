@@ -1,4 +1,6 @@
 @fret(1)
+import { LayoutOrientation } from "./separator.fret"
+
 import { AppTokens } from "../themes/light.fret"
 
 import { ChoiceItem } from "./select.fret"
@@ -67,7 +69,7 @@ export component ToggleGroup<T>(
     label: String = "Options",
     multiple: Bool = false,
     allow_empty: Bool = true,
-    orientation: String = "horizontal",
+    orientation: LayoutOrientation = .Horizontal,
     size: ToggleSize = .Md,
     disabled: Bool = false,
     aria_invalid: Bool = false,
@@ -75,7 +77,7 @@ export component ToggleGroup<T>(
 ) wraps headless::ToggleGroup {
     event change(T)
     flow(
-        dir: orientation == "vertical" ? .col : .row,
+        dir: orientation == .Vertical ? .col : .row,
         wrap: false,
         w: .fit,
         gap: $AppTokens.space.xs,
@@ -83,7 +85,7 @@ export component ToggleGroup<T>(
         value <=>? selected,
         multiple: multiple,
         allow_empty: allow_empty,
-        orientation: orientation,
+        orientation: orientation == .Vertical ? "vertical" : "horizontal",
         disabled: disabled,
         aria_invalid: aria_invalid,
         a11y_label: label,

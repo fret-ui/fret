@@ -148,7 +148,7 @@ export component AutomaticTest() {
 export component TabsTest() {
     col(w: 320px) {
         button &before(key: "before", a11y_label: "Before", h: 24px)
-        Tabs(items: tab_rows, selected <=> tab_selection, activation: "manual", orientation: "vertical") {
+        Tabs(items: tab_rows, selected <=> tab_selection, activation: .Manual, orientation: .Vertical) {
             on close(item) => emit close(item)
             fill tabs {
                 frame &tab_a(
@@ -222,7 +222,7 @@ export component ChoicesTest() {
         CheckboxGroup(items: choices, selected <=> checks, select_all_label: "Select all")
         Switch(checked <=> enabled)
         button &before(key: "before", a11y_label: "Before", h: 24px)
-        RadioGroup(items: choices, selected: radio_selection, activation: "manual")
+        RadioGroup(items: choices, selected: radio_selection, activation: .Manual)
     }
 }
 "##;

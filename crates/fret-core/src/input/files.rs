@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use crate::semantics::LiveRegion;
 use crate::{
     ChangeSource, CueTrigger, EventKind, NodeId, PseudoState, SeatId, UiTree,
     behaviors::Interaction,
@@ -8,12 +9,25 @@ use crate::{
 use super::hover::FilteredHoverTarget;
 use super::{DragKindId, HitFilter, InputResponse, UiAction};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct FileHover {
     pub(super) root: NodeId,
     point: [f32; 2],
     target: Option<NodeId>,
     filtered: bool,
+    paths: std::sync::Arc<[PathBuf]>,
+    rejected: bool,
+}
+
+impl std::fmt::Debug for FileHover {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileHover")
+            .field("root", &self.root)
+            .field("target", &self.target)
+            .field("count", &self.paths.len())
+            .field("rejected", &self.rejected)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -40,6 +54,13 @@ impl UiTree {
             point,
             target,
             filtered: filter.is_some(),
+            paths: self
+                .input
+                .file_hover
+                .as_ref()
+                .filter(|over| over.paths.as_ref() == paths)
+                .map_or_else(|| paths.into(), |over| over.paths.clone()),
+            rejected: false,
         }));
         InputResponse::routed(target, false)
     }
@@ -56,6 +77,11 @@ impl UiTree {
             .then(|| self.file_target(root, point, filter))
             .flatten();
         if let Some(target) = target {
+            if !self.accepts_files(target, &paths) {
+                self.announce(root, "File drop rejected", LiveRegion::Polite);
+                return InputResponse::routed(None, false);
+            }
+            self.announce(root, "Files dropped", LiveRegion::Polite);
             self.emit_action(UiAction::ExternalFileDrop {
                 target,
                 paths,
@@ -74,15 +100,25 @@ impl UiTree {
     }
 
     pub(crate) fn leave_external_files(&mut self, root: NodeId) -> InputResponse {
-        let over = self.input.file_hover.filter(|hover| hover.root == root);
-        if over.is_some() {
+        let target = self
+            .input
+            .file_hover
+            .as_ref()
+            .filter(|hover| hover.root == root)
+            .map(|hover| hover.target);
+        if target.is_some() {
             self.set_file_hover(None);
         }
-        InputResponse::routed(over.and_then(|hover| hover.target), false)
+        InputResponse::routed(target.flatten(), false)
     }
 
     pub(super) fn reconcile_file_hover(&mut self, root: NodeId, filter: Option<&HitFilter<'_>>) {
-        let Some(mut over) = self.input.file_hover.filter(|over| over.root == root) else {
+        let Some(mut over) = self
+            .input
+            .file_hover
+            .clone()
+            .filter(|over| over.root == root)
+        else {
             return;
         };
         if let Some(sample) = self
@@ -118,7 +154,12 @@ impl UiTree {
     }
 
     pub(super) fn sample_deferred_file_hover(&mut self, root: NodeId, filter: &HitFilter<'_>) {
-        if let Some(over) = self.input.file_hover.filter(|over| over.root == root) {
+        if let Some(over) = self
+            .input
+            .file_hover
+            .as_ref()
+            .filter(|over| over.root == root)
+        {
             let hit = self
                 .layer_hit::<false>(root, self.event_seat(), over.point, Some(filter))
                 .0
@@ -132,7 +173,7 @@ impl UiTree {
     }
 
     pub(super) fn clear_file_hover_in(&mut self, contains: impl Fn(&Self, NodeId) -> bool) {
-        if let Some(mut hover) = self.input.file_hover {
+        if let Some(mut hover) = self.input.file_hover.clone() {
             if contains(self, hover.root) {
                 self.set_file_hover(None);
             } else if hover.target.is_some_and(|target| contains(self, target)) {
@@ -158,17 +199,82 @@ impl UiTree {
         .map(|(target, _)| target)
     }
 
-    fn set_file_hover(&mut self, hover: Option<FileHover>) {
+    fn accepts_files(&self, target: NodeId, paths: &[PathBuf]) -> bool {
+        if paths.len() > 1 && self.state_attr(target, "data-multiple") == Some("false")
+            || self
+                .state_attr(target, "data-max-files")
+                .and_then(|n| n.parse::<u64>().ok())
+                .is_some_and(|limit| paths.len() as u64 > limit)
+        {
+            return false;
+        }
+        let Some(accept) = self
+            .state_attr(target, "data-accept")
+            .filter(|value| !value.trim().is_empty())
+        else {
+            return true;
+        };
+        paths.iter().all(|path| {
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                return false;
+            };
+            accept.split(',').map(str::trim).any(|rule| {
+                let extension = rule
+                    .strip_prefix('*')
+                    .unwrap_or(rule)
+                    .trim_start_matches('.');
+                !extension.is_empty()
+                    && name.len() > extension.len()
+                    && name
+                        .get(name.len() - extension.len() - 1..)
+                        .and_then(|suffix| suffix.strip_prefix('.'))
+                        .is_some_and(|suffix| suffix.eq_ignore_ascii_case(extension))
+            })
+        })
+    }
+
+    fn set_file_hover(&mut self, mut hover: Option<FileHover>) {
+        if let Some(over) = &mut hover {
+            over.rejected = over
+                .target
+                .is_some_and(|node| !self.accepts_files(node, &over.paths));
+        }
         let old = std::mem::replace(&mut self.input.file_hover, hover);
-        self.update_drop_highlight(
-            old.and_then(|hover| hover.target),
-            hover.and_then(|hover| hover.target),
-        );
+        let status = |over: &FileHover| Some((over.target?, over.rejected, over.root));
+        let previous = old.as_ref().and_then(status);
+        let next = self.input.file_hover.as_ref().and_then(status);
+        if previous == next {
+            return;
+        }
+        self.update_drop_highlight(previous.map(|v| v.0), next.map(|v| v.0));
+        let channel = self.intern_state_attr_channel("external-file-hover");
+        if let Some((node, true, _)) = previous {
+            self.clear_state_attr_channel(node, channel);
+        }
+        if let Some((node, rejected, root)) = next {
+            if rejected {
+                self.set_state_attr(node, channel, "data-drop-rejected", Some("true"));
+                self.set_state_attr(node, channel, "data-invalid", Some("true"));
+            }
+            self.announce(
+                root,
+                if rejected {
+                    "File drop rejected"
+                } else {
+                    "Release to drop files"
+                },
+                LiveRegion::Polite,
+            );
+        }
     }
 
     pub(super) fn update_drop_highlight(&mut self, old: Option<NodeId>, new: Option<NodeId>) {
         if old != new {
-            let file_target = self.input.file_hover.and_then(|hover| hover.target);
+            let file_target = self
+                .input
+                .file_hover
+                .as_ref()
+                .and_then(|hover| hover.target);
             for id in [old, new].into_iter().flatten() {
                 let over = file_target == Some(id) || self.has_transfer_over(id);
                 self.set_pseudo_state(id, PseudoState::DRAG_OVER, over);

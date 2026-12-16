@@ -166,6 +166,7 @@ export component RegistryApp(contrast: Bool = false) {
                     Input(value <=> text_value, required: true, description: "Display name")
                     PasswordInput(value <=> password, show_submit: true) { on submit => set open = false }
                     PinInput(value <=> text_value, separator_at: 3)
+                    SecretPinInput(value <=> password, length: 4)
                     TextArea(value <=> text_value, commit: "blur")
                     SearchInput(query <=> text_value, match_count: 2)
                     NumberField(value <=> amount, min: 1, max: 64, unit: "px")
@@ -322,6 +323,26 @@ fn app_inventory_exports_and_format_are_canonical() {
         .expect("App manifest")
         .parse()
         .expect("valid TOML");
+    let lints = manifest["lints"].as_table().expect("App craft policy");
+    for rule in [
+        "visual_from_shadows_interactive_pseudo",
+        "unbounded_popup_width",
+        "pressed_shadowed_by_selection",
+        "unemitted_component_event",
+        "hover_overrides_selection_state",
+        "stale_change_prop_emit",
+        "positional_slot_fill_cross_package",
+        "pressed_shadowed_by_state",
+        "border_color_without_border_width",
+        "dead_press_on_primitive",
+        "live_region_label_masks_body",
+        "dead_hit_none_pseudo",
+        "state_border_width_shift",
+        "unbounded_popup_content_width",
+        "string_semantic_prop",
+    ] {
+        assert_eq!(lints[rule].as_str(), Some("deny"), "{rule}");
+    }
     let exports = manifest["exports"].as_table().expect("App exports");
     let expected = [
         (".", "src/index.fret"),

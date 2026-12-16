@@ -244,7 +244,7 @@ impl Fixture {
 }
 
 #[test]
-fn option_toggle_keeps_the_query_and_previously_selected_keys() {
+fn option_toggle_clears_the_query_and_keeps_previously_selected_keys() {
     for skin in [INLINE, POPUP_EDITOR] {
         let start = ["existing".into(), "host-only".into(), "42".into()];
         let mut fixture = Fixture::local(
@@ -276,11 +276,12 @@ fn option_toggle_keeps_the_query_and_previously_selected_keys() {
         ]);
         fixture.option_selected("existing", true);
         fixture.option_selected("birch", true);
-        fixture.assert_open_query("Bir");
+        fixture.assert_open_query("");
+        fixture.event(InputEvent::TextCommit("Bir".into()));
         fixture.click("birch");
         fixture.selected(&start);
         fixture.option_selected("birch", false);
-        fixture.assert_open_query("Bir");
+        fixture.assert_open_query("");
     }
 }
 
@@ -324,7 +325,7 @@ fn chip_click_and_empty_backspace_keep_editor_focus() {
         });
         fixture.selected(&["host-only".into()]);
         fixture.key(KeyCode::Backspace);
-        fixture.selected(&[]);
+        fixture.selected(&["host-only".into()]);
         fixture.assert_open_query("");
         fixture.option_selected("existing", false);
         fixture.click("outside");
@@ -444,7 +445,12 @@ fn closed_inline_combobox_backspaces_the_last_typed_key_without_opening() {
             .set_focus_in(fixture.mount.root(), fixture.node("search"))
     );
     fixture.key(KeyCode::Backspace);
-    fixture.commit_proposal(path, "search", ChangeSource::Keyboard, &[UiValue::U64(1)]);
+    fixture.commit_proposal(
+        path,
+        "search",
+        ChangeSource::Keyboard,
+        &[UiValue::U64(u64::MAX)],
+    );
     assert!(
         !fixture
             .runtime
@@ -747,7 +753,7 @@ fn enter_emits_the_verbatim_create_query_and_prefers_an_eligible_option() {
                 .is_empty()
         );
         fixture.selected(&["existing".into(), UiValue::I64(42)]);
-        fixture.assert_open_query("Bir");
+        fixture.assert_open_query("");
     }
 }
 
@@ -841,5 +847,21 @@ export component Main() {
             ),
             "expected {expected}, got {actions:?}"
         );
+    }
+}
+
+#[test]
+fn raw_multi_combobox_never_backspaces_unmounted_keys() {
+    for skin in [
+        INLINE.to_owned(),
+        INLINE
+            .replace("as export part chip_remove", "")
+            .replace("as export part chip", ""),
+    ] {
+        let mut fixture = Fixture::local(&skin, r#"default_value: ["host-only"]"#, "");
+        fixture.open();
+        fixture.key(KeyCode::Backspace);
+        fixture.selected(&["host-only".into()]);
+        fixture.assert_open_query("");
     }
 }

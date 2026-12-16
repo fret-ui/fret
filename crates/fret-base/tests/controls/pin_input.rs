@@ -1081,7 +1081,7 @@ fn changing_bounds_normalizes_the_edited_local_pin() {
     assert_eq!(ui.draft(), "12");
     assert_eq!(ui.slot_text(), ["1", "2", ""]);
     assert!(ui.type_text("8").consumed);
-    assert_eq!(ui.draft(), "12");
+    assert_eq!(ui.draft(), "18");
     assert_eq!(ui.tree.focused(), Some(editor));
     assert!(ui.completions().is_empty());
 }
@@ -1280,10 +1280,10 @@ fn secret_editor_never_publishes_a_pin_or_derived_slot_state() {
         }
         assert_eq!(ui.tree.semantic_node(editor), semantic);
     }
-    assert_eq!(ui.draft(), "123");
+    assert_eq!(ui.draft(), "124");
     ui.select([1, 2]);
     assert!(ui.paste_through_host("x8y"));
-    assert_eq!(ui.draft(), "183");
+    assert_eq!(ui.draft(), "184");
     assert_eq!(ui.slot_text(), ["•"; 3]);
     assert!(ui.actions().is_empty());
 }
@@ -1305,4 +1305,26 @@ fn read_only_and_disabled_pins_retain_their_accepted_value() {
         assert_eq!(ui.slot_text(), ["1", "2", ""]);
         assert!(ui.actions().is_empty());
     }
+}
+
+#[test]
+fn full_clipboard_code_replaces_partial_and_full_pins_in_one_edit() {
+    let mut ui = PinUi::new(r#"length: 6, pattern: "numeric""#, INLINE_SLOTS);
+    ui.focus();
+    ui.type_text("138");
+    for text in ["654-321", "１２３４５６"] {
+        assert!(ui.paste_through_host(text));
+        assert_eq!(
+            ui.draft(),
+            if text.starts_with('6') {
+                "654321"
+            } else {
+                "123456"
+            }
+        );
+    }
+    assert!(ui.shortcut("z").consumed);
+    assert_eq!(ui.draft(), "654321");
+    assert!(ui.shortcut("z").consumed);
+    assert_eq!(ui.draft(), "138");
 }

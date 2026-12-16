@@ -324,13 +324,6 @@ impl<'mount> ControlMount<'mount> {
         }
     }
 
-    pub(crate) fn wrapped_controller(self, node: NodeId) -> Option<&'mount str> {
-        match self {
-            Self::Source(mount) => mount.wrapped_controller(node),
-            Self::Bundle(mount) => mount.wrapped_controller(node),
-        }
-    }
-
     fn spec(self, node: NodeId) -> Option<&'static ControlSpec> {
         match self {
             Self::Source(mount) => mounted_spec(mount, node),
@@ -1376,7 +1369,15 @@ impl BaseRuntime {
             self.authored_read_only.remove(node);
         }
         for &node in delta.spawned.iter().chain(&delta.props_changed) {
-            let read_only = mount.is_authored_read_only(store, node);
+            // A one-way search query has no write destination. Omitted queries use
+            // the component's own writable slot and remain editable.
+            let read_only = mount.is_authored_read_only(store, node)
+                || tree
+                    .text_edit(node)
+                    .and_then(|edit| edit.config())
+                    .is_some_and(|config| config.ime_purpose == fret_core::ImePurpose::Search)
+                    && mount.has_authored_prop(store, node, "value")
+                    && mount.write_binding(node, "value").is_none();
             let changed = if read_only {
                 self.authored_read_only.insert(node)
             } else {

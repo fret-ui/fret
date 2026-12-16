@@ -578,7 +578,7 @@ fn masked_pin_rtl_slot_clicks_and_delayed_receipt_keep_the_code_private() {
     let first = ui.tree.visual_bounds(slots[0]).unwrap();
     for (slot, point, caret) in [
         (slots[0], [first.x + 1.0, first.y + first.height * 0.5], 0),
-        (slots[5], center(&ui, slots[5]), 6),
+        (slots[5], center(&ui, slots[5]), 5),
     ] {
         for phase in [
             PointerPhase::Down(PointerButton::Primary),
@@ -620,7 +620,8 @@ export component Main() {
 "#,
         &[("query", "png".into())],
     );
-    let editor = one(&ui, Finder::Role(SemanticsRole::TextInput));
+    let editor = one(&ui, Finder::Role(SemanticsRole::SearchBox));
+    assert_eq!(Projection::new(&ui).node(editor).role(), Role::SearchInput);
     super::focus(&mut ui, editor);
     let key = KeyStroke::logical(KeyCode::End, Default::default());
     ui.dispatch(InputEvent::KeyDown {
@@ -817,4 +818,70 @@ export component Main() {
     }
     assert_eq!(ui.tree.text_edit(area).unwrap().draft(), draft);
     assert!(ui.take_output().actions.is_empty());
+}
+
+#[test]
+fn secret_pin_has_constant_slots_and_only_a_payload_free_completion() {
+    let mut ui = mount(
+        r#"@fret(1)
+import { SecretPinInput } from "@fret_ui/app"
+action complete() = "pin.complete"
+export component Main() {
+    state code: Secret<String> = ""
+    SecretPinInput(value <=> code, length: 6) { on complete => emit complete() }
+}
+"#,
+        &[],
+    );
+    let editor = part(&ui, "pin_input", "input");
+    focus(&mut ui, editor);
+    let slots = parts(control(&ui, "pin_input"), "slot").collect::<Vec<_>>();
+    assert_eq!(slots.len(), 6);
+    let geometry = slots
+        .iter()
+        .map(|&node| ui.tree.bounds(node))
+        .collect::<Vec<_>>();
+    for (piece, expected) in [("824", "824"), ("691", "824691")] {
+        paste(&mut ui, editor, piece);
+        assert_eq!(ui.tree.text_edit(editor).unwrap().draft(), expected);
+        assert_masked_without_trace(&ui, editor, expected);
+        assert_eq!(
+            Projection::new(&ui).node(editor).role(),
+            Role::PasswordInput
+        );
+        for (i, &slot) in slots.iter().enumerate() {
+            assert_eq!(ui.tree.bounds(slot), geometry[i]);
+            for attr in ["data-active", "data-caret", "data-filled"] {
+                assert_eq!(ui.tree.state_attr(slot, attr), None);
+            }
+            assert!(ui.tree.children(slot).iter().any(|&node| matches!(ui.tree.text_content(node),Some(fret_core::text::TextContent::Plain(text)) if text=="•")));
+        }
+        let actions = ui.take_output().actions;
+        if expected.len() == 6 {
+            assert!(
+                matches!(actions.as_slice(),[UiAction::Trigger {action,payload:None,..}] if ui.store.action_interner().resolve(*action)==Some("pin.complete"))
+            );
+        } else {
+            assert!(actions.is_empty());
+        }
+    }
+}
+
+#[test]
+fn form_forwards_scoped_label_without_an_empty_label_part() {
+    let ui = mount(
+        r#"@fret(1)
+import { Form } from "@fret_ui/app"
+export component Main() {
+    col { text &heading("Preferences",key: "heading"); Form(labelled_by: &heading) { text("Body") } }
+}
+"#,
+        &[],
+    );
+    let form = control(&ui, "form");
+    assert_eq!(
+        ui.tree.semantic_node(form.node()).unwrap().labelled_by,
+        Some(node(&ui, "heading"))
+    );
+    assert_eq!(parts(form, "label").count(), 0);
 }

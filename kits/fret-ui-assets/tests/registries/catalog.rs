@@ -413,15 +413,17 @@ export component Story() {
     // Delegating components may own no node spans. Check their mounted roots by handle.
     let catalog = package_fixtures::fixture(
         r#"@fret(1)
-import { Empty, HoldButton, NumberField, PinInput, Progress, RangeSlider, Select, Submenu, light } from "@fret_ui/app"
+import { Empty, HoldButton, NumberField, PinInput, SecretPinInput, Progress, RangeSlider, Select, Submenu, light } from "@fret_ui/app"
 
 export component Story() {
+    state secret: Secret<String> = ""
     state limits: List<Number> = [20.0, 80.0]
     col(w: 640px, gap: 8px) @theme(apply: light) {
         HoldButton(label: "Hold to export")
         Empty &empty(title: "No exports")
         NumberField &number(label: "Retries", value: 2)
         PinInput &pin(label: "Code")
+        SecretPinInput &secret_pin(value <=> secret, label: "Private code")
         Progress &progress(label: "Export progress", value: 40)
         RangeSlider &range(label: "Export range", value <=> limits)
         Select &select(label: "Format", items: ["PNG", "JPEG"], value: "PNG")
@@ -444,6 +446,7 @@ export component Story() {
         ("components/empty_state.fret", "Empty", "empty"),
         ("components/field.fret", "NumberField", "number"),
         ("components/pin_input.fret", "PinInput", "pin"),
+        ("components/pin_input.fret", "SecretPinInput", "secret_pin"),
         ("components/menu.fret", "Submenu", "submenu"),
         ("components/progress.fret", "Progress", "progress"),
         ("components/select.fret", "Select", "select"),

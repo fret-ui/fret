@@ -5,7 +5,7 @@ import { AppDensityTokens } from "../themes/comfortable.fret"
 
 import { Icons } from "@fret_ui/icons"
 
-import { AppControl, FocusSkin } from "./button.fret"
+import { AppControl, FocusOutlineSkin } from "./button.fret"
 
 // Records projected by fret-datetime into the skin.
 export struct CalendarDay {
@@ -184,7 +184,7 @@ export component CalendarBody(
                 w: 100%,
                 h: .fit,
                 gap: 2dp,
-                skin: FocusSkin,
+                skin: FocusOutlineSkin,
                 a11y_label: view.month,
                 described_by: len(view.weekdays) > 0 ? &weekdays : null,
                 autofocus: embedded,

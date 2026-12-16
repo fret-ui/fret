@@ -7,8 +7,7 @@ const click_cue: AssetRef<Cue> = "cues/click.wav"
 
 export component Form(
     label: String = "",
-    show_label: Bool = true,
-    labelled_by: String? = null,
+    show_label: Bool = false,
     show_submit: Bool = false,
     submit_label: String = "Submit",
     disabled: Bool = false,
@@ -25,7 +24,6 @@ export component Form(
         cue_asset: click_cue,
         cue_haptic: .light,
         a11y_label: label,
-        labelled_by: labelled_by,
     ) as export part root: Skin<Layout, Paint> {
         on submit => emit self::submit()
         if show_label {

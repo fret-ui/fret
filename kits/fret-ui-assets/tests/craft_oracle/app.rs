@@ -36,8 +36,9 @@ export component Scene() {
     );
     assert_eq!(
         ui.tree.semantic_node(editor).unwrap().described_by,
-        Some(error)
+        find_plain_text(&ui.tree, "Choose a project tag.")
     );
+    assert_eq!(ui.tree.semantic_error_message_target(editor), Some(error));
     let mut text = std::mem::take(ui.text_cache());
     assert!(text.full_text_metrics(&ui.tree, error).unwrap().lines > 1);
     *ui.text_cache() = text;
@@ -565,4 +566,323 @@ export component Scene() {
         }
         capture_fixture(&mut ui, capture);
     }
+}
+
+#[test]
+fn masked_pin_uses_retained_slots_across_the_separator() {
+    let source = r#"@fret(1)
+import { PinInput, AppTokens, light } from "@fret_ui/app"
+export component Scene() {
+    state code: String = "123456"
+    col(w: 100vw, h: 100vh, pad: 16dp, bg: $AppTokens.surface.base) @theme(apply: light) {
+        PinInput(value <=> code, mask: true, separator_at: 3, error: "Check the code")
+    }
+}
+"#;
+    for (width, scale, direction) in [(390, 1.0, Direction::Ltr), (300, 2.0, Direction::Rtl)] {
+        let mut ui = SceneBuilder::new(source, [width, 210])
+            .font_scale(scale)
+            .direction(direction)
+            .mount();
+        let mut slots: Vec<_> = package_fixtures::parts(&ui, "slot").collect();
+        slots.sort_by(|a, b| {
+            ui.tree
+                .bounds(*a)
+                .unwrap()
+                .x
+                .total_cmp(&ui.tree.bounds(*b).unwrap().x)
+        });
+        assert_eq!(slots.len(), 6);
+        let editor = only(&ui, Finder::Role(SemanticsRole::TextInput));
+        for index in [1, 5, 3] {
+            let bounds = ui.tree.bounds(slots[index]).unwrap();
+            let point = [
+                bounds.x + bounds.width * 0.5,
+                bounds.y + bounds.height * 0.5,
+            ];
+            let id = PointerId::Mouse;
+            let button = fret_core::PointerButton::Primary;
+            ui.dispatch(InputEvent::PointerDown { id, point, button });
+            ui.dispatch(InputEvent::PointerUp { id, point, button });
+            ui.pump(Duration::ZERO).unwrap();
+            assert_eq!(ui.tree.focused(), Some(editor));
+            assert_eq!(ui.tree.text_edit(editor).unwrap().caret(), index);
+            assert_eq!(ui.tree.state_attr(slots[index], "data-caret"), Some("true"));
+        }
+        if width == 390 {
+            assert!(ui.tree.bounds(editor).unwrap().width < 300.0);
+            capture_fixture(&mut ui, "pin-input.png");
+        }
+        ui.dispatch(InputEvent::TextCommit("9".into()));
+        ui.pump(Duration::ZERO).unwrap();
+        assert_eq!(ui.tree.text_edit(editor).unwrap().draft(), "123956");
+    }
+}
+
+#[test]
+fn tag_input_tabs_directly_to_the_editor_and_roves_across_chips() {
+    let mut ui = SceneBuilder::new(r#"@fret(1)
+import { TagInput, AppTokens, light } from "@fret_ui/app"
+export component Scene() {
+    state tags: List<RowKey> = [1u64, 2u64]
+    col(w: 100vw, h: 100vh, pad: 20dp, gap: 12dp, bg: $AppTokens.surface.base) @theme(apply: light) {
+        button(key: "prior", a11y_label: "Previous", w: 24dp, h: 4dp)
+        TagInput(value <=> tags, label: "Project tags", description: "Choose a team or area.", items: [
+            { id: 1u64, label: "Design" }, { id: 2u64, label: "Research" }, { id: 3u64, label: "Quality" },
+        ])
+    }
+}
+"#, [420, 182]).mount();
+    let editor = package_fixtures::part(&ui, "input");
+    let prior = keyed(&ui, "prior");
+    assert!(ui.tree.set_focus_in(ui.root(), prior));
+    key_down(&mut ui, KeyCode::Tab);
+    assert_eq!(ui.tree.focused(), Some(editor));
+    let mut chips: Vec<_> = package_fixtures::parts(&ui, "chip").collect();
+    chips.sort_by(|a, b| {
+        ui.tree
+            .bounds(*a)
+            .unwrap()
+            .x
+            .total_cmp(&ui.tree.bounds(*b).unwrap().x)
+    });
+    assert_eq!(chips.len(), 2);
+    for (dir, index) in [
+        (NavDirection::Left, 1),
+        (NavDirection::Left, 0),
+        (NavDirection::Right, 1),
+    ] {
+        key_down(&mut ui, KeyCode::Arrow(dir));
+        assert_eq!(
+            ui.tree.semantic_node(editor).unwrap().active_descendant,
+            Some(chips[index])
+        );
+        assert_eq!(
+            ui.tree.state_attr(chips[index], "data-active"),
+            Some("true")
+        );
+    }
+    capture_fixture(&mut ui, "tag-input.png");
+    for (key, count) in [(KeyCode::Delete, 1), (KeyCode::Backspace, 0)] {
+        key_down(&mut ui, key);
+        assert_eq!(ui.tree.focused(), Some(editor));
+        assert_eq!(package_fixtures::parts(&ui, "chip").count(), count);
+    }
+}
+
+#[test]
+fn search_tracks_live_editability_and_submits_at_double_scale() {
+    let mut ui = SceneBuilder::new(
+        r#"@fret(1)
+import { SearchInput, AppTokens, high_contrast } from "@fret_ui/app"
+action submitted()
+export component Scene() {
+    col(w: 100vw, h: 100vh, pad: 24dp, bg: $AppTokens.surface.base) @theme(apply: high_contrast) {
+        SearchInput(match_count: 3, match_label: "3 résultats") { on submit => emit submitted() }
+    }
+}
+"#,
+        [510, 128],
+    )
+    .font_scale(2.0)
+    .mount();
+    let editor = keyed(&ui, "search_input");
+    let clear = keyed(&ui, "search_clear");
+    assert_eq!(
+        ui.tree.semantic_node(editor).unwrap().role,
+        SemanticsRole::SearchBox
+    );
+    let status = package_fixtures::part(&ui, "count");
+    assert_eq!(
+        ui.tree.semantic_node(status).unwrap().label.as_deref(),
+        Some("3 résultats")
+    );
+    assert!(!ui.tree.is_painted(clear));
+    assert!(ui.tree.set_focus_in(ui.root(), editor));
+    ui.dispatch(InputEvent::TextCommit("Typography".into()));
+    ui.pump(Duration::ZERO).unwrap();
+    assert!(ui.tree.is_painted(clear));
+    capture_fixture(&mut ui, "search-input-2x-hc.png");
+    key_down(&mut ui, KeyCode::Enter);
+    assert_action(&mut ui, "submitted", None);
+    ui.click(&Finder::Key("search_clear"), true).unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(ui.tree.text_edit(editor).unwrap().draft(), "");
+    assert!(!ui.tree.is_painted(clear));
+    for props in [
+        "query: \"Workspace\"",
+        "query: \"Workspace\", read_only: true",
+    ] {
+        let source = format!(
+            "@fret(1)\nimport {{ SearchInput }} from \"@fret_ui/app\"\nexport component Scene() {{ SearchInput({props}) }}"
+        );
+        let ui = SceneBuilder::new(&source, [300, 100]).mount();
+        let editor = keyed(&ui, "search_input");
+        assert!(
+            ui.tree
+                .semantic_flags(editor)
+                .contains(SemanticsFlags::READ_ONLY)
+        );
+        assert!(package_fixtures::parts(&ui, "clear").all(|node| !ui.tree.is_painted(node)));
+    }
+}
+
+#[test]
+fn dropzone_validates_hover_and_drop_and_relays_activation() {
+    let mut ui = SceneBuilder::new(
+        r#"@fret(1)
+import { AppTokens, FileDropzone, light } from "@fret_ui/app"
+action browse()
+action dropped()
+export component Scene() {
+    col(w: 100vw, h: 100vh, pad: 20dp, bg: $AppTokens.surface.base) @theme(apply: light) {
+        FileDropzone(accept: ".png,.jpg", max_files: 2, hint: "PNG or JPG · Up to 2 files") {
+            on browse => emit browse()
+            on drop => emit dropped()
+        }
+    }
+}
+"#,
+        [390, 174],
+    )
+    .mount();
+    let target = keyed(&ui, "file_dropzone");
+    key_down(&mut ui, KeyCode::Tab);
+    assert_eq!(ui.tree.focused(), Some(target));
+    for key in [KeyCode::Enter, KeyCode::Space] {
+        key_down(&mut ui, key.clone());
+        ui.dispatch(InputEvent::KeyUp {
+            stroke: KeyStroke::logical(key, Modifiers::default()),
+        });
+        ui.pump(Duration::ZERO).unwrap();
+        assert_action(&mut ui, "browse", None);
+    }
+    ui.click(&Finder::Key("file_dropzone"), true).unwrap();
+    assert_action(&mut ui, "browse", None);
+    let mut announcements = ui.tree.subscribe_a11y_announcements(ui.root());
+    let point = [45.0, 45.0];
+    let paths = vec!["one.PNG".into(), "two.jpg".into()];
+    ui.dispatch(InputEvent::ExternalFileHover {
+        point,
+        paths: paths.clone(),
+    });
+    ui.pump(Duration::ZERO).unwrap();
+    assert!(
+        ui.tree
+            .pseudo_state(target)
+            .contains(PseudoState::DRAG_OVER)
+    );
+    assert_eq!(ui.tree.state_attr(target, "data-drop-rejected"), None);
+    capture_fixture(&mut ui, "file-dropzone.png");
+    ui.dispatch(InputEvent::ExternalFileLeave);
+    assert!(
+        !ui.tree
+            .pseudo_state(target)
+            .contains(PseudoState::DRAG_OVER)
+    );
+    ui.dispatch(InputEvent::ExternalFileDrop {
+        point,
+        paths: paths.clone(),
+    });
+    ui.pump(Duration::ZERO).unwrap();
+    assert!(
+        matches!(ui.take_output().actions.as_slice(), [UiAction::ExternalFileDrop {paths: received,..}, UiAction::Trigger {action, payload: None,..}] if *received == paths && ui.store.action_interner().resolve(*action) == Some("dropped"))
+    );
+    for paths in [vec!["bad.pdf".into()], vec!["one.png".into(); 3]] {
+        ui.dispatch(InputEvent::ExternalFileHover {
+            point,
+            paths: paths.clone(),
+        });
+        assert_eq!(
+            ui.tree.state_attr(target, "data-drop-rejected"),
+            Some("true")
+        );
+        ui.dispatch(InputEvent::ExternalFileDrop { point, paths });
+        ui.pump(Duration::ZERO).unwrap();
+        assert!(ui.take_output().actions.is_empty());
+        assert_eq!(ui.tree.state_attr(target, "data-drop-rejected"), None);
+    }
+    let messages = announcements.pull(&ui.tree);
+    assert_eq!(messages.len(), 6);
+    assert!(
+        messages
+            .iter()
+            .all(|m| m.priority == fret_core::semantics::LiveRegion::Polite)
+    );
+}
+
+#[test]
+fn coarse_high_contrast_tags_keep_the_remove_target_inside_long_chips() {
+    let mut ui = SceneBuilder::new(r#"@fret(1)
+import { TagInput, Tag, high_contrast } from "@fret_ui/app"
+export component Scene() {
+    state tags: List<RowKey> = [1u64]
+    col(w: 260dp, gap: 8dp) @theme(apply: high_contrast) {
+        Tag &single(label: "Standalone")
+        TagInput(value <=> tags, items: [{id: 1u64, label: "ExtraordinarilyLongChipWithNoLineBreaks"}])
+    }
+}
+"#, [280, 360]).mount();
+    ui.set_environment(
+        fret_data::SurfaceEnvironment::new(ViewportMetrics::new([280.0, 360.0]), 96.0, 1.0)
+            .with_font_scale(2.0)
+            .with(|env| env.pointer_coarse = true),
+    );
+    ui.pump(Duration::ZERO).unwrap();
+    let chip = package_fixtures::part(&ui, "chip");
+    for node in [chip, ui.mounted().unwrap().named_node("single").unwrap()] {
+        let style = ui.tree.style(node).unwrap();
+        assert!(craft_harness::contrast_over(style.border_color, style.background) >= 3.0);
+    }
+    let close = package_fixtures::part(&ui, "chip_remove");
+    let target = ui.tree.bounds(close).unwrap();
+    let row = ui.tree.bounds(chip).unwrap();
+    assert!(target.width >= 44.0 && target.height >= 44.0, "{target:?}");
+    assert!(
+        target.x + target.width <= row.x + row.width && row.x + row.width <= 260.0,
+        "{row:?}, {target:?}"
+    );
+    let point = [
+        target.x + target.width / 2.0,
+        target.y + target.height / 2.0,
+    ];
+    let id = PointerId::Mouse;
+    let button = fret_core::PointerButton::Primary;
+    ui.dispatch(InputEvent::PointerDown { id, point, button });
+    ui.dispatch(InputEvent::PointerUp { id, point, button });
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(package_fixtures::parts(&ui, "chip").count(), 0);
+    assert_eq!(
+        ui.tree.focused(),
+        Some(package_fixtures::part(&ui, "input"))
+    );
+}
+
+#[test]
+fn file_dropzone_rechecks_multiple_on_drop_without_a_hover() {
+    let mut ui = SceneBuilder::new(
+        r#"@fret(1)
+import { FileDropzone } from "@fret_ui/app"
+export component Scene() { FileDropzone(multiple: false) }
+"#,
+        [360, 200],
+    )
+    .mount();
+    let target = keyed(&ui, "file_dropzone");
+    let bounds = ui.tree.bounds(target).unwrap();
+    let point = [bounds.x + 4.0, bounds.y + 4.0];
+    ui.dispatch(InputEvent::ExternalFileDrop {
+        point,
+        paths: vec!["one.png".into(), "two.png".into()],
+    });
+    ui.pump(Duration::ZERO).unwrap();
+    assert!(ui.take_output().actions.is_empty());
+    ui.dispatch(InputEvent::ExternalFileDrop {
+        point,
+        paths: vec!["one.png".into()],
+    });
+    ui.pump(Duration::ZERO).unwrap();
+    assert!(
+        matches!(ui.take_output().actions.as_slice(), [UiAction::ExternalFileDrop { target: node, .. }] if *node == target)
+    );
 }

@@ -2007,10 +2007,13 @@ fn role(semantic: &SemanticsNode, editable: bool) -> Role {
         R::Auto | R::Box if semantic.flags.contains(F::MODAL) => Role::Dialog,
         R::Auto | R::Box => Role::GenericContainer,
         R::Text => Role::Label,
-        R::TextInput | R::MultilineTextInput if semantic.flags.contains(F::SECRET) => {
+        R::TextInput | R::SearchBox | R::MultilineTextInput
+            if semantic.flags.contains(F::SECRET) =>
+        {
             Role::PasswordInput
         }
         R::TextInput => Role::TextInput,
+        R::SearchBox => Role::SearchInput,
         R::MultilineTextInput => Role::MultilineTextInput,
         R::Button => Role::Button,
         R::Image => Role::Image,
@@ -2157,6 +2160,7 @@ fn project_node(tree: &UiTree, id: NodeId, semantic: &SemanticsNode) -> Node {
                         role,
                         Role::Label
                             | Role::TextInput
+                            | Role::SearchInput
                             | Role::MultilineTextInput
                             | Role::PasswordInput
                     )

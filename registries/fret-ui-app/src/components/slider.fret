@@ -1,4 +1,6 @@
 @fret(1)
+import { LayoutOrientation } from "./separator.fret"
+
 import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens } from "../themes/comfortable.fret"
@@ -35,7 +37,7 @@ export component Slider<T>(
     min: Number = 0.0,
     max: Number = 100.0,
     step: Number = 1.0,
-    orientation: String = "horizontal",
+    orientation: LayoutOrientation = .Horizontal,
     label: String = "Level",
     aria_invalid: Bool = false,
     range: Bool = false,
@@ -45,7 +47,7 @@ export component Slider<T>(
     min_steps_between_values: Int = 0,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Slider {
-    let vertical = orientation == "vertical"
+    let vertical = orientation == .Vertical
     col(
         w: 100%,
         gap: $AppTokens.space.xs,
@@ -55,7 +57,7 @@ export component Slider<T>(
         min: min,
         max: max,
         step: step,
-        orientation: orientation,
+        orientation: orientation == .Vertical ? "vertical" : "horizontal",
         collision: collision,
         min_steps_between_values: min_steps_between_values,
         a11y_label: label,
@@ -129,7 +131,7 @@ export component RangeSlider(
     min: Number = 0.0,
     max: Number = 100.0,
     step: Number = 1.0,
-    orientation: String = "horizontal",
+    orientation: LayoutOrientation = .Horizontal,
     aria_invalid: Bool = false,
     lower_label: String = "Minimum",
     upper_label: String = "Maximum",

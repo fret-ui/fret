@@ -99,22 +99,22 @@ pub fn run_pin_input_contract(session: &mut MatrixSession<'_>) -> Result<(), Ste
     {
         focus_editor(session, editor)?;
     }
-    enter_text(session, editor, "x2345", "1x2345")?;
-    require(value(session)? == "1234", || {
-        "PIN did not stop at four digits".into()
+    enter_text(session, editor, "x23456", "x23456")?;
+    require(value(session)? == "2345", || {
+        "PIN did not replace the partial code with the first four valid digits".into()
     })?;
     if session.accesskit().is_some() {
         require(
             session
                 .accesskit_node(session.node(editor)?)
                 .is_some_and(|node| {
-                    node.role() == Role::TextInput && node.value().as_deref() == Some("1234")
+                    node.role() == Role::TextInput && node.value().as_deref() == Some("2345")
                 }),
             || "PIN editor did not publish the accepted value".into(),
         )?;
     }
     require(
-        trigger_count(session, "matrix.complete", Some(&"1234".into())) == 1,
+        trigger_count(session, "matrix.complete", Some(&"2345".into())) == 1,
         || "PIN did not emit one completion with the accepted digits".into(),
     )
 }

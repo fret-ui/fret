@@ -39,7 +39,7 @@ action save() = "save"
 
 export component Main() {
     col(w: 350px, h: 380px, gap: 10px) @theme(apply: studio_dark) {
-        Form(show_submit: true) {
+        Form(show_label: true, show_submit: true) {
             on submit => emit save()
             fill label {
                 text &heading("Project settings", key: "heading")
@@ -52,7 +52,7 @@ export component Main() {
                 }
             }
         }
-        ScrollArea(orientation: "both", visibility: "always", w: 220px, h: 95px) {
+        ScrollArea(orientation: .Both, visibility: "always", w: 220px, h: 95px) {
             frame(w: 460px, h: 280px)
         }
         studio::SplitPanel(key: "split_panel", label: "Primary pane", value <=> split_ratio, reset_ratio: 0, w: 220px, h: 50px) {

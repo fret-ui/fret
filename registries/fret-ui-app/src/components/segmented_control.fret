@@ -1,4 +1,6 @@
 @fret(1)
+import { ActivationMode } from "./tabs.fret"
+
 import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens } from "../themes/comfortable.fret"
@@ -47,7 +49,7 @@ export component SegmentedControl(
     items: List<ChoiceItem>,
     inout selected: RowKey? = null,
     label: String = "View",
-    activation: String = "automatic",
+    activation: ActivationMode = .Automatic,
     disabled: Bool = false,
     aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
@@ -61,7 +63,7 @@ export component SegmentedControl(
         radius: $AppTokens.radius.md,
         ...root,
         orientation: "horizontal",
-        activation: activation,
+        activation: activation == .Manual ? "manual" : "automatic",
         value <=>? selected,
         disabled: disabled,
         aria_invalid: aria_invalid,
