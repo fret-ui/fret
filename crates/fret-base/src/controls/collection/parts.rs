@@ -306,6 +306,26 @@ impl BaseRuntime {
             }
             rows.push(row);
         }
+        if collection.remote.stale_delivery
+            && !collection.external
+            && !collection.registered_palette()
+        {
+            // Authored reconciliation may already have recycled the backing nodes.
+            // Only attach rows still representing the accepted key. A stale slot
+            // must never inherit the previous occupant's interaction or semantics.
+            rows.retain_mut(|row| {
+                if let Some(&index) = authored_keys
+                    .get(&row.node)
+                    .and_then(|key| collection.indices.get(key))
+                {
+                    row.index = index;
+                    true
+                } else {
+                    tree.set_control_hidden(row.node, true);
+                    false
+                }
+            });
+        }
         let replaced: SmallVec<[NodeId; 4]> = collection
             .authored_keys
             .iter()
@@ -378,7 +398,10 @@ impl BaseRuntime {
             .retain(|node, _| row_index.contains_key(node));
         collection.rows = rows;
         let mut previous = None;
-        if !collection.external && !collection.registered_palette() {
+        if !collection.external
+            && !collection.registered_palette()
+            && !collection.remote.stale_delivery
+        {
             if collection.exiting {
                 collection.deferred_items = (collection.items != items).then_some(items);
             } else if collection.items != items {
@@ -458,7 +481,7 @@ impl BaseRuntime {
         if collection.content != content {
             collection.clear_select_press(tree);
             collection.open_request = None;
-            self.anchored_overlays.remove(&id);
+            self.floating.collections.remove(&id);
             if collection.popup() {
                 if let Some(previous) = collection.content {
                     self.floating.unregister(tree, previous);
@@ -511,7 +534,7 @@ impl BaseRuntime {
                 && collection.accepts_close_readback(tree, &mut self.menus)
             {
                 collection.close(tree, &mut self.owners, &mut self.floating);
-                self.anchored_overlays.remove(&id);
+                self.floating.collections.remove(&id);
             }
         }
         if collection.embedded
@@ -565,7 +588,8 @@ impl BaseRuntime {
             }
         }
         collection.sync_row_visibility(tree);
-        if !collection.registered_palette()
+        if (!collection.registered_palette() || collection.remote.versioned)
+            && !collection.blocked()
             && (collection.focus_seat.is_some() || collection.open.presented)
             && collection.pending_focus_index(tree).is_none()
             && collection
@@ -575,6 +599,19 @@ impl BaseRuntime {
             collection.active = collection
                 .selected_index(tree, &control.value_state.accepted)
                 .or_else(|| collection.initial_active(tree));
+        }
+        if collection.remote.announce
+            && !collection.blocked()
+            && collection.open.presented
+            && !collection.composing(tree)
+        {
+            collection.remote.announce = false;
+            let message = self.floating.announcements.results(collection.len());
+            tree.announce(
+                tree.interaction_root(control.root),
+                message,
+                fret_core::semantics::LiveRegion::Polite,
+            );
         }
         if collection.registered_palette() {
             collection.fit_command_window(collection.reveal_after_layout);

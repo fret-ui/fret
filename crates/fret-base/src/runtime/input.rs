@@ -1301,16 +1301,17 @@ impl BaseRuntime {
         input.confirmed_field_edit |= text_edit;
         let collection_first = self.collection_enter_precedes_form(&input);
         let collection_commit = collection_first && self.route_collection(&mut input);
-        input.confirmed_field_edit |= collection_commit;
+        input.confirmed_field_edit |= collection_first;
         let mut routed = text_edit
             | collection_commit
             | self.route_number_step_hold(&mut input)
             | self.route_tabs_input(&mut input)
             | self.route_number_key(&mut input)
-            | self.route_choices(&mut input)
-            | self.route_form(&mut input, action_start)
+            | self.route_choices(&mut input);
+        let form_submit = self.route_form(&mut input, action_start);
+        routed |= form_submit
             | self.route_range(&mut input)
-            | (!collection_first && self.route_collection(&mut input))
+            | (!form_submit && !collection_first && self.route_collection(&mut input))
             | self.route_disclosure(&mut input)
             | self.route_menus(&mut input);
         let (layer_routed, click_through_dismissed) = self.route_layers(&mut input);

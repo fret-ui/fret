@@ -211,6 +211,10 @@ struct FloatingOpening {
 #[derive(Debug, Default)]
 pub(crate) struct FloatingTree {
     openings: FxHashMap<NodeId, FloatingOpening>,
+    // Collection panels participate in anchor reconciliation but have no menu
+    // direction to synchronize. Keep them out of the menu projection pass.
+    pub(crate) collections: FxHashSet<crate::ControlId>,
+    pub(crate) announcements: crate::runtime::collection::AnnouncementFormatter,
     changed: Vec<FloatingRequest>,
     authored_placement: FxHashMap<NodeId, (InstanceId, AnchorPlacementOverrides)>,
     placement_roots: FxHashMap<InstanceId, FxHashSet<NodeId>>,
@@ -630,7 +634,89 @@ impl FloatingTree {
     }
 }
 
+/// What the observer saw when the watched opening left the retained layer stack.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OverlayExitReason {
+    /// The layer has left the stack, including immediate and reduced-motion exits.
+    #[default]
+    Finished,
+    /// Another presentation of the same content is already registered.
+    Superseded,
+    /// The original occupant was removed or recycled.
+    Removed,
+}
+
+/// Read-only notification for one retired opening. Check the opening identity
+/// before releasing any host resources shared with a later presentation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OverlayExitCompleted {
+    opening: OpeningId,
+    reason: OverlayExitReason,
+}
+
+impl OverlayExitCompleted {
+    /// Content node of the original opening.
+    pub fn root(self) -> NodeId {
+        self.opening.root().node
+    }
+    /// Credential of the original opening, never its replacement.
+    pub fn opening(self) -> OpeningId {
+        self.opening
+    }
+    /// State observed at completion.
+    pub fn reason(self) -> OverlayExitReason {
+        self.reason
+    }
+}
+
+/// One-shot observation of a floating presentation. Keeping the cursor with the
+/// subscriber avoids accumulating notifications in runtimes without subscribers.
+#[derive(Debug)]
+pub struct OverlayExitObserver {
+    pending: Option<OpeningId>,
+}
+
+impl OverlayExitObserver {
+    /// Poll after presentation or frame settlement. Returns at most one event,
+    /// without advancing motion, asking for a frame, or modifying the layer.
+    pub fn take_completed(&mut self, tree: &UiTree) -> Option<OverlayExitCompleted> {
+        let Self { pending } = self;
+        let opening = (*pending)?;
+        if tree.id() != opening.root().tree {
+            return None;
+        }
+        let root = opening.root();
+        let reason = if !root.is_live_in(tree) {
+            OverlayExitReason::Removed
+        } else {
+            match tree.retained_opening_id(root.node) {
+                Some(current) if current == opening => return None,
+                Some(_) => OverlayExitReason::Superseded,
+                None => OverlayExitReason::Finished,
+            }
+        };
+        *pending = None;
+        Some(OverlayExitCompleted { opening, reason })
+    }
+}
+
 impl crate::BaseRuntime {
+    /// Watches a live or exiting Base presentation. Capture the observer before
+    /// dismissal, then poll it with the same tree after each frame.
+    pub fn observe_overlay_exit(
+        &self,
+        tree: &UiTree,
+        opening: OpeningId,
+    ) -> Option<OverlayExitObserver> {
+        let root = opening.root().node;
+        (self.floating.tracked(root) == Some(opening)
+            && tree.retained_opening_id(root) == Some(opening))
+        .then_some(OverlayExitObserver {
+            pending: Some(opening),
+        })
+    }
+
     /// Returns the live opening credential for a controller's floating content.
     pub fn floating_opening(&self, tree: &UiTree, content: NodeId) -> Option<OpeningId> {
         self.floating.opening(tree, content)

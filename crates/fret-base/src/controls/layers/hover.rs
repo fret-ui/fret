@@ -401,7 +401,7 @@ impl BaseRuntime {
         settled: bool,
     ) {
         let refresh_geometry = settled || tree.has_pending_pointer_hover();
-        if !self.anchored_overlays.is_empty() {
+        if !self.anchored_overlays.is_empty() || !self.floating.collections.is_empty() {
             tree.reconcile_active_pointer_hover();
         }
         self.sync_layer_hover_interest(tree, None, refresh_geometry);

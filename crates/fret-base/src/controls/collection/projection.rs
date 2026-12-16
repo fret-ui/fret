@@ -38,10 +38,10 @@ impl Collection {
             }
         }
         if let Some(empty) = self.parts.empty {
-            tree.set_control_hidden(empty, self.loading || self.len() != 0);
+            tree.set_control_hidden(empty, self.blocked() || self.len() != 0);
         }
         if let Some(loading) = control.part(LOADING) {
-            tree.set_control_hidden(loading, !self.loading);
+            tree.set_control_hidden(loading, !self.loading());
         }
         let chip = self.active_chip(tree);
         for part in control.parts.iter().filter(|part| {
@@ -62,27 +62,45 @@ impl Collection {
                     }
                 }
                 CHIP => {
-                    tree.set_state_attr(
-                        part.node,
-                        projector.channel(),
-                        "data-active",
-                        (chip == Some(part.node)).then_some("true"),
-                    );
-                    continue;
+                    projection.active = chip == Some(part.node);
+                    if let Some(key) = self.chip_keys.get(&part.node) {
+                        let metadata = self.selected_items.get(key);
+                        if let Some(label) = self.item_label(key) {
+                            projection.attr("data-label", label.clone());
+                            if metadata.is_some()
+                                || tree
+                                    .authored_semantics(part.node)
+                                    .is_none_or(|s| s.label.is_none())
+                            {
+                                projection.semantics.label = Some(label.clone());
+                            }
+                            if metadata.is_some() && tree.text_content(part.node).is_some() {
+                                set_text(tree, part.node, label);
+                            }
+                        }
+                        if !self.removable(tree, key) {
+                            projection.attr("data-disabled", "true");
+                            projection.semantics.aria_disabled = true;
+                        }
+                        if let Some(reason) = metadata.and_then(|item| item.reason.as_ref()) {
+                            projection.attr("data-disabled-reason", reason.clone());
+                            projection.semantics.description = Some(reason.clone());
+                        }
+                    }
                 }
                 CHIP_REMOVE => {
                     let enabled = self.multi_combobox()
                         && self.selection_writable(tree, control)
-                        && self
-                            .chip_keys
-                            .get(&part.node)
-                            .is_some_and(|key| self.selection.contains(key))
+                        && self.chip_keys.get(&part.node).is_some_and(|key| {
+                            self.selection.contains(key) && self.removable(tree, key)
+                        })
                         && !tree
                             .pseudo_state(part.node)
                             .intersects(P::DISABLED | P::READ_ONLY);
                     activation(tree, part.node, FocusMode::None, ControlKeys::empty());
                     tree.set_focus_on_pointer(part.node, FocusOnPointer::KeepPrior);
                     projection.semantics.actions = activatable(enabled);
+                    projection.semantics.aria_disabled = !enabled;
                 }
                 _ => continue,
             }
@@ -138,13 +156,16 @@ impl Collection {
         );
         projection.attr(
             "data-empty",
-            if !self.loading && self.len() == 0 {
+            if !self.blocked() && self.len() == 0 {
                 "true"
             } else {
                 "false"
             },
         );
-        if self.loading {
+        if self.results_error() {
+            projection.attr("data-error", "true");
+        }
+        if self.loading() {
             projection.attr("data-loading", "true");
             let mut properties = fret_core::semantics::SemanticsProperties::default();
             properties.busy = Some(true);
@@ -158,7 +179,10 @@ impl Collection {
     }
 
     fn projected_option(&self, tree: &UiTree, control: &ControlState) -> Option<NodeId> {
-        if self.active_chip(tree).is_some() || self.popup() && !self.open.presented {
+        if self.blocked()
+            || self.active_chip(tree).is_some()
+            || self.popup() && !self.open.presented
+        {
             None
         } else if self
             .focus
@@ -410,7 +434,8 @@ impl Collection {
         tree.set_control_hidden(row.node, !visible);
         activation(tree, row.node, FocusMode::None, ControlKeys::empty());
         tree.set_control_pointer_focus(row.node, owner);
-        let highlighted = self.active_chip(tree).is_none()
+        let highlighted = !self.blocked()
+            && self.active_chip(tree).is_none()
             && (!self.popup() || self.open.presented)
             && self.active == Some(index);
         let eligibility = self.eligibility(tree, index);
@@ -444,6 +469,7 @@ impl Collection {
         );
         projection.semantics.position_in_set = position.map(|index| index + 1);
         projection.semantics.size_of_set = visible.then(|| self.len());
+        projection.semantics.inert = self.blocked();
         projection.semantics.aria_disabled = visible && !enabled;
         if visible && !enabled {
             projection.attr("data-disabled", "true");
@@ -519,9 +545,7 @@ impl Collection {
         {
             return text.clone();
         }
-        let mut labels = row_keys(value)
-            .filter_map(|key| self.indices.get(&key))
-            .map(|&index| &self.items[index].label);
+        let mut labels = row_keys(value).filter_map(|key| self.item_label(&key));
         if self.multiple {
             labels
                 .map(SmolStr::as_str)

@@ -116,11 +116,12 @@ impl Collection {
         self.result_offset = 0;
         self.results.clear();
         self.command_indices.clear();
-        self.last_announced_filter = None;
+        self.remote.announce = false;
     }
 
     fn apply_query(&mut self, tree: &UiTree, query: SmolStr) {
-        self.query_revision = self.query_revision.wrapping_add(1);
+        self.query_revision = self.query_revision.saturating_add(1);
+        self.remote.announce = true;
         self.querying = true;
         self.reveal_after_layout = true;
         self.explicit_highlight = false;
@@ -180,7 +181,10 @@ impl BaseRuntime {
         key: &UiValue,
     ) -> Option<EditKey> {
         let collection = self.collection(id)?;
-        if !collection.multi_combobox() || collection.composing(tree) {
+        if !collection.multi_combobox()
+            || collection.composing(tree)
+            || !collection.removable(tree, &RowKey::from_value(key)?)
+        {
             return None;
         }
         let keys = self.state(id)?.accepted_value().as_list()?;
@@ -243,7 +247,9 @@ impl BaseRuntime {
         }
         collection.inline_input_value = text.clone();
         if matches!(update, QueryUpdate::Preedit)
-            || collection.querying && collection.filter_query == text
+            || collection.querying
+                && collection.filter_query == text
+                && !matches!(update, QueryUpdate::Committed)
             || !(changed || collection.querying || matches!(update, QueryUpdate::Committed))
         {
             return false;
@@ -304,28 +310,6 @@ impl BaseRuntime {
             seat,
             tree.active_input_device_for_seat(seat).source(),
         );
-        if let Some(collection) = self.collection_mut(id) {
-            let filtered = !collection.filter_query.is_empty();
-            let count = if collection.registered_palette() {
-                collection.results.len()
-            } else {
-                collection
-                    .visible
-                    .as_ref()
-                    .map_or(collection.items.len(), Vec::len)
-            };
-            let next = (count, filtered);
-            if (filtered || collection.last_announced_filter.is_some())
-                && collection.last_announced_filter != Some(next)
-            {
-                collection.last_announced_filter = filtered.then_some(next);
-                let message = match count {
-                    1 => "1 result available".to_owned(),
-                    n => format!("{n} results available"),
-                };
-                tree.announce(surface, message, fret_core::semantics::LiveRegion::Polite);
-            }
-        }
         self.project(tree, id);
         true
     }
