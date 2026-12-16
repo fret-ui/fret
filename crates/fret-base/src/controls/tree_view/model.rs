@@ -38,6 +38,9 @@ pub(super) struct Entry {
     pub(super) row: TreeRow,
     pub(super) key: RowKey,
     pub(super) name_revision: u64,
+    pub(super) identity_generation: u64,
+    pub(super) kept_children: usize,
+    pinned: bool,
     pub(super) parent: Option<usize>,
     pub(super) children: Vec<usize>,
     pub(super) depth: usize,
@@ -58,6 +61,8 @@ pub(super) struct Model {
     preorder: Vec<usize>,
     free: Vec<usize>,
     draft_pin: Option<usize>,
+    next_identity: u64,
+    changes: Box<delta::Changes>,
     pub(super) visible: Vec<usize>,
     pub(super) query: SmolStr,
     pub(super) locked_rows: FxHashSet<RowKey>,
@@ -89,6 +94,9 @@ impl Model {
                 },
                 key,
                 name_revision: 0,
+                identity_generation: 0,
+                kept_children: 0,
+                pinned: false,
                 parent: None,
                 children: Vec::new(),
                 depth: 0,
@@ -155,6 +163,10 @@ impl Model {
         }
     }
 
+    pub(super) fn has_draft_pin(&self) -> bool {
+        self.draft_pin.is_some()
+    }
+
     fn recover_order(&mut self) {
         self.index_order();
         self.rebuild();
@@ -163,7 +175,15 @@ impl Model {
     fn rebuild(&mut self) {
         let filtering = !self.query.is_empty();
         self.visible.clear();
-        self.draft_pin = None;
+        for &i in &self.preorder {
+            self.entries[i].pinned = false;
+            self.entries[i].kept_children = 0;
+        }
+        let mut pin = self.draft_pin;
+        while let Some(i) = pin {
+            self.entries[i].pinned = true;
+            pin = self.entries[i].parent;
+        }
         for &i in &self.preorder {
             let entry = &mut self.entries[i];
             entry.visible = None;
@@ -171,7 +191,7 @@ impl Model {
                 .then(|| fuzzy_match(&entry.row.label, &self.query))
                 .flatten();
             entry.matches = usize::from(entry.matched.is_some());
-            entry.kept = !entry.hidden && (!filtering || entry.matched.is_some());
+            entry.kept = !entry.hidden && (!filtering || entry.matched.is_some() || entry.pinned);
         }
         if filtering {
             for &index in self.preorder.iter().rev() {
@@ -181,6 +201,13 @@ impl Model {
                     self.entries[parent].matches += self.entries[index].matches;
                     self.entries[parent].kept = !self.entries[parent].hidden;
                 }
+            }
+        }
+        for &i in &self.preorder {
+            if self.entries[i].kept
+                && let Some(parent) = self.entries[i].parent
+            {
+                self.entries[parent].kept_children += 1;
             }
         }
         let mut pending = Vec::new();
@@ -195,7 +222,7 @@ impl Model {
                 end: visible + 1,
             });
             let entry = &self.entries[index];
-            if filtering || entry.row.expanded {
+            if filtering || entry.row.expanded || (entry.pinned && self.draft_pin != Some(index)) {
                 push_siblings(&mut pending, &self.entries, &entry.children);
             }
         }
@@ -216,12 +243,12 @@ impl Model {
     }
 
     fn nearest_index(&self, old_order: &[RowKey], index: usize, enabled: bool) -> Option<usize> {
-        let (before, after) = old_order.split_at(index.min(old_order.len()));
-        let mut before = before.iter().rev();
-        let mut after = after.iter();
-        for _ in 0..old_order.len() {
-            for key in after.next().into_iter().chain(before.next()) {
-                if let Some(entry) = self.get(key)
+        for distance in 0..old_order.len() {
+            for pos in [index.checked_add(distance), index.checked_sub(distance)]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(entry) = old_order.get(pos).and_then(|key| self.get(key))
                     && (!enabled || !entry.row.disabled)
                     && let Some(visible) = entry.visible
                 {
@@ -741,10 +768,13 @@ impl TreeView {
         }
         self.focus_requests.retain_cursors(|key| {
             let next = model
-                .visible_ancestor(key)
+                .get(key)
+                .filter(|entry| entry.visible.is_some() && !entry.row.disabled)
                 .map(|entry| &entry.key)
                 .or_else(|| {
-                    let index = order.iter().position(|old| old == key)?;
+                    let Some(index) = order.iter().position(|old| old == key) else {
+                        return model.visible_ancestor(key).map(|e| &e.key);
+                    };
                     model
                         .nearest_index(order, index, true)
                         .and_then(|index| model.key(index))
@@ -783,7 +813,7 @@ impl TreeView {
             .copied()
             .filter(|&index| {
                 let entry = &self.model.entries[index];
-                !entry.row.disabled && !entry.children.is_empty() && entry.row.expanded != expanded
+                !entry.row.disabled && entry.kept_children != 0 && entry.row.expanded != expanded
             })
             .collect();
         if changed.is_empty() {
@@ -891,11 +921,19 @@ impl BaseRuntime {
         }
         let view = self.tree_view_mut(id).ok_or(TreeViewError::Unavailable)?;
         let mut model = Model::new(rows)?;
+        model.next_identity = view.model.next_identity;
         for entry in &mut model.entries {
             if let Some(previous) = view.model.get(&entry.key) {
+                entry.identity_generation = previous.identity_generation;
                 entry.name_revision = previous
                     .name_revision
                     .wrapping_add(u64::from(entry.row.label != previous.row.label));
+            } else {
+                model.next_identity = model
+                    .next_identity
+                    .checked_add(1)
+                    .ok_or(TreeViewError::Unavailable)?;
+                entry.identity_generation = model.next_identity;
             }
         }
         if !view.model.query.is_empty() {

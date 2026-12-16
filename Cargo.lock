@@ -1280,6 +1280,8 @@ dependencies = [
  "fret-core",
  "fret-data",
  "fret-render",
+ "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

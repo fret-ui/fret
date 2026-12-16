@@ -11,6 +11,7 @@ pub(super) struct Rename {
     pub(super) key: RowKey,
     baseline: SmolStr,
     name_revision: u64,
+    pub(super) identity_generation: u64,
     pub(super) editor: NodeId,
     token: SlotToken,
     pub(super) seat: SeatId,
@@ -36,7 +37,10 @@ impl TreeView {
     }
 
     pub(super) fn rename_is_eligible(&self, tree: &UiTree, root: NodeId, rename: &Rename) -> bool {
-        self.model.focus_index(&rename.key).is_some()
+        self.model
+            .get(&rename.key)
+            .is_some_and(|e| e.identity_generation == rename.identity_generation)
+            && self.model.focus_index(&rename.key).is_some()
             && rename.presenting == presenting_root(tree, root)
             && tree.focus_surface(rename.seat) == Some(rename.surface)
             && tree.window_has_focus(rename.surface)
@@ -178,6 +182,7 @@ impl BaseRuntime {
         }
         let baseline = entry.row.label.clone();
         let name_revision = entry.name_revision;
+        let identity_generation = entry.identity_generation;
         self.cancel_tree_rename(tree, id, false);
         let temporary_editor = tree.occupant_id(editor).filter(|_| {
             matches!(tree.kind(editor), Some(fret_core::NodeKind::Text(_)))
@@ -201,6 +206,7 @@ impl BaseRuntime {
                 key,
                 baseline,
                 name_revision,
+                identity_generation,
                 editor,
                 token,
                 seat,
@@ -288,7 +294,7 @@ impl BaseRuntime {
             && view
                 .model
                 .get(&rename.key)
-                .is_some_and(|entry| entry.name_revision == rename.name_revision)
+                .is_some_and(|entry| entry.identity_generation == rename.identity_generation && entry.name_revision == rename.name_revision)
             // Core may already have settled the draft on Enter or blur.
             && let Some(TextContent::Plain(label)) = tree.text_content(rename.editor)
             && label != rename.baseline.as_str()
@@ -314,7 +320,12 @@ impl BaseRuntime {
             route.dispatch(
                 tree,
                 control.root,
-                rename.editor,
+                // A pinned editor can leave the pool before the event is consumed.
+                if view.model.has_draft_pin() {
+                    control.root
+                } else {
+                    rename.editor
+                },
                 &fret_core::EventKind::named("rename"),
                 input,
             );

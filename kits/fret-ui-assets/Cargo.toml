@@ -11,7 +11,7 @@ readme = "README.md"
 exclude = ["/tests/"]
 
 [features]
-default = ["manifest-json", "source"]
+default = ["manifest-json"]
 source = ["fret-data/source"]
 app-core = ["dep:fret-base"]
 manifest-json = ["dep:serde", "dep:serde_json"]

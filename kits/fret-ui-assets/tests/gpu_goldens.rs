@@ -176,3 +176,121 @@ export component Scene() {
     let image = RgbaImage::from_rgba8([SIZE[0], SIZE[1] * 2], pixels).unwrap();
     save_fixture_capture(&image, "tool-strip.png");
 }
+
+#[test]
+fn tool_strip_layout_matrix() {
+    use craft_harness::{SceneBuilder, required_bounds, save_fixture_capture};
+    use fret_core::{Direction, semantics::SemanticsRole};
+    use fret_test::Finder;
+    use std::time::Duration;
+    const SOURCE: &str = r#"@fret(1)
+import { ToolStrip } from "@fret_ui/studio"
+import { StudioTokens, studio_dark } from "@fret_ui/studio/themes"
+import { Icons } from "@fret_ui/icons"
+export component Scene() {
+    col(w: 100vw, h: 100vh, pad: 12dp, bg: $StudioTokens.surface.panel, color: $StudioTokens.text.primary, font_size: 0.875rem) @theme(apply: studio_dark) {
+        ToolStrip(vertical: VERTICAL, separator_before: BOUNDARIES, tools: [
+            {id: 1u64, label: "Save", icon: $Icons.file, shortcut: "Ctrl+S", checked: null},
+            {id: 2u64, label: "Undo", icon: $Icons.arrow_left, shortcut: "Ctrl+Z", checked: null},
+            {id: 3u64, label: "Redo", icon: $Icons.arrow_right, shortcut: "", checked: null},
+        ])
+    }
+}
+"#;
+    for (file, size, rtl, scale, vertical) in [
+        ("tool-strip-2x.png", [460, 180], false, 2., false),
+        ("tool-strip-rtl.png", [460, 120], true, 1., false),
+        ("tool-strip-vertical.png", [128, 230], false, 1., true),
+    ] {
+        let mut source = SOURCE.replace("VERTICAL", if vertical { "true" } else { "false" });
+        if vertical {
+            source = source.replace(r#"shortcut: """#, r#"shortcut: "Ctrl+Shift+Z""#);
+        }
+        let build = |list| {
+            SceneBuilder::new(&source.replace("BOUNDARIES", list), size)
+                .direction(if rtl { Direction::Rtl } else { Direction::Ltr })
+                .font_scale(scale)
+                .mount()
+        };
+        let buttons = |ui: &FretTester| {
+            ["Save", "Undo", "Redo"].map(|label| {
+                let nodes =
+                    ui.find_all(&Finder::Label(label).and(Finder::Role(SemanticsRole::Button)));
+                assert_eq!(nodes.len(), 1);
+                nodes[0]
+            })
+        };
+        let mut ui = build("[1u64, 2u64, 2u64, 1u64, 2u64]");
+        let clean = build("[2u64]");
+        let ids = buttons(&ui);
+        let rects = ids.map(|id| required_bounds(&ui, id));
+        assert_eq!(rects, buttons(&clean).map(|id| required_bounds(&clean, id)));
+        let [save, undo, redo] = rects;
+        if vertical {
+            assert!(save.y < undo.y && undo.y < redo.y);
+        }
+        if rtl {
+            assert!(save.x > undo.x && undo.x > redo.x);
+        }
+        for rect in rects {
+            assert!(
+                rect.x >= 0.
+                    && rect.x + rect.width <= size[0] as f32
+                    && rect.y + rect.height <= size[1] as f32,
+                "{file} {rect:?}"
+            );
+        }
+        let mut shortcuts = 0;
+        for node in ui.mounted().unwrap().live_nodes() {
+            if let Some(text) = ui.tree.text_content(node) {
+                if text.as_str().starts_with("Ctrl+") {
+                    assert_eq!(ui.tree.resolved_layout_direction(node), Direction::Ltr);
+                    if ui.tree.is_available(node) {
+                        shortcuts += 1;
+                    }
+                }
+                if text.as_str() == "Save" && ui.tree.is_available(node) {
+                    let label = required_bounds(&ui, node);
+                    assert!(
+                        label.height <= save.height && label.width >= 25. * scale,
+                        "{file} {label:?}"
+                    );
+                }
+            }
+        }
+        assert_eq!(shortcuts, if rtl { 2 } else { 0 }, "{file}");
+        ui.hover(&Finder::Id(ids[if vertical { 2 } else { 0 }]), true)
+            .unwrap();
+        for ms in [16, 500, 120] {
+            ui.pump(Duration::from_millis(ms)).unwrap();
+        }
+        let hint = ui.tree.surface_layers(ui.root()).next().unwrap();
+        let bounds = required_bounds(&ui, hint.root);
+        assert!(
+            bounds.x >= 0. && bounds.x + bounds.width <= size[0] as f32,
+            "{file} {bounds:?}"
+        );
+        if vertical {
+            assert!(
+                bounds.y >= redo.y + redo.height && bounds.height > 40.,
+                "{bounds:?}"
+            );
+        }
+        for &node in ui.tree.children(hint.root) {
+            let text = required_bounds(&ui, node);
+            assert!(
+                text.width <= bounds.width && text.height <= bounds.height,
+                "{file} {text:?} {bounds:?}"
+            );
+            if ui
+                .tree
+                .text_content(node)
+                .is_some_and(|v| v.as_str() == "Ctrl+S")
+            {
+                assert_eq!(ui.tree.resolved_layout_direction(node), Direction::Ltr);
+            }
+        }
+        let capture = capture_gpu(&ui, size).unwrap();
+        save_fixture_capture(&capture.image, file);
+    }
+}

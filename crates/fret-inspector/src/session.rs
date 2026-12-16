@@ -95,7 +95,10 @@ impl InspectorSession {
                 .as_ref()
                 .is_none_or(|id| !std::sync::Arc::ptr_eq(id, catalog.identity()));
         self.controller.sync_assets(catalog, changed);
-        self.publish(tree, store)?;
+        if let Err(error) = self.publish(tree, store) {
+            self.controller.invalidate_assets();
+            return Err(error);
+        }
         self.last_catalog_revision = Some(catalog.revision());
         self.catalog_identity = Some(catalog.identity().clone());
         Ok(())

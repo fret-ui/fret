@@ -2,7 +2,7 @@ use crate::{
     patch::CustomTagSpec,
     runtime::{BundleError, FretBundle},
 };
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 
 /// Immutable view of a package and its dependencies for one compilation.
 /// Paths are slash-separated and rooted in the host's virtual filesystem.
@@ -12,6 +12,12 @@ pub trait PackageSourceProvider {
     fn list_dir(&self, path: &str) -> Option<Vec<String>>;
     /// Raw source or asset bytes. The compiler borrows module and manifest buffers.
     fn source(&self, path: &str) -> Option<&[u8]>;
+    /// Optional immutable snapshot of exactly the same module. A borrowed byte
+    /// slice ends at the VFS boundary and needs a copy for the syntax tree.
+    /// Returning a shared string lets the parser retain the original allocation.
+    fn shared_source(&self, _path: &str) -> Option<Arc<str>> {
+        None
+    }
 }
 
 struct BorrowedFs<'a>(&'a dyn PackageSourceProvider);
@@ -24,6 +30,9 @@ impl fret_compiler::PackageFs for BorrowedFs<'_> {
     }
     fn source_bytes(&self, path: &str) -> Option<Cow<'_, [u8]>> {
         Some(Cow::Borrowed(self.0.source(path)?))
+    }
+    fn shared_source(&self, path: &str) -> Option<Arc<str>> {
+        self.0.shared_source(path)
     }
     fn source_text(&self, path: &str) -> Option<Cow<'_, str>> {
         Some(Cow::Borrowed(
@@ -55,10 +64,13 @@ impl FretBundle {
 mod tests {
     use super::*;
     use fret_compiler::PackageFs;
-    struct App(String);
+    struct App(Arc<str>);
     impl PackageSourceProvider for App {
         fn list_dir(&self, path: &str) -> Option<Vec<String>> {
             (path.is_empty()).then(|| vec!["fret.toml".into(), "main.fret".into()])
+        }
+        fn shared_source(&self, path: &str) -> Option<Arc<str>> {
+            (path == "main.fret").then(|| self.0.clone())
         }
         fn source(&self, path: &str) -> Option<&[u8]> {
             match path {
@@ -81,8 +93,9 @@ mod tests {
             fs.source_text("fret.toml"),
             Some(Cow::Borrowed(_))
         ));
+        assert!(Arc::ptr_eq(&fs.shared_source("main.fret").unwrap(), &app.0));
         let before = FretBundle::compile_borrowed_package(&app, "", &[]).unwrap();
-        app.0 = app.0.replace("first", "second");
+        app.0 = app.0.replace("first", "second").into();
         let after = FretBundle::compile_borrowed_package(&app, "", &[]).unwrap();
         assert_ne!(before.as_fretb(), after.as_fretb());
     }

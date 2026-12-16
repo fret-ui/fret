@@ -544,6 +544,28 @@ export component Fixture() {{
     }
 }
 
+#[test]
+fn tool_shortcuts_use_canonical_platform_order_or_preserve_the_entire_chord() {
+    for (source, desktop, mac) in [
+        ("Primary+S", "Ctrl+S", "⌘S"),
+        ("Shift+Primary+Z", "Ctrl+Shift+Z", "⇧⌘Z"),
+        ("Primary+Shift+Z", "Ctrl+Shift+Z", "⇧⌘Z"),
+        ("Ctrl+Alt+K", "Ctrl+Alt+K", "⌃⌥K"),
+        ("", "", ""),
+        ("Hyper+Primary+K", "Hyper+Primary+K", "Hyper+Primary+K"),
+        ("Primary+Hyper+K", "Primary+Hyper+K", "Primary+Hyper+K"),
+        ("primary+s", "Ctrl+S", "⌘S"),
+        ("Shift+Alt+Ctrl+Primary+M", "Ctrl+Alt+Shift+M", "⌃⌥⇧⌘M"),
+    ] {
+        for (macos, expected) in [(false, desktop), (true, mac)] {
+            assert_eq!(
+                fret_ui_assets::format_tool_shortcut(source, macos),
+                expected
+            );
+        }
+    }
+}
+
 #[cfg(feature = "source")]
 #[test]
 fn borrowed_studio_app_accepts_host_catalog_and_native_shortcuts() {
@@ -561,11 +583,24 @@ entry="src/main.fret"
 "#;
     let source = r#"@fret(1)
 import { ToolStrip } from "@fret_ui/studio"
-component HostPane() wraps headless::StudioPane { col { ToolStrip() } }
+component HostPane() {
+    col {
+        studio_pane()
+        ToolStrip()
+    }
+}
 export component Main() { HostPane() }
 "#;
     let provider = BuiltinAssetProvider::new();
     let mut catalog = tags();
+    let error = provider
+        .compile_app_with_tags(manifest, source, &catalog)
+        .err()
+        .expect("StudioPane must be registered");
+    assert!(
+        error.to_string().contains("E202") && error.to_string().contains("studio_pane"),
+        "{error}"
+    );
     catalog.push(fret_data::patch::CustomTagSpec::new("studio_pane", &[]));
     provider
         .compile_app_with_tags(manifest, source, &catalog)

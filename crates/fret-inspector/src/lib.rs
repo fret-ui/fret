@@ -28,7 +28,9 @@ pub use asset::AssetRefStatus;
 pub use collections::{DraftId, ListEdit, MapKeyDraft};
 pub use color::ColorPickerSession;
 pub use fret_base::WriteRejection;
-pub use inspector::{ColorEditTarget, InspectorController, InspectorPin};
+pub use inspector::{
+    AssetResolution, AssetSummary, ColorEditTarget, InspectorController, InspectorPin,
+};
 pub use model::{InspectorModel, ModelInspectorParts};
 pub use session::InspectorSession;
 pub use skin::{InspectorAction, InspectorParts, InspectorSkinError};

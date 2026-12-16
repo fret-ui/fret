@@ -136,7 +136,7 @@ impl TreeView {
                 continue;
             };
             let entry = &self.model.entries[self.model.visible[info.index]];
-            let branch = !entry.children.is_empty();
+            let branch = entry.kept_children != 0;
             let eligible = self.topology(tree).focusable(key);
             let expandable = branch && self.model.query.is_empty() && eligible;
             let mut pseudo = PseudoState::empty();

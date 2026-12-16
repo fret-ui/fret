@@ -15,35 +15,45 @@ mod compile;
 /// Pass the target platform explicitly for remote or cross-platform previews.
 pub fn format_tool_shortcut(chord: &str, macos: bool) -> std::borrow::Cow<'_, str> {
     use std::borrow::Cow;
-    if !macos {
-        return if chord.split('+').any(|token| token == "Primary") {
-            Cow::Owned(
-                chord
-                    .split('+')
-                    .map(|s| if s == "Primary" { "Ctrl" } else { s })
-                    .collect::<Vec<_>>()
-                    .join("+"),
-            )
-        } else {
-            Cow::Borrowed(chord)
-        };
-    }
-    let mut rest = chord;
-    let mut result = String::new();
-    while let Some((modifier, key)) = rest.split_once('+') {
-        result.push_str(match modifier {
-            "Primary" | "Cmd" => "⌘",
-            "Shift" => "⇧",
-            "Ctrl" => "⌃",
-            "Alt" => "⌥",
-            _ => break,
-        });
-        rest = key;
-    }
-    if result.is_empty() {
+    let Some((prefix, key)) = chord.rsplit_once('+') else {
+        return Cow::Borrowed(chord);
+    };
+    if key.is_empty() {
         return Cow::Borrowed(chord);
     }
-    result.push_str(rest);
+    let mut modifiers = [false; 4];
+    for token in prefix.split('+') {
+        let index = if token.eq_ignore_ascii_case("primary") {
+            if macos { 3 } else { 0 }
+        } else if token.eq_ignore_ascii_case("ctrl") {
+            0
+        } else if token.eq_ignore_ascii_case("alt") {
+            1
+        } else if token.eq_ignore_ascii_case("shift") {
+            2
+        } else if token.eq_ignore_ascii_case("cmd") {
+            3
+        } else {
+            return Cow::Borrowed(chord);
+        };
+        modifiers[index] = true;
+    }
+    let names = if macos {
+        ["⌃", "⌥", "⇧", "⌘"]
+    } else {
+        ["Ctrl+", "Alt+", "Shift+", "Cmd+"]
+    };
+    let mut result = String::with_capacity(chord.len());
+    for (present, name) in modifiers.into_iter().zip(names) {
+        if present {
+            result.push_str(name);
+        }
+    }
+    if key.len() == 1 {
+        result.push_str(&key.to_ascii_uppercase());
+    } else {
+        result.push_str(key);
+    }
     Cow::Owned(result)
 }
 

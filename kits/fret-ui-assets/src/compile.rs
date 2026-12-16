@@ -6,13 +6,18 @@ use fret_data::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
 
 #[derive(Default)]
 struct Index {
-    files: BTreeMap<String, &'static [u8]>,
+    files: BTreeMap<String, EmbeddedFile>,
     directories: BTreeMap<String, BTreeSet<String>>,
+}
+
+struct EmbeddedFile {
+    bytes: &'static [u8],
+    module: OnceLock<Arc<str>>,
 }
 
 struct App<'a> {
@@ -34,18 +39,27 @@ impl PackageSourceProvider for App<'_> {
             }
         }
     }
+    fn shared_source(&self, path: &str) -> Option<Arc<str>> {
+        let file = self.index.files.get(path)?;
+        if let Some(text) = file.module.get() {
+            return Some(text.clone());
+        }
+        let text = std::str::from_utf8(file.bytes).ok()?;
+        Some(file.module.get_or_init(|| Arc::from(text)).clone())
+    }
     fn source(&self, path: &str) -> Option<&[u8]> {
         match path {
             "app/fret.toml" => Some(self.manifest.as_bytes()),
             "app/src/main.fret" => Some(self.source.as_bytes()),
-            _ => self.index.files.get(path).copied(),
+            _ => self.index.files.get(path).map(|file| file.bytes),
         }
     }
 }
 impl BuiltinAssetProvider {
     /// Compile a borrowed App entry with explicit dependencies and a host tag catalog.
     /// The manifest entry is `src/main.fret`. Libraries are siblings of the App,
-    /// e.g. `../fret-ui-studio`. Only the path index is built on first use.
+    /// e.g. `../fret-ui-studio`. Embedded module text is shared after its first parse.
+    /// The borrowed application entry is copied into each new syntax snapshot.
     pub fn compile_app_with_tags(
         &self,
         manifest: &str,
@@ -76,7 +90,13 @@ impl BuiltinAssetProvider {
                         }
                         dir.push_str(name);
                     }
-                    index.files.insert(path, asset.bytes);
+                    index.files.insert(
+                        path,
+                        EmbeddedFile {
+                            bytes: asset.bytes,
+                            module: OnceLock::new(),
+                        },
+                    );
                 }
             }
             index

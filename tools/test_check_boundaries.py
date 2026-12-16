@@ -1039,7 +1039,8 @@ class BoundaryReportTests(unittest.TestCase):
         }, {
             *(('Cargo.toml', root) for root in ('fret-data', 'fret-base', 'fret-driver', 'fret-devtools', 'fret-inspector')),
             *(('kits/Cargo.toml', root) for root in ('fret-fluent', 'fret-dockspace', 'fret-grid', 'fret-table',
-                                                  'fret-datetime', 'fret-game', 'fret-graph', 'fret-timeline')),
+                                                  'fret-datetime', 'fret-game', 'fret-graph', 'fret-timeline',
+                                                  'fret-ui-assets')),
             ("ffi/fret-ffi/Cargo.toml", "fret-ffi"),
         })
 

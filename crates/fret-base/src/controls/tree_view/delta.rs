@@ -35,11 +35,26 @@ pub enum TreeDelta {
 pub struct TreeDeltaStats {
     touched: usize,
     projected: usize,
+    sibling_visits: usize,
+    reindexed: usize,
+    slot_validations: usize,
 }
 impl TreeDeltaStats {
     /// Number of unique rows directly edited, including moved or deleted descendants.
     pub fn touched(self) -> usize {
         self.touched
+    }
+    /// Sibling records visited while editing lists and assigning ordinals.
+    pub fn sibling_visits(self) -> usize {
+        self.sibling_visits
+    }
+    /// Preorder and visible index writes, including shifted survivors.
+    pub fn reindexed(self) -> usize {
+        self.reindexed
+    }
+    /// Resident slots checked during admission and publication.
+    pub fn slot_validations(self) -> usize {
+        self.slot_validations
     }
     /// Number of row templates submitted for publication.
     pub fn projected(self) -> usize {
@@ -52,22 +67,69 @@ enum Undo {
     Label(usize, SmolStr, u64),
     Flags(usize, TreeRowFlags),
     Insert(usize),
-    Remove(usize, Option<usize>, usize),
-    Move(usize, Option<usize>, usize),
+    Remove(usize),
+    Move(usize, Option<usize>),
 }
 
-#[derive(Default)]
-struct Changes {
-    undo: Vec<Undo>,
+#[path = "siblings.rs"]
+mod siblings;
+use siblings::Siblings;
+
+#[derive(Debug, Default)]
+pub(super) struct Changes {
+    undo: SmallVec<[Undo; 1]>,
     touched: FxHashSet<usize>,
     relocated: FxHashSet<usize>,
     visibility: FxHashSet<usize>,
     parents: FxHashSet<Option<usize>>,
     ancestors: FxHashMap<usize, usize>,
+    originals: FxHashMap<Option<usize>, Vec<usize>>,
+    pending: FxHashMap<Option<usize>, Siblings>,
+    stats: TreeDeltaStats,
     flags: bool,
+}
+impl Changes {
+    fn clear(&mut self) {
+        self.undo.clear();
+        self.touched.clear();
+        self.relocated.clear();
+        self.visibility.clear();
+        self.parents.clear();
+        self.ancestors.clear();
+        self.originals.clear();
+        self.pending.clear();
+        self.flags = false;
+        self.stats = TreeDeltaStats::default();
+    }
 }
 
 impl Model {
+    fn sibling_count(&self, parent: Option<usize>, c: &Changes) -> usize {
+        c.pending.get(&parent).map_or_else(
+            || self.siblings(parent).len(),
+            |s| s.len(self.siblings(parent)),
+        )
+    }
+    fn join_siblings(&mut self, parent: Option<usize>, c: &mut Changes) {
+        if let Some(group) = c.pending.remove(&parent) {
+            let siblings = self.siblings_mut(parent);
+            let original = std::mem::take(siblings);
+            c.stats.sibling_visits += group.drain(&original, siblings);
+            c.originals.entry(parent).or_insert(original);
+        }
+    }
+    fn changed_subtree(&mut self, i: usize, c: &mut Changes, remove: bool) {
+        let mut pending = SmallVec::<[usize; 8]>::from_slice(&[i]);
+        while let Some(n) = pending.pop() {
+            self.join_siblings(Some(n), c);
+            if remove {
+                self.indices.remove(&self.entries[n].key);
+            }
+            c.relocated.insert(n);
+            c.stats.sibling_visits += self.entries[n].children.len();
+            pending.extend_from_slice(&self.entries[n].children);
+        }
+    }
     fn index(&self, key: &RowKey) -> Result<usize, TreeViewError> {
         self.indices
             .get(key)
@@ -101,31 +163,45 @@ impl Model {
         }
     }
     fn set_flags(&mut self, i: usize, flags: TreeRowFlags, c: &mut Changes) {
+        let TreeRowFlags {
+            hidden,
+            disabled,
+            locked,
+        } = flags;
         let entry = &mut self.entries[i];
-        if entry.hidden != flags.hidden {
-            entry.hidden = flags.hidden;
-            entry.kept = !flags.hidden && (self.query.is_empty() || entry.matches != 0);
-            let delta = if flags.hidden {
+        if entry.hidden != hidden {
+            entry.hidden = hidden;
+            entry.kept = !hidden && (self.query.is_empty() || entry.matches != 0 || entry.pinned);
+            let delta = if hidden {
                 -(entry.matches as isize)
             } else {
                 entry.matches as isize
             };
             let parent = entry.parent;
             c.parents.insert(parent);
-            c.visibility.extend(self.subtree(i));
+            self.changed_visibility(i, c);
             self.adjust(parent, 0, delta, c);
         }
-        self.entries[i].row.disabled = flags.disabled;
+        self.entries[i].row.disabled = disabled;
         let entry = &self.entries[i];
-        if flags.locked {
+        if locked {
             self.locked_rows.insert(entry.key.clone());
         } else {
             self.locked_rows.remove(&entry.key);
         }
     }
-    fn subtree(&self, i: usize) -> Vec<usize> {
-        let mut result = Vec::new();
-        let mut pending = vec![i];
+    fn changed_visibility(&mut self, i: usize, c: &mut Changes) {
+        let mut pending = SmallVec::<[usize; 8]>::from_slice(&[i]);
+        while let Some(n) = pending.pop() {
+            self.join_siblings(Some(n), c);
+            c.visibility.insert(n);
+            c.stats.sibling_visits += self.entries[n].children.len();
+            pending.extend_from_slice(&self.entries[n].children);
+        }
+    }
+    fn subtree(&self, i: usize) -> SmallVec<[usize; 8]> {
+        let mut result = SmallVec::new();
+        let mut pending = SmallVec::<[usize; 8]>::from_slice(&[i]);
         while let Some(n) = pending.pop() {
             result.push(n);
             pending.extend(self.entries[n].children.iter().rev().copied());
@@ -152,7 +228,7 @@ impl Model {
             if e.hidden {
                 matches = 0;
             }
-            let kept = !e.hidden && (self.query.is_empty() || e.matches != 0);
+            let kept = !e.hidden && (self.query.is_empty() || e.matches != 0 || e.pinned);
             if e.kept != kept {
                 e.kept = kept;
                 c.visibility.insert(i);
@@ -175,22 +251,25 @@ impl Model {
             self.adjust(Some(i), 0, delta, c);
         }
     }
-    fn detach(&mut self, i: usize, c: &mut Changes) -> (Option<usize>, usize) {
+    fn detach(&mut self, i: usize, c: &mut Changes) -> Option<usize> {
         let e = &self.entries[i];
         let (parent, length, matches) = (
             e.parent,
             e.subtree_len,
             if e.hidden { 0 } else { e.matches },
         );
-        let siblings = self.siblings_mut(parent);
-        let pos = siblings.iter().position(|&n| n == i).unwrap();
-        siblings.remove(pos);
+        c.pending.entry(parent).or_default().remove(i);
+        c.stats.sibling_visits += 1;
         c.parents.insert(parent);
         self.adjust(parent, -(length as isize), -(matches as isize), c);
-        (parent, pos)
+        parent
     }
     fn attach(&mut self, i: usize, parent: Option<usize>, pos: usize, c: &mut Changes) {
-        self.siblings_mut(parent).insert(pos, i);
+        c.stats.sibling_visits +=
+            c.pending
+                .entry(parent)
+                .or_default()
+                .insert(self.siblings(parent), pos, i);
         let key = parent.map(|p| self.entries[p].row.key.clone());
         let e = &mut self.entries[i];
         e.parent = parent;
@@ -236,14 +315,21 @@ impl Model {
                     return Err(TreeViewError::DuplicateKey(row.key));
                 }
                 let parent = self.parent_index(row.parent)?;
-                if pos > self.siblings(parent).len() {
+                if pos > self.sibling_count(parent, c) {
                     return Err(TreeViewError::InvalidPosition(pos));
                 }
                 let key = row.key;
                 let matched = (!self.query.is_empty())
                     .then(|| fuzzy_match(&row.label, &self.query))
                     .flatten();
+                self.next_identity = self
+                    .next_identity
+                    .checked_add(1)
+                    .ok_or(TreeViewError::Unavailable)?;
                 let e = Entry {
+                    identity_generation: self.next_identity,
+                    kept_children: 0,
+                    pinned: false,
                     row: TreeRow {
                         key: key.focus_key(),
                         parent: None,
@@ -278,12 +364,9 @@ impl Model {
             }
             TreeDelta::Remove(key) => {
                 let i = self.index(&key)?;
-                let (parent, pos) = self.detach(i, c);
-                for n in self.subtree(i) {
-                    self.indices.remove(&self.entries[n].key);
-                    c.relocated.insert(n);
-                }
-                Undo::Remove(i, parent, pos)
+                self.detach(i, c);
+                self.changed_subtree(i, c, true);
+                Undo::Remove(i)
             }
             TreeDelta::Move(key, parent, pos) => {
                 let i = self.index(&key)?;
@@ -292,65 +375,95 @@ impl Model {
                     return Err(TreeViewError::Cycle);
                 }
                 let same = self.entries[i].parent == parent;
-                if pos > self.siblings(parent).len() - usize::from(same) {
+                if pos > self.sibling_count(parent, c) - usize::from(same) {
                     return Err(TreeViewError::InvalidPosition(pos));
                 }
-                let (old, offset) = self.detach(i, c);
+                let old = self.detach(i, c);
                 self.attach(i, parent, pos, c);
-                c.relocated.extend(self.subtree(i));
-                Undo::Move(i, old, offset)
+                self.changed_subtree(i, c, false);
+                Undo::Move(i, old)
             }
         };
         c.undo.push(undo);
         Ok(())
     }
-    fn rollback(&mut self, c: &mut Changes) {
+    fn rollback(&mut self, c: &mut Changes, pin: Option<usize>) {
+        for (parent, original) in c.originals.drain() {
+            *self.siblings_mut(parent) = original;
+        }
         while let Some(undo) = c.undo.pop() {
             match undo {
-                Undo::Label(i, label, revision) => self.label(i, label, revision, c),
-                Undo::Flags(i, flags) => self.set_flags(i, flags, c),
-                Undo::Insert(i) => {
-                    self.detach(i, c);
-                    self.indices.remove(&self.entries[i].key);
-                    self.release(i);
+                Undo::Label(i, label, revision) => {
+                    self.entries[i].row.label = label;
+                    self.entries[i].name_revision = revision;
                 }
-                Undo::Remove(i, parent, pos) => {
-                    self.attach(i, parent, pos, c);
-                    for n in self.subtree(i) {
-                        self.indices.insert(self.entries[n].key.clone(), n);
+                Undo::Flags(
+                    i,
+                    TreeRowFlags {
+                        hidden,
+                        disabled,
+                        locked,
+                    },
+                ) => {
+                    let e = &mut self.entries[i];
+                    e.hidden = hidden;
+                    e.row.disabled = disabled;
+                    if locked {
+                        self.locked_rows.insert(e.key.clone());
+                    } else {
+                        self.locked_rows.remove(&e.key);
                     }
                 }
-                Undo::Move(i, parent, pos) => {
-                    self.detach(i, c);
-                    self.attach(i, parent, pos, c);
+                Undo::Insert(i) => {
+                    self.release(i);
+                }
+                Undo::Remove(i) => {
+                    debug_assert!(c.relocated.contains(&i));
+                }
+                Undo::Move(i, parent) => {
+                    self.entries[i].parent = parent;
+                    self.entries[i].row.parent = parent.map(|p| self.entries[p].row.key.clone());
                 }
             }
         }
+        self.draft_pin = pin;
+        self.recover_order();
+        self.indices.clear();
+        for &i in &self.preorder {
+            self.indices.insert(self.entries[i].key.clone(), i);
+            self.entries[i].subtree_len = 1;
+        }
+        for &i in self.preorder.iter().rev() {
+            if let Some(p) = self.entries[i].parent {
+                self.entries[p].subtree_len += self.entries[i].subtree_len;
+            }
+        }
     }
-}
 
-impl Model {
     fn live(&self, i: usize) -> bool {
         self.indices.get(&self.entries[i].key) == Some(&i)
     }
 
     // Anchor runs at the next unaffected sibling (or the old subtree boundary).
-    // Applying splices backwards keeps all old offsets valid throughout the batch.
-    fn reorder(&mut self, c: &Changes) {
+    // Merge the affected suffix once, even for alternating deletes and moves.
+    fn reorder(&mut self, c: &mut Changes) {
         if c.relocated.is_empty() {
             return;
         }
         let mut runs = Vec::new();
-        for &parent in &c.parents {
+        for &parent in c.originals.keys() {
             if parent.is_some_and(|p| c.relocated.contains(&p)) {
                 continue;
             }
             let depth = parent.map_or(0, |p| self.entries[p].depth + 1);
             let end = parent.map_or(self.preorder.len(), |p| c.ancestors[&p]);
             let mut run = Vec::new();
+            c.stats.sibling_visits += self.siblings(parent).len();
             for &i in self.siblings(parent) {
                 if c.relocated.contains(&i) {
-                    run.extend(self.subtree(i));
+                    let subtree = self.subtree(i);
+                    c.stats.sibling_visits += subtree.len() - 1;
+                    run.extend(subtree);
                 } else if !run.is_empty() {
                     runs.push((self.entries[i].preorder, depth, std::mem::take(&mut run)));
                 }
@@ -359,38 +472,31 @@ impl Model {
                 runs.push((end, depth, run));
             }
         }
-        let mut old: Vec<_> = c
+        runs.sort_unstable_by_key(|(pos, depth, _)| (*pos, std::cmp::Reverse(*depth)));
+        let start = c
             .relocated
             .iter()
             .map(|&i| self.entries[i].preorder)
-            .filter(|&pos| pos != usize::MAX)
-            .collect();
-        old.sort_unstable();
-        runs.sort_unstable_by_key(|(pos, depth, _)| (*pos, std::cmp::Reverse(*depth)));
-        let mut start = self.preorder.len();
-        while !runs.is_empty() || !old.is_empty() {
-            let pos = runs.last().map(|x| x.0).max(old.last().copied()).unwrap();
-            let remove = usize::from(old.last() == Some(&pos));
-            if remove != 0 {
-                old.pop();
+            .chain(runs.first().map(|r| r.0))
+            .min()
+            .unwrap_or(self.preorder.len())
+            .min(self.preorder.len());
+        let mut runs = runs.into_iter().peekable();
+        let mut merged = Vec::with_capacity(self.preorder.len() - start);
+        for (offset, &i) in self.preorder[start..].iter().enumerate() {
+            while runs.peek().is_some_and(|r| r.0 == start + offset) {
+                merged.extend(runs.next().unwrap().2);
             }
-            let insert = if runs.last().is_some_and(|x| x.0 == pos) {
-                runs.pop().unwrap().2
-            } else {
-                Vec::new()
-            };
-            let mut first = pos;
-            if remove != 0 && insert.is_empty() {
-                while old
-                    .last()
-                    .is_some_and(|&n| n + 1 == first && runs.last().is_none_or(|r| r.0 < n))
-                {
-                    first = old.pop().unwrap();
-                }
+            if !c.relocated.contains(&i) {
+                merged.push(i);
             }
-            self.preorder.splice(first..pos + remove, insert);
-            start = first;
         }
+        for (_, _, run) in runs {
+            merged.extend(run);
+        }
+        self.preorder.truncate(start);
+        self.preorder.extend(merged);
+        c.stats.reindexed += self.preorder.len() - start;
         for (offset, &i) in self.preorder[start..].iter().enumerate() {
             self.entries[i].preorder = start + offset;
             self.entries[i].depth = self.entries[i]
@@ -399,60 +505,73 @@ impl Model {
         }
     }
 
+    fn open(&self, i: usize) -> bool {
+        !self.query.is_empty()
+            || self.entries[i].row.expanded
+            || (self.entries[i].pinned && self.draft_pin != Some(i))
+    }
+
+    fn will_show(&self, i: usize) -> bool {
+        self.live(i)
+            && self.entries[i].kept
+            && successors(self.entries[i].parent, |&p| self.entries[p].parent)
+                .all(|p| self.entries[p].kept && self.open(p))
+    }
+
     fn reconcile(&mut self, c: &mut Changes) {
         self.reorder(c);
         c.visibility.extend(&c.relocated);
-        let mut old = Vec::new();
-        let mut new = Vec::new();
+        if c.visibility.is_empty() {
+            return;
+        }
+        let mut start = self.visible.len();
+        let mut first = self.preorder.len();
         for &i in &c.visibility {
             if let Some(v) = self.entries[i].visible.take() {
-                old.push(v.index);
+                start = start.min(v.index);
             }
-            if self.live(i) && self.entries[i].kept {
-                new.push(i);
+            if self.live(i) {
+                first = first.min(self.entries[i].preorder);
             }
         }
-        old.sort_unstable();
-        let mut start = old.first().copied().unwrap_or(self.visible.len());
-        while let Some(last) = old.pop() {
-            let mut first = last;
-            while old.last().is_some_and(|&pos| pos + 1 == first) {
-                first = old.pop().unwrap();
-            }
-            self.visible.drain(first..=last);
+        if first < self.preorder.len() {
+            start = self.visible[..start].partition_point(|&i| self.entries[i].preorder < first);
         }
-        new.sort_unstable_by_key(|&i| self.entries[i].preorder);
-        let mut run = Vec::new();
-        let mut at = 0;
-        for i in new {
+        let from = if start == 0 {
+            0
+        } else {
+            self.entries[self.visible[start - 1]].preorder + 1
+        };
+        self.visible.truncate(start);
+        let mut pos = from;
+        while pos < self.preorder.len() {
+            let i = self.preorder[pos];
             let e = &self.entries[i];
-            if e.parent.is_some_and(|p| {
-                self.entries[p].visible.is_none()
-                    || (self.query.is_empty() && !self.entries[p].row.expanded)
-            }) {
+            if !e.kept
+                || e.parent
+                    .is_some_and(|p| self.entries[p].visible.is_none() || !self.open(p))
+            {
+                pos += e.subtree_len;
                 continue;
             }
-            let pos = self
-                .visible
-                .partition_point(|&n| self.entries[n].preorder < e.preorder);
-            if !run.is_empty() && pos != at {
-                let next = pos + run.len();
-                self.visible.splice(at..at, run.drain(..));
-                at = next;
-            } else if run.is_empty() {
-                at = pos;
+            let expanded = self.open(i);
+            if e.visible.is_none() {
+                c.parents.insert(e.parent);
             }
-            run.push(i);
-            self.entries[i].visible = Some(Visible {
+            self.entries[i].visible.get_or_insert(Visible {
                 index: 0,
                 end: 1,
                 position: 1,
                 size: 1,
             });
-            start = start.min(at);
-            c.parents.insert(self.entries[i].parent);
+            self.visible.push(i);
+            pos += if expanded {
+                1
+            } else {
+                self.entries[i].subtree_len
+            };
         }
-        self.visible.splice(at..at, run);
+        c.stats.reindexed += self.visible.len() - start;
         for (offset, &i) in self.visible[start..].iter().enumerate() {
             let v = self.entries[i].visible.as_mut().unwrap();
             v.end = start + offset + (v.end - v.index);
@@ -470,6 +589,14 @@ impl Model {
         }
         // Only sibling groups that gained or lost members need new ARIA ordinals.
         for &p in &c.parents {
+            if let Some(parent) = p {
+                c.stats.sibling_visits += self.entries[parent].children.len();
+                self.entries[parent].kept_children = self.entries[parent]
+                    .children
+                    .iter()
+                    .filter(|&&i| self.entries[i].kept)
+                    .count();
+            }
             let range = if let Some(parent) = p {
                 let Some(v) = self.entries[parent].visible else {
                     continue;
@@ -485,6 +612,7 @@ impl Model {
                 siblings.push(i);
                 pos = self.entries[i].visible.unwrap().end;
             }
+            c.stats.sibling_visits += siblings.len();
             let size = siblings.len();
             for (position, i) in siblings.into_iter().enumerate() {
                 if let Some(v) = &mut self.entries[i].visible {
@@ -497,24 +625,122 @@ impl Model {
 }
 
 impl TreeView {
-    // If a filter delta would hide the edited item, keep its ancestry as a
-    // temporary extra match. Do not overwrite fuzzy match spans or draft text.
-    pub(in crate::runtime::tree_view) fn release_draft_pin(&mut self, tree: &UiTree) {
-        if let Some(i) = self.model.draft_pin.take() {
-            let reading = self.reading_anchor(tree);
-            let mut c = Changes::default();
-            self.model.adjust(Some(i), 0, -1, &mut c);
-            self.model.reconcile(&mut c);
-            let scroll = self
-                .check_model_position(tree, &self.model, &[], reading.as_ref())
-                .ok()
-                .flatten();
-            self.apply_model_position(tree, &[], scroll);
+    // Pinning is a presentation override. Match counts always describe the
+    // host's labels, even when an edit crosses a hidden or collapsed branch.
+    fn update_pin(&mut self, old: &[usize], c: &mut Changes) {
+        let model = &mut self.model;
+        let next = self.rename.as_ref().and_then(|rename| {
+            let &i = model.indices.get(&rename.key)?;
+            let e = &model.entries[i];
+            if e.identity_generation != rename.identity_generation || e.row.disabled || e.hidden {
+                return None;
+            }
+            let mut needed = !model.query.is_empty() && e.matches == 0;
+            for p in successors(e.parent, |&p| model.entries[p].parent) {
+                if model.entries[p].hidden {
+                    return None;
+                }
+                needed |= model.query.is_empty() && !model.entries[p].row.expanded;
+            }
+            needed.then_some(i)
+        });
+        model.draft_pin = next;
+        for &i in old {
+            model.entries[i].pinned = false;
+        }
+        let chain: SmallVec<[_; 8]> = successors(next, |&p| model.entries[p].parent).collect();
+        for &i in &chain {
+            model.entries[i].pinned = true;
+        }
+        for &i in old.iter().chain(&chain) {
+            let e = &mut model.entries[i];
+            e.kept = !e.hidden && (model.query.is_empty() || e.matches != 0 || e.pinned);
+            c.parents.insert(e.parent);
+            c.visibility.insert(i);
+            if model.query.is_empty() && !e.row.expanded {
+                model.changed_visibility(i, c);
+            }
         }
     }
+
+    fn pin_chain(&self) -> SmallVec<[usize; 8]> {
+        successors(self.model.draft_pin, |&i| self.model.entries[i].parent).collect()
+    }
+
+    fn endpoints(&self) -> SmallVec<[(RowKey, usize); 8]> {
+        self.focus_requests
+            .cursors()
+            .map(|(_, key)| key)
+            .chain(
+                self.selection
+                    .cursors()
+                    .chain(self.pending_cursor.iter().map(|(_, cursor)| cursor))
+                    .flat_map(|cursor| cursor.anchor.iter().chain(&cursor.range_head)),
+            )
+            .filter_map(|key| Some((key.clone(), self.model.get(key)?.visible?.index)))
+            .collect()
+    }
+
+    // The arena still holds the previous visible order. Search outwards only
+    // for lost endpoints, keeping one preferred survivor per seat endpoint.
+    fn neighbors(
+        &self,
+        endpoints: &[(RowKey, usize)],
+        reading: &mut Option<(ReadingAnchor<RowKey>, f64)>,
+    ) -> SmallVec<[RowKey; 16]> {
+        let model = &self.model;
+        let nearest = |index: usize, enabled: bool| {
+            (0..model.visible.len())
+                .flat_map(|d| [index.checked_add(d), index.checked_sub(d)])
+                .flatten()
+                .filter_map(|pos| model.visible.get(pos))
+                .copied()
+                .find(|&i| (!enabled || !model.entries[i].row.disabled) && model.will_show(i))
+                .map(|i| model.entries[i].key.clone())
+        };
+        if let Some((anchor, _)) = reading
+            && !anchor.at_tail
+            && let Some(key) = nearest(anchor.index, false)
+        {
+            anchor.key = key;
+        }
+        let mut order = SmallVec::new();
+        for (key, index) in endpoints {
+            if let Some(next) = nearest(*index, true)
+                && next != *key
+            {
+                order.push(key.clone());
+                order.push(next);
+            }
+        }
+        order
+    }
+
+    pub(in crate::runtime::tree_view) fn release_draft_pin(&mut self, tree: &UiTree) {
+        if self.model.draft_pin.is_some() {
+            let mut reading = self.reading_anchor(tree);
+            let endpoints = self.endpoints();
+            let mut c = Changes::default();
+            self.update_pin(&self.pin_chain(), &mut c);
+            let order = self.neighbors(&endpoints, &mut reading);
+            self.model.reconcile(&mut c);
+            let scroll = self
+                .check_model_position(tree, &self.model, &order, reading.as_ref())
+                .ok()
+                .flatten();
+            self.apply_model_position(tree, &order, scroll);
+        }
+    }
+
     /// Reads metadata even if the row is filtered out.
     pub fn row_flags(&self, key: &RowKey) -> Option<TreeRowFlags> {
         Some(self.model.flags(*self.model.indices.get(key)?))
+    }
+
+    fn validations(&self) -> usize {
+        self.rows
+            .as_ref()
+            .map_or(0, |rows| rows.pool.slot_validations())
     }
 
     fn publish_label(
@@ -527,39 +753,69 @@ impl TreeView {
         let Some(rows) = &mut self.rows else {
             return Ok(0);
         };
+        let live = rows.live.get(&e.key);
+        if let Some(parts) = live {
+            rows.pool.publish_row_field(
+                tree,
+                store,
+                &e.key,
+                1,
+                UiValue::from(e.row.label.as_str()),
+            )?;
+            if let Some(mut semantics) = tree.control_semantics(parts.item).cloned() {
+                semantics.label = Some(e.row.label.clone());
+                tree.set_control_semantics(parts.item, Some(semantics));
+            }
+        }
         if let Some(sticky) = &mut rows.sticky
             && sticky.key == e.row.key
         {
             sticky.label = e.row.label.clone();
         }
-        let Some(token) = rows.pool.slot_token(&e.key) else {
-            return Ok(0);
+        Ok(usize::from(live.is_some()))
+    }
+
+    fn publish_delta_window(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        root: NodeId,
+        scroll: Option<f64>,
+    ) -> Result<SmallVec<[NodeId; 32]>, TreeViewError> {
+        let axis = self.axis_for(&self.model)?;
+        let Some(rows) = &mut self.rows else {
+            return Ok(SmallVec::new());
         };
-        let key = if rows.string_row_key {
-            UiValue::from(e.row.key.as_str())
-        } else {
-            e.key.to_value()
-        };
-        rows.pool.refresh_guarded(
+        let previous = rows.by_node.keys().copied().collect();
+        let pending = rows.pending_scroll;
+        let dirty = rows.dirty;
+        rows.dirty = true;
+        rows.pending_scroll = self
+            .focus_requests
+            .iter()
+            .filter(|request| request.is_current(tree, root))
+            .find_map(|request| self.model.focus_index(&request.key))
+            .and_then(|index| rows.reveal_offset(tree, &self.model, &axis, self.row_height, index))
+            .or(scroll);
+        if let Err(error) = rows.sync(
             tree,
             store,
-            token,
-            &[key, UiValue::from(e.row.label.as_str())],
-        )?;
-        rows.pool.flush_row(tree, store, &e.key)?;
-        if let Some(parts) = rows.live.get(&e.key)
-            && let Some(mut semantics) = tree.control_semantics(parts.item).cloned()
-        {
-            semantics.label = Some(e.row.label.clone());
-            tree.set_control_semantics(parts.item, Some(semantics));
+            &self.model,
+            &axis,
+            [self.row_height, self.indentation],
+            self.rename.as_ref(),
+        ) {
+            rows.dirty = dirty;
+            rows.pending_scroll = pending;
+            return Err(error);
         }
-        Ok(1)
+        Ok(previous)
     }
 }
 
 impl BaseRuntime {
-    /// Commit a sequence against the live model. Invalid keys, offsets and cycles
-    /// roll back the batch before any window or focus changes are published.
+    /// Commit in submission order. Keep the journal until the actual row window
+    /// accepts all new values, occupants and template reservations.
     pub fn commit_tree_deltas(
         &mut self,
         tree: &mut UiTree,
@@ -570,71 +826,118 @@ impl BaseRuntime {
         if !self.owns(tree, store) {
             return Err(TreeViewError::Unavailable);
         }
+        let root = self.state(id).ok_or(TreeViewError::Unavailable)?.root;
         let view = self.tree_view_mut(id).ok_or(TreeViewError::Unavailable)?;
-        let mut c = Changes::default();
-        for d in deltas {
-            if let Err(error) = view.model.apply(d, &mut c) {
-                view.model.rollback(&mut c);
-                return Err(error);
-            }
-        }
-        c.touched.extend(&c.relocated);
-        let mut stats = TreeDeltaStats {
-            touched: c.touched.len(),
-            projected: 0,
+        let validations = view.validations();
+        let mut deltas = deltas.into_iter().peekable();
+        let Some(first) = deltas.next() else {
+            return Ok(TreeDeltaStats::default());
         };
-        if c.relocated.is_empty() && c.visibility.is_empty() && !c.flags {
-            for &i in &c.touched {
-                match view.publish_label(tree, store, i) {
-                    Ok(count) => stats.projected += count,
-                    Err(error) => {
-                        view.model.rollback(&mut c);
-                        for &n in &c.touched {
-                            let _ = view.publish_label(tree, store, n);
-                        }
-                        return Err(error);
-                    }
-                }
-            }
-            return Ok(stats);
-        }
-        let mut reading = view.reading_anchor(tree);
-        if let Some((anchor, _)) = &mut reading {
-            anchor.at_tail = false;
-        }
-        if let Some(rename) = &view.rename
-            && !view.model.query.is_empty()
-            && let Some(&i) = view.model.indices.get(&rename.key)
-            && !view.model.entries[i].kept
+        // The common leaf path needs only one stack undo record and no window plan.
+        if let TreeDelta::Label(key, label) = &first
+            && deltas.peek().is_none()
+            && view.model.query.is_empty()
         {
-            view.model.adjust(Some(i), 0, 1, &mut c);
-            view.model.draft_pin = Some(i);
-        }
-        view.model.reconcile(&mut c);
-        let scroll = match view.check_model_position(tree, &view.model, &[], reading.as_ref()) {
-            Ok(scroll) => scroll,
-            Err(error) => {
-                view.model.rollback(&mut c);
-                view.model.recover_order();
-                return Err(error);
+            let i = view.model.index(key)?;
+            let entry = &mut view.model.entries[i];
+            if entry.row.label == *label {
+                return Ok(TreeDeltaStats::default());
             }
-        };
-        for &i in &c.relocated {
-            if !view.model.live(i) {
-                let key = &view.model.entries[i].key;
-                if !view.model.indices.contains_key(key) {
-                    view.row_heights.remove(key);
-                    view.model.locked_rows.remove(key);
+            let old = std::mem::replace(&mut entry.row.label, label.clone());
+            let projected = match view.publish_label(tree, store, i) {
+                Ok(count) => count,
+                Err(error) => {
+                    view.model.entries[i].row.label = old;
+                    return Err(error);
                 }
-                if view.model.draft_pin == Some(i) {
-                    view.model.draft_pin = None;
+            };
+            let entry = &mut view.model.entries[i];
+            entry.name_revision = entry.name_revision.wrapping_add(1);
+            return Ok(TreeDeltaStats {
+                touched: 1,
+                projected,
+                slot_validations: view.validations().wrapping_sub(validations),
+                ..Default::default()
+            });
+        }
+        if let TreeDelta::Flags(key, flags) = &first
+            && deltas.peek().is_none()
+        {
+            let i = view.model.index(key)?;
+            let previous = view.model.flags(i);
+            if previous == *flags {
+                return Ok(TreeDeltaStats::default());
+            }
+            if previous.hidden == flags.hidden && previous.disabled == flags.disabled {
+                // A lock-only change never rebinds a slot or writes a row field.
+                view.model.set_flags(i, *flags, &mut Changes::default());
+                if let Some(rows) = &view.rows {
+                    rows.register_drop_targets(tree, &view.model);
                 }
-                view.model.release(i);
+                if self.update_tree_hover(tree, id, None) {
+                    self.project(tree, id);
+                }
+                return Ok(TreeDeltaStats {
+                    touched: 1,
+                    ..Default::default()
+                });
             }
         }
-        view.apply_model_position(tree, &[], scroll);
-        self.refresh_tree_view(tree, store, id)?;
-        stats.projected = self.tree_view(id).unwrap().mounted_rows().count();
+        let mut c = std::mem::take(&mut *view.model.changes);
+        let pin = view.model.draft_pin;
+        let chain = view.pin_chain();
+        let mut reading = view.reading_anchor(tree);
+        let endpoints = view.endpoints();
+        let result: Result<_, TreeViewError> = (|| {
+            for d in std::iter::once(first).chain(deltas) {
+                view.model.apply(d, &mut c)?;
+            }
+            if c.undo.is_empty() {
+                return Ok(None);
+            }
+            c.touched.extend(&c.relocated);
+            c.stats.touched = c.touched.len();
+            for parent in c.pending.keys().copied().collect::<SmallVec<[_; 4]>>() {
+                view.model.join_siblings(parent, &mut c);
+            }
+            view.update_pin(&chain, &mut c);
+            if c.relocated.is_empty() && c.visibility.is_empty() && !c.flags && c.touched.len() == 1
+            {
+                c.stats.projected =
+                    view.publish_label(tree, store, *c.touched.iter().next().unwrap())?;
+                return Ok(None);
+            }
+            let order = view.neighbors(&endpoints, &mut reading);
+            view.model.reconcile(&mut c);
+            let scroll = view.check_model_position(tree, &view.model, &order, reading.as_ref())?;
+            let previous = view.publish_delta_window(tree, store, root, scroll)?;
+            for &i in &c.relocated {
+                if !view.model.live(i) {
+                    let key = &view.model.entries[i].key;
+                    if !view.model.indices.contains_key(key) {
+                        view.row_heights.remove(key);
+                    }
+                    view.model.release(i);
+                }
+            }
+            let pending = view.rows.as_ref().and_then(|rows| rows.pending_scroll);
+            view.apply_model_position(tree, &order, pending);
+            if let Some(rows) = &mut view.rows {
+                rows.dirty = false;
+                c.stats.projected = rows.live.len();
+            }
+            Ok(Some(previous))
+        })();
+        if result.is_err() && !c.undo.is_empty() {
+            view.model.rollback(&mut c, pin);
+        }
+        c.stats.slot_validations = view.validations().wrapping_sub(validations);
+        let stats = c.stats;
+        c.clear();
+        *view.model.changes = c;
+        if let Some(previous) = result? {
+            self.finish_tree_refresh(tree, store, id, Some(previous))?;
+        }
         Ok(stats)
     }
 

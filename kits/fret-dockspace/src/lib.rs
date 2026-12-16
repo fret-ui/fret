@@ -11,7 +11,9 @@ pub mod measure;
 pub mod native;
 pub mod paint;
 mod panels;
-pub use panels::{PanelArchive, PanelDocument, PanelSlots, PanelState};
+pub use panels::{
+    PanelArchive, PanelArchiveError, PanelArchiveLimits, PanelDocument, PanelSlots, PanelState,
+};
 pub mod pane;
 pub mod surface;
 pub mod workspace;

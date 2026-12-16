@@ -195,6 +195,16 @@ below run through `fret-compiler` and manifest `[lints]`. Existing preview
 oracles cover the current mounted tooling. The v1 tooling plan tracks wiring
 those probes to compiled packages. [Component craft skill](../.agents/skills/fret-component-craft/SKILL.md) | [Cutover plan](plans/23-fret-v1-cutover.md)
 
+### Toolbar preview coverage
+
+The Studio ToolStrip matrix exercises a 460 px RTL surface, 2× text and a
+128 px vertical strip in the dark theme. Check that repeated boundaries occupy
+one gap, the first tool has no divider and shortcut text stays LTR. At 2×,
+keep the label and show the shortcut in the wrapping tooltip. After enabling a
+wrapped button, ArrowRight must reach it and Escape must dismiss the hint while
+preserving focus. See the [GPU matrix](../kits/fret-ui-assets/tests/gpu_goldens.rs)
+and [interaction cases](../kits/fret-ui-assets/tests/registries/component_behavior/studio.rs).
+
 ### v1 compiler and loader checks
 
 | Check | Trigger and evidence | Authoring correction |

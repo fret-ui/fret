@@ -28,6 +28,33 @@ use crate::{
     widgets::widget_gesture_conflict,
 };
 
+/// Resolution of a single target's unchanged asset reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AssetResolution {
+    Empty,
+    Resolved,
+    Missing,
+    Incompatible,
+    Unavailable,
+}
+
+/// The inventory projection preserves target identity even for mixed fields.
+#[derive(Debug, Default)]
+pub struct AssetSummary {
+    samples: Vec<(TargetRef, Option<SmolStr>, AssetResolution)>,
+}
+impl AssetSummary {
+    pub fn samples(&self) -> impl Iterator<Item = (TargetRef, Option<&str>, AssetResolution)> {
+        self.samples
+            .iter()
+            .map(|(id, raw, status)| (*id, raw.as_deref(), *status))
+    }
+    pub fn count(&self, status: AssetResolution) -> usize {
+        self.samples.iter().filter(|s| s.2 == status).count()
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum InspectorPin {
     #[default]
@@ -72,7 +99,7 @@ pub struct InspectorController {
     fields: HashMap<SmolStr, FieldSnapshot>,
     refresh_revision: u64,
     asset_refresh: Option<u64>,
-    asset_issues: HashMap<SmolStr, (SmolStr, &'static str)>,
+    assets: HashMap<SmolStr, AssetSummary>,
     refresh_keys: HashSet<DraftId>,
     member_scratch: Vec<Vec<(fret_data::FieldMeta, structure::Member)>>,
     drafts: HashMap<(SmolStr, Option<VectorChannel>), DraftSession>,
@@ -411,31 +438,44 @@ impl InspectorController {
         }
     }
 
+    pub fn asset_summary(&self, path: &str) -> Option<&AssetSummary> {
+        self.assets
+            .get(path)
+            .filter(|_| self.asset_refresh == Some(self.refresh_revision))
+    }
+
+    pub(crate) fn invalidate_assets(&mut self) {
+        self.asset_refresh = None;
+        self.assets.clear();
+    }
+
     pub(crate) fn sync_assets(&mut self, catalog: &crate::asset::AssetCatalog, changed: bool) {
         use crate::asset::AssetReference;
         if !changed && self.asset_refresh == Some(self.refresh_revision) {
             return;
         }
-        self.asset_issues.clear();
+        self.assets.clear();
         for (path, field) in &self.fields {
             let kind = payload_kind(&field.meta.kind);
             if !matches!(kind, FieldKind::Asset { .. }) {
                 continue;
             }
-            let Some(reference) = field
+            let samples = field
                 .samples
-                .first()
-                .and_then(|s| s.value.as_ref().ok()?.as_str())
-            else {
-                continue;
-            };
-            let status = match catalog.reference_state(kind, reference) {
-                AssetReference::Missing(_) => "Missing",
-                AssetReference::Incompatible(_) => "Incompatible",
-                _ => continue,
-            };
-            self.asset_issues
-                .insert(path.clone(), (reference.into(), status));
+                .iter()
+                .map(|sample| {
+                    let raw = sample.value.as_ref().ok().and_then(UiValue::as_str);
+                    let status = match raw.map(|r| catalog.reference_state(kind, r)) {
+                        Some(AssetReference::Missing(_)) => AssetResolution::Missing,
+                        Some(AssetReference::Incompatible(_)) => AssetResolution::Incompatible,
+                        Some(AssetReference::Resolved(_)) => AssetResolution::Resolved,
+                        Some(AssetReference::Empty) => AssetResolution::Empty,
+                        None => AssetResolution::Unavailable,
+                    };
+                    (sample.id, raw.map(SmolStr::from), status)
+                })
+                .collect();
+            self.assets.insert(path.clone(), AssetSummary { samples });
         }
         self.asset_refresh = Some(self.refresh_revision);
     }
@@ -510,11 +550,22 @@ impl InspectorController {
                 |channel| self.draft(path, channel).cloned(),
                 children,
             );
-            if let Some((reference,status)) = self.asset_issues.get(path)
-                && matches!(payload_kind(&field.meta.kind),FieldKind::Asset{..})
-                && matches!(&view.value, Consensus::Same(value) if value.as_str()==Some(reference.as_str())) {
-                let label = if view.meta.label.is_empty() { path } else { &view.meta.label };
-                view.meta.label = smol_str::format_smolstr!("{label} ({status})");
+            if let Some(summary) = self.asset_summary(path) {
+                let missing = summary.count(AssetResolution::Missing);
+                let incompatible = summary.count(AssetResolution::Incompatible);
+                if missing + incompatible > 0 {
+                    let label = if view.meta.label.is_empty() {
+                        path
+                    } else {
+                        &view.meta.label
+                    };
+                    let status = match (missing, incompatible) {
+                        (0, _) => "Incompatible",
+                        (_, 0) => "Missing",
+                        _ => "Missing, Incompatible",
+                    };
+                    view.meta.label = smol_str::format_smolstr!("{label} ({status})");
+                }
             }
             view
         })

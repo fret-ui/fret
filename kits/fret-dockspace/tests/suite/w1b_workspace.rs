@@ -411,7 +411,11 @@ fn p03_disabled_panels_round_trip_and_reclaim_exact_slot_once() {
             key
         };
         slots
-            .register(item, key, PanelState::new(kind, 7, vec![0, 255, 128, 1]))
+            .register(
+                item,
+                key,
+                PanelState::new(kind, 7, vec![0, 255, 128, 1]).unwrap(),
+            )
             .unwrap();
     }
     assert!(slots.disable(OUTLINER));
@@ -421,6 +425,7 @@ fn p03_disabled_panels_round_trip_and_reclaim_exact_slot_once() {
             serde_json::from_slice(&serde_json::to_vec(&doc.clone().into_archive()).unwrap())
                 .unwrap(),
         )
+        .unwrap()
     };
     let (dock, slots) = round_trip(&snapshot)
         .restore(DockPolicy::default(), |kind| kind != "plugin")
@@ -455,4 +460,164 @@ fn p03_disabled_panels_round_trip_and_reclaim_exact_slot_once() {
     assert!(restored.item(&"plugin-b".into()).is_none());
     let item = restored.item(&"plugin-a".into()).unwrap();
     assert!(restored.reclaim(item, "plugin").is_some());
+}
+
+fn panel_fixture() -> (Dockspace, fret_dockspace::PanelSlots) {
+    use fret_dockspace::{PanelSlots, PanelState};
+    let mut slots = PanelSlots::default();
+    slots.set_app_version(Some(42));
+    for (item, key) in [
+        (INSPECTOR, "a"),
+        (OUTLINER, "b"),
+        (VIEWPORT, "c"),
+        (TIMELINE, "d"),
+    ] {
+        slots
+            .register(item, key, PanelState::new("plugin", 3, vec![1, 2]).unwrap())
+            .unwrap();
+    }
+    (make_studio_dock(), slots)
+}
+
+#[test]
+fn archives_reject_duplicate_empty_missing_and_orphan_records() {
+    use fret_dockspace::{PanelArchive, PanelArchiveError as Error, PanelArchiveLimits};
+    let (dock, slots) = panel_fixture();
+    let archive = slots.snapshot(&dock).unwrap().into_archive();
+    let layout = serde_json::to_string(archive.layout()).unwrap();
+    let decode = |map: &str, version: &str| {
+        let json = format!("[{layout},{map}{version}]");
+        PanelArchive::decode(
+            &mut serde_json::Deserializer::from_str(&json),
+            PanelArchiveLimits::default(),
+        )
+    };
+    assert_eq!(
+        decode(r#"{"a":["p",1,[]],"a":["q",2,[]]}"#, ",1").unwrap_err(),
+        Error::Duplicate("a".into())
+    );
+    assert_eq!(
+        decode(r#"{"a":["p",1,[]]}"#, "").unwrap_err(),
+        Error::Missing("b".into())
+    );
+    assert_eq!(
+        decode(r#"{"z":["p",1,[]]}"#, ",1").unwrap_err(),
+        Error::Orphan("z".into())
+    );
+    assert_eq!(
+        decode(r#"{"a":["",1,[]]}"#, ",1").unwrap_err(),
+        Error::EmptyKind
+    );
+    assert_eq!(
+        decode(r#"{" ":["p",1,[]]}"#, ",1").unwrap_err(),
+        Error::EmptyId
+    );
+    assert_eq!(decode("{}", ",1").unwrap_err(), Error::Missing("a".into()));
+    assert_eq!(decode("{}", ",99").unwrap_err(), Error::Version(99));
+    assert_eq!(decode("{}", "").unwrap().version(), 1);
+}
+
+#[test]
+fn panel_limits_only_tighten_across_decode_import_and_registration() {
+    use fret_dockspace::{
+        PanelArchive, PanelArchiveError as Error, PanelArchiveLimits, PanelDocument, PanelSlots,
+        PanelState,
+    };
+    let (dock, slots) = panel_fixture();
+    let archive = slots.snapshot(&dock).unwrap().into_archive();
+    let json = serde_json::to_string(&archive).unwrap();
+    let mut exact = PanelArchiveLimits::default();
+    exact.max_panels = 4;
+    exact.max_payload_bytes = 2;
+    exact.max_total_bytes = 8;
+    let decode =
+        |limits| PanelArchive::decode(&mut serde_json::Deserializer::from_str(&json), limits);
+    assert!(decode(exact).is_ok());
+    for (limit, error) in [
+        (0, Error::PanelCount),
+        (1, Error::Payload),
+        (2, Error::Total),
+    ] {
+        let mut tighter = exact;
+        match limit {
+            0 => tighter.max_panels -= 1,
+            1 => tighter.max_payload_bytes -= 1,
+            _ => tighter.max_total_bytes -= 1,
+        }
+        assert_eq!(exact.tighten(tighter), tighter);
+        assert_eq!(tighter.tighten(exact), tighter);
+        assert_eq!(tighter.tighten(tighter), tighter);
+        assert_eq!(decode(tighter).unwrap_err(), error);
+        assert_eq!(
+            PanelDocument::import(archive.clone(), tighter).unwrap_err(),
+            error
+        );
+    }
+    assert_eq!(
+        PanelState::with_limits("p", 1, vec![0; 3], exact).unwrap_err(),
+        Error::Payload
+    );
+    let mut slots = PanelSlots::with_limits(exact);
+    let state = PanelState::new("p", 0, vec![0; 3]).unwrap();
+    assert_eq!(
+        slots.register(INSPECTOR, "a", state).unwrap_err(),
+        Error::Payload
+    );
+    assert_eq!(slots.item(&"a".into()), None);
+}
+
+#[test]
+fn native_close_can_be_discarded_twice_and_rebound() {
+    use fret_dockspace::PanelState;
+    let (mut dock, mut slots) = panel_fixture();
+    slots.disable(OUTLINER);
+    assert!(dock.remove_item(OUTLINER).unwrap());
+    assert!(slots.discard(&mut dock, OUTLINER).unwrap());
+    assert!(!slots.discard(&mut dock, OUTLINER).unwrap());
+    assert!(slots.placeholder_title(OUTLINER).is_none());
+    assert!(slots.state(OUTLINER).is_none());
+    assert!(slots.item(&"b".into()).is_none());
+    slots
+        .register(OUTLINER, "new", PanelState::new("p", 1, vec![]).unwrap())
+        .unwrap();
+    assert!(slots.reclaim(OUTLINER, "p").is_none());
+}
+
+#[test]
+fn moved_placeholder_keeps_policy_version_and_shared_payload() {
+    use fret_dockspace::dockspace::{ItemPolicyRule, TabKey};
+    let (mut dock, mut slots) = panel_fixture();
+    slots.disable(OUTLINER);
+    let original = slots.state(OUTLINER).unwrap().opaque_state().as_ptr();
+    let tabs = dock.item_location(OUTLINER).unwrap().node;
+    assert!(dock.reorder_tab(tabs, TabKey::Item(OUTLINER), 0).unwrap());
+    let snapshot = slots.snapshot(&dock).unwrap();
+    let (dock, slots) = snapshot
+        .restore_with_policy(
+            |keys| {
+                DockPolicy::default().with_item_rule(
+                    keys.id_of(&"b".into()).unwrap(),
+                    ItemPolicyRule::default().with_floatable(false),
+                )
+            },
+            |_| false,
+        )
+        .unwrap();
+    let b = slots.item(&"b".into()).unwrap();
+    assert_eq!(dock.item_location(b).unwrap().tab_index, Some(0));
+    assert!(!dock.policy().can_float_item(b));
+    assert!(
+        dock.policy()
+            .can_float_item(slots.item(&"a".into()).unwrap())
+    );
+    assert_eq!(slots.state(b).unwrap().opaque_state().as_ptr(), original);
+    assert_eq!(
+        slots
+            .snapshot(&dock)
+            .unwrap()
+            .into_archive()
+            .layout()
+            .app_version,
+        Some(42)
+    );
 }

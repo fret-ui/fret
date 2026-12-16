@@ -14,7 +14,7 @@ export struct ToolItem {
 
 // Use the target platform when previewing a remote workspace.
 export fn primary_shortcut(key: String, macos: Bool) -> String {
-    macos ? f"⌘{key}" : f"Ctrl+{key}"
+    key == "" ? "" : macos ? f"⌘{key}" : f"Ctrl+{key}"
 }
 
 skin ToolItemSkin(selected: Bool = false) {
@@ -52,11 +52,14 @@ component ToolCaption(item: ToolItem, selected: Bool, compact: Bool) {
             selectable: false,
         )
         if let shortcut = item.shortcut {
-            text(
-                shortcut,
-                color: item.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.muted,
-                selectable: false,
-            )
+            if shortcut != "" && $view.text_a11y_scale <= 1.25 && 100vw >= 320dp {
+                text(
+                    shortcut,
+                    direction: .ltr,
+                    color: item.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.muted,
+                    selectable: false,
+                )
+            }
         }
     }
 }
@@ -73,12 +76,12 @@ component ToolButton(
         w: clamp(
             studio_target($env.pointer_coarse, max(32dp, $StudioDensityTokens.density.chrome)),
             .fit,
-            200dp,
+            min(100vw - 16dp, 200dp * $view.text_a11y_scale),
         ),
         h: clamp(
             studio_target($env.pointer_coarse, max(32dp, $StudioDensityTokens.density.chrome)),
             .fit,
-            56dp,
+            80dp,
         ),
         align_x: .center,
         align_y: .center,
@@ -108,12 +111,12 @@ component ToolToggle(
             w: clamp(
                 studio_target($env.pointer_coarse, max(32dp, $StudioDensityTokens.density.chrome)),
                 .fit,
-                200dp,
+                min(100vw - 16dp, 200dp * $view.text_a11y_scale),
             ),
             h: clamp(
                 studio_target($env.pointer_coarse, max(32dp, $StudioDensityTokens.density.chrome)),
                 .fit,
-                56dp,
+                80dp,
             ),
             align_x: .center,
             align_y: .center,
@@ -138,8 +141,10 @@ component ToolHint(item: ToolItem) wraps headless::Tooltip {
         row(w: .fit, h: .fit, hit: .passthrough) as part trigger {
             slot
         }
-        row(
-            w: clamp(0dp, .fit, min(320dp, 100vw)),
+        flow(
+            dir: .row,
+            wrap: true,
+            w: clamp(0dp, .fit, min(320dp, 100vw - 16dp)),
             h: .fit,
             align_y: .center,
             gap: $StudioTokens.space.lg,
@@ -151,7 +156,40 @@ component ToolHint(item: ToolItem) wraps headless::Tooltip {
         ) as part content {
             text(item.label, color: $StudioTokens.text.primary, selectable: false)
             if let shortcut = item.shortcut {
-                text(shortcut, direction: .ltr, color: $StudioTokens.accent.text, selectable: false)
+                if shortcut != "" {
+                    text(
+                        shortcut,
+                        direction: .ltr,
+                        color: $StudioTokens.accent.text,
+                        selectable: false,
+                    )
+                }
+            }
+        }
+    }
+}
+
+// Repeated boundary keys contribute the same intrinsic size. The stack paints
+// a single stroke and reserves a single gap regardless of input ordering.
+component BoundaryExtent(
+    id: RowKey,
+    boundaries: List<RowKey>,
+    vertical: Bool,
+    size: Length,
+    stroke: Bool,
+    ...root: Props<Paint>,
+) {
+    stack(
+        w: .fit,
+        h: .fit,
+        ...root,
+        bg: stroke ? $StudioTokens.border.strong : #00000000,
+        hit: .none,
+        a11y: .decorative,
+    ) {
+        for boundary, index in boundaries key index {
+            if boundary == id {
+                row(w: vertical ? 24dp : size, h: vertical ? size : 24dp, a11y: .decorative)
             }
         }
     }
@@ -164,29 +202,57 @@ component ToolGroupItem(
     compact: Bool,
     vertical: Bool,
     separator_before: List<RowKey>,
+    first: Bool,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event activate()
-    row(w: .fit, h: .fit, align_y: .center, gap: $StudioTokens.space.sm, ...root) {
-        if !vertical {
-            for boundary in separator_before key boundary {
-                if item.id == boundary {
-                    row(w: .fit, pad_x: $StudioTokens.space.sm, a11y: .decorative) {
-                        col(w: 2dp, h: 24dp, bg: $StudioTokens.border.strong, a11y: .decorative)
-                            as export part divider: Skin<Paint>
-                    }
-                }
-            }
+    row(w: .fit, h: .fit, align_y: .center, ...root) {
+        if !vertical && !first && len(separator_before) > 0 {
+            BoundaryExtent(
+                id: item.id,
+                boundaries: separator_before,
+                vertical: false,
+                size: 4dp,
+                stroke: false,
+            )
+            BoundaryExtent(
+                id: item.id,
+                boundaries: separator_before,
+                vertical: false,
+                size: 2dp,
+                stroke: true,
+            ) as export part divider: Skin<Paint>
+            BoundaryExtent(
+                id: item.id,
+                boundaries: separator_before,
+                vertical: false,
+                size: 8dp,
+                stroke: false,
+            )
         }
-        col(w: .fit, h: .fit, align_x: .center, gap: $StudioTokens.space.sm) {
-            if vertical {
-                for boundary in separator_before key boundary {
-                    if item.id == boundary {
-                        col(h: .fit, pad_y: $StudioTokens.space.sm, a11y: .decorative) {
-                            row(w: 24dp, h: 2dp, bg: $StudioTokens.border.strong, a11y: .decorative)
-                        }
-                    }
-                }
+        col(w: .fit, h: .fit, align_x: .center) {
+            if vertical && !first && len(separator_before) > 0 {
+                BoundaryExtent(
+                    id: item.id,
+                    boundaries: separator_before,
+                    vertical: true,
+                    size: 4dp,
+                    stroke: false,
+                )
+                BoundaryExtent(
+                    id: item.id,
+                    boundaries: separator_before,
+                    vertical: true,
+                    size: 2dp,
+                    stroke: true,
+                )
+                BoundaryExtent(
+                    id: item.id,
+                    boundaries: separator_before,
+                    vertical: true,
+                    size: 8dp,
+                    stroke: false,
+                )
             }
             ToolHint(item: item) {
                 if exclusive || item.checked != null {
@@ -231,7 +297,7 @@ export component ToolStrip(
         if vertical {
             flow(w: 1fr, h: .fit, dir: .col, wrap: true, gap: $StudioTokens.space.sm)
                 as export part tools: Skin<Layout> {
-                for item in tools key item.id {
+                for item, index in tools key item.id {
                     ToolGroupItem(
                         item: item,
                         selected: item.id == active_key,
@@ -239,6 +305,7 @@ export component ToolStrip(
                         compact: compact,
                         vertical: vertical,
                         separator_before: separator_before,
+                        first: index == 0,
                     ) as part item {
                         on activate => emit self::activate(item.id)
                     }
@@ -249,7 +316,7 @@ export component ToolStrip(
             row(w: 1fr, h: .fit, align_y: .center, gap: $StudioTokens.space.sm) {
                 flow(w: 1fr, h: .fit, dir: .row, wrap: true, gap: $StudioTokens.space.sm)
                     as export part tools: Skin<Layout> {
-                    for item in tools key item.id {
+                    for item, index in tools key item.id {
                         ToolGroupItem(
                             item: item,
                             selected: item.id == active_key,
@@ -257,6 +324,7 @@ export component ToolStrip(
                             compact: compact,
                             vertical: vertical,
                             separator_before: separator_before,
+                            first: index == 0,
                         ) as part item {
                             on activate => emit self::activate(item.id)
                         }

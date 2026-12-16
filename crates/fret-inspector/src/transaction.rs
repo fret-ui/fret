@@ -184,18 +184,14 @@ impl DocumentEdit {
 /// Pass each receipt from the document sink directly to [`Self::push`]. Use a fresh gesture
 /// token on pointer down and advance the selection epoch whenever the selection changes.
 /// The last entry is recorded on [`Self::flush`] or drop, before the history can be reused.
-pub struct GestureEditCoalescer<'a> {
-    sink: GestureSink<'a>,
+pub struct GestureEditCoalescer<'a, S: ?Sized = EditHistory<DocumentEdit>> {
+    sink: &'a mut S,
+    record: fn(&mut S, DocumentEdit),
     pending: Option<((u64, u64), DocumentEdit)>,
     positions: HashMap<TargetRef, usize>,
 }
 
-enum GestureSink<'a> {
-    History(&'a mut EditHistory<DocumentEdit>),
-    Outer(&'a mut dyn FnMut(DocumentEdit)),
-}
-
-impl std::fmt::Debug for GestureEditCoalescer<'_> {
+impl<S: ?Sized> std::fmt::Debug for GestureEditCoalescer<'_, S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GestureEditCoalescer")
             .field("pending", &self.pending)
@@ -206,21 +202,28 @@ impl std::fmt::Debug for GestureEditCoalescer<'_> {
 impl<'a> GestureEditCoalescer<'a> {
     pub fn new(history: &'a mut EditHistory<DocumentEdit>) -> Self {
         Self {
-            sink: GestureSink::History(history),
+            sink: history,
+            record: |history, edit| {
+                history.push_with(edit.label.clone(), [edit], MergeMode::Disable, true);
+            },
             pending: None,
             positions: HashMap::new(),
         }
     }
 
     /// Hands completed edits to the document owner on every boundary, including drop.
-    pub fn with_sink(sink: &'a mut dyn FnMut(DocumentEdit)) -> Self {
-        Self {
-            sink: GestureSink::Outer(sink),
+    pub fn with_sink<S: FnMut(DocumentEdit) + ?Sized>(
+        sink: &'a mut S,
+    ) -> GestureEditCoalescer<'a, S> {
+        GestureEditCoalescer {
+            sink,
+            record: |sink, edit| sink(edit),
             pending: None,
             positions: HashMap::new(),
         }
     }
-
+}
+impl<S: ?Sized> GestureEditCoalescer<'_, S> {
     /// A changed identity, field, target set or value chain starts a separate entry.
     /// Invalid receipts from custom sinks end the gesture and are discarded.
     pub fn push(&mut self, selection_epoch: u64, gesture: u64, receipt: EditReceipt) {
@@ -245,12 +248,7 @@ impl<'a> GestureEditCoalescer<'a> {
     /// Ends the gesture, discarding any changes that returned to their starting value.
     pub fn flush(&mut self) {
         if let Some(edit) = self.flush_edit() {
-            match &mut self.sink {
-                GestureSink::History(history) => {
-                    history.push_with(edit.label.clone(), [edit], MergeMode::Disable, true);
-                }
-                GestureSink::Outer(sink) => sink(edit),
-            }
+            (self.record)(self.sink, edit);
         }
     }
 
@@ -267,7 +265,7 @@ impl<'a> GestureEditCoalescer<'a> {
     }
 }
 
-impl Drop for GestureEditCoalescer<'_> {
+impl<S: ?Sized> Drop for GestureEditCoalescer<'_, S> {
     fn drop(&mut self) {
         self.flush();
     }

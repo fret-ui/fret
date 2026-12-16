@@ -2336,6 +2336,72 @@ mod drag_history {
 }
 
 #[test]
+fn history_coalescer_retains_thread_traits() {
+    fn assert_traits<T: Send + Sync>() {}
+    assert_traits::<fret_inspector::GestureEditCoalescer<'_>>();
+}
+
+#[test]
+fn mixed_inventory_preserves_every_reference_and_retries_after_rejected_publication() {
+    use fret_inspector::{
+        AssetResolution, InspectorSession, InspectorSkinError,
+        asset::{AssetCatalog, AssetId, AssetInfo},
+    };
+    let Harness {
+        mut tree,
+        mut store,
+        mount,
+        parts,
+        mut inspector,
+        mut entries,
+    } = Harness::new();
+    inspector.set_selection(DOCUMENT, [A, B]);
+    for (id, raw) in [(A, "mesh/1"), (B, "mesh/2")] {
+        let entry = entries.0.get_mut(&target(id)).unwrap();
+        entry.weight_kind = Some(FieldKind::Asset {
+            types: vec!["Mesh".into()],
+        });
+        entry.local = Some(raw.into());
+    }
+    let mut session =
+        InspectorSession::attach(&tree, &mut store, mount, parts.root(), inspector).unwrap();
+    session.sync_reflection(&mut tree, &entries);
+    let catalog = AssetCatalog::new([AssetInfo {
+        id: AssetId(1),
+        reference: "mesh/1".into(),
+        name: "Chair".into(),
+        asset_type: "Mesh".into(),
+    }])
+    .unwrap();
+    for attempt in 0..2 {
+        session
+            .publish_with_catalog(&mut tree, &mut store, &catalog)
+            .unwrap();
+        let state = session.controller().asset_summary("weight").unwrap();
+        assert_eq!(state.count(AssetResolution::Missing), 1);
+        assert_eq!(state.count(AssetResolution::Resolved), 1);
+        assert_eq!(
+            state.samples().collect::<Vec<_>>(),
+            [
+                (target(A), Some("mesh/1"), AssetResolution::Resolved),
+                (target(B), Some("mesh/2"), AssetResolution::Missing)
+            ]
+        );
+        if attempt == 0 {
+            assert!(matches!(
+                session.publish_with_catalog(
+                    &mut tree,
+                    &mut DataStore::new(),
+                    &AssetCatalog::default()
+                ),
+                Err(InspectorSkinError::ForeignMount)
+            ));
+            assert!(session.controller().asset_summary("weight").is_none());
+        }
+    }
+}
+
+#[test]
 fn a01_catalog_changes_refresh_session_without_document_writes() {
     use fret_inspector::{
         AssetRefStatus, InspectorSession,

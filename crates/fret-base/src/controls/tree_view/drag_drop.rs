@@ -74,7 +74,7 @@ impl DropHover {
         }
         let key = by_node.get(&self.node)?;
         let entry = model.get(key)?;
-        (!entry.row.expanded && !entry.children.is_empty()).then_some(key)
+        (!entry.row.expanded && entry.kept_children != 0).then_some(key)
     }
 }
 
@@ -680,7 +680,7 @@ impl BaseRuntime {
                 if let Some(entry) = view.model.get(key)
                     && !entry.row.expanded
                     && view.model.allows_drop_target(key, DropZone::Inside)
-                    && !entry.children.is_empty()
+                    && entry.kept_children != 0
                     && let Some(token) = rows.pool.slot_token(key)
                 {
                     desired.insert(parts.item, token);
@@ -732,7 +732,7 @@ impl BaseRuntime {
             let key = rows.by_node.get(&target_node)?;
             let entry = view.model.get(key)?;
             (!entry.row.expanded
-                && !entry.children.is_empty()
+                && entry.kept_children != 0
                 && view.model.allows_drop_target(key, DropZone::Inside))
             .then(|| key.clone())
         });

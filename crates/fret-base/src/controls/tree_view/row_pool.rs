@@ -782,7 +782,7 @@ impl Rows {
         }
     }
 
-    fn sync(
+    pub(super) fn sync(
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
@@ -799,7 +799,9 @@ impl Rows {
         let mut window: Vec<_> = plan.indices().collect();
         window.sort_unstable();
         if self.dirty || self.window != window {
-            self.snapshot_recycled_eligibility(tree, model, &window);
+            if !self.dirty {
+                self.snapshot_recycled_eligibility(tree, model, &window);
+            }
             let mut values: Vec<_> = window
                 .iter()
                 .map(|&index| {
@@ -817,32 +819,37 @@ impl Rows {
                     )
                 })
                 .collect();
-            let result = self.pool.reconcile_authoritative(
+            let result = self.pool.reconcile_authoritative_checked(
                 tree,
                 store,
                 self.canvas,
                 values
                     .iter()
                     .map(|(key, values)| (key.clone(), values.as_slice())),
+                RowParts::validate,
             );
-            if matches!(&result, Err(VirtualRowPoolError::InvalidValue(name)) if name == "row_key")
+            if matches!(&result, Err(TreeViewError::Pool(VirtualRowPoolError::InvalidValue(name))) if name == "row_key")
                 && !self.string_row_key
                 && values.iter().any(|(key, _)| key.as_str().is_none())
             {
                 for (key, values) in &mut values {
                     values[0] = UiValue::from(key.focus_key());
                 }
-                self.pool.reconcile_authoritative(
+                self.pool.reconcile_authoritative_checked(
                     tree,
                     store,
                     self.canvas,
                     values
                         .iter()
                         .map(|(key, values)| (key.clone(), values.as_slice())),
+                    RowParts::validate,
                 )?;
                 self.string_row_key = true;
             } else {
                 result?;
+            }
+            if self.dirty {
+                self.invalidate_eligibility();
             }
             self.bind_window(tree, store, model, (axis, origin), indentation, window)?;
         } else if self.scene_origin != origin {
@@ -1203,6 +1210,19 @@ impl BaseRuntime {
         {
             self.try_pending_tree_skin(tree, store, id, pending, None)?;
         }
+        self.finish_tree_refresh(tree, store, id, None)
+    }
+
+    // A delta already published its window against the reversible journal. Only
+    // controller projections remain. Never open a second admission transaction.
+    pub(super) fn finish_tree_refresh(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        id: ControlId,
+        published: Option<SmallVec<[NodeId; 32]>>,
+    ) -> Result<(), TreeViewError> {
+        let already_published = published.is_some();
         let view = self.tree_view(id).ok_or(TreeViewError::Unavailable)?;
         let root = self.controls[id].root;
         if let Some(rename) = &view.rename {
@@ -1231,12 +1251,12 @@ impl BaseRuntime {
         let mut range_edits = SmallVec::<[_; 2]>::new();
         if let Some(rows) = &mut view.rows {
             let previous_scroll = rows.pending_scroll;
-            if let Some(index) = reveal {
+            if !already_published && let Some(index) = reveal {
                 rows.pending_scroll = rows
                     .reveal_offset(tree, &view.model, &axis, view.row_height, index)
                     .or(previous_scroll);
             }
-            let previous: SmallVec<[_; 32]> = rows.by_node.keys().copied().collect();
+            let previous = published.unwrap_or_else(|| rows.by_node.keys().copied().collect());
             let drag_kind = view.drag_kind.or(rows.skin.drag_kind);
             if rows.drag_kind != drag_kind {
                 for node in rows.draggable.drain().map(|(node, _)| node) {
@@ -1246,14 +1266,16 @@ impl BaseRuntime {
                 rows.drags.clear();
                 rows.drag_kind = drag_kind;
             }
-            if let Err(error) = rows.sync(
-                tree,
-                store,
-                &view.model,
-                &axis,
-                [view.row_height, view.indentation],
-                view.rename.as_ref(),
-            ) {
+            if !already_published
+                && let Err(error) = rows.sync(
+                    tree,
+                    store,
+                    &view.model,
+                    &axis,
+                    [view.row_height, view.indentation],
+                    view.rename.as_ref(),
+                )
+            {
                 rows.pending_scroll = previous_scroll;
                 rows.register_drop_targets(tree, &view.model);
                 let admission = match &error {
@@ -1366,7 +1388,11 @@ impl BaseRuntime {
             view.sync_row_drop_zones(tree, store);
         }
         if let Some(rows) = self.tree_view_mut(id).and_then(|view| view.rows.as_mut()) {
-            rows.pool.flush(tree, store)?;
+            if already_published {
+                rows.pool.flush_admitted_selectors(tree, store);
+            } else {
+                rows.pool.flush(tree, store)?;
+            }
         }
         self.settle_logical_focus(tree);
         for (surface, seat, key) in renames {

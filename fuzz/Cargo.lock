@@ -374,6 +374,8 @@ dependencies = [
  "fret-core",
  "fret-data",
  "fret-render",
+ "serde",
+ "thiserror",
 ]
 
 [[package]]

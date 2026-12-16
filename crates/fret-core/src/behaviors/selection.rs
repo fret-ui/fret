@@ -248,6 +248,11 @@ impl<K> SelectionCore<K> {
         self.selected.is_empty()
     }
 
+    /// Borrows the range endpoints of all seats without enumerating selected keys.
+    pub fn cursors(&self) -> impl Iterator<Item = &SeatSelectionCursor<K>> {
+        self.cursors.values()
+    }
+
     /// Borrows the seat's current endpoints, when present.
     pub fn cursor(&self, seat: SeatId) -> Option<&SeatSelectionCursor<K>> {
         self.cursors.get(&seat)

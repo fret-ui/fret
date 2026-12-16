@@ -203,6 +203,16 @@ fn parse_snapshot(source: Source, limits: ParseLimits, entry: Entry) -> Parse {
         delimiter_depth,
     }
 }
+/// Retain an immutable module snapshot without copying its UTF-8 buffer.
+/// Applies the same byte and parser budgets as [`parse`].
+pub fn parse_shared(source: Arc<str>) -> Parse {
+    let limits = ParseLimits::default();
+    if !limits.accepts_bytes(source.len()) {
+        return byte_limit_parse(limits, Entry::Module);
+    }
+    parse_snapshot(Source::Shared(source), limits, Entry::Module)
+}
+
 pub fn parse(source: &str) -> Parse {
     parse_with_limits(source, ParseLimits::default())
 }

@@ -144,6 +144,19 @@ pub struct AssetCatalog {
     references: HashMap<SmolStr, AssetId>,
 }
 
+#[cfg(test)]
+#[test]
+fn revision_wrap_rotates_the_inventory_identity() {
+    let mut catalog = AssetCatalog {
+        revision: u64::MAX,
+        ..Default::default()
+    };
+    let old = catalog.identity().clone();
+    catalog.clear();
+    assert!(!std::sync::Arc::ptr_eq(&old, catalog.identity()));
+    assert_eq!(catalog.revision(), 0);
+}
+
 impl AssetCatalog {
     /// Changes once per successful inventory mutation.
     pub fn revision(&self) -> u64 {
@@ -195,22 +208,30 @@ impl AssetCatalog {
         }
         self.references.insert(info.reference.clone(), info.id);
         self.assets.insert(info.id, Entry { info, key, search });
-        self.revision = self.revision.saturating_add(1);
+        self.bump_revision();
         Ok(())
     }
 
-    /// Removes all records while retaining the catalog identity.
+    fn bump_revision(&mut self) {
+        let (revision, rotated) = self.revision.overflowing_add(1);
+        if rotated {
+            self.identity = Default::default();
+        }
+        self.revision = revision;
+    }
+
+    /// Removes all records.
     pub fn clear(&mut self) {
         self.assets.clear();
         self.references.clear();
-        self.revision = self.revision.saturating_add(1);
+        self.bump_revision();
     }
 
     /// Removes an inventory record and frees its reference for a later insertion.
     pub fn remove(&mut self, id: AssetId) -> Option<AssetInfo> {
         let info = self.assets.remove(&id)?.info;
         self.references.remove(&info.reference);
-        self.revision = self.revision.saturating_add(1);
+        self.bump_revision();
         Some(info)
     }
 

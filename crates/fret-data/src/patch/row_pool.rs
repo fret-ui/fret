@@ -514,6 +514,7 @@ pub struct VirtualRowPool<K> {
     roots: FxHashMap<NodeId, usize>,
     window_scratch: WindowScratch<K>,
     window_changes: WindowChanges<K>,
+    validations: std::sync::atomic::AtomicUsize,
     flush_plans: Vec<(usize, PreparedPoolSlot)>,
 }
 
@@ -702,6 +703,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             roots: FxHashMap::default(),
             window_scratch: WindowScratch::default(),
             window_changes: WindowChanges::default(),
+            validations: Default::default(),
             flush_plans: Vec::new(),
         }
     }
@@ -1038,6 +1040,25 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         )
     }
 
+    /// Validate new templates in the same staging transaction as their field values.
+    pub fn reconcile_authoritative_checked<'values, E: From<VirtualRowPoolError>>(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        container: NodeId,
+        rows: impl IntoIterator<Item = (K, &'values [UiValue])>,
+        check: impl FnMut(&mut DataStore, RowTemplateCandidate<'_>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.reconcile_checked(
+            tree,
+            store,
+            container,
+            rows.into_iter().map(|(key, values)| (key, None, values)),
+            true,
+            check,
+        )
+    }
+
     fn reconcile_window<'values>(
         &mut self,
         tree: &mut UiTree,
@@ -1046,7 +1067,22 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         rows: impl IntoIterator<Item = (K, Option<&'values str>, &'values [UiValue])>,
         authoritative: bool,
     ) -> Result<(), VirtualRowPoolError> {
-        let mut store = store.begin_publication().map_err(BlueprintError::from)?;
+        self.reconcile_checked(tree, store, container, rows, authoritative, |_, _| Ok(()))
+    }
+
+    fn reconcile_checked<'values, E: From<VirtualRowPoolError>>(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        container: NodeId,
+        rows: impl IntoIterator<Item = (K, Option<&'values str>, &'values [UiValue])>,
+        authoritative: bool,
+        mut check: impl FnMut(&mut DataStore, RowTemplateCandidate<'_>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mut store = store
+            .begin_publication()
+            .map_err(BlueprintError::from)
+            .map_err(VirtualRowPoolError::from)?;
         let mut scratch = std::mem::take(&mut self.window_scratch);
         let mut changes = std::mem::take(&mut self.window_changes);
         let staged = self.stage_window(
@@ -1073,9 +1109,17 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             Err(error) => {
                 self.recycle_window_changes(changes);
                 store.reject_publication(tree);
-                return Err(error);
+                return Err(error.into());
             }
         };
+        let admission = prepared
+            .new_templates()
+            .try_for_each(|candidate| check(&mut store, candidate));
+        if let Err(error) = admission {
+            self.recycle_window_changes(prepared.changes);
+            store.reject_publication(tree);
+            return Err(error);
+        }
         store.start_projection(prepared.closing_layers());
         let published = self
             .validate_window(tree, &store, &prepared)
@@ -1086,7 +1130,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         self.recycle_window_changes(prepared.changes);
         if let Err(error) = published {
             store.reject_publication(tree);
-            return Err(error);
+            return Err(error.into());
         }
         store.commit_publication_inputs();
         store.settle_focus_requests(tree, Some(tree.interaction_root(container)));
@@ -1990,20 +2034,38 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         store: &DataStore,
         owner: Owner,
     ) -> Result<(), VirtualRowPoolError> {
+        self.check_slots(tree, store, owner, 0..self.slots.len())
+    }
+
+    /// Cumulative slot inspections, including rejected attempts.
+    pub fn slot_validations(&self) -> usize {
+        self.validations.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn check_slots(
+        &self,
+        tree: &UiTree,
+        store: &DataStore,
+        owner: Owner,
+        indices: std::ops::Range<usize>,
+    ) -> Result<(), VirtualRowPoolError> {
         if owner.tree != tree.id()
             || owner.store != store.id()
             || self.owner.is_some_and(|current| current != owner)
         {
             return Err(VirtualRowPoolError::ForeignOwner);
         }
-        if tree.kind(owner.container).is_none()
-            || (0..self.slots.len())
-                .any(|index| !self.slot_is_attached(tree, self.token(index), owner.container))
-        {
+        if tree.kind(owner.container).is_none() {
             return Err(VirtualRowPoolError::Detached);
         }
-        for slot in &self.slots {
-            slot.mount
+        for index in indices {
+            self.validations
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if !self.slot_is_attached(tree, self.token(index), owner.container) {
+                return Err(VirtualRowPoolError::Detached);
+            }
+            self.slots[index]
+                .mount
                 .ensure_mounted(store)
                 .map_err(BlueprintError::from)?;
         }
@@ -2035,7 +2097,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         tree: &mut UiTree,
         store: &mut DataStore,
     ) -> Result<(), VirtualRowPoolError> {
-        self.flush_slots(tree, store, 0..self.slots.len())
+        self.flush_slots(tree, store, 0..self.slots.len(), None)
     }
 
     /// Publishes only the specified live row. Other pending rows stay pending.
@@ -2046,7 +2108,29 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         key: &K,
     ) -> Result<(), VirtualRowPoolError> {
         let index = *self.live.get(key).ok_or(VirtualRowPoolError::Detached)?;
-        self.flush_slots(tree, store, index..index + 1)
+        self.flush_slots(tree, store, index..index + 1, None)
+    }
+
+    /// Stage a field and its projection together so a failed admission also rejects the write.
+    pub fn publish_row_field(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        key: &K,
+        field: usize,
+        value: UiValue,
+    ) -> Result<(), VirtualRowPoolError> {
+        let index = *self.live.get(key).ok_or(VirtualRowPoolError::Detached)?;
+        let slot = &self.slots[index];
+        let path = *slot
+            .fields
+            .get(field)
+            .ok_or(VirtualRowPoolError::ValueCount(slot.fields.len()))?;
+        let name = &self.templates[slot.template].fields[field];
+        if !slot.mount.accepts_pool_field(store, path, name, &value) {
+            return Err(VirtualRowPoolError::InvalidValue(name.clone()));
+        }
+        self.flush_slots(tree, store, index..index + 1, Some((path, value)))
     }
 
     fn flush_slots(
@@ -2054,25 +2138,55 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         tree: &mut UiTree,
         store: &mut DataStore,
         indices: std::ops::Range<usize>,
+        write: Option<(PathId, UiValue)>,
     ) -> Result<(), VirtualRowPoolError> {
         if let Some(owner) = self.owner {
-            self.check_owner(tree, store, owner)?;
+            self.check_slots(tree, store, owner, indices.clone())?;
         }
         if self.live.is_empty() {
             return Ok(());
         }
         let mut store = store.begin_publication().map_err(BlueprintError::from)?;
         self.flush_plans.clear();
+        let writing = write.is_some();
+        if let Some((path, value)) = write
+            && let Err(error) = store.prepare_mount(MountToken::default(), |store| {
+                let _ = store.set(path, value);
+                Ok(())
+            })
+        {
+            store.reject_publication(tree);
+            return Err(BlueprintError::from(error).into());
+        }
         let prepared = indices
             .map(|i| (i, &self.slots[i]))
             .filter(|(_, slot)| slot.current_key.is_some())
             .try_for_each(|(index, slot)| {
-                if !slot.mount.pool_needs_frame_projection(tree, &store) {
+                if !writing && !slot.mount.pool_needs_frame_projection(tree, &store) {
                     return Ok(());
                 }
-                let plan =
-                    slot.mount
-                        .prepare_pool_update(tree, &mut store, PoolSlotUpdate::Refresh)?;
+                let mut plan = slot.mount.prepare_pool_update(
+                    tree,
+                    &mut store,
+                    if writing {
+                        PoolSlotUpdate::FieldsChanged
+                    } else {
+                        PoolSlotUpdate::Refresh
+                    },
+                )?;
+                if writing && let Some(owner) = self.owner {
+                    let (openings, closing) =
+                        plan.parent_overlay_changes(&slot.mount, tree, &store, false);
+                    if openings != 0 || !closing.is_empty() {
+                        store.admit_overlay_growth(
+                            tree,
+                            owner.container,
+                            openings,
+                            std::iter::empty(),
+                            closing,
+                        )?;
+                    }
+                }
                 self.flush_plans.push((index, plan));
                 Ok::<_, VirtualRowPoolError>(())
             })
@@ -2094,6 +2208,9 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                 .flat_map(|(_, plan)| plan.closing_layers())
                 .copied(),
         );
+        if writing {
+            store.release_reserved_overlays(tree);
+        }
         for (index, plan) in plans {
             if let Err(error) = self.slots[index]
                 .mount

@@ -13,6 +13,17 @@ impl Layers {
         tree: &UiTree,
         wrapper: Option<NodeId>,
     ) -> Option<OccupantId> {
+        self.wrapped_focus_owner(tree, wrapper, true)
+    }
+
+    // Toolbars retain all tab stops. The tooltip itself may only describe a
+    // currently eligible trigger, and roving tests eligibility on each input.
+    pub(in crate::runtime) fn wrapped_focus_owner(
+        &self,
+        tree: &UiTree,
+        wrapper: Option<NodeId>,
+        live_only: bool,
+    ) -> Option<OccupantId> {
         if !self.trigger_wrapper || self.retired || self.content.is_none() {
             return None;
         }
@@ -20,11 +31,11 @@ impl Layers {
         let mut pending: SmallVec<[NodeId; 8]> =
             tree.children(wrapper).iter().rev().copied().collect();
         while let Some(node) = pending.pop() {
-            if tree.layers().is_layer_root(node) || !tree.is_available(node) {
+            if tree.layers().is_layer_root(node) || (live_only && !tree.is_available(node)) {
                 continue;
             }
             if tree.focus_mode(node) != fret_core::FocusMode::None
-                && tree.eligibility(node).is_focus_eligible()
+                && (!live_only || tree.eligibility(node).is_focus_eligible())
             {
                 return tree.occupant_id(node);
             }

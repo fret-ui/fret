@@ -1505,6 +1505,66 @@ button &after(key: "after", w: 70px, h: 44px, a11y_label: "After")
         .filter_map(|&node| ui.tree.text_content(node).map(|text| text.as_str()))
         .collect();
     assert_eq!(words, ["Save", "Ctrl+S"]);
+    key(&mut ui, KeyCode::Escape);
+    ui.pump_until_settled().unwrap();
+    assert_eq!(ui.tree.surface_layers(ui.root()).count(), 0);
+    assert_eq!(ui.tree.focused(), Some(save));
     key(&mut ui, KeyCode::Tab);
     assert_eq!(ui.tree.focused(), Some(keyed(&ui, "after")));
+}
+
+#[test]
+fn tool_strip_roves_the_current_enabled_triggers() {
+    use fret_core::NavDirection;
+    let mut store = DataStore::new();
+    let disabled = store.path("undo_disabled");
+    assert!(store.set(disabled, UiValue::Bool(true)));
+    let mut ui = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+extern readonly undo_disabled: Bool
+action activate(RowKey)"#,
+        r#"
+ToolStrip(tools: [
+    {id: 1u64, label: "Save", icon: null, shortcut: "", checked: null},
+    {id: 2u64, label: "Undo", icon: null, shortcut: "Ctrl+Z", checked: null, disabled: undo_disabled},
+    {id: 3u64, label: "Redo", icon: null, shortcut: null, checked: null},
+]) { on activate(key) => emit activate(key) }
+"#,
+        store,
+    );
+    ui.pump_until_settled().unwrap();
+    let button = |ui: &FretTester, name| {
+        only(
+            ui,
+            Finder::Label(name).and(Finder::Role(SemanticsRole::Button)),
+        )
+    };
+    let save = button(&ui, "Save");
+    key(&mut ui, KeyCode::Tab);
+    assert_eq!(ui.tree.focused(), Some(save));
+    assert!(ui.store.set(disabled, UiValue::Bool(false)));
+    ui.pump_until_settled().unwrap();
+    key(&mut ui, KeyCode::Arrow(NavDirection::Right));
+    assert_eq!(ui.tree.focused(), Some(button(&ui, "Undo")));
+    key(&mut ui, KeyCode::Enter);
+    ui.pump(Duration::ZERO).unwrap();
+    let actions = ui.take_output().actions;
+    assert!(
+        matches!(
+            actions.as_slice(),
+            [UiAction::Trigger {
+                payload: Some(UiValue::U64(2)),
+                ..
+            }]
+        ),
+        "{actions:?}"
+    );
+    key(&mut ui, KeyCode::Arrow(NavDirection::Left));
+    assert_eq!(ui.tree.focused(), Some(save));
+    assert!(ui.store.set(disabled, UiValue::Bool(true)));
+    ui.pump_until_settled().unwrap();
+    key(&mut ui, KeyCode::Arrow(NavDirection::Right));
+    assert_eq!(ui.tree.focused(), Some(button(&ui, "Redo")));
 }

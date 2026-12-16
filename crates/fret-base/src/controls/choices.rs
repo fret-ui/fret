@@ -1621,7 +1621,7 @@ impl BaseRuntime {
         // Attached hints decorate an existing tab stop. Rove the same live
         // descendant that the layer controller uses for its focus trigger.
         if let Behavior::Layers(layer) = &nested.behavior
-            && let Some(target) = layer.find_wrapped_trigger(tree, nested.part(TRIGGER))
+            && let Some(target) = layer.wrapped_focus_owner(tree, nested.part(TRIGGER), false)
         {
             return Some(target.node);
         }

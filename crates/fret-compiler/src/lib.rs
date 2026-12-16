@@ -49,9 +49,14 @@ pub fn parse_module_source(
     path: &str,
     source: &str,
 ) -> (fret_syntax::Parse, Vec<CompilerDiagnostic>) {
-    use fret_syntax::DiagnosticCode;
+    diagnose_module(path, fret_syntax::parse(source))
+}
 
-    let parsed = fret_syntax::parse(source);
+fn diagnose_module(
+    path: &str,
+    parsed: fret_syntax::Parse,
+) -> (fret_syntax::Parse, Vec<CompilerDiagnostic>) {
+    use fret_syntax::DiagnosticCode;
     let diags = module_syntax_diagnostics(&parsed)
         .into_iter()
         .map(|diagnostic| {

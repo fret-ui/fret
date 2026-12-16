@@ -834,7 +834,7 @@ impl BaseRuntime {
                 let expand = is_inline_forward(*direction, rtl(input.tree, node));
                 let expanded = current.end > current.index + 1;
                 if expanded != expand
-                    && !entry.children.is_empty()
+                    && entry.kept_children != 0
                     && view.model.query.is_empty()
                     && topology.focusable(&entry.key)
                 {

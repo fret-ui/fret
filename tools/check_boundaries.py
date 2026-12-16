@@ -225,7 +225,7 @@ ALLOWED_EXTERNAL_DEPS = {
     "fret-bindgen": {"syn", "quote", "thiserror"},
     "fret-canvas": set(),
     "fret-cpu": {"rustc-hash", "smallvec", "swash"},
-    "fret-dockspace": {"dockspace", "dockspace_chrome"},
+    "fret-dockspace": {"dockspace", "dockspace_chrome", "serde", "thiserror"},
     "fret-driver": {"pollster", "raw-window-handle", "thiserror", "web-time", "wgpu"},
     "fret-graph": {"jellyflow", "rustc-hash", "smallvec", "smol_str", "thiserror"},
     "fret-lsp": {"dunce", "serde_json", "tempfile", "tokio", "tower-lsp-server"},
@@ -249,7 +249,7 @@ COMPILER_FREE_ROOTS = {
     "Cargo.toml": {"fret-data", "fret-base", "fret-driver", "fret-devtools", "fret-inspector"},
     "kits/Cargo.toml": {
         "fret-fluent", "fret-dockspace", "fret-grid", "fret-table", "fret-datetime", "fret-game",
-        "fret-graph", "fret-timeline",
+        "fret-graph", "fret-timeline", "fret-ui-assets",
     },
     "ffi/fret-ffi/Cargo.toml": {"fret-ffi"},
 }

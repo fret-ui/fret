@@ -39,6 +39,12 @@ pub trait PackageFs {
         self.read_bytes(path).map(std::borrow::Cow::Owned)
     }
 
+    /// Optional shared UTF-8 module snapshot for the syntax tree. On a miss
+    /// the linker reads source_bytes, retaining byte offsets for invalid UTF-8.
+    fn shared_source(&self, _path: &str) -> Option<std::sync::Arc<str>> {
+        None
+    }
+
     /// Borrows manifest, localization and catalog text when possible.
     fn source_text(&self, path: &str) -> Option<std::borrow::Cow<'_, str>> {
         self.read_utf8(path).map(std::borrow::Cow::Owned)

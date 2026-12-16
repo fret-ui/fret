@@ -870,6 +870,11 @@ impl<'a> Linker<'a> {
                 "module path crosses an escaping symlink",
             ));
             None
+        } else if let Some(source) = self.fs.shared_source(&path) {
+            let (parsed, diagnostics) =
+                crate::diagnose_module(&path, fret_syntax::parse_shared(source));
+            self.diagnostics.extend(diagnostics);
+            ast::Module::cast(parsed.root())
         } else if let Some(bytes) = self.fs.source_bytes(&path) {
             match std::str::from_utf8(&bytes) {
                 Ok(source) => {
