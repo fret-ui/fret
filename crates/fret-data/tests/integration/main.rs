@@ -17,6 +17,7 @@ mod native_portal_admission;
 #[cfg(feature = "source")]
 mod native_virtual_audit;
 mod property_projection_parity;
+mod reconciliation_parity;
 mod resource_projection;
 mod retained_structure;
 mod row_pool;

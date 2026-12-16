@@ -1,7 +1,7 @@
 //! Shared staging, admission, and publication order for mounted trees.
 
 use super::super::{BundleError, DataStore, MountedBundle, NodeId, UiTree, tree_error};
-use super::{PreparedReload, ReconcileAdmission, ThemeTopology};
+use super::{PreparedReload, ReconcileAdmission, ReloadPlan, ThemeTopology};
 use smol_str::SmolStr;
 use std::collections::BTreeSet;
 
@@ -87,6 +87,14 @@ impl MountCommitPipeline {
     }
 }
 
+impl ReloadPlan {
+    pub(super) fn retained(&self, current: &MountedBundle, index: usize) -> Option<NodeId> {
+        self.previous[index]
+            .map(|prior| current.nodes[prior].node)
+            .or_else(|| self.reopening.get(&index).map(|exit| exit.node))
+    }
+}
+
 impl PreparedReload {
     pub(crate) fn theme_scope_additions(&self) -> usize {
         self.plan.scope_additions
@@ -150,9 +158,7 @@ impl PreparedReload {
                 |parent| real_ancestors[parent],
             );
             let prior = self.plan.previous[index].map(|prior| &current.nodes[prior]);
-            let live = prior
-                .map(|prior| prior.node)
-                .or_else(|| self.plan.reopening.get(&index).map(|exit| exit.node));
+            let live = self.plan.retained(current, index);
             if let Some(live) = live.filter(|&live| tree.parent(live) != Some(parent)) {
                 topology.parents.insert(live, parent);
             }
@@ -254,9 +260,7 @@ impl PreparedReload {
                     .layer_surface(self.candidate.nodes[index].node)
                     .is_some()
                     && (rebind || {
-                        let prior = self.plan.previous[index]
-                            .map(|prior| current.nodes[prior].node)
-                            .or_else(|| self.plan.reopening.get(&index).map(|exit| exit.node));
+                        let prior = self.plan.retained(current, index);
                         prior.is_none_or(|node| {
                             tree.layer_surface(node).is_none()
                                 || self.plan.removed_openings.contains(&node)
@@ -276,11 +280,7 @@ impl PreparedReload {
         let candidate = &self.candidate;
         let plan = &self.plan;
         let staging = self.staging.tree_mut()?;
-        let retained = |index: usize| {
-            plan.previous[index]
-                .map(|prior| current.nodes[prior].node)
-                .or_else(|| plan.reopening.get(&index).map(|exit| exit.node))
-        };
+        let retained = |index| plan.retained(current, index);
         if candidate.queries.has_subscribers() {
             let mut routes = Vec::with_capacity(candidate.nodes.len());
             for (index, node) in candidate.nodes.iter().enumerate() {
@@ -433,11 +433,7 @@ impl MountedBundle {
             *events = scoped.prepare_events(self, candidate, tree, store)?;
             return Ok(());
         }
-        let retained = |index: usize| {
-            plan.previous[index]
-                .map(|prior| self.nodes[prior].node)
-                .or_else(|| plan.reopening.get(&index).map(|exit| exit.node))
-        };
+        let retained = |index| plan.retained(self, index);
         let parents: Vec<_> = candidate
             .nodes
             .iter()
@@ -457,7 +453,7 @@ impl MountedBundle {
         if plan.replacement {
             candidate.prepare_virtual_reload(staging, tree, store, retained)?;
         }
-        plan.shortcuts = candidate.prepare_shortcuts(staging, store)?;
+        let shortcuts = candidate.prepare_shortcuts(staging, store)?;
         plan.choreography = candidate.admit_choreography(
             self,
             (tree, staging),
@@ -470,6 +466,7 @@ impl MountedBundle {
                     || plan.exit_removals.contains(&node)
             }),
         )?;
+        plan.shortcuts = shortcuts;
         *events = candidate.prepare_events(tree, store)?;
         candidate.sandbox_surface = self.sandbox_surface;
         if candidate.sandbox.is_some() {

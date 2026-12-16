@@ -465,43 +465,21 @@ impl MountedBundle {
                 .map_or(self.root, |index| self.nodes[index].node);
             let node = &mut self.nodes[index];
             let staged = node.node;
-            node.node = tree.spawn(node.defaults.kind.clone(), node.defaults.style.clone());
-            node.host_slot_style = None;
-            tree.append_child(parent, node.node).map_err(tree_error)?;
+            node.node = node.defaults.admit_node(
+                tree,
+                None,
+                &node.defaults.kind,
+                Some(parent),
+                staging.key(staged),
+            )?;
             self.sync_theme_parent(index, tree);
             let node = &mut self.nodes[index];
-            if let Some(key) = staging.key(staged) {
-                tree.node_mut(node.node)
-                    .map_err(tree_error)?
-                    .set_key(key)
-                    .map_err(tree_error)?;
-            }
-            if node.defaults.semantics.is_some() {
-                tree.node_mut(node.node)
-                    .map_err(tree_error)?
-                    .set_semantics(node.defaults.semantics.clone())
-                    .map_err(tree_error)?;
-            }
             if node.theme_scope.is_some() {
-                node.theme_scope = Some(
-                    tree.mount_theme_scope(node.node, super::ThemeContextId(0), [0; 4])
-                        .ok_or(rom::QUOTA)?,
-                );
+                node.theme_scope = Some(super::build::initial_theme_scope(tree, node.node)?);
                 node.themes.clear();
                 node.theme_context = 0;
             }
-            node.visible = false;
-            node.exiting = false;
-            node.transform = false;
-            node.gradient = false;
-            node.material = false;
-            node.text_reveal_mask = 0;
-            node.media_mask = 0;
-            node.authored_pseudo_mask = fret_core::PseudoState::empty();
-            node.authored_semantics_mask = 0;
-            node.authored_display = None;
-            node.projected_text_hash = None;
-            node.motion = None;
+            node.restore_projection(tree, None, None, false, None);
             ids.insert(staged, node.node);
         }
         for instance in &mut self.instances {

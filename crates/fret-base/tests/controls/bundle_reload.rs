@@ -546,3 +546,72 @@ export component Main() { col { if opened ?? false { text &label("visible") } } 
         }
     }
 }
+
+#[test]
+fn cold_and_reloaded_controls_project_the_same_parts_values_and_outputs() {
+    let target = load(STRUCTURE);
+    let empty = FretBundle::compile_single_module(
+        "@fret(1)\nextern readonly rows: List<Int>\nextern draft: String\nexport component Main() {}",
+    ).unwrap();
+    let original = load(ORIGINAL);
+    let sample = |prior: Option<&FretBundle>| {
+        let (mut tree, mut store, mut base) =
+            (UiTree::new(), DataStore::new(), BaseRuntime::default());
+        let paths = [store.path("rows"), store.path("draft")];
+        assert!(store.set(paths[0], vec![UiValue::I64(1), UiValue::I64(2)].into()));
+        assert!(store.set(paths[1], "Title".into()));
+        let options = BundleMountOptions::default()
+            .with_tags(CONTROL_TAGS)
+            .with_extern_paths(&paths);
+        let mut mount = prior
+            .unwrap_or(&target)
+            .mount("Main", &mut tree, &mut store, options)
+            .unwrap();
+        base.attach_bundle(&mut tree, &mut store, &mount).unwrap();
+        if prior.is_some() {
+            base.reload_bundle(&mut tree, &mut store, &mut mount, &target, "Main", options)
+                .unwrap();
+        }
+        let trigger = mount.named_node("trigger").unwrap();
+        [false, true].map(|activate| {
+            if activate {
+                base.handle(
+                    &mut tree,
+                    &mut store,
+                    mount.root(),
+                    ControlInput {
+                        target: trigger,
+                        seat: SeatId::PRIMARY,
+                        event: ControlEvent::Activate,
+                        source: ChangeSource::Keyboard,
+                    },
+                )
+                .unwrap();
+            }
+            base.flush_bundle(&mut tree, &mut store, &mut mount)
+                .unwrap();
+            assert!(mount.named_node("ready").is_some());
+            assert_eq!(mount.named_node("expanded").is_some(), activate);
+            ["toggle", "fresh"].map(|name| {
+                let root = mount.named_node(name).unwrap();
+                let state = base.state(base.control(root).unwrap()).unwrap();
+                assert_eq!(
+                    state.accepted_value(),
+                    &UiValue::Bool(name == "fresh" || activate)
+                );
+                let part = tree.children(root)[0];
+                assert_eq!(mount.part(part), Some("trigger"));
+                (
+                    state.port().mode(),
+                    state.accepted_value().clone(),
+                    state.draft_phase(),
+                    tree.pseudo_state(part),
+                    tree.semantic_node(part),
+                )
+            })
+        })
+    };
+    let cold = sample(None);
+    assert_eq!(cold, sample(Some(&original)));
+    assert_eq!(cold, sample(Some(&empty)));
+}

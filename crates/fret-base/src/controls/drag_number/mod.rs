@@ -2,7 +2,7 @@ mod input;
 
 pub(super) use input::{NumberRuntime, NumberTextOutcome};
 
-use crate::controls::props::{TypedProps, scalar};
+use crate::controls::props::{TypedProps, scalar, value_props};
 use std::sync::Arc;
 
 use fret_core::{
@@ -60,12 +60,8 @@ pub(crate) const SPEC: ControlSpec = ControlSpec {
     ports: &value_ports(VALUE),
     schema_parts: &schema_parts(PARTS),
     properties: &[
-        VALUE
-            .value_and_default_properties()
-            .expect("port declares a default")[0],
-        VALUE
-            .value_and_default_properties()
-            .expect("port declares a default")[1],
+        value_props(VALUE)[0],
+        value_props(VALUE)[1],
         PropSpec::new("min", PropType::Scalar),
         PropSpec::new("max", PropType::Scalar),
         PropSpec::new("minimum", PropType::Scalar),
@@ -398,11 +394,11 @@ impl DragNumber {
 
     pub fn from_props(prop: TypedProps<impl Fn(&str) -> UiValue>) -> Self {
         let wrap_around = prop.bool("wrap-around", false);
-        let [min, max] = prop.numeric_bounds();
-        let min = min.unwrap_or(if wrap_around { 0.0 } else { -f64::MAX });
-        let max = max
-            .unwrap_or(if wrap_around { 360.0 } else { f64::MAX })
-            .max(min);
+        let [min, max] = if wrap_around {
+            prop.numeric_bounds(0.0, 360.0)
+        } else {
+            prop.numeric_bounds(-f64::MAX, f64::MAX)
+        };
         let authored_min = prop.finite_f64("soft-min");
         let authored_max = prop.finite_f64("soft-max");
         let soft_min = authored_min.unwrap_or(min).clamp(min, max);
@@ -415,18 +411,9 @@ impl DragNumber {
             authored_min.unwrap_or(-f64::MAX),
             authored_max.unwrap_or(f64::MAX),
         ]);
-        let step = prop
-            .finite_f64("step")
-            .filter(|&value| value > 0.0)
-            .unwrap_or(1.0);
-        let speed = prop
-            .finite_f64("drag-speed")
-            .filter(|&value| value > 0.0)
-            .unwrap_or(step);
-        let snap_step = prop
-            .finite_f64("snap-step")
-            .filter(|&value| value > 0.0)
-            .unwrap_or(step);
+        let step = prop.positive("step").unwrap_or(1.0);
+        let speed = prop.positive("drag-speed").unwrap_or(step);
+        let snap_step = prop.positive("snap-step").unwrap_or(step);
         Self {
             min,
             max,

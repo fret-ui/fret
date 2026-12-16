@@ -104,12 +104,14 @@ pub(crate) struct BundleReconcile<'a> {
     pub(crate) scopes: Option<super::build::ScopeSelection<'a>>,
 }
 
+type StagedAnchors = std::sync::Mutex<BTreeMap<NodeId, Arc<std::sync::OnceLock<NodeId>>>>;
+
 pub(crate) struct PreparedReload {
     candidate: Box<MountedBundle>,
     staging: scoped::Staging,
     plan: Box<ReloadPlan>,
     events: Option<super::events::PreparedEvents>,
-    anchors: std::sync::Mutex<BTreeMap<NodeId, Arc<std::sync::OnceLock<NodeId>>>>,
+    anchors: StagedAnchors,
 }
 
 #[derive(Default)]
@@ -274,9 +276,7 @@ impl<'a> BundleCandidate<'a> {
             return self.current.is_live_node(staged).then_some(staged);
         };
         let index = self.mount().node_index(staged)?;
-        prepared.plan.previous[index]
-            .map(|prior| self.current.nodes[prior].node)
-            .or_else(|| prepared.plan.reopening.get(&index).map(|exit| exit.node))
+        prepared.plan.retained(self.current, index)
     }
 
     pub(crate) fn staged(self, previous: NodeId) -> Option<NodeId> {
@@ -879,9 +879,7 @@ impl MountedBundle {
             self.prepare_reload(bundle, entry, store, options, tree, reconcile)?;
         let plan = self.plan_reload(&mut candidate, &staging, tree, store, reconcile)?;
         candidate.admit_virtual_extents(staging.tree_mut()?, tree, store, |index| {
-            plan.previous[index]
-                .map(|prior| self.nodes[prior].node)
-                .or_else(|| plan.reopening.get(&index).map(|exit| exit.node))
+            plan.retained(self, index)
         })?;
         Ok(Box::new(PreparedReload {
             candidate,
@@ -1078,11 +1076,14 @@ impl MountedBundle {
                 prior_ids.push((id, layer.id));
             }
         }
-        candidate.refresh(staged, store)?;
-        candidate.install_layout_scopes(staged, store, Some(self))?;
-        // The staged topology must admit every query scope before the live tree is edited.
+        // mount_candidate already projected the template. Only restored windows
+        // and re-admitted Mods can have changed that projection since expansion.
+        if !candidate.virtual_windows.is_empty() || !prior_ids.is_empty() {
+            candidate.refresh(staged, store)?;
+            candidate.link_choreography(staged, store)?;
+            candidate.install_layout_scopes(staged, store, Some(self))?;
+        }
         candidate.install_queries(staged, store)?;
-        candidate.link_choreography(staged, store)?;
         if reconcile.input_seats.is_none() {
             for (role, seat) in &candidate.input_roles {
                 let generation = self

@@ -1,3 +1,4 @@
+use crate::controls::props::OPEN;
 mod context_menu;
 mod dismissal;
 mod hover;
@@ -8,7 +9,7 @@ mod projection;
 mod radial_menu;
 mod radio;
 
-use crate::controls::props::TypedProps;
+use crate::controls::props::{TypedProps, value_props};
 use std::{sync::Arc, time::Duration};
 
 use fret_core::{
@@ -194,13 +195,6 @@ impl BaseRuntime {
     }
 }
 
-const OPEN: ControlPortSpec = ControlPortSpec {
-    phase: fret_data::schema::PortPhase::Presence,
-    name: "open",
-    default_prop: Some("default-open"),
-    request_action: Some("open_change"),
-    kind: PortKind::Bool,
-};
 const CHECKED: ControlPortSpec = ControlPortSpec::value(PortKind::Bool);
 const RADIAL_VALUE: ControlPortSpec = ControlPortSpec::value(PortKind::String);
 const ENTRY: PartId = PartId("entry");
@@ -224,10 +218,8 @@ const CLOSE_ON_SELECT: PropSpec = PropSpec::new("close-on-select", PropType::Boo
 const ARG: PropSpec = PropSpec::new("arg", PropType::Any);
 const MENU_GROUP: PropSpec = PropSpec::new("menu-group", PropType::Text);
 const MENU_PROPERTIES: [PropSpec; 5] = [
-    OPEN.value_and_default_properties()
-        .expect("port declares a default")[0],
-    OPEN.value_and_default_properties()
-        .expect("port declares a default")[1],
+    value_props(OPEN)[0],
+    value_props(OPEN)[1],
     MENU_GROUP,
     CLOSE_ON_SELECT,
     ARG,
@@ -276,10 +268,8 @@ pub(crate) const CONTEXT_MENU: ControlSpec = ControlSpec {
     kind: ControlKind::ContextMenu,
     focus_owner: Some(ITEM),
     properties: &[
-        OPEN.value_and_default_properties()
-            .expect("port declares a default")[0],
-        OPEN.value_and_default_properties()
-            .expect("port declares a default")[1],
+        value_props(OPEN)[0],
+        value_props(OPEN)[1],
         MENU_GROUP,
         CLOSE_ON_SELECT,
         ARG,
@@ -333,12 +323,8 @@ pub(crate) const MENU_ITEM_CHECKBOX: ControlSpec = ControlSpec {
     parts: &CHECK_PARTS,
     schema_parts: &schema_parts(CHECK_PARTS),
     properties: &[
-        CHECKED
-            .value_and_default_properties()
-            .expect("port declares a default")[0],
-        CHECKED
-            .value_and_default_properties()
-            .expect("port declares a default")[1],
+        value_props(CHECKED)[0],
+        value_props(CHECKED)[1],
         CLOSE_ON_SELECT,
     ],
     projections: &[
@@ -357,12 +343,8 @@ pub(crate) const MENU_ITEM_RADIO: ControlSpec = ControlSpec {
     kind: ControlKind::MenuItemRadio,
     ports: &value_ports(CHECKED),
     properties: &[
-        CHECKED
-            .value_and_default_properties()
-            .expect("port declares a default")[0],
-        CHECKED
-            .value_and_default_properties()
-            .expect("port declares a default")[1],
+        value_props(CHECKED)[0],
+        value_props(CHECKED)[1],
         PropSpec::new("group", PropType::Text),
         PropSpec::new("host-owned-group", PropType::Bool),
         CLOSE_ON_SELECT,
@@ -402,12 +384,8 @@ pub(crate) const RADIAL_MENU: ControlSpec = ControlSpec {
         ..crate::spec::TagMetadata::EMPTY
     },
     properties: &[
-        RADIAL_VALUE
-            .value_and_default_properties()
-            .expect("port declares a default")[0],
-        RADIAL_VALUE
-            .value_and_default_properties()
-            .expect("port declares a default")[1],
+        value_props(RADIAL_VALUE)[0],
+        value_props(RADIAL_VALUE)[1],
         PropSpec::new("cue-asset", PropType::Asset),
         PropSpec::new("cue-haptic", PropType::Text),
         PropSpec::new("deadzone", PropType::Scalar),
@@ -522,24 +500,12 @@ impl Menus {
             .unwrap_or_default();
         self.host_owned_group =
             self.kind == ControlKind::MenuItemRadio && prop.bool("host-owned-group", false);
-        self.deadzone = prop
-            .length_px_or_scalar("deadzone")
-            .unwrap_or(12.0)
-            .clamp(0.0, f64::from(f32::MAX)) as f32;
+        self.deadzone = prop.clamped_pixels("deadzone", 12.0, 0.0);
         if self.kind == ControlKind::RadialMenu {
-            self.confirm_radius = prop.bool("drag-through", false).then(|| {
-                prop.length_px_or_scalar("confirm-radius")
-                    .unwrap_or(48.0)
-                    .clamp(f64::from(self.deadzone), f64::from(f32::MAX)) as f32
-            });
-            // Typed angles are published as radians. Integer start angles use degrees.
-            let radians = match prop.raw("start-angle") {
-                UiValue::I64(degrees) => (degrees.rem_euclid(360) as f64).to_radians(),
-                UiValue::U64(degrees) => ((degrees % 360) as f64).to_radians(),
-                UiValue::F64(radians) if radians.is_finite() => radians,
-                _ => 0.0,
-            };
-            self.start_angle = radians.rem_euclid(std::f64::consts::TAU) as f32;
+            self.confirm_radius = prop
+                .bool("drag-through", false)
+                .then(|| prop.clamped_pixels("confirm-radius", 48.0, self.deadzone));
+            self.start_angle = prop.angle("start-angle");
         }
     }
 

@@ -1,4 +1,4 @@
-use crate::controls::props::TypedProps;
+use crate::controls::props::{TypedProps, value_props};
 use std::{cmp::Ordering, time::Duration};
 
 use fret_core::{
@@ -112,12 +112,8 @@ pub(crate) const SLIDER: ControlSpec = ControlSpec {
     metadata: crate::spec::TagMetadata::RESETTABLE,
     schema_parts: &schema_parts(SLIDER_PARTS),
     properties: &[
-        SLIDER_VALUE
-            .value_and_default_properties()
-            .expect("port declares a default")[0],
-        SLIDER_VALUE
-            .value_and_default_properties()
-            .expect("port declares a default")[1],
+        value_props(SLIDER_VALUE)[0],
+        value_props(SLIDER_VALUE)[1],
         PropSpec::new("min", PropType::Scalar),
         PropSpec::new("max", PropType::Scalar),
         PropSpec::new("minimum", PropType::Scalar),
@@ -156,12 +152,8 @@ pub(crate) const SPLIT_PANE: ControlSpec = ControlSpec {
     metadata: crate::spec::TagMetadata::EMPTY,
     schema_parts: &schema_parts(SPLIT_PARTS),
     properties: &[
-        NUMBER_VALUE
-            .value_and_default_properties()
-            .expect("port declares a default")[0],
-        NUMBER_VALUE
-            .value_and_default_properties()
-            .expect("port declares a default")[1],
+        value_props(NUMBER_VALUE)[0],
+        value_props(NUMBER_VALUE)[1],
         ORIENTATION,
         STEP,
         PropSpec::new("min-first", PropType::Scalar),
@@ -199,12 +191,8 @@ pub(crate) const SCROLL_BAR: ControlSpec = ControlSpec {
     metadata: crate::spec::TagMetadata::EMPTY,
     schema_parts: &schema_parts(SCROLL_PARTS),
     properties: &[
-        NUMBER_VALUE
-            .value_and_default_properties()
-            .expect("port declares a default")[0],
-        NUMBER_VALUE
-            .value_and_default_properties()
-            .expect("port declares a default")[1],
+        value_props(NUMBER_VALUE)[0],
+        value_props(NUMBER_VALUE)[1],
         ORIENTATION,
         STEP,
         MIN_THUMB,
@@ -403,11 +391,12 @@ impl Slider {
     fn values(&self, value: &UiValue) -> Values {
         let count = self.thumbs.len().max(1);
         let mut values = Values::new();
-        if let Some(list) = value.as_list() {
-            values.extend(list.iter().take(count).filter_map(scalar));
-        } else if let Some(value) = scalar(value) {
-            values.push(value);
-        }
+        values.extend(
+            crate::controls::props::list_or_single(value)
+                .iter()
+                .take(count)
+                .filter_map(scalar),
+        );
         if values.len() != count {
             values.clear();
             let span = count.saturating_sub(1).max(1) as f64;
@@ -1040,7 +1029,7 @@ impl Range {
     }
 
     pub fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
-        let step = prop.finite_f64("step").filter(|value| *value > 0.0);
+        let step = prop.positive("step");
         self.min_thumb = prop
             .length_px_or_scalar("min-thumb-length")
             .unwrap_or_default()
@@ -1062,18 +1051,16 @@ impl Range {
                     .visibility = visibility;
             }
         }
-        self.axis = match prop.smol_str("orientation").as_deref() {
-            Some("vertical") => Orientation::Vertical,
-            Some("horizontal") => Orientation::Horizontal,
-            _ if matches!(self.model, Model::Bar(_) | Model::Area(_)) => Orientation::Vertical,
-            _ => Orientation::Horizontal,
+        let default_axis = if matches!(self.model, Model::Bar(_) | Model::Area(_)) {
+            Orientation::Vertical
+        } else {
+            Orientation::Horizontal
         };
+        self.axis = prop.orientation("orientation", default_axis);
         self.step = match &mut self.model {
             Model::Slider(slider) => {
                 let previous = (slider.domain, slider.gap_steps, slider.collision);
-                let [min, max] = prop.numeric_bounds();
-                let min = min.unwrap_or(0.0);
-                let max = max.unwrap_or(100.0).max(min);
+                let [min, max] = prop.numeric_bounds(0.0, 100.0);
                 let max = if (max - min).is_finite() { max } else { min };
                 let step = step.unwrap_or_else(|| {
                     if max > min {
@@ -1085,14 +1072,9 @@ impl Range {
                 slider.domain = Domain { min, max, step };
                 slider.decimal_scale = slider.domain.decimal_scale();
                 slider.large_step = prop
-                    .finite_f64("large-step")
-                    .filter(|step| *step > 0.0)
+                    .positive("large-step")
                     .unwrap_or_else(|| (step * 10.0).min(f64::MAX));
-                slider.gap_steps = prop
-                    .finite_f64("min-steps-between-values")
-                    .unwrap_or_default()
-                    .max(0.0)
-                    .floor();
+                slider.gap_steps = prop.f64("min-steps-between-values", 0.0).max(0.0).floor();
                 slider.collision = match prop.smol_str("collision").as_deref() {
                     Some("push") => Collision::Push,
                     Some("swap") => Collision::Swap,
@@ -1113,20 +1095,13 @@ impl Range {
                 for (maximum, minimum) in split.maximum.iter_mut().zip(split.minimum) {
                     *maximum = maximum.map(|value| value.max(minimum));
                 }
-                split.reset = prop
-                    .finite_f64("reset-ratio")
-                    .unwrap_or(0.5)
-                    .clamp(0.0, 1.0);
+                split.reset = prop.f64("reset-ratio", 0.5).clamp(0.0, 1.0);
                 step.unwrap_or(0.05)
             }
             Model::Bar(bar) => {
                 let scroll = &mut bar.virtual_metrics;
-                scroll.page = prop
-                    .finite_f64("viewport-size")
-                    .unwrap_or_default()
-                    .max(0.0);
-                scroll.limit =
-                    (prop.finite_f64("content-size").unwrap_or_default() - scroll.page).max(0.0);
+                scroll.page = prop.f64("viewport-size", 0.0).max(0.0);
+                scroll.limit = (prop.f64("content-size", 0.0) - scroll.page).max(0.0);
                 step.unwrap_or(40.0)
             }
             Model::Area(_) => step.unwrap_or(40.0),
@@ -1146,12 +1121,8 @@ impl Range {
         match &self.model {
             Model::Slider(slider) => {
                 let count = slider.thumbs.len().max(1);
-                value.as_list().map_or_else(
-                    || count == 1 && scalar(value).is_some(),
-                    |values| {
-                        values.len() == count && values.iter().all(|value| scalar(value).is_some())
-                    },
-                )
+                let values = crate::controls::props::list_or_single(value);
+                values.len() == count && values.iter().all(|value| scalar(value).is_some())
             }
             Model::Split(_) | Model::Bar(_) => scalar(value).is_some(),
             Model::Area(_) => *value == UiValue::Null,

@@ -2,6 +2,7 @@ pub(crate) use crate::runtime::carousel;
 pub(crate) use crate::runtime::input_capture;
 pub(crate) use crate::runtime::slot_transfer;
 pub(crate) use crate::runtime::typewriter;
+pub(crate) mod controlled;
 pub(crate) mod pointer_lease;
 pub(crate) mod props;
 pub(crate) mod tabs;
@@ -22,10 +23,6 @@ use crate::{
 };
 
 impl ControlState {
-    pub(crate) fn can_write(&self, store: &DataStore) -> bool {
-        self.writer_authority(store) != WriterAuthority::ReadOnly
-    }
-
     pub(crate) fn writer_authority(&self, store: &DataStore) -> WriterAuthority {
         self.live_writer(store)
     }

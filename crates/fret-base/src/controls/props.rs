@@ -5,6 +5,19 @@ use fret_data::UiValue;
 use fret_render::Color;
 use smol_str::SmolStr;
 
+pub(crate) const OPEN: crate::ControlPortSpec = crate::ControlPortSpec {
+    phase: fret_data::schema::PortPhase::Presence,
+    name: "open",
+    default_prop: Some("default-open"),
+    request_action: Some("open_change"),
+    kind: crate::PortKind::Bool,
+};
+
+pub(crate) const fn value_props(port: crate::ControlPortSpec) -> [fret_data::schema::PropSpec; 2] {
+    port.value_and_default_properties()
+        .expect("port declares a default")
+}
+
 /// Reads evaluated controller props using the same conversions across control families.
 pub(crate) struct TypedProps<F>(F);
 
@@ -27,6 +40,18 @@ impl<F: Fn(&str) -> UiValue> TypedProps<F> {
 
     pub(crate) fn i64(&self, name: &str) -> Option<i64> {
         self.raw(name).as_i64()
+    }
+
+    pub(crate) fn u64(&self, name: &str) -> Option<u64> {
+        match self.raw(name) {
+            UiValue::U64(value) => Some(value),
+            UiValue::I64(value) => value.try_into().ok(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn positive(&self, name: &str) -> Option<f64> {
+        self.finite_f64(name).filter(|value| *value > 0.0)
     }
 
     pub(crate) fn finite_f64(&self, name: &str) -> Option<f64> {
@@ -68,6 +93,12 @@ impl<F: Fn(&str) -> UiValue> TypedProps<F> {
         self.length_px_or_scalar(name).and_then(narrow_f32)
     }
 
+    pub(crate) fn clamped_pixels(&self, name: &str, default: f64, min: f32) -> f32 {
+        self.length_px_or_scalar(name)
+            .unwrap_or(default)
+            .clamp(f64::from(min), f64::from(f32::MAX)) as f32
+    }
+
     pub(crate) fn nonnegative_pixels(&self, name: &str, default: f32) -> f32 {
         self.length_px_or_scalar(name)
             .filter(|value| !value.is_sign_negative())
@@ -81,6 +112,21 @@ impl<F: Fn(&str) -> UiValue> TypedProps<F> {
 
     pub(crate) fn smol_str(&self, name: &str) -> Option<SmolStr> {
         self.raw(name).as_str().map(SmolStr::new)
+    }
+
+    pub(crate) fn nonempty(&self, name: &str) -> Option<SmolStr> {
+        self.smol_str(name).filter(|text| !text.is_empty())
+    }
+
+    pub(crate) fn angle(&self, name: &str) -> f32 {
+        // Typed angles are radians. Integer literals represent degrees.
+        let radians = match self.raw(name) {
+            UiValue::I64(degrees) => (degrees.rem_euclid(360) as f64).to_radians(),
+            UiValue::U64(degrees) => ((degrees % 360) as f64).to_radians(),
+            UiValue::F64(radians) if radians.is_finite() => radians,
+            _ => 0.0,
+        };
+        radians.rem_euclid(std::f64::consts::TAU) as f32
     }
 
     pub(crate) fn vec2(&self, name: &str) -> Option<[f32; 2]> {
@@ -107,12 +153,20 @@ impl<F: Fn(&str) -> UiValue> TypedProps<F> {
     }
 
     // The v1 compiler can publish min and max as lengths.
-    pub(crate) fn numeric_bounds(&self) -> [Option<f64>; 2] {
-        [("minimum", "min"), ("maximum", "max")].map(|(name, fallback)| {
+    pub(crate) fn numeric_bounds(&self, lower: f64, upper: f64) -> [f64; 2] {
+        let [min, max] = [("minimum", "min"), ("maximum", "max")].map(|(name, fallback)| {
             self.length_px_or_scalar(name)
                 .or_else(|| self.length_px_or_scalar(fallback))
-        })
+        });
+        let min = min.unwrap_or(lower);
+        [min, max.unwrap_or(upper).max(min)]
     }
+}
+
+pub(crate) fn list_or_single(value: &UiValue) -> &[UiValue] {
+    value
+        .as_list()
+        .unwrap_or_else(|| std::slice::from_ref(value))
 }
 
 pub(crate) fn scalar(value: &UiValue) -> Option<f64> {

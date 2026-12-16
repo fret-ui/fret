@@ -273,6 +273,19 @@ impl MountedBundle {
         store: &DataStore,
         closing: &mut SmallVec<[NodeId; 4]>,
     ) {
+        self.collect_layer_closes(tree, store, closing, |owner, property| {
+            self.projected_property(tree, store, self.nodes[owner].node, property)
+                == Some(crate::UiValue::Bool(false))
+        });
+    }
+
+    pub(super) fn collect_layer_closes(
+        &self,
+        tree: &UiTree,
+        store: &DataStore,
+        closing: &mut SmallVec<[NodeId; 4]>,
+        closes: impl Fn(usize, &'static str) -> bool,
+    ) {
         for layer in tree.layers().paint_order() {
             let root = layer.root;
             if tree.layer_open_generation(root).is_none() || !tree.can_retain_exit(root) {
@@ -289,8 +302,7 @@ impl MountedBundle {
             };
             let node = self.nodes[owner].node;
             if self.active_property(store, node, property) == Some(&crate::UiValue::Bool(true))
-                && self.projected_property(tree, store, node, property)
-                    == Some(crate::UiValue::Bool(false))
+                && closes(owner, property)
             {
                 closing.push(root);
             }

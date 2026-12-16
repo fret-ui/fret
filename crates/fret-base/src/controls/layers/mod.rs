@@ -1,3 +1,4 @@
+use crate::controls::props::OPEN;
 mod dismissal;
 mod hover;
 mod input;
@@ -5,7 +6,7 @@ mod presentation;
 mod projection;
 mod swipe;
 
-use crate::controls::props::TypedProps;
+use crate::controls::props::{TypedProps, value_props};
 use std::time::Duration;
 
 use fret_core::{
@@ -25,7 +26,7 @@ use smol_str::SmolStr;
 use super::{BaseRuntime, RoutedInput, within};
 use crate::{
     ControlId, ControlKind, ControlPartSpec, ControlPortSpec, ControlSpec, ControlState,
-    DismissReason, EditOrigin, PartCardinality as Count, PartId, PortKind,
+    DismissReason, EditOrigin, PartCardinality as Count, PartId,
     controls::{Behavior, props::scalar},
     pending_intent::PendingIntentSlot,
     registry::{CONTENT, HANDLE, TRIGGER, action_port, project, schema_parts, value_ports},
@@ -43,13 +44,6 @@ pub(super) use swipe::{Swipe, SwipeDirection, cancel_swipe, route_swipe};
 const SAFE_ACTION: PartId = PartId("safe_action");
 const CLOSE: PartId = PartId("close");
 const AUTHORED_CLOSE: PartId = PartId("authored_close");
-const OPEN: ControlPortSpec = ControlPortSpec {
-    phase: fret_data::schema::PortPhase::Presence,
-    name: "open",
-    kind: PortKind::Bool,
-    default_prop: Some("default-open"),
-    request_action: Some("open_change"),
-};
 const OPEN_VALUE_PORTS: [ControlPortSpec; 2] = value_ports(OPEN);
 const OPEN_PORTS: &[ControlPortSpec] = &[
     OPEN_VALUE_PORTS[0],
@@ -69,10 +63,8 @@ const ATTRS: &[&str] = &[
     "data-instant",
 ];
 const PROPERTIES: &[PropSpec] = &[
-    OPEN.value_and_default_properties()
-        .expect("port declares a default")[0],
-    OPEN.value_and_default_properties()
-        .expect("port declares a default")[1],
+    value_props(OPEN)[0],
+    value_props(OPEN)[1],
     PropSpec::new("side", PropType::Enum(&["top", "right", "bottom", "left"])),
     PropSpec::new("align", PropType::Enum(&["start", "center", "end"])),
     PropSpec::new("placement-gap", PropType::Scalar),
