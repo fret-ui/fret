@@ -787,6 +787,11 @@ impl<A: HostApp> Driver<A> {
         self.check_popup_lifetimes = true;
         self.capture_popup_blurs(id, focused);
         if !focused {
+            if id == HostWindowId::PRIMARY
+                && let Some(dock) = self.session.dock.as_mut()
+            {
+                dock.resize_keys.clear();
+            }
             self.popup_outside_presses.cancel_window(id);
             self.cancel_dock_pointer(event_loop, id);
             self.leave_drag_window(event_loop, id);
@@ -871,6 +876,16 @@ impl<A: HostApp> Driver<A> {
         id: HostWindowId,
         ime: Ime,
     ) {
+        if id == HostWindowId::PRIMARY
+            && !matches!(ime, Ime::Disabled)
+            && self
+                .session
+                .dock
+                .as_ref()
+                .is_some_and(|dock| dock.input.focused_splitter().is_some())
+        {
+            return;
+        }
         if let Ime::DeleteSurrounding {
             before_bytes,
             after_bytes,
@@ -937,9 +952,24 @@ impl<A: HostApp> Driver<A> {
         if native_ime_process_key(key.key) {
             return;
         }
+        if source == HostWindowId::PRIMARY
+            && self
+                .session
+                .dock
+                .as_ref()
+                .is_some_and(|dock| dock.input.focused_splitter().is_some())
+            && self.session.modal_blocks_dock_chrome()
+        {
+            self.cancel_dock_pointer(event_loop, source);
+        }
         if self.session.modal_blocks_target(source, None) {
             key.dispatch(|event| {
                 if matches!(event, InputEvent::KeyUp { .. }) {
+                    if source == HostWindowId::PRIMARY
+                        && self.handle_dock_popup_key(event_loop, &event)
+                    {
+                        return InputResponse::default().with(|response| response.consumed = true);
+                    }
                     return self.dispatch(event_loop, source, event);
                 }
                 InputResponse::default().with(|response| response.consumed = true)
@@ -997,7 +1027,14 @@ impl<A: HostApp> Driver<A> {
             {
                 return consumed.with(|response| response.ime_owned = true);
             }
-            if escape_pressed && self.cancel_dock_pointer(event_loop, id) {
+            if escape_pressed
+                && self
+                    .session
+                    .dock
+                    .as_ref()
+                    .is_none_or(|dock| dock.input.focused_splitter().is_none())
+                && self.cancel_dock_pointer(event_loop, id)
+            {
                 if let Some(window) = self.session.windows.get_mut(&id) {
                     window.dock_escape = true;
                 }

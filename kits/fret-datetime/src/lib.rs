@@ -15,6 +15,7 @@ pub mod time_picker;
 
 mod calendar_data;
 mod edit;
+mod locale;
 
 pub use calendar::{
     CalendarCell, CalendarKeyAction, CalendarOptions, CalendarPeriod, CalendarSelection,

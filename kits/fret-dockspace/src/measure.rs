@@ -1,6 +1,6 @@
 //! Stable title nodes shared by tab measurement and glyph extraction, plus default pane metrics.
 
-use std::collections::HashMap;
+use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 use dockspace::{ItemId, LayoutMetrics, LogicalSize, PaneSizing, TabKey, TabMemberInfo};
 use fret_core::{
@@ -30,6 +30,118 @@ impl LayoutMetrics for StaticMetrics {
     }
 }
 
+/// Item constraints for one solved frame. Unlisted items use the fallback.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PaneMetrics {
+    fallback: PaneSizing,
+    overrides: Arc<Overrides>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Overrides {
+    panes: HashMap<ItemId, PaneSizing>,
+    chrome: HashMap<dockspace::ContainerChromeQuery, dockspace::ChromeInsets>,
+    titles: HashMap<dockspace::FloatingId, f64>,
+}
+
+impl PaneMetrics {
+    pub fn new(fallback: PaneSizing) -> Self {
+        Self {
+            fallback,
+            ..Self::default()
+        }
+    }
+
+    /// Only mutations detach a shared, already presented snapshot.
+    pub fn set(&mut self, item: ItemId, sizing: PaneSizing) {
+        if self.pane_sizing(item) == sizing {
+            return;
+        }
+        let panes = &mut Arc::make_mut(&mut self.overrides).panes;
+        if sizing == self.fallback {
+            panes.remove(&item);
+        } else {
+            panes.insert(item, sizing);
+        }
+    }
+}
+impl LayoutMetrics for PaneMetrics {
+    fn pane_sizing(&self, item: ItemId) -> PaneSizing {
+        self.overrides
+            .panes
+            .get(&item)
+            .copied()
+            .unwrap_or(self.fallback)
+    }
+    fn chrome_insets(
+        &self,
+        q: dockspace::ContainerChromeQuery,
+        c: &dockspace::LayoutConfig,
+    ) -> dockspace::ChromeInsets {
+        self.overrides
+            .chrome
+            .get(&q)
+            .copied()
+            .unwrap_or_else(|| StaticMetrics::default().chrome_insets(q, c))
+    }
+    fn floating_title_height(
+        &self,
+        q: dockspace::FloatingChromeQuery<'_>,
+        c: &dockspace::LayoutConfig,
+    ) -> f64 {
+        self.overrides
+            .titles
+            .get(&q.floating)
+            .copied()
+            .unwrap_or(c.floating_title_height)
+    }
+}
+
+// Observe the actual chrome queries made by the solver, including floating roots.
+pub(crate) struct FrameMetrics<'a> {
+    pub panes: RefCell<&'a mut PaneMetrics>,
+    pub chrome: &'a dyn LayoutMetrics,
+}
+impl LayoutMetrics for FrameMetrics<'_> {
+    fn pane_sizing(&self, item: ItemId) -> PaneSizing {
+        self.panes.borrow().pane_sizing(item)
+    }
+    fn chrome_insets(
+        &self,
+        q: dockspace::ContainerChromeQuery,
+        c: &dockspace::LayoutConfig,
+    ) -> dockspace::ChromeInsets {
+        let value = self.chrome.chrome_insets(q, c);
+        let mut panes = self.panes.borrow_mut();
+        if panes.chrome_insets(q, c) != value {
+            let map = &mut Arc::make_mut(&mut panes.overrides).chrome;
+            if value == StaticMetrics::default().chrome_insets(q, c) {
+                map.remove(&q);
+            } else {
+                map.insert(q, value);
+            }
+        }
+        value
+    }
+    fn floating_title_height(
+        &self,
+        q: dockspace::FloatingChromeQuery<'_>,
+        c: &dockspace::LayoutConfig,
+    ) -> f64 {
+        let value = self.chrome.floating_title_height(q, c);
+        let mut panes = self.panes.borrow_mut();
+        if panes.floating_title_height(q, c) != value {
+            let map = &mut Arc::make_mut(&mut panes.overrides).titles;
+            if value == c.floating_title_height {
+                map.remove(&q.floating);
+            } else {
+                map.insert(q.floating, value);
+            }
+        }
+        value
+    }
+}
+
 /// Retain one registry for a dockspace layout across frames, including hidden tabs.
 /// A private tree keeps title cache keys separate from application nodes.
 #[derive(Debug, Default)]
@@ -42,6 +154,11 @@ pub struct TabTextNodes {
 impl TabTextNodes {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Compare without allocating a new title on a warm frame.
+    pub fn has_title(&self, item: ItemId, title: &str) -> bool {
+        self.titles.get(&item).is_some_and(|old| old == title)
     }
 
     /// Registers or updates the text of an application tab. Missing item titles are empty.

@@ -34,7 +34,8 @@ pub(crate) fn range(source: &Source, span: ByteSpan) -> Option<Range> {
 pub(crate) fn apply_changes(
     source: &Source,
     changes: impl IntoIterator<Item = TextDocumentContentChangeEvent>,
-) -> Option<Source> {
+) -> Option<(Source, Vec<Edit>)> {
+    let mut edits = Vec::new();
     let mut candidate = source.clone();
     for change in changes {
         candidate = if let Some(selection) = change.range {
@@ -47,21 +48,42 @@ pub(crate) fn apply_changes(
             }) {
                 return None;
             }
-            candidate
-                .apply(
-                    candidate.version(),
-                    &[Edit {
-                        start: selection.start,
-                        end: selection.end,
-                        replacement: change.text,
-                    }],
-                )
-                .ok()?
+            let edit = Edit {
+                start: selection.start,
+                end: selection.end,
+                replacement: change.text,
+            };
+            let next = candidate
+                .apply(candidate.version(), std::slice::from_ref(&edit))
+                .ok()?;
+            edits.push(edit);
+            next
         } else {
+            edits.clear();
+            let before = source.text();
+            let after = &change.text;
+            let start = before
+                .chars()
+                .zip(after.chars())
+                .take_while(|(a, b)| a == b)
+                .map(|(c, _)| c.len_utf8())
+                .sum::<usize>();
+            let suffix = before[start..]
+                .chars()
+                .rev()
+                .zip(after[start..].chars().rev())
+                .take_while(|(a, b)| a == b)
+                .map(|(c, _)| c.len_utf8())
+                .sum::<usize>();
+            edits.push(Edit {
+                start,
+                end: before.len() - suffix,
+                replacement: after[start..after.len() - suffix].to_owned(),
+            });
             Source::new(candidate.uri(), change.text)
         };
     }
-    Some(candidate)
+    Some((candidate, edits))
 }
 
 pub(crate) fn document_edit(

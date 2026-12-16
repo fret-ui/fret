@@ -616,7 +616,7 @@ export component Main() {
 }
 
 #[test]
-fn fill_bindings_shadow_outer_values_and_refuse_rename_targets() {
+fn fill_bindings_shadow_outer_values_and_rename_in_lexical_scope() {
     let source = "@fret(1)\ncomponent Grid() { slot cell(row: 0) }\ncomponent Demo() {\n  state row: Int = 1\n  Grid { fill cell(row) { row(opacity: row) } }\n  Grid { fill cell(row: using) { row(opacity: using) } }\n  Grid { fill cell(row: row) { row(opacity: row) } }\n  row(opacity: row)\n}\n";
     let index = DocumentIndex::new("slots.fret", source);
     assert!(index.parse().is_ok(), "{:?}", index.parse().diagnostics());
@@ -650,16 +650,23 @@ fn fill_bindings_shadow_outer_values_and_refuse_rename_targets() {
         .iter()
         .find(|symbol| symbol.kind == SymbolKind::SlotBinding && symbol.name == "using")
         .unwrap();
-    assert!(matches!(
-        plan_rename(
-            &[projection(&index)],
-            index.uri(),
-            index.revision(),
-            alias.span.start,
-            "local"
-        ),
-        Err(RenameError::Unsupported(SymbolKind::SlotBinding))
-    ));
+    let plans = plan_rename(
+        &[projection(&index)],
+        index.uri(),
+        index.revision(),
+        alias.span.start,
+        "local",
+    )
+    .unwrap();
+    let renamed = Source::new(index.uri(), source)
+        .apply(index.revision(), &plans[0].edits)
+        .unwrap();
+    assert_eq!(renamed.text(), source.replace("using", "local"));
+    assert!(
+        DocumentIndex::new(index.uri(), renamed.text())
+            .parse()
+            .is_ok()
+    );
 
     let unresolved = DocumentIndex::new(
         index.uri(),
@@ -984,4 +991,321 @@ fn checks_directive_owners_and_rejects_semantically_invalid_typo_fixes() {
         .collect();
     assert_eq!(typos.len(), 2);
     assert!(typos.iter().all(|item| item.fixes.is_empty()));
+}
+
+#[test]
+fn slot_rename_recompiles_and_preserves_nested_lexical_aliases() {
+    let source = r#"@fret(1)
+component Field() { col { slot editor(label: "Label") } }
+export component Main() {
+    col {
+        Field() { fill editor(label: item) {
+            col {
+                text(item)
+                Field() { fill editor(label: item) { text(item) } }
+            }
+        } }
+    }
+}
+"#;
+    let index = DocumentIndex::new("main.fret", source);
+    for (word, name, count) in [
+        ("editor(label: ", "body", 3),
+        ("label: \"", "caption", 3),
+        ("item)", "outer", 2),
+    ] {
+        let plans = plan_rename(
+            &[projection(&index)],
+            index.uri(),
+            index.revision(),
+            at(&index, word),
+            name,
+        )
+        .unwrap();
+        assert_eq!(plans[0].edits.len(), count);
+        let next = Source::new(index.uri(), source)
+            .apply(index.revision(), &plans[0].edits)
+            .unwrap();
+        assert!(fret_syntax::parse(next.text()).is_ok());
+        fret_data::parse_blueprint(next.text())
+            .unwrap()
+            .compile(&[])
+            .unwrap();
+    }
+}
+
+#[test]
+fn exported_slot_rename_relinks_the_edited_sources_and_rejects_damaged_importers() {
+    use fret_data::asset::{
+        AssetBytes, AssetUri, LoadOutcome, MemoryAssetProvider, load_blueprint,
+    };
+    let leaf = DocumentIndex::new(
+        "leaf.fret",
+        r#"@fret(1)
+export component Field() { col { slot editor(label: "Label") } }
+"#,
+    );
+    let main = DocumentIndex::new(
+        "main.fret",
+        r#"@fret(1)
+import { Field } from "./leaf.fret"
+export component Main() { Field() { fill editor(label: local) { text(local) } } }
+"#,
+    );
+    let imports = BTreeMap::from([("./leaf.fret".to_owned(), leaf.uri().to_owned())]);
+    let docs = [
+        projection(&leaf),
+        Projection {
+            index: &main,
+            imports: imports.clone(),
+        },
+    ];
+    let position = at(&leaf, "editor");
+    assert!(matches!(
+        plan_rename(&docs, leaf.uri(), "old", position, "body"),
+        Err(RenameError::Stale(_))
+    ));
+    let plan = plan_rename(&docs, leaf.uri(), leaf.revision(), position, "body").unwrap();
+    assert_eq!(plan.len(), 2);
+    let mut provider = MemoryAssetProvider::default();
+    for changed in plan {
+        let original = if changed.document == leaf.uri() {
+            &leaf
+        } else {
+            &main
+        };
+        let next = Source::new(original.uri(), original.source())
+            .apply(&changed.revision, &changed.edits)
+            .unwrap();
+        assert_eq!(next.text(), original.source().replace("editor", "body"));
+        assert!(fret_syntax::parse(next.text()).is_ok());
+        provider
+            .insert(
+                original.uri(),
+                AssetBytes::Shared(next.text().as_bytes().into()),
+            )
+            .unwrap();
+    }
+    let LoadOutcome::Ready(blueprint) =
+        load_blueprint(&mut provider, &AssetUri::new(main.uri()).unwrap()).unwrap()
+    else {
+        panic!("missing module")
+    };
+    blueprint.compile(&[]).unwrap();
+    let damaged = DocumentIndex::new(main.uri(), main.source().trim_end_matches(['}', ' ', '\n']));
+    let docs = [
+        projection(&leaf),
+        Projection {
+            index: &damaged,
+            imports,
+        },
+    ];
+    assert!(matches!(
+        plan_rename(&docs, leaf.uri(), leaf.revision(), position, "body"),
+        Err(RenameError::Damaged(_))
+    ));
+}
+
+#[test]
+fn unnamed_slot_payload_is_independent_of_named_slots_and_positional_binders() {
+    let source = r#"@fret(1)
+component Card() {
+    col {
+        slot(label: "Default")
+        slot footer(label: "Footer")
+    }
+}
+export component Main() {
+    col {
+        Card() {
+            fill(label: a) { text(a) }
+            fill footer(label: b) { text(b) }
+        }
+        Card() {
+            fill(label) { text(label) }
+            fill footer(other) { text(other) }
+        }
+    }
+}
+"#;
+    let index = DocumentIndex::new("main.fret", source);
+    let rename = |name| {
+        plan_rename(
+            &[projection(&index)],
+            index.uri(),
+            index.revision(),
+            at(&index, "label: a"),
+            name,
+        )
+    };
+    for key in ["anchor", "handle", "part", "relay"] {
+        assert!(matches!(rename(key), Err(RenameError::InvalidName(_))));
+    }
+    let edits = rename("caption").unwrap();
+    let next = Source::new(index.uri(), source)
+        .apply(index.revision(), &edits[0].edits)
+        .unwrap();
+    assert_eq!(
+        next.text(),
+        source
+            .replace("slot(label:", "slot(caption:")
+            .replace("fill(label:", "fill(caption:")
+    );
+    fret_data::parse_blueprint(next.text())
+        .unwrap()
+        .compile(&[])
+        .unwrap();
+}
+
+#[test]
+fn branch_outlets_and_shadowed_fill_binders_recompile_atomically() {
+    let source = r#"@fret(1)
+component Field(flag: Bool = true) {
+    col {
+        if flag { slot editor(label: "First") } else { slot editor(label: "Second") }
+    }
+}
+export component Main() {
+    Field() { fill editor(label: outer) {
+        col {
+            text(outer)
+            Field() { fill editor(label: inner) { text(inner) } }
+        }
+    } }
+}
+"#;
+    let index = DocumentIndex::new("main.fret", source);
+    for (word, name, count) in [
+        ("editor(label: \"Second", "body", 4),
+        ("label: \"Second", "caption", 4),
+        ("outer)", "inner", 2),
+    ] {
+        let plan = plan_rename(
+            &[projection(&index)],
+            index.uri(),
+            index.revision(),
+            at(&index, word),
+            name,
+        )
+        .unwrap();
+        assert_eq!(plan[0].edits.len(), count);
+        let next = Source::new(index.uri(), source)
+            .apply(index.revision(), &plan[0].edits)
+            .unwrap();
+        fret_data::parse_blueprint(next.text())
+            .unwrap()
+            .compile(&[])
+            .unwrap();
+    }
+    for damaged in [
+        source.replace("label: \"Second", "other: \"Second"),
+        source.replace("text(inner)", "text(outer)"),
+    ] {
+        let index = DocumentIndex::new("main.fret", &damaged);
+        let (word, name) = if damaged.contains("other:") {
+            ("editor(", "body")
+        } else {
+            ("outer)", "inner")
+        };
+        assert!(
+            plan_rename(
+                &[projection(&index)],
+                index.uri(),
+                index.revision(),
+                at(&index, word),
+                name
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn component_rename_checks_unused_module_bindings() {
+    for definition in [
+        "struct Thing { n: Int }",
+        "enum Thing { A, B }",
+        "tokens Thing { n: Int = 1 }",
+        "component Thing() { row() }",
+    ] {
+        let index = DocumentIndex::new(
+            "leaf.fret",
+            &format!("@fret(1)\n{definition}\nexport component Card() {{ row() }}"),
+        );
+        assert!(index.parse().is_ok(), "{definition}");
+        assert!(matches!(
+            plan_rename(
+                &[projection(&index)],
+                index.uri(),
+                index.revision(),
+                at(&index, "Card"),
+                "Thing"
+            ),
+            Err(RenameError::Conflict)
+        ));
+    }
+    let leaf = DocumentIndex::new("leaf.fret", "@fret(1)\nexport component Card() { row() }");
+    for import in ["import { Card } from", "export { Card } from"] {
+        let main = DocumentIndex::new(
+            "main.fret",
+            &format!("@fret(1)\n{import} \"./leaf.fret\"\ncomponent Widget() {{ row() }}"),
+        );
+        assert!(main.parse().is_ok());
+        let docs = [
+            projection(&leaf),
+            Projection {
+                index: &main,
+                imports: BTreeMap::from([("./leaf.fret".into(), leaf.uri().into())]),
+            },
+        ];
+        assert!(matches!(
+            plan_rename(
+                &docs,
+                leaf.uri(),
+                leaf.revision(),
+                at(&leaf, "Card"),
+                "Widget"
+            ),
+            Err(RenameError::Conflict)
+        ));
+    }
+}
+
+#[test]
+fn slot_payload_preserves_the_exhaustive_reference_api() {
+    use fret_tooling::semantic::ReferenceKind as R;
+    let doc = DocumentIndex::new(
+        "main.fret",
+        r#"@fret(1)
+component Field() { col { slot editor(label: "Label") } }
+component Main() { Field() { fill editor(label: item) { text(item) } } }
+"#,
+    );
+    let payload = doc.references().iter().find(|r| r.name == "label").unwrap();
+    match payload.kind {
+        R::Param => {}
+        R::ImportAlias
+        | R::ImportItem
+        | R::Node
+        | R::Value
+        | R::Constant
+        | R::Write
+        | R::Call
+        | R::Action
+        | R::Handle
+        | R::TokenRoot
+        | R::Token
+        | R::Type
+        | R::TypeQualifier
+        | R::Context
+        | R::EnumCase
+        | R::Skin
+        | R::Theme
+        | R::Keyframes
+        | R::Event
+        | R::Output
+        | R::Slot
+        | R::PublicPart
+        | R::PartExport => panic!("unexpected payload kind"),
+    }
 }

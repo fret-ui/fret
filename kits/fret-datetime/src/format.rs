@@ -261,6 +261,7 @@ impl Default for CalendarLocaleLabels {
 
 impl CalendarLocaleLabels {
     /// Looks up Gregorian labels for the locale's primary language, with `en-US` fallback.
+    /// Territory week data is independent of label features. Unicode fw takes precedence.
     pub fn for_locale(locale: &str) -> Self {
         let data = CalendarData::for_locale(locale);
         Self {
@@ -270,7 +271,7 @@ impl CalendarLocaleLabels {
             am: SmolStr::new_static(data.am),
             pm: SmolStr::new_static(data.pm),
             eras: data.eras.map(SmolStr::new_static),
-            first_day_of_week: Weekday::Monday.wrapping_add(i32::from(data.first_day_of_week)),
+            first_day_of_week: Weekday::Monday.wrapping_add(i32::from(data.week_start(locale))),
         }
     }
 

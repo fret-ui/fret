@@ -1485,6 +1485,12 @@ pub trait HostApp {
         None
     }
 
+    /// Logical content constraints sampled once per pane while preparing a dock frame.
+    /// Return None for the default 96 by 68 minimum. Include any content zoom here.
+    fn pane_sizing(&self, _surface: SurfaceId) -> Option<dockspace::PaneSizing> {
+        None
+    }
+
     /// A custom dock palette. Native high-contrast preferences take precedence.
     fn dock_chrome_theme(&self) -> Option<DockChromeTheme> {
         None

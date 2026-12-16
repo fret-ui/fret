@@ -45,6 +45,7 @@ pub(crate) struct OpenDocument {
     version: i32,
     pub(crate) source: Source,
     pub(crate) desynced: bool,
+    pub(crate) change: Option<(String, Vec<TextEdit>)>,
     updated: u64,
 }
 
@@ -168,6 +169,7 @@ impl Workspace {
                 version: document.version,
                 source,
                 desynced: false,
+                change: None,
                 updated: self.generation,
             },
         );
@@ -196,7 +198,7 @@ impl Workspace {
         if open.desynced && full.is_none() {
             return Vec::new();
         }
-        let Some(candidate) =
+        let Some((candidate, edits)) =
             apply_changes(&open.source, changes.into_iter().skip(full.unwrap_or(0)))
         else {
             open.desynced = true;
@@ -208,6 +210,9 @@ impl Workspace {
             }
             return Vec::new();
         };
+        if !open.desynced && is_source(&open.raw_path) {
+            open.change = Some((open.source.version().to_owned(), edits));
+        }
         open.source = candidate;
         open.desynced = false;
         self.generation += 1;
@@ -216,7 +221,11 @@ impl Workspace {
             return Vec::new();
         }
         let path = open.path.clone();
-        self.refresh(BTreeSet::from([path]), false)
+        let result = self.refresh(BTreeSet::from([path]), false);
+        if let Some(doc) = self.open.get_mut(&uri) {
+            doc.change = None;
+        }
+        result
     }
 
     pub(crate) fn close(&mut self, uri: Uri) -> Vec<Publication> {
@@ -794,6 +803,9 @@ impl Workspace {
         let (project, uri, _, byte) = self
             .at(params)
             .ok_or_else(|| Error::invalid_params("invalid document or position"))?;
+        if project.index.rename_desynced(&uri, byte) {
+            return Err(Error::content_modified());
+        }
         if let Some((target, _)) = project.index.import_at(&uri, byte) {
             return self.rename_file(project, target, name);
         }
@@ -1237,5 +1249,73 @@ fn convert_diagnostic(
         message,
         related_information: (!related_information.is_empty()).then_some(related_information),
         ..Diagnostic::default()
+    }
+}
+
+#[cfg(test)]
+mod incremental_tests {
+    use super::*;
+    use fret_tooling::DocumentIndex;
+    use tower_lsp_server::ls_types::Position;
+
+    #[test]
+    fn tail_change_keeps_green_prefix_and_matches_fresh_semantics() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let path = root.join("main.fret");
+        let uri = Uri::from_file_path(&path).unwrap();
+        let mut text = String::from("@fret(1)\n");
+        for i in 0..1000 {
+            text.push_str(&format!("state value_{i}: Int = 0\n"));
+        }
+        text.push_str("export component Main() { text(f\"{value_999}\") }\n");
+        std::fs::write(&path, &text).unwrap();
+        let mut workspace = Workspace::new(None);
+        workspace.configure(
+            vec![Uri::from_file_path(root).unwrap()],
+            Default::default(),
+            None,
+        );
+        workspace.open(TextDocumentItem {
+            uri: uri.clone(),
+            language_id: "fret".into(),
+            version: 1,
+            text,
+        });
+        let (project, id, _) = workspace.document(&uri).unwrap();
+        let before = project.index.semantic(&id).unwrap().parse().root();
+        workspace.change(
+            uri.clone(),
+            2,
+            vec![TextDocumentContentChangeEvent {
+                range: Some(Range::new(Position::new(1000, 23), Position::new(1000, 24))),
+                range_length: Some(1),
+                text: "3".into(),
+            }],
+        );
+        let (project, id, source) = workspace.document(&uri).unwrap();
+        assert!(source.text().contains("value_999: Int = 3"));
+        assert_eq!(project.index.reparses, 1);
+        let next = project.index.semantic(&id).unwrap();
+        let stats = next.parse().reparse_stats();
+        assert!(
+            stats.local_reparses > 0 && stats.full_fallbacks == 0,
+            "{stats:?}"
+        );
+        assert!((1..100).contains(&stats.scanned_bytes), "{stats:?}");
+        let fresh = DocumentIndex::new(id.as_str(), source.text());
+        assert!(fresh.parse().is_ok());
+        assert_eq!(next.parse().root().green(), fresh.parse().root().green());
+        assert_eq!(next.symbols(), fresh.symbols());
+        assert_eq!(next.references(), fresh.references());
+        assert_eq!(next.constructs(), fresh.constructs());
+        assert!(
+            before
+                .children()
+                .zip(next.parse().root().children())
+                .take_while(|(a, b)| Arc::ptr_eq(a.green(), b.green()))
+                .count()
+                >= 999
+        );
     }
 }

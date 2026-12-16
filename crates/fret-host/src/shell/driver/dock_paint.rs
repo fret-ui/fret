@@ -513,7 +513,30 @@ where
         _surface: SurfaceId,
         splitter: &SolvedSplitter,
     ) -> Result<(), HostError> {
-        self.fill(splitter.draw_bounds, self.theme().chrome);
+        if self.titles.splitter_focus == Some(splitter.id) && splitter.operable {
+            let hit = rect(splitter.hit_bounds);
+            let mut band = hit;
+            match splitter.axis {
+                dockspace::Axis::Horizontal => {
+                    band.width = hit.width.min(3.);
+                    band.x += (hit.width - band.width) * 0.5;
+                }
+                dockspace::Axis::Vertical => {
+                    band.height = hit.height.min(3.);
+                    band.y += (hit.height - band.height) * 0.5;
+                }
+            }
+            self.fill(splitter.hit_bounds, self.theme().chrome);
+            self.quad(
+                band,
+                self.theme().focus,
+                Default::default(),
+                QuadPaint::default(),
+                None,
+            );
+        } else {
+            self.fill(splitter.draw_bounds, self.theme().chrome);
+        }
         Ok(())
     }
 
@@ -1390,5 +1413,96 @@ fn drop_guide_renders_five_way_directional_cues_in_dark_and_light() {
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder.write_header().unwrap();
         writer.write_image_data(&pixels).unwrap();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn focused_splitter_paints_contrasting_divider() {
+    use dockspace::{DockLayout, DockNode, DockPolicy, Dockspace, ItemId};
+    use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
+    const WIDTH: u32 = 361;
+    const HEIGHT: u32 = 140;
+    let surface = SurfaceId::const_new::<1>();
+    let pair = DockNode::split(
+        dockspace::Axis::Horizontal,
+        [ItemId::const_new::<1>(), ItemId::const_new::<2>()].map(|id| (DockNode::pane(id), 1.)),
+    )
+    .unwrap();
+    let dock = Dockspace::from_layout(DockLayout::single(pair), DockPolicy::default()).unwrap();
+    let layout = dock
+        .solve(
+            surface,
+            LogicalRect::new(0., 0., WIDTH.into(), HEIGHT.into()).unwrap(),
+            LayoutDirection::Ltr,
+            &dockspace::DefaultMetrics,
+        )
+        .unwrap();
+    let split = layout.all_splitters().next().unwrap();
+    let mut text = TextLayoutCache::new();
+    let mut titles = DockTitles::default();
+    let palette = DockPalette {
+        chrome: Color::from_srgb8(34, 38, 46, 255),
+        ..DockPalette::dark()
+    };
+    for focused in [false, true] {
+        let mut list = DrawList::new();
+        list.push_quad(
+            Rect::new(0., 0., WIDTH as f32, HEIGHT as f32),
+            palette.selected,
+            Default::default(),
+            1.,
+            Default::default(),
+        );
+        titles.splitter_focus = focused.then_some(split.id);
+        Painter {
+            list: &mut list,
+            text: &mut text,
+            titles: &mut titles,
+            strips: &BTreeMap::new(),
+            floating: &[],
+            scale: 1.,
+            palette,
+            pane: |_: PanePlacement, _: &mut DrawList, _: &mut TextLayoutCache| Ok(()),
+            #[cfg(feature = "backend-cpu")]
+            chrome: None,
+        }
+        .paint_splitter(surface, split)
+        .unwrap();
+        let mut pixels = vec![0; (WIDTH * HEIGHT * 4) as usize];
+        CpuUiRenderer::new()
+            .render(
+                &list,
+                CpuTarget {
+                    pixels: &mut pixels,
+                    width: WIDTH,
+                    height: HEIGHT,
+                    stride: WIDTH as usize * 4,
+                    format: CpuPixelFormat::Rgba8Srgb,
+                    scale_factor: 1.,
+                },
+                fret_render::DamageRegion::FULL,
+                &text,
+            )
+            .unwrap();
+        let center = split.draw_bounds.center();
+        let at = (center.y() as usize * WIDTH as usize + center.x() as usize) * 4;
+        let expected = if focused {
+            [96, 165, 250, 255]
+        } else {
+            [34, 38, 46, 255]
+        };
+        assert_eq!(&pixels[at..at + 4], &expected, "focused={focused}");
+        if focused && let Some(path) = std::env::var_os("FRET_SPLITTER_CAPTURE") {
+            let mut encoder =
+                png::Encoder::new(std::fs::File::create(path).unwrap(), WIDTH, HEIGHT);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&pixels)
+                .unwrap();
+        }
     }
 }

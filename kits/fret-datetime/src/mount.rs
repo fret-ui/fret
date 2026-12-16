@@ -80,7 +80,8 @@ const TEXT_KEYS: ControlKeys = ControlKeys::ALT_DOWN
     .union(ControlKeys::ENTER)
     .union(ControlKeys::EDITING)
     .union(ControlKeys::PRESERVE_SHIFT);
-const TIME_KEYS: ControlKeys = ControlKeys::HORIZONTAL
+const TIME_KEYS: ControlKeys = ControlKeys::PAGE
+    .union(ControlKeys::HORIZONTAL)
     .union(ControlKeys::VERTICAL)
     .union(ControlKeys::EDGES)
     .union(ControlKeys::ENTER)
@@ -1404,7 +1405,6 @@ impl DateTimeMount {
                 node,
                 part,
                 semantics,
-                TIME_KEYS,
                 state.active_segment() == segment,
             );
         }
@@ -1452,7 +1452,6 @@ impl DateTimeMount {
                 node,
                 part,
                 semantics,
-                TIME_KEYS,
                 state.active_segment() == segment,
             );
         }
@@ -1464,9 +1463,18 @@ impl DateTimeMount {
         node: NodeId,
         part: PartId,
         semantics: ControlSemantics,
-        keys: ControlKeys,
         active: bool,
     ) {
+        let keys = if tree.can_interact_for_seat(
+            tree.interaction_root(node),
+            SeatId::PRIMARY,
+            node,
+            Interaction::Edit,
+        ) {
+            TIME_KEYS
+        } else {
+            ControlKeys::HORIZONTAL
+        };
         self.projector
             .configure_activation(tree, &self.parts, node, FocusMode::All, keys);
         self.projector.project_part(

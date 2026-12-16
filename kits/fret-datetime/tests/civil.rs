@@ -663,7 +663,12 @@ fn compact_calendar_labels_resolve_locale_and_week_start() {
         );
     }
     #[cfg(not(feature = "locale-zh-cn"))]
-    assert_eq!(CalendarLocaleLabels::for_locale("zh-CN"), english);
+    {
+        // The label feature does not gate CLDR territory data.
+        let mut fallback = english;
+        fallback.first_day_of_week = Weekday::Monday;
+        assert_eq!(CalendarLocaleLabels::for_locale("zh-CN"), fallback);
+    }
 }
 
 #[test]

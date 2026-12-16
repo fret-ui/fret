@@ -186,6 +186,14 @@ impl DateFieldState {
                 self.move_segment(*key == Arrow(Right));
                 PickerUpdate::handled()
             }
+            KeyCode::PageUp | KeyCode::PageDown => {
+                let amount = match self.active {
+                    DateSegment::Year => 5,
+                    DateSegment::Month => 2,
+                    DateSegment::Day => 7,
+                };
+                self.step_by(self.active, *key == KeyCode::PageUp, amount, false)
+            }
             Arrow(Up | Down) => self.step_segment(self.active, *key == Arrow(Up), false),
             Home | End => {
                 let (min, max) = self.limits(self.active);
@@ -287,11 +295,21 @@ impl DateFieldState {
         forward: bool,
         commit: bool,
     ) -> PickerUpdate<Option<Date>> {
+        self.step_by(segment, forward, 1, commit)
+    }
+
+    fn step_by(
+        &mut self,
+        segment: DateSegment,
+        forward: bool,
+        amount: i16,
+        commit: bool,
+    ) -> PickerUpdate<Option<Date>> {
         let (min, max) = self.limits(segment);
         let value = self.fields[segment as usize].map_or_else(
             || self.placeholder_value(segment),
             |value| {
-                let next = value + if forward { 1 } else { -1 };
+                let next = value + if forward { amount } else { -amount };
                 if self.options.wrap && !(min..=max).contains(&next) {
                     if forward { min } else { max }
                 } else {

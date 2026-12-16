@@ -223,6 +223,9 @@ impl TimePickerState {
                 self.move_segment(*key == Arrow(Right), rtl);
                 PickerUpdate::handled()
             }
+            KeyCode::PageUp | KeyCode::PageDown => {
+                self.step_by(self.active, *key == KeyCode::PageUp, true, false)
+            }
             Arrow(Up | Down) => self.step(*key == Arrow(Up)),
             Home | End => self.jump_to_segment_edge(*key == End),
             Enter | NumpadEnter => self.commit(),
@@ -352,6 +355,16 @@ impl TimePickerState {
         forward: bool,
         commit: bool,
     ) -> PickerUpdate<Time> {
+        self.step_by(segment, forward, false, commit)
+    }
+
+    fn step_by(
+        &mut self,
+        segment: TimeSegment,
+        forward: bool,
+        page: bool,
+        commit: bool,
+    ) -> PickerUpdate<Time> {
         if !self.set_active_segment(segment) {
             return PickerUpdate::ignored();
         }
@@ -362,10 +375,20 @@ impl TimePickerState {
         if !wrap && !(min..=max).contains(&time) {
             return self.stage(time.clamp(min, max), commit);
         }
+        // Round the nominal 15-unit page up to a whole number of ticks.
+        let ticks = |step: u16| {
+            let step = u64::from(step);
+            if page {
+                15_u64.div_ceil(step) * step
+            } else {
+                step
+            }
+        };
         let seconds = match segment {
+            TimeSegment::Hour if page => 7_200,
             TimeSegment::Hour => 3_600,
-            TimeSegment::Minute => 60 * u64::from(self.options.step_minutes),
-            TimeSegment::Second => u64::from(self.options.step_seconds),
+            TimeSegment::Minute => 60 * ticks(self.options.step_minutes),
+            TimeSegment::Second => ticks(self.options.step_seconds),
             TimeSegment::Meridiem => {
                 if wrap {
                     return self.apply_segment(time, segment, i8::from(time.hour() < 12), commit);

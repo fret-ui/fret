@@ -29,6 +29,24 @@ pub(super) fn language(locale: &str) -> &str {
     locale.split(['-', '_']).next().unwrap_or_default()
 }
 
+impl CalendarData {
+    /// CLDR first day (Monday = 0) for an uppercase territory, including the world default.
+    pub fn territory_first_day(region: &[u8]) -> u8 {
+        match region {
+            b"MV" => 4,
+            b"AF" | b"BH" | b"DJ" | b"DZ" | b"EG" | b"IQ" | b"IR" | b"JO" | b"KW" | b"LY"
+            | b"OM" | b"QA" | b"SD" | b"SY" => 5,
+            b"AG" | b"AS" | b"BD" | b"BR" | b"BS" | b"BT" | b"BW" | b"BZ" | b"CA" | b"CO"
+            | b"DM" | b"DO" | b"ET" | b"GT" | b"GU" | b"HK" | b"HN" | b"ID" | b"IL" | b"IN"
+            | b"IS" | b"JM" | b"JP" | b"KE" | b"KH" | b"KR" | b"LA" | b"MH" | b"MM" | b"MO"
+            | b"MT" | b"MX" | b"MZ" | b"NI" | b"NP" | b"PA" | b"PE" | b"PH" | b"PK" | b"PR"
+            | b"PT" | b"PY" | b"SA" | b"SG" | b"SV" | b"TH" | b"TT" | b"TW" | b"UM" | b"US"
+            | b"VE" | b"VI" | b"WS" | b"YE" | b"ZA" | b"ZW" => 6,
+            _ => 0,
+        }
+    }
+}
+
 static CALENDARS: &[CalendarData] = &[
     CalendarData {
         locale: "en-US",

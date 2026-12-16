@@ -18,7 +18,7 @@ use winit::event_loop::{ActiveEventLoop, DeviceEvents};
 
 use super::{Driver, InputStamp};
 use crate::session::HostApp;
-use crate::session::docking::{DOCK_SURFACE, DockContact, dock_metrics};
+use crate::session::docking::{DOCK_SURFACE, DockContact};
 use crate::session::input::{MOMENTUM_HANDOFF_WINDOW, NativeScroll, PhysicalPress, ScrollMotion};
 use crate::session::window::live_window;
 use crate::{HostWindowId, SurfaceId};
@@ -259,6 +259,8 @@ impl<A: HostApp> Driver<A> {
             .middle_press
             .filter(|&source| only.is_none_or(|only| only == source))
             .filter(|_| middle.is_none_or(|sample| dock.middle_input.owns_press(sample)));
+        // Keyboard resizing never requested global pointer events.
+        let keyboard = dock.input.focused_splitter().is_some();
         let has_gesture =
             dock.has_active_manipulation() && (only.is_none() || !matching_presses.is_empty());
         let has_popup = only.is_none() && dock.chrome.has_open_popup();
@@ -287,9 +289,10 @@ impl<A: HostApp> Driver<A> {
             {
                 window.set_dock_cursor(None);
             }
-            if self.session.drag.is_empty() && !dock.has_active_manipulation() {
+            if !keyboard && self.session.drag.is_empty() && !dock.has_active_manipulation() {
                 event_loop.listen_device_events(DeviceEvents::WhenFocused);
             }
+            self.sync_splitter_focus();
             self.request_dock_redraw();
         }
         cancelled
@@ -313,6 +316,7 @@ impl<A: HostApp> Driver<A> {
             }
             !dock.pending_closes.is_empty()
         };
+        self.sync_splitter_focus();
         if outcome.repaint {
             self.request_dock_redraw();
         }
@@ -722,14 +726,14 @@ impl<A: HostApp> Driver<A> {
                 return None;
             };
             dock.middle_press = None;
-            let metrics = dock_metrics();
+
             match dock.middle_input.pointer_up(
                 &mut dock.dock,
                 &mut dock.chrome,
                 &frame.surface,
                 point,
                 sample,
-                &metrics,
+                frame.surface.pane_metrics(),
             ) {
                 Ok(out) => self.apply_dock_outcome(event_loop, out),
                 Err(error) => self.app.on_error(id, &error.to_string()),
@@ -750,7 +754,7 @@ impl<A: HostApp> Driver<A> {
             dock.dock_presses.remove(&contact);
         }
         let capture = dock.captures.get(&contact).map(|capture| capture.pane);
-        let metrics = dock_metrics();
+
         let modifiers = DragModifiers {
             suppress_docking: window.modifiers.state().alt_key(),
             preserve_group_as_layout_tab: false,
@@ -772,7 +776,7 @@ impl<A: HostApp> Driver<A> {
                                 pos,
                                 modifiers,
                                 sample,
-                                &metrics,
+                                frame.surface.pane_metrics(),
                                 desktop,
                             )
                         })
@@ -788,7 +792,7 @@ impl<A: HostApp> Driver<A> {
                                     point,
                                     modifiers,
                                     sample,
-                                    &metrics,
+                                    frame.surface.pane_metrics(),
                                     Some(desktop),
                                 );
                             }
@@ -798,7 +802,7 @@ impl<A: HostApp> Driver<A> {
                                 &frame.surface,
                                 point,
                                 sample,
-                                &metrics,
+                                frame.surface.pane_metrics(),
                             )
                         })
                         .transpose(),
@@ -873,7 +877,7 @@ impl<A: HostApp> Driver<A> {
                     pos,
                     sample,
                     clearance,
-                    &metrics,
+                    frame.surface.pane_metrics(),
                 ) {
                     Ok((route, out)) => {
                         outcome = out;
@@ -1310,19 +1314,125 @@ impl<A: HostApp> Driver<A> {
         }
     }
 
+    fn sync_splitter_focus(&mut self) {
+        let Some(dock) = self.session.dock.as_mut() else {
+            return;
+        };
+        let focus = dock.input.focused_splitter();
+        dock.titles.splitter_focus = focus;
+        dock.a11y.focus_splitter(focus);
+        if focus.is_some() {
+            let surface = self
+                .session
+                .windows
+                .get(&HostWindowId::PRIMARY)
+                .and_then(|w| w.active)
+                .unwrap_or(SurfaceId::ROOT);
+            if let Some((ui, _)) = self.session.surfaces.get_mut(&surface)
+                && let Some(target) = ui.tree.focused().and_then(|node| ui.tree.occupant_id(node))
+            {
+                dock.saved_focus = Some((surface, target));
+                ui.tree.clear_focus_for_seat(fret_core::SeatId::PRIMARY);
+                if let Some(window) = self.session.windows.get_mut(&HostWindowId::PRIMARY) {
+                    window.validate_ime_session(Some(ui));
+                }
+            }
+        } else if let Some((surface, target)) = dock.saved_focus.take()
+            && let Some((ui, _)) = self.session.surfaces.get_mut(&surface)
+            && ui.tree.focused().is_none()
+            && ui.tree.occupant_id(target.node) == Some(target)
+        {
+            let _ = ui.tree.set_focus_in(ui.root, target.node);
+        }
+    }
+
     pub(super) fn handle_dock_popup_key(
         &mut self,
         event_loop: &dyn ActiveEventLoop,
         event: &InputEvent,
     ) -> bool {
-        let InputEvent::KeyDown { stroke, .. } = event else {
-            return false;
-        };
         let Some(dock) = self.session.dock.as_mut() else {
             return false;
         };
-        if !dock.chrome.has_open_popup() {
+        if let Some(frame) = &dock.presented
+            && dock.input.validate_splitter(&mut dock.dock, &frame.surface)
+        {
+            self.sync_splitter_focus();
+            self.request_dock_redraw();
+        }
+        let identity =
+            |stroke: &fret_core::KeyStroke| stroke.physical_key.ok_or_else(|| stroke.key.clone());
+        let Some(dock) = self.session.dock.as_mut() else {
             return false;
+        };
+        let stroke = match event {
+            InputEvent::KeyUp { stroke } => return dock.resize_keys.remove(&identity(stroke)),
+            InputEvent::KeyDown { stroke, repeat } => {
+                if *repeat {
+                    if !dock.resize_keys.contains(&identity(stroke))
+                        && !dock.chrome.has_open_popup()
+                    {
+                        return false;
+                    }
+                    if dock.resize_keys.contains(&identity(stroke))
+                        && (dock.input.focused_splitter().is_none()
+                            || !matches!(stroke.key, fret_core::KeyCode::Arrow(_)))
+                    {
+                        return true;
+                    }
+                } else {
+                    dock.resize_keys.remove(&identity(stroke));
+                }
+                stroke
+            }
+            _ => return false,
+        };
+        if !dock.chrome.has_open_popup() {
+            let Some(frame) = &dock.presented else {
+                return false;
+            };
+            let active = self
+                .session
+                .windows
+                .get(&HostWindowId::PRIMARY)
+                .and_then(|w| w.active)
+                .unwrap_or(SurfaceId::ROOT);
+            if self.session.surfaces.get(&active).is_some_and(|(ui, _)| {
+                ui.tree.ime_owns_input(ui.root, event)
+                    || ui.tree.active_ime_editors().next().is_some()
+                    || ui.tree.layers().paint_order().any(|layer| {
+                        matches!(
+                            layer.kind,
+                            fret_core::behaviors::LayerKind::Menu
+                                | fret_core::behaviors::LayerKind::Modal
+                        )
+                    })
+            }) {
+                return false;
+            }
+            let result = dock.input.handle_stroke(
+                &mut dock.dock,
+                &mut dock.chrome,
+                &frame.surface,
+                fret_core::SeatId::PRIMARY,
+                stroke,
+            );
+            let repaint = match result {
+                Ok(Some(out)) => out.repaint,
+                Ok(None) if dock.input.focused_splitter().is_some() => false,
+                Ok(None) => return false,
+                Err(error) => {
+                    dock.input.cancel(&mut dock.dock, &mut dock.chrome);
+                    self.app.on_error(HostWindowId::PRIMARY, &error.to_string());
+                    true
+                }
+            };
+            dock.resize_keys.insert(identity(stroke));
+            self.sync_splitter_focus();
+            if repaint {
+                self.request_dock_redraw();
+            }
+            return true;
         }
         let Some(popup) = dock
             .presented
@@ -1654,4 +1764,175 @@ fn native_dock_sample_preserves_device_seat_clock_and_pointer_slop() {
             DockPress::new(edge, SeatId(3), now).with_slop(tolerance)
         );
     }
+}
+
+#[test]
+fn native_splitter_keyboard_owns_only_its_pressed_keys() {
+    use crate::session::{
+        HostSession, HostedSurface, SurfaceCoordinates, driver::native_shutdown::NoWindows,
+    };
+    use dockspace::{Axis, DockLayout, DockNode};
+    use fret_core::{KeyCode, KeyStroke, NavDirection, NodeKind, NodeStyle, UiTree};
+    let surface = || {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Text("edit".into()),
+            NodeStyle::default().with(|s| s.focus_mode = fret_core::FocusMode::All),
+        );
+        tree.set_text_input(root, Some(Default::default()));
+        tree.set_focus(Some(root));
+        HostedSurface::new(tree, Default::default(), Default::default(), root)
+    };
+    let mut session = HostSession::new_with_fonts(
+        Default::default(),
+        surface(),
+        crate::FontPolicy::BundledOnly,
+    );
+    let sibling = SurfaceId(SurfaceId::ROOT.0 + 1);
+    assert!(session.add_tab(
+        sibling,
+        surface(),
+        fret_core::behaviors::KeepLifecycle::Keep
+    ));
+    let split = DockNode::split(
+        Axis::Horizontal,
+        [SurfaceId::ROOT, sibling].map(|id| (DockNode::pane(ItemId::try_new(id.0).unwrap()), 1.)),
+    )
+    .unwrap();
+    session.set_dockspace(DockLayout::single(split)).unwrap();
+    let mut driver = Driver::new(session, ());
+    let mapping = SurfaceCoordinates::new([900, 600], 1., 1.).mapping();
+    let present = |driver: &mut Driver<()>| {
+        let dock = driver.session.dock.as_mut().unwrap();
+        let frame = dock
+            .prepare(&(), &mut driver.session.text, mapping.logical_size(), 1.)
+            .unwrap();
+        let x = frame
+            .layout()
+            .all_splitters()
+            .next()
+            .unwrap()
+            .draw_bounds
+            .x();
+        dock.present_for_test(frame, mapping).unwrap();
+        x
+    };
+    let key = |driver: &mut Driver<()>, key, shift| {
+        let stroke = KeyStroke::logical(
+            key,
+            Modifiers {
+                shift,
+                ..Default::default()
+            },
+        );
+        let down = driver.handle_dock_popup_key(
+            &NoWindows,
+            &InputEvent::KeyDown {
+                stroke: stroke.clone(),
+                repeat: false,
+            },
+        );
+        assert_eq!(
+            driver.handle_dock_popup_key(&NoWindows, &InputEvent::KeyUp { stroke }),
+            down
+        );
+        down
+    };
+    let before = present(&mut driver);
+    let right = KeyCode::Arrow(NavDirection::Right);
+    assert!(!key(&mut driver, right.clone(), false));
+    assert!(key(&mut driver, KeyCode::Function(6), false));
+    assert!(key(&mut driver, right, true));
+    assert!((present(&mut driver) - before - 32.).abs() < 0.01);
+    assert!(driver.cancel_dock_pointer(&NoWindows, HostWindowId::PRIMARY));
+    assert_eq!(present(&mut driver), before);
+
+    let focused = |driver: &Driver<()>| driver.session.surfaces[&SurfaceId::ROOT].0.tree.focused();
+    let editor = focused(&driver).unwrap();
+    for exit in [
+        KeyCode::Enter,
+        KeyCode::Escape,
+        KeyCode::Tab,
+        KeyCode::Space,
+    ] {
+        assert!(key(&mut driver, KeyCode::Function(6), true));
+        assert_eq!(focused(&driver), None);
+        assert!(key(&mut driver, KeyCode::Character("a".into()), false));
+        let mut stroke =
+            KeyStroke::logical(KeyCode::Arrow(NavDirection::Right), Default::default());
+        stroke.physical_key = Some(fret_core::input::PhysicalKey(79));
+        let down = |repeat| InputEvent::KeyDown {
+            stroke: stroke.clone(),
+            repeat,
+        };
+        assert!(driver.handle_dock_popup_key(&NoWindows, &down(false)));
+        assert!(key(&mut driver, exit, false));
+        assert!(driver.handle_dock_popup_key(&NoWindows, &down(true)));
+        stroke.key = KeyCode::Unidentified;
+        assert!(driver.handle_dock_popup_key(&NoWindows, &InputEvent::KeyUp { stroke }));
+        assert_eq!(focused(&driver), Some(editor));
+        present(&mut driver);
+    }
+    assert!(key(&mut driver, KeyCode::Function(6), false));
+    driver.session.dock.as_mut().unwrap().dock.cancel_resize();
+    assert!(!key(&mut driver, KeyCode::Character("q".into()), false));
+    assert_eq!(focused(&driver), Some(editor));
+    // A failed begin still owns its release, and blur retires held edges.
+    driver
+        .session
+        .dock
+        .as_mut()
+        .unwrap()
+        .dock
+        .policy_mut()
+        .allow_resizing = false;
+    assert!(key(&mut driver, KeyCode::Function(6), false));
+    driver
+        .session
+        .dock
+        .as_mut()
+        .unwrap()
+        .dock
+        .policy_mut()
+        .allow_resizing = true;
+    let stroke = KeyStroke::logical(KeyCode::Function(6), Default::default());
+    assert!(driver.handle_dock_popup_key(
+        &NoWindows,
+        &InputEvent::KeyDown {
+            stroke: stroke.clone(),
+            repeat: false
+        }
+    ));
+    driver.focus_changed(&NoWindows, HostWindowId::PRIMARY, false);
+    assert!(!driver.handle_dock_popup_key(&NoWindows, &InputEvent::KeyUp { stroke }));
+    assert_eq!(focused(&driver), Some(editor));
+    use fret_core::behaviors::{Layer, LayerKind, OpenPresentation};
+    for kind in [LayerKind::Menu, LayerKind::Modal] {
+        let ui = driver.session.surface_mut(SurfaceId::ROOT).unwrap();
+        let panel = ui.tree.spawn(NodeKind::Box, Default::default());
+        ui.tree
+            .open_presentation(OpenPresentation::surface(ui.root, Layer::new(panel, kind)))
+            .unwrap();
+        assert!(!key(&mut driver, KeyCode::Function(6), false));
+        assert!(
+            driver
+                .session
+                .surface_mut(SurfaceId::ROOT)
+                .unwrap()
+                .tree
+                .close_layer(panel)
+        );
+    }
+    let ui = driver.session.surface_mut(SurfaceId::ROOT).unwrap();
+    ui.tree.set_focus(Some(editor));
+    let _ = ui.tree.dispatch(
+        ui.root,
+        InputEvent::ImePreedit {
+            text: "ni".into(),
+            selection_utf16: None,
+        },
+        Default::default(),
+    );
+    assert!(ui.tree.active_ime_editors().next().is_some());
+    assert!(!key(&mut driver, KeyCode::Function(6), false));
 }
