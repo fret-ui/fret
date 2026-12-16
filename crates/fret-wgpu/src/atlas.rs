@@ -13,7 +13,7 @@ use std::{
     },
 };
 
-use etagere::{Allocation, Size, size2};
+use etagere::{Size, size2};
 pub(crate) use fret_render::raster::GlyphRaster;
 use fret_render::{
     FontScope, FontSource, IconId, PositionedGlyph, Rect,
@@ -27,7 +27,7 @@ pub(crate) use icon::{AtlasRasterSource, IconRasterCursor};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::renderer::RenderError;
-use page::{GrowOutcome, Page, PageKind};
+use page::{GrowOutcome, Page, PageKind, Slot};
 
 const PAGE_SIZE: u32 = MAX_MASK_EXTENT + 2 * PADDING;
 const PADDING: u32 = 1;
@@ -196,9 +196,22 @@ pub(crate) struct Tile {
     pub texels: [u32; 2],
     pub bounds: Rect,
     hint_independent: bool,
+    slot: Slot,
+    used: u64,
+    reused: bool,
 }
 
 impl Tile {
+    fn touch(&mut self, serial: u64) -> Self {
+        self.reused |= self.used != serial;
+        self.used = serial;
+        *self
+    }
+
+    fn hot(self, last_collection: u64) -> bool {
+        self.reused && self.used >= last_collection
+    }
+
     fn placed(self, placement: GlyphPlacement) -> Self {
         let [min, max] = self.texels.map(|word| [word & 0xffff, word >> 16]);
         let extent = [max[0] - min[0], max[1] - min[1]];
@@ -284,6 +297,8 @@ pub(crate) struct GlyphAtlas {
     pub(crate) deferred: u32,
     pub(crate) pressure: GlyphAtlasPressure,
     pub(crate) evictions: u32,
+    pub(crate) reclaimed_tiles: u32,
+    recent_pages: [Option<usize>; PageKind::COUNT],
     pub(crate) max_new_glyphs: u32,
     pub(crate) max_evictions: u32,
     pub(crate) max_page_extent: u32,
@@ -333,6 +348,8 @@ impl GlyphAtlas {
             deferred: 0,
             pressure: GlyphAtlasPressure::None,
             evictions: 0,
+            reclaimed_tiles: 0,
+            recent_pages: [None; PageKind::COUNT],
             max_new_glyphs: DEFAULT_NEW_GLYPHS,
             max_evictions: DEFAULT_MAX_EVICTIONS,
             max_page_extent: PAGE_SIZE,
@@ -352,6 +369,8 @@ impl GlyphAtlas {
         self.deferred = 0;
         self.pressure = GlyphAtlasPressure::None;
         self.evictions = 0;
+        self.reclaimed_tiles = 0;
+        self.recent_pages.fill(None);
     }
 
     pub fn touch_pinned_pages(&mut self, pins: &[GlyphPagePin]) {
@@ -383,6 +402,7 @@ impl GlyphAtlas {
     pub fn clear(&mut self) {
         self.revision += 1;
         self.entries.clear();
+        self.recent_pages.fill(None);
         self.icons.clear();
         self.empty.clear();
         self.empty_order.clear();
@@ -444,7 +464,7 @@ impl GlyphAtlas {
             .retain(|(pin, _)| pin.strong_count() != 0);
     }
 
-    fn usage(&self) -> (usize, u64) {
+    pub(crate) fn usage(&self) -> (usize, u64) {
         let retired_bytes = self.retired_pages.iter().map(|(_, bytes)| *bytes).sum();
         self.pages.iter().flatten().fold(
             (self.retired_pages.len(), retired_bytes),
@@ -534,6 +554,27 @@ impl GlyphAtlas {
             self.icons.remove(&key);
         }
         Some(page)
+    }
+
+    fn recycle_page(&mut self, index: usize, size: Size) -> Option<(u32, Slot)> {
+        let page = self.pages[index].as_mut()?;
+        debug_assert!(page.is_cold(self.serial));
+        let icons = page.icons.len();
+        let reclaimed = page.reclaim_tiles(&mut self.entries, &mut self.icons);
+        if page.icons.len() != icons {
+            self.icon_tile_revision = self.icon_tile_revision.wrapping_add(1);
+        }
+        if reclaimed != 0
+            && (!page.glyphs.is_empty() || !page.icons.is_empty())
+            && let Some(allocation) = page.allocate(size)
+        {
+            self.reclaimed_tiles = self.reclaimed_tiles.saturating_add(reclaimed as u32);
+            return Some(allocation);
+        }
+        // An empty page, pending writes or fragmentation calls for a clean repack.
+        let page = self.forget_page_tiles(index)?;
+        page.reset();
+        page.allocate(size)
     }
 
     fn trim_page_slots(&mut self) {
@@ -643,15 +684,14 @@ impl GlyphAtlas {
         Ok(Some(tile.placed(placement)))
     }
 
-    fn cached_tile(&self, variant: Variant) -> Option<Tile> {
+    fn cached_tile(&mut self, variant: Variant) -> Option<Tile> {
+        if let Some(tile) = self.entries.get_mut(&variant) {
+            return Some(tile.touch(self.serial));
+        }
         self.entries
-            .get(&variant)
-            .or_else(|| {
-                self.entries
-                    .get(&variant.unhinted())
-                    .filter(|tile| tile.hint_independent)
-            })
-            .copied()
+            .get_mut(&variant.unhinted())
+            .filter(|tile| tile.hint_independent)
+            .map(|tile| tile.touch(self.serial))
     }
 
     fn visible_tile(
@@ -686,9 +726,11 @@ impl GlyphAtlas {
 
     fn pin(&mut self, tile: Tile, pins: &mut Vec<GlyphPagePin>) {
         let index = tile.page as usize;
-        if let Some(Some(page)) = self.pages.get_mut(index)
-            && let Some(page) = page.touch(self.serial)
-        {
+        if let Some(Some(page)) = self.pages.get_mut(index) {
+            self.recent_pages[page.kind as usize] = Some(index);
+            let Some(page) = page.touch(self.serial) else {
+                return;
+            };
             pins.push(GlyphPagePin {
                 index,
                 page,
@@ -746,7 +788,7 @@ impl GlyphAtlas {
             && let Some(tile) = self.entries.get_mut(&variant.unhinted())
         {
             tile.hint_independent = true;
-            return Ok(Some(*tile));
+            return Ok(Some(tile.touch(self.serial)));
         }
         let mask_kind = if self.scratch.content == RasterContent::Color {
             GlyphMaskKind::ColorBitmap
@@ -811,13 +853,13 @@ impl GlyphAtlas {
         else {
             return Ok(None);
         };
-        let min = allocation.rectangle.min;
+        let [x, y] = allocation.origin.map(u32::from);
         let texels = self
             .pages
             .get_mut(page)
             .and_then(Option::as_mut)
             .ok_or(RenderError::GlyphAtlasFull)?
-            .write([min.x as u32, min.y as u32, array_layer], &self.scratch);
+            .write([x, y, array_layer], &self.scratch);
         Ok(Some(Tile {
             page: page as u32,
             array_layer,
@@ -825,6 +867,9 @@ impl GlyphAtlas {
             texels,
             bounds,
             hint_independent: true,
+            slot: allocation,
+            used: self.serial,
+            reused: false,
         }))
     }
 
@@ -851,8 +896,16 @@ impl GlyphAtlas {
         extent: u32,
         size: Size,
         kind: PageKind,
-    ) -> Result<Option<(usize, u32, Allocation)>, RenderError> {
+    ) -> Result<Option<(usize, u32, Slot)>, RenderError> {
         let append_page = self.append_pages.map(|pages| pages[kind as usize]);
+        // Continue a run on its most recently sampled page before first-fit.
+        if let Some(index) = self.recent_pages[kind as usize]
+            && let Some(page) = self.pages.get_mut(index).and_then(Option::as_mut)
+            && page.kind == kind
+            && let Some((layer, slot)) = page.allocate(size)
+        {
+            return Ok(Some((index, layer, slot)));
+        }
         for (index, page) in self
             .pages
             .iter_mut()
@@ -925,12 +978,8 @@ impl GlyphAtlas {
                 && page.kind == kind
                 && page.extent >= min_extent
             {
-                // Repack the cold page in place. No prepared or recorded draw can sample it.
-                let page = self
-                    .forget_page_tiles(index)
-                    .ok_or(RenderError::GlyphAtlasFull)?;
-                page.reset();
-                let allocation = page.allocate(size);
+                // Charge once per recycled page, including partial reclamation.
+                let allocation = self.recycle_page(index, size);
                 self.evictions += 1;
                 if let Some(pages) = &mut self.append_pages {
                     pages[kind as usize] = Some(index);

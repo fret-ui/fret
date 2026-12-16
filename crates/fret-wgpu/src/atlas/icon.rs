@@ -83,8 +83,8 @@ impl GlyphAtlas {
         let [width, height] = size.pixels();
         // The page stores texel coordinates in 16 bits, and both extents fit the page.
         let key = (icon.id(), width | (height << 16));
-        let tile = match self.icons.get(&key).copied() {
-            Some(tile) => tile,
+        let tile = match self.icons.get_mut(&key) {
+            Some(tile) => tile.touch(self.serial),
             None => {
                 if (ordinal < cursor.resolved_prefix
                     && cursor.source.is_some_and(|(_, _, revision)| revision == self.icon_tile_revision))
@@ -147,6 +147,69 @@ mod tests {
 
     fn empty_icon() -> Icon {
         Icon::new([IconPath::new("M48 48H52V52H48Z", IconStyle::Fill)])
+    }
+
+    #[test]
+    fn warmed_visible_hits_reuse_the_pin_buffer_and_protect_the_page() {
+        let (adapter, device, queue) = crate::renderer::noop_device();
+        let renderer = crate::WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let mut atlas = renderer.empty_glyph_atlas();
+        atlas.set_budget(super::super::GlyphAtlasBudget {
+            max_pages: 1,
+            max_bytes: 32 * 32,
+        });
+        let icon = Icon::new([IconPath::new("M0 0H24V24H0Z", IconStyle::Fill)]);
+        let bounds = Rect::new(0.0, 0.0, 14.0, 14.0);
+        let mut cursor = IconRasterCursor::default();
+        let mut pins = Vec::new();
+        let mut lookup = |atlas: &mut GlyphAtlas, pins: &mut Vec<GlyphPagePin>| {
+            atlas
+                .icon_tile(
+                    &device,
+                    &icon,
+                    (bounds, bounds, [1.0; 2]),
+                    (pins, &mut cursor),
+                    |_| true,
+                )
+                .unwrap()
+                .unwrap()
+        };
+        atlas.begin_frame();
+        let first = lookup(&mut atlas, &mut pins);
+        atlas.flush(&device, &queue).unwrap();
+        let hit = allocation_counter::measure(|| {
+            for _ in 0..32 {
+                pins.clear();
+                atlas.begin_frame();
+                let tile = lookup(&mut atlas, &mut pins);
+                assert_eq!((tile.page, tile.texels), (first.page, first.texels));
+                assert_eq!(atlas.rasterizations, 0);
+            }
+        });
+        assert_eq!((hit.count_total, hit.bytes_total), (0, 0));
+        let full = etagere::size2(32, 32);
+        atlas.begin_frame();
+        assert!(
+            atlas
+                .allocate(&device, 32, full, PageKind::Coverage)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(atlas.pressure, GlyphAtlasPressure::AwaitingSubmit);
+        pins.clear();
+        for limit in [0, 1] {
+            atlas.begin_frame();
+            atlas.max_evictions = limit;
+            let allocation = atlas.allocate(&device, 32, full, PageKind::Coverage);
+            if limit == 0 {
+                assert!(matches!(allocation, Err(RenderError::GlyphAtlasFull)));
+                assert_eq!(atlas.icons.len(), 1);
+            } else {
+                assert!(allocation.unwrap().is_some());
+                assert!(atlas.icons.is_empty());
+            }
+            assert_eq!(atlas.evictions, limit);
+        }
     }
 
     #[test]

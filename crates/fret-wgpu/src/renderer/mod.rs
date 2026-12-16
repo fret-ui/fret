@@ -50,7 +50,7 @@ pub use prepare::{InstanceUpload, StagedRecording, StagingUploadToken};
 pub use presentation::SdrPresentationAlpha;
 use presentation::SdrSurface;
 use record::{PassPinPool, RenderSlotEntry};
-pub use record::{RenderSlotCall, UiRenderPass};
+pub use record::{RecordStats, RenderSlotCall, UiRenderPass};
 use registry::TextureRegistry;
 pub(crate) use resources::texture_binding;
 pub use resources::{ExternalTextureDesc, TextureLease, TextureSamplerDesc};
@@ -376,6 +376,12 @@ pub struct FrameStats {
     pub peak_offscreen_attachment_bytes: u64,
     /// Public atlas page evictions or recycles. Does not include private text.
     pub glyph_evictions: u32,
+    /// Public tiles released by partial page recycling, excluding whole-page resets.
+    pub reclaimed_tiles: u32,
+    /// Public atlas texture pages charged to this pass, including retired leases.
+    pub atlas_pages: usize,
+    /// Public atlas texture bytes charged to this pass, including retired leases.
+    pub atlas_bytes: u64,
     /// Public glyph raster requests deferred to the next preparation.
     pub deferred_glyph_rasters: u32,
 }
@@ -459,6 +465,7 @@ struct Geometry {
     sandbox_flux: Option<u64>,
     sandbox_scale: f32,
     sandbox_samples: u32,
+    sandbox_exact_screen: bool,
     world_bounds: Option<Bounds>,
 }
 

@@ -3,10 +3,24 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use etagere::{Allocation, BucketedAtlasAllocator, Size, size2};
+use etagere::{BucketedAtlasAllocator, Size, size2};
 use fret_render::raster::RasterImage;
 
-use super::{IconVariant, PADDING, Variant};
+use super::{IconVariant, PADDING, Tile, Variant};
+
+// etagere only frees a bucket once its last allocation dies. Keep the original
+// padded footprint reserved and reuse it directly until the page is reset.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Slot {
+    pub origin: [u16; 2],
+    pub capacity: [u16; 2],
+}
+
+impl Slot {
+    fn fits(self, size: Size) -> bool {
+        i32::from(self.capacity[0]) >= size.width && i32::from(self.capacity[1]) >= size.height
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PageKind {
@@ -38,6 +52,9 @@ pub(super) struct Page {
     allocators: Vec<BucketedAtlasAllocator>,
     pub(super) glyphs: Vec<Variant>,
     pub(super) icons: Vec<IconVariant>,
+    free: Vec<(u32, Slot)>,
+    // Whole-prepare hits refresh page LRU without walking the tile table.
+    pub last_collection: u64,
     pub extent: u32,
     pub kind: PageKind,
     pub pin: Arc<PageLease>,
@@ -96,8 +113,8 @@ struct Region {
     offset: usize,
 }
 
-pub(crate) enum GrowOutcome {
-    Allocated(u32, Allocation),
+pub(super) enum GrowOutcome {
+    Allocated(u32, Slot),
     OverBudget(u64),
     Full,
 }
@@ -110,6 +127,8 @@ impl Page {
                 .collect(),
             glyphs: Vec::new(),
             icons: Vec::new(),
+            free: Vec::new(),
+            last_collection: 0,
             backing: None,
             extent,
             kind,
@@ -166,6 +185,7 @@ impl Page {
     }
 
     pub fn touch(&mut self, serial: u64) -> Option<Arc<PageLease>> {
+        self.last_collection = serial;
         if std::mem::replace(&mut self.used, serial) == serial {
             return None;
         }
@@ -186,19 +206,61 @@ impl Page {
             .page_bytes(self.extent, self.allocators.len() as u32)
     }
 
-    pub fn allocate(&mut self, size: Size) -> Option<(u32, Allocation)> {
+    pub fn reclaim_tiles(
+        &mut self,
+        entries: &mut rustc_hash::FxHashMap<Variant, Tile>,
+        icons: &mut rustc_hash::FxHashMap<IconVariant, Tile>,
+    ) -> usize {
+        // Failed or abandoned staging can leave uploads waiting for the next
+        // submit. Never enqueue overlapping regions in that upload stream.
+        if !self.uploads.regions.is_empty() {
+            return 0;
+        }
+        let before = self.free.len();
+        let mut keep = |tile: Tile| {
+            if tile.hot(self.last_collection) {
+                return true;
+            }
+            self.free.push((tile.array_layer, tile.slot));
+            false
+        };
+        self.glyphs.retain(|key| {
+            if keep(entries[key]) {
+                return true;
+            }
+            entries.remove(key);
+            false
+        });
+        self.icons.retain(|key| {
+            if keep(icons[key]) {
+                return true;
+            }
+            icons.remove(key);
+            false
+        });
+        self.free.len() - before
+    }
+
+    pub fn allocate(&mut self, size: Size) -> Option<(u32, Slot)> {
+        if let Some(index) = self.free.iter().rposition(|(_, slot)| slot.fits(size)) {
+            return Some(self.free.swap_remove(index));
+        }
         Self::allocate_in(&mut self.allocators, size)
     }
 
-    fn allocate_in(
-        allocators: &mut [BucketedAtlasAllocator],
-        size: Size,
-    ) -> Option<(u32, Allocation)> {
+    fn allocate_in(allocators: &mut [BucketedAtlasAllocator], size: Size) -> Option<(u32, Slot)> {
         allocators
             .iter_mut()
             .enumerate()
             .find_map(|(layer, allocator)| {
-                allocator.allocate(size).map(|rect| (layer as u32, rect))
+                let rect = allocator.allocate(size)?.rectangle;
+                Some((
+                    layer as u32,
+                    Slot {
+                        origin: [rect.min.x as u16, rect.min.y as u16],
+                        capacity: [rect.width() as u16, rect.height() as u16],
+                    },
+                ))
             })
     }
 
@@ -252,6 +314,7 @@ impl Page {
 
     pub fn reset(&mut self) {
         self.pin.reuse();
+        self.free.clear();
         self.allocators
             .iter_mut()
             .for_each(BucketedAtlasAllocator::clear);
