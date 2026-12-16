@@ -97,6 +97,7 @@ node_tables! {
     control_properties: Vec<inspection::ControlProperty>,
     preview_properties: Vec<inspection::PropertySample>,
     computed_styles: style::ComputedStyle,
+    modal_barriers: fret_core::behaviors::OpeningId,
     scroll_reveals: overlay::ScrollReveal,
     focus_observations: UiValue,
     published_textures: resources::NodeTextures,

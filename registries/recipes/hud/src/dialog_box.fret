@@ -60,14 +60,14 @@ export component DialogBox(
             HudLabel(
                 label: speaker,
                 color: $GameTokens.accent,
-                font_size: 0.8125rem,
+                font_size: 0.8125rem * $GameViewportTokens.scale,
                 font_weight: 700,
             ) as export part speaker: Skin<Paint, Typography>
         }
         text(
             line,
             w: .fill,
-            font_size: 0.9375rem,
+            font_size: 0.9375rem * $GameViewportTokens.scale,
             overflow_wrap: .anywhere,
             visible_ratio: $env.prefers_reduced_motion ? 1.0 : clamp(0.0, reveal_progress, 1.0),
             selectable: false,
@@ -86,7 +86,6 @@ export component DialogBox(
                     disabled: choice.disabled,
                     cue_asset: feedback?.asset,
                     cue_haptic: feedback?.haptic ?? "light",
-                    color: !choice.disabled && cue == HudCueProfile::Click ? $HudCueTokens.click : $GameTokens.ink,
                 ) as export part choice = trigger: Skin<Paint, Typography, Motion> {
                     on press => emit self::choose(choice.id)
                 }

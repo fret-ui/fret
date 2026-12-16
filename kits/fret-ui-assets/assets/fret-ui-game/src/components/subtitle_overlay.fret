@@ -9,13 +9,14 @@ export component SubtitleOverlay(
     speaker: String = "",
     caption: String = "",
     label: String = "Subtitles",
+    reduced_transparency: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     col &subtitles(
         skin: HudPanelSkin,
         w: clamp(0dp, 100%, 640dp * $GameViewportTokens.scale),
         gap: 2dp * $GameViewportTokens.scale,
-        bg: $GameTokens.scrim,
+        bg: reduced_transparency ? $GameTokens.curtain : $GameTokens.scrim,
         display: caption == "" ? .none : .auto,
         hit: .none,
         role: .group,
@@ -30,6 +31,7 @@ export component SubtitleOverlay(
         }
         text(
             caption,
+            aria_live: .polite,
             w: .fill,
             font_size: $GameTokens.title_size * $GameViewportTokens.scale,
             selectable: false,

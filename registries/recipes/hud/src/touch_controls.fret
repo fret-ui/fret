@@ -31,15 +31,17 @@ export component TouchControls(
         wrap: true,
         align_x: .space_between,
         align_y: .center,
-        gap: $GameTokens.space_sm,
+        gap: $GameTokens.space_sm * $GameViewportTokens.scale,
+        pad: $GameTokens.space_xs * $GameViewportTokens.scale,
         hit: .passthrough,
         role: .group,
         a11y_label: label,
         ...root,
+        direction: .ltr,
     ) as export part root: Skin<Paint, Typography, Motion> {
         stack &stick(
             size: 2.0 * zone_radius * 1dp,
-            radius: zone_radius * 1dp,
+            radius: $GameTokens.radius == 0dp ? 0dp : zone_radius * 1dp,
             bg: stick_held ? $GameTokens.local_row : $GameTokens.panel,
             border: {
                 width: $GameTokens.outline_width,
@@ -52,11 +54,11 @@ export component TouchControls(
             frame &thumb(
                 size: 34dp * $GameViewportTokens.scale,
                 anchor: .center,
-                radius: 999dp,
+                radius: $GameTokens.radius == 0dp ? 0dp : 999dp,
                 bg: stick_held ? $GameTokens.accent : $GameTokens.local_row,
                 border: {
                     width: $GameTokens.outline_width,
-                    color: sprinting ? $GameTokens.signal.warning : $GameTokens.accent,
+                    color: sprinting ? $GameTokens.signal.warning : stick_held ? $GameTokens.curtain : $GameTokens.accent,
                 },
                 transform: {
                     x: clamp(-1.0, stick_x, 1.0) * travel * 1dp,
@@ -66,7 +68,7 @@ export component TouchControls(
                 a11y: .decorative,
             ) as export part thumb: Skin<Paint, Motion>
         }
-        row(wrap: true, gap: $GameTokens.space_xs, hit: .passthrough) {
+        row(wrap: true, gap: $GameTokens.space_xs * $GameViewportTokens.scale, hit: .passthrough) {
             for item in actions key item.id {
                 HudButton(
                     label: item.label,

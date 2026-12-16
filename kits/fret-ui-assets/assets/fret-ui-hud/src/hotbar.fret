@@ -28,8 +28,8 @@ component HotbarTrigger(label: String, disabled: Bool, selected: Bool, feedback:
 
     col &trigger(
         skin: HudActionSkin(high_contrast: $env.prefers_high_contrast),
-        h: clamp(48dp * $GameViewportTokens.scale, .fit, 120dp),
-        w: clamp(68dp * $GameViewportTokens.scale, .fit, 180dp),
+        h: clamp(48dp * $GameViewportTokens.scale, .fit, .unbounded),
+        w: clamp(68dp * $GameViewportTokens.scale, .fit, 180dp * $GameViewportTokens.scale),
         gap: $GameTokens.space_xs,
         pad: $GameTokens.space_sm,
         align_y: .space_between,
@@ -110,6 +110,7 @@ export component Hotbar(
                             if (item.binding ?? "") != "" {
                                 text(
                                     item.binding ?? "",
+                                    direction: .ltr,
                                     color: cue == HudCueProfile::Click && item.id == current ? $HudCueTokens.click : $GameTokens.accent,
                                     font_weight: 700,
                                     selectable: false,
@@ -118,6 +119,7 @@ export component Hotbar(
                             if countdown != "" {
                                 text(
                                     countdown,
+                                    direction: .ltr,
                                     font_numeric: .tabular,
                                     truncate: true,
                                     color: $GameTokens.muted,
@@ -127,6 +129,7 @@ export component Hotbar(
                                 text(
                                     f"×{count}",
                                     color: $GameTokens.muted,
+                                    direction: .ltr,
                                     font_numeric: .tabular,
                                     selectable: false,
                                 )
@@ -138,6 +141,7 @@ export component Hotbar(
                             badge,
                             color: activation_ink(activation.reason),
                             truncate: true,
+                            direction: .ltr,
                             font_numeric: .tabular,
                             selectable: false,
                         ) as export part status: Skin<Paint, Typography>

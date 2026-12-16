@@ -25,7 +25,7 @@ skin TransferSlotSkin(high_contrast: Bool = false) {
             outline: { width: $GameTokens.focus_width, color: $GameTokens.accent, offset: -2dp }
         }
     }
-    when .dragging {
+    when .dragging && !.pressed {
         bg: $GameTokens.band
         border_color: $GameTokens.accent
     }
@@ -70,7 +70,7 @@ export component InventoryTransfer(
                 w: clamp(0px, max(72dp, 3rem) * $GameViewportTokens.scale, 100%),
                 h: clamp(64dp * $GameViewportTokens.scale, .fit, .unbounded),
                 skin: TransferSlotSkin(high_contrast: $env.prefers_high_contrast),
-                role: .gridcell,
+                role: .grid_cell,
                 a11y_label: item.label,
                 disabled: !enabled,
                 item_key: item.id,

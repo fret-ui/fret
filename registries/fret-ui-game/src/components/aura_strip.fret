@@ -69,12 +69,19 @@ export component AuraStrip(
                 )
                 text(aura.label, truncate: true, selectable: false)
                 if aura.stacks > 1 {
-                    text(f"×{aura.stacks}", color: ink, font_numeric: .tabular, selectable: false)
+                    text(
+                        f"×{aura.stacks}",
+                        color: ink,
+                        direction: .ltr,
+                        font_numeric: .tabular,
+                        selectable: false,
+                    )
                 }
                 if aura.remaining_seconds != null {
                     text(
                         expired ? expired_label : expiring ? f"{remaining:.1} s · {expiring_label}" : f"{remaining:.1} s",
                         color: expiring ? $GameTokens.signal.warning : $GameTokens.muted,
+                        direction: .ltr,
                         font_numeric: .tabular,
                         selectable: false,
                     )

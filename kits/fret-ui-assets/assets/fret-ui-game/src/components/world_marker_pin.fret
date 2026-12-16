@@ -12,9 +12,11 @@ export component WorldMarkerPin(
     distance: String = "",
     faction: Faction = .Neutral,
     offscreen: Bool = false,
+    bearing: Angle = 0deg,
     occluded: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
+    let caption = distance == "" ? label : f"{label} {distance}"
     col &pin(
         skin: HudTypography,
         pad_x: $GameTokens.space_sm * $GameViewportTokens.scale,
@@ -27,16 +29,30 @@ export component WorldMarkerPin(
             color: offscreen ? $GameTokens.accent : faction_ink(faction),
         },
         radius: $GameTokens.radius,
-        opacity: occluded ? 0.4 : 1.0,
+        opacity: occluded && !$env.prefers_high_contrast && !$GameTokens.high_contrast ? 0.4 : 1.0,
         hit: .none,
         role: .group,
-        a11y_label: distance == "" ? label : f"{label} {distance}",
+        a11y_label: offscreen ? f"Offscreen, {caption}" : caption,
         ...root,
     ) as export part root: Skin<Paint, Typography, Motion> {
+        if offscreen {
+            text(
+                "→",
+                direction: .ltr,
+                transform: { rotate: bearing },
+                selectable: false,
+                a11y: .decorative,
+            )
+        }
         text(label, truncate: true, font_weight: 600, selectable: false)
         if distance != "" {
-            text(distance, color: $GameTokens.muted, font_numeric: .tabular, selectable: false)
-                as export part distance: Skin<Paint, Typography>
+            text(
+                distance,
+                color: $GameTokens.muted,
+                direction: .ltr,
+                font_numeric: .tabular,
+                selectable: false,
+            ) as export part distance: Skin<Paint, Typography>
         }
     }
 }

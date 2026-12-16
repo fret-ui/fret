@@ -988,13 +988,13 @@ export component Scene() {{
             Default::default(),
         );
         let target = if start_label == "One" {
-            labelled_role(&ui, start_label, SemanticsRole::Button)
+            labelled_role(&ui, start_label, SemanticsRole::GridCell)
         } else {
             labelled(&ui, start_label)
         };
         let point = center(&ui, target);
         let release = if start_label == "One" {
-            center(&ui, labelled_role(&ui, "Two", SemanticsRole::Button))
+            center(&ui, labelled_role(&ui, "Two", SemanticsRole::GridCell))
         } else {
             point
         };
@@ -1004,6 +1004,12 @@ export component Scene() {{
         } else {
             ui.dispatch(DOWN.at(PointerId::Mouse, point));
             if start_label == "One" {
+                silent(&mut ui);
+                let dx = ui.tree.gesture_slop(PointerId::Mouse) + 1.;
+                ui.dispatch(
+                    super::PointerPhase::Move([dx, 0.])
+                        .at(PointerId::Mouse, [point[0] + dx, point[1]]),
+                );
                 take_trigger(&mut ui, "picked", P1, Some(1_u64.into()));
                 assert_eq!(ui.tree.state_attr(target, "data-picked"), Some("true"));
             }

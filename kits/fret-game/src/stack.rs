@@ -13,6 +13,23 @@ use smallvec::SmallVec;
 use smol_str::SmolStr;
 use thiserror::Error;
 
+/// Normalize raw resume buttons before dispatching to a pause menu or seat modal.
+/// The layer keeps ownership of dismissal, including its `dismiss_on_escape` policy.
+pub fn modal_input(event: InputEvent) -> InputEvent {
+    match event {
+        InputEvent::GamepadButton {
+            seat,
+            button: fret_core::KeyCode::GamepadEast | fret_core::KeyCode::GamepadStart,
+            pressed: true,
+            repeat: false,
+        } => InputEvent::Cancel {
+            seat,
+            device: ActiveInputDevice::Gamepad,
+        },
+        other => other,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputMode {
     GameOnly,
@@ -90,6 +107,7 @@ struct StackLayer {
     opening: Option<u64>,
     policy: InputRoutePolicy,
     active_pointer_filter: Option<PointerFilter>,
+    pending_autofocus: Option<&'static str>,
 }
 
 #[derive(Debug)]
@@ -382,6 +400,13 @@ impl ActivatableStack {
                 });
             }
             self.project_top_for_seat(tree, seat, previous, false);
+            if let Some(top) = self
+                .seats
+                .get_mut(&seat)
+                .and_then(|stack| stack.layers.last_mut())
+            {
+                Self::resolve_autofocus(tree, seat, top);
+            }
         }
         Ok(())
     }
@@ -457,8 +482,12 @@ impl ActivatableStack {
         }
         let previous = self
             .seats
-            .get(&seat)
-            .and_then(|stack| stack.layers.last().copied());
+            .get_mut(&seat)
+            .and_then(|stack| stack.layers.last_mut())
+            .map(|layer| {
+                layer.pending_autofocus = None;
+                *layer
+            });
         self.seats
             .entry(seat)
             .or_insert_with(|| SeatStack::new(tree.seat_stamp(seat), self.default_policy))
@@ -468,9 +497,32 @@ impl ActivatableStack {
                 opening: tree.layer_open_generation(root.node),
                 policy,
                 active_pointer_filter,
+                pending_autofocus: None,
             });
         self.project_top_for_seat(tree, seat, previous, true);
         Ok(())
+    }
+
+    pub(crate) fn request_autofocus(&mut self, tree: &mut UiTree, seat: SeatId, key: &'static str) {
+        if let Some(layer) = self
+            .seats
+            .get_mut(&seat)
+            .and_then(|stack| stack.layers.last_mut())
+        {
+            layer.pending_autofocus = Some(key);
+            Self::resolve_autofocus(tree, seat, layer);
+        }
+    }
+
+    // A layer can be pushed before its conditional children have mounted.
+    fn resolve_autofocus(tree: &mut UiTree, seat: SeatId, layer: &mut StackLayer) {
+        if let Some(key) = layer.pending_autofocus
+            && let Some(input) = tree.find_by_key(layer.root.node, key)
+            && tree.style(input).is_some_and(|style| style.autofocus)
+            && tree.set_focus_for_seat(tree.interaction_root(layer.root.node), seat, input)
+        {
+            layer.pending_autofocus = None;
+        }
     }
 
     pub(crate) fn remove_pointer_layer_for_seat(

@@ -54,8 +54,8 @@ export skin HudActionSurfaceSkin(high_contrast: Bool = false) {
         bg: $GameTokens.track
         @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
+    when high_contrast || $GameTokens.high_contrast { when .disabled { border_style: .dashed } }
     when .disabled {
-        border_style: .dashed
         opacity: high_contrast ? ratio(1.0) : $GameTokens.disabled_opacity
         color: $GameTokens.muted
         cursor: .auto

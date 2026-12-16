@@ -96,6 +96,7 @@ impl ChatOverlay {
                 InputRoutePolicy::UI_ONLY,
                 Some(PointerFilter::Pass),
             )?;
+            stack.request_autofocus(tree, seat, "hud-chat-input");
             true
         } else {
             stack.remove_pointer_layer_for_seat(tree, seat, self.root)

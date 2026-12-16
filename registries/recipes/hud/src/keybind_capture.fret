@@ -58,12 +58,13 @@ export component KeybindCapture(
             HudLabel(label: action_label, w: 1fr) as export part label: Skin<Paint, Typography>
             row &trigger(
                 skin: HudActionSurfaceSkin(high_contrast: $env.prefers_high_contrast),
-                w: clamp(96dp, .fit, 240dp),
+                w: clamp(96dp * $GameViewportTokens.scale, .fit, 240dp * $GameViewportTokens.scale),
                 role: .button,
                 a11y_label: f"{action_label}: {binding}",
                 described_by: feedback == "" ? null : &status,
             ) as export part trigger: Skin<Paint, Typography, Motion> {
                 when .active || capturing {
+                    when !.pressed { bg: $GameTokens.local_row }
                     a11y_label: f"{action_label}: {instruction}"
                     described_by: null
                     outline: {
@@ -72,8 +73,13 @@ export component KeybindCapture(
                         offset: 2dp,
                     }
                 }
-                text(binding, skin: CapturePromptSkin, selectable: false, a11y: .decorative)
-                    @visual_from(&trigger, .active, .disabled) {
+                text(
+                    binding,
+                    direction: .ltr,
+                    skin: CapturePromptSkin,
+                    selectable: false,
+                    a11y: .decorative,
+                ) @visual_from(&trigger, .active, .disabled) {
                     when .active || capturing { display: .none }
                 }
                 text(

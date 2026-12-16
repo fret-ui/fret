@@ -1,7 +1,7 @@
 //! Spatial inventory editing and comparison tooltip placement.
 
 use fret_core::{
-    EditSession, InputEvent, KeyCode, NavDirection, SeatId, SeatStamp, TransactionId,
+    Direction, EditSession, InputEvent, KeyCode, NavDirection, SeatId, SeatStamp, TransactionId,
     TransactionSink, TreeId, UiTree,
     behaviors::{Placement, PlacementAdjustments, PlacementSide, compute_placement},
 };
@@ -146,7 +146,11 @@ pub struct InventoryGrid {
     items: FxHashMap<u64, InventoryPlacement>,
     occupants: Vec<Option<u64>>,
     // The Begin cursor remains here until a move is accepted.
-    cursor: GridCell,
+    cursors: FxHashMap<SeatId, GridCell>,
+    current_seat: SeatId,
+    direction: Direction,
+    // Preserve the requested anchor across consecutive wall kicks.
+    rotation_origin: Option<GridCell>,
     edit: EditSession<GrabBegin, InventoryPlacement>,
 }
 
@@ -161,7 +165,10 @@ impl InventoryGrid {
             rows,
             items: FxHashMap::default(),
             occupants,
-            cursor: GridCell { row: 0, column: 0 },
+            cursors: FxHashMap::default(),
+            current_seat: SeatId::PRIMARY,
+            direction: Direction::Ltr,
+            rotation_origin: None,
             edit: EditSession::default(),
         })
     }
@@ -200,15 +207,45 @@ impl InventoryGrid {
     }
 
     pub fn cursor(&self) -> GridCell {
-        self.edit.draft().map_or(self.cursor, |draft| draft.anchor)
+        self.cursor_for_seat(self.current_seat)
+    }
+
+    pub fn set_direction(&mut self, direction: Direction) {
+        self.direction = direction;
+    }
+
+    pub fn cursor_for_seat(&self, seat: SeatId) -> GridCell {
+        if let EditSession::Active {
+            baseline, draft, ..
+        } = self.edit
+            && baseline.owner.seat() == seat
+        {
+            return draft.anchor;
+        }
+        self.cursors
+            .get(&seat)
+            .copied()
+            .unwrap_or(GridCell { row: 0, column: 0 })
     }
 
     /// Moves the cursor to a cell and uses it as the top-left anchor during a grab.
     pub fn set_cursor(&mut self, cell: GridCell) -> bool {
-        if !self.contains(cell) || cell == self.cursor() {
+        self.set_cursor_for_seat(self.current_seat, cell)
+    }
+
+    pub fn set_cursor_for_seat(&mut self, seat: SeatId, cell: GridCell) -> bool {
+        if !self.contains(cell) || cell == self.cursor_for_seat(seat) {
             return false;
         }
-        if let EditSession::Active { tx, draft, .. } = self.edit {
+        if let EditSession::Active {
+            tx,
+            draft,
+            baseline,
+            ..
+        } = self.edit
+            && baseline.owner.seat() == seat
+        {
+            self.rotation_origin = None;
             self.edit.update_live(
                 tx,
                 InventoryPlacement {
@@ -217,13 +254,17 @@ impl InventoryGrid {
                 },
             )
         } else {
-            self.cursor = cell;
+            self.cursors.insert(seat, cell);
             true
         }
     }
 
     /// Steps one cell in the given direction. Grid edges stop the step.
     pub fn navigate(&mut self, direction: NavDirection) -> bool {
+        self.navigate_for_seat(self.current_seat, direction)
+    }
+
+    pub fn navigate_for_seat(&mut self, seat: SeatId, direction: NavDirection) -> bool {
         let (row_delta, column_delta) = match direction {
             NavDirection::Up => (-1, 0),
             NavDirection::Down => (1, 0),
@@ -234,14 +275,19 @@ impl InventoryGrid {
             NavDirection::DownLeft => (1, -1),
             NavDirection::DownRight => (1, 1),
         };
-        let GridCell { row, column } = self.cursor();
+        let column_delta = if self.direction == Direction::Rtl {
+            -column_delta
+        } else {
+            column_delta
+        };
+        let GridCell { row, column } = self.cursor_for_seat(seat);
         let Some((row, column)) = row
             .checked_add_signed(row_delta)
             .zip(column.checked_add_signed(column_delta))
         else {
             return false;
         };
-        self.set_cursor(GridCell { row, column })
+        self.set_cursor_for_seat(seat, GridCell { row, column })
     }
 
     /// Picks the item under the cursor, snapping the preview to its top-left cell.
@@ -259,7 +305,7 @@ impl InventoryGrid {
         if self.edit.is_active() {
             return false;
         }
-        let Some(item) = self.occupant(self.cursor) else {
+        let Some(item) = self.occupant(self.cursor_for_seat(seat)) else {
             return false;
         };
         let from = self.items[&item];
@@ -270,6 +316,8 @@ impl InventoryGrid {
             },
             None => GrabOwner::Standalone(seat),
         };
+        self.current_seat = seat;
+        self.rotation_origin = None;
         self.edit.begin(
             TransactionId::allocate(),
             GrabBegin { item, from, owner },
@@ -299,6 +347,12 @@ impl InventoryGrid {
             return false;
         };
         draft.rotation = draft.rotation.clockwise();
+        let origin = *self.rotation_origin.get_or_insert(draft.anchor);
+        let [width, height] = draft.footprint();
+        draft.anchor = GridCell {
+            column: origin.column.min(self.columns.saturating_sub(width)),
+            row: origin.row.min(self.rows.saturating_sub(height)),
+        };
         self.edit.update_live(tx, draft)
     }
 
@@ -359,18 +413,23 @@ impl InventoryGrid {
             self.publish(item, Some(to));
             Some(receipt)
         };
-        self.cursor = to.anchor;
+        self.cursors.insert(owner.seat(), to.anchor);
         Ok(receipt)
     }
 
-    /// Handles standalone focused keyboard input and normalized gamepad events. Returns
+    /// Handles focused keyboard input and raw or normalized gamepad events. Returns
     /// whether the event acted on this grid. The grab belongs to its opening seat.
     pub fn handle_input<S: TransactionSink<InventoryMove> + ?Sized>(
         &mut self,
         event: &InputEvent,
         sink: &mut S,
     ) -> Result<bool, InventoryPlaceError<S::Rejection>> {
-        self.handle_input_with_tree(None, event, sink)
+        self.handle_input_with_tree(
+            None,
+            event.explicit_seat().unwrap_or(SeatId::PRIMARY),
+            event,
+            sink,
+        )
     }
 
     /// Handles an event routed to this grid. When input discovers a retired grab, it cancels
@@ -381,12 +440,24 @@ impl InventoryGrid {
         event: &InputEvent,
         sink: &mut S,
     ) -> Result<bool, InventoryPlaceError<S::Rejection>> {
-        self.handle_input_with_tree(Some(tree), event, sink)
+        self.handle_device_input(tree, fret_core::input::InputDeviceId::DEFAULT, event, sink)
+    }
+
+    /// Routes a physical device using the same seat mapping as `UiTree::dispatch`.
+    pub fn handle_device_input<S: TransactionSink<InventoryMove> + ?Sized>(
+        &mut self,
+        tree: &UiTree,
+        device: fret_core::input::InputDeviceId,
+        event: &InputEvent,
+        sink: &mut S,
+    ) -> Result<bool, InventoryPlaceError<S::Rejection>> {
+        self.handle_input_with_tree(Some(tree), tree.seat_for_input(event, device), event, sink)
     }
 
     fn handle_input_with_tree<S: TransactionSink<InventoryMove> + ?Sized>(
         &mut self,
         tree: Option<&UiTree>,
+        seat: SeatId,
         event: &InputEvent,
         sink: &mut S,
     ) -> Result<bool, InventoryPlaceError<S::Rejection>> {
@@ -396,20 +467,49 @@ impl InventoryGrid {
         if self.cancel_unverified_grab(tree) {
             return Ok(false);
         }
-        let seat = event.explicit_seat().unwrap_or(SeatId::PRIMARY);
-        if self
+        let owns_grab = self
             .edit
             .baseline()
-            .is_some_and(|grab| grab.owner.seat() != seat)
-        {
+            .is_none_or(|grab| grab.owner.seat() == seat);
+        match event {
+            InputEvent::Navigate { direction, .. }
+            | InputEvent::GamepadButton {
+                button: KeyCode::Arrow(direction),
+                pressed: true,
+                ..
+            } => {
+                if owns_grab {
+                    self.current_seat = seat;
+                }
+                return Ok(self.navigate_for_seat(seat, *direction));
+            }
+            _ => {}
+        }
+        if !owns_grab {
             return Ok(false);
         }
         match event {
-            InputEvent::Navigate { direction, .. } => Ok(self.navigate(*direction)),
+            InputEvent::GamepadButton {
+                button,
+                pressed: true,
+                repeat: false,
+                ..
+            } => match button {
+                KeyCode::GamepadSouth => self.confirm(tree, seat, sink),
+                KeyCode::GamepadEast => Ok(self.cancel()),
+                KeyCode::GamepadNorth
+                | KeyCode::GamepadWest
+                | KeyCode::GamepadL1
+                | KeyCode::GamepadR1 => Ok(self.rotate()),
+                _ => Ok(false),
+            },
             InputEvent::Cancel { .. } => Ok(self.cancel()),
             InputEvent::Confirm { .. } => self.confirm(tree, seat, sink),
             InputEvent::KeyDown { stroke, repeat } => match &stroke.key {
-                KeyCode::Arrow(direction) => Ok(self.navigate(*direction)),
+                KeyCode::Arrow(direction) => {
+                    self.current_seat = seat;
+                    Ok(self.navigate_for_seat(seat, *direction))
+                }
                 KeyCode::Escape | KeyCode::GamepadEast => Ok(self.cancel()),
                 key if !repeat
                     && !stroke.modifiers.ctrl
@@ -569,6 +669,19 @@ impl CompareTooltip {
         comparison: [f32; 2],
         gap: f32,
     ) -> Option<Self> {
+        Self::place_with_direction(anchor, viewport, primary, comparison, gap, Direction::Ltr)
+    }
+
+    /// Prefers the inline end of the slot, with the primary card nearest the reading start.
+    pub fn place_with_direction(
+        anchor: Rect,
+        viewport: Rect,
+        primary: [f32; 2],
+        comparison: [f32; 2],
+        gap: f32,
+        direction: Direction,
+    ) -> Option<Self> {
+        let rtl = direction == Direction::Rtl;
         if !valid_rect(anchor)
             || !valid_rect(viewport)
             || ![primary, comparison]
@@ -591,7 +704,14 @@ impl CompareTooltip {
         use PlacementAdjustments as Adjust;
         let flips = Adjust::FLIP_X | Adjust::FLIP_Y;
         [
-            (PlacementSide::Right, flips | Adjust::SLIDE_Y),
+            (
+                if rtl {
+                    PlacementSide::Left
+                } else {
+                    PlacementSide::Right
+                },
+                flips | Adjust::SLIDE_Y,
+            ),
             (PlacementSide::Below, flips | Adjust::SLIDE_X),
         ]
         .into_iter()
@@ -607,9 +727,22 @@ impl CompareTooltip {
                     ..Placement::default()
                 },
             );
-            let primary = Rect::new(bounds.x, bounds.y, primary[0], primary[1]);
+            let primary = Rect::new(
+                if rtl {
+                    bounds.x + comparison[0] + gap
+                } else {
+                    bounds.x
+                },
+                bounds.y,
+                primary[0],
+                primary[1],
+            );
             let comparison = Rect::new(
-                primary.x + primary.width + gap,
+                if rtl {
+                    bounds.x
+                } else {
+                    primary.x + primary.width + gap
+                },
                 bounds.y,
                 comparison[0],
                 comparison[1],
@@ -627,5 +760,109 @@ impl CompareTooltip {
                     side,
                 })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Sink;
+    impl TransactionSink<InventoryMove> for Sink {
+        type Receipt = ();
+        type Rejection = ();
+        fn apply(&mut self, _: InventoryMove) -> Result<(), ()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn mapped_keyboard_cannot_change_another_seats_grab() {
+        use fret_core::{KeyStroke, Modifiers, input::InputDeviceId};
+        let mut tree = UiTree::new();
+        let keyboard = InputDeviceId(42);
+        tree.set_pointer_device_seat(keyboard, SeatId(2));
+        let mut grid = InventoryGrid::new(3, 3).unwrap();
+        grid.set_item(
+            1,
+            InventoryPlacement::new(GridCell { column: 0, row: 0 }, [2, 1]),
+        )
+        .unwrap();
+        let key = |key| InputEvent::KeyDown {
+            stroke: KeyStroke::logical(key, Modifiers::default()),
+            repeat: false,
+        };
+        assert!(
+            grid.handle_input_in(&tree, &key(KeyCode::Enter), &mut Sink)
+                .unwrap()
+        );
+        let original = grid.preview().unwrap();
+        for code in [
+            KeyCode::Escape,
+            KeyCode::Enter,
+            KeyCode::Character("r".into()),
+            KeyCode::Arrow(NavDirection::Right),
+        ] {
+            assert!(
+                !grid
+                    .handle_device_input(&tree, keyboard, &key(code), &mut Sink)
+                    .unwrap()
+            );
+            assert_eq!(grid.preview(), Some(original));
+        }
+        assert!(
+            grid.handle_input_in(&tree, &key(KeyCode::Escape), &mut Sink)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn raw_buttons_move_independent_cursors_and_kick_rotations_inside_both_edges() {
+        let mut grid = InventoryGrid::new(3, 3).unwrap();
+        let a = SeatId(1);
+        let b = SeatId(2);
+        let button = |grid: &mut InventoryGrid, seat, button| {
+            grid.handle_input(
+                &InputEvent::GamepadButton {
+                    seat,
+                    button,
+                    pressed: true,
+                    repeat: false,
+                },
+                &mut Sink,
+            )
+            .unwrap()
+        };
+        let cell = |column, row| GridCell { column, row };
+        grid.set_direction(Direction::Rtl);
+        assert!(button(&mut grid, a, KeyCode::Arrow(NavDirection::Left)));
+        assert!(button(&mut grid, b, KeyCode::Arrow(NavDirection::Down)));
+        assert_eq!(grid.cursor_for_seat(a), cell(1, 0));
+        assert_eq!(grid.cursor_for_seat(b), cell(0, 1));
+        grid.set_item(1, InventoryPlacement::new(cell(1, 2), [2, 1]))
+            .unwrap();
+        assert!(grid.set_cursor_for_seat(a, cell(1, 2)));
+        assert!(button(&mut grid, a, KeyCode::GamepadSouth));
+        assert!(button(&mut grid, a, KeyCode::GamepadNorth));
+        assert_eq!(grid.cursor_for_seat(a), cell(1, 1));
+        assert!(button(&mut grid, b, KeyCode::Arrow(NavDirection::Left)));
+        assert!(!button(&mut grid, b, KeyCode::GamepadEast));
+        assert!(button(&mut grid, a, KeyCode::Arrow(NavDirection::Left)));
+        assert!(button(&mut grid, a, KeyCode::GamepadR1));
+        assert_eq!(grid.preview().unwrap().placement.anchor, cell(1, 1));
+        assert!(button(&mut grid, a, KeyCode::GamepadEast));
+        assert_eq!(grid.cursor_for_seat(a), cell(1, 2));
+        assert_eq!(grid.cursor_for_seat(b), cell(1, 1));
+        let tooltip = CompareTooltip::place_with_direction(
+            Rect::new(200., 100., 10., 10.),
+            Rect::new(0., 0., 500., 300.),
+            [30., 30.],
+            [40., 30.],
+            4.,
+            Direction::Rtl,
+        )
+        .unwrap();
+        assert_eq!(tooltip.side, PlacementSide::Left);
+        assert!(tooltip.primary.x > tooltip.comparison.x);
     }
 }
