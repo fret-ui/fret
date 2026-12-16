@@ -368,6 +368,7 @@ impl Collection {
 
     pub(super) fn clear_focus(&mut self) {
         self.active = None;
+        self.remote.last_settled_highlight_key = None;
         self.keyboard_hover = None;
         self.focus.clear();
         self.focus.clear_cursors();

@@ -205,6 +205,45 @@ impl BaseRuntime {
                         && interactive_modal_close(tree, close, content)
                 });
         }
+        if collection.editable() {
+            let declarative = collection.remote.versioned && !collection.external
+                || mount.has_authored_prop(store, control.root, "results-revision");
+            collection.remote.configure(
+                TypedProps::new(|name: &str| {
+                    mount
+                        .active_prop(store, control.root, name)
+                        .unwrap_or_default()
+                }),
+                collection.query_revision,
+                declarative,
+                || {
+                    control
+                        .parts
+                        .iter()
+                        .filter(|p| p.owner.part == OPTION)
+                        .filter_map(|p| {
+                            mount
+                                .active_prop(store, p.node, "item-key")
+                                .as_ref()
+                                .and_then(RowKey::from_value)
+                        })
+                        .collect()
+                },
+            );
+            if collection.remote.stale_delivery && !collection.external {
+                // The host may have reused even a matching key with different
+                // text or permissions. Keep the accepted model, detach all slots.
+                for binding in control.parts.iter().filter(|p| p.owner.part == OPTION) {
+                    tree.set_control_hidden(binding.node, true);
+                    tree.set_control_pointer_focus(binding.node, None);
+                    tree.set_control_semantics(binding.node, None);
+                }
+                collection.rows.clear();
+                collection.index_rows();
+                collection.deferred_items = None;
+                return;
+            }
+        }
         collection.authored_virtual |= control.parts.iter().any(|part| {
             part.owner.part == OPTION && mount.virtual_row_lease_for_node(tree, part.node).is_some()
         });
@@ -306,26 +345,6 @@ impl BaseRuntime {
             }
             rows.push(row);
         }
-        if collection.remote.stale_delivery
-            && !collection.external
-            && !collection.registered_palette()
-        {
-            // Authored reconciliation may already have recycled the backing nodes.
-            // Only attach rows still representing the accepted key. A stale slot
-            // must never inherit the previous occupant's interaction or semantics.
-            rows.retain_mut(|row| {
-                if let Some(&index) = authored_keys
-                    .get(&row.node)
-                    .and_then(|key| collection.indices.get(key))
-                {
-                    row.index = index;
-                    true
-                } else {
-                    tree.set_control_hidden(row.node, true);
-                    false
-                }
-            });
-        }
         let replaced: SmallVec<[NodeId; 4]> = collection
             .authored_keys
             .iter()
@@ -398,12 +417,10 @@ impl BaseRuntime {
             .retain(|node, _| row_index.contains_key(node));
         collection.rows = rows;
         let mut previous = None;
-        if !collection.external
-            && !collection.registered_palette()
-            && !collection.remote.stale_delivery
-        {
+        if !collection.external && !collection.registered_palette() {
             if collection.exiting {
-                collection.deferred_items = (collection.items != items).then_some(items);
+                collection.deferred_items =
+                    (collection.items != items).then_some((collection.remote.revision, items));
             } else if collection.items != items {
                 previous = Some(collection.replace_items(items));
             }
@@ -588,6 +605,12 @@ impl BaseRuntime {
             }
         }
         collection.sync_row_visibility(tree);
+        if !collection.blocked()
+            && let Some(key) = collection.remote.last_settled_highlight_key.take()
+        {
+            collection.active = collection.focus_index(tree, &key);
+            collection.explicit_highlight &= collection.active.is_some();
+        }
         if (!collection.registered_palette() || collection.remote.versioned)
             && !collection.blocked()
             && (collection.focus_seat.is_some() || collection.open.presented)
@@ -600,19 +623,7 @@ impl BaseRuntime {
                 .selected_index(tree, &control.value_state.accepted)
                 .or_else(|| collection.initial_active(tree));
         }
-        if collection.remote.announce
-            && !collection.blocked()
-            && collection.open.presented
-            && !collection.composing(tree)
-        {
-            collection.remote.announce = false;
-            let message = self.floating.announcements.results(collection.len());
-            tree.announce(
-                tree.interaction_root(control.root),
-                message,
-                fret_core::semantics::LiveRegion::Polite,
-            );
-        }
+        collection.sync_announcement(tree, control.root, &self.floating.announcements);
         if collection.registered_palette() {
             collection.fit_command_window(collection.reveal_after_layout);
             collection.sync_command_slots(tree);

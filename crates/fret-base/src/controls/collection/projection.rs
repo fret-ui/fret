@@ -65,16 +65,19 @@ impl Collection {
                     projection.active = chip == Some(part.node);
                     if let Some(key) = self.chip_keys.get(&part.node) {
                         let metadata = self.selected_items.get(key);
-                        if let Some(label) = self.item_label(key) {
+                        let label = self.item_label(key);
+                        let fallback = (self.has_chip_metadata && label.is_none())
+                            .then(|| key_text(&key.to_value()));
+                        if let Some(label) = label.or(fallback.as_ref()) {
                             projection.attr("data-label", label.clone());
-                            if metadata.is_some()
+                            if self.has_chip_metadata
                                 || tree
                                     .authored_semantics(part.node)
                                     .is_none_or(|s| s.label.is_none())
                             {
                                 projection.semantics.label = Some(label.clone());
                             }
-                            if metadata.is_some() && tree.text_content(part.node).is_some() {
+                            if self.has_chip_metadata && tree.text_content(part.node).is_some() {
                                 set_text(tree, part.node, label);
                             }
                         }
@@ -164,6 +167,7 @@ impl Collection {
         );
         if self.results_error() {
             projection.attr("data-error", "true");
+            projection.semantics.description = self.remote.failure.clone();
         }
         if self.loading() {
             projection.attr("data-loading", "true");
@@ -174,7 +178,12 @@ impl Collection {
         if self.composing(tree) {
             projection.attr("data-composing", "true");
         }
-        projection.attr("data-count", self.len().to_string());
+        let count = if self.remote.stale_delivery {
+            0
+        } else {
+            self.len()
+        };
+        projection.attr("data-count", count.to_string());
         projection.attr("data-query", self.filter_query.clone());
     }
 

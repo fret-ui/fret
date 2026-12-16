@@ -10,6 +10,9 @@ use super::*;
 #[derive(Debug)]
 struct EnterState {
     composing: bool,
+    repeat: bool,
+    modifiers: Modifiers,
+    fallback: EnterFallback,
     chip: bool,
     blocked: bool,
     highlighted: Option<usize>,
@@ -23,12 +26,38 @@ enum EnterDecision {
     NoOp,
     SelectHighlighted(usize),
     CreateItem,
-    AllowFormSubmit,
+    AllowFormSubmit(EnterFallback),
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+enum EnterFallback {
+    None,
+    Open,
+    CommitText,
+    SubmitPalette,
+}
+
+#[derive(Copy, Clone)]
+pub(in crate::runtime) struct CollectionEnter {
+    id: ControlId,
+    origin: EditOrigin,
+    decision: EnterDecision,
+}
+
+impl CollectionEnter {
+    pub(in crate::runtime) fn allows_form(self) -> bool {
+        matches!(self.decision, EnterDecision::AllowFormSubmit(_))
+    }
 }
 
 fn decide_enter(state: EnterState) -> EnterDecision {
     if state.composing {
         EnterDecision::DeferToIme
+    } else if state.repeat
+        || state.modifiers.shortcut()
+        || state.modifiers.shift && state.fallback == EnterFallback::SubmitPalette
+    {
+        EnterDecision::NoOp
     } else if state.chip {
         EnterDecision::ChipAction
     } else if state.blocked {
@@ -38,7 +67,7 @@ fn decide_enter(state: EnterState) -> EnterDecision {
     } else if state.creatable {
         EnterDecision::CreateItem
     } else {
-        EnterDecision::AllowFormSubmit
+        EnterDecision::AllowFormSubmit(state.fallback)
     }
 }
 
@@ -47,7 +76,7 @@ fn exhaustive_enter_precedence() {
     use EnterDecision::*;
     // Each successive bit outranks all lower bits combined.
     let table = [
-        AllowFormSubmit,
+        AllowFormSubmit(EnterFallback::None),
         CreateItem,
         SelectHighlighted(7),
         NoOp,
@@ -57,6 +86,9 @@ fn exhaustive_enter_precedence() {
     for bits in 0u32..32 {
         let state = EnterState {
             composing: bits & 16 != 0,
+            modifiers: Modifiers::default(),
+            repeat: false,
+            fallback: EnterFallback::None,
             chip: bits & 8 != 0,
             blocked: bits & 4 != 0,
             highlighted: (bits & 2 != 0).then_some(7),
@@ -217,8 +249,7 @@ impl BaseRuntime {
             return None;
         }
         let submit_editor = Some(target) == collection.editor_owner(control)
-            && (!collection.editable()
-                || matches!(source, ChangeSource::Keyboard | ChangeSource::Gamepad));
+            && (!collection.editable() || source == ChangeSource::Gamepad);
         if submit_editor
             && collection.kind == ControlKind::Autocomplete
             && !collection.explicit_highlight
@@ -509,19 +540,46 @@ impl BaseRuntime {
         .then_some((option, index))
     }
 
-    fn editor_enter(
+    pub(in crate::runtime) fn collection_enter(
         &self,
         input: &RoutedInput<'_>,
-        id: ControlId,
-        target: NodeId,
-    ) -> EnterDecision {
-        let collection = self.collection(id).expect("editor owner");
+    ) -> Option<CollectionEnter> {
+        let InputEvent::KeyDown { stroke, repeat } = input.event else {
+            return None;
+        };
+        if !matches!(stroke.key, KeyCode::Enter | KeyCode::NumpadEnter) {
+            return None;
+        }
+        let (id, target) = self.target(input.tree, input.before?)?;
+        let collection = self.collection(id)?;
+        if !collection.editable() || collection.editor_owner(&self.controls[id]) != Some(target) {
+            return None;
+        }
+        let fallback = match collection.kind {
+            ControlKind::Combobox if !collection.open.presented => EnterFallback::Open,
+            ControlKind::Autocomplete if !collection.explicit_highlight => {
+                EnterFallback::CommitText
+            }
+            ControlKind::CommandPalette => EnterFallback::SubmitPalette,
+            _ => EnterFallback::None,
+        };
         let index =
             collection.activation_index(input.tree, self.controls[id].accepted_value(), input.seat);
-        decide_enter(EnterState {
+        let decision = decide_enter(EnterState {
+            repeat: *repeat,
+            modifiers: stroke.modifiers,
+            fallback,
             composing: input.composing || collection.composing(input.tree),
             chip: collection.active_chip(input.tree).is_some(),
             blocked: collection.blocked()
+                || input.tree.semantic_flags(target).contains(F::SECRET)
+                || !input.tree.can_interact_for_seat(
+                    input.surface,
+                    input.seat,
+                    target,
+                    Interaction::Focus,
+                )
+                || (input.target != Some(target) && input.tree.input_control_key() != Some(target))
                 || collection
                     .pending_focus_index_for_seat(input.tree, input.seat)
                     .is_some(),
@@ -542,26 +600,75 @@ impl BaseRuntime {
                     target,
                     Interaction::Edit,
                 ),
+        });
+        Some(CollectionEnter {
+            id,
+            origin: EditOrigin {
+                target,
+                surface: input.surface,
+                seat: input.seat,
+                source: input.source(),
+            },
+            decision,
         })
     }
 
-    pub(in crate::runtime) fn collection_enter_precedes_form(
-        &self,
-        input: &RoutedInput<'_>,
+    pub(in crate::runtime) fn execute_collection_enter(
+        &mut self,
+        input: &mut RoutedInput<'_>,
+        enter: CollectionEnter,
     ) -> bool {
-        matches!(input.event, InputEvent::KeyDown { stroke, repeat: false }
-            if matches!(stroke.key, KeyCode::Enter | KeyCode::NumpadEnter) && !stroke.modifiers.shortcut())
-            && input
-                .before
-                .and_then(|node| self.target(input.tree, node))
-                .is_some_and(|(id, target)| {
-                    self.collection(id).is_some_and(|collection| {
-                        collection.editable()
-                            && collection.editor_owner(&self.controls[id]) == Some(target)
-                            && self.editor_enter(input, id, target)
-                                != EnterDecision::AllowFormSubmit
-                    })
-                })
+        let CollectionEnter {
+            id,
+            origin,
+            decision,
+        } = enter;
+        let EditOrigin {
+            surface,
+            seat,
+            source,
+            target,
+        } = origin;
+        match decision {
+            EnterDecision::NoOp | EnterDecision::ChipAction | EnterDecision::DeferToIme => {}
+            EnterDecision::SelectHighlighted(index) => {
+                self.choose_collection_item(
+                    input.tree,
+                    input.store,
+                    (surface, seat, source),
+                    id,
+                    index,
+                    OptionChoice::Toggle,
+                );
+            }
+            EnterDecision::CreateItem => {
+                let query = self.collection(id).expect("editor owner").filter_query();
+                self.emit_control_action(
+                    input.tree,
+                    id,
+                    origin,
+                    CREATE,
+                    Some(UiValue::from(query)),
+                );
+            }
+            EnterDecision::AllowFormSubmit(fallback) => match fallback {
+                EnterFallback::None => return false,
+                EnterFallback::Open => {
+                    return self.request_collection_open(input.tree, surface, id, seat, source);
+                }
+                EnterFallback::CommitText => {
+                    return self
+                        .submit_autocomplete_text(input.tree, input.store, id, origin)
+                        .is_some();
+                }
+                EnterFallback::SubmitPalette => {
+                    let _ = input
+                        .tree
+                        .trigger_for_seat(target, &EventKind::Submit, source, seat);
+                }
+            },
+        }
+        true
     }
 
     fn project_chip_navigation(&self, tree: &mut UiTree, id: ControlId) {
@@ -605,10 +712,6 @@ impl BaseRuntime {
             _ => None,
         };
         let at_start = input.before == Some(target) && input.editor_at_start;
-        if active.is_some() && matches!(key, Some(KeyCode::Enter | KeyCode::NumpadEnter)) {
-            // The chip owns Enter. Only Backspace and Delete remove it.
-            return self.editor_enter(input, id, target) == EnterDecision::ChipAction;
-        }
         let backspace = matches!(key, Some(KeyCode::Backspace))
             && collection.inline_input_value.is_empty()
             && at_start;
@@ -887,9 +990,6 @@ impl BaseRuntime {
             return false;
         }
         if input.composing || input.tree.marked_range_utf16(target).is_some() {
-            if editable && matches!(input.key(), Some(KeyCode::Enter | KeyCode::NumpadEnter)) {
-                return self.editor_enter(input, id, target) == EnterDecision::DeferToIme;
-            }
             if editable
                 && matches!(input.event, InputEvent::TextCommit(_))
                 && input.tree.marked_range_utf16(target).is_none()
@@ -960,99 +1060,22 @@ impl BaseRuntime {
         {
             return self.route_collection_typeahead(input, id, target, text);
         }
-        let (key, modifiers, repeat) = match input.event {
-            InputEvent::KeyDown { stroke, repeat } => (&stroke.key, stroke.modifiers, *repeat),
+        let (key, modifiers) = match input.event {
+            InputEvent::KeyDown { stroke, .. } => (&stroke.key, stroke.modifiers),
             InputEvent::Navigate {
                 direction: NavDirection::Up,
                 ..
-            } => (
-                &KeyCode::Arrow(NavDirection::Up),
-                Modifiers::default(),
-                false,
-            ),
+            } => (&KeyCode::Arrow(NavDirection::Up), Modifiers::default()),
             InputEvent::Navigate {
                 direction: NavDirection::Down,
                 ..
-            } => (
-                &KeyCode::Arrow(NavDirection::Down),
-                Modifiers::default(),
-                false,
-            ),
+            } => (&KeyCode::Arrow(NavDirection::Down), Modifiers::default()),
             _ => return false,
         };
         let source = input.source();
         let open = self
             .collection(id)
             .is_some_and(|collection| collection.open.presented);
-        if editable
-            && !modifiers.shortcut()
-            && !(palette && modifiers.shift)
-            && !repeat
-            && matches!(key, KeyCode::Enter | KeyCode::NumpadEnter)
-        {
-            let Some(collection) = self.collection(id) else {
-                return false;
-            };
-            match self.editor_enter(input, id, target) {
-                EnterDecision::NoOp | EnterDecision::ChipAction | EnterDecision::DeferToIme => {
-                    return true;
-                }
-                EnterDecision::SelectHighlighted(index) => {
-                    self.choose_collection_item(
-                        input.tree,
-                        input.store,
-                        (input.surface, seat, source),
-                        id,
-                        index,
-                        OptionChoice::Toggle,
-                    );
-                    return true;
-                }
-                EnterDecision::CreateItem => {
-                    self.emit_control_action(
-                        input.tree,
-                        id,
-                        EditOrigin {
-                            target,
-                            surface: input.surface,
-                            seat,
-                            source,
-                        },
-                        CREATE,
-                        Some(UiValue::from(collection.filter_query.as_str())),
-                    );
-                    return true;
-                }
-                EnterDecision::AllowFormSubmit => {}
-            }
-            if !open && collection.kind == ControlKind::Combobox {
-                return self.request_collection_open(input.tree, input.surface, id, seat, source);
-            }
-            if collection.kind == ControlKind::Autocomplete && !collection.explicit_highlight {
-                return self
-                    .submit_autocomplete_text(
-                        input.tree,
-                        input.store,
-                        id,
-                        EditOrigin {
-                            target,
-                            surface: input.surface,
-                            seat,
-                            source,
-                        },
-                    )
-                    .is_some();
-            }
-            if palette {
-                let _ = input.tree.trigger_for_seat(
-                    target,
-                    &fret_core::input::EventKind::Submit,
-                    source,
-                    seat,
-                );
-            }
-            return palette;
-        }
         if input.tree.input_control_key() != Some(target) || (editable && modifiers.shift) {
             return false;
         }

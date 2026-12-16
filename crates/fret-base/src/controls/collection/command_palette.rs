@@ -21,6 +21,7 @@ impl Collection {
             .active
             .and_then(|index| self.results.get(index))
             .map(|item| item.action);
+        self.remote.ordered_keys = None;
         self.results.clear();
         self.command_indices.clear();
         let context = self.content.and_then(|content| {

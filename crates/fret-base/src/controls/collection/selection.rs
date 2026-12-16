@@ -48,14 +48,8 @@ impl Collection {
     }
 
     pub(super) fn replace_items(&mut self, items: Vec<OptionItem>) -> Vec<OptionItem> {
-        if (self.querying || self.remote.versioned && self.open.presented)
-            && self
-                .items
-                .iter()
-                .map(|item| &item.key)
-                .ne(items.iter().map(|item| &item.key))
-        {
-            self.remote.announce = true;
+        if self.blocked() && self.remote.last_settled_highlight_key.is_none() {
+            self.remote.last_settled_highlight_key = self.highlighted_row_key().cloned();
         }
         let previous = std::mem::replace(&mut self.items, items);
         self.indices.clear();
@@ -79,9 +73,10 @@ impl Collection {
         let mut focus = std::mem::take(&mut self.focus);
         focus.retain(|request| self.reveal_index(tree, request).is_some());
         self.focus = focus;
-        self.explicit_highlight &= self
-            .active
-            .is_some_and(|index| self.enabled_live(tree, index));
+        self.explicit_highlight &= self.remote.last_settled_highlight_key.is_some()
+            || self
+                .active
+                .is_some_and(|index| self.enabled_live(tree, index));
         // Multi-combobox membership is owned by the accepted value. A page
         // replacement is not evidence that an off-page chip was deleted.
         if !self.multiple || self.multi_combobox() {
@@ -337,12 +332,8 @@ impl Collection {
             return !self.multi_combobox()
                 || tree.can_interact_for_seat(surface, seat, node, Interaction::Edit);
         }
-        if !self.external && self.editable() && !self.authored_palette {
-            return self.parts.input.is_some_and(|editor| {
-                tree.can_interact_for_seat(surface, seat, editor, Interaction::Edit)
-            });
-        }
-        !self.external && !self.authored_palette
+        // Registered commands may run outside their reusable display slots.
+        self.registered_palette()
     }
 
     pub(super) fn eligibility(&self, tree: &UiTree, index: usize) -> ItemEligibility {
@@ -358,13 +349,17 @@ impl Collection {
             let Some(item) = self.items.get(index) else {
                 return ItemEligibility::empty();
             };
-            (item.disabled, None)
+            let locked = self.multi_combobox()
+                && self.selection.contains(&item.key)
+                && !self.removable(tree, &item.key);
+            (item.disabled || locked, None)
         };
         // A command can enter the result set before its reusable slot is rebound.
         let node = self.bound_node(tree, index).filter(|node| {
             action.is_none_or(|action| self.result_slots.get(node) == Some(&action))
         });
-        let visible = self.position(index).is_some()
+        let visible = (node.is_some() || self.external || self.registered_palette())
+            && self.position(index).is_some()
             && node.is_none_or(|node| {
                 if self.popup() && !self.open.presented {
                     let content = self.content.or(self.parts.content);
@@ -1014,7 +1009,7 @@ impl BaseRuntime {
             return true;
         }
         if collection.exiting {
-            collection.deferred_items = Some(items);
+            collection.deferred_items = Some((revision, items));
             return true;
         }
         let first_window = !collection.external;

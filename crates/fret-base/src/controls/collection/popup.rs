@@ -546,11 +546,10 @@ impl BaseRuntime {
             // Keep the accepted option as the accessible active descendant while
             // restoring the unfiltered list for the next query.
             collection.inline_input_value = SmolStr::default();
-            collection.filter_query = SmolStr::default();
+            collection.clear_query();
             collection.filter_options();
             collection.querying = false;
             collection.editor_edited = false;
-            collection.remote.announce = false;
             collection.parts.chip_cursor = None;
         }
         if let Some((_, cursor)) = cursor {
@@ -842,14 +841,18 @@ impl Collection {
     ) {
         self.exiting = false;
         if self.kind == ControlKind::Autocomplete && self.querying {
-            self.filter_query = SmolStr::default();
+            self.clear_query();
             self.visible = None;
             self.positions.clear();
         } else {
             self.reset_search();
         }
         self.query_read_pending = self.bound_query.is_some();
-        if let Some(items) = self.deferred_items.take() {
+        if let Some((revision, items)) = self.deferred_items.take()
+            && !self.remote.stale_delivery
+            && revision == self.remote.revision
+            && revision.is_none_or(|token| token == self.query_revision)
+        {
             if self.external {
                 self.replace_external_items(tree, items, self.parts.trigger, owners);
             } else {

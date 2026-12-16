@@ -439,7 +439,8 @@ pub struct CommandMatch {
 /// A multi-select skin mounts its `chip` parts in accepted value order. Optional
 /// `selected_items` records supply `id`, `label`, `removable` (default true), `disabled`
 /// and an optional `reason` for unavailable tags. Label lookup falls back to the
-/// candidate page. Only option parts contribute to the result count.
+/// candidate page and then the key. A withdrawn record keeps an explicit denial
+/// until the host restores permission or removes the selection. Only options count.
 #[derive(Debug)]
 pub struct Collection {
     kind: ControlKind,
@@ -449,6 +450,7 @@ pub struct Collection {
     click_replaces: bool,
     inline_editor: Option<NodeId>,
     remote: RemoteResults,
+    has_chip_metadata: bool,
     selected_items: FxHashMap<RowKey, remote::ChipMetadata>,
     filter_locally: bool,
     close_on_select: bool,
@@ -456,7 +458,7 @@ pub struct Collection {
     external: bool,
     authored_virtual: bool,
     items: Vec<OptionItem>,
-    deferred_items: Option<Vec<OptionItem>>,
+    deferred_items: Option<(Option<u64>, Vec<OptionItem>)>,
     indices: FxHashMap<RowKey, usize>,
     rows: Vec<Row>,
     authored_keys: FxHashMap<NodeId, RowKey>,
@@ -530,6 +532,7 @@ impl Collection {
             click_replaces: false,
             inline_editor: None,
             remote: RemoteResults::default(),
+            has_chip_metadata: false,
             selected_items: FxHashMap::default(),
             filter_locally: true,
             close_on_select: kind != ControlKind::Listbox,
@@ -603,9 +606,6 @@ impl Collection {
         if self.filter_locally != filter_locally {
             self.filter_locally = filter_locally;
             self.filter_options();
-        }
-        if self.editable() {
-            self.remote.configure(&prop, self.query_revision);
         }
         if self.kind == ControlKind::Combobox {
             self.configure_chips(prop.raw("selected-items"));

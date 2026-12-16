@@ -1299,19 +1299,21 @@ impl BaseRuntime {
         response.consumed |= self.route_number_pointer(&mut input);
         let text_edit = self.route_text_field(&mut input, pin_paste);
         input.confirmed_field_edit |= text_edit;
-        let collection_first = self.collection_enter_precedes_form(&input);
-        let collection_commit = collection_first && self.route_collection(&mut input);
-        input.confirmed_field_edit |= collection_first;
+        let enter = self.collection_enter(&input);
+        let allow_form = enter.is_none_or(|enter| enter.allows_form());
         let mut routed = text_edit
-            | collection_commit
             | self.route_number_step_hold(&mut input)
             | self.route_tabs_input(&mut input)
             | self.route_number_key(&mut input)
             | self.route_choices(&mut input);
-        let form_submit = self.route_form(&mut input, action_start);
+        let form_submit = self.route_form(&mut input, action_start, allow_form);
         routed |= form_submit
             | self.route_range(&mut input)
-            | (!form_submit && !collection_first && self.route_collection(&mut input))
+            | (!form_submit
+                && match enter {
+                    Some(enter) => self.execute_collection_enter(&mut input, enter),
+                    None => self.route_collection(&mut input),
+                })
             | self.route_disclosure(&mut input)
             | self.route_menus(&mut input);
         let (layer_routed, click_through_dismissed) = self.route_layers(&mut input);
@@ -1367,6 +1369,7 @@ impl BaseRuntime {
             }
         }
         if !composing
+            && enter.is_none()
             && !confirmed_field_edit
             && !routed
             && let Some(target) = tree.input_activation()

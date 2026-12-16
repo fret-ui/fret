@@ -81,6 +81,7 @@ impl Collection {
     }
 
     pub(super) fn filter_options(&mut self) {
+        self.remote.ordered_keys = None;
         self.positions.clear();
         self.visible = (self.filter_locally && !self.filter_query.is_empty()).then(|| {
             self.items
@@ -109,25 +110,37 @@ impl Collection {
         self.editor_edited = false;
         self.explicit_highlight = false;
         self.inline_input_value = SmolStr::default();
-        self.filter_query = SmolStr::default();
+        self.clear_query();
         self.visible = None;
         self.positions.clear();
         self.active = None;
         self.result_offset = 0;
         self.results.clear();
         self.command_indices.clear();
-        self.remote.announce = false;
+    }
+
+    pub(super) fn clear_query(&mut self) {
+        if !self.filter_query.is_empty() {
+            self.commit_query(SmolStr::default());
+        }
+    }
+
+    fn commit_query(&mut self, query: SmolStr) {
+        if self.remote.versioned && !self.blocked() {
+            self.remote.last_settled_highlight_key = self.highlighted_row_key().cloned();
+        }
+        self.query_revision = self.query_revision.saturating_add(1);
+        self.filter_query = query;
+        self.remote.ordered_keys = None;
     }
 
     fn apply_query(&mut self, tree: &UiTree, query: SmolStr) {
-        self.query_revision = self.query_revision.saturating_add(1);
-        self.remote.announce = true;
+        self.commit_query(query);
         self.querying = true;
         self.reveal_after_layout = true;
         self.explicit_highlight = false;
         self.result_offset = 0;
         self.wheel_remainder = 0.0;
-        self.filter_query = query;
         self.active = None;
         self.focus.clear();
         self.focus.clear_cursors();
