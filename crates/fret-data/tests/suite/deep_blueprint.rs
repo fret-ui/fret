@@ -1,4 +1,31 @@
 #[cfg(feature = "hot-reload")]
+fn on_small_stack(test: &str, run: fn()) {
+    const CHILD: &str = "FRET_DATA_STACK_CHILD";
+    if std::env::var(CHILD).as_deref() == Ok(test) {
+        std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(run)
+            .unwrap()
+            .join()
+            .unwrap();
+        println!("completed on 1 MiB: {test}");
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("deep_blueprint::{test}"), "--nocapture"])
+        .env(CHILD, test)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains(&format!("completed on 1 MiB: {test}")),
+        "{test} exited with {}\n{stdout}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[cfg(feature = "hot-reload")]
 #[test]
 fn deep_blocks_mount_reload_and_rollback_on_a_one_mib_stack() {
     use fret_core::{UiTree, layout::DisplayMode};
@@ -7,9 +34,9 @@ fn deep_blocks_mount_reload_and_rollback_on_a_one_mib_stack() {
         patch::{MountOptions, patch_blueprint},
     };
 
-    std::thread::Builder::new()
-        .stack_size(1024 * 1024)
-        .spawn(|| {
+    on_small_stack(
+        "deep_blocks_mount_reload_and_rollback_on_a_one_mib_stack",
+        || {
             let mut source = String::from(
                 "@fret(1)\nextern readonly selected: Bool = \"selected\"\n\
                  export component Main() { col &control { col &track as part track {\n",
@@ -111,10 +138,8 @@ fn deep_blocks_mount_reload_and_rollback_on_a_one_mib_stack() {
                     .contains(&thumb)
             );
             assert!(tree.kind(thumb).is_none());
-        })
-        .unwrap()
-        .join()
-        .unwrap();
+        },
+    );
 }
 
 #[cfg(feature = "hot-reload")]
@@ -126,7 +151,7 @@ fn max_depth_compile_mount_reload_rollback_drop_on_one_mib() {
         patch::{MountOptions, patch_blueprint},
     };
 
-    fn run() {
+    fn run(unmount: bool) {
         const DEPTH: usize = 60;
         let source = |text: &str| {
             format!(
@@ -191,14 +216,111 @@ fn max_depth_compile_mount_reload_rollback_drop_on_one_mib() {
         assert_eq!(mount.named_node("leaf"), Some(leaf));
         assert_eq!(tree.text_content(leaf).unwrap().as_str(), "new");
         assert!(mount.take_delta(&mut store).spawned.contains(&leaf));
-        assert!(mount.unmount(&mut tree, &mut store).removed.contains(&leaf));
+        if unmount {
+            assert!(mount.unmount(&mut tree, &mut store).removed.contains(&leaf));
+        } else {
+            assert!(tree.kind(leaf).is_some());
+        }
         drop((mount, program, tree, store));
     }
 
-    std::thread::Builder::new()
-        .stack_size(1024 * 1024)
-        .spawn(run)
-        .unwrap()
-        .join()
+    on_small_stack(
+        "max_depth_compile_mount_reload_rollback_drop_on_one_mib",
+        || {
+            run(false);
+            run(true);
+        },
+    );
+}
+
+#[cfg(feature = "hot-reload")]
+#[test]
+fn vm_nested_equality_on_one_mib() {
+    on_small_stack("vm_nested_equality_on_one_mib", || {
+        use fret_core::UiTree;
+        use fret_data::{DataStore, UiValue, patch::mount_blueprint};
+        for expression in [
+            "x + 0.5 == 2.0",
+            "(x > 1.0 ? #abcdef : #123456) == #abcdef",
+            "[x, 3.0] == [1.5, 3.0]",
+            "wrap(x) == wrap(1.5)",
+            r#"rich([span(x > 1.0 ? "yes" : "no", color: #ffffff)]) == rich([span("yes", color: #ffffff)])"#,
+        ] {
+            let blueprint = super::support::output_blueprint(
+                "extern readonly x: Number\nenum Sample { Value(Number) }\nfn wrap(v: Number) -> Sample = .Value(v)", "Bool", expression).unwrap();
+            let mut tree = UiTree::new();
+            let mut store = DataStore::new();
+            let x = store.path("x");
+            assert!(store.set(x, UiValue::F64(1.5)));
+            let mut mount =
+                mount_blueprint(&mut tree, &mut store, blueprint, "Main", None).unwrap();
+            assert_eq!(
+                mount.output("result"),
+                Some(&UiValue::Bool(true)),
+                "{expression}"
+            );
+            assert!(store.set(x, UiValue::F64(0.5)));
+            mount.flush(&mut tree, &mut store).unwrap();
+            assert_eq!(
+                mount.output("result"),
+                Some(&UiValue::Bool(false)),
+                "{expression}"
+            );
+        }
+    });
+}
+
+#[cfg(feature = "hot-reload")]
+#[test]
+fn deep_flex_grid_layout_and_rollback_on_one_mib() {
+    on_small_stack("deep_flex_grid_layout_and_rollback_on_one_mib", || {
+        use fret_core::{
+            UiTree,
+            layout::{LayoutPass, ViewportMetrics},
+        };
+        use fret_data::{
+            DataStore, parse_blueprint,
+            patch::{mount_blueprint, patch_blueprint},
+        };
+        let source = format!(
+            "@fret(1)\nextern readonly rows: List<Int>\nexport component Main() {{ {} frame &leaf(w: 8px,h: 8px)\n{} }}",
+            "col(w: 100px,h: 100px) { grid(w: 100px,h: 100px,cols: [100px]) {\n".repeat(30),
+            "} }\n".repeat(30)
+        );
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let rows = store.path("rows");
+        assert!(store.set(rows, vec![1_i64.into(), 2_i64.into()].into()));
+        let mut mount = mount_blueprint(
+            &mut tree,
+            &mut store,
+            parse_blueprint(&source).unwrap(),
+            "Main",
+            None,
+        )
         .unwrap();
+        let leaf = mount.named_node("leaf").unwrap();
+        let layout =
+            |tree: &mut UiTree| tree.layout(LayoutPass::new(ViewportMetrics::new([240., 240.])));
+        layout(&mut tree);
+        let before = tree.bounds(leaf).unwrap();
+        assert_eq!(before.width, 8.);
+        let rejected = source.replacen("{ grid", "{\nfor group in [0] key group {\nfor item in rows key item @bounded(max: 1) { text(f\"{item}\") }\n}\ngrid",1);
+        let error = patch_blueprint(
+            &mut tree,
+            &mut store,
+            &mut mount,
+            parse_blueprint(&rejected).unwrap(),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("loop exceeds its @bounded maximum"),
+            "{error}"
+        );
+        layout(&mut tree);
+        assert_eq!(mount.named_node("leaf"), Some(leaf));
+        assert_eq!(tree.bounds(leaf), Some(before));
+    });
 }

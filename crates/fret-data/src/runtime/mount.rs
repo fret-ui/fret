@@ -2417,6 +2417,7 @@ impl MountedBundle {
     /// as doing so clears Mod quota diagnostics before `flush` runs.
     pub fn flush(&mut self, tree: &mut UiTree, store: &mut DataStore) -> Result<(), BundleError> {
         self.check_owner(tree, store)?;
+        store.sync_fallback();
         let surface = self.sandbox_presentation_surface(tree);
         let environment = self.presentation_environment(tree, store, surface);
         let prepared =
@@ -2447,6 +2448,7 @@ impl MountedBundle {
         ),
     ) -> Result<SmallVec<[NodeId; 4]>, BundleError> {
         self.check_owner(tree, store)?;
+        store.sync_fallback();
         let surface = self.sandbox_presentation_surface(tree);
         let environment = self.presentation_environment(tree, store, surface);
         let mut dormant = None;

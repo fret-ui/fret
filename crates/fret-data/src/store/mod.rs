@@ -366,6 +366,7 @@ impl DataStore {
         }
         match (privacy, slot.secret.as_ref()) {
             (PathPrivacy::Secret, None) => {
+                let inherited = self.state.values.shared(index).is_some();
                 let secret = if let Some(formatted) = self.state.values.take_formatted_text(index) {
                     SecretSlot::from_string(formatted)
                 } else {
@@ -380,6 +381,10 @@ impl DataStore {
                     slot.revision = slot.revision.wrapping_add(1);
                     self.value_revision = self.value_revision.wrapping_add(1);
                 }
+                if inherited {
+                    self.state.values.replace(index, Null);
+                    self.state.paths[index].initialized = false;
+                }
                 self.state.paths[index].secret = Some(secret);
                 let dependents = self.path_dependents(path).collect();
                 self.clear_derived_cache(dependents);
@@ -390,6 +395,11 @@ impl DataStore {
                     .secret
                     .take()
                     .map_or_else(UiValue::default, SecretSlot::into_ui_value);
+                let value = if self.state.paths[index].initialized {
+                    value
+                } else {
+                    Null
+                };
                 if !self.write(path, value) {
                     let slot = &mut self.state.paths[index];
                     slot.revision = slot.revision.wrapping_add(1);
@@ -398,6 +408,7 @@ impl DataStore {
             }
             _ => return false,
         }
+        self.subscribe_fallback(path);
         self.privacy_generation = self.privacy_generation.wrapping_add(1);
         let mut affected: FxHashSet<PathId> = FxHashSet::default();
         affected.insert(path);
@@ -630,7 +641,12 @@ impl DataStore {
             let Some(index) = self.state.interner.index(path) else { return; };
             self.touch(path);
             let external = &mut self.state.paths[index].extern_refs;
-            if let Some((_, refs)) = external { *refs -= 1; if *refs == 0 { *external = None; } }
+            let Some((_, refs)) = external else { return; };
+            *refs -= 1;
+            if *refs == 0 {
+                *external = None;
+                if self.fallback.is_some() { self.subscribe_fallback(path); }
+            }
         };
         fn accepts(&self, path: PathId, kind: ValueKind) -> bool = self.slot(path).is_some_and(|slot|
             slot.extern_refs.as_ref().is_none_or(|(contract, _)| contract.accepts_kind(kind)));
@@ -662,23 +678,31 @@ impl DataStore {
         mount: impl FnOnce(&mut Self) -> Result<T, E>,
     ) -> Result<T, E> {
         let previous = names.map(|name| {
-            self.find_path(name).map(|path| {
-                (
-                    path,
-                    self.has_local_value(path),
-                    self.public_value(path).cloned(),
-                )
-            })
+            let path = self.find_path(name)?;
+            let index = self.state.interner.index(path)?;
+            let slot = &self.state.paths[index];
+            let saved = (slot.origin == Host && slot.secret.is_none())
+                .then(|| self.state.values.save(index))
+                .flatten();
+            Some((path, slot.initialized, saved))
         });
         let result = mount(self);
         if result.is_err() {
             for (name, prior) in names.into_iter().zip(previous) {
                 match prior {
-                    Some((path, initialized, Some(value))) if self.origin(path) == Some(Host) => {
-                        if initialized {
-                            let _ = self.set(path, value);
-                        } else if self.is_initialized(path) {
-                            self.unset(path);
+                    Some((path, initialized, Some(saved))) if self.origin(path) == Some(Host) => {
+                        let Some(index) = self.state.interner.index(path) else {
+                            continue;
+                        };
+                        self.touch(path);
+                        let old = self.state.values.owned(index);
+                        let changed = !self.state.value_equals_at(index, &saved.value);
+                        self.state.values.restore(index, saved);
+                        let slot = &mut self.state.paths[index];
+                        slot.initialized = initialized;
+                        if changed {
+                            slot.revision = slot.revision.wrapping_add(1);
+                            self.value_changed(path, old.as_ref(), None);
                         }
                     }
                     None => {

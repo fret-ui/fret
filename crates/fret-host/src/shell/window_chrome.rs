@@ -29,17 +29,22 @@ impl WindowChromeSlots {
         self.bottom
     }
 
-    pub fn work_rect(self, [width, height]: [f32; 2]) -> Rect {
+    fn boundaries(self, height: f32) -> [f32; 2] {
         let Self { top, bottom } = self;
         let height = height.max(0.);
-        let y = top.map_or(0., |(_, h)| h.max(0.).min(height));
-        let bottom = bottom.map_or(0., |(_, h)| h.max(0.).min(height - y));
-        Rect::new(0., y, width.max(0.), height - y - bottom)
+        let top_end = top.map_or(0., |(_, h)| h.max(0.).min(height));
+        let bottom_start = (height - bottom.map_or(0., |(_, h)| h.max(0.))).max(top_end);
+        [top_end, bottom_start]
+    }
+
+    pub fn work_rect(self, [width, height]: [f32; 2]) -> Rect {
+        let [top_end, bottom_start] = self.boundaries(height);
+        Rect::new(0., top_end, width.max(0.), bottom_start - top_end)
     }
 }
 
 // Placement IDs are internal to the host. Chrome never enters the dock document.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct ChromeBindings {
     pub(super) config: WindowChromeSlots,
     slots: [Option<(ItemId, SurfaceId)>; 2],
@@ -72,11 +77,19 @@ impl ChromeBindings {
                 return Err(HostError::Dock);
             }
             let item = if dock.keys.is_some() {
-                // Keyed workspaces may number their items independently of SurfaceId.
-                (1..=u64::MAX)
-                    .rev()
-                    .filter_map(ItemId::try_new)
-                    .find(|id| !dock.bindings.contains_key(id) && bindings.surface(*id).is_none())
+                // Reserve every committed ID until the presentation swaps, including
+                // IDs of bars which the candidate omits or moves to the other edge.
+                dock.slots
+                    .item(surface)
+                    .or_else(|| dock.pending_slots.item(surface))
+                    .or_else(|| {
+                        (1..=u64::MAX).rev().filter_map(ItemId::try_new).find(|id| {
+                            !dock.bindings.contains_key(id)
+                                && bindings.surface(*id).is_none()
+                                && dock.slots.surface(*id).is_none()
+                                && dock.pending_slots.surface(*id).is_none()
+                        })
+                    })
             } else {
                 ItemId::try_new(surface.0).filter(|&id| !dock.is_item_open(id))
             }
@@ -111,13 +124,18 @@ impl ChromeBindings {
         &self,
         size: [f32; 2],
     ) -> Result<(LogicalRect, [Option<PanePlacement>; 2]), HostError> {
-        let work = self.config.work_rect(size);
-        let bounds = LogicalRect::new(0., work.y.into(), work.width.into(), work.height.into())
-            .map_err(|_| HostError::Dock)?;
-        let end = work.y + work.height;
+        let [width, height] = size;
+        let [top_end, bottom_start] = self.config.boundaries(height);
+        let bounds = LogicalRect::new(
+            0.,
+            top_end.into(),
+            width.into(),
+            f64::from(bottom_start) - f64::from(top_end),
+        )
+        .map_err(|_| HostError::Dock)?;
         let rects = [
-            Rect::new(0., 0., work.width, work.y),
-            Rect::new(0., end, work.width, size[1] - end),
+            Rect::new(0., 0., width, top_end),
+            Rect::new(0., bottom_start, width, height - bottom_start),
         ];
         let bars = std::array::from_fn(|index| {
             let (item, _) = self.slots[index]?;
@@ -136,7 +154,9 @@ impl ChromeBindings {
 impl DockContainer {
     pub(super) fn dock_item(&self, surface: SurfaceId) -> Result<ItemId, HostError> {
         self.bound_item(surface)
-            .filter(|_| self.slots.item(surface).is_none())
+            .filter(|_| {
+                self.slots.item(surface).is_none() && self.pending_slots.item(surface).is_none()
+            })
             .ok_or(HostError::Dock)
     }
 }
@@ -156,41 +176,11 @@ impl HostSession {
         ChromeBindings::resolve(config, dock, &self.surfaces)
     }
 
-    pub(in crate::session) fn chrome_replacements(
-        &self,
-        config: WindowChromeSlots,
-    ) -> Result<Vec<SurfaceId>, HostError> {
-        let dock = self.dock.as_ref().ok_or(HostError::Dock)?;
-        let slots = self.resolve_chrome_slots(config)?;
-        Ok(dock
-            .slots
-            .surfaces()
-            .filter(|&surface| dock.slots.item(surface) != slots.item(surface))
-            .collect())
-    }
-
-    /// Mounts registered surfaces around the primary dock. Empty slots detach both bars.
+    /// Stages registered chrome for the next successful presentation. Input and
+    /// accessibility keep their committed placements until that frame is visible.
     pub fn set_window_chrome_slots(&mut self, config: WindowChromeSlots) -> Result<(), HostError> {
         let slots = self.resolve_chrome_slots(config)?;
-        let dock = self.dock.as_mut().ok_or(HostError::Dock)?;
-        if slots.slots != dock.slots.slots {
-            let previous = &dock.slots;
-            let removed = |item| {
-                previous.surface(item).is_some() && previous.surface(item) != slots.surface(item)
-            };
-            dock.pane_presentations.retain(|&item, _| !removed(item));
-            dock.hovered.retain(|_, item| !removed(*item));
-            dock.captures
-                .retain(|_, capture| !removed(capture.pane.placement.item));
-            if let Some(frame) = &mut dock.presented {
-                for bar in &mut frame.surface.bars {
-                    if bar.is_some_and(|pane| removed(pane.item)) {
-                        *bar = None;
-                    }
-                }
-            }
-        }
-        dock.slots = slots;
+        self.dock.as_mut().ok_or(HostError::Dock)?.pending_slots = slots;
         if let Some(window) = self.windows.get_mut(&HostWindowId::PRIMARY) {
             window.request_redraw();
         }
@@ -201,6 +191,7 @@ impl HostSession {
 /// The dock engine owns its work area. The host owns placements outside it.
 pub(in crate::session) struct SolvedWindow {
     pub(super) dock: SolvedSurface,
+    pub(super) slots: ChromeBindings,
     pub(in crate::session) bars: [Option<PanePlacement>; 2],
 }
 
@@ -212,6 +203,22 @@ impl std::ops::Deref for SolvedWindow {
 }
 
 impl SolvedWindow {
+    pub(in crate::session) fn surface_id(&self, dock: &DockContainer, item: ItemId) -> SurfaceId {
+        self.slots
+            .surface(item)
+            .unwrap_or_else(|| dock.surface(item))
+    }
+
+    pub(in crate::session) fn classify_drag(
+        &self,
+        point: LogicalPoint,
+    ) -> (Option<LogicalPoint>, bool) {
+        (
+            self.layout().bounds.contains(point).then_some(point),
+            self.bar_hit(point).is_some(),
+        )
+    }
+
     pub(in crate::session) fn has_work_area(&self) -> bool {
         let bounds = self.layout().bounds;
         bounds.width() > 0. && bounds.height() > 0.
@@ -238,10 +245,22 @@ impl SolvedWindow {
         &self,
         point: LogicalPoint,
     ) -> Option<(PanePlacement, [f32; 2])> {
-        self.bars
-            .iter()
-            .flatten()
-            .find_map(|&bar| Some((bar, bar.hit_point([point.x() as f32, point.y() as f32])?)))
+        if self.layout().bounds.contains(point) {
+            return None;
+        }
+        self.bars.iter().flatten().find_map(|&bar| {
+            let clip = bar.clip;
+            (point.x() >= 0.
+                && point.x() < f64::from(clip.width)
+                && point.y() >= f64::from(clip.y)
+                && point.y() < f64::from(clip.y + clip.height))
+            .then(|| {
+                (
+                    bar,
+                    bar.captured_point([point.x() as f32, point.y() as f32]),
+                )
+            })
+        })
     }
 
     pub(in crate::session) fn hit_test(&self, point: LogicalPoint) -> Option<SurfaceHit> {
@@ -425,7 +444,7 @@ mod tests {
                 .unwrap();
             assert_eq!(frame.layout().bounds.y(), top);
             assert_eq!(frame.layout().bounds.height(), height as f64 - top - bottom);
-            dock.commit_presentation(frame, mapping).unwrap();
+            dock.present_for_test(frame, mapping).unwrap();
             assert_eq!(dock.mouse_pane_hit([12., 7.]), Some((TOP, [12., 7.])));
             if bottom > 0. {
                 assert_eq!(
@@ -452,6 +471,13 @@ mod tests {
         }
         host.set_window_chrome_slots(WindowChromeSlots::default())
             .unwrap();
+        assert!(host.dock.as_ref().unwrap().placement(TOP).is_some());
+        let dock = host.dock.as_mut().unwrap();
+        let mapping = SurfaceCoordinates::new([800, 500], 1., 1.).mapping();
+        let frame = dock
+            .prepare(&(), &mut host.text, mapping.logical_size(), 1.)
+            .unwrap();
+        dock.present_for_test(frame, mapping).unwrap();
         assert!(host.window_for_surface(TOP).is_none());
         assert!(host.window_for_surface(BOTTOM).is_none());
     }
@@ -481,7 +507,7 @@ mod tests {
             let frame = dock
                 .prepare(&(), &mut host.text, mapping.logical_size(), mapping.scale())
                 .unwrap();
-            dock.commit_presentation(frame, mapping).unwrap();
+            dock.present_for_test(frame, mapping).unwrap();
             assert_eq!(dock.mouse_pane_hit([10., 6.]), Some((TOP, [10., 6.])));
             assert_eq!(dock.mouse_pane_hit([10., 370.]), Some((BOTTOM, [10., 6.])));
             assert_ne!(dock.bound_item(TOP), dock.bound_item(LEFT));
@@ -489,6 +515,156 @@ mod tests {
             assert!(dock.show(TOP).is_err());
             assert_eq!(host.snapshot_workspace().unwrap(), workspace);
         }
+    }
+
+    #[test]
+    fn fractional_bar_edges_agree_with_dock_and_desktop_drag() {
+        let (mut host, _) = session();
+        host.set_window_chrome_slots(slots().with_top(TOP, 48.3).with_bottom(BOTTOM, 36.7))
+            .unwrap();
+        let dock = host.dock.as_mut().unwrap();
+        let frame = dock.prepare(&(), &mut host.text, [800., 400.], 1.).unwrap();
+        let [Some(top), Some(bottom)] = frame.bars else {
+            panic!("both bars visible")
+        };
+        let bounds = frame.layout().bounds;
+        assert_eq!(bounds.y(), f64::from(top.clip.height));
+        assert_eq!(bounds.max().y(), f64::from(bottom.clip.y));
+        for (y, bar) in [
+            (top.clip.height.next_down(), Some(top)),
+            (top.clip.height, None),
+            (bottom.clip.y.next_down(), None),
+            (bottom.clip.y, Some(bottom)),
+        ] {
+            let point = LogicalPoint::new(12., y.into()).unwrap();
+            let (hover, chrome) = frame.classify_drag(point);
+            assert_eq!(chrome, bar.is_some());
+            assert_eq!(hover.is_some(), bar.is_none());
+            assert_eq!(frame.bar_hit(point).map(|hit| hit.0), bar);
+            if let Some(bar) = bar {
+                assert_eq!(frame.pane_hit(point).unwrap().0, bar);
+            }
+        }
+    }
+
+    #[test]
+    fn keyed_bottom_capture_survives_top_changes_and_dropped_frames() {
+        use fret_core::{InputDeviceId, PointerButton, PointerId};
+        let (mut host, _) = session();
+        let mut keys = ItemKeyMap::new();
+        let pane = keys.ensure_item("doc");
+        host.set_dockspace_document(
+            DockLayout::single(DockNode::tabs([pane])),
+            keys,
+            [(pane, LEFT)],
+        )
+        .unwrap();
+        let bottom = WindowChromeSlots::default().with_bottom(BOTTOM, 36.);
+        let mapping = SurfaceCoordinates::new([800, 400], 1., 1.).mapping();
+        let contact = (InputDeviceId(1), PointerId::Mouse);
+        let mut previous = None;
+        for config in [bottom, slots(), bottom] {
+            host.set_window_chrome_slots(config).unwrap();
+            let dock = host.dock.as_mut().unwrap();
+            let frame = dock
+                .prepare(&(), &mut host.text, mapping.logical_size(), 1.)
+                .unwrap();
+            if let Some(item) = previous {
+                assert_eq!(dock.bound_item(BOTTOM), Some(item));
+                assert!(dock.captures.contains_key(&contact));
+                assert_eq!(dock.placement(TOP).is_some(), config == bottom);
+            }
+            dock.present_for_test(frame, mapping).unwrap();
+            let item = dock.bound_item(BOTTOM).unwrap();
+            if let Some(previous) = previous {
+                assert_eq!(previous, item);
+            } else {
+                dock.update_pane_capture(contact, item, [2., 3.], Some(PointerButton::Primary));
+            }
+            assert_eq!(dock.captures[&contact].pane.placement.item, item);
+            previous = Some(item);
+        }
+        host.set_window_chrome_slots(WindowChromeSlots::default())
+            .unwrap();
+        let dock = host.dock.as_mut().unwrap();
+        let candidate = dock
+            .prepare(&(), &mut host.text, mapping.logical_size(), 1.)
+            .unwrap();
+        drop(candidate);
+        assert_eq!(dock.mouse_pane_hit([12., 370.]), Some((BOTTOM, [12., 6.])));
+        assert!(dock.captures.contains_key(&contact));
+    }
+
+    #[cfg(feature = "backend-cpu")]
+    #[test]
+    fn dock_composite_preflight_is_monotone_and_isolated() {
+        use crate::DockCaptureLimits;
+        #[derive(Default)]
+        struct Probe(usize);
+        impl HostApp for Probe {
+            fn dock_environment(&mut self, _: &crate::HostEnvironment) {
+                self.0 += 1;
+            }
+        }
+        let limits = DockCaptureLimits::default();
+        let tight = limits.tighten(800, 800 * 400 * 4);
+        assert_eq!(tight.tighten(u32::MAX, usize::MAX), tight);
+        assert_eq!(
+            tight.tighten(64, usize::MAX).max_rgba_bytes(),
+            800 * 400 * 4
+        );
+        assert_eq!(tight.tighten(u32::MAX, 32).max_edge(), 800);
+        for scale in [0., -1., f64::NAN, f64::INFINITY] {
+            assert!(limits.validate([1, 1], scale).is_err());
+        }
+        let (mut host, _) = session();
+        let mut app = Probe::default();
+        let dock = host.dock.as_mut().unwrap();
+        let mapping = SurfaceCoordinates::new([600, 320], 1., 1.).mapping();
+        let frame = dock
+            .prepare(&(), &mut host.text, mapping.logical_size(), 1.)
+            .unwrap();
+        dock.present_for_test(frame, mapping).unwrap();
+        let reveal = dock.bound_item(LEFT);
+        dock.pending_reveal = reveal;
+        let before = dock.placement(LEFT).unwrap();
+        let unchanged = |host: &HostSession| {
+            let dock = host.dock.as_ref().unwrap();
+            assert_eq!(dock.pending_reveal, reveal);
+            assert_eq!(dock.presented.as_ref().unwrap().mapping, mapping);
+            assert_eq!(dock.placement(LEFT), Some(before));
+        };
+        for (size, budget) in [
+            ([0, 1], limits),
+            ([1, 0], limits),
+            ([65_536; 2], limits),
+            ([u32::MAX; 2], limits),
+            ([16_385, 1], limits),
+            ([4097, 4096], limits),
+            ([801, 1], tight),
+            ([800, 401], tight),
+        ] {
+            assert!(
+                host.capture_dock_composite_with_limits(
+                    &mut app,
+                    SurfaceCoordinates::new(size, 1., 1.),
+                    budget
+                )
+                .is_err()
+            );
+            assert_eq!(app.0, 0);
+            unchanged(&host);
+        }
+        let image = host
+            .capture_dock_composite_with_limits(
+                &mut app,
+                SurfaceCoordinates::new([800, 400], 1., 1.),
+                tight,
+            )
+            .unwrap();
+        assert_eq!(image.rgba().len(), tight.max_rgba_bytes());
+        assert_eq!(app.0, 1);
+        unchanged(&host);
     }
 
     #[cfg(feature = "backend-cpu")]

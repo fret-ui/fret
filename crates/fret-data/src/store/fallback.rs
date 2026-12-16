@@ -3,6 +3,8 @@ use super::*;
 
 // Only the publisher owns this graph. A reader cannot itself become a parent.
 /// A cloneable host publisher for shared public inputs. Panes hold read-only subscriptions.
+/// Raw [`PathId`]s are store-local and may alias unrelated keys in another pane.
+/// Always address cross-pane keys by name (`&str`) and resolve in the receiving store.
 #[derive(Clone, Default)]
 pub struct SharedReadStore(Arc<Mutex<FxHashMap<SmolStr, Source>>>);
 
@@ -12,7 +14,13 @@ impl fmt::Debug for SharedReadStore {
     }
 }
 
-type Inbox = Mutex<FxHashMap<SmolStr, Option<Arc<UiValue>>>>;
+type Wake = Arc<dyn Fn() + Send + Sync>;
+#[derive(Default)]
+struct PendingInputs {
+    names: FxHashSet<SmolStr>,
+    wake: Option<Wake>,
+}
+type Inbox = Mutex<PendingInputs>;
 
 #[derive(Default)]
 struct Source {
@@ -55,25 +63,40 @@ impl SharedReadStore {
             (Some(old), Some(new)) if values_equal(old, new) => return false,
             _ => {}
         }
-        // Alternate two buffers in steady state. A lagging reader pins its own version.
-        let next = value.map(|value| {
-            if let Some(mut spare) = source.spare.take()
-                && let Some(slot) = Arc::get_mut(&mut spare)
-            {
-                *slot = value;
-                return spare;
-            }
-            Arc::new(value)
-        });
-        source.spare = mem::replace(&mut source.current, next);
+        // Inboxes retain names only. A burst can overwrite the unobserved snapshot.
+        if let (Some(slot), Some(value)) = (
+            source.current.as_mut().and_then(Arc::get_mut),
+            value.as_ref(),
+        ) {
+            *slot = value.clone();
+        } else {
+            let next = value.map(|value| {
+                if let Some(mut spare) = source.spare.take()
+                    && let Some(slot) = Arc::get_mut(&mut spare)
+                {
+                    *slot = value;
+                    return spare;
+                }
+                Arc::new(value)
+            });
+            source.spare = mem::replace(&mut source.current, next);
+        }
+        let mut wakes = SmallVec::<[Wake; 8]>::new();
         for reader in source.readers.values().filter_map(Weak::upgrade) {
-            reader
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(key.clone(), source.current.clone());
+            let mut pending = reader.lock().unwrap_or_else(PoisonError::into_inner);
+            if pending.names.is_empty()
+                && let Some(wake) = &pending.wake
+            {
+                wakes.push(wake.clone());
+            }
+            pending.names.insert(key.clone());
         }
         if source.current.is_none() && source.readers.is_empty() {
             sources.remove(name);
+        }
+        drop(sources);
+        for wake in wakes {
+            wake();
         }
         true
     }
@@ -109,6 +132,7 @@ impl Drop for Fallback {
 
 impl DataStore {
     /// Creates a pane with read-only access to the publisher's values.
+    /// Raw [`PathId`]s belong to this store alone. Pass names (`&str`) across panes and intern locally.
     pub fn with_fallback(publisher: &SharedReadStore) -> Self {
         let mut store = Self::new();
         store.set_fallback(Some(publisher));
@@ -137,6 +161,23 @@ impl DataStore {
         }
     }
 
+    /// Installs a host wake callback for this subscription. Only the first publication
+    /// before a drain wakes the reader. Replacing the fallback drops its callback.
+    pub fn set_fallback_waker(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        if let Some(fallback) = &self.fallback {
+            let wake: Wake = Arc::new(wake);
+            let mut pending = fallback
+                .inbox
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            pending.wake = Some(wake.clone());
+            if !pending.names.is_empty() {
+                drop(pending);
+                wake();
+            }
+        }
+    }
+
     fn fallback_source(&self, path: PathId) -> bool {
         self.slot(path).is_some_and(|slot| {
             slot.origin == Host
@@ -149,6 +190,7 @@ impl DataStore {
 
     pub(super) fn subscribe_fallback(&mut self, path: PathId) {
         if !self.fallback_source(path) {
+            self.unsubscribe_fallback(path);
             return;
         }
         let Some(name) = self.state.interner.resolve(path) else {
@@ -169,7 +211,7 @@ impl DataStore {
             }
             source.current.clone()
         });
-        self.apply_fallback(path, value.filter(|v| self.accepts_value(path, v)), false);
+        self.apply_fallback(path, value, false);
     }
 
     /// Removes a host override. Explicit null is a value and shadows the fallback too.
@@ -200,7 +242,7 @@ impl DataStore {
                 .inbox
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            pending.keys().any(|name| {
+            pending.names.iter().any(|name| {
                 let Some(path) = self.find_path(name) else {
                     return false;
                 };
@@ -230,6 +272,7 @@ impl DataStore {
             .inbox
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .names
             .remove(name);
     }
 
@@ -243,14 +286,24 @@ impl DataStore {
         };
         // Resolve names in the receiving interner even after a rejected mount reused a slot.
         let mut staged = mem::take(&mut fallback.staged);
-        staged.extend(
-            fallback
+        {
+            // Match publish's lock order so an update cannot race the drain.
+            let sources = fallback
+                .publisher
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let mut pending = fallback
                 .inbox
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .drain()
-                .filter_map(|(name, value)| Some((self.state.interner.id(&name)?, value))),
-        );
+                .unwrap_or_else(PoisonError::into_inner);
+            staged.extend(pending.names.drain().filter_map(|name| {
+                Some((
+                    self.state.interner.id(&name)?,
+                    sources.get(&name)?.current.clone(),
+                ))
+            }));
+        }
         staged.sort_unstable_by_key(|(path, _)| *path);
         let mut changed = 0;
         for (path, value) in staged.drain(..) {
@@ -270,9 +323,11 @@ impl DataStore {
         };
         let inherited = self.state.values.shared(index).is_some();
         let local = self.has_local_value(path);
-        if local && !unset || value.as_ref().is_some_and(|v| !self.accepts_value(path, v)) {
+        if local && !unset {
             return false;
         }
+        // An incompatible publication is missing for the lifetime of the constraint.
+        let value = value.filter(|v| self.accepts_value(path, v));
         if !local && !inherited && value.is_none() {
             return false;
         }
@@ -355,11 +410,13 @@ mod tests {
             let key = store.key::<i64>("selection");
             (store, key)
         });
-        let mut update = |i| {
-            assert!(publisher.set("selection", I64(i)));
+        let mut update = |i: i64| {
+            for n in 0..16 {
+                assert!(publisher.set("selection", I64(16 * i + n)));
+            }
             for (store, key) in &mut panes {
                 assert_eq!(store.sync_fallback(), 1);
-                assert_eq!(store.get_typed(*key), Some(i));
+                assert_eq!(store.get_typed(*key), Some(16 * i + 15));
             }
         };
         for i in 0..4 {
@@ -371,5 +428,72 @@ mod tests {
             }
         });
         assert_eq!(allocations.count_total, 0);
+    }
+
+    #[test]
+    fn privacy_resumes_inheritance_but_preserves_overrides() {
+        let publisher = SharedReadStore::new();
+        let mut store = DataStore::with_fallback(&publisher);
+        let key = store.path("key");
+        assert!(publisher.set("key", I64(1)));
+        assert_eq!(store.sync_fallback(), 1);
+        for local in [false, true] {
+            if local {
+                assert!(store.set(key, I64(7)));
+            }
+            assert!(store.set_privacy(key, PathPrivacy::Secret));
+            assert!(publisher.set("key", I64(2)));
+            assert!(publisher.0.lock().unwrap()["key"].readers.is_empty());
+            assert!(store.set_privacy(key, PathPrivacy::Public));
+            assert_eq!(store.get(key), Some(&I64(if local { 7 } else { 2 })));
+            assert!(publisher.set("key", I64(3)));
+            assert_eq!(store.sync_fallback(), usize::from(!local));
+            assert_eq!(store.get(key), Some(&I64(if local { 7 } else { 3 })));
+        }
+    }
+
+    #[test]
+    fn wide_publications_and_row_projections_reuse_work_storage() {
+        let publisher = SharedReadStore::new();
+        let mut store = DataStore::with_fallback(&publisher);
+        let list = store.path("rows");
+        let values = [1, 2].map(|v| {
+            let mut fields = BTreeMap::from([("id".into(), I64(1))]);
+            for i in 0..256 {
+                fields.insert(format!("field{i}").into(), I64(v));
+            }
+            let mut rows = vec![Null; 256];
+            rows.push(UiValue::from(fields));
+            UiValue::from(rows)
+        });
+        assert!(publisher.set("rows", values[0].clone()));
+        assert_eq!(store.sync_fallback(), 1);
+        let paths: Vec<_> = (0..32)
+            .map(|i| {
+                store
+                    .project_row(list, "id", &ValueKey::I64(1), 256, &format!("field{i}"))
+                    .unwrap()
+            })
+            .collect();
+        let mut update = || {
+            for i in [1, 0] {
+                assert!(publisher.set("rows", values[i].clone()));
+                assert_eq!(store.sync_fallback(), 1);
+                for &path in &paths {
+                    assert_eq!(store.get(path), Some(&I64(i as i64 + 1)));
+                }
+            }
+        };
+        update();
+        update();
+        assert_eq!(
+            allocation_counter::measure(|| {
+                for _ in 0..10 {
+                    update();
+                }
+            })
+            .count_total,
+            0
+        );
     }
 }

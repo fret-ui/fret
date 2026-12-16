@@ -492,3 +492,57 @@ fn reload_can_attach_an_unattached_bundle_with_settled_outputs() {
     assert!(mount.named_node("ready").is_some());
     assert!(mount.named_node("expanded").is_none());
 }
+
+#[test]
+fn shared_inputs_reconcile_direct_and_controller_bundle_structure() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly opened: Bool?
+export component Main() { col { if opened ?? false { text &label("visible") } } }"#,
+    )
+    .unwrap();
+    for controllers in [false, true] {
+        let shared = fret_data::SharedReadStore::new();
+        assert!(shared.set("opened", false.into()));
+        let mut store = DataStore::with_fallback(&shared);
+        let open = store.path("opened");
+        let mut tree = UiTree::new();
+        let mut base = BaseRuntime::default();
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default()
+                    .with_tags(CONTROL_TAGS)
+                    .with_extern_paths(&[open]),
+            )
+            .unwrap();
+        if controllers {
+            base.attach_bundle(&mut tree, &mut store, &mount).unwrap();
+        }
+        assert!(mount.named_node("label").is_none());
+        for visible in [true, false] {
+            if visible {
+                assert!(shared.set("opened", true.into()));
+            } else {
+                assert!(shared.remove("opened"));
+            }
+            if controllers {
+                base.flush_bundle(&mut tree, &mut store, &mut mount)
+                    .unwrap();
+            } else {
+                mount.flush(&mut tree, &mut store).unwrap();
+            }
+            assert_eq!(mount.named_node("label").is_some(), visible);
+            assert_eq!(
+                store.get(open),
+                Some(if visible {
+                    &UiValue::Bool(true)
+                } else {
+                    &UiValue::Null
+                })
+            );
+        }
+    }
+}

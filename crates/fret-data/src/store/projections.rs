@@ -642,13 +642,13 @@ impl StoreState {
         &mut self,
         list: PathId,
         index: Option<usize>,
-    ) -> SmallVec<[(PathId, UiValue); 4]> {
-        let mut updates = SmallVec::new();
+        updates: &mut ProjectionUpdates,
+    ) {
         let Some(lists) = self.rows.get_mut(&list) else {
-            return updates;
+            return;
         };
         let Some(slot) = self.interner.index(list) else {
-            return updates;
+            return;
         };
         let rows = self
             .values
@@ -658,12 +658,12 @@ impl StoreState {
         for (key_field, keys) in lists {
             if let Some(index) = index {
                 let Some(row) = rows.get(index) else {
-                    return updates;
+                    return;
                 };
                 if let Some(fields) = row_key(row, key_field).and_then(|key| keys.get(&key))
                     && fields.index == Some(index)
                 {
-                    collect_row_fields(fields, Some(row), &mut updates);
+                    collect_row_fields(fields, Some(row), list, updates);
                 }
             } else {
                 refresh_row_indices(rows, key_field, keys);
@@ -671,12 +671,12 @@ impl StoreState {
                     collect_row_fields(
                         fields,
                         fields.index.and_then(|idx| rows.get(idx)),
-                        &mut updates,
+                        list,
+                        updates,
                     );
                 }
             }
         }
-        updates
     }
 }
 
@@ -716,13 +716,14 @@ pub(super) fn refresh_row_indices(
 fn collect_row_fields(
     fields: &RowFields,
     row: Option<&UiValue>,
-    updates: &mut SmallVec<[(PathId, UiValue); 4]>,
+    list: PathId,
+    updates: &mut ProjectionUpdates,
 ) {
     updates.extend(fields.paths.iter().map(|((_, field), &path)| {
         let value = row
             .and_then(|row| row_field(row, field))
             .cloned()
             .unwrap_or(Null);
-        (path, value)
+        (path, value, list)
     }));
 }

@@ -472,12 +472,7 @@ impl DataStore {
                 state.derived_work.set(slot.rank_index as usize, true);
             }
         }
-        pending.extend(
-            self.state
-                .projected_values(path, row_index)
-                .into_iter()
-                .map(|(id, value)| (id, value, path)),
-        );
+        self.state.projected_values(path, row_index, pending);
         if let Some(readers) = self.state.channel_readers.get(&path) {
             let value = value_at(self.state.value_slots(), path);
             pending.extend(

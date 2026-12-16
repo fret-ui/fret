@@ -60,7 +60,7 @@ pub use session::{
 #[cfg(all(feature = "backend-wgpu", not(target_arch = "wasm32")))]
 pub use session::{DeviceErrorState, SharedGpuConfig, SharedGpuContext};
 #[cfg(all(feature = "backend-cpu", not(target_arch = "wasm32")))]
-pub use session::{DockComposite, SharedCpuContext};
+pub use session::{DockCaptureLimits, DockComposite, SharedCpuContext};
 #[cfg(all(feature = "backend-wgpu", not(target_arch = "wasm32")))]
 pub use surface::{CompositorLayerPlacement, RenderSlotContext, RenderSlots, render_slot_id};
 #[cfg(not(target_arch = "wasm32"))]

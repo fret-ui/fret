@@ -286,6 +286,7 @@ fn policy() -> DockPolicy {
 
 pub(super) struct DockContainer {
     slots: ChromeBindings,
+    pending_slots: ChromeBindings,
     pub(super) dock: Dockspace,
     pub(super) chrome: DockChromeState,
     pub(super) input: DockInputController,
@@ -363,6 +364,7 @@ impl DockContainer {
         Ok(Self {
             dock,
             slots: ChromeBindings::default(),
+            pending_slots: ChromeBindings::default(),
             chrome: DockChromeState::new(),
             input: DockInputController::new(),
             middle_input: DockInputController::new(),
@@ -399,6 +401,22 @@ impl DockContainer {
             #[cfg(feature = "backend-wgpu")]
             slot_placements: Vec::new(),
         })
+    }
+
+    #[cfg(feature = "backend-cpu")]
+    pub(super) fn capture_copy(&self) -> Result<Self, HostError> {
+        // A solve mutates tab scroll, popup state, configuration and reveal requests.
+        // Keep those changes and temporary title nodes out of the native session.
+        let mut copy = Self::new(self.dock.clone(), self.keys.clone(), self.bindings.clone())?;
+        copy.pending_slots = self.pending_slots;
+        copy.chrome = self.chrome.clone();
+        copy.titles.metrics = self.titles.metrics;
+        copy.metrics = self.metrics;
+        copy.theme = self.theme;
+        copy.pending_reveal = self.pending_reveal;
+        copy.popup_highlight = self.popup_highlight;
+        copy.reveal_popup_highlight = self.reveal_popup_highlight;
+        Ok(copy)
     }
 
     pub(super) fn dismiss_overflow(&mut self) {
@@ -439,6 +457,10 @@ impl DockContainer {
 
     pub(super) fn is_item_open(&self, item: ItemId) -> bool {
         self.dock.item_location(item).is_some()
+    }
+
+    pub(super) fn is_window_chrome(&self, surface: SurfaceId) -> bool {
+        self.slots.item(surface).is_some()
     }
 
     pub(super) fn is_primary_item(&self, item: ItemId) -> bool {
@@ -782,7 +804,7 @@ impl DockContainer {
         size: [f32; 2],
         scale: f32,
     ) -> Result<SolvedWindow, HostError> {
-        let (bounds, bars) = self.slots.layout(size)?;
+        let (bounds, bars) = self.pending_slots.layout(size)?;
         let environment = app.dock_metrics().unwrap_or(self.metrics);
         let factor = f64::from(environment.factor());
         if !factor.is_finite() || !environment.header_height.is_finite() {
@@ -861,7 +883,11 @@ impl DockContainer {
                 &mut measurer,
             )?;
         }
-        Ok(SolvedWindow { dock: solved, bars })
+        Ok(SolvedWindow {
+            dock: solved,
+            bars,
+            slots: self.pending_slots,
+        })
     }
 
     #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
@@ -879,11 +905,10 @@ impl DockContainer {
     }
 
     #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
-    pub(super) fn commit_presentation(
+    pub(super) fn admit_presentation(
         &mut self,
-        surface: SolvedWindow,
-        mapping: SurfaceMapping,
-    ) -> Result<(), HostError> {
+        surface: &SolvedWindow,
+    ) -> Result<[Option<SurfaceId>; 2], HostError> {
         // Dock gestures use the bounds of the frame the user can interact with.
         let layout = surface.layout();
         self.dock.solve_frame(
@@ -892,6 +917,32 @@ impl DockContainer {
             layout.direction,
             &dock_metrics(),
         )?;
+        Ok(self.presented.as_ref().map_or([None; 2], |old| {
+            old.surface.bars.map(|bar| {
+                let id = self.slots.surface(bar?.item)?;
+                let visible = surface
+                    .slots
+                    .item(id)
+                    .and_then(|item| surface.placement(item));
+                visible.is_none().then_some(id)
+            })
+        }))
+    }
+
+    #[cfg(test)]
+    pub(super) fn present_for_test(
+        &mut self,
+        surface: SolvedWindow,
+        mapping: SurfaceMapping,
+    ) -> Result<(), HostError> {
+        self.admit_presentation(&surface)?;
+        self.commit_presentation(surface, mapping);
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
+    pub(super) fn commit_presentation(&mut self, surface: SolvedWindow, mapping: SurfaceMapping) {
+        self.slots = surface.slots;
         self.presentation_epoch = self.presentation_epoch.wrapping_add(1);
         let epoch = self.presentation_epoch;
         let scale_changed = self
@@ -916,7 +967,6 @@ impl DockContainer {
         self.pane_presentations
             .retain(|_, pane| pane.last_seen == epoch);
         self.presented = Some(DockPresentation { surface, mapping });
-        Ok(())
     }
 
     pub(super) fn pane_presentation(&self, pane: PanePlacement) -> Option<u64> {
@@ -1015,7 +1065,8 @@ impl HostSession {
             return Err(HostError::Dock);
         }
         if let Some(previous) = &self.dock {
-            dock.slots = ChromeBindings::resolve(previous.slots.config, &dock, &self.surfaces)?;
+            dock.pending_slots =
+                ChromeBindings::resolve(previous.pending_slots.config, &dock, &self.surfaces)?;
         }
         self.dock = Some(Box::new(dock));
         Ok(())

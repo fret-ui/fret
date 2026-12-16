@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use dockspace::{
-    DesktopDragInput, DockEffect, LogicalPoint, LogicalRect, PhysicalRect, ScaleFactor,
+    DesktopDragInput, DockEffect, LogicalPoint, PhysicalRect, ScaleFactor,
     SurfaceId as DockSurfaceId, SurfaceKind, ViewportCoordinateSpace, ViewportPlacement,
     ViewportSnapshot, ViewportWindowState,
 };
@@ -622,12 +622,12 @@ impl HostSession {
         let presentation = dock.presented.as_ref()?;
         let outer = outer_bounds(window.window.as_ref())?;
         let client = client_bounds(window.window.as_ref())?;
-        let size = presentation.mapping.logical_size();
-        let logical = LogicalRect::new(0.0, 0.0, size[0].into(), size[1].into()).ok()?;
+        let logical = presentation.surface.layout().bounds;
         let hit = native_drop_target(self, id);
         let hovered = hit.filter(|(hit, _)| *hit == id).and_then(|(_, position)| {
             let point = window.point(position)?;
-            LogicalPoint::new(point[0].into(), point[1].into()).ok()
+            let point = LogicalPoint::new(point[0].into(), point[1].into()).ok()?;
+            presentation.surface.classify_drag(point).0
         });
         Some(DesktopDragInput {
             cursor,

@@ -243,6 +243,21 @@ impl HostSession {
         Ok(())
     }
 
+    fn resolved_surface_role(&self, app: &impl HostApp, surface: SurfaceId) -> SurfaceRole {
+        match app.surface_role(surface) {
+            SurfaceRole::Automatic
+                if self
+                    .dock
+                    .as_ref()
+                    .is_some_and(|dock| dock.is_window_chrome(surface)) =>
+            {
+                SurfaceRole::Utility
+            }
+            SurfaceRole::Automatic => SurfaceRole::Document,
+            explicit => explicit,
+        }
+    }
+
     fn dock_modal_pane(&self) -> Option<SurfaceId> {
         let dock = self.dock.as_ref()?;
         let frame = dock.presented.as_ref()?;
@@ -834,10 +849,6 @@ impl<A: HostApp> Driver<A> {
                 )?;
             }
             SetWindowChromeSlots(config) => {
-                let removed = host.chrome_replacements(config)?;
-                for surface in removed {
-                    self.cancel_pane_captures(event_loop, surface);
-                }
                 self.session.set_window_chrome_slots(config)?;
             }
             FloatPane(surface) => {
@@ -1252,7 +1263,7 @@ impl<A: HostApp> Driver<A> {
         {
             return;
         }
-        if self.app.surface_role(surface) == SurfaceRole::Document {
+        if host.resolved_surface_role(&self.app, surface) == SurfaceRole::Document {
             let document = ActiveDocumentPane { window, surface };
             host.documents.retain(|stored| *stored != document);
             host.documents.push(document);

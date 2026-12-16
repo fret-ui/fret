@@ -89,24 +89,38 @@ struct FrameLatency {
 impl HostSession {
     /// Renders a docked frame at a fixed clock via the CPU backend. The coordinates
     /// specify physical dimensions, DPI and zoom. Native input retains its presented frame.
+    /// After preflight, rendering advances the live surfaces' mount, layout, frame and paint
+    /// state and invokes app hooks, even if a later pane or render fails. Use a dedicated
+    /// session when this advancement is undesirable.
     #[cfg(feature = "backend-cpu")]
     pub fn capture_dock_composite(
         &mut self,
         app: &mut impl HostApp,
         coordinates: super::super::SurfaceCoordinates,
     ) -> Result<super::super::DockComposite, HostError> {
+        self.capture_dock_composite_with_limits(app, coordinates, Default::default())
+    }
+
+    /// Like [Self::capture_dock_composite], with tighter output limits. Preflight errors
+    /// leave the session and application untouched.
+    #[cfg(feature = "backend-cpu")]
+    pub fn capture_dock_composite_with_limits(
+        &mut self,
+        app: &mut impl HostApp,
+        coordinates: super::super::SurfaceCoordinates,
+        limits: super::super::DockCaptureLimits,
+    ) -> Result<super::super::DockComposite, HostError> {
         let size = coordinates.pixels;
-        if size.contains(&0) {
-            return Err(crate::CpuPresentError::BufferSize.into());
-        }
+        limits.validate(size, coordinates.scale())?;
         let mapping = coordinates.mapping();
-        let dock = self.dock.as_mut().ok_or(HostError::Dock)?;
+        let mut dock = self.dock.as_ref().ok_or(HostError::Dock)?.capture_copy()?;
         let environment = super::super::HostEnvironment {
             theme: self.config.theme,
             ..Default::default()
         };
         app.dock_environment(&environment);
-        let solved = dock.prepare(app, &mut self.text, mapping.logical_size(), mapping.scale())?;
+        let solved = dock.prepare(app, &mut self.text, mapping.logical_size(), mapping.scale());
+        let solved = solved.inspect_err(|_| dock.titles.clear(&mut self.text))?;
         let palette = dock.chrome_theme(app, &environment);
         let mut list = DrawList::new();
         list.set_font_scope(self.text.font_scope());
@@ -127,7 +141,7 @@ impl HostSession {
                     pane: |pane: fret_dockspace::PanePlacement,
                            list: &mut DrawList,
                            text: &mut TextLayoutCache| {
-                        let id = dock.surface(pane.item);
+                        let id = solved.surface_id(&dock, pane.item);
                         let (ui, _) = self
                             .surfaces
                             .get_mut(&id)
@@ -155,7 +169,7 @@ impl HostSession {
                 },
             )
         });
-        dock.titles = titles;
+        titles.clear(&mut self.text);
         result?;
         list.set_font_scope(self.text.font_scope());
         cpu.sync_uploads(&self.rendering.uploads)?;
@@ -306,7 +320,7 @@ fn compose_dock<A: HostApp>(
                 pane: |pane: fret_dockspace::PanePlacement,
                        list: &mut DrawList,
                        text: &mut TextLayoutCache| {
-                    let surface = dock.surface(pane.item);
+                    let surface = surface.surface_id(dock, pane.item);
                     let (ui, _) = surfaces
                         .get_mut(&surface)
                         .ok_or(HostError::MissingSurface(surface))?;
@@ -1607,7 +1621,9 @@ impl<A: HostApp> Driver<A> {
                 );
                 #[cfg(feature = "devtools")]
                 for pane in display.all_panes() {
-                    if let Some((ui, _)) = host.surfaces.get_mut(&dock.surface(pane.item)) {
+                    if let Some((ui, _)) =
+                        host.surfaces.get_mut(&display.surface_id(dock, pane.item))
+                    {
                         ui.inspector.record_presented(
                             upload,
                             presented_at.saturating_duration_since(latency.started),
@@ -1755,7 +1771,7 @@ impl<A: HostApp> Driver<A> {
             );
             #[cfg(feature = "devtools")]
             for pane in display.all_panes() {
-                if let Some((ui, _)) = host.surfaces.get_mut(&dock.surface(pane.item)) {
+                if let Some((ui, _)) = host.surfaces.get_mut(&display.surface_id(dock, pane.item)) {
                     ui.inspector.record_presented(
                         upload + submitted.upload,
                         presented_at.saturating_duration_since(latency.started),
@@ -1800,7 +1816,7 @@ impl<A: HostApp> Driver<A> {
         #[cfg(feature = "devtools")]
         if let Some(dock) = &host.dock {
             for pane in solved.all_panes() {
-                if let Some((ui, _)) = host.surfaces.get_mut(&dock.surface(pane.item)) {
+                if let Some((ui, _)) = host.surfaces.get_mut(&solved.surface_id(dock, pane.item)) {
                     ui.inspector.abandon_frame();
                 }
             }
@@ -1809,7 +1825,18 @@ impl<A: HostApp> Driver<A> {
             return Ok(());
         };
         let dock = self.session.dock.as_mut().ok_or(HostError::Dock)?;
-        dock.commit_presentation(solved, mapping)?;
+        // All fallible admission is complete before retiring old input routes.
+        // Dispatch terminal events while the old keyed bindings still resolve.
+        let retired = dock.admit_presentation(&solved)?;
+        for surface in retired.into_iter().flatten() {
+            self.cancel_pane_captures(event_loop, surface);
+            self.settle_surface_drag(event_loop, surface);
+            if let Some((ui, _)) = self.session.surfaces.get_mut(&surface) {
+                ui.tree.invalidate_drop_destinations();
+            }
+        }
+        let dock = self.session.dock.as_mut().ok_or(HostError::Dock)?;
+        dock.commit_presentation(solved, mapping);
         let closing: Vec<_> = dock.closing.iter().copied().collect();
         let Some(window) = live_window(&mut self.session.windows, id) else {
             return Ok(());

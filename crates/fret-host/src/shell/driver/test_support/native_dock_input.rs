@@ -54,7 +54,7 @@ fn present(host: &mut HostSession, mapping: SurfaceMapping) {
     let solved = dock
         .prepare(&(), &mut host.text, mapping.logical_size(), mapping.scale())
         .unwrap();
-    dock.commit_presentation(solved, mapping).unwrap();
+    dock.present_for_test(solved, mapping).unwrap();
 }
 
 fn pane_point(host: &HostSession, surface: SurfaceId) -> [f32; 2] {

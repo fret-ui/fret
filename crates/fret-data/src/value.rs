@@ -315,21 +315,46 @@ pub(crate) fn valid_layout_length(value: &UiValue, allow_auto: bool) -> bool {
     }
 }
 
+// One cursor per nesting level, independent of list length or object width.
+enum Children<'a> {
+    List(std::slice::Iter<'a, UiValue>),
+    Object(std::collections::btree_map::Iter<'a, smol_str::SmolStr, UiValue>),
+}
+
+impl<'a> Iterator for Children<'a> {
+    type Item = (Option<&'a str>, &'a UiValue);
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::List(items) => items.next().map(|value| (None, value)),
+            Self::Object(items) => items.next().map(|(key, value)| (Some(key.as_str()), value)),
+        }
+    }
+}
+
 pub(crate) fn value_is_finite(value: &UiValue) -> bool {
     if !matches!(value, UiValue::List(_) | UiValue::Object(_)) {
         return finite_leaf(value);
     }
-    let mut pending = smallvec::SmallVec::<[_; 8]>::new();
-    pending.push(value);
-    while let Some(value) = pending.pop() {
-        match value {
-            UiValue::List(values) => pending.extend(values.iter()),
-            UiValue::Object(fields) => pending.extend(fields.values()),
+    let mut pending = smallvec::SmallVec::<[Children<'_>; 4]>::new();
+    let mut current = value;
+    loop {
+        match current {
+            UiValue::List(values) => pending.push(Children::List(values.iter())),
+            UiValue::Object(fields) => pending.push(Children::Object(fields.iter())),
             value if !finite_leaf(value) => return false,
             _ => {}
         }
+        loop {
+            let Some(cursor) = pending.last_mut() else {
+                return true;
+            };
+            if let Some((_, child)) = cursor.next() {
+                current = child;
+                break;
+            }
+            pending.pop();
+        }
     }
-    true
 }
 
 fn finite_leaf(value: &UiValue) -> bool {
@@ -346,38 +371,43 @@ fn finite_leaf(value: &UiValue) -> bool {
 
 pub(crate) fn values_equal(left: &UiValue, right: &UiValue) -> bool {
     use UiValue::*;
-
-    let mut pending = smallvec::SmallVec::<[_; 8]>::new();
-    pending.push((left, right));
-    while let Some((left, right)) = pending.pop() {
-        let equal = match (left, right) {
-            (List(left), List(right)) if !Arc::ptr_eq(left, right) => {
-                if left.len() != right.len() {
+    if !matches!(left, List(_) | Object(_)) {
+        return left == right;
+    }
+    let mut pending = smallvec::SmallVec::<[_; 4]>::new();
+    let mut pair = (left, right);
+    loop {
+        match pair {
+            (List(a), List(b)) if !Arc::ptr_eq(a, b) => {
+                if a.len() != b.len() {
                     return false;
                 }
-                pending.extend(left.iter().zip(right.iter()));
-                true
+                pending.push(Children::List(a.iter()).zip(Children::List(b.iter())));
             }
-            (Object(left), Object(right)) if !Arc::ptr_eq(left, right) => {
-                if left.len() != right.len() {
+            (Object(a), Object(b)) if !Arc::ptr_eq(a, b) => {
+                if a.len() != b.len() {
                     return false;
                 }
-                for ((left_key, left), (right_key, right)) in left.iter().zip(right.iter()) {
-                    if left_key != right_key {
-                        return false;
-                    }
-                    pending.push((left, right));
-                }
-                true
+                pending.push(Children::Object(a.iter()).zip(Children::Object(b.iter())));
             }
-            (List(..), List(..)) | (Object(..), Object(..)) => true,
-            _ => left == right,
-        };
-        if !equal {
-            return false;
+            (List(_), List(_)) | (Object(_), Object(_)) => {}
+            (a, b) if a != b => return false,
+            _ => {}
+        }
+        loop {
+            let Some(cursor) = pending.last_mut() else {
+                return true;
+            };
+            if let Some(((ka, a), (kb, b))) = cursor.next() {
+                if ka != kb {
+                    return false;
+                }
+                pair = (a, b);
+                break;
+            }
+            pending.pop();
         }
     }
-    true
 }
 
 pub(crate) fn computed_values_equal(left: &UiValue, right: &UiValue) -> bool {

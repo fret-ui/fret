@@ -757,6 +757,7 @@ impl BaseRuntime {
             }
         }
         let instance = mount.root_instance();
+        store.sync_fallback();
         let force_branch_scan = self.bundle_tabs_pending(store, mount);
         let presence = mount.flush_with_controllers(
             tree,

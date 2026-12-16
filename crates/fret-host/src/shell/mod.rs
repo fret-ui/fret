@@ -39,6 +39,65 @@ pub use clipboard::{ClipboardError, ClipboardImage, ClipboardPayload, ClipboardS
 pub use cpu::SharedCpuContext;
 
 #[cfg(feature = "backend-cpu")]
+/// Physical edge and uncompressed RGBA8 output limits for a dock capture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DockCaptureLimits {
+    max_edge: u32,
+    max_rgba_bytes: usize,
+}
+
+#[cfg(feature = "backend-cpu")]
+impl Default for DockCaptureLimits {
+    fn default() -> Self {
+        Self {
+            max_edge: 16_384,
+            max_rgba_bytes: 64 * 1024 * 1024,
+        }
+    }
+}
+
+#[cfg(feature = "backend-cpu")]
+impl DockCaptureLimits {
+    pub fn max_edge(self) -> u32 {
+        self.max_edge
+    }
+    pub fn max_rgba_bytes(self) -> usize {
+        self.max_rgba_bytes
+    }
+
+    /// Applies stricter caps. Neither limit can increase.
+    #[must_use]
+    pub fn tighten(self, edge: u32, bytes: usize) -> Self {
+        let Self {
+            max_edge,
+            max_rgba_bytes,
+        } = self;
+        Self {
+            max_edge: max_edge.min(edge),
+            max_rgba_bytes: max_rgba_bytes.min(bytes),
+        }
+    }
+
+    fn validate(self, [width, height]: [u32; 2], scale: f64) -> Result<(), HostError> {
+        let Self {
+            max_edge,
+            max_rgba_bytes,
+        } = self;
+        let bytes = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(4));
+        if !scale.is_finite()
+            || scale <= 0.
+            || width.max(height) > max_edge
+            || !matches!(bytes, Some(n) if n > 0 && n <= max_rgba_bytes)
+        {
+            return Err(crate::CpuPresentError::BufferSize.into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "backend-cpu")]
 /// Tightly packed RGBA8 sRGB pixels, with the origin at the upper left.
 #[derive(Debug, PartialEq, Eq)]
 pub struct DockComposite {
@@ -1143,6 +1202,13 @@ struct HostEventReceiver {
 }
 
 impl HostEventProxy {
+    fn wake_on_publication(&self, store: &mut fret_data::DataStore, surface: SurfaceId) {
+        let proxy = self.clone();
+        store.set_fallback_waker(move || {
+            let _ = proxy.send_event(HostEvent::Commands(vec![HostCommand::Redraw(surface)]));
+        });
+    }
+
     fn channel(wake: EventLoopProxy) -> (Self, HostEventReceiver) {
         let proxy = Self {
             pending: Arc::new(Mutex::new(Some(PendingHostEvents::default()))),
@@ -1361,6 +1427,8 @@ impl ClosePlan {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum SurfaceRole {
+    /// Window chrome is utility UI. Other surfaces activate documents.
+    Automatic,
     #[default]
     Document,
     Utility,
@@ -1574,8 +1642,8 @@ pub trait HostApp {
         /// Receives the solved dock surface after native presentation.
         fn dock_presented(&mut self, _window: HostWindowId, _surface: &SolvedSurface) -> () = ();
         fn pane_title(&self, _surface: SurfaceId) -> Option<&str> = None;
-        /// Classifies application surfaces when they first enter or are restored into the workspace.
-        fn surface_role(&self, _surface: SurfaceId) -> SurfaceRole = SurfaceRole::Document;
+        /// Classifies focused surfaces. Automatic treats committed window chrome as utility UI.
+        fn surface_role(&self, _surface: SurfaceId) -> SurfaceRole = SurfaceRole::Automatic;
         /// Supplies the committed document fallback for command contexts, including detached tools.
         fn active_document_context(&mut self, _document: Option<ActiveDocumentPane>) -> () = ();
         /// Receives the snapshot requested by [`HostCommand::SnapshotWorkspace`].
@@ -1686,6 +1754,9 @@ impl HostSession {
                 .ok_or(HostError::MissingSurface(surface))?;
             if let Some(shared) = &self.shared_store {
                 ui.store.set_fallback(Some(shared));
+                if let Some(proxy) = &self.proxy {
+                    proxy.wake_on_publication(&mut ui.store, surface);
+                }
             }
             entry.insert((Box::new(ui), KeepLifecycle::Destroy));
         }
@@ -1841,6 +1912,7 @@ impl HostSession {
             let mut ui = ui.into();
             if let Some(shared) = &self.shared_store {
                 ui.store.set_fallback(Some(shared));
+                if let Some(proxy) = &self.proxy { proxy.wake_on_publication(&mut ui.store, id); }
             }
             entry.insert((ui, lifecycle));
             true
@@ -1863,8 +1935,11 @@ impl HostSession {
 
     /// Attaches the same publisher to existing surfaces and subsequently registered tabs.
     pub fn set_shared_store(&mut self, publisher: Option<&fret_data::SharedReadStore>) {
-        for (ui, _) in self.surfaces.values_mut() {
+        for (&id, (ui, _)) in &mut self.surfaces {
             ui.store.set_fallback(publisher);
+            if let Some(proxy) = &self.proxy {
+                proxy.wake_on_publication(&mut ui.store, id);
+            }
         }
         self.shared_store = publisher.cloned();
         for window in self.windows.values_mut() {
@@ -1902,6 +1977,9 @@ impl HostSession {
         self.events = Some(receiver);
         #[cfg(target_os = "linux")]
         self.x11.connect();
+        for (&id, (ui, _)) in &mut self.surfaces {
+            proxy.wake_on_publication(&mut ui.store, id);
+        }
         app.ready(proxy);
         let handler = Driver::new(self, app);
         #[cfg(target_os = "ios")]
@@ -2008,6 +2086,30 @@ mod host_event_tests {
         let wakeups = Arc::new(Wakeups::default());
         let (sender, receiver) = HostEventProxy::channel(EventLoopProxy::new(wakeups.clone()));
         (sender, receiver, wakeups)
+    }
+
+    #[test]
+    fn background_publications_wake_once_per_pending_interval() {
+        let (proxy, receiver, wakeups) = channel();
+        let publisher = fret_data::SharedReadStore::new();
+        let mut store = fret_data::DataStore::with_fallback(&publisher);
+        let path = store.path("label");
+        proxy.wake_on_publication(&mut store, SurfaceId::ROOT);
+        for i in 1..=2 {
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    assert!(publisher.set("label", fret_data::UiValue::I64(-i)));
+                    assert!(publisher.set("label", fret_data::UiValue::I64(i)));
+                });
+            });
+            assert_eq!(wakeups.0.load(Relaxed), i as usize);
+            assert_eq!(store.sync_fallback(), 1);
+            assert_eq!(store.get(path), Some(&fret_data::UiValue::I64(i)));
+            let delivered: Vec<_> = receiver.try_iter().collect();
+            assert!(
+                matches!(delivered.as_slice(),[HostEvent::Commands(commands)] if matches!(commands.as_slice(),[HostCommand::Redraw(SurfaceId::ROOT)]))
+            );
+        }
     }
 
     #[test]

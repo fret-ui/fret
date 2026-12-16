@@ -441,6 +441,8 @@ pub(super) fn window_chrome_routes_input(events: &dyn ActiveEventLoop, proxy: &H
     );
     driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
     driver.native_test_event(events, PRIMARY, WindowEvent::Focused(true));
+    let document = driver.session.active_document_context().unwrap();
+    assert_eq!(document.surface, SURFACE);
     for id in [SIBLING, SURFACE, UTILITY] {
         let dock = driver.session.dock.as_ref().unwrap();
         let rect = dock.placement(id).unwrap().layout_bounds;
@@ -475,10 +477,182 @@ pub(super) fn window_chrome_routes_input(events: &dyn ActiveEventLoop, proxy: &H
         assert!(driver.app.input.iter().any(|(target, event)| *target == id
             && matches!(event, InputEvent::KeyDown { stroke, .. } if matches!(&stroke.key, KeyCode::Character(key) if key == "x"))));
     }
+    assert_eq!(driver.session.active_document_context(), Some(document));
+    driver.native_test_move(events, [16., 12.]);
+    driver.native_test_event(
+        events,
+        PRIMARY,
+        WindowEvent::MouseWheel {
+            device_id: None,
+            delta: MouseScrollDelta::PixelDelta(PhysicalPosition::new(0., -2.)),
+            phase: TouchPhase::Started,
+            source: ScrollSource::Finger,
+        },
+    );
+    driver.native_test_button(events, ElementState::Pressed);
+    driver.native_test_command(
+        events,
+        HostCommand::SetWindowChromeSlots(
+            WindowChromeSlots::default()
+                .with_top(SIBLING, 0.)
+                .with_bottom(UTILITY, 36.),
+        ),
+    );
+    driver.app.input.clear();
+    assert_eq!(driver.drop_native_dock_candidate(events), [SURFACE]);
+    assert!(
+        driver
+            .session
+            .dock
+            .as_ref()
+            .unwrap()
+            .placement(SIBLING)
+            .is_some()
+    );
+    assert!(!driver.session.dock.as_ref().unwrap().captures.is_empty());
+    assert!(
+        !driver
+            .app
+            .input
+            .iter()
+            .any(|(_, e)| matches!(e, InputEvent::PointerCancel { .. }))
+    );
+    driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
+    assert!(
+        driver
+            .session
+            .dock
+            .as_ref()
+            .unwrap()
+            .placement(SIBLING)
+            .is_none()
+    );
+    assert!(driver.session.dock.as_ref().unwrap().captures.is_empty());
+    assert!(
+        driver
+            .app
+            .input
+            .iter()
+            .any(|(id, e)| *id == SIBLING && matches!(e, InputEvent::PointerCancel { .. }))
+    );
+    assert!(
+        driver
+            .app
+            .input
+            .iter()
+            .any(|(id, e)| *id == SIBLING && matches!(e, InputEvent::PointerLeave { .. }))
+    );
+    assert!(driver.app.input.iter().any(|(id, e)| *id == SIBLING
+        && matches!(
+            e,
+            InputEvent::TrackpadScroll {
+                phase: fret_core::input::ScrollPhase::Cancelled,
+                ..
+            }
+        )));
+    driver.native_test_button(events, ElementState::Released);
+
+    use fret_core::behaviors::{Layer, LayerKind, OpenPresentation};
+    let ui = driver.session.surface_mut(UTILITY).unwrap();
+    let panel = ui.tree.spawn(fret_core::NodeKind::Box, Default::default());
+    ui.tree
+        .open_presentation(OpenPresentation::surface(
+            ui.root,
+            Layer::new(panel, LayerKind::Modal),
+        ))
+        .unwrap();
+    assert_eq!(driver.session.dock_modal_pane(), Some(UTILITY));
     driver.native_test_command(
         events,
         HostCommand::SetWindowChromeSlots(WindowChromeSlots::default()),
     );
+    assert_eq!(driver.drop_native_dock_candidate(events), [SURFACE]);
+    assert_eq!(driver.session.dock_modal_pane(), Some(UTILITY));
     driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
     assert_eq!(driver.session.windows[&PRIMARY].active, Some(SURFACE));
+    assert_eq!(driver.session.dock_modal_pane(), None);
+    for retire_source in [true, false] {
+        chrome_drag_retirement(events, proxy, retire_source);
+    }
+}
+
+fn chrome_drag_retirement(
+    events: &dyn ActiveEventLoop,
+    proxy: &HostEventProxy,
+    retire_source: bool,
+) {
+    use crate::WindowChromeSlots;
+    use fret_core::input::{DragKindId, DragPayload, DropTarget, DropZone, PointerPhase};
+    let mut session = Driver::<App>::native_test_session(button());
+    let mut source = button();
+    let mut target = button();
+    let kind = DragKindId(7);
+    source
+        .tree
+        .set_drag_source(source.root, Some(DragPayload::new(kind, 42)));
+    target
+        .tree
+        .set_drop_target(target.root, Some(DropTarget::new(kind)));
+    assert!(session.add_tab(SIBLING, source, KeepLifecycle::Keep));
+    assert!(session.add_tab(UTILITY, target, KeepLifecycle::Keep));
+    session
+        .set_dockspace(DockLayout::single(DockNode::tabs([ItemId::try_new(
+            SURFACE.0,
+        )
+        .unwrap()])))
+        .unwrap();
+    let top = WindowChromeSlots::default().with_top(SIBLING, 48.);
+    let bottom = WindowChromeSlots::default().with_bottom(UTILITY, 36.);
+    session
+        .set_window_chrome_slots(top.with_bottom(UTILITY, 36.))
+        .unwrap();
+    let mut driver = Driver::open_native_test_window(session, App::default(), events, proxy);
+    driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
+    driver.native_test_event(events, PRIMARY, WindowEvent::Focused(true));
+    driver.native_test_move(events, [5., 16.]);
+    driver.native_test_button(events, ElementState::Pressed);
+    driver.native_test_move(events, [30., 16.]);
+    assert!(driver.session.drag.attached_at(PRIMARY, SIBLING));
+    let y = driver
+        .session
+        .dock
+        .as_ref()
+        .unwrap()
+        .placement(UTILITY)
+        .unwrap()
+        .layout_bounds
+        .y;
+    let [x, y] = driver.session.windows[&PRIMARY]
+        .input_mapping()
+        .physical_point([20., y + 12.]);
+    driver.route_transfer(
+        events,
+        PointerPhase::Move([20., 0.]),
+        Some((PRIMARY, PhysicalPosition::new(x.into(), y.into()))),
+    );
+    assert!(driver.session.drag.attached_at(PRIMARY, UTILITY));
+    let ui = driver
+        .session
+        .surface_mut(if retire_source { SIBLING } else { UTILITY })
+        .unwrap();
+    let receipt = ui
+        .tree
+        .capture_drop_destination(ui.root, ui.root, DropZone::Inside)
+        .unwrap();
+    driver.native_test_command(
+        events,
+        HostCommand::SetWindowChromeSlots(if retire_source { bottom } else { top }),
+    );
+    assert!(receipt.is_live());
+    assert!(driver.session.drag.attached_at(PRIMARY, UTILITY));
+    driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
+    assert!(driver.session.drag.is_empty());
+    assert!(!receipt.is_live());
+    assert!(
+        driver.session.surfaces[&UTILITY]
+            .0
+            .tree
+            .drag_session()
+            .is_none()
+    );
 }

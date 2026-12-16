@@ -245,6 +245,22 @@ jobs:
           cargo nextest run --locked --profile ci -p fret-core --features complex-scripts
           cargo nextest run --locked --profile ci -p fret-data --no-default-features --lib --test binary
 
+      - name: Enforce the 1 MiB stack budget at pure opt-level 0
+        if: runner.os == 'Windows'
+        run: |
+          config="$RUNNER_TEMP/stack-profile.toml"
+          # Include the dependency wildcard and every named package override.
+          python - "$config" <<'PY'
+          import json, pathlib, sys, tomllib
+          packages = tomllib.loads(pathlib.Path("Cargo.toml").read_text(encoding="utf-8"))["profile"]["dev"]["package"]
+          pathlib.Path(sys.argv[1]).write_text("profile.dev.opt-level = 0\n" + "".join(
+              f"profile.dev.package.{json.dumps(name)}.opt-level = 0\n" for name in packages
+          ), encoding="utf-8")
+          PY
+          args=(--locked --config "$config" --target-dir "$RUNNER_TEMP/stack-target")
+          cargo test "${args[@]}" -p fret-host --example editor workbench_and_deep_blueprint_fit_a_one_mib_stack
+          cargo test "${args[@]}" -p fret-data --features hot-reload --test suite deep_blueprint::
+
       - name: Run fret-wgpu lib tests, doctests & compile GPU integration tests
         run: |
           cargo nextest run --locked --profile ci -p fret-wgpu --lib
