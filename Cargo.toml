@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/fret",
     "crates/fret-a11y",
     "crates/fret-base",
     "crates/fret-canvas",
@@ -68,6 +69,7 @@ winit = "0.31.0-beta.4"
 zeno = "0.3"
 zeroize = "1.9"
 
+fret-host = { version = "0.1.0", path = "crates/fret-host" }
 fret-syntax = { version = "0.1.0", path = "crates/fret-syntax" }
 fret-loader = { version = "0.1.0", path = "crates/fret-loader" }
 fret-compiler = { version = "0.1.0", path = "crates/fret-compiler" }

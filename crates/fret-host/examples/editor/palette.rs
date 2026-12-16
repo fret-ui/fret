@@ -2,8 +2,8 @@ use std::{iter::successors, sync::Arc};
 
 use fret_base::{ControlKind, ControlState, PartId, fuzzy_match};
 use fret_core::{
-    ActionId, CommandAvailability, CommandDescriptor, NodeId, PseudoState, SeatId, UiAction,
-    UiValue,
+    ActionId, CommandAvailability, CommandDescriptor, CommandProjectionBuffers, KeymapBindingToken,
+    KeymapOwnerId, NodeId, PseudoState, SeatId, UiAction, UiValue,
     behaviors::{Animation, AnimationFill, KeyframeTrack, MotionProperty},
 };
 use fret_host::session::HostedSurface;
@@ -30,14 +30,11 @@ pub(super) enum Execution {
     Plugin(SurfaceId, &'static str),
 }
 
-struct Entry {
-    category: &'static str,
-    execution: Execution,
-    shortcut: Option<fret_core::KeyChord>,
-}
-
 pub(super) struct CommandRegistry {
-    entries: BTreeMap<u32, Entry>,
+    entries: BTreeMap<u32, Execution>,
+    plugin_hints: BTreeMap<u32, fret_core::KeyChord>,
+    owners: BTreeMap<SurfaceId, (KeymapOwnerId, Option<KeymapBindingToken>)>,
+    pub projections: std::cell::RefCell<CommandProjectionBuffers>,
     context: Arc<RwLock<CommandContext>>,
     pub revision: u64,
 }
@@ -46,6 +43,9 @@ impl CommandRegistry {
     pub fn new(document: fret_inspector::DocumentId) -> Self {
         Self {
             entries: BTreeMap::new(),
+            plugin_hints: BTreeMap::new(),
+            owners: BTreeMap::new(),
+            projections: Default::default(),
             context: Arc::new(RwLock::new(CommandContext {
                 surface: super::SCENE,
                 instance: None,
@@ -79,7 +79,7 @@ impl CommandRegistry {
     }
 
     pub fn execution(&self, action: ActionId) -> Option<Execution> {
-        self.entries.get(&action.0).map(|entry| entry.execution)
+        self.entries.get(&action.0).copied()
     }
 
     pub fn register(
@@ -93,15 +93,10 @@ impl CommandRegistry {
         if ui.tree.commands().get(id).is_some() || self.entries.contains_key(&id.0) {
             return Err("Duplicate workbench command".into());
         }
-        self.entries.insert(
-            id.0,
-            Entry {
-                category,
-                execution,
-                shortcut: None,
-            },
-        );
-        ui.tree.commands_mut().register(descriptor);
+        self.entries.insert(id.0, execution);
+        ui.tree
+            .commands_mut()
+            .register(descriptor.with_category(category));
         self.revision += 1;
         Ok(())
     }
@@ -125,26 +120,27 @@ impl CommandRegistry {
             Execution::Plugin(surface, command.id),
         )?;
         if let Some(shortcut) = &command.shortcut {
-            self.entries.get_mut(&id.0).unwrap().shortcut = Some(shortcut.clone());
+            self.plugin_hints.insert(id.0, shortcut.clone());
+            let first = !self.owners.contains_key(&surface);
+            let (owner, single) = self.owners.entry(surface).or_default();
+            let binding = fret_core::KeyBinding::new(shortcut.clone(), id);
+            let token = ui.tree.keymap_mut().bind_owned(*owner, binding);
+            *single = first.then_some(token);
         }
-        self.rebind(ui);
         Ok(())
     }
 
-    fn rebind(&self, ui: &mut HostedSurface) {
-        let shortcuts = self.entries.iter().filter_map(|(&id, entry)| {
-            Some(fret_core::KeyBinding::new(
-                entry.shortcut.clone()?,
-                ActionId(id),
-            ))
-        });
-        install_shortcuts(ui, shortcuts);
-    }
-
     pub fn unregister(&mut self, ui: &mut HostedSurface, surface: SurfaceId) {
-        self.entries.retain(|&action, entry| {
-            if matches!(entry.execution, Execution::Plugin(owner, _) if owner == surface) {
-                ui.tree.commands_mut().remap(ActionId(action), None);
+        if let Some((owner, single)) = self.owners.remove(&surface) {
+            if let Some(token) = single {
+                ui.tree.keymap_mut().unbind(token);
+            } else {
+                ui.tree.keymap_mut().unbind_owner(owner);
+            }
+        }
+        self.entries.retain(|&action, execution| {
+            if matches!(execution, Execution::Plugin(owner, _) if *owner == surface) {
+                self.plugin_hints.remove(&action);
                 ui.tree.commands_mut().remove(ActionId(action));
                 false
             } else {
@@ -152,7 +148,6 @@ impl CommandRegistry {
             }
         });
         self.revision += 1;
-        self.rebind(ui);
         refresh(ui, self);
     }
 }
@@ -162,7 +157,7 @@ pub(super) fn install_shortcuts(
     extra: impl IntoIterator<Item = fret_core::KeyBinding>,
 ) {
     use fret_core::{KeyBinding, KeyChord, KeyCode, KeyStroke, Modifiers, ShortcutStroke};
-    let mut bindings = Vec::new();
+
     for (name, key, shift, label) in [
         (OPEN, "p", true, "Open command palette"),
         ("editor.undo", "z", false, "Undo"),
@@ -196,13 +191,9 @@ pub(super) fn install_shortcuts(
             id,
         );
         binding.allow_in_text_input = name == OPEN;
-        bindings.push(binding);
+        ui.tree.keymap_mut().bind(binding);
     }
-    bindings.extend(extra);
-    // This example owns the surface's host bindings. The authored root mount
-    // republishes its own shortcuts on flush, so leave that map independent.
-    ui.tree.keymap_mut().clear();
-    for binding in bindings {
+    for binding in extra {
         ui.tree.keymap_mut().bind(binding);
     }
 }
@@ -338,54 +329,41 @@ pub(super) fn refresh(ui: &mut HostedSurface, registry: &CommandRegistry) {
         return;
     };
     let query = get_str(&ui.store, "editor.palette_query").unwrap_or_default();
-    let mut matches: Vec<_> = ui
-        .tree
-        .commands()
+    let mut buffers = registry.projections.borrow_mut();
+    let projected = if open {
+        ui.tree
+            .project_overlay_commands_into(panel, &context, &mut buffers)
+    } else {
+        ui.tree.project_commands_into(&context, &mut buffers)
+    };
+    let mut matches: Vec<_> = projected
         .iter()
-        .filter_map(|command| {
-            let id = ui.store.action_interner().resolve(command.action)?;
-            if id == OPEN {
+        .filter_map(|row| {
+            if ui.store.action_interner().resolve(row.action())? == OPEN
+                || *row.availability() == CommandAvailability::Hidden
+            {
                 return None;
             }
-            let matched = fuzzy_match(command.label.as_str(), query.trim())?;
-            let available = if open {
-                ui.tree
-                    .evaluate_overlay_command(panel, command.action, &context, None)
-            } else {
-                ui.tree.evaluate_command(command.action, &context, None)
-            };
-            if available == CommandAvailability::Hidden {
-                return None;
-            }
-            Some((
-                matched.score,
-                command.action,
-                command.label.as_str(),
-                available,
-            ))
+            Some((fuzzy_match(row.label(), query.trim())?.score, row))
         })
         .collect();
-    matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(b.2)));
+    matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.label().cmp(b.1.label())));
     let mut details = Vec::with_capacity(matches.len());
     let rows = matches
         .into_iter()
-        .map(|(_, id, label, availability)| {
-            let enabled = availability == CommandAvailability::Enabled;
+        .map(|(_, row)| {
+            let id = row.action();
+            let label = row.label();
+            let availability = row.availability();
+            let enabled = *availability == CommandAvailability::Enabled;
             let reason = match availability {
                 CommandAvailability::Disabled {
                     reason: Some(reason),
                 } => reason.as_str().into(),
                 _ => UiValue::Null,
             };
-            let entry = registry.entries.get(&id.0);
-            let category = entry.map_or("Workbench", |entry| entry.category);
-            let shortcut = ui
-                .tree
-                .effective_command_shortcut(id, &context)
-                .or_else(|| entry.and_then(|entry| entry.shortcut.as_ref()))
-                .map_or(UiValue::Null, |chord| {
-                    chord.label(ui.tree.shortcut_platform()).as_str().into()
-                });
+            let category = row.category().unwrap_or("Workbench");
+            let shortcut = row.shortcut().map_or(UiValue::Null, UiValue::from);
             let mut fields: std::collections::BTreeMap<_, _> = [
                 ("id".into(), u64::from(id.0).into()),
                 ("label".into(), label.into()),
@@ -397,6 +375,16 @@ pub(super) fn refresh(ui: &mut HostedSurface, registry: &CommandRegistry) {
             // Studio's CommandItem is a closed record. Keep the full projection for
             // command inspection, and show the reason in the inactive shortcut slot.
             let mut detail = fields.clone();
+            // The detail view also documents a disabled plugin's declared binding.
+            if !enabled
+                && row.shortcut().is_none()
+                && let Some(chord) = registry.plugin_hints.get(&id.0)
+            {
+                detail.insert(
+                    "shortcut".into(),
+                    chord.label(ui.tree.shortcut_platform()).as_str().into(),
+                );
+            }
             detail.insert("category".into(), category.into());
             detail.insert("reason".into(), reason.clone());
             details.push(UiValue::Object(Arc::new(detail)));

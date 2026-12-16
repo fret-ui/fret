@@ -134,9 +134,9 @@ pub(super) fn mark_saved(
 ) -> Result<()> {
     let id = workspace.studio.commands.context().document;
     if let Some(doc) = workspace.document.get_mut(id)
-        && let Some(ticket) = doc.history.begin_save()
+        && let Some(ticket) = doc.begin_save()
     {
-        doc.history.finish_save(ticket, true);
+        doc.history.complete_save(ticket);
         set_label(&mut ui.store, "editor.status", "Save point set");
     }
     Ok(())

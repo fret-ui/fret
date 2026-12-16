@@ -141,12 +141,12 @@ fn p01_pinned_and_following_inspectors_route_real_edits_history_and_saves() -> R
         );
     }
     let docs = &mut editor.app.workspace.document;
-    let ta = docs.get_mut(a).unwrap().history.begin_save().unwrap();
-    let tb = docs.get_mut(b).unwrap().history.begin_save().unwrap();
+    let ta = docs.get_mut(a).unwrap().begin_save().unwrap();
+    let tb = docs.get_mut(b).unwrap().begin_save().unwrap();
     assert_ne!(ta, tb);
-    docs.get_mut(a).unwrap().history.finish_save(tb, true);
+    assert!(!docs.get_mut(a).unwrap().history.complete_save(tb));
     assert!(docs.get(a).unwrap().history.is_dirty());
-    docs.get_mut(a).unwrap().history.finish_save(ta, true);
+    assert!(docs.get_mut(a).unwrap().history.complete_save(ta));
     assert!(!docs.get(a).unwrap().history.is_dirty());
     assert!(docs.get(b).unwrap().history.is_dirty());
     key(

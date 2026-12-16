@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import unittest
+import tomllib
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -654,6 +655,84 @@ pub struct Plain<'a>(&'a str);
         ])
 
 
+class FacadeAndStructTests(unittest.TestCase):
+    def test_facade_is_a_leaf_even_for_renamed_dev_edges(self):
+        errors = []
+        check_boundaries.check_facade({
+            "name": "fret-core",
+            "dependencies": [{"name": "fret", "rename": "api", "kind": "dev"}],
+        }, errors)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("cannot depend on the fret facade", errors[0])
+
+    def test_default_and_indirect_feature_changes_are_rejected(self):
+        for key, extra in [("default", "host"), ("core", "dep:fret-host"), ("render", "wgpu")]:
+            with self.subTest(key=key):
+                pkg = facade_package()
+                errors = []
+                check_boundaries.check_facade(pkg, errors)
+                self.assertEqual(errors, [])
+                pkg["features"][key].append(extra)
+                check_boundaries.check_facade(pkg, errors)
+                self.assertIn("hostless defaults", errors[0])
+        pkg = facade_package()
+        next(dep for dep in pkg["dependencies"] if dep["name"] == "fret-host")["optional"] = False
+        errors = []
+        check_boundaries.check_facade(pkg, errors)
+        self.assertIn("only optional", errors[0])
+
+    def test_public_fields_require_literal_protection(self):
+        source = '''
+// pub struct Comment { pub x: u32 }
+const EXAMPLE: &str = r#"pub struct Fake(pub u8);"#;
+pub(crate) struct Internal { pub x: usize }
+pub struct Private { pub x: bool, token: u64 }
+pub struct Restricted(pub(crate) usize);
+#[non_exhaustive] #[derive(Default)] pub struct Safe { pub x: u32 }
+#[cfg_attr(test, non_exhaustive)] pub struct Config<T> where T: Fn(u32) { pub r#type: T }
+pub struct Options<'a>(pub &'a (u32, u8), pub Vec<Result<u8, u8>>);
+records! { pub struct Snapshot { #[doc = "x"] pub data: [u8; 4] } }
+pub struct Rect { pub x: f32, pub y: f32, pub width: f32, pub height: f32 }
+'''
+        for workspace in ("crates", "kits"):
+            path = check_boundaries.ROOT / workspace / "fret-new/src/config.rs"
+            errors = []
+            check_boundaries.check_public_structs({path: source}, errors)
+            self.assertEqual([e.split(": ")[1].split()[0] for e in errors],
+                             ["Config", "Options", "Snapshot", "Rect"])
+
+    def test_extensible_configuration_needs_default(self):
+        path = check_boundaries.ROOT / "crates/fret-new/src/lib.rs"
+        errors = []
+        check_boundaries.check_public_structs({path: """
+#[non_exhaustive] pub struct NewConfig { pub scale: f32 }
+#[derive(Default)] #[non_exhaustive] pub struct PaintOptions(pub u32);
+#[non_exhaustive] pub struct ExtraDecoration { pub width: f32 }
+impl Default for ExtraDecoration { fn default() -> Self { Self { width: 1.0 } } }
+"""}, errors)
+        self.assertEqual(errors, ["crates/fret-new/src/lib.rs:2: NewConfig needs Default for downstream configuration"])
+
+    def test_value_exemption_is_path_and_shape_specific(self):
+        path = check_boundaries.ROOT / "crates/fret-render/src/types.rs"
+        rect = "pub struct Rect { pub x: f32, pub y: f32, pub width: f32, pub height: f32 }"
+        errors = []
+        check_boundaries.check_public_structs({path: rect}, errors)
+        self.assertEqual(errors, [])
+        check_boundaries.check_public_structs({path: rect[:-1] + ", pub extra: bool }"}, errors)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("Rect needs", errors[0])
+
+
+def facade_package():
+    manifest = tomllib.loads((check_boundaries.ROOT / "crates/fret/Cargo.toml").read_text())
+    return {
+        "name": "fret",
+        "features": manifest["features"],
+        "dependencies": [{"name": name, "optional": spec["optional"]}
+                         for name, spec in manifest["dependencies"].items()],
+    }
+
+
 class BoundaryReportTests(unittest.TestCase):
     workspaces = {
         "Cargo.toml": check_boundaries.ALLOWED_INTERNAL_DEPS,
@@ -675,6 +754,9 @@ class BoundaryReportTests(unittest.TestCase):
         read_manifest_on_disk = check_boundaries.read_manifest
 
         def package(name, manifest):
+            if name == "fret":
+                return dict(facade_package(), id=name, targets=[],
+                            manifest_path=str(check_boundaries.ROOT / "crates/fret/Cargo.toml"))
             paths = {
                 "Cargo.toml": f"crates/{name}/Cargo.toml",
                 "kits/Cargo.toml": f"kits/{name}/Cargo.toml",
