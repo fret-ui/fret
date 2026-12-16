@@ -7,13 +7,22 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 import { TagBorder } from "./tag.fret"
 
-import { AppTextSkin } from "./button.fret"
+import { AppTextSkin, AppControl } from "./button.fret"
 
-import { EditorInk, FieldSkin } from "./field.fret"
+import { SingleLineEditorInk, FieldSkin } from "./field.fret"
 
 import { ChoiceItem, ChoiceRow, SelectOption } from "./select.fret"
 
 import { ElevatedSurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
+
+// Selection metadata is independent of the existing host and virtual ChoiceItem schema.
+export struct SelectedItem {
+    id: RowKey
+    label: String
+    disabled: Bool = false
+    removable: Bool = true
+    reason: String = ""
+}
 
 skin ChipCloseSkin {
     align_x: .center
@@ -30,17 +39,26 @@ skin ChipCloseSkin {
 export component Combobox(
     items: List<ChoiceItem> = [],
     virtualized: Bool = false,
+    local_filter: Bool = true,
     adapter: VirtualAdapter<ChoiceItem>? = null,
     inout value: RowKey? = null,
     label: String = "Option",
     placeholder: String = "Choose an option",
     search_label: String = "Filter options",
+    selected_items: List<SelectedItem> = [],
+    loading: Bool = false,
+    loading_label: String = "Loading…",
+    load_error: String = "",
+    retry_label: String = "Retry",
+    results_revision: Int? = null,
+    query_revision: Int? = null,
     empty_label: String = "No matching options",
     results_height: Int = 144,
     inout open: Bool? = null,
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Combobox {
+    event retry()
     event dismiss()
     col(
         w: 100%,
@@ -48,11 +66,16 @@ export component Combobox(
         skin: AppTextSkin,
         text_style: $AppTokens.font.body,
         ...root,
+        selected_items: selected_items,
+        error: load_error != "",
+        local_filter: local_filter,
+        loading: loading || (query_revision != null && query_revision != results_revision),
         value <=>? value,
         open <=>? open,
         disabled: disabled,
         a11y_label: label,
     ) as export part root: Skin<Paint> {
+        when results_revision != null { results_revision: results_revision }
         text(label, selectable: false)
         row &trigger(
             w: 100%,
@@ -121,13 +144,43 @@ export component Combobox(
                         }
                     }
                 }
-                text(
-                    empty_label,
-                    color: $AppTokens.text.muted,
-                    role: .status,
-                    a11y_live: .polite,
-                    selectable: false,
-                ) as export part empty: Skin<Paint, Typography>
+                slot loading(part: loading) {
+                    text(loading_label, role: .status, a11y_live: .polite, selectable: false)
+                        as export part loading: Skin<Paint, Typography>
+                }
+                if load_error != "" {
+                    col(w: 100%, h: .fit, gap: $AppTokens.space.xs) as part failure {
+                        slot load_error {
+                            text(
+                                load_error,
+                                role: .alert,
+                                color: $AppTokens.status.danger_ink,
+                                overflow_wrap: .anywhere,
+                                selectable: true,
+                            ) as export part load_error: Skin<Paint, Typography>
+                        }
+                        slot retry {
+                            button(
+                                a11y_label: retry_label,
+                                skin: AppControl(high_contrast: $env.prefers_high_contrast),
+                                h: clamp(32dp, .fit, .unbounded),
+                                disabled: disabled,
+                            ) as export part retry: Skin<Paint> {
+                                on click => emit self::retry()
+                                text(retry_label, selectable: false)
+                            }
+                        }
+                    }
+                }
+                slot empty(part: empty) {
+                    text(
+                        empty_label,
+                        color: $AppTokens.text.muted,
+                        role: .status,
+                        a11y_live: .polite,
+                        selectable: false,
+                    ) as export part empty: Skin<Paint, Typography>
+                }
             }
         }
     }
@@ -140,21 +193,30 @@ skin TagInputPopupSkin {
 
 export component TagInput(
     items: List<ChoiceItem>,
+    remote: Bool = false,
+    remove_prefix: String = "Remove",
     inout value: List<RowKey> = [],
     label: String = "Tags",
     description: String = "",
     error: String = "",
     placeholder: String = "Find tags",
+    selected_items: List<SelectedItem>? = null,
+    loading: Bool = false,
+    loading_label: String = "Loading…",
+    load_error: String = "",
+    retry_label: String = "Retry",
+    results_revision: Int? = null,
+    query_revision: Int? = null,
     empty_label: String = "No matching tags",
     results_height: Length? = null,
     inout open: Bool? = null,
     disabled: Bool = false,
     required: Bool = false,
-    loading: Bool = false,
     local_filter: Bool = true,
     close_on_select: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Field {
+    event retry()
     event dismiss()
     event create(String)
     col(w: 100%, ...root, disabled: disabled, required: required, error: error, a11y_label: label) {
@@ -165,11 +227,16 @@ export component TagInput(
             description: description,
             error: error,
             placeholder: placeholder,
-            empty_label: empty_label,
             results_height: results_height,
             open <=>? open,
             disabled: disabled,
             required: required,
+            selected_items: selected_items ?? [],
+            remote: remote || selected_items != null || results_revision != null || !local_filter,
+            remove_prefix: remove_prefix,
+            results_revision: results_revision,
+            query_revision: query_revision,
+            load_error: load_error,
             loading: loading,
             local_filter: local_filter,
             close_on_select: close_on_select,
@@ -183,24 +250,69 @@ export component TagInput(
             export part content = content
             export part option = option
             export part option_label = option_label
-            export part empty = empty
+            fill loading(relay: true) {
+                slot loading {
+                    text(loading_label, role: .status, a11y_live: .polite, selectable: false)
+                        as export part loading: Skin<Paint, Typography>
+                }
+            }
+            fill load_error(relay: true) {
+                slot load_error {
+                    text(
+                        load_error,
+                        role: .alert,
+                        color: $AppTokens.status.danger_ink,
+                        overflow_wrap: .anywhere,
+                        selectable: true,
+                    ) as export part load_error: Skin<Paint, Typography>
+                }
+            }
+            fill retry(relay: true) {
+                slot retry {
+                    button(
+                        a11y_label: retry_label,
+                        skin: AppControl(high_contrast: $env.prefers_high_contrast),
+                        h: clamp(32dp, .fit, .unbounded),
+                        disabled: disabled,
+                    ) as export part retry: Skin<Paint> {
+                        on click => emit self::retry()
+                        text(retry_label, selectable: false)
+                    }
+                }
+            }
+            fill empty(relay: true) {
+                slot empty {
+                    text(
+                        empty_label,
+                        role: .status,
+                        a11y_live: .polite,
+                        color: $AppTokens.text.muted,
+                        selectable: false,
+                    ) as export part empty: Skin<Paint, Typography>
+                }
+            }
         }
     }
 }
 
 component TagEditor(
     items: List<ChoiceItem>,
+    remote: Bool = false,
+    remove_prefix: String = "Remove",
     inout value: List<RowKey> = [],
     label: String = "Tags",
     description: String = "",
     error: String = "",
     placeholder: String = "Find tags",
-    empty_label: String = "No matching tags",
+    selected_items: List<SelectedItem> = [],
+    loading: Bool = false,
+    load_error: String = "",
+    results_revision: Int? = null,
+    query_revision: Int? = null,
     results_height: Length? = null,
     inout open: Bool? = null,
     disabled: Bool = false,
     required: Bool = false,
-    loading: Bool = false,
     local_filter: Bool = true,
     close_on_select: Bool = false,
 ) wraps headless::Combobox {
@@ -213,9 +325,12 @@ component TagEditor(
         skin: AppTextSkin,
         text_style: $AppTokens.font.body,
         multiple: true,
-        loading: loading,
+        remove_prefix: remove_prefix,
         local_filter: local_filter,
         close_on_select: close_on_select,
+        selected_items: selected_items,
+        error: load_error != "",
+        loading: loading || (query_revision != null && query_revision != results_revision),
         value <=>? value,
         open <=>? open,
         placement_gap: 4,
@@ -225,7 +340,8 @@ component TagEditor(
     )
         as export part host: Skin<Paint>
         @portal_host(space: .local, clip: .surface, modal: .surface) {
-        on create(query) => emit self::create(query)
+        when results_revision != null { results_revision: results_revision }
+        on create(value: query) => emit self::create(query)
         if label != "" {
             text &tag_label(label, font_weight: 500, overflow_wrap: .anywhere, selectable: false)
                 @visual_from(&host, .invalid, .disabled) {
@@ -246,42 +362,92 @@ component TagEditor(
             aria_invalid: error != "",
         ) as export part frame: Skin<Paint> @visual_from(&input, .focused, .invalid, .disabled) {
             for tag in value key tag {
-                for item in items key item.id {
-                    if item.id == tag {
-                        let label = item.label
-                        row(
-                            w: clamp(0dp, .fit, 100%),
-                            skin: TagBorder(high_contrast: $env.prefers_high_contrast),
-                            pad_start: $AppTokens.space.sm,
-                            gap: $AppTokens.space.xs,
-                            align_y: .center,
-                            bg: $AppTokens.accent.subtle,
-                            radius: $AppTokens.radius.xs,
+                if remote {
+                    row(
+                        w: clamp(0dp, .fit, 100%),
+                        skin: TagBorder(high_contrast: $env.prefers_high_contrast),
+                        pad_start: $AppTokens.space.sm,
+                        gap: $AppTokens.space.xs,
+                        align_y: .center,
+                        bg: $AppTokens.accent.subtle,
+                        radius: $AppTokens.radius.xs,
+                    ) @visual_from(&chip_text, .active, .disabled) {
+                        when .active && !.disabled {
+                            outline: { width: 2px, color: $AppTokens.border.focus }
+                        }
+                        text &chip_text(
+                            f"{tag}",
                             item_key: tag,
-                        ) as export part chip: Skin<Paint, Typography> {
-                            when .active && !.disabled {
-                                border_color: $AppTokens.border.focus
-                                outline: { width: 2px, color: $AppTokens.border.focus }
+                            w: clamp(0dp, .fit, 100% - close_size - $AppTokens.space.xs),
+                            truncate: true,
+                            selectable: false,
+                        ) as export part chip: Skin<Paint, Typography>
+                        stack &remove_remote(
+                            skin: ChipCloseSkin,
+                            size: close_size,
+                            item_key: tag,
+                            a11y_label: remove_prefix,
+                        ) as export part chip_remove: Skin<Paint> {
+                            icon(
+                                $Icons.close,
+                                key: "remove_icon",
+                                size: 12dp,
+                                anchor: .center,
+                                color: $AppTokens.text.secondary,
+                                a11y: .decorative,
+                            ) @visual_from(&remove_remote, .disabled) {
+                                when .disabled { display: .none; color: $AppTokens.text.disabled }
                             }
-                            text(
-                                label,
-                                w: clamp(0dp, .fit, 100% - close_size - $AppTokens.space.xs),
-                                truncate: true,
-                                selectable: false,
-                            )
-                            frame &remove_chip(
-                                skin: ChipCloseSkin,
-                                size: close_size,
+                            icon(
+                                $Icons.lock,
+                                key: "lock_icon",
+                                size: 12dp,
+                                anchor: .center,
+                                color: $AppTokens.text.disabled,
+                                a11y: .decorative,
+                            ) @visual_from(&remove_remote, .disabled) {
+                                when !.disabled { display: .none }
+                            }
+                        }
+                    }
+                } else {
+                    for item in items key item.id {
+                        if item.id == tag {
+                            let label = item.label
+                            row(
+                                w: clamp(0dp, .fit, 100%),
+                                skin: TagBorder(high_contrast: $env.prefers_high_contrast),
+                                pad_start: $AppTokens.space.sm,
+                                gap: $AppTokens.space.xs,
+                                align_y: .center,
+                                bg: $AppTokens.accent.subtle,
+                                radius: $AppTokens.radius.xs,
                                 item_key: tag,
-                                a11y_label: f"Remove {label}",
-                            ) as export part chip_remove: Skin<Paint> {
-                                Icon(
-                                    glyph: $Icons.close,
-                                    size: 12dp,
-                                    color: $AppTokens.text.secondary,
-                                    a11y: .decorative,
-                                ) @visual_from(&remove_chip, .disabled) {
-                                    when .disabled { color: $AppTokens.text.disabled }
+                            ) as export part chip: Skin<Paint, Typography> {
+                                when .active && !.disabled {
+                                    border_color: $AppTokens.border.focus
+                                    outline: { width: 2px, color: $AppTokens.border.focus }
+                                }
+                                text(
+                                    label,
+                                    w: clamp(0dp, .fit, 100% - close_size - $AppTokens.space.xs),
+                                    truncate: true,
+                                    selectable: false,
+                                )
+                                frame &remove_chip(
+                                    skin: ChipCloseSkin,
+                                    size: close_size,
+                                    item_key: tag,
+                                    a11y_label: f"{remove_prefix} {label}",
+                                ) as export part chip_remove: Skin<Paint> {
+                                    Icon(
+                                        glyph: $Icons.close,
+                                        size: 12dp,
+                                        color: $AppTokens.text.secondary,
+                                        a11y: .decorative,
+                                    ) @visual_from(&remove_chip, .disabled) {
+                                        when .disabled { color: $AppTokens.text.disabled }
+                                    }
                                 }
                             }
                         }
@@ -290,7 +456,7 @@ component TagEditor(
             }
             text_input &input(
                 w: clamp(96dp, 1fr, .unbounded),
-                skin: EditorInk,
+                skin: SingleLineEditorInk,
                 placeholder: placeholder,
                 a11y_label: label,
                 aria_invalid: error != "",
@@ -346,13 +512,14 @@ component TagEditor(
                         export part option_label = option_label
                     }
                 }
-                text(
-                    empty_label,
-                    role: .status,
-                    a11y_live: .polite,
-                    color: $AppTokens.text.muted,
-                    selectable: false,
-                ) as export part empty: Skin<Paint, Typography>
+                slot loading(part: loading)
+                if load_error != "" {
+                    col(w: 100%, h: .fit, gap: $AppTokens.space.xs) as part failure {
+                        slot load_error
+                        slot retry
+                    }
+                }
+                slot empty(part: empty)
             }
         }
     }

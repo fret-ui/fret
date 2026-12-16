@@ -11,6 +11,10 @@ export struct CarouselSlide {
 }
 
 export component Carousel(
+    start_label: String = "Start slide rotation",
+    pause_label: String = "Pause slide rotation",
+    unavailable_label: String = "Slide rotation unavailable",
+    page_prefix: String = "Page",
     slides: List<CarouselSlide> = [],
     inout! page: Int,
     label: String = "Carousel",
@@ -50,7 +54,7 @@ export component Carousel(
                 skin: AppControl(high_contrast: $env.prefers_high_contrast),
                 w: .fit,
                 hit: .opaque,
-                a11y_label: autoplay > 0.0 ? "Pause slide rotation" : "Slide rotation unavailable",
+                a11y_label: autoplay > 0.0 ? pause_label : unavailable_label,
             ) as export part autoplay_toggle: Skin<Paint> {
                 when .checked && !.pressed { bg: $AppTokens.accent.selection_subtle }
                 when .checked && .hover && !.pressed && !.disabled {
@@ -61,7 +65,7 @@ export component Carousel(
                     )
                 }
                 when .checked && !.focus_visible { border_color: $AppTokens.accent.selection }
-                when autoplay > 0.0 && .checked { a11y_label: "Start slide rotation" }
+                when autoplay > 0.0 && .checked { a11y_label: start_label }
                 icon($Icons.pause, size: 14dp, a11y: .decorative)
                     @visual_from(&autoplay_btn, .checked) {
                     when autoplay > 0.0 && .checked { display: .none }
@@ -70,11 +74,11 @@ export component Carousel(
                     @visual_from(&autoplay_btn, .checked) {
                     when autoplay > 0.0 && .checked { display: .auto }
                 }
-                text(autoplay > 0.0 ? "Pause slide rotation" : "Rotation off", selectable: false)
+                text(autoplay > 0.0 ? pause_label : "Rotation off", selectable: false)
                     @visual_from(&autoplay_btn, .checked) {
                     when autoplay > 0.0 && .checked { display: .none }
                 }
-                text("Start slide rotation", display: .none, selectable: false)
+                text(start_label, display: .none, selectable: false)
                     @visual_from(&autoplay_btn, .checked) {
                     when autoplay > 0.0 && .checked { display: .auto }
                 }
@@ -150,7 +154,7 @@ export component Carousel(
                     frame(
                         skin: AppControl(high_contrast: $env.prefers_high_contrast),
                         item_key: f"{slide.id}",
-                        a11y_label: f"Page {dot_page:.0}",
+                        a11y_label: f"{page_prefix} {dot_page:.0}",
                     ) as export part dot: Skin<Paint> {
                         when current && !.pressed && !.disabled {
                             bg: $AppTokens.accent.selection_subtle

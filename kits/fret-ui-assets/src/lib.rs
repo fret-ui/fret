@@ -11,6 +11,73 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "source")]
 mod compile;
 
+/// Projects a Menu or PluginMenu fallback branch into App and Studio CommandItem rows.
+/// Pass the same host list used for the menu and the key from its fallback event.
+/// Bind the returned list to the palette and route its select event to the menu dispatcher.
+/// Menu keys must be unique across the tree. Ancestor denials apply to every descendant.
+pub fn menu_fallback_commands(items: &fret_data::UiValue, branch: u64) -> fret_data::UiValue {
+    use fret_data::UiValue;
+    let mut commands = Vec::new();
+    let mut stack = vec![(
+        items.as_list().unwrap_or_default().iter(),
+        String::new(),
+        false,
+        false,
+    )];
+    while let Some((siblings, prefix, blocked, included)) = stack.last_mut() {
+        let Some(item) = siblings.next() else {
+            stack.pop();
+            continue;
+        };
+        let Some(fields) = item.as_object() else {
+            continue;
+        };
+        let (Some(UiValue::U64(id)), Some(label)) = (
+            fields.get("id"),
+            fields.get("label").and_then(UiValue::as_str),
+        ) else {
+            continue;
+        };
+        let disabled = *blocked || fields.get("disabled").and_then(UiValue::as_bool) == Some(true);
+        let path = if prefix.is_empty() {
+            label.to_owned()
+        } else {
+            format!("{prefix} / {label}")
+        };
+        let children = fields
+            .get("items")
+            .and_then(UiValue::as_list)
+            .unwrap_or_default();
+        let selected = *included || *id == branch;
+        if !children.is_empty() {
+            stack.push((children.iter(), path, disabled, selected));
+        } else if *included
+            && !label.is_empty()
+            && fields.get("separator").and_then(UiValue::as_bool) != Some(true)
+            && !matches!(
+                fields.get("kind").and_then(UiValue::as_str),
+                Some("Separator" | "Label" | "Submenu")
+            )
+        {
+            let mut command = std::collections::BTreeMap::from([
+                ("id".into(), UiValue::U64(*id)),
+                ("label".into(), path.into()),
+                ("disabled".into(), disabled.into()),
+                (
+                    "shortcut".into(),
+                    fields.get("shortcut").cloned().unwrap_or_default(),
+                ),
+            ]);
+            // App's CommandItem has one additional nullable field.
+            if fields.contains_key("variant") {
+                command.insert("detail".into(), UiValue::Null);
+            }
+            commands.push(UiValue::Object(std::sync::Arc::new(command)));
+        }
+    }
+    UiValue::List(commands.into())
+}
+
 /// Format a logical Studio shortcut before assigning it to ToolItem.shortcut.
 /// Pass the target platform explicitly for remote or cross-platform previews.
 pub fn format_tool_shortcut(chord: &str, macos: bool) -> std::borrow::Cow<'_, str> {

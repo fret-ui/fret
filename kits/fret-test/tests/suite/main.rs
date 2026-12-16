@@ -16,6 +16,8 @@ mod conformance_studio_and_game;
 mod conformance_toast_and_menu;
 mod driver;
 mod harness;
+#[cfg(all(feature = "golden", feature = "surface-audit"))]
+mod matrix_capture;
 mod matrix_smoke;
 mod package_fixtures;
 mod page_oracles;

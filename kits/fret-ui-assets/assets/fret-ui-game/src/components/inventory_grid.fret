@@ -92,7 +92,7 @@ export component InventorySlotCard(
             high_contrast: $env.prefers_high_contrast,
         ),
         w: clamp(56dp * $GameViewportTokens.scale, .fit, 240dp * $GameViewportTokens.scale),
-        align_y: .start,
+        align_y: details == "" ? .center : .start,
         selected: selected,
         disabled: !activation.enabled,
         a11y_label: activation.label == "" ? name : f"{name}, {activation.label}",

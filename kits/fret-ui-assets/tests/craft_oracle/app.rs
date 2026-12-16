@@ -1273,3 +1273,93 @@ export component Scene() {
     );
     capture_fixture(&mut ui, "tag-input.png");
 }
+
+#[test]
+fn remote_tags_are_keyed_by_selection_even_when_the_page_is_empty() {
+    let ui=SceneBuilder::new(r#"@fret(1)
+import { TagInput, light } from "@fret_ui/app"
+export component Scene() {
+    state picked: List<RowKey> = [2u64,1u64,7u64]
+    col(w:100vw, h:100vh,pad:12dp) @theme(apply:light) {
+        TagInput(value <=> picked,items:[],selected_items:[{id:1u64,label:"Design"},{id:2u64,label:"Core",disabled:true,reason:"Policy"}])
+    }
+}"#,[480,150]).mount();
+    let mut chips: Vec<_> = package_fixtures::parts(&ui, "chip").collect();
+    chips.sort_by(|a, b| {
+        ui.tree
+            .bounds(*a)
+            .unwrap()
+            .x
+            .total_cmp(&ui.tree.bounds(*b).unwrap().x)
+    });
+    assert_eq!(
+        chips
+            .iter()
+            .map(|&id| ui.tree.text_content(id).unwrap().as_str().to_owned())
+            .collect::<Vec<_>>(),
+        ["Core", "Design", "7"]
+    );
+    assert_eq!(
+        ui.tree.state_attr(chips[0], "data-disabled-reason"),
+        Some("Policy")
+    );
+    let buttons: Vec<_> = package_fixtures::parts(&ui, "chip_remove").collect();
+    assert_eq!(buttons.len(), 3);
+    for (label, locked) in [
+        ("Remove Core", true),
+        ("Remove Design", false),
+        ("Remove 7", false),
+    ] {
+        let button = *buttons
+            .iter()
+            .find(|&&n| ui.tree.semantic_node(n).unwrap().label.as_deref() == Some(label))
+            .unwrap();
+        assert_eq!(
+            ui.tree
+                .is_painted(ui.tree.find_by_key(button, "lock_icon").unwrap()),
+            locked
+        );
+        assert_eq!(
+            ui.tree
+                .is_painted(ui.tree.find_by_key(button, "remove_icon").unwrap()),
+            !locked
+        );
+    }
+    assert_eq!(package_fixtures::parts(&ui, "option").count(), 0);
+}
+
+#[test]
+fn remote_popup_status_slots_replace_only_the_current_state() {
+    for component in ["TagInput", "Combobox"] {
+        for (props, expected) in [
+            ("loading: true", "Searching"),
+            (r#"load_error: "Timeout""#, "Offline"),
+            ("loading: false", "Nothing found"),
+        ] {
+            let source = format!(
+                r#"@fret(1)
+import {{ {component}, light }} from "@fret_ui/app"
+export component Scene() {{
+    col(w:100vw,h:100vh,pad:12dp) @theme(apply:light) {{
+        {component}(items:[],open:true,{props}) {{
+            fill loading {{ text("Searching", role:.status, selectable:false) }}
+            fill load_error {{ text("Offline", role:.alert, selectable:false) }}
+            fill retry {{ button(a11y_label:"Reconnect") {{ text("Reconnect",selectable:false) }} }}
+            fill empty {{ text("Nothing found", role:.status, selectable:false) }}
+        }}
+    }}
+}}"#
+            );
+            let ui = SceneBuilder::new(&source, [420, 360]).mount();
+            for label in ["Searching", "Offline", "Reconnect", "Nothing found"] {
+                let painted =
+                    find_plain_text(&ui.tree, label).is_some_and(|node| ui.tree.is_painted(node));
+                assert_eq!(
+                    painted,
+                    label == expected || label == "Reconnect" && expected == "Offline",
+                    "{component} {props} {label}"
+                );
+            }
+        }
+    }
+}

@@ -19,6 +19,7 @@ use fret_test::FretTester;
 
 mod collections;
 mod color;
+mod localized_labels;
 mod menus;
 mod numbers;
 mod workbench;

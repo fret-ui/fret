@@ -643,3 +643,435 @@ fn select_keep_open_preserves_authority_on_same_value_veto_and_acceptance() {
     assert!(ui.take_output().actions.is_empty());
     assert!(ui.tree.layers().contains(panel));
 }
+
+const REMOTE_TAGS: &str = r#"@fret(1)
+import { TagInput, light, AppTokens } from "@fret_ui/app"
+extern page: Int
+extern current: Int
+extern busy: Bool
+extern failure: String
+extern empty_page: Bool
+action retry_search()
+action create_tag(String)
+export component Main() {
+    state picked: List<RowKey> = [1u64, 2u64]
+    col(w:100vw,h:100vh,pad:20dp,bg:$AppTokens.surface.base) @theme(apply: light) {
+        TagInput(value <=> picked, label: "Project tags", local_filter: false,
+            items: empty_page ? [] : page == 0 ? [{id:1u64,label:"Design"}] : [{id:3u64,label:"Build"}],
+            selected_items: [{id:1u64,label:"Design"},{id:2u64,label:"Core",removable:false,reason:"Required by policy"}],
+            results_revision:page,query_revision:current,loading:busy,load_error:failure) {
+            on retry => emit retry_search()
+            on create(query) => emit create_tag(query)
+        }
+    }
+}"#;
+
+#[test]
+fn remote_tag_matrix_retains_metadata_across_stale_pages_error_retry_and_empty() {
+    #[cfg(feature = "golden")]
+    let mut sheet = crate::matrix_capture::Sheet::default();
+    let mut ui = super::mount_at(
+        REMOTE_TAGS,
+        &[
+            ("page", 0_i64.into()),
+            ("current", 0_i64.into()),
+            ("busy", false.into()),
+            ("failure", "".into()),
+            ("empty_page", false.into()),
+        ],
+        (424., 308.),
+        |_| {},
+    );
+    ui.set_environment(fret_data::SurfaceEnvironment::new(ui.viewport(), 96., 2.));
+    let editor = part(&ui, "combobox", "input");
+    focus(&mut ui, editor);
+    press(&mut ui, KeyCode::Arrow(NavDirection::Down));
+    super::advance(&mut ui, 180);
+    let ink = ui.tree.bounds(editor).unwrap();
+    let frame_bounds = ui.tree.bounds(ui.tree.parent(editor).unwrap()).unwrap();
+    assert!(
+        ink.height >= 20. && frame_bounds.y + frame_bounds.height - ink.y - ink.height >= 5.,
+        "{ink:?} {frame_bounds:?}"
+    );
+    let loading = part(&ui, "combobox", "loading");
+    let empty = part(&ui, "combobox", "empty");
+    assert_eq!(collection(&ui, editor).results_revision(), Some(0));
+    assert!(ui.dispatch(InputEvent::TextCommit("b".into())).consumed);
+    frame(&mut ui);
+    assert_eq!(collection(&ui, editor).query_revision(), 1);
+    assert!(collection(&ui, editor).loading());
+    set(&mut ui, "current", 1_i64);
+    assert!(ui.tree.is_painted(loading));
+    assert!(!ui.tree.is_painted(empty));
+    #[cfg(feature = "golden")]
+    sheet.push(&mut ui);
+    set(&mut ui, "page", 1_i64);
+    assert_eq!(collection(&ui, editor).results_revision(), Some(1));
+    let chips = super::parts(control(&ui, "combobox"), "chip").collect::<Vec<_>>();
+    assert_eq!(chips.len(), 2);
+    let native = Projection::new(&ui);
+    assert_eq!(ui.tree.state_attr(chips[0], "data-label"), Some("Design"));
+    assert_eq!(native.node(chips[0]).value(), Some("Design"));
+    assert_eq!(
+        native.node(chips[1]).description(),
+        Some("Required by policy")
+    );
+    assert!(native.node(chips[1]).is_disabled());
+    assert!(
+        native
+            .node(one(&ui, Finder::Label("Remove Core")))
+            .is_disabled()
+    );
+    let build = option(&ui, "Build");
+    active(&ui, editor, Some(build));
+    set(&mut ui, "page", 0_i64);
+    assert!(collection(&ui, editor).loading());
+    assert_eq!(collection(&ui, editor).results_revision(), Some(1));
+    press(&mut ui, KeyCode::Enter);
+    assert!(ui.take_output().actions.is_empty());
+    set(&mut ui, "empty_page", true);
+    set(&mut ui, "failure", "Search unavailable");
+    set(&mut ui, "page", 1_i64);
+    assert!(collection(&ui, editor).results_error());
+    assert!(!ui.tree.is_painted(empty));
+    assert!(!ui.tree.is_painted(loading));
+    let retry = one(
+        &ui,
+        Finder::Role(SemanticsRole::Button).and(Finder::Label("Retry")),
+    );
+    #[cfg(feature = "golden")]
+    sheet.push(&mut ui);
+    Projection::new(&ui).invoke(&mut ui, retry);
+    assert!(
+        matches!(ui.take_output().actions.as_slice(),[UiAction::Trigger{action,..}] if ui.store.action_interner().resolve(*action)==Some("retry_search"))
+    );
+    set(&mut ui, "busy", true);
+    assert!(ui.tree.is_painted(loading));
+    set(&mut ui, "failure", "");
+    set(&mut ui, "busy", false);
+    assert!(ui.tree.is_painted(empty));
+    assert!(!ui.tree.is_painted(loading));
+    assert!(chips.iter().all(|&chip| ui.tree.is_painted(chip)));
+    #[cfg(feature = "golden")]
+    {
+        sheet.push(&mut ui);
+        sheet.save("taginput-states.png", 3);
+    }
+    focus(&mut ui, editor);
+    assert_eq!(collection(&ui, editor).filter_query(), "b");
+    assert!(press(&mut ui, KeyCode::Enter).consumed);
+    let actions = ui.take_output().actions;
+    assert!(
+        matches!(actions.as_slice(),[UiAction::Trigger{action,payload:Some(query),..}] if ui.store.action_interner().resolve(*action)==Some("create_tag") && query.as_str()==Some("b")),
+        "{actions:?}"
+    );
+}
+
+#[test]
+fn local_tag_create_preserves_the_typed_query() {
+    let mut ui = super::mount(
+        r#"@fret(1)
+import { TagInput } from "@fret_ui/app"
+action create_tag(String)
+export component Main() {
+    state picked: List<RowKey> = []
+    TagInput(items:[{id:1u64,label:"Design"}],value <=> picked) {
+        on create(query) => emit create_tag(query)
+    }
+}"#,
+        &[],
+    );
+    let editor = part(&ui, "combobox", "input");
+    focus(&mut ui, editor);
+    assert!(
+        ui.dispatch(InputEvent::TextCommit("Travel".into()))
+            .consumed
+    );
+    frame(&mut ui);
+    assert_eq!(collection(&ui, editor).filter_query(), "Travel");
+    assert!(press(&mut ui, KeyCode::Enter).consumed);
+    let actions = ui.take_output().actions;
+    assert!(
+        matches!(actions.as_slice(),[UiAction::Trigger{action,payload:Some(query),..}] if ui.store.action_interner().resolve(*action)==Some("create_tag") && query.as_str()==Some("Travel")),
+        "{actions:?}"
+    );
+}
+
+#[test]
+fn remote_tag_matrix_rejects_stale_aba_pages_and_retries_a_vetoed_removal() {
+    let selected = UiValue::List([UiValue::U64(1), UiValue::U64(2)].into());
+    let remaining = UiValue::List([UiValue::U64(1)].into());
+    let mut ui = mount(
+        r#"@fret(1)
+import { TagInput } from "@fret_ui/app"
+extern picked: List<RowKey>
+extern batch: Int
+export component Main() {
+    TagInput(value <=> picked, local_filter:false, results_revision:batch,
+        selected_items:[{id:1u64,label:"Policy",removable:false,reason:"Required"},
+                        {id:2u64,label:"Design"}],
+        items:batch == 3 ? [{id:3u64,label:"Current"}] : [{id:4u64,label:"Superseded"}])
+}"#,
+        &[("picked", selected.clone()), ("batch", 0_i64.into())],
+    );
+    let editor = part(&ui, "combobox", "input");
+    focus(&mut ui, editor);
+    press(&mut ui, KeyCode::Arrow(NavDirection::Left));
+    press(&mut ui, KeyCode::Delete);
+    let removal = commit(&mut ui, "picked", remaining.clone());
+    let mut announcements = ui.tree.subscribe_a11y_announcements(ui.root());
+    for (revision, query) in [(1, "A"), (2, "B"), (3, "A")] {
+        if revision > 1 {
+            assert!(ui.tree.set_text_selection_utf16(editor, [0, 1]));
+        }
+        assert!(ui.dispatch(InputEvent::TextCommit(query.into())).consumed);
+        frame(&mut ui);
+        assert_eq!(collection(&ui, editor).query_revision(), revision);
+        assert!(collection(&ui, editor).loading());
+        press(&mut ui, KeyCode::Enter);
+        assert!(ui.take_output().actions.is_empty());
+        assert!(announcements.pull(&ui.tree).is_empty());
+    }
+    set(&mut ui, "batch", 3_i64);
+    active(&ui, editor, Some(option(&ui, "Current")));
+    assert_eq!(announcements.pull(&ui.tree).len(), 1);
+    for late in [1_i64, 2] {
+        set(&mut ui, "batch", late);
+        assert_eq!(collection(&ui, editor).results_revision(), Some(3));
+        assert!(collection(&ui, editor).loading());
+        press(&mut ui, KeyCode::Enter);
+        assert!(ui.take_output().actions.is_empty());
+        assert!(announcements.pull(&ui.tree).is_empty());
+    }
+    set(&mut ui, "batch", 3_i64);
+    assert!(announcements.pull(&ui.tree).is_empty());
+    reject(&mut ui, &removal);
+    assert_eq!(control(&ui, "combobox").accepted_value(), &selected);
+    assert_eq!(ui.tree.focused(), Some(editor));
+    assert_eq!(ui.tree.text_edit(editor).unwrap().draft(), "A");
+    assert_eq!(super::parts(control(&ui, "combobox"), "option").count(), 1);
+    assert_eq!(super::parts(control(&ui, "combobox"), "chip").count(), 2);
+    assert!(ui.tree.set_text_selection_utf16(editor, [0, 0]));
+    for expected in ["Design", "Policy"] {
+        press(&mut ui, KeyCode::Arrow(NavDirection::Left));
+        let chip = ui
+            .tree
+            .semantic_node(editor)
+            .unwrap()
+            .active_descendant
+            .unwrap();
+        assert_eq!(ui.tree.state_attr(chip, "data-label"), Some(expected));
+    }
+    press(&mut ui, KeyCode::Delete);
+    assert!(ui.take_output().actions.is_empty());
+    press(&mut ui, KeyCode::Arrow(NavDirection::Right));
+    press(&mut ui, KeyCode::Delete);
+    let retry = commit(&mut ui, "picked", remaining.clone());
+    accept(&mut ui, &retry, remaining);
+    assert_eq!(super::parts(control(&ui, "combobox"), "chip").count(), 1);
+    assert_eq!(collection(&ui, editor).filter_query(), "A");
+    assert_eq!(ui.tree.focused(), Some(editor));
+}
+
+#[test]
+fn remote_states_are_exclusive_with_only_results_revision_bound() {
+    for component in ["TagInput", "Combobox"] {
+        let source = r#"@fret(1)
+import { COMPONENT } from "@fret_ui/app"
+extern page: Int
+extern failure: String
+extern busy: Bool
+extern no_rows: Bool
+action again()
+export component Main() {
+    COMPONENT(local_filter:false, results_revision:page, loading:busy, load_error:failure,
+        items:no_rows ? [] : [{id:1u64,label:"Result"}]) { on retry => emit again() }
+}"#
+        .replace("COMPONENT", component);
+        let mut ui = mount(
+            &source,
+            &[
+                ("page", 0_i64.into()),
+                ("failure", "".into()),
+                ("busy", false.into()),
+                ("no_rows", false.into()),
+            ],
+        );
+        let editor = if component == "Combobox" {
+            open_combo(&mut ui)
+        } else {
+            let editor = part(&ui, "combobox", "input");
+            focus(&mut ui, editor);
+            press(&mut ui, KeyCode::Arrow(NavDirection::Down));
+            editor
+        };
+        let check = |ui: &FretTester, state: &str| {
+            let native = Projection::new(ui);
+            let nodes = || native.update.nodes.iter().map(|(_, n)| n);
+            let loading = state == "loading";
+            let failed = state == "error";
+            let empty = state == "empty";
+            assert_eq!(collection(ui, editor).loading(), loading);
+            assert_eq!(collection(ui, editor).results_error(), failed);
+            for (name, visible) in [("loading", loading), ("empty", empty)] {
+                let node = part(ui, "combobox", name);
+                assert_eq!(
+                    ui.tree.is_painted(node),
+                    visible,
+                    "{component} {state} {name}"
+                );
+                assert_eq!(native.bridge.published_id(node).is_some(), visible);
+                if visible {
+                    assert_eq!(native.node(node).live(), Some(Live::Polite));
+                }
+            }
+            assert_eq!(
+                nodes().filter(|n| n.role() == Role::Alert).count(),
+                usize::from(failed),
+                "{component} {state}"
+            );
+            assert_eq!(
+                nodes()
+                    .filter(|n| n.role() == Role::Button && n.label() == Some("Retry"))
+                    .count(),
+                usize::from(failed)
+            );
+            assert_eq!(
+                nodes().filter(|n| n.role() == Role::ListBoxOption).count(),
+                usize::from(state == "results")
+            );
+            for row in super::parts(control(ui, "combobox"), "option") {
+                assert_eq!(ui.tree.is_painted(row), state == "results");
+            }
+            if loading || failed {
+                assert!(native.node(editor).active_descendant().is_none());
+            }
+        };
+        super::advance(&mut ui, 180);
+        check(&ui, "results");
+        set(&mut ui, "failure", "Timeout");
+        check(&ui, "error");
+        let retry = one(
+            &ui,
+            Finder::Role(SemanticsRole::Button).and(Finder::Label("Retry")),
+        );
+        Projection::new(&ui).invoke(&mut ui, retry);
+        assert!(
+            matches!(ui.take_output().actions.as_slice(),[UiAction::Trigger{action,..}] if ui.store.action_interner().resolve(*action)==Some("again"))
+        );
+        set(&mut ui, "busy", true);
+        check(&ui, "loading");
+        set(&mut ui, "busy", false);
+        check(&ui, "error");
+        focus(&mut ui, editor);
+        assert!(ui.dispatch(InputEvent::TextCommit("q".into())).consumed);
+        frame(&mut ui);
+        assert_eq!(collection(&ui, editor).query_revision(), 1);
+        check(&ui, "loading");
+        set(&mut ui, "failure", "");
+        set(&mut ui, "page", 1_i64);
+        check(&ui, "results");
+        set(&mut ui, "no_rows", true);
+        check(&ui, "empty");
+    }
+}
+
+#[test]
+fn native_tag_create_uses_committed_ime_and_never_infers_remote_from_empty_items() {
+    for remote in [false, true] {
+        let source = r#"@fret(1)
+import { TagInput } from "@fret_ui/app"
+action created(String)
+export component Main() {
+    state tags: List<RowKey> = [7u64]
+    TagInput(items:[], remote:REMOTE, value <=> tags) { on create(query) => emit created(query) }
+}"#
+        .replace("REMOTE", if remote { "true" } else { "false" });
+        let mut ui = mount(&source, &[]);
+        assert_eq!(
+            super::parts(control(&ui, "combobox"), "chip").count(),
+            usize::from(remote)
+        );
+        let input = part(&ui, "combobox", "input");
+        focus(&mut ui, input);
+        begin_preedit(&mut ui, input);
+        press(&mut ui, KeyCode::Enter);
+        assert!(ui.take_output().actions.is_empty());
+        assert!(ui.dispatch(InputEvent::TextCommit("绿叶".into())).consumed);
+        frame(&mut ui);
+        assert_eq!(collection(&ui, input).filter_query(), "绿叶");
+        press(&mut ui, KeyCode::Enter);
+        assert!(
+            matches!(ui.take_output().actions.as_slice(),[UiAction::Trigger{action,payload:Some(value),..}] if ui.store.action_interner().resolve(*action)==Some("created") && value.as_str()==Some("绿叶"))
+        );
+    }
+}
+
+#[test]
+fn chip_policy_follows_keys_through_removal_reorder_and_withdrawal() {
+    let mut ui = mount(
+        r#"@fret(1)
+import { TagInput } from "@fret_ui/app"
+extern withdrawn: Bool
+extern unlocked: Bool
+extern picked: List<RowKey>
+export component Main() {
+    TagInput(items:[],value <=> picked,remove_prefix:"Delete",
+        selected_items:unlocked ? [{id:1u64,label:"Free"}] : withdrawn ? [] : [{id:1u64,label:"Core",removable:false,reason:"Policy"},{id:2u64,label:"UI"}])
+}"#,
+        &[
+            ("withdrawn", false.into()),
+            ("unlocked", false.into()),
+            (
+                "picked",
+                UiValue::List([2_u64.into(), 7_u64.into(), 1_u64.into()].into()),
+            ),
+        ],
+    );
+    let check = |ui: &FretTester, key: u64, name: &str, locked: bool| {
+        let keyed = |name| {
+            super::parts(control(ui, "combobox"), name)
+                .find(|&n| {
+                    ui.mounted().unwrap().active_prop(&ui.store, n, "item-key") == Some(key.into())
+                })
+                .unwrap()
+        };
+        let (chip, button) = (keyed("chip"), keyed("chip_remove"));
+        let access = Projection::new(ui);
+        assert_eq!(access.node(chip).value(), Some(name));
+        assert_eq!(
+            access.node(button).label(),
+            Some(format!("Delete {name}").as_str())
+        );
+        assert_eq!(access.node(button).is_disabled(), locked);
+        assert_eq!(access.node(chip).is_disabled(), locked);
+        for (icon, shown) in [("lock_icon", locked), ("remove_icon", !locked)] {
+            assert_eq!(
+                ui.tree
+                    .is_painted(ui.tree.find_by_key(button, icon).unwrap()),
+                shown,
+                "{key} {icon}"
+            );
+        }
+        button
+    };
+    check(&ui, 1, "Core", true);
+    check(&ui, 7, "7", false);
+    let remove = check(&ui, 2, "UI", false);
+    Projection::new(&ui).invoke(&mut ui, remove);
+    let remaining = UiValue::List([7_u64.into(), 1_u64.into()].into());
+    let edit = commit(&mut ui, "picked", remaining.clone());
+    accept(&mut ui, &edit, remaining);
+    set(
+        &mut ui,
+        "picked",
+        UiValue::List([1_u64.into(), 7_u64.into()].into()),
+    );
+    check(&ui, 1, "Core", true);
+    set(&mut ui, "withdrawn", true);
+    check(&ui, 1, "1", true);
+    set(&mut ui, "unlocked", true);
+    check(&ui, 1, "Free", false);
+    check(&ui, 7, "7", false);
+    assert!(ui.take_output().actions.is_empty());
+}

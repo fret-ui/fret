@@ -30,6 +30,8 @@ keyframes command_palette_exit { from { opacity: 1.0 } to { opacity: 0.0 } }
 keyframes command_palette_enter { from { opacity: 0.0 } to { opacity: 1.0 } }
 
 export component CommandPalette(
+    palette_label: String = "Command palette",
+    search_label: String = "Search commands",
     inout open: Bool,
     inout query: String = "",
     commands: List<CommandItem>? = null,
@@ -57,7 +59,7 @@ export component CommandPalette(
             }
         }
         slot trigger(part: trigger) {
-            row(skin: StudioButtonSkin, align_y: .center, a11y_label: "Command palette")
+            row(skin: StudioButtonSkin, align_y: .center, a11y_label: palette_label)
                 as export part trigger: Skin<Paint> {
                 on click => emit self::open()
                 text("Commands", color: $StudioTokens.text.primary, selectable: false) {
@@ -70,7 +72,7 @@ export component CommandPalette(
             w: clamp(0dp, 356dp, 100vw),
             h: clamp(0dp, .fit, 288dp),
             skin: StudioPopupSkin,
-            a11y_label: "Command palette",
+            a11y_label: palette_label,
         )
             as export part content: Skin<Paint>
             @animation(
@@ -93,7 +95,7 @@ export component CommandPalette(
                 w: 1fr,
                 skin: StudioInputSkin,
                 value <=>? query ?? local_query using .change,
-                a11y_label: "Search commands",
+                a11y_label: search_label,
                 placeholder: "Type a command…",
             ) as export part input: Skin<Paint, Typography> {
                 on submit => emit self::submit()

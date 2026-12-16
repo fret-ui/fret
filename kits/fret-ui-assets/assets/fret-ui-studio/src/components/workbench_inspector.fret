@@ -5,7 +5,7 @@ import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens } from "../themes/density.fret"
 
-import { studio_popup_enter, studio_popup_exit } from "./context_menu.fret"
+import { studio_popup_enter, studio_popup_exit } from "./asset_picker_popover.fret"
 
 import { ToggleButton } from "./toggle_button.fret"
 
@@ -475,6 +475,8 @@ component InspectorChannelField(
 }
 
 export component WorkbenchInspector(
+    inspector_label: String = "Property inspector",
+    filter_label: String = "Filter properties",
     model: InspectorModel = {},
     inout query: String = "",
     pinned: Bool = false,
@@ -498,15 +500,15 @@ export component WorkbenchInspector(
         text_style: $StudioTokens.font.body,
         gap: $StudioTokens.space.sm,
         ...root,
-        a11y_label: "Property inspector",
+        a11y_label: inspector_label,
     ) as export part inspector: Skin<Paint> {
         row(w: 1fr, pad: $StudioTokens.space.sm, gap: $StudioTokens.space.sm, align_y: .center) {
             text_input(
                 w: 1fr,
                 value <=>? query using .change,
                 skin: StudioInputSkin,
-                a11y_label: "Filter properties",
-                placeholder: "Filter properties…",
+                a11y_label: filter_label,
+                placeholder: f"{filter_label}…",
             ) as export part filter: Skin<Paint, Typography> {
                 on change(value) => emit self::filter(value)
             }
@@ -618,6 +620,8 @@ export component WorkbenchInspector(
 }
 
 export component PropertyInspector(
+    inspector_label: String = "Property inspector",
+    filter_label: String = "Filter properties",
     model: InspectorModel = {},
     inout query: String = "",
     pinned: Bool = false,
@@ -634,6 +638,8 @@ export component PropertyInspector(
     event keyframe(address: String)
 
     WorkbenchInspector(
+        inspector_label: inspector_label,
+        filter_label: filter_label,
         model: model,
         query <=>? query,
         pinned: pinned,

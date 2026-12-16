@@ -187,7 +187,10 @@ component TimelineRuler(
     }
 }
 
-component DopeSheetSurface(...root: Props<Layout, Paint, A11y>) wraps headless::TimelineDopeSheet {
+component DopeSheetSurface(
+    tracks_label: String = "Keyframe tracks",
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::TimelineDopeSheet {
     render_slot(
         w: 1fr,
         h: 1fr,
@@ -196,11 +199,14 @@ component DopeSheetSurface(...root: Props<Layout, Paint, A11y>) wraps headless::
         focusable: true,
         hit: .opaque,
         cursor: .crosshair,
-        a11y_label: "Keyframe tracks",
+        a11y_label: tracks_label,
     )
 }
 
-component CurveEditorSurface(...root: Props<Layout, Paint, A11y>) wraps headless::TimelineCurveEditor {
+component CurveEditorSurface(
+    curves_label: String = "Value curves",
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::TimelineCurveEditor {
     render_slot(
         w: 1fr,
         h: 1fr,
@@ -209,7 +215,7 @@ component CurveEditorSurface(...root: Props<Layout, Paint, A11y>) wraps headless
         focusable: true,
         hit: .opaque,
         cursor: .crosshair,
-        a11y_label: "Value curves",
+        a11y_label: curves_label,
     )
 }
 
@@ -233,6 +239,10 @@ component TrackDisclosure(label: String, collapsed: Bool) wraps headless::Button
 }
 
 export component DopeSheet(
+    muted_label: String = "muted",
+    locked_label: String = "locked",
+    collapsed_label: String = "collapsed",
+    tracks_label: String = "Keyframe tracks",
     rows: List<TimelineTrackRow> = [],
     ruler: List<TimelineRulerTick> = [],
     track_width: Length = 112dp,
@@ -265,6 +275,9 @@ export component DopeSheet(
                 border_end_color: $StudioTokens.border.separator,
             ) as export part tracks: Skin<Paint> {
                 for track in rows key track.id {
+                    let muted_suffix = track.muted ? f", {muted_label}" : ""
+                    let locked_suffix = track.locked ? f", {locked_label}" : ""
+                    let collapsed_suffix = track.collapsed ? f", {collapsed_label}" : ""
                     let show_actions = track.muted || track.locked || $StudioDensityTokens.density.input >= 30dp
                     let row_bg = track.selected ? $StudioTokens.accent.subtle : track.group ? $StudioTokens.surface.section : $StudioTokens.surface.panel
                     stack &track_row(
@@ -295,7 +308,7 @@ export component DopeSheet(
                             max_lines: 1,
                             truncate: true,
                             selectable: false,
-                            a11y_label: f"{track.label}{track.muted ? ", muted" : ""}{track.locked ? ", locked" : ""}{track.collapsed ? ", collapsed" : ""}",
+                            a11y_label: f"{track.label}{muted_suffix}{locked_suffix}{collapsed_suffix}",
                         )
                         row(
                             w: .fit,
@@ -332,7 +345,7 @@ export component DopeSheet(
             StudioCanvas(label: "Dope sheet", cursor: .crosshair)
                 as export part canvas = canvas: Skin<Paint> {
                 fill render {
-                    DopeSheetSurface()
+                    DopeSheetSurface(tracks_label: tracks_label)
                 }
                 fill overlay {
                     slot canvas
@@ -343,6 +356,7 @@ export component DopeSheet(
 }
 
 export component CurveEditor(
+    curves_label: String = "Value curves",
     ruler: List<TimelineRulerTick> = [],
     track_width: Length = 112dp,
     show_ruler: Bool = true,
@@ -376,7 +390,7 @@ export component CurveEditor(
             StudioCanvas(label: "Value curves", cursor: .crosshair)
                 as export part canvas = canvas: Skin<Paint> {
                 fill render {
-                    CurveEditorSurface()
+                    CurveEditorSurface(curves_label: curves_label)
                 }
                 fill overlay {
                     slot canvas
@@ -410,13 +424,16 @@ component TimelineToggle(label: String, inout checked: Bool = false) wraps headl
     }
 }
 
-component TimelineModeControl(inout mode: String = "DopeSheet") wraps headless::RadioGroup {
+component TimelineModeControl(
+    view_label: String = "Timeline view",
+    inout mode: String = "DopeSheet",
+) wraps headless::RadioGroup {
     event change(mode: String)
 
     row(
         w: .fit,
         gap: $StudioTokens.space.xs,
-        a11y_label: "Timeline view",
+        a11y_label: view_label,
         value <=>? mode,
         orientation: .horizontal,
     ) {
@@ -442,7 +459,7 @@ component TimelineModeControl(inout mode: String = "DopeSheet") wraps headless::
 }
 
 // Keep both render slots mounted across mode switches. Only Split exposes a focusable divider.
-component TimelineSplitPanel(mode: String) wraps headless::SplitPane {
+component TimelineSplitPanel(resize_label: String = "Resize timeline panes", mode: String) wraps headless::SplitPane {
     state ratio_value: Number = 0.5
     let split = mode == "Split"
     flow(
@@ -474,7 +491,7 @@ component TimelineSplitPanel(mode: String) wraps headless::SplitPane {
             hit_slop: 3.5dp,
             cursor: .row_resize,
             bg: $StudioTokens.border.separator,
-            a11y_label: "Resize timeline panes",
+            a11y_label: resize_label,
         ) as part handle {
             when .hover { bg: $StudioTokens.accent.text }
             when .pressed || .active { bg: $StudioTokens.border.focus }
@@ -495,6 +512,14 @@ component TimelineSplitPanel(mode: String) wraps headless::SplitPane {
 }
 
 export component TimelineEditor(
+    muted_label: String = "muted",
+    locked_label: String = "locked",
+    collapsed_label: String = "collapsed",
+    tracks_label: String = "Keyframe tracks",
+    curves_label: String = "Value curves",
+    view_label: String = "Timeline view",
+    resize_label: String = "Resize timeline panes",
+    range_label: String? = null,
     inout mode: String = "DopeSheet",
     playhead: Number = 0.0,
     timecode: String? = null,
@@ -592,7 +617,7 @@ export component TimelineEditor(
                     slot actions
                 }
                 row(grid_col: 2, grid_row: 1, w: .fit) {
-                    TimelineModeControl(mode <=>? mode) {
+                    TimelineModeControl(view_label: view_label, mode <=>? mode) {
                         on change(next) => emit self::mode_change(next)
                     }
                 }
@@ -607,9 +632,13 @@ export component TimelineEditor(
                 markers: markers,
             )
         }
-        TimelineSplitPanel(mode: mode) {
+        TimelineSplitPanel(resize_label: resize_label, mode: mode) {
             fill first {
                 DopeSheet(
+                    muted_label: muted_label,
+                    locked_label: locked_label,
+                    collapsed_label: collapsed_label,
+                    tracks_label: tracks_label,
                     rows: rows,
                     show_ruler: mode == "DopeSheet",
                     ruler: ruler,
@@ -627,6 +656,7 @@ export component TimelineEditor(
             }
             fill second {
                 CurveEditor(
+                    curves_label: curves_label,
                     show_ruler: mode == "CurveEditor",
                     ruler: ruler,
                     loop_region: loop_region,
@@ -645,7 +675,7 @@ export component TimelineEditor(
                 h: 8dp,
                 pad_start: track_width,
                 bg: $StudioTokens.surface.track,
-                a11y_label: f"Visible time {bar.start} to {bar.end}",
+                a11y_label: range_label ?? f"Visible time {bar.start} to {bar.end}",
             ) {
                 row(w: 1fr, h: 1fr, direction: .ltr, hit: .none, a11y: .decorative) {
                     if bar.start_fraction > 0.0 {

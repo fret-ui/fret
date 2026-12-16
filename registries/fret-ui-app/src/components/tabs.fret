@@ -32,25 +32,42 @@ skin TabSkin {
     color: $AppTokens.text.primary
     cursor: .default
     @transition(prop: .bg, duration: 80ms, curve: .ease_out)
-    when .selected {
-        bg: $AppTokens.surface.raised
-        border_color: $AppTokens.border.default
-    }
-    when .hover && !.selected && !.disabled { bg: $AppTokens.surface.hover }
-    when .pressed && !.disabled {
-        bg: $AppTokens.surface.pressed
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    when (.hover || .active) && !.selected && !.disabled {
+        bg: $AppTokens.surface.hover
+        border_color: $AppTokens.status.info
     }
     when .active && !.selected && !.disabled && !.pressed {
         bg: $AppTokens.status.info_tint
-        border_color: $AppTokens.status.info
         border_style: .solid
+    }
+    when .selected {
+        bg: $AppTokens.accent.primary
+        color: $AppTokens.text.on_accent
+        border_color: $AppTokens.accent.primary
+    }
+    when .pressed && .selected && !.disabled {
+        bg: mix_color($AppTokens.surface.pressed, $AppTokens.surface.elevated, 0.35)
+        color: $AppTokens.text.primary
+        border_color: $AppTokens.accent.primary
+        box_shadow: { color: $AppTokens.accent.primary, spread: 3px, inset: true }
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+    when .pressed && !.selected && !.disabled {
+        bg: $AppTokens.surface.pressed
+        color: $AppTokens.text.primary
+        border_color: $AppTokens.status.info
+        box_shadow: { color: $AppTokens.status.info, spread: 2px, inset: true }
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
     when .disabled { color: $AppTokens.text.disabled; cursor: .auto }
     ...FocusSkin
+    when .focus_visible && !.disabled && !.invalid {
+        outline: { width: 2dp, offset: 1dp, color: $AppTokens.border.focus }
+    }
 }
 
 export component Tabs(
+    close_prefix: String = "Close",
     items: List<TabItem>,
     inout selected: RowKey? = null,
     label: String = "Tabs",
@@ -117,36 +134,42 @@ export component Tabs(
                         ) as export part tab: Skin<Paint, Typography> {
                             text(tab.label, key: "tab_label", selectable: false)
                             if tab.closable {
-                                frame(
+                                frame &close_button(
                                     key: "tab_close",
                                     disabled: tab.disabled,
                                     w: 24dp,
                                     h: 24dp,
                                     skin: FocusOutlineSkin(validates: false),
                                     item_key: tab.id,
-                                    a11y_label: f"Close {tab.label}",
+                                    a11y_label: f"{close_prefix} {tab.label}",
                                 ) as export part close: Skin<Paint> {
-                                    when .hover && !.disabled { bg: $AppTokens.surface.hover }
-                                    when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
+                                    when .hover && !.disabled {
+                                        bg: $AppTokens.surface.hover;
+                                        color: $AppTokens.text.primary
+                                    }
+                                    when .pressed && !.disabled {
+                                        bg: $AppTokens.surface.pressed;
+                                        color: $AppTokens.text.primary
+                                    }
                                     icon(
                                         $Icons.close,
+                                        key: "close_icon",
                                         size: 14dp,
                                         anchor: .center,
-                                        color: tab.disabled ? $AppTokens.text.disabled : $AppTokens.text.secondary,
                                         a11y: .decorative,
-                                    )
+                                    ) @visual_from(&close_button, .hover, .pressed, .disabled) {
+                                        when (.hover || .pressed) && !.disabled {
+                                            color: $AppTokens.text.primary
+                                        }
+                                        when .disabled { color: $AppTokens.text.disabled }
+                                    }
                                 }
                             }
                         }
                     }
                 }
-                frame(
-                    w: vertical ? 2px : 0px,
-                    h: vertical ? 0px : 2px,
-                    bg: $AppTokens.accent.selection,
-                    a11y: .decorative,
-                    hit: .none,
-                ) as export part indicator: Skin<Paint>
+                frame(w: 0px, h: 0px, bg: #00000000, a11y: .decorative, hit: .none)
+                    as export part indicator: Skin<Paint>
             }
         }
         for tab in items key tab.id {

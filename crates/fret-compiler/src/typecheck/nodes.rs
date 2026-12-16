@@ -556,6 +556,7 @@ impl Controller {
                 "value" | "default_value",
             )
             | (Carousel, "page" | "default_page")
+            | (Combobox, "results_revision" | "selected_items")
             | (Menu, "placement_point")
             | (Button | HoldButton | Menu | MenuItem, "arg") => Any,
             (
@@ -599,6 +600,7 @@ impl Controller {
             | (DragNumber, "scrub_group" | "unit")
             | (Meter, "invalid_reading" | "value_text" | "unit" | "width")
             | (CommandPalette, "query" | "presentation")
+            | (Combobox, "remove_prefix")
             | (Menu, "menu_group")
             | (MenuItemRadio, "group")
             | (Overlay, "warm_group")
@@ -624,7 +626,7 @@ impl Controller {
             )
             | (Listbox | Select | Combobox | ToggleGroup | Accordion, "multiple")
             | (ToggleGroup, "allow_empty")
-            | (Combobox, "local_filter")
+            | (Combobox, "local_filter" | "error")
             | (
                 Select | Combobox | Menu | MenuItem | MenuItemCheckbox | MenuItemRadio,
                 "close_on_select",

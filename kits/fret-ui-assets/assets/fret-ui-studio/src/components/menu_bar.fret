@@ -3,15 +3,25 @@ import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens } from "../themes/density.fret"
 
-import { MenuItem, MenuCheckRequest, StudioBarMenu } from "./context_menu.fret"
+import {
+    MenuItem,
+    MenuCheckRequest,
+    StudioBarMenu,
+    PluginMenu,
+    PluginBarMenu,
+} from "./context_menu.fret"
 
 export component MenuBar(
     label: String = "Main menu",
     group: String = "studio_menu_bar",
     menus: List<MenuItem> = [],
+    plugin_menus: List<PluginMenu> = [],
+    depth_label: String = "Menu depth limit",
+    palette_label: String = "Command palette",
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::MenuBar {
     event select(key: RowKey)
+    event fallback(key: RowKey)
     event check(request: MenuCheckRequest)
 
     flow(
@@ -33,6 +43,17 @@ export component MenuBar(
             StudioBarMenu(item: item, menu_group: group) as part entry {
                 on select(key) => emit self::select(key)
                 on check(request) => emit self::check(request)
+            }
+        }
+        for item in plugin_menus key item.id {
+            PluginBarMenu(
+                item: item,
+                menu_group: group,
+                depth_label: depth_label,
+                palette_label: palette_label,
+            ) as part entry {
+                on fallback(key) => emit self::fallback(key)
+                on select(key) => emit self::select(key)
             }
         }
     }

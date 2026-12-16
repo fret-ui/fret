@@ -555,7 +555,11 @@ extern readonly items: List<MenuItem>
     let items = rows([branch(
         1,
         "More",
-        vec![branch(2, "Tools", vec![branch(3, "Deep", leaves)])],
+        vec![branch(
+            2,
+            "Tools",
+            vec![branch(3, "Deep", vec![branch(6, "Formats", leaves)])],
+        )],
     )]);
     let mut ui = mount(
         imports,
@@ -571,8 +575,13 @@ extern readonly items: List<MenuItem>
     key(&mut ui, KeyCode::Arrow(NavDirection::Right));
     key(&mut ui, KeyCode::Arrow(NavDirection::Right));
     key(&mut ui, KeyCode::Arrow(NavDirection::Right));
+    let formats = labelled(&ui, "Formats");
+    assert_eq!(ui.tree.focused(), Some(formats));
+    assert!(!A11y::new(&ui).node(formats).is_disabled());
+    key(&mut ui, KeyCode::Arrow(NavDirection::Right));
+    assert_eq!(ui.tree.layers().paint_order().count(), 5);
     let panel = ui.tree.layers().paint_order().last().unwrap().root;
-    let blocked = labelled(&ui, "Unsupported branch");
+    let blocked = labelled(&ui, "Unsupported branch · Menu depth limit");
     assert!(A11y::new(&ui).node(blocked).is_disabled());
     click(&mut ui, blocked);
     assert!(triggers(&mut ui).is_empty());

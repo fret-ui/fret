@@ -601,3 +601,160 @@ export component Main() {
     assert!(!native.node(recovered).is_disabled());
     assert!(ui.take_output().actions.is_empty());
 }
+
+#[test]
+fn manual_navigation_matrix_keeps_selection_during_veto_and_visible_focus() {
+    use fret_core::PseudoState;
+    let contrast = |a: fret_render::Color, b: fret_render::Color| {
+        let l = |c: fret_render::Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b + 0.05;
+        l(a).max(l(b)) / l(a).min(l(b))
+    };
+    #[cfg(feature = "golden")]
+    let mut sheet = crate::matrix_capture::Sheet::default();
+    for theme in ["light", "dark", "high_contrast"] {
+        for (component, tag, part_name, activate) in [
+            ("Tabs", "tabs", "tab", KeyCode::Enter),
+            ("SegmentedControl", "radio_group", "item", KeyCode::Space),
+        ] {
+            let source=r#"@fret(1)
+import { AppTokens, THEME, COMPONENT } from "@fret_ui/app"
+extern picked: RowKey?
+export component Main() {
+    col(w:100vw, h:100vh, bg:$AppTokens.surface.base, pad:18dp, gap:12dp, color:$AppTokens.text.primary) @theme(apply:THEME) {
+        text("TITLE", font_weight:600)
+        COMPONENT(selected <=> picked, activation:.Manual,items:[{id:1u64,label:"Design"CLOSE},{id:2u64,label:"Preview"},{id:3u64,label:"Inspect"}])
+    }
+}"#.replace("CLOSE", if tag == "tabs" {",closable:true"} else {""}).replace("TITLE",&format!("{}  /  {}",theme.replace('_'," "),component)).replace("THEME",theme).replace("COMPONENT",component);
+            let scene = || {
+                let mut ui = mount_at(&source, &[("picked", 1_u64.into())], (564., 180.), |env| {
+                    env.high_contrast = theme == "high_contrast"
+                });
+                let mut env = fret_data::SurfaceEnvironment::new(ui.viewport(), 96., 2.);
+                env.high_contrast = theme == "high_contrast";
+                if tag == "tabs" {
+                    let marker = part(&ui, tag, "indicator");
+                    assert_eq!(ui.tree.style(marker).unwrap().background.a, 0.);
+                    assert_eq!(ui.tree.bounds(marker).unwrap().height, 0.);
+                }
+                ui.set_environment(env);
+                frame(&mut ui);
+                if tag == "tabs" {
+                    let marker = part(&ui, tag, "indicator");
+                    assert_eq!(ui.tree.style(marker).unwrap().background.a, 0.);
+                    assert_eq!(ui.tree.bounds(marker).unwrap().height, 0.);
+                }
+                ui
+            };
+            let mut ui = scene();
+            let [first, second, third] = [1, 2, 3].map(|id| keyed_part(&ui, tag, part_name, id));
+            let strip = if tag == "tabs" {
+                part(&ui, tag, "strip")
+            } else {
+                control(&ui, tag).node()
+            };
+            ui.dispatch(InputEvent::WindowFocus(true));
+            press(&mut ui, KeyCode::Tab);
+            assert_eq!(ui.tree.focused(), Some(first));
+            press(&mut ui, KeyCode::Arrow(NavDirection::Right));
+            advance(&mut ui, 200);
+            assert_eq!(ui.tree.focused(), Some(second));
+            assert!(
+                ui.tree
+                    .pseudo_state(second)
+                    .contains(PseudoState::FOCUS_VISIBLE)
+            );
+            assert!(ui.take_output().actions.is_empty());
+            let selected = ui.tree.style(first).unwrap().background;
+            let backdrop = ui.tree.style(strip).unwrap().background;
+            assert!(
+                contrast(selected, backdrop) >= 3.0,
+                "{theme} {component} {selected:?} {backdrop:?}"
+            );
+            assert!(contrast(selected, ui.tree.style(first).unwrap().text_color) >= 4.5);
+            assert!(contrast(ui.tree.style(second).unwrap().border_color, backdrop) >= 3.0);
+            let ring = ui.tree.style(second).unwrap().decoration.unwrap();
+            assert!(ring.ring_width >= 2. && contrast(ring.ring_color, backdrop) >= 3.);
+            let at = center(&ui, third);
+            move_pointer(&mut ui, PointerId::Mouse, [0., 0.], at);
+            advance(&mut ui, 150);
+            let hover = ui.tree.style(third).unwrap().background;
+            assert_ne!(selected, hover);
+            assert!(contrast(hover, ui.tree.style(third).unwrap().text_color) >= 4.5);
+            assert_ne!(ui.tree.style(second).unwrap().background, hover);
+            #[cfg(feature = "golden")]
+            sheet.push(&mut ui);
+            press(&mut ui, activate);
+            let edit = commit(&mut ui, "picked", 2_u64.into());
+            advance(&mut ui, 150);
+            assert_eq!(control(&ui, tag).accepted_value(), &1_u64.into());
+            super::reject(&mut ui, &edit);
+            press(&mut ui, KeyCode::Arrow(NavDirection::Right));
+            assert_eq!(ui.tree.focused(), Some(third));
+            assert_eq!(control(&ui, tag).accepted_value(), &1_u64.into());
+            // Isolate pressed feedback from the validation border left by a host veto.
+            let mut ui = scene();
+            advance(&mut ui, 200);
+            let third = keyed_part(&ui, tag, part_name, 3);
+            let at = center(&ui, third);
+            ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, at));
+            frame(&mut ui);
+            let pressed = ui.tree.style(third).unwrap().background;
+            assert_ne!(pressed, hover);
+            assert_ne!(pressed, selected);
+            assert!(contrast(pressed, ui.tree.style(third).unwrap().text_color) >= 4.5);
+            #[cfg(feature = "golden")]
+            sheet.push(&mut ui);
+            let mut ui = scene();
+            advance(&mut ui, 200);
+            let first = keyed_part(&ui, tag, part_name, 1);
+            let at = center(&ui, first);
+            ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, at));
+            frame(&mut ui);
+            let marker = if tag == "tabs" {
+                PseudoState::SELECTED
+            } else {
+                PseudoState::CHECKED
+            };
+            assert!(
+                ui.tree
+                    .pseudo_state(first)
+                    .contains(marker | PseudoState::ACTIVE)
+            );
+            let style = ui.tree.style(first).unwrap();
+            assert_ne!(style.background, pressed);
+            assert_ne!(style.background, selected);
+            assert_eq!(style.border_color, selected);
+            assert!(contrast(style.border_color, style.background) >= 3.);
+            assert!(contrast(style.background, style.text_color) >= 4.5);
+            #[cfg(feature = "golden")]
+            sheet.push(&mut ui);
+            if tag == "tabs" {
+                let mut ui = scene();
+                let close = keyed_part(&ui, tag, "close", 1);
+                let icon = ui.tree.find_by_key(close, "close_icon").unwrap();
+                let at = center(&ui, close);
+                move_pointer(&mut ui, PointerId::Mouse, [0., 0.], at);
+                advance(&mut ui, 150);
+                for state in [PseudoState::HOVERED, PseudoState::ACTIVE] {
+                    if state == PseudoState::ACTIVE {
+                        ui.dispatch(
+                            PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, at),
+                        );
+                        frame(&mut ui);
+                    }
+                    assert!(ui.tree.pseudo_state(close).contains(state));
+                    let bg = ui.tree.style(close).unwrap().background;
+                    let ink = ui.tree.style(icon).unwrap().text_color;
+                    assert!(
+                        bg.a > 0. && contrast(ink, bg) >= 3.,
+                        "{theme} {state:?} {ink:?} {bg:?}"
+                    );
+                    #[cfg(feature = "golden")]
+                    sheet.push(&mut ui);
+                }
+            }
+        }
+    }
+    #[cfg(feature = "golden")]
+    sheet.save("tabs-segmented-t18.png", 4);
+}

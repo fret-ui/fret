@@ -58,6 +58,7 @@ use virtual_window::Row;
 pub(crate) const OPTION: PartId = PartId("option");
 pub(crate) const GROUP: PartId = PartId("group");
 const GROUP_LABEL: PartId = PartId("group_label");
+const FAILURE: PartId = PartId("failure");
 const LOADING: PartId = PartId("loading");
 const OPTION_LABEL: PartId = PartId("option_label");
 const VALUE_LABEL: PartId = PartId("value_label");
@@ -147,7 +148,7 @@ const EDITOR_PARTS: [ControlPartSpec; 8] = [
     ControlPartSpec::new(VALUE_LABEL.0, Count::ZeroOrOne),
     EMPTY_PART,
 ];
-const COMBOBOX_PARTS: [ControlPartSpec; 12] = {
+const COMBOBOX_PARTS: [ControlPartSpec; 13] = {
     let [
         input,
         content,
@@ -171,6 +172,7 @@ const COMBOBOX_PARTS: [ControlPartSpec; 12] = {
         ControlPartSpec::new(CHIP_REMOVE.0, Count::ZeroOrMore),
         ControlPartSpec::new(GROUP_LABEL.0, Count::ZeroOrMore),
         ControlPartSpec::new(LOADING.0, Count::ZeroOrOne),
+        ControlPartSpec::new(FAILURE.0, Count::ZeroOrOne),
     ]
 };
 const RESULTS_REVISION: PropSpec = PropSpec::new("results-revision", PropType::Any);
@@ -305,6 +307,7 @@ pub(crate) const COMBOBOX: ControlSpec = ControlSpec {
         LOADING_PROP,
         ERROR_PROP,
         PropSpec::new("selected-items", PropType::Any),
+        PropSpec::new("remove-prefix", PropType::Text),
         PropSpec::new("local-filter", PropType::Bool),
     ],
     keyed_parts: &[OPTION, CHIP, CHIP_REMOVE],
@@ -329,7 +332,12 @@ pub(crate) const COMBOBOX: ControlSpec = ControlSpec {
                     "data-disabled-reason",
                 ],
             ),
-            project(Some(CHIP_REMOVE), Role::Button, P::empty(), &[]),
+            project(
+                Some(CHIP_REMOVE),
+                Role::Button,
+                P::DISABLED,
+                &["data-disabled"],
+            ),
         ]
     },
     ..AUTOCOMPLETE
@@ -451,6 +459,7 @@ pub struct Collection {
     inline_editor: Option<NodeId>,
     remote: RemoteResults,
     has_chip_metadata: bool,
+    remove_prefix: Option<SmolStr>,
     selected_items: FxHashMap<RowKey, remote::ChipMetadata>,
     filter_locally: bool,
     close_on_select: bool,
@@ -533,6 +542,7 @@ impl Collection {
             inline_editor: None,
             remote: RemoteResults::default(),
             has_chip_metadata: false,
+            remove_prefix: None,
             selected_items: FxHashMap::default(),
             filter_locally: true,
             close_on_select: kind != ControlKind::Listbox,
@@ -609,6 +619,7 @@ impl Collection {
         }
         if self.kind == ControlKind::Combobox {
             self.configure_chips(prop.raw("selected-items"));
+            self.remove_prefix = prop.smol_str("remove-prefix");
         }
         self.multiple = matches!(
             self.kind,

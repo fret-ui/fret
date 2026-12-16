@@ -908,7 +908,7 @@ export component Wrapped() {
     picker.input(date_mount.editor_text(&tester.tree).unwrap());
     let marked = tester.tree.marked_range_utf16(input).unwrap();
     let revision = tester.tree.text_edit(input).unwrap().doc_revision();
-    let external = CalendarSelection::Single(date(24));
+    let external = CalendarSelection::Single(Date::new(2025, 2, 28).unwrap());
     let cancel = picker
         .sync_external(external)
         .unwrap()
@@ -2339,6 +2339,87 @@ fn mounted_date_segments_and_composite_drilldown_share_live_semantics_and_receip
         lookup(&bridge, &live, minute).data().numeric_value(),
         Some(20.0)
     );
+    // Reproject the same leap day under both locale week origins.
+    for (locale, expected) in [
+        ("en-US", 4),
+        #[cfg(feature = "locale-de-de")]
+        ("de-DE", 3),
+    ] {
+        let options = CalendarOptions::for_locale(locale);
+        let labels = CalendarLocaleLabels::for_locale(locale);
+        let mut localized = DateTimePickerState::new(
+            date(29).to_datetime(canonical.time()),
+            DateFieldOptions::default(),
+            options,
+            TimePickerOptions::default(),
+        )
+        .unwrap();
+        composite_mount
+            .bind_date_time_picker_edits(&tester.tree, &mut localized)
+            .unwrap();
+        assert_eq!(
+            localized
+                .calendar()
+                .month_grids()
+                .next()
+                .unwrap()
+                .week_start()
+                .0,
+            labels.first_day_of_week
+        );
+        publish_date_time_picker(&mut tester.store, composite_path, &localized, &labels);
+        tester
+            .with_mount(|tree, store, base, mount| {
+                base.flush_with_mount_deltas(tree, store, mount, |tree, _, mount, delta| {
+                    composite_mount.sync(tree, mount, delta);
+                })
+                .unwrap();
+                assert!(
+                    composite_mount
+                        .project_date_time_picker(tree, store, mount, &localized, &labels)
+                );
+            })
+            .unwrap();
+        apply(&mut tester, &mut bridge, &mut live);
+        let id = lookup(&bridge, &live, grid)
+            .data()
+            .active_descendant()
+            .unwrap();
+        let leap = live
+            .state()
+            .node_by_tree_local_id(id, TreeId::ROOT)
+            .unwrap();
+        assert_eq!(leap.data().column_index(), Some(expected));
+        assert!(leap.label().unwrap().contains("29"));
+        assert_eq!(localized.value().time(), canonical.time());
+    }
+    composite_mount
+        .bind_date_time_picker_edits(&tester.tree, &mut composite)
+        .unwrap();
+    composite.set_calendar_view(CalendarView::Year);
+    for view in [CalendarView::Year, CalendarView::Month, CalendarView::Day] {
+        project(
+            &mut tester,
+            &mut field_mount,
+            &mut composite_mount,
+            &field,
+            &composite,
+        );
+        apply(&mut tester, &mut bridge, &mut live);
+        assert_eq!(composite.calendar().view(), view);
+        assert_eq!(
+            lookup(&bridge, &live, grid).data().column_count(),
+            Some(view.columns())
+        );
+        assert_eq!(composite.time_picker().value(), canonical.time());
+        assert_eq!(composite.date_field().value(), Some(canonical.date()));
+        if view != CalendarView::Day {
+            let escape =
+                composite.handle_calendar_key(&KeyCode::Escape, Modifiers::default(), false);
+            assert!(escape.handled);
+            assert_eq!(escape.edits().count(), 0);
+        }
+    }
 }
 
 #[test]
