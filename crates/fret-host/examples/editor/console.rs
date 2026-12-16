@@ -7,7 +7,7 @@ use fret_core::{InputEvent, InputResponse, NodeId, NodeKind, NodeStyle, PathId, 
 use fret_data::{DataStore, VirtualRowPool, patch::MountedBlueprint};
 use fret_host::session::HostedSurface;
 
-use super::{EDITOR_REGISTRIES, Result, package, set_label, set_value};
+use super::{Result, compile_module, set_label, set_value};
 
 pub(super) const LOG_COUNT: usize = 100_000;
 const ROW_HEIGHT: f32 = 28.4;
@@ -67,10 +67,9 @@ impl Console {
             offset: axis.total_size(),
             axis,
             pool: VirtualRowPool::new(
-                package::compile(
+                compile_module(
                     "console_row.fret",
                     &[("console_row.fret", ROW_SOURCE)],
-                    EDITOR_REGISTRIES,
                     fret_base::CONTROL_TAGS,
                 )?
                 .compile(fret_base::CONTROL_TAGS)?,
@@ -195,6 +194,64 @@ impl Console {
         Ok(())
     }
 
+    // Measure only resident content. The outer slot has the last estimate, while the
+    // inner flow sizes to its wrapped children independently of that estimate.
+    pub fn measure_rows(&mut self, tree: &mut UiTree, store: &mut DataStore) -> Result<()> {
+        let rows = &mut self.rows;
+        let Some(canvas) = rows.canvas else {
+            return Ok(());
+        };
+        if rows.dirty {
+            return Ok(());
+        }
+        let anchor = rows.anchor(&self.view.entries);
+        let mut changed = false;
+        let mut tallest = rows.row_height;
+        for band in rows.window.clone().chain(rows.pinned.iter().copied()) {
+            let Some(mount) = rows.pool.row_mount(&self.view.entries[band].first) else {
+                continue;
+            };
+            let Some(body) = tree
+                .find_by_key(mount.root(), "log-body")
+                .and_then(|id| tree.bounds(id))
+                .filter(|rect| rect.width > 0.0 && rect.height > 0.0)
+            else {
+                continue;
+            };
+            let height = f64::from(body.height);
+            if self.variable {
+                if (rows.axis.prefix(band + 1) - rows.axis.prefix(band) - height).abs() > 0.01 {
+                    rows.axis
+                        .resize(band, height)
+                        .ok_or("invalid measured log row")?;
+                    changed = true;
+                }
+            } else {
+                tallest = tallest.max(height);
+            }
+        }
+        if !self.variable && (rows.axis.prefix(1) - tallest).abs() > 0.01 && !rows.window.is_empty()
+        {
+            rows.axis = self.view.axis(tallest, false);
+            changed = true;
+        }
+        if changed {
+            if let Some(anchor) = anchor {
+                let band = self
+                    .view
+                    .entries
+                    .partition_point(|row| row.first < anchor.key);
+                rows.offset = anchor.restore(&rows.axis, rows.viewport_height, Some(band));
+            }
+            tree.node_mut(canvas)?
+                .edit_style(|style| style.height = Length::Px(rows.axis.total_size() as f32))?;
+            rows.position(tree, store, &self.view.entries)?;
+            // Replan the window after reflow, including any newly exposed rows.
+            tree.request_anim_frame(rows.panel);
+        }
+        Ok(())
+    }
+
     fn rebuild(&mut self, filter: LogFilter, row_height: f64) {
         let anchor = self.rows.anchor(&self.view.entries);
         self.view = LogView::new(self.count, &filter);
@@ -229,7 +286,7 @@ impl Console {
 
 pub(super) struct ConsoleRows {
     pub panel: NodeId,
-    content: NodeId,
+    pub content: NodeId,
     pub axis: VirtualAxis,
     pub pool: VirtualRowPool<usize>,
     pub offset: f64,
@@ -383,17 +440,9 @@ impl ConsoleRows {
             self.canvas = Some(canvas);
             canvas
         };
-        let requested = self.offset as f32;
-        if ui.tree.scroll_offset(self.panel)[1] != requested {
-            let _ = ui.tree.set_scroll_offset(self.panel, [0.0, requested]);
-        }
-        self.native_offset = ui.tree.scroll_offset(self.panel)[1];
-        // The native scroll limit may still describe the previous layout after an extent change.
-        let adjustment = f64::from(self.native_offset) - self.offset;
-
-        let mut bands: Vec<_> = plan.indices().collect();
-        bands.sort_unstable();
         if self.dirty || self.window != plan.window || self.pinned != plan.pinned_indices {
+            let mut bands: Vec<_> = plan.indices().collect();
+            bands.sort_unstable();
             self.bind_rows(
                 ui,
                 canvas,
@@ -406,23 +455,40 @@ impl ConsoleRows {
         } else {
             self.pool.flush(&mut ui.tree, &mut ui.store)?;
         }
-        for band in bands {
+        self.position(&mut ui.tree, &mut ui.store, entries)
+    }
+
+    fn position(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        entries: &[LogRow],
+    ) -> Result<()> {
+        let requested = self.offset as f32;
+        if tree.scroll_offset(self.panel)[1] != requested {
+            let _ = tree.set_scroll_offset(self.panel, [0.0, requested]);
+        }
+        self.native_offset = tree.scroll_offset(self.panel)[1];
+        // The native scroll limit may still describe the previous layout after an extent change.
+        let adjustment = f64::from(self.native_offset) - self.offset;
+
+        for band in self.window.clone().chain(self.pinned.iter().copied()) {
             let row = &entries[band];
             let mount = self
                 .pool
                 .row_mount(&row.first)
                 .ok_or("visible log row mount")?;
             let root = mount.root();
-            let _ = mount.take_delta(&mut ui.store);
+            let _ = mount.take_delta(store);
             let start = self.axis.prefix(band);
             let top = Length::Px((start + adjustment) as f32);
             let height = Length::Px((self.axis.prefix(band + 1) - start) as f32);
-            if ui.tree.style(root).is_some_and(|style| {
+            if tree.style(root).is_some_and(|style| {
                 style.position != Position::Absolute
                     || style.inset.top != top
                     || style.height != height
             }) {
-                ui.tree.node_mut(root)?.edit_style(|style| {
+                tree.node_mut(root)?.edit_style(|style| {
                     style.position = Position::Absolute;
                     style.width = Length::Percent(100.0);
                     style.height = height;
@@ -785,10 +851,9 @@ mod tests {
 
     impl Fixture {
         fn new(count: usize) -> Result<Self> {
-            let blueprint = package::compile(
+            let blueprint = compile_module(
                 "console.fret",
                 &[("console.fret", SOURCE)],
-                EDITOR_REGISTRIES,
                 fret_base::CONTROL_TAGS,
             )?;
             let mut text = editor_fonts(false);

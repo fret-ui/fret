@@ -1,6 +1,8 @@
 @fret(1)
 import { StudioTokens, StudioDensityTokens } from "@fret_ui/studio/themes"
 
+export { studio_dark, studio_light, studio_high_contrast } from "@fret_ui/studio"
+
 skin LogTimeSkin {
     font_family: $StudioTokens.font.mono
     font_numeric: .tabular
@@ -31,7 +33,14 @@ export component ConsolePoolRow() {
         1.4 * 16 * $view.text_a11y_scale + 6,
     ) * $view.hud_scale * 1px
     col(w: 1fr, pad_x: $StudioTokens.space.sm) {
-        flow(w: 1fr, wrap: true, align_y: .start, gap: $StudioTokens.space.md) {
+        flow(
+            key: "log-body",
+            w: .fill,
+            h: .fit,
+            wrap: true,
+            align_y: .start,
+            gap: $StudioTokens.space.md,
+        ) {
             row(
                 key: "time-cell",
                 w: clamp(0dp, max(64dp, 6rem - 32dp), 100%),
@@ -51,14 +60,18 @@ export component ConsolePoolRow() {
             row(w: clamp(0dp, max(58dp, 3.625rem), 100%), h: row_height, align_y: .center) {
                 text(level_label, w: 1fr, truncate: true, color: level_color, selectable: false)
             }
-            col(w: clamp(0dp, 1fr, 100%)) {
+            col(w: clamp(6rem, 1fr, 100%)) {
                 flow(w: 100%, wrap: true, align_y: .start, gap: $StudioTokens.space.md) {
-                    row(w: clamp(0dp, 1fr, 100%), h: row_height, align_y: .center) {
+                    row(
+                        w: clamp(4rem, 1fr, 100%),
+                        h: clamp(row_height, .fit, .unbounded),
+                        align_y: .center,
+                    ) {
                         text(
                             message,
                             key: "message",
                             w: 1fr,
-                            truncate: true,
+                            overflow_wrap: .anywhere,
                             line_height: 1.4x,
                             selectable: true,
                         ) as export part message: Skin<Paint, Typography>
@@ -83,15 +96,15 @@ export component ConsolePoolRow() {
                 }
                 row(
                     w: 100%,
-                    h: row_height,
+                    h: clamp(row_height, .fit, .unbounded),
                     display: detail == "" ? .none : .auto,
                     align_y: .center,
                 ) {
                     text(
                         detail,
                         key: "detail",
+                        overflow_wrap: .anywhere,
                         w: 1fr,
-                        truncate: true,
                         color: $StudioTokens.text.secondary,
                         selectable: true,
                     )

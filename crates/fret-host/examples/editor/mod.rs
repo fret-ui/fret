@@ -975,6 +975,7 @@ fn smoke_popup_content(tree: &mut UiTree) -> NodeId {
 }
 
 struct Editor {
+    theme: &'static str,
     dock_metrics: fret_host::session::DockMetrics,
     workspace: Box<Workspace>,
     console: Console,
@@ -1048,6 +1049,7 @@ impl Editor {
         );
 
         let mut editor = Box::new(Self {
+            theme: "dark",
             dock_metrics: Default::default(),
             workspace,
             console,
@@ -1301,6 +1303,13 @@ impl Editor {
 
 impl HostApp for Editor {
     fn dock_environment(&mut self, preferences: &fret_host::session::HostEnvironment) {
+        self.theme = if preferences.high_contrast {
+            "high_contrast"
+        } else if preferences.theme == Some(winit::window::Theme::Light) {
+            "light"
+        } else {
+            "dark"
+        };
         let direction =
             if fret_data::i18n::document_direction(preferences.locale.as_deref()).is_rtl() {
                 dockspace::LayoutDirection::Rtl
@@ -1336,6 +1345,7 @@ impl HostApp for Editor {
         id: SurfaceId,
         runtime: &mut UiSurfaceRuntime<'_>,
     ) -> std::result::Result<(), BlueprintError> {
+        set_label(runtime.frame.store, "editor.theme", self.theme);
         match id {
             SCENE => {
                 let Workspace {
@@ -1366,7 +1376,18 @@ impl HostApp for Editor {
                     return Ok(());
                 }
 
-                report(palette::fit_results(runtime.frame.tree, *palette_results));
+                let scale = runtime
+                    .frame
+                    .store
+                    .surface_environment_path(runtime.frame.tree.id(), mount.root(), "$env.scale")
+                    .and_then(|path| runtime.frame.store.get(path))
+                    .and_then(UiValue::as_f64)
+                    .unwrap_or(1.0);
+                report(palette::fit_results(
+                    runtime.frame.tree,
+                    *palette_results,
+                    scale as f32,
+                ));
                 report(hierarchy.project(runtime.frame.tree, runtime.frame.store, document));
                 inspector.retire_closed_color(runtime.frame.tree, runtime.frame.store)?;
                 report(diagnostics.sync(
@@ -1374,6 +1395,24 @@ impl HostApp for Editor {
                     runtime.frame.store,
                     &mut [mount, &mut hierarchy.mount, inspector.skin_mount()],
                 ));
+                Ok(())
+            }
+            CONSOLE => {
+                runtime.flush([&mut self.console_mount])?;
+                if runtime.is_layout_feedback() {
+                    report(
+                        self.console
+                            .measure_rows(runtime.frame.tree, runtime.frame.store),
+                    );
+                } else {
+                    let rows = &mut self.console.rows;
+                    report(rows.pool.inherit_themes(
+                        runtime.frame.tree,
+                        runtime.frame.store,
+                        &self.console_mount,
+                        rows.content,
+                    ));
+                }
                 Ok(())
             }
             _ => runtime.flush(self.frame_mounts(id)),
@@ -1457,6 +1496,13 @@ impl HostApp for Editor {
         device: InputDeviceId,
         event: &InputEvent,
     ) -> bool {
+        if id == PREVIEW {
+            return report(
+                self.preview
+                    .route_input(ui, &self.workspace.studio.catalog, event),
+            )
+            .unwrap_or(false);
+        }
         if id != SCENE {
             return false;
         }
@@ -1558,7 +1604,7 @@ impl HostApp for Editor {
             PREVIEW => {
                 report(
                     self.preview
-                        .route_input(ui, &self.workspace.studio.catalog, response),
+                        .settle_input(ui, &self.workspace.studio.catalog, response),
                 );
                 let mut forwarded = Vec::new();
                 for published in ui.take_published_actions() {
@@ -1871,11 +1917,44 @@ const EDITOR_REGISTRIES: &[(&str, &str)] = &[
     ("studio", "fret-ui-studio"),
     ("icons", "fret-ui-icons"),
 ];
-fn compile_editor(source: &str) -> Result<UiBlueprint> {
+const CRAFT_LINTS: &[&str] = &[
+    "visual_from_shadows_interactive_pseudo",
+    "unbounded_popup_width",
+    "pressed_shadowed_by_selection",
+    "unemitted_component_event",
+    "hover_overrides_selection_state",
+    "stale_change_prop_emit",
+    "positional_slot_fill_cross_package",
+    "pressed_shadowed_by_state",
+    "border_color_without_border_width",
+    "dead_press_on_primitive",
+    "live_region_label_masks_body",
+    "dead_hit_none_pseudo",
+    "state_border_width_shift",
+    "unbounded_popup_content_width",
+    "string_semantic_prop",
+];
+
+fn compile_module(
+    entry: &str,
+    modules: &[(&str, &str)],
+    tags: &[fret_data::patch::CustomTagSpec],
+) -> Result<UiBlueprint> {
     package::compile(
+        package::Entry {
+            path: entry,
+            deny: CRAFT_LINTS,
+        },
+        modules,
+        EDITOR_REGISTRIES,
+        tags,
+    )
+}
+
+fn compile_editor(source: &str) -> Result<UiBlueprint> {
+    compile_module(
         "editor.fret",
         &[("editor.fret", source)],
-        EDITOR_REGISTRIES,
         &[fret_grid::DATA_GRID_TAG],
     )
 }
@@ -1895,14 +1974,13 @@ fn load_editor_sources() -> Result<EditorSources> {
         .map_err(|error| format!("could not read {}: {error}", path.display()))?;
     Ok(EditorSources {
         workbench: compile_editor(&source)?,
-        outliner: package::compile(
+        outliner: compile_module(
             "outliner.fret",
             &[("outliner.fret", include_str!("outliner.fret"))],
-            EDITOR_REGISTRIES,
             CONTROL_TAGS,
         )?
         .compile(CONTROL_TAGS)?,
-        inspector: package::compile(
+        inspector: compile_module(
             "workbench_inspector.fret",
             &[
                 (
@@ -1911,16 +1989,14 @@ fn load_editor_sources() -> Result<EditorSources> {
                 ),
                 ("inspector_color.fret", include_str!("inspector_color.fret")),
             ],
-            EDITOR_REGISTRIES,
             &inspector::skin_tags(),
         )?,
-        preview: package::compile(
+        preview: compile_module(
             "preview_inspector.fret",
             &[(
                 "preview_inspector.fret",
                 include_str!("preview_inspector.fret"),
             )],
-            EDITOR_REGISTRIES,
             &inspector::skin_tags(),
         )?,
     })

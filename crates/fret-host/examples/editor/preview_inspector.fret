@@ -1,4 +1,6 @@
 @fret(1)
+import { studio_high_contrast, studio_light } from "@fret_ui/studio"
+
 import { StudioTokens } from "@fret_ui/studio/themes"
 
 export {
@@ -6,6 +8,8 @@ export {
     studio_light as light,
     studio_high_contrast as high_contrast,
 } from "@fret_ui/studio"
+
+extern readonly current_theme: String? = "editor.theme"
 
 struct MeshOption {
     id: String
@@ -46,23 +50,25 @@ action activate_result() = "editor.preview_result"
 skin MeshEntry {
     pad_x: $StudioTokens.space.xs
     align_y: .center
-    when .hover { bg: $StudioTokens.surface.hover }
 }
 
 component MeshSearch(options: List<MeshOption>, ...root: Props<Layout, Paint, A11y>) wraps headless::Combobox {
     event change(asset: String)
 
-    col(value: "", w: 1fr, h: 28dp, ...root) {
+    col(value: "", w: 1fr, h: clamp(max(28dp, 1.125rem + 8dp), .fit, .unbounded), ...root) {
         text_input(
             w: .fill,
-            h: 28dp,
+            h: clamp(max(28dp, 1.125rem + 8dp), .fit, .unbounded),
+            pad_y: 4dp,
+            pad_x: 4dp,
             bg: $StudioTokens.surface.input,
             color: $StudioTokens.text.primary,
             placeholder: "Search meshes…",
             a11y_label: "Search meshes",
             autofocus: true,
         ) as part input
-        col(w: 240dp, bg: $StudioTokens.surface.overlay) as export part content: Skin<Paint> {
+        col(w: clamp(0dp, 240dp, 100vw), bg: $StudioTokens.surface.overlay)
+            as export part content: Skin<Paint> {
             for mesh in options key mesh.id {
                 row(
                     item_key: mesh.id,
@@ -71,8 +77,15 @@ component MeshSearch(options: List<MeshOption>, ...root: Props<Layout, Paint, A1
                     h: 1.5rem * $view.hud_scale,
                     a11y_label: mesh.label,
                 ) as part option {
-                    when .selected { bg: $StudioTokens.accent.subtle }
-                    when .hover && .selected { bg: $StudioTokens.surface.selected_secondary }
+                    when .hover && !.selected && !.active { bg: $StudioTokens.surface.hover }
+                    when .active {
+                        bg: $StudioTokens.accent.primary
+                        color: $StudioTokens.text.on_accent
+                    }
+                    when .selected && !.active { bg: $StudioTokens.accent.subtle }
+                    when .hover && .selected && !.active {
+                        bg: $StudioTokens.surface.selected_secondary
+                    }
                     text(mesh.name, w: 1fr, truncate: true, selectable: false)
                 }
             }
@@ -103,7 +116,10 @@ export component PreviewInspector() {
         color: $StudioTokens.text.primary,
         text_style: $StudioTokens.font.body,
         split_scope: { ratio: 0.32, min: 7rem, max: 14rem, min_field: 96dp, leaf_min: 0dp },
-    ) {
+    )
+        @theme(
+            apply: $env.prefers_high_contrast || current_theme == "high_contrast" ? studio_high_contrast : current_theme == "light" ? studio_light : null,
+        ) {
         row(w: .fill, gap: $StudioTokens.space.sm, align_y: .center) {
             text("Preview Mesh", w: .split_lead, selectable: false, truncate: true)
             popover(open <=> open, delegate_open: true, delegate_dismiss: true, w: 1fr) {
@@ -121,7 +137,7 @@ export component PreviewInspector() {
                             truncate: true,
                             selectable: false,
                         )
-                        if inventory.status == "missing" {
+                        if inventory.status == "missing" || inventory.status == "incompatible" {
                             row(
                                 bg: $StudioTokens.status.danger_tint,
                                 color: $StudioTokens.status.danger,
@@ -129,7 +145,11 @@ export component PreviewInspector() {
                                 pad_x: $StudioTokens.space.sm,
                                 align_y: .center,
                             ) {
-                                text("Missing", a11y_role: .status, selectable: false)
+                                text(
+                                    inventory.status == "missing" ? "Missing" : "Incompatible",
+                                    a11y_role: .status,
+                                    selectable: false,
+                                )
                             }
                         }
                     }
@@ -137,7 +157,7 @@ export component PreviewInspector() {
                 asset_picker(
                     key: "asset-picker-panel",
                     model: inventory,
-                    w: 288dp,
+                    w: clamp(0dp, 288dp, 100vw),
                     bg: $StudioTokens.surface.overlay,
                     border: { width: 1dp, color: $StudioTokens.border.control },
                     radius: $StudioTokens.radius.md,
@@ -150,13 +170,16 @@ export component PreviewInspector() {
                                 on change(asset) => emit pick_mesh(asset)
                             }
                             button(
-                                w: 28dp,
-                                h: 28dp,
+                                w: clamp(max(28dp, 1.125rem + 8dp), .fit, .unbounded),
+                                pad: 4dp,
+                                align_x: .center,
+                                align_y: .center,
+                                h: clamp(max(28dp, 1.125rem + 8dp), .fit, .unbounded),
                                 a11y_label: "Clear mesh",
                                 disabled: !inventory.can_clear,
                             ) as part clear {
                                 on click => emit clear_mesh()
-                                text("×", anchor: .center, selectable: false)
+                                text("×", selectable: false)
                             }
                         }
                         if len(inventory.options) == 0 {
@@ -187,6 +210,7 @@ export component PreviewInspector() {
                                         offset_y: mesh.offset,
                                         hit: .opaque,
                                     ) as part item {
+                                        when .hover { bg: $StudioTokens.surface.hover }
                                         on click => emit activate_result()
                                         text(
                                             mesh.label,

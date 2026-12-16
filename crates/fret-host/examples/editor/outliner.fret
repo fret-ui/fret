@@ -44,6 +44,9 @@ skin RowSkin {
     when .hover && !.selected && !.drop_target { bg: $StudioTokens.surface.hover }
     when .selected && !.drop_target { bg: $StudioTokens.accent.subtle }
     when .drop_target { bg: $StudioTokens.status.success_tint }
+    when .active || .focus_visible {
+        outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus }
+    }
 }
 
 skin RowButton(marked: Bool = false) {
@@ -51,7 +54,11 @@ skin RowButton(marked: Bool = false) {
     h: .fill
     radius: $StudioTokens.radius.xs
     when .hover && !.disabled && !marked { bg: $StudioTokens.surface.hover }
-    when marked { bg: $StudioTokens.accent.subtle }
+    when marked {
+        bg: $StudioTokens.accent.primary
+        color: $StudioTokens.text.on_accent
+    }
+    when .hover && !.disabled && marked { bg: $StudioTokens.accent.hover }
     when .focus_visible { outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus } }
 }
 
@@ -105,7 +112,7 @@ component Outline() wraps headless::TreeView {
             text_input(
                 key: "outline-search",
                 w: 1fr,
-                h: clamp(24dp, .fit, 60dp),
+                h: clamp(max(24dp, 1.125rem + 4dp), .fit, .unbounded),
                 bg: $StudioTokens.surface.input,
                 border: { width: 1dp, color: $StudioTokens.border.control },
                 radius: $StudioTokens.radius.sm,

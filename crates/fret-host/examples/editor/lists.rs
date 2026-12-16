@@ -125,7 +125,6 @@ impl Hierarchy {
         self.base.tree_view(self.control).expect("mounted Outliner")
     }
 
-    #[cfg(test)]
     pub fn row(&self, key: usize) -> Option<NodeId> {
         self.view().row_node_by_key(&RowKey::Uint(key as u64))
     }
@@ -637,7 +636,7 @@ impl Hierarchy {
                 .and_then(|path| store.get(path))
                 .and_then(UiValue::as_f64)
                 .unwrap_or(1.0) as f32;
-            let start = Length::Px(16.0 + INDENT * scale * sticky.depth as f32);
+            let start = Length::Px((16.0 + INDENT * sticky.depth as f32) * scale);
             if tree.style(self.sticky).is_some_and(|style| {
                 style.inset.top != top || style.padding.start != start || style.opacity != 1.0
             }) {

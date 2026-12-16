@@ -15,7 +15,7 @@ use fret_grid::{Cell, Grid, GridItem, GridLayout, GridSection, RowKey};
 use fret_host::session::HostedSurface;
 use fret_render::{BorderWidths, Color, DrawList, QuadPaint, Rect};
 
-use super::{CapturedPointer, EDITOR_REGISTRIES, Result, package, set_value};
+use super::{CapturedPointer, Result, compile_module, set_value};
 
 const MIN_TILE: u32 = 64;
 const MAX_TILE: u32 = 160;
@@ -51,10 +51,9 @@ impl AssetBrowser {
     pub fn new(view: NodeId, listbox: NodeId, surface: NodeId) -> Result<Self> {
         let zoom = 96;
         let source = include_str!("asset_tile.fret");
-        let module = package::compile(
+        let module = compile_module(
             "asset_tile.fret",
             &[("asset_tile.fret", source)],
-            EDITOR_REGISTRIES,
             fret_base::CONTROL_TAGS,
         )?
         .compile(fret_base::CONTROL_TAGS)?;

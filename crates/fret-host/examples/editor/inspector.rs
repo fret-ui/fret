@@ -834,9 +834,11 @@ mod tests {
                 .mount()
                 .live_nodes()
                 .find(|&node| {
-                    ui.tree
-                        .semantic_node(node)
-                        .is_some_and(|sem| sem.label.as_deref() == Some("Exact count"))
+                    ui.tree.text_edit(node).is_some()
+                        && ui
+                            .tree
+                            .semantic_node(node)
+                            .is_some_and(|sem| sem.label.as_deref() == Some("Exact count"))
                 })
                 .unwrap();
             assert!(ui.tree.set_focus_in(ui.root, input));

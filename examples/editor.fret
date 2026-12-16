@@ -429,7 +429,10 @@ export component EditorWorkspace() {
 }
 
 export component EditorConsole() {
-    col &console(skin: WorkbenchScreen) {
+    col &console(skin: WorkbenchScreen)
+        @theme(
+            apply: $env.prefers_high_contrast || current_theme == "high_contrast" ? studio::studio_high_contrast : current_theme == "light" ? studio::studio_light : null,
+        ) {
         row(skin: WorkbenchToolbar) {
             button &console_window(
                 key: "console_window",
@@ -479,7 +482,10 @@ export component EditorConsole() {
 }
 
 export component EditorPreview() {
-    col &preview(skin: WorkbenchScreen) {
+    col &preview(skin: WorkbenchScreen)
+        @theme(
+            apply: $env.prefers_high_contrast || current_theme == "high_contrast" ? studio::studio_high_contrast : current_theme == "light" ? studio::studio_light : null,
+        ) {
         row(skin: WorkbenchToolbar) {
             button &preview_window(
                 skin: WorkbenchButton,

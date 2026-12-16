@@ -62,12 +62,24 @@ fn cached_registry_package(directory: &Path, mounted_at: &str) -> io::Result<Pac
     Ok(shared)
 }
 
-pub(super) fn compile(
-    entry: &str,
+pub(super) struct Entry<'a> {
+    pub path: &'a str,
+    pub deny: &'a [&'a str],
+}
+
+impl<'a> From<&'a str> for Entry<'a> {
+    fn from(path: &'a str) -> Self {
+        Self { path, deny: &[] }
+    }
+}
+
+pub(super) fn compile<'a>(
+    entry: impl Into<Entry<'a>>,
     modules: &[(&str, &str)],
     registries: &[(&str, &str)],
     tags: &[fret_data::patch::CustomTagSpec],
 ) -> Result<UiBlueprint, Box<dyn std::error::Error>> {
+    let Entry { path: entry, deny } = entry.into();
     let mut manifest = format!(
         "[package]\nname = \"host_example\"\nversion = \"1.0.0\"\nrole = \"app\"\nentry = \"src/{entry}\"\n\n[dependencies]\n"
     );
@@ -77,6 +89,13 @@ pub(super) fn compile(
             manifest,
             "\"@fret_ui/{id}\" = {{ path = \"../registries/{directory}\" }}"
         )?;
+    }
+    if !deny.is_empty() {
+        use std::fmt::Write;
+        writeln!(manifest, "\n[lints]")?;
+        for name in deny {
+            writeln!(manifest, "{name} = \"deny\"")?;
+        }
     }
     let mut files = vec![("host-example/fret.toml".into(), manifest.into_bytes())];
     files.extend(modules.iter().map(|(path, source)| {

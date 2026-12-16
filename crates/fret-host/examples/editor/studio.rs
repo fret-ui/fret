@@ -12,8 +12,8 @@ use fret_core::input::{DropTarget, DropZone, ShortcutPlatform};
 use fret_core::semantics::{SemanticActionRequest, SemanticsActions, SemanticsRole};
 use fret_core::text::TextLayoutCache;
 use fret_core::{
-    ActionId, CommandAvailability, CommandContext, CommandDescriptor, InputResponse, NodeId,
-    SeatId, UiAction, UiTree, UiValue,
+    ActionId, CommandAvailability, CommandContext, CommandDescriptor, InputEvent, InputResponse,
+    KeyCode, NavDirection, NodeId, SeatId, UiAction, UiTree, UiValue,
 };
 use fret_data::{
     DataStore, FieldKind, PathId, UiBlueprint, UiReflect,
@@ -929,7 +929,33 @@ impl Preview {
         [&mut self.mount, &mut self.skin]
     }
 
+    // The picker owns base dispatch too. Intercept navigation before the host dispatches it.
     pub fn route_input(
+        &mut self,
+        ui: &mut HostedSurface,
+        catalog: &ProjectCatalog,
+        event: &InputEvent,
+    ) -> Result<bool> {
+        if !ui.tree.layers().contains(self.panel)
+            || !matches!(event, InputEvent::KeyDown { stroke, .. }
+                if !stroke.modifiers.shortcut() && matches!(stroke.key,
+                    KeyCode::Arrow(NavDirection::Down | NavDirection::Up) | KeyCode::Enter | KeyCode::Escape))
+        {
+            return Ok(false);
+        }
+        self.picker.dispatch(
+            &mut ui.tree,
+            &mut ui.store,
+            &mut ui.controls,
+            &mut self.skin,
+            catalog,
+            event.clone(),
+            Default::default(),
+        )?;
+        Ok(true)
+    }
+
+    pub fn settle_input(
         &mut self,
         ui: &mut HostedSurface,
         catalog: &ProjectCatalog,
