@@ -554,6 +554,12 @@ impl ViewPanner {
         })
     }
 
+    /// Inclusive pane corners in data coordinates, before any paint rounding.
+    pub fn visible_data_bounds(&self) -> [[f64; 2]; 2] {
+        let (start, end) = rect_edges(self.pane);
+        [start, end].map(|point| self.screen_to_data(point))
+    }
+
     /// The pane in data coordinates, rounded outward to `Rect` precision for culling.
     /// An unrepresentable axis has an infinite extent and a clamped, finite origin.
     pub fn visible_data_rect(&self) -> Rect {
@@ -817,8 +823,19 @@ impl ViewPanner {
                 // Preserve the base interval while adjacent lines remain distinguishable.
                 let span = f64::from(self.pane.width.max(self.pane.height));
                 let spacing = 12.0_f64.max(span / (MAX_GRID_LINES / 2 - 1) as f64) / self.zoom;
-                let stride = (spacing / step).max(1.0).log2().ceil().exp2();
-                step * stride
+                // Scale in bounded powers of two, even across the full subnormal range.
+                let mut displayed = step;
+                while displayed < spacing {
+                    let exponent = (spacing.log2() - displayed.log2())
+                        .ceil()
+                        .clamp(1.0, 1023.0);
+                    let next = displayed * exponent.exp2();
+                    if !next.is_finite() {
+                        break;
+                    }
+                    displayed = next;
+                }
+                displayed
             },
         );
         self.grid_lines_at(step)

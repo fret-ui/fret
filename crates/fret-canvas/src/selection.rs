@@ -34,11 +34,16 @@ impl SelectionRect {
 
     /// Creates a selection from either drag direction between two finite points.
     pub fn from_corners(start: Point, end: Point, mode: SelectionMatch) -> Option<Self> {
-        if !finite(start) || !finite(end) {
+        Self::from_corners_f64(wide(start), wide(end), mode)
+    }
+
+    /// Creates a selection without rounding the drag endpoints to paint coordinates.
+    pub fn from_corners_f64(start: Wide, end: Wide, mode: SelectionMatch) -> Option<Self> {
+        if ![start, end].into_iter().flatten().all(f64::is_finite) {
             return None;
         }
         Some(Self {
-            bounds: Bounds::points([start, end].map(wide))?,
+            bounds: Bounds::points([start, end])?,
             mode,
         })
     }
@@ -50,12 +55,19 @@ impl SelectionRect {
 
     /// Tests an item's rectangle against this selection's match rule.
     pub fn matches_rect(&self, rect: Rect) -> bool {
-        Bounds::from_rect(rect).is_some_and(|target| match self.mode {
+        Self::new(rect, SelectionMatch::Intersects)
+            .is_some_and(|target| self.matches_bounds(&target))
+    }
+
+    /// Tests a double-precision bounding rectangle with this selection's match rule.
+    pub fn matches_bounds(&self, target: &Self) -> bool {
+        let target = target.bounds;
+        match self.mode {
             SelectionMatch::Contains => {
                 self.bounds.contains(target.min) && self.bounds.contains(target.max)
             }
             SelectionMatch::Intersects => self.bounds.overlaps(target),
-        })
+        }
     }
 
     /// Applies the match rule to the complete cubic at the given chord tolerance.
@@ -97,7 +109,12 @@ pub struct SelectionLasso {
 impl SelectionLasso {
     /// Closes a lasso from at least three finite vertices after removing consecutive duplicates.
     pub fn new(points: impl IntoIterator<Item = Point>, mode: SelectionMatch) -> Option<Self> {
-        let mut points: Vec<_> = points.into_iter().map(wide).collect();
+        Self::new_f64(points.into_iter().map(wide), mode)
+    }
+
+    /// Closes a polygon in double-precision world coordinates.
+    pub fn new_f64(points: impl IntoIterator<Item = Wide>, mode: SelectionMatch) -> Option<Self> {
+        let mut points: Vec<_> = points.into_iter().collect();
         if !points.iter().flatten().all(|coord| coord.is_finite()) {
             return None;
         }
@@ -128,10 +145,41 @@ impl SelectionLasso {
 
     /// Tests the rectangle against the lasso's even-odd region and match rule.
     pub fn matches_rect(&self, rect: Rect) -> bool {
-        let Some(bounds) = Bounds::from_rect(rect).filter(|&rect| self.bounds.overlaps(rect))
-        else {
+        Bounds::from_rect(rect).is_some_and(|bounds| self.matches_bounds(bounds))
+    }
+
+    /// Tests the inclusive part of a rectangle inside the world clip, including edge contact.
+    pub fn matches_clipped_rect(&self, rect: &SelectionRect, clip: &SelectionRect) -> bool {
+        rect.bounds
+            .intersection(clip.bounds)
+            .is_some_and(|bounds| self.matches_bounds(bounds))
+    }
+
+    /// Returns the inclusive query bounds after clipping to the visited world extent.
+    pub fn clipped_bounds(&self, clip: &SelectionRect) -> Option<[Wide; 2]> {
+        self.bounds
+            .intersection(clip.bounds)
+            .map(|b| [b.min, b.max])
+    }
+
+    /// Tests clipped chords without rounding the clip or the intersections.
+    pub fn intersects_clipped_cubic(
+        &self,
+        cubic: [Point; 4],
+        tolerance: f32,
+        clip: &SelectionRect,
+    ) -> bool {
+        cubic_intersects(cubic, tolerance, |edge| {
+            clip.bounds
+                .clip_line(edge)
+                .is_some_and(|range| self.intersects_line(range.map(|t| lerp(edge[0], edge[1], t))))
+        })
+    }
+
+    fn matches_bounds(&self, bounds: Bounds) -> bool {
+        if !self.bounds.overlaps(bounds) {
             return false;
-        };
+        }
         let corners = [
             bounds.min,
             [bounds.max[0], bounds.min[1]],

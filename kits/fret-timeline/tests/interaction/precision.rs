@@ -281,3 +281,219 @@ fn b18_time_extend_preview_cancel_veto_undo_redo_and_bounds() {
     locked.begin_time_extend(right).unwrap();
     assert_eq!(times(&locked), [1.0, 2.0, 5.0, 1.5, 3.0]);
 }
+
+fn markers(times: &[f64]) -> impl Iterator<Item = TimelineMarker> + '_ {
+    times.iter().enumerate().map(|(i, &time)| TimelineMarker {
+        id: MarkerId(i as u64 + 1),
+        label: "Beat".into(),
+        time,
+    })
+}
+
+#[test]
+fn frame_markers_snap_exactly_to_both_curve_limits() {
+    for fps in [23.976, 29.97, 59.94] {
+        let limits = [1.0 / fps, 123.0 / fps];
+        let mut curve = BezierCurve::new_f64(limits[0]..=limits[1], -1.0..=1.0).unwrap();
+        let key = curve.add_key_f64([1.0, 0.0]).unwrap();
+        let snapshot = TimelineSnapshot::new(vec![TimelineTrack::numeric(NUMERIC, "X", curve)])
+            .unwrap()
+            .with_markers(markers(&limits))
+            .unwrap();
+        let mut t = TimelineController::new(snapshot);
+        t.set_frame_rate(FrameRate::Custom(fps));
+        let mut targets = TimelineSnapTargets::default();
+        targets.markers = true;
+        assert!(t.set_snap_targets(targets));
+        let id = t
+            .begin_key_drag(TimelineSelectId::Key(NUMERIC, key.into()), 100.0)
+            .unwrap();
+        for limit in limits {
+            assert!(t.drag_keys(id, [limit * 100.0 + 1.0, 0.0]));
+            assert_eq!(position(t.snapshot(), NUMERIC, key)[0], limit);
+        }
+    }
+}
+
+#[test]
+fn marker_wins_a_decimal_pixel_tie_at_the_radius() {
+    let (snapshot, [key, _, _]) = snapshot();
+    let mut t = TimelineController::new(snapshot.with_markers(markers(&[1.05])).unwrap());
+    t.set_playhead(1.15);
+    let mut targets = TimelineSnapTargets::default();
+    targets.tolerance_px = 5.0;
+    targets.markers = true;
+    targets.playhead = true;
+    assert!(t.set_snap_targets(targets));
+    let id = t
+        .begin_key_drag(TimelineSelectId::Key(NUMERIC, key.into()), 100.0)
+        .unwrap();
+    for (x, time) in [(110.0, 1.05), (110.00001, 1.15)] {
+        assert!(t.drag_keys(id, [x, 0.0]));
+        assert_eq!(position(t.snapshot(), NUMERIC, key)[0], time);
+    }
+}
+
+#[test]
+fn dense_neighbors_cannot_block_a_legal_raw_drag() {
+    let mut curve = BezierCurve::new(0.0..=8.0, -1.0..=1.0).unwrap();
+    let id = curve.add_key_f64([1.0, 0.0]).unwrap();
+    for n in 1..=100 {
+        curve
+            .add_key_f64([1.0 + f64::from(n) * 0.001, 0.0])
+            .unwrap();
+    }
+    let mut t = TimelineController::new(
+        TimelineSnapshot::new(vec![TimelineTrack::numeric(NUMERIC, "X", curve)]).unwrap(),
+    );
+    *t.time_axis_mut() = TimeAxisTransform::new(0.0, 10.0);
+    let mut targets = TimelineSnapTargets::default();
+    targets.neighboring_keys = true;
+    assert!(t.set_snap_targets(targets));
+    let tx = t
+        .begin_key_drag(TimelineSelectId::Key(NUMERIC, id.into()), 10.0)
+        .unwrap();
+    for x in [10.005, 10.008, 9.8] {
+        assert!(t.drag_keys(tx, [x, 0.0]));
+        assert!((position(t.snapshot(), NUMERIC, id)[0] - x / 10.0).abs() < 1e-14);
+    }
+}
+
+#[test]
+fn sibling_domain_and_collision_filter_magnets_before_ranking() {
+    for collision in [false, true] {
+        let mut a = BezierCurve::new(0.0..=8.0, -1.0..=1.0).unwrap();
+        let mut b =
+            BezierCurve::new_f64(0.0..=if collision { 8.0 } else { 2.04 }, -1.0..=1.0).unwrap();
+        let key = a.add_key([1.0, 0.0]).unwrap();
+        let other = b.add_key([2.0, 0.0]).unwrap();
+        if collision {
+            b.add_key_f64([2.05, 0.0]).unwrap();
+        }
+        let snapshot = TimelineSnapshot::new(vec![
+            TimelineTrack::numeric(NUMERIC, "X", a),
+            TimelineTrack::numeric(EVENTS, "Y", b),
+        ])
+        .unwrap()
+        .with_markers(markers(&[1.01, 1.05]))
+        .unwrap();
+        let mut t = TimelineController::new(snapshot);
+        let mut targets = TimelineSnapTargets::default();
+        targets.markers = true;
+        assert!(t.set_snap_targets(targets));
+        let anchor = TimelineSelectId::Key(NUMERIC, key.into());
+        select_keys(
+            &mut t,
+            &[anchor, TimelineSelectId::Key(EVENTS, other.into())],
+        );
+        let tx = t.begin_key_drag(anchor, 100.0).unwrap();
+        assert!(t.drag_keys(tx, [103.9, 0.0]));
+        assert_eq!(position(t.snapshot(), NUMERIC, key)[0], 1.01);
+        assert_eq!(position(t.snapshot(), EVENTS, other)[0], 1.01 + 1.0);
+    }
+}
+
+#[test]
+fn time_extend_skips_collapsed_descendants_and_locked_rows() {
+    let group = TrackId(7);
+    let mut hidden = TimelineTrack::events(TrackId(3), "Hidden", vec![event(1, 2.0)]).unwrap();
+    hidden.parent = Some(group);
+    let mut locked = TimelineTrack::events(TrackId(4), "Locked", vec![event(1, 2.0)]).unwrap();
+    locked.locked = true;
+    let visible = TimelineTrack::events(TrackId(5), "Visible", vec![event(1, 2.0)]).unwrap();
+    let mut t = TimelineController::new(
+        TimelineSnapshot::new(vec![
+            TimelineTrack::group(group, "Group"),
+            hidden,
+            locked,
+            visible,
+        ])
+        .unwrap(),
+    );
+    assert!(t.set_track_collapsed(group, true));
+    let tx = t
+        .begin_time_extend(TimeExtend::new(1.0, TimeExtendSide::Right, 0.5))
+        .unwrap();
+    for delta in [0.5, 1.0] {
+        assert!(t.preview_time_extend(tx, delta));
+        assert_eq!(
+            [3, 4, 5].map(|id| position(t.snapshot(), TrackId(id), KeyId::Event(1))[0]),
+            [2.0, 2.0, 2.0 + delta]
+        );
+    }
+    assert!(t.cancel(tx).is_some());
+}
+
+#[test]
+fn live_curve_geometry_moves_without_allocating_on_either_output() {
+    use fret_render::{DrawCmd, GlyphRunSource};
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut t = curves(1, 10_000, true);
+    let track = TrackId(0);
+    let key = t.snapshot().track(track).unwrap().curve().unwrap().keys()[5000].id;
+    let mut renderer = TimelineRenderer::default();
+    let mut out = DrawList::new();
+    let mut project = |t: &TimelineController| {
+        out.clear();
+        renderer.paint_curve_editor(t, CURVES, 1600.0, 1.0, &mut out);
+        let mut drawn = DefaultHasher::new();
+        for cmd in out.commands() {
+            if let DrawCmd::GlyphRun {
+                source: GlyphRunSource::Icon { bounds, .. },
+                ..
+            } = cmd
+            {
+                [bounds.x, bounds.y].map(f32::to_bits).hash(&mut drawn);
+            }
+        }
+        let (mesh, batches) = renderer.curve_strokes(t, CURVES, 1600.0, 1.0);
+        let mut uploaded = DefaultHasher::new();
+        assert_eq!(batches.len(), 2);
+        for i in batches[1].indices.clone() {
+            mesh.vertices[mesh.indices[i as usize] as usize]
+                .position
+                .map(f32::to_bits)
+                .hash(&mut uploaded);
+        }
+        (drawn.finish(), uploaded.finish())
+    };
+    let mut exercise =
+        |name, t: &mut TimelineController, edit: &mut dyn FnMut(&mut TimelineController, f64)| {
+            edit(t, 1.0);
+            project(t);
+            edit(t, 2.0);
+            let mut previous = project(t);
+            let (_, allocations) = fret_test::measure_allocations(|| {
+                for i in 3..=8 {
+                    edit(t, f64::from(i));
+                    let current = project(t);
+                    assert_ne!(previous.0, current.0, "{name} draw geometry");
+                    assert_ne!(previous.1, current.1, "{name} mesh geometry");
+                    previous = current;
+                }
+            });
+            assert_eq!(allocations, 0, "{name}");
+        };
+    let tx = t
+        .begin_curve_key_drag(
+            TimelineSelectId::Key(track, key.into()),
+            [375.0, 200.0],
+            CURVES,
+        )
+        .unwrap();
+    exercise("key", &mut t, &mut |t, i| {
+        assert!(t.drag_keys(tx, [375.0 + i, 200.0 + i]))
+    });
+    assert!(t.cancel(tx).is_some());
+    let tx = t.begin_tangent_edit(track, key, TangentSide::Out).unwrap();
+    exercise("tangent", &mut t, &mut |t, i| {
+        assert!(t.drag_tangent(tx, [0.0002, 0.8 + i * 0.1]))
+    });
+    assert!(t.cancel(tx).is_some());
+    exercise("pan", &mut t, &mut |t, _| {
+        assert!(t.time_axis_mut().pan_by(1.0))
+    });
+    exercise("zoom", &mut t, &mut |t, _| {
+        assert!(t.time_axis_mut().zoom_at(400.0, 1.005))
+    });
+}

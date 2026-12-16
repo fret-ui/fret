@@ -799,12 +799,16 @@ impl TimelineController {
         if self.session.active_tx() != Some(id) {
             return false;
         }
-        let snap = |x, anchor, grab| {
+        let snap = |x, anchor, grab, translation| {
             let time = time_axis.screen_to_time(x);
             if time == grab {
                 anchor
             } else {
-                self.snap_time(anchor + (time - grab), *time_axis, SnapSource::Keys(keys))
+                self.snap_time(
+                    anchor + (time - grab),
+                    *time_axis,
+                    SnapSource::Keys(keys, translation),
+                )
             }
         };
         let (origin, scale, dt, dv) = match (*transform, sample) {
@@ -817,9 +821,9 @@ impl TimelineController {
                 },
                 KeySample::Pointer([x, y]),
             ) => (
-                0.0,
+                anchor,
                 1.0,
-                snap(x, anchor, grab) - anchor,
+                snap(x, anchor, grab, Some(anchor)),
                 value_grab.map_or(0.0, |(pane, axis, start)| {
                     let current = axis.screen_to_value(pane, y);
                     if current == start {
@@ -838,7 +842,7 @@ impl TimelineController {
                 KeySample::Pointer([x, _]),
             ) => (
                 pivot,
-                (snap(x, anchor, grab) - pivot) / (anchor - pivot),
+                (snap(x, anchor, grab, None) - pivot) / (anchor - pivot),
                 0.0,
                 0.0,
             ),
@@ -851,7 +855,9 @@ impl TimelineController {
         for key in keys {
             let track = &self.snapshot.tracks[key.track];
             let [time, value] = key.before;
-            let time = if scale == 1.0 {
+            let time = if matches!(transform, DragTransform::Translate { .. }) {
+                timing::translated_time(time, origin, dt)
+            } else if scale == 1.0 {
                 time + dt
             } else {
                 (time - origin).mul_add(scale, origin)

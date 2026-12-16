@@ -180,6 +180,7 @@ impl CanvasTriangle {
 #[derive(Debug, Default)]
 pub struct Painter2D {
     commands: Vec<CanvasCmd>,
+    round_join: Option<Icon>,
     recycled_polylines: Vec<Vec<Point>>,
     stroke: Mutex<StrokeScratch>,
 }
@@ -397,6 +398,45 @@ impl Painter2D {
                 segment.emit(out);
             }
         }
+    }
+
+    /// Streams a changing centerline as butt-capped chords with round joins. All joins
+    /// share a single immutable mask, independent of the coordinates and stroke width.
+    /// Chords and joins composite in order. Use [`Self::emit_path`] for single coverage.
+    pub fn emit_dynamic_path(
+        &mut self,
+        path: &VectorPath,
+        stroke: Stroke,
+        tolerance: f32,
+        out: &mut DrawList,
+    ) {
+        if !stroke.visible() {
+            return;
+        }
+        let mut previous = None;
+        path.flatten(tolerance, |edge| {
+            let [start, end] = edge.points;
+            let Some(segment) = Segment::new(start, end, stroke) else {
+                return;
+            };
+            if previous == Some((edge.subpath_index, start)) {
+                let join = self.round_join.get_or_insert_with(|| {
+                    Icon::new_with_mask_identity(
+                        [IconPath::new(
+                            "M1 0 A1 1 0 1 1 1 2 A1 1 0 1 1 1 0 Z",
+                            IconStyle::Fill,
+                        )],
+                        Rect::new(0.0, 0.0, 2.0, 2.0),
+                        None,
+                    )
+                });
+                if let Some(bounds) = circle_bounds(start, stroke.width * 0.5) {
+                    out.push_icon(join, bounds, stroke.color);
+                }
+            }
+            segment.emit(out);
+            previous = Some((edge.subpath_index, end));
+        });
     }
 
     /// Immediately emits a borrowed centerline using the recorder's stroke scratch.

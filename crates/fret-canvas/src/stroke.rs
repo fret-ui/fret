@@ -187,6 +187,14 @@ impl StrokeMesh {
         self.scratch.runs.clear();
     }
 
+    /// Releases excess upload capacity and temporary tessellation storage after a
+    /// sustained decrease in workload. The current geometry and batches stay valid.
+    pub fn shrink_to_fit(&mut self) {
+        self.vertices.shrink_to_fit();
+        self.indices.shrink_to_fit();
+        self.scratch = Scratch::default();
+    }
+
     /// Whether an append since the last [`Self::clear`] reached the dash subdivision limit.
     /// On exhaustion, the mesh keeps the dashed prefix in path order.
     pub fn dash_truncated(&self) -> bool {

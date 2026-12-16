@@ -1,4 +1,7 @@
-use std::{cmp::Ordering, collections::BTreeSet};
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use fret_canvas::SnapGrid;
 use fret_render::Rect;
@@ -140,7 +143,7 @@ impl Eq for Coordinate {}
 /// excluded nodes, so neither preview nor rollback needs a tree insertion.
 #[derive(Debug, Default)]
 pub(crate) struct AnchorIndex {
-    axes: [BTreeSet<(Coordinate, GraphNodeId, usize)>; 2],
+    axes: [BTreeMap<(Coordinate, usize), BTreeSet<GraphNodeId>>; 2],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -156,11 +159,19 @@ impl AnchorIndex {
         for (axis, tree) in self.axes.iter_mut().enumerate() {
             if let Some(rect) = before {
                 for (slot, value) in anchors(rect, axis).into_iter().enumerate() {
-                    tree.remove(&(Coordinate(value), id, slot));
+                    let key = (Coordinate(value), slot);
+                    if let Some(group) = tree.get_mut(&key) {
+                        group.remove(&id);
+                        if group.is_empty() {
+                            tree.remove(&key);
+                        }
+                    }
                 }
             }
             for (slot, value) in anchors(after, axis).into_iter().enumerate() {
-                tree.insert((Coordinate(value), id, slot));
+                tree.entry((Coordinate(value), slot))
+                    .or_default()
+                    .insert(id);
             }
         }
     }
@@ -184,16 +195,16 @@ impl AnchorIndex {
             if !from.is_finite() {
                 continue;
             }
-            let start = (Coordinate((from - radius).next_down()), GraphNodeId(0), 0);
-            let end = (
-                Coordinate((from + radius).next_up()),
-                GraphNodeId(u64::MAX),
-                2,
-            );
-            for &(Coordinate(to), node, fixed) in self.axes[axis].range(start..=end) {
-                if (slot == 1) != (fixed == 1) || excluded(node) {
+            let start = (Coordinate((from - radius).next_down()), 0);
+            let end = (Coordinate((from + radius).next_up()), 2);
+            for (&(Coordinate(to), fixed), ids) in self.axes[axis].range(start..=end) {
+                if (slot == 1) != (fixed == 1) {
                     continue;
                 }
+                // A coordinate and kind have identical distance. Only the lowest eligible ID can win.
+                let Some(node) = ids.iter().copied().find(|&id| !excluded(id)) else {
+                    continue;
+                };
                 let offset = to - from;
                 if f64::from(offset.abs()) <= tolerance
                     && best.is_none_or(|old| {
@@ -394,8 +405,12 @@ impl ResizeBaseline {
             let first = f64::from(start[axis]);
             let last = first + f64::from(size[axis]);
             let minimum = f64::from(size[axis].min(24.0));
-            let parent = self.limit.map(|rect| anchors(rect, axis));
-            let children = self.children.map(|rect| anchors(rect, axis));
+            let extent = |rect: Rect| {
+                let min = f64::from([rect.x, rect.y][axis]);
+                [min, min + f64::from([rect.width, rect.height][axis])]
+            };
+            let parent = self.limit.map(extent);
+            let children = self.children.map(extent);
             // Constraints override magnets, which in turn override the grid.
             let raw = if edge == 0 { first } else { last } + shift[axis];
             let hit = index.nearest(axis, [(edge, raw as f32)], snap, zoom, |id| {
@@ -408,30 +423,44 @@ impl ResizeBaseline {
                         .map(|node| f64::from(anchors(node_rect(node), axis)[hit.fixed]))
                 })
                 .unwrap_or_else(|| snap.snap(raw));
-            let (from, to) = if edge == 0 {
-                let lower = parent.map_or(f64::NEG_INFINITY, |extent| f64::from(extent[0]));
-                let upper = children.map_or(last - minimum, |extent| {
-                    (last - minimum).min(f64::from(extent[0]))
-                });
-                if lower > upper {
-                    continue;
-                }
-                (proposed.clamp(lower, upper), last)
+            let (lower, upper) = if edge == 0 {
+                (
+                    parent.map_or(f64::NEG_INFINITY, |p| p[0]),
+                    children.map_or(last - minimum, |c| (last - minimum).min(c[0])),
+                )
             } else {
-                let lower = children.map_or(first + minimum, |extent| {
-                    (first + minimum).max(f64::from(extent[2]))
-                });
-                let upper = parent.map_or(f64::INFINITY, |extent| f64::from(extent[2]));
-                if lower > upper {
-                    continue;
-                }
-                (first, proposed.clamp(lower, upper))
+                (
+                    children.map_or(first + minimum, |c| (first + minimum).max(c[1])),
+                    parent.map_or(f64::INFINITY, |p| p[1]),
+                )
             };
-            if proposed == (if edge == 0 { from } else { to }) {
+            if lower > upper || !proposed.is_finite() {
+                return None;
+            }
+            let moving = proposed.clamp(lower, upper);
+            // Store the leading edge first. Its rounding error must not enter the fixed edge.
+            let origin = if edge == 0 {
+                moving as f32
+            } else {
+                start[axis]
+            };
+            let from = f64::from(origin);
+            let length = ((if edge == 0 { last } else { moving }) - from) as f32;
+            let to = from + f64::from(length);
+            let actual = if edge == 0 { from } else { to };
+            if (edge == 0 && to != last)
+                || f64::from(length) < minimum
+                || !(lower..=upper).contains(&actual)
+                || parent.is_some_and(|p| from < p[0] || to > p[1])
+                || children.is_some_and(|c| from > c[0] || to < c[1])
+            {
+                return None;
+            }
+            if proposed == actual {
                 matched[axis] = hit;
             }
-            start[axis] = from as f32;
-            size[axis] = (to - from) as f32;
+            start[axis] = origin;
+            size[axis] = length;
         }
         let after = node_bounds(start, size);
         (valid_rect(after) && valid_rect(padded(after, self.padding)))

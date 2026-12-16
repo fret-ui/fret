@@ -371,3 +371,99 @@ fn b10_thousand_live_guided_moves_allocate_nothing() {
     assert_eq!(allocations, 0);
     assert_eq!(host.phases.len(), 1003);
 }
+
+#[test]
+fn single_unit_world_cards_survive_all_drag_directions_and_pan() {
+    for base in [16_777_216.0_f32, -16_777_216.0, -16_777_218.0] {
+        for tool in [SelectionTool::Marquee, SelectionTool::Lasso] {
+            for (sx, sy) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+                for auto_pan in [false, true] {
+                    let mut node = card(A, [base; 2]);
+                    node.size = [1.0; 2];
+                    let mut graph = graph(
+                        GraphSnapshot::new([node], [], []).unwrap(),
+                        GraphConfig::default(),
+                    );
+                    assert!(graph.set_view([f64::from(base) + 0.5; 2], 4.0));
+                    graph.set_marquee_match(MarqueeMatch::Contains);
+                    let mut host = Host::default();
+                    let start = [200.0 - sx * 3.0, 150.0 - sy * 3.0];
+                    let end = [200.0 + sx * 3.0, 150.0 + sy * 3.0];
+                    send(&mut graph, &mut host, press(start, tool));
+                    if tool == SelectionTool::Lasso {
+                        send(&mut graph, &mut host, movement([end[0], start[1]]));
+                    }
+                    if auto_pan {
+                        pan(&mut graph, &mut host, [200.0 + sx * 200.0, end[1]], 2);
+                    }
+                    let last = if tool == SelectionTool::Lasso {
+                        if !auto_pan {
+                            send(&mut graph, &mut host, movement(end));
+                        }
+                        let x = graph
+                            .view()
+                            .data_to_screen([f64::from(base) + 0.5 - f64::from(sx) * 0.75, 0.0])[0];
+                        [x as f32, end[1]]
+                    } else if auto_pan {
+                        [200.0 + sx * 190.0, end[1]]
+                    } else {
+                        end
+                    };
+                    send(&mut graph, &mut host, release(last));
+                    assert!(
+                        graph.selection().contains(GraphSelectId::Node(A)),
+                        "{base} {tool:?} {sx} {sy} pan {auto_pan}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn captured_lasso_and_crossing_marquee_include_only_visited_boundary_contacts() {
+    for (axis, sign) in [(0, 1.0), (0, -1.0), (1, 1.0), (1, -1.0)] {
+        for tool in [SelectionTool::Lasso, SelectionTool::Marquee] {
+            let point = |along, across| {
+                if axis == 0 {
+                    [along, across]
+                } else {
+                    [across, along]
+                }
+            };
+            let extent = [400.0, 300.0][axis];
+            let edge = if sign > 0.0 { extent } else { 0.0 };
+            let start = if sign > 0.0 {
+                edge
+            } else {
+                -[60.0, 40.0][axis]
+            };
+            let snapshot = GraphSnapshot::new(
+                [
+                    card(A, point(start, 100.0)),
+                    card(B, point(start + sign, 100.0)),
+                ],
+                [],
+                [],
+            )
+            .unwrap();
+            let mut graph = graph(snapshot, GraphConfig::default());
+            let mut host = Host::default();
+            let inside = edge - sign * 40.0;
+            let outside = edge + sign * 1_000_000.0;
+            send(&mut graph, &mut host, press(point(inside, 80.0), tool));
+            if tool == SelectionTool::Lasso {
+                send(&mut graph, &mut host, movement(point(outside, 80.0)));
+                send(&mut graph, &mut host, movement(point(outside, 180.0)));
+                send(&mut graph, &mut host, release(point(inside, 180.0)));
+            } else {
+                send(&mut graph, &mut host, release(point(outside, 180.0)));
+            }
+            assert!(
+                graph.selection().contains(GraphSelectId::Node(A)),
+                "{tool:?} {axis} {sign}"
+            );
+            assert!(!graph.selection().contains(GraphSelectId::Node(B)));
+        }
+    }
+}

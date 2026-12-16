@@ -638,21 +638,23 @@ fn prepare_ports(
 }
 
 fn paint_selection(graph: &GraphController, paint: &GraphPaint, draw: &mut DrawList) {
+    let project = |point| graph.view().data_to_screen(point).map(|v| v as f32);
     match graph.selection_overlay() {
-        Some(SelectionOverlay::Marquee(rect)) => quad(
-            draw,
-            screen_rect(graph.view(), rect),
-            paint.selection_fill,
-            paint.selection,
-        ),
+        Some(SelectionOverlay::Marquee([min, max])) => {
+            let [x, y] = project(min);
+            let [right, bottom] = project(max);
+            quad(
+                draw,
+                Rect::new(x, y, right - x, bottom - y),
+                paint.selection_fill,
+                paint.selection,
+            )
+        }
         Some(SelectionOverlay::Lasso(points)) => {
-            let segments =
-                points
-                    .iter()
-                    .zip(points.iter().cycle().skip(1))
-                    .map(|(&start, &end)| {
-                        [start, end].map(|point| world_to_screen(graph.view(), point))
-                    });
+            let segments = points
+                .iter()
+                .zip(points.iter().cycle().skip(1))
+                .map(|(&start, &end)| [start, end].map(project));
             Painter2D::emit_segments(
                 draw,
                 segments,

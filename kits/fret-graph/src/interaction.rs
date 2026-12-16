@@ -174,8 +174,10 @@ pub struct ConnectionPreview {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SelectionOverlay<'a> {
-    Marquee(Rect),
-    Lasso(&'a [GraphPoint]),
+    /// Inclusive world-space corners.
+    Marquee([[f64; 2]; 2]),
+    /// World-space vertices, closed by the painter.
+    Lasso(&'a [[f64; 2]]),
 }
 
 #[derive(Debug)]
@@ -264,26 +266,22 @@ impl CollectionTopology<GraphSelectId> for GraphSnapshot {
 struct AreaDrag {
     tool: SelectionTool,
     toggle: bool,
-    points: SmallVec<[GraphPoint; 8]>,
-    // Captured pointer samples can extend into adjacent panes. Keep the world
-    // envelope visited since press, including every auto-pan step.
-    visited: Rect,
+    points: SmallVec<[[f64; 2]; 8]>,
+    // Include every auto-pan step, even after reversing direction.
+    visited: [[f64; 2]; 2],
 }
 
 impl AreaDrag {
     fn update(&mut self, view: &ViewPanner, position: GraphPoint) {
-        if let Some(visited) = self.visited.bounding_union(view.visible_data_rect()) {
-            self.visited = visited;
-        }
-        let mut point = screen_to_world(view, position);
-        if self.tool == SelectionTool::Marquee {
-            let Rect {
-                x,
-                y,
-                width,
-                height,
-            } = self.visited;
-            point = [point[0].clamp(x, x + width), point[1].clamp(y, y + height)];
+        let [min, max] = view.visible_data_bounds();
+        let [lower, upper] = &mut self.visited;
+        let mut point = view.screen_to_data(position.map(f64::from));
+        for axis in 0..2 {
+            lower[axis] = lower[axis].min(min[axis]);
+            upper[axis] = upper[axis].max(max[axis]);
+            if self.tool == SelectionTool::Marquee {
+                point[axis] = point[axis].clamp(lower[axis], upper[axis]);
+            }
         }
         if self.points.last() == Some(&point) {
             return;
@@ -300,12 +298,10 @@ impl AreaDrag {
             return None;
         };
         Some(match self.tool {
-            SelectionTool::Marquee => SelectionOverlay::Marquee(Rect::new(
-                start[0].min(next[0]),
-                start[1].min(next[1]),
-                (start[0] - next[0]).abs(),
-                (start[1] - next[1]).abs(),
-            )),
+            SelectionTool::Marquee => SelectionOverlay::Marquee([
+                std::array::from_fn(|i| start[i].min(next[i])),
+                std::array::from_fn(|i| start[i].max(next[i])),
+            ]),
             SelectionTool::Lasso => SelectionOverlay::Lasso(&self.points),
             SelectionTool::Knife => return None,
         })
@@ -315,7 +311,7 @@ impl AreaDrag {
 #[derive(Debug)]
 enum AreaShape {
     Rect(SelectionRect),
-    Lasso(SelectionLasso, Rect),
+    Lasso(SelectionLasso, SelectionRect),
 }
 
 impl AreaShape {
@@ -329,30 +325,34 @@ impl AreaShape {
         };
         match area.tool {
             SelectionTool::Marquee => {
-                SelectionRect::from_corners(*area.points.first()?, *area.points.get(1)?, mode)
+                SelectionRect::from_corners_f64(*area.points.first()?, *area.points.get(1)?, mode)
                     .map(Self::Rect)
             }
             SelectionTool::Lasso => {
-                SelectionLasso::new(area.points.iter().copied(), SelectionMatch::Contains)
-                    .map(|shape| Self::Lasso(shape, area.visited))
+                let [min, max] = area.visited;
+                let clip = SelectionRect::from_corners_f64(min, max, SelectionMatch::Intersects)?;
+                SelectionLasso::new_f64(area.points.iter().copied(), SelectionMatch::Contains)
+                    .map(|shape| Self::Lasso(shape, clip))
             }
             SelectionTool::Knife => None,
         }
     }
 
-    fn bounds(&self) -> [[f64; 2]; 2] {
+    fn bounds(&self) -> Option<[[f64; 2]; 2]> {
         match self {
-            Self::Rect(selection) => selection.bounds(),
-            Self::Lasso(selection, _) => selection.bounds(),
+            Self::Rect(selection) => Some(selection.bounds()),
+            Self::Lasso(selection, clip) => selection.clipped_bounds(clip),
         }
     }
 
-    fn matches(&self, rect: Rect) -> bool {
+    fn matches(&self, [min, max]: [[f64; 2]; 2]) -> bool {
+        let Some(rect) = SelectionRect::from_corners_f64(min, max, SelectionMatch::Intersects)
+        else {
+            return false;
+        };
         match self {
-            Self::Rect(selection) => selection.matches_rect(rect),
-            Self::Lasso(selection, visited) => rect
-                .intersection(*visited)
-                .is_some_and(|part| selection.matches_rect(part)),
+            Self::Rect(selection) => selection.matches_bounds(&rect),
+            Self::Lasso(selection, visited) => selection.matches_clipped_rect(&rect, visited),
         }
     }
 
@@ -360,20 +360,7 @@ impl AreaShape {
         match self {
             Self::Rect(selection) => selection.matches_cubic(wire.cubic, tolerance),
             Self::Lasso(selection, visited) => {
-                use std::ops::ControlFlow;
-                fret_canvas::painter::visit_clipped_cubic(
-                    wire.cubic,
-                    tolerance,
-                    *visited,
-                    |segment| {
-                        if selection.intersects_polyline(&segment, false) {
-                            ControlFlow::Break(())
-                        } else {
-                            ControlFlow::Continue(())
-                        }
-                    },
-                )
-                .is_break()
+                selection.intersects_clipped_cubic(wire.cubic, tolerance, visited)
             }
         }
     }
@@ -1076,8 +1063,8 @@ impl GraphController {
             GraphHit::Canvas => DragAction::Area(AreaDrag {
                 tool,
                 toggle,
-                points: smallvec![screen_to_world(&self.view, position)],
-                visited: self.view.visible_data_rect(),
+                points: smallvec![self.view.screen_to_data(position.map(f64::from))],
+                visited: self.view.visible_data_bounds(),
             }),
             hit => {
                 let Some(key) = hit.selection() else {
@@ -1718,22 +1705,26 @@ impl GraphController {
         let snapshot = &self.snapshot;
         let geometry = &self.geometry;
         let tolerance = (f64::from(FLATNESS_PX) / self.view.zoom()) as f32;
-        let keys = shape.iter().flat_map(|shape| {
-            geometry
-                .area_candidates(snapshot, shape.bounds())
-                .filter(move |key| match *key {
-                    GraphSelectId::Node(id) => snapshot.node(id).is_some_and(|node| {
-                        node_visible(snapshot, node) && shape.matches(node_rect(node))
-                    }),
-                    GraphSelectId::Group(id) => snapshot
-                        .group(id)
-                        .is_some_and(|group| shape.matches(group_rect(group))),
+        let mut keys = SmallVec::<[_; 16]>::new();
+        if let Some(shape) = shape
+            && let Some(bounds) = shape.bounds()
+        {
+            for (key, item) in geometry.area_candidates(bounds) {
+                let matched = match key {
+                    GraphSelectId::Node(_) | GraphSelectId::Group(_) => shape.matches(item),
                     GraphSelectId::Edge(id) => geometry
                         .wire(id)
                         .is_some_and(|wire| shape.matches_wire(wire, tolerance)),
-                })
-        });
-        self.selection.area(seat, snapshot, keys, area.toggle);
+                };
+                if matched {
+                    keys.push(key);
+                }
+            }
+        }
+        // Spatial order is independent of presentation order.
+        keys.sort_unstable();
+        self.selection
+            .area(seat, snapshot, keys.into_iter(), area.toggle);
     }
 
     fn update_resize<S: TransactionSink<GraphTransaction> + ?Sized>(
@@ -2013,4 +2004,20 @@ fn submit_edit<S: TransactionSink<GraphTransaction> + ?Sized>(
 
 fn exceeds_slop(start: GraphPoint, end: GraphPoint, slop: f32) -> bool {
     screen_distance(start, end) > slop
+}
+
+#[cfg(test)]
+mod area_tests {
+    use super::*;
+    #[test]
+    fn far_capture_does_not_expand_the_spatial_query() {
+        let area = AreaDrag {
+            tool: SelectionTool::Lasso,
+            toggle: false,
+            points: smallvec![[0.25, 0.25], [1e12, 0.25], [1e12, 1e12], [0.25, 1e12]],
+            visited: [[-10.0, -10.0], [100.5, 90.5]],
+        };
+        let shape = AreaShape::new(&area, MarqueeMatch::Intersects).unwrap();
+        assert_eq!(shape.bounds(), Some([[0.25, 0.25], [100.5, 90.5]]));
+    }
 }

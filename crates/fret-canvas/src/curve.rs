@@ -120,6 +120,11 @@ impl BezierCurve {
         })
     }
 
+    /// Inclusive horizontal limits for editing key times.
+    pub fn domain(&self) -> RangeInclusive<f64> {
+        self.edit.current.domain.clone()
+    }
+
     /// Keys in ascending time order.
     pub fn keys(&self) -> &[CurveKey] {
         &self.edit.current.keys
