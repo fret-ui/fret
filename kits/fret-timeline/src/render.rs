@@ -53,11 +53,78 @@ impl Default for TimelineStyle {
     }
 }
 
+/// All inputs to curve geometry and selection paint. The playhead is a separate overlay.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CurveFrame {
+    rows: fret_core::TransactionId,
+    curves: fret_core::TransactionId,
+    time: crate::TimeAxisTransform,
+    value: crate::ValueAxisTransform,
+    rate: f64,
+    scroll: f64,
+    pane: Rect,
+    height: f64,
+    style: TimelineStyle,
+}
+
+impl CurveFrame {
+    fn new(timeline: &TimelineController, pane: Rect, height: f64, style: TimelineStyle) -> Self {
+        Self {
+            rows: timeline.rows_revision,
+            curves: timeline.curve_revision,
+            time: *timeline.time_axis(),
+            value: *timeline.value_axis(),
+            rate: timeline.frame_rate().fps(),
+            scroll: timeline.scroll_offset(),
+            pane,
+            height,
+            style,
+        }
+    }
+}
+
+// DrawList::clear retains all columns. Compact on a fourfold drop after a large
+// projection, even if the new frame is then replayed indefinitely without rebuilding.
+#[derive(Debug, Default)]
+struct CurveLayer {
+    draws: DrawList,
+    peak: usize,
+}
+
+impl CurveLayer {
+    fn finish(&mut self) -> bool {
+        let count = self.draws.commands().len();
+        if reclaim(&mut self.peak, count) {
+            let previous = std::mem::take(&mut self.draws);
+            append(&mut self.draws, &previous);
+            return true;
+        }
+        false
+    }
+}
+
+fn reclaim(peak: &mut usize, count: usize) -> bool {
+    let trim = *peak > count.saturating_mul(4).max(4096);
+    *peak = if trim { count } else { (*peak).max(count) };
+    trim
+}
+
+fn append(out: &mut DrawList, layer: &DrawList) {
+    out.append_remapped(layer, None, std::convert::identity)
+        .expect("balanced canvas layer without text or external slots");
+}
+
 #[derive(Debug, Default)]
 pub struct TimelineRenderer {
     pub style: TimelineStyle,
     path: PathBuilder,
     painter: Painter2D,
+    grid_layer: DrawList,
+    curve_layer: CurveLayer,
+    feedback: CurveLayer,
+    mesh_peak: usize,
+    painted: Option<(CurveFrame, f32)>,
+    stroked: Option<(CurveFrame, f32)>,
     mesh: StrokeMesh,
     batches: SmallVec<[StrokeBatch; 2]>,
 }
@@ -168,19 +235,71 @@ impl TimelineRenderer {
         }
         push_clip(out, pane);
         quad(out, pane, self.style.background, opacity);
-        let editor = timeline.curve_editor(pane, track_viewport_height);
+        let frame = CurveFrame::new(timeline, pane, track_viewport_height, self.style);
+        if self.painted != Some((frame, opacity)) {
+            let editor = timeline.curve_editor(pane, track_viewport_height);
+            if self.painted.is_none_or(|(old, alpha)| {
+                old.time != frame.time
+                    || old.value != frame.value
+                    || old.pane != pane
+                    || old.rate != frame.rate
+                    || old.style.minor_grid != frame.style.minor_grid
+                    || old.style.major_grid != frame.style.major_grid
+                    || alpha != opacity
+            }) {
+                self.grid_layer.clear();
+                grid_paths(
+                    &editor,
+                    timeline,
+                    self.style,
+                    &mut self.path,
+                    |path, mut stroke| {
+                        stroke.color = faded(stroke.color, opacity);
+                        self.painter
+                            .emit_path(path, stroke, TOLERANCE, &mut self.grid_layer);
+                    },
+                );
+            }
+            self.curve_layer.draws.clear();
+            curve_paths(&editor, self.style, &mut self.path, |path, mut stroke| {
+                stroke.color = faded(stroke.color, opacity);
+                self.painter.emit_dynamic_path(
+                    path,
+                    stroke,
+                    TOLERANCE,
+                    &mut self.curve_layer.draws,
+                );
+            });
+            if self.curve_layer.finish() {
+                self.path = PathBuilder::new();
+            }
+            self.feedback.draws.clear();
+            self.record_feedback(&editor, timeline, opacity);
+            if self.feedback.finish() {
+                self.painter = Painter2D::new();
+            }
+            self.painted = Some((frame, opacity));
+        }
+        for layer in [
+            &self.grid_layer,
+            &self.curve_layer.draws,
+            &self.feedback.draws,
+        ] {
+            append(out, layer);
+        }
+        playhead(timeline, pane, self.style.playhead, opacity, out);
+        out.push(DrawCmd::PopClip);
+    }
+
+    fn record_feedback(
+        &mut self,
+        editor: &CurveEditor<'_>,
+        timeline: &TimelineController,
+        opacity: f32,
+    ) {
         self.painter.clear();
         let painter = &mut self.painter;
         let style = self.style;
-        let mut record = |path: &VectorPath, stroke: Stroke| {
-            painter.push(CanvasCmd::Path {
-                path: path.clone(),
-                stroke_width: stroke.width,
-                color: faded(stroke.color, opacity),
-            });
-        };
-        grid_paths(&editor, timeline, style, &mut self.path, &mut record);
-        curve_paths(&editor, style, &mut self.path, &mut record);
         for handle in editor.tangents() {
             let position = editor
                 .data_to_screen(handle.point)
@@ -188,15 +307,14 @@ impl TimelineRenderer {
             let track = timeline.snapshot().track(handle.track);
             if let Some(key) = track.and_then(|track| track.key_position(handle.key.into())) {
                 let color = faded(style.selected_key, opacity * 0.8);
-                painter.push(CanvasCmd::Polyline {
-                    points: vec![
+                Painter2D::emit_segments(
+                    &mut self.feedback.draws,
+                    [[
                         editor.data_to_screen(key).map(|coord| coord as f32),
                         position,
-                    ],
-                    stroke_width: 1.0,
-                    color,
-                    closed: false,
-                });
+                    ]],
+                    Stroke { width: 1.0, color },
+                );
                 painter.push(CanvasCmd::Circle {
                     center: position,
                     radius: crate::curve_editor::TANGENT_HANDLE_RADIUS,
@@ -228,9 +346,7 @@ impl TimelineRenderer {
                 }
             }
         }
-        painter.emit_draw_list(out, TOLERANCE);
-        playhead(timeline, pane, style.playhead, opacity, out);
-        out.push(DrawCmd::PopClip);
+        painter.emit_draw_list(&mut self.feedback.draws, TOLERANCE);
     }
 
     /// Builds shared grid and curve batches in surface coordinates. The caller uploads the
@@ -242,6 +358,11 @@ impl TimelineRenderer {
         track_viewport_height: f64,
         scale_factor: f32,
     ) -> (&StrokeMesh, &[StrokeBatch]) {
+        let frame = CurveFrame::new(timeline, pane, track_viewport_height, self.style);
+        if self.stroked == Some((frame, scale_factor)) {
+            return (&self.mesh, &self.batches);
+        }
+        self.stroked = Some((frame, scale_factor));
         self.mesh.clear();
         self.batches.clear();
         if valid_pane(pane) && scale_factor.is_finite() && scale_factor > 0.0 {
@@ -272,6 +393,11 @@ impl TimelineRenderer {
                 append(mesh, path, stroke)
             });
             self.batches.extend(mesh.finish_batch());
+        }
+        if reclaim(&mut self.mesh_peak, self.mesh.vertices.len()) {
+            // Drop internal tessellation scratch along with the upload buffers.
+            self.mesh.shrink_to_fit();
+            self.path = PathBuilder::new();
         }
         (&self.mesh, &self.batches)
     }
@@ -473,4 +599,59 @@ fn valid_pane(pane: Rect) -> bool {
         && [pane.x, pane.y, pane.x + pane.width, pane.y + pane.height]
             .into_iter()
             .all(f32::is_finite)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{TimelinePane, TimelineSnapshot, TimelineTrack};
+    use fret_canvas::BezierCurve;
+    use fret_core::{Modifiers, SeatId};
+
+    #[test]
+    fn smaller_cached_frames_release_peak_selection_and_stroke_storage() {
+        let pane = Rect::new(0.0, 0.0, 800.0, 160.0);
+        let mut curve = BezierCurve::new(0.0..=8.0, -1.0..=1.0).unwrap();
+        curve
+            .insert_keys_f64(
+                (0..10_000).map(|i| [f64::from(i) * 0.0007, (f64::from(i) * 0.1).sin()]),
+            )
+            .unwrap();
+        let snapshot =
+            TimelineSnapshot::new(vec![TimelineTrack::numeric(TrackId(1), "X", curve)]).unwrap();
+        let mut t = TimelineController::new(snapshot);
+        t.select_marquee(
+            SeatId::PRIMARY,
+            TimelinePane::CurveEditor,
+            pane,
+            pane,
+            Modifiers::default(),
+        );
+        let mut renderer = TimelineRenderer::default();
+        let mut out = DrawList::new();
+        renderer.paint_curve_editor(&t, pane, 160.0, 1.0, &mut out);
+        let peak = renderer.feedback.draws.capacities().0;
+        let strokes = renderer
+            .curve_strokes(&t, pane, 160.0, 1.0)
+            .0
+            .vertices
+            .capacity();
+        assert!(peak > 40_000);
+        t.clear_selection();
+        out.clear();
+        renderer.paint_curve_editor(&t, pane, 160.0, 1.0, &mut out);
+        assert!(renderer.feedback.draws.capacities().0 < peak / 2);
+        assert!(t.time_axis_mut().zoom_at(300.0, 100.0));
+        out.clear();
+        renderer.paint_curve_editor(&t, pane, 160.0, 1.0, &mut out);
+        assert!(renderer.curve_layer.draws.capacities().0 < 4096);
+        assert!(
+            renderer
+                .curve_strokes(&t, pane, 160.0, 1.0)
+                .0
+                .vertices
+                .capacity()
+                < strokes / 4
+        );
+    }
 }

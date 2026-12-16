@@ -14,6 +14,9 @@ use fret_timeline::{
     TrackId, ValueAxisTransform, ValueSnapMode,
 };
 
+#[path = "interaction/precision.rs"]
+mod precision;
+
 const PANE: Rect = Rect::new(0.0, 0.0, 800.0, 120.0);
 const CURVES: Rect = Rect::new(0.0, 120.0, 800.0, 160.0);
 const NUMERIC: TrackId = TrackId(1);

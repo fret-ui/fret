@@ -14,6 +14,9 @@ use fret_graph::{
 };
 use fret_render::Rect;
 
+#[path = "precision.rs"]
+mod precision;
+
 const A: GraphNodeId = GraphNodeId(1);
 const B: GraphNodeId = GraphNodeId(2);
 const C: GraphNodeId = GraphNodeId(3);

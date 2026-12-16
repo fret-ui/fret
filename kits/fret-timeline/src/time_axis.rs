@@ -81,16 +81,52 @@ pub enum TimeSnapMode {
     Seconds(f64),
 }
 
+/// Magnetic targets in logical screen pixels. An empty set leaves time continuous.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct TimelineSnapTargets {
+    pub grid: TimeSnapMode,
+    pub markers: bool,
+    pub playhead: bool,
+    pub neighboring_keys: bool,
+    pub tolerance_px: f64,
+}
+
+impl Default for TimelineSnapTargets {
+    fn default() -> Self {
+        Self {
+            grid: TimeSnapMode::None,
+            markers: false,
+            playhead: false,
+            neighboring_keys: false,
+            tolerance_px: 6.0,
+        }
+    }
+}
+
 impl TimeSnapMode {
+    pub(crate) fn enabled(self) -> bool {
+        match self {
+            Self::None | Self::SubFrame(0) => false,
+            Self::Seconds(step) => step.is_finite() && step > 0.0,
+            _ => true,
+        }
+    }
+
     /// Zero subdivisions and invalid intervals leave the supplied time unchanged.
     pub fn snap(self, time_secs: f64, rate: FrameRate) -> f64 {
-        let step = match self {
+        let frequency = match self {
             Self::None | Self::SubFrame(0) => return time_secs,
-            Self::WholeFrames => rate.fps().recip(),
-            Self::SubFrame(parts) => rate.fps().recip() / f64::from(parts),
-            Self::Seconds(step) => step,
+            Self::WholeFrames => rate.fps(),
+            Self::SubFrame(parts) => rate.fps() * f64::from(parts),
+            Self::Seconds(step) => return snap_interval(time_secs, step),
         };
-        snap_interval(time_secs, step)
+        let snapped = (time_secs * frequency).round() / frequency;
+        if snapped.is_finite() {
+            snapped + 0.0
+        } else {
+            time_secs
+        }
     }
 }
 

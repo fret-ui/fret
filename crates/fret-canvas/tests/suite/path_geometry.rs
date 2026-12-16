@@ -382,3 +382,36 @@ fn visible_rect_rounds_the_finite_axis_even_when_the_other_overflows() {
         );
     }
 }
+
+#[test]
+fn selection_preserves_subpixel_chords_at_large_origins() {
+    for sign in [-1.0_f64, 1.0] {
+        let base = sign * 16_777_216.0;
+        let point = |dx, dy| [base + sign * dx, dy];
+        let cubic = [
+            point(0.0, 0.0),
+            point(0.0, 4.0),
+            point(2.0, 4.0),
+            point(2.0, 0.0),
+        ]
+        .map(|p| p.map(|v| v as f32));
+        let rect = SelectionRect::from_corners_f64(
+            point(0.9, 2.99),
+            point(1.1, 3.01),
+            SelectionMatch::Intersects,
+        )
+        .unwrap();
+        let lasso = SelectionLasso::new_f64(
+            [
+                point(0.9, 2.99),
+                point(1.1, 2.99),
+                point(1.1, 3.01),
+                point(0.9, 3.01),
+            ],
+            SelectionMatch::Contains,
+        )
+        .unwrap();
+        assert!(rect.matches_cubic(cubic, 0.05));
+        assert!(lasso.intersects_clipped_cubic(cubic, 0.05, &rect));
+    }
+}

@@ -180,6 +180,7 @@ impl CanvasTriangle {
 #[derive(Debug, Default)]
 pub struct Painter2D {
     commands: Vec<CanvasCmd>,
+    round_join: Option<Icon>,
     recycled_polylines: Vec<Vec<Point>>,
     stroke: Mutex<StrokeScratch>,
 }
@@ -399,6 +400,85 @@ impl Painter2D {
         }
     }
 
+    /// Streams a changing centerline as butt-capped chords with round joins. All joins
+    /// share a single immutable mask, independent of the coordinates and stroke width.
+    /// Chords and joins composite in order. Use [`Self::emit_path`] for single coverage.
+    pub fn emit_dynamic_path(
+        &mut self,
+        path: &VectorPath,
+        stroke: Stroke,
+        tolerance: f32,
+        out: &mut DrawList,
+    ) {
+        if !stroke.visible() {
+            return;
+        }
+        let mut previous = None;
+        path.flatten(tolerance, |edge| {
+            let [start, end] = edge.points;
+            let Some(segment) = Segment::new(start, end, stroke) else {
+                return;
+            };
+            if previous == Some((edge.subpath_index, start)) {
+                let join = self.round_join.get_or_insert_with(|| {
+                    Icon::new_with_mask_identity(
+                        [IconPath::new(
+                            "M1 0 A1 1 0 1 1 1 2 A1 1 0 1 1 1 0 Z",
+                            IconStyle::Fill,
+                        )],
+                        Rect::new(0.0, 0.0, 2.0, 2.0),
+                        None,
+                    )
+                });
+                if let Some(bounds) = circle_bounds(start, stroke.width * 0.5) {
+                    out.push_icon(join, bounds, stroke.color);
+                }
+            }
+            segment.emit(out);
+            previous = Some((edge.subpath_index, end));
+        });
+    }
+
+    /// Immediately emits a borrowed centerline using the recorder's stroke scratch.
+    /// The caller can retain the resulting draw list across frames and reuse the
+    /// same path builder for the next stroke. Recorded commands are untouched.
+    pub fn emit_path(
+        &mut self,
+        path: &VectorPath,
+        stroke: Stroke,
+        tolerance: f32,
+        out: &mut DrawList,
+    ) {
+        if !stroke.visible() {
+            return;
+        }
+        let scratch = self
+            .stroke
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        stroke_path(
+            path,
+            tolerance,
+            stroke,
+            &mut scratch.points,
+            &mut scratch.polyline,
+            &mut |shape| match shape {
+                Shape::Line(segment) => segment.emit(out),
+                Shape::JoinedStroke {
+                    points,
+                    stroke,
+                    closed,
+                    union,
+                } => {
+                    if let Some(icon) = joined_mask(union, points, stroke, closed, None) {
+                        out.push_icon(&icon, icon.view_box(), stroke.color);
+                    }
+                }
+                Shape::Polygon(..) | Shape::Circle(..) => unreachable!("centerline stroke"),
+            },
+        );
+    }
+
     /// Emits stock SDF quads, polygon clips, and single-coverage path masks. Wrap the call in a
     /// pane clip if the strokes must stay within the viewport.
     /// Repeated calls at the same tolerance reuse path mask identities until [`Self::clear`].
@@ -443,16 +523,7 @@ impl Painter2D {
                 union,
             } => {
                 paths.emit(&mut next, out, stroke.color, |previous| {
-                    let mask =
-                        if let Some(triangles) = union.joined_triangles(points, stroke, closed) {
-                            path_mask(
-                                triangles.iter().map(|triangle| triangle.as_slice()),
-                                previous,
-                            )
-                        } else {
-                            union.fallback_mask(points, closed, previous)
-                        };
-                    mask.map(PathGeometry::Mask)
+                    joined_mask(union, points, stroke, closed, previous).map(PathGeometry::Mask)
                 });
             }
             Shape::Circle(center, radius, color, stroke) => {
@@ -831,6 +902,23 @@ fn polyline(
             }
             _ => (),
         }
+    }
+}
+
+fn joined_mask(
+    union: &mut StrokeUnion,
+    points: &[Point],
+    stroke: Stroke,
+    closed: bool,
+    previous: Option<IconMaskIdentity>,
+) -> Option<Icon> {
+    if let Some(triangles) = union.joined_triangles(points, stroke, closed) {
+        path_mask(
+            triangles.iter().map(|triangle| triangle.as_slice()),
+            previous,
+        )
+    } else {
+        union.fallback_mask(points, closed, previous)
     }
 }
 

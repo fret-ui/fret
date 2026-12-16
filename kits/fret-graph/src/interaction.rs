@@ -22,8 +22,8 @@ use crate::{
     PortRef, PortSpec, ResizeGrip, ResizeHandle, ResizeTarget, SnapConfig, WireGeometry,
     bridge::{auto_pan_velocity, screen_distance},
     geometry::{
-        PaneGeometry, PaneRect, PaneWire, group_rect, node_rect, node_visible, port_anchor,
-        screen_rect, screen_to_world, world_to_screen,
+        FLATNESS_PX, PaneGeometry, group_rect, node_rect, node_visible, port_anchor,
+        screen_to_world, world_to_screen,
     },
     model::{finite, padded, valid_node_bounds},
     placement::ResizeBaseline,
@@ -174,8 +174,10 @@ pub struct ConnectionPreview {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SelectionOverlay<'a> {
-    Marquee(Rect),
-    Lasso(&'a [GraphPoint]),
+    /// Inclusive world-space corners.
+    Marquee([[f64; 2]; 2]),
+    /// World-space vertices, closed by the painter.
+    Lasso(&'a [[f64; 2]]),
 }
 
 #[derive(Debug)]
@@ -264,11 +266,23 @@ impl CollectionTopology<GraphSelectId> for GraphSnapshot {
 struct AreaDrag {
     tool: SelectionTool,
     toggle: bool,
-    points: SmallVec<[GraphPoint; 8]>,
+    points: SmallVec<[[f64; 2]; 8]>,
+    // Include every auto-pan step, even after reversing direction.
+    visited: [[f64; 2]; 2],
 }
 
 impl AreaDrag {
-    fn update(&mut self, point: GraphPoint) {
+    fn update(&mut self, view: &ViewPanner, position: GraphPoint) {
+        let [min, max] = view.visible_data_bounds();
+        let [lower, upper] = &mut self.visited;
+        let mut point = view.screen_to_data(position.map(f64::from));
+        for axis in 0..2 {
+            lower[axis] = lower[axis].min(min[axis]);
+            upper[axis] = upper[axis].max(max[axis]);
+            if self.tool == SelectionTool::Marquee {
+                point[axis] = point[axis].clamp(lower[axis], upper[axis]);
+            }
+        }
         if self.points.last() == Some(&point) {
             return;
         }
@@ -284,12 +298,10 @@ impl AreaDrag {
             return None;
         };
         Some(match self.tool {
-            SelectionTool::Marquee => SelectionOverlay::Marquee(Rect::new(
-                start[0].min(next[0]),
-                start[1].min(next[1]),
-                (start[0] - next[0]).abs(),
-                (start[1] - next[1]).abs(),
-            )),
+            SelectionTool::Marquee => SelectionOverlay::Marquee([
+                std::array::from_fn(|i| start[i].min(next[i])),
+                std::array::from_fn(|i| start[i].max(next[i])),
+            ]),
             SelectionTool::Lasso => SelectionOverlay::Lasso(&self.points),
             SelectionTool::Knife => return None,
         })
@@ -298,12 +310,12 @@ impl AreaDrag {
 
 #[derive(Debug)]
 enum AreaShape {
-    Rect(SelectionRect, SelectionMatch),
-    Lasso(SelectionLasso),
+    Rect(SelectionRect),
+    Lasso(SelectionLasso, SelectionRect),
 }
 
 impl AreaShape {
-    fn new(view: &ViewPanner, area: &AreaDrag, policy: MarqueeMatch) -> Option<Self> {
+    fn new(area: &AreaDrag, policy: MarqueeMatch) -> Option<Self> {
         let mode = match policy {
             MarqueeMatch::Contains => SelectionMatch::Contains,
             MarqueeMatch::Directional if area.points.last()?[0] >= area.points.first()?[0] => {
@@ -311,42 +323,44 @@ impl AreaShape {
             }
             _ => SelectionMatch::Intersects,
         };
-        match area.overlay()? {
-            SelectionOverlay::Marquee(rect) => SelectionRect::new(screen_rect(view, rect), mode)
-                .map(|selection| Self::Rect(selection, mode)),
-            SelectionOverlay::Lasso(points) => SelectionLasso::new(
-                points.iter().map(|&point| world_to_screen(view, point)),
-                SelectionMatch::Contains,
-            )
-            .map(Self::Lasso),
+        match area.tool {
+            SelectionTool::Marquee => {
+                SelectionRect::from_corners_f64(*area.points.first()?, *area.points.get(1)?, mode)
+                    .map(Self::Rect)
+            }
+            SelectionTool::Lasso => {
+                let [min, max] = area.visited;
+                let clip = SelectionRect::from_corners_f64(min, max, SelectionMatch::Intersects)?;
+                SelectionLasso::new_f64(area.points.iter().copied(), SelectionMatch::Contains)
+                    .map(|shape| Self::Lasso(shape, clip))
+            }
+            SelectionTool::Knife => None,
         }
     }
 
-    fn matches(&self, rect: &PaneRect) -> bool {
+    fn bounds(&self) -> Option<[[f64; 2]; 2]> {
         match self {
-            Self::Rect(selection, SelectionMatch::Contains) => selection.matches_rect(rect.bounds),
-            Self::Rect(selection, SelectionMatch::Intersects) => {
-                selection.matches_rect(rect.clipped)
-            }
-            Self::Lasso(selection) => selection.matches_rect(rect.clipped),
+            Self::Rect(selection) => Some(selection.bounds()),
+            Self::Lasso(selection, clip) => selection.clipped_bounds(clip),
         }
     }
 
-    fn matches_wire(&self, wire: PaneWire) -> bool {
+    fn matches(&self, [min, max]: [[f64; 2]; 2]) -> bool {
+        let Some(rect) = SelectionRect::from_corners_f64(min, max, SelectionMatch::Intersects)
+        else {
+            return false;
+        };
         match self {
-            Self::Rect(selection, SelectionMatch::Contains) => {
-                let inside = |[x, y]: GraphPoint| selection.matches_rect(Rect::new(x, y, 0.0, 0.0));
-                // The segment visitor clips to the pane and may yield no segments at all.
-                inside(wire.cubic[0])
-                    && inside(wire.cubic[3])
-                    && wire.visible()
-                    && !wire.intersects(|segment| !segment.into_iter().all(inside))
-            }
-            Self::Rect(selection, SelectionMatch::Intersects) => {
-                wire.intersects(|segment| selection.intersects_polyline(&segment, false))
-            }
-            Self::Lasso(selection) => {
-                wire.intersects(|segment| selection.intersects_polyline(&segment, false))
+            Self::Rect(selection) => selection.matches_bounds(&rect),
+            Self::Lasso(selection, visited) => selection.matches_clipped_rect(&rect, visited),
+        }
+    }
+
+    fn matches_wire(&self, wire: &WireGeometry, tolerance: f32) -> bool {
+        match self {
+            Self::Rect(selection) => selection.matches_cubic(wire.cubic, tolerance),
+            Self::Lasso(selection, visited) => {
+                selection.intersects_clipped_cubic(wire.cubic, tolerance, visited)
             }
         }
     }
@@ -430,6 +444,7 @@ struct MoveDrag {
 struct ResizeDrag {
     origin: [f64; 2],
     handle: ResizeHandle,
+    guides: crate::placement::Guides,
     edit: EditSession<ResizeBaseline, Rect>,
 }
 
@@ -629,6 +644,10 @@ impl GraphController {
             })
     }
 
+    pub(crate) fn snap_grid(&self) -> Option<fret_canvas::SnapGrid> {
+        self.config.snap.grid()
+    }
+
     pub fn set_snap_config(&mut self, snap: SnapConfig) -> bool {
         if !snap.valid() || self.config.snap == snap {
             return false;
@@ -640,6 +659,7 @@ impl GraphController {
     pub fn alignment_guides(&self) -> &[AlignmentGuide] {
         match self.drag.as_ref().map(|drag| &drag.action) {
             Some(DragAction::Move(movement)) => &movement.guides,
+            Some(DragAction::Resize(resize)) => &resize.guides,
             _ => &[],
         }
     }
@@ -1024,6 +1044,7 @@ impl GraphController {
                 DragAction::Resize(Box::new(ResizeDrag {
                     origin: self.view.screen_to_data(position.map(f64::from)),
                     handle,
+                    guides: SmallVec::new(),
                     edit,
                 }))
             }
@@ -1042,7 +1063,8 @@ impl GraphController {
             GraphHit::Canvas => DragAction::Area(AreaDrag {
                 tool,
                 toggle,
-                points: smallvec![screen_to_world(&self.view, position)],
+                points: smallvec![self.view.screen_to_data(position.map(f64::from))],
+                visited: self.view.visible_data_bounds(),
             }),
             hit => {
                 let Some(key) = hit.selection() else {
@@ -1173,7 +1195,7 @@ impl GraphController {
         }
         match &mut drag.action {
             DragAction::Press { .. } => {}
-            DragAction::Area(area) => area.update(screen_to_world(&self.view, position)),
+            DragAction::Area(area) => area.update(&self.view, position),
             DragAction::Knife(points) => {
                 if points.last() != Some(&position) {
                     points.push(position);
@@ -1189,10 +1211,13 @@ impl GraphController {
                     ..
                 } = &movement.edit
                 {
-                    let (delta, guides) =
-                        self.config
-                            .snap
-                            .apply(&self.snapshot, baseline, raw, self.view.zoom());
+                    let (delta, guides) = self.config.snap.apply(
+                        &self.geometry.anchors,
+                        &self.snapshot,
+                        baseline,
+                        raw,
+                        self.view.zoom(),
+                    );
                     if baseline.can_project(&self.snapshot, delta) {
                         movement.guides = guides;
                         if *draft != delta {
@@ -1486,6 +1511,7 @@ impl GraphController {
                     && let Some(baseline) = resize.edit.cancel(id)
                 {
                     self.project_resize(&baseline, baseline.before);
+                    self.geometry.finish_preview(false);
                     sink.apply(GraphTransaction {
                         id,
                         phase: EditPhase::Cancel,
@@ -1557,6 +1583,7 @@ impl GraphController {
     }
 
     fn project_move(&mut self, baseline: &MoveBaseline, delta: GraphPoint) {
+        self.geometry.begin_preview();
         baseline.project(&mut self.snapshot, delta);
         self.geometry.refresh_nodes(
             &self.snapshot,
@@ -1593,7 +1620,24 @@ impl GraphController {
         let result = sink.apply(transaction);
         if result.is_err() || phase == EditPhase::Cancel {
             self.project_move(&baseline, [0.0; 2]);
+        } else {
+            for entry in baseline.nodes.iter() {
+                if let Some(node) = self
+                    .snapshot
+                    .node(entry.node)
+                    .filter(|node| node_visible(&self.snapshot, node))
+                {
+                    let after = node_rect(node);
+                    let before =
+                        Rect::new(entry.before[0], entry.before[1], after.width, after.height);
+                    self.geometry
+                        .anchors
+                        .update(entry.node, Some(before), after);
+                }
+            }
         }
+        self.geometry
+            .finish_preview(result.is_ok() && phase == EditPhase::Commit);
         result.map(|_| ())
     }
 
@@ -1606,6 +1650,7 @@ impl GraphController {
             && let Some(baseline) = edit.cancel(id)
         {
             self.project_move(&baseline, [0.0; 2]);
+            self.geometry.finish_preview(false);
             sink.apply(baseline.sample(id, EditPhase::Cancel, [0.0; 2]))?;
         }
         Ok(())
@@ -1656,32 +1701,30 @@ impl GraphController {
     }
 
     fn finish_area(&mut self, seat: SeatId, area: &AreaDrag) {
-        let shape = AreaShape::new(&self.view, area, self.marquee_match);
-        let pane = PaneGeometry {
-            view: &self.view,
-            geometry: &self.geometry,
-            viewport: self.viewport,
-            tier: self.lod(),
-            port_details_visible: self.detail_opacity() > 0.0,
-            port_radius: self.config.port_radius,
-        };
+        let shape = AreaShape::new(area, self.marquee_match);
         let snapshot = &self.snapshot;
-        let keys = shape.iter().flat_map(|shape| {
-            pane.nodes(snapshot, pane.viewport)
-                .filter(|(_, rect)| shape.matches(rect))
-                .map(|(node, _)| GraphSelectId::Node(node.id))
-                .chain(
-                    pane.wires(snapshot, pane.viewport, 0.0)
-                        .filter(|(_, wire)| shape.matches_wire(pane.wire(wire.cubic)))
-                        .map(|(edge, _)| GraphSelectId::Edge(edge.id)),
-                )
-                .chain(
-                    pane.groups(snapshot, pane.viewport)
-                        .filter(|(_, rect)| shape.matches(rect))
-                        .map(|(group, _)| GraphSelectId::Group(group.id)),
-                )
-        });
-        self.selection.area(seat, snapshot, keys, area.toggle);
+        let geometry = &self.geometry;
+        let tolerance = (f64::from(FLATNESS_PX) / self.view.zoom()) as f32;
+        let mut keys = SmallVec::<[_; 16]>::new();
+        if let Some(shape) = shape
+            && let Some(bounds) = shape.bounds()
+        {
+            for (key, item) in geometry.area_candidates(bounds) {
+                let matched = match key {
+                    GraphSelectId::Node(_) | GraphSelectId::Group(_) => shape.matches(item),
+                    GraphSelectId::Edge(id) => geometry
+                        .wire(id)
+                        .is_some_and(|wire| shape.matches_wire(wire, tolerance)),
+                };
+                if matched {
+                    keys.push(key);
+                }
+            }
+        }
+        // Spatial order is independent of presentation order.
+        keys.sort_unstable();
+        self.selection
+            .area(seat, snapshot, keys.into_iter(), area.toggle);
     }
 
     fn update_resize<S: TransactionSink<GraphTransaction> + ?Sized>(
@@ -1698,8 +1741,14 @@ impl GraphController {
             draft,
             ..
         } = &resize.edit
-            && let Some(after) = baseline.resized(resize.handle, shift)
-            && *draft != after
+            && let Some((after, guides)) = baseline.resized(
+                resize.handle,
+                shift,
+                self.config.snap,
+                self.view.zoom(),
+                &self.geometry.anchors,
+                &self.snapshot,
+            )
             && match baseline.target {
                 ResizeTarget::Node(node) => self
                     .snapshot
@@ -1708,6 +1757,10 @@ impl GraphController {
                 ResizeTarget::Group(_) => true,
             }
         {
+            resize.guides = guides;
+            if *draft == after {
+                return Ok(());
+            }
             let id = *tx;
             sink.apply(GraphTransaction {
                 id,
@@ -1721,6 +1774,7 @@ impl GraphController {
     }
 
     fn project_resize(&mut self, baseline: &ResizeBaseline, rect: Rect) {
+        self.geometry.begin_preview();
         match baseline.target {
             ResizeTarget::Node(id) => {
                 if let Some(node) = self.snapshot.node_mut(id) {
@@ -1761,7 +1815,13 @@ impl GraphController {
         });
         if result.is_err() {
             self.project_resize(&baseline, baseline.before);
+        } else if let ResizeTarget::Node(node) = baseline.target {
+            self.geometry
+                .anchors
+                .update(node, Some(baseline.before), after);
         }
+        self.geometry
+            .finish_preview(result.is_ok() && phase == EditPhase::Commit);
         result.map(|_| ())
     }
 
@@ -1944,4 +2004,20 @@ fn submit_edit<S: TransactionSink<GraphTransaction> + ?Sized>(
 
 fn exceeds_slop(start: GraphPoint, end: GraphPoint, slop: f32) -> bool {
     screen_distance(start, end) > slop
+}
+
+#[cfg(test)]
+mod area_tests {
+    use super::*;
+    #[test]
+    fn far_capture_does_not_expand_the_spatial_query() {
+        let area = AreaDrag {
+            tool: SelectionTool::Lasso,
+            toggle: false,
+            points: smallvec![[0.25, 0.25], [1e12, 0.25], [1e12, 1e12], [0.25, 1e12]],
+            visited: [[-10.0, -10.0], [100.5, 90.5]],
+        };
+        let shape = AreaShape::new(&area, MarqueeMatch::Intersects).unwrap();
+        assert_eq!(shape.bounds(), Some([[0.25, 0.25], [100.5, 90.5]]));
+    }
 }

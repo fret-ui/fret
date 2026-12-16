@@ -302,3 +302,53 @@ fn axis_ticks_stay_strictly_ordered_near_domain_and_screen_precision_limits() {
         }
     }
 }
+
+#[test]
+fn b05_snap_grid_display_stride_never_moves_the_origin() {
+    let grid = fret_canvas::SnapGrid::new(16.0).unwrap();
+    let mut view = ViewPanner::new(Rect::new(7.0, 11.0, 1600.0, 900.0), 0.1, 16.0).unwrap();
+    for zoom in [0.1, 1.0, 4.0, 16.0] {
+        assert!(view.set_view([-15.25, 23.5], zoom));
+        let lines: Vec<_> = view.grid_lines_for(Some(grid)).collect();
+        assert!(lines.iter().any(|line| line.major));
+        assert!(lines.iter().any(|line| !line.major));
+        for line in lines {
+            assert_eq!(line.data % 16.0, 0.0);
+            assert_eq!(grid.snap(line.data), line.data);
+            let axis = usize::from(line.axis == GridAxis::Y);
+            assert_eq!(view.data_to_screen([line.data; 2])[axis], line.screen);
+        }
+    }
+}
+
+#[test]
+fn fixed_grid_spans_subnormal_to_maximum_steps() {
+    let mut view = ViewPanner::new(Rect::new(0.0, 0.0, 400.0, 300.0), 0.1, 10.0).unwrap();
+    assert!(view.set_view([0.0; 2], 1.0));
+    for step in [
+        f64::from_bits(1),
+        1e-310,
+        f64::MIN_POSITIVE,
+        1e307,
+        f64::MAX,
+    ] {
+        let lines: Vec<_> = view
+            .grid_lines_for(fret_canvas::SnapGrid::new(step))
+            .collect();
+        assert!(
+            lines
+                .iter()
+                .all(|l| l.data.is_finite() && l.screen.is_finite())
+        );
+        for axis in [GridAxis::X, GridAxis::Y] {
+            assert!(lines.iter().any(|l| l.axis == axis && l.data == 0.0));
+            if step < 1.0 {
+                assert!(
+                    lines
+                        .iter()
+                        .any(|l| l.axis == axis && (12.0..24.0).contains(&l.data))
+                );
+            }
+        }
+    }
+}

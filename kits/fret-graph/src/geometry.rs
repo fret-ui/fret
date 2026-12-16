@@ -85,13 +85,127 @@ impl GraphHit {
     }
 }
 
+type WorldBounds = [[f64; 2]; 2];
+
+fn world_bounds(rect: Rect) -> WorldBounds {
+    let [x, y, w, h] = [rect.x, rect.y, rect.width, rect.height].map(f64::from);
+    [[x, y], [x + w, y + h]]
+}
+
+fn group_bounds(group: &GraphGroup) -> WorldBounds {
+    let padding = f64::from(group.padding);
+    let [min, max] = world_bounds(group.rect);
+    let min = min.map(|v| v - padding);
+    let mut max = max.map(|v| v + padding);
+    if group.collapsed {
+        max[1] = max[1].min(min[1] + f64::from(HEADER_HEIGHT));
+    }
+    [min, max]
+}
+
+// The viewport index accepts f32 rectangles. Area gestures need inclusive f64
+// bounds, including subpixel endpoints beyond the current viewport. Pack a binary
+// bounding volume hierarchy once per snapshot, with one leaf per visible item.
+// Preview and rollback refit just the changed leaf and its ancestors in place.
+#[derive(Debug, Default)]
+struct AreaIndex {
+    keys: Vec<GraphSelectId>,
+    slots: FxHashMap<GraphSelectId, usize>,
+    bounds: Vec<WorldBounds>,
+}
+
+impl AreaIndex {
+    fn record(&mut self, key: GraphSelectId, bounds: WorldBounds) {
+        if self.slots.is_empty() {
+            self.keys.push(key);
+            self.bounds.push(bounds);
+            return;
+        }
+        let Some(&slot) = self.slots.get(&key) else {
+            return;
+        };
+        self.bounds[slot] = bounds;
+        let mut parent = slot / 2;
+        while parent > 0 {
+            if !self.refit(parent) {
+                break;
+            }
+            parent /= 2;
+        }
+    }
+
+    fn build(&mut self) {
+        fn partition(items: &mut [(GraphSelectId, WorldBounds)], axis: usize) {
+            if items.len() < 2 {
+                return;
+            }
+            let mid = items.len() / 2;
+            let center = |[min, max]: WorldBounds| min[axis].midpoint(max[axis]);
+            items.select_nth_unstable_by(mid, |a, b| center(a.1).total_cmp(&center(b.1)));
+            let (left, right) = items.split_at_mut(mid);
+            partition(left, 1 - axis);
+            partition(right, 1 - axis);
+        }
+        let count = self.keys.len();
+        let mut items: Vec<_> = self.keys.drain(..).zip(self.bounds.drain(..)).collect();
+        partition(&mut items, 0);
+        self.bounds.resize(count, [[0.0; 2]; 2]);
+        self.bounds.reserve(count);
+        self.slots.reserve(count);
+        for (key, bounds) in items {
+            self.slots.insert(key, self.bounds.len());
+            self.keys.push(key);
+            self.bounds.push(bounds);
+        }
+        for parent in (1..count).rev() {
+            self.refit(parent);
+        }
+    }
+
+    fn refit(&mut self, parent: usize) -> bool {
+        let [a, b] = self.bounds[parent * 2];
+        let [c, d] = self.bounds[parent * 2 + 1];
+        let combined = [
+            std::array::from_fn(|i| a[i].min(c[i])),
+            std::array::from_fn(|i| b[i].max(d[i])),
+        ];
+        std::mem::replace(&mut self.bounds[parent], combined) != combined
+    }
+
+    fn query(
+        &self,
+        [min, max]: WorldBounds,
+    ) -> impl Iterator<Item = (GraphSelectId, WorldBounds)> + '_ {
+        let mut pending = SmallVec::<[usize; 32]>::new();
+        if !self.keys.is_empty() {
+            pending.push(1);
+        }
+        std::iter::from_fn(move || {
+            while let Some(slot) = pending.pop() {
+                let [lo, hi] = self.bounds[slot];
+                if (0..2).any(|i| lo[i] > max[i] || hi[i] < min[i]) {
+                    continue;
+                }
+                if slot >= self.keys.len() {
+                    return Some((self.keys[slot - self.keys.len()], [lo, hi]));
+                }
+                pending.push(slot * 2 + 1);
+                pending.push(slot * 2);
+            }
+            None
+        })
+    }
+}
+
 /// Caches world-space cubics and spatial candidates for the displayed snapshot.
 #[derive(Debug, Default)]
 pub struct GraphGeometry {
+    pub(crate) anchors: crate::placement::AnchorIndex,
     wires: BTreeMap<EdgeId, WireGeometry>,
     incident: FxHashMap<GraphNodeId, SmallVec<[EdgeId; 4]>>,
     directions: FxHashMap<(GraphNodeId, GraphNodeId), usize>,
     dirty: FxHashSet<EdgeId>,
+    areas: AreaIndex,
     node_index: SpatialLayer<GraphNodeId>,
     group_index: SpatialLayer<GroupId>,
     port_index: SpatialLayer<(GraphNodeId, usize)>,
@@ -104,6 +218,9 @@ impl GraphGeometry {
         let mut geometry = Self::default();
         for node in snapshot.nodes() {
             geometry.index_node(snapshot, node);
+            if node_visible(snapshot, node) {
+                geometry.anchors.update(node.id, None, node_rect(node));
+            }
         }
         for group in snapshot.groups() {
             geometry.refresh_group(group);
@@ -130,7 +247,15 @@ impl GraphGeometry {
         for edge in snapshot.edges() {
             geometry.refresh_wire(snapshot, edge);
         }
+        geometry.areas.build();
         geometry
+    }
+
+    pub(crate) fn area_candidates(
+        &self,
+        bounds: WorldBounds,
+    ) -> impl Iterator<Item = (GraphSelectId, WorldBounds)> + '_ {
+        self.areas.query(bounds)
     }
 
     pub fn wire(&self, id: EdgeId) -> Option<&WireGeometry> {
@@ -154,6 +279,20 @@ impl GraphGeometry {
             .chain(self.wires.values().map(|wire| wire.bounds));
         let first = rects.next()?;
         rects.try_fold(first, Rect::bounding_union)
+    }
+
+    pub(crate) fn begin_preview(&mut self) {
+        self.node_index.begin_preview();
+        self.port_index.begin_preview();
+        self.group_index.begin_preview();
+        self.wire_index.begin_preview();
+    }
+
+    pub(crate) fn finish_preview(&mut self, commit: bool) {
+        self.node_index.finish_preview(commit);
+        self.port_index.finish_preview(commit);
+        self.group_index.finish_preview(commit);
+        self.wire_index.finish_preview(commit);
     }
 
     pub(crate) fn refresh_nodes(
@@ -182,6 +321,8 @@ impl GraphGeometry {
     }
 
     pub(crate) fn refresh_group(&mut self, group: &GraphGroup) {
+        self.areas
+            .record(GraphSelectId::Group(group.id), group_bounds(group));
         self.group_index
             .upsert(group.id, canvas_rect(group_rect(group)));
     }
@@ -190,6 +331,8 @@ impl GraphGeometry {
         if !node_visible(snapshot, node) {
             return;
         }
+        self.areas
+            .record(GraphSelectId::Node(node.id), world_bounds(node_rect(node)));
         self.node_index
             .upsert(node.id, canvas_rect(node_rect(node)));
         if !node.collapsed {
@@ -204,6 +347,7 @@ impl GraphGeometry {
     fn refresh_wire(&mut self, snapshot: &GraphSnapshot, edge: &GraphEdge) {
         if let Some(wire) = self.connection(snapshot, edge.from(), edge.to(), None) {
             let [min, max] = cubic_bounds(wire.cubic).map(|point| point.map(f64::from));
+            self.areas.record(GraphSelectId::Edge(edge.id), [min, max]);
             self.wire_index.upsert(edge.id, canvas_bounds(min, max));
             self.wires.insert(edge.id, wire);
         } else {
@@ -678,4 +822,31 @@ fn loop_between(start: PortAnchor, end: PortAnchor, rect: Rect) -> [GraphPoint; 
         std::mem::swap(&mut first, &mut second);
     }
     [start.point, first, second, end.point]
+}
+
+#[cfg(test)]
+mod area_tests {
+    use super::*;
+
+    #[test]
+    fn exact_area_index_refits_after_move_and_rollback() {
+        let mut areas = AreaIndex::default();
+        let key = |i| GraphSelectId::Node(GraphNodeId(i));
+        let bounds = |i: u64| {
+            let x = 16_777_216.0 + i as f64 * 2.0;
+            [[x, 0.0], [x + 1.0, 1.0]]
+        };
+        for i in 0..257 {
+            areas.record(key(i), bounds(i));
+        }
+        areas.build();
+        let query = [[16_777_217.0, 0.0], [16_777_217.5, 1.0]];
+        assert_eq!(areas.query(query).next(), Some((key(0), bounds(0))));
+        areas.record(key(0), bounds(300));
+        assert_eq!(areas.query(query).count(), 0);
+        assert_eq!(areas.query(bounds(300)).next(), Some((key(0), bounds(300))));
+        areas.record(key(0), bounds(0));
+        assert_eq!(areas.query(query).count(), 1);
+        assert_eq!(areas.query(bounds(300)).count(), 0);
+    }
 }

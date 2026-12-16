@@ -412,6 +412,34 @@ pub struct GridLine {
     pub major: bool,
 }
 
+/// Origin-aligned data grid. Only the display stride changes with zoom.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SnapGrid {
+    step: f64,
+}
+
+impl SnapGrid {
+    /// Creates a grid with a positive finite interval in data coordinates.
+    pub fn new(step: f64) -> Option<Self> {
+        (step.is_finite() && step > 0.0).then_some(Self { step })
+    }
+
+    /// Returns the fixed snapping interval.
+    pub fn step(self) -> f64 {
+        self.step
+    }
+
+    /// Rounds one coordinate to the nearest grid line, including undisplayed lines.
+    pub fn snap(self, value: f64) -> f64 {
+        let snapped = (value / self.step).round() * self.step;
+        if snapped.is_finite() {
+            normalize_zero(snapped)
+        } else {
+            value
+        }
+    }
+}
+
 /// Visible grid and its spacing at the current zoom.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ViewGrid {
@@ -524,6 +552,12 @@ impl ViewPanner {
         std::array::from_fn(|axis| {
             (point[axis] - self.center[axis]) * self.zoom + pane_center[axis]
         })
+    }
+
+    /// Inclusive pane corners in data coordinates, before any paint rounding.
+    pub fn visible_data_bounds(&self) -> [[f64; 2]; 2] {
+        let (start, end) = rect_edges(self.pane);
+        [start, end].map(|point| self.screen_to_data(point))
     }
 
     /// The pane in data coordinates, rounded outward to `Rect` precision for culling.
@@ -779,6 +813,32 @@ impl ViewPanner {
     /// Iterates the same visible grid as [`Self::grid`] without allocating or formatting labels.
     pub fn grid_lines(&self) -> impl Iterator<Item = GridLine> + '_ {
         self.grid_lines_at(self.minor_step())
+    }
+
+    /// Downsamples a fixed snap grid in powers of two, or uses the adaptive grid when absent.
+    pub fn grid_lines_for(&self, grid: Option<SnapGrid>) -> impl Iterator<Item = GridLine> + '_ {
+        let step = grid.map_or_else(
+            || self.minor_step(),
+            |SnapGrid { step }| {
+                // Preserve the base interval while adjacent lines remain distinguishable.
+                let span = f64::from(self.pane.width.max(self.pane.height));
+                let spacing = 12.0_f64.max(span / (MAX_GRID_LINES / 2 - 1) as f64) / self.zoom;
+                // Scale in bounded powers of two, even across the full subnormal range.
+                let mut displayed = step;
+                while displayed < spacing {
+                    let exponent = (spacing.log2() - displayed.log2())
+                        .ceil()
+                        .clamp(1.0, 1023.0);
+                    let next = displayed * exponent.exp2();
+                    if !next.is_finite() {
+                        break;
+                    }
+                    displayed = next;
+                }
+                displayed
+            },
+        );
+        self.grid_lines_at(step)
     }
 
     fn grid_lines_at(&self, minor_step: f64) -> impl Iterator<Item = GridLine> + '_ {

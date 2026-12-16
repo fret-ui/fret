@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 
 use fret_canvas::{
     CanvasCmd, GridAxis, Painter2D, PathBuilder, SdfCurveInstance, Stroke, StrokeBatch, StrokeMesh,
-    StrokeOptions, StrokePaint, StrokeVertex, ViewPanner,
+    StrokeOptions, StrokePaint, StrokeVertex,
 };
 use fret_core::{
     NodeId, TreeId,
@@ -260,7 +260,7 @@ pub fn record_graph_sandwich(
     )));
     quad(draw, viewport, paint.background, Color::TRANSPARENT);
     if paint.show_grid {
-        paint_grid(graph.view(), viewport, paint, draw);
+        paint_grid(graph, viewport, paint, draw);
     }
     paint_groups(graph, paint, out, draw);
     let (underlay_batches, preview) = build_wires(graph, paint, wires, out, draw);
@@ -301,8 +301,8 @@ pub fn record_graph_sandwich(
     draw.push(DrawCmd::PopClip);
 }
 
-fn paint_grid(view: &ViewPanner, viewport: Rect, paint: &GraphPaint, out: &mut DrawList) {
-    for tick in view.grid_lines() {
+fn paint_grid(graph: &GraphController, viewport: Rect, paint: &GraphPaint, out: &mut DrawList) {
+    for tick in graph.view().grid_lines_for(graph.snap_grid()) {
         let line = match tick.axis {
             GridAxis::X => Rect::new(tick.screen as f32 - 0.5, viewport.y, 1.0, viewport.height),
             GridAxis::Y => Rect::new(viewport.x, tick.screen as f32 - 0.5, viewport.width, 1.0),
@@ -638,21 +638,23 @@ fn prepare_ports(
 }
 
 fn paint_selection(graph: &GraphController, paint: &GraphPaint, draw: &mut DrawList) {
+    let project = |point| graph.view().data_to_screen(point).map(|v| v as f32);
     match graph.selection_overlay() {
-        Some(SelectionOverlay::Marquee(rect)) => quad(
-            draw,
-            screen_rect(graph.view(), rect),
-            paint.selection_fill,
-            paint.selection,
-        ),
+        Some(SelectionOverlay::Marquee([min, max])) => {
+            let [x, y] = project(min);
+            let [right, bottom] = project(max);
+            quad(
+                draw,
+                Rect::new(x, y, right - x, bottom - y),
+                paint.selection_fill,
+                paint.selection,
+            )
+        }
         Some(SelectionOverlay::Lasso(points)) => {
-            let segments =
-                points
-                    .iter()
-                    .zip(points.iter().cycle().skip(1))
-                    .map(|(&start, &end)| {
-                        [start, end].map(|point| world_to_screen(graph.view(), point))
-                    });
+            let segments = points
+                .iter()
+                .zip(points.iter().cycle().skip(1))
+                .map(|(&start, &end)| [start, end].map(project));
             Painter2D::emit_segments(
                 draw,
                 segments,

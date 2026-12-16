@@ -6,7 +6,7 @@ use fret_canvas::ViewPanner;
 use fret_core::input::edge_scroll::edge_scroll_velocity;
 use fret_render::Rect;
 use jellyflow::{CanvasPoint, CanvasRect, CanvasSize, HierarchicalSpatialIndex, ViewPoint};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{AutoPan, GraphPoint};
 
@@ -14,6 +14,10 @@ use crate::{AutoPan, GraphPoint};
 pub(crate) struct SpatialLayer<Key> {
     index: HierarchicalSpatialIndex<Key>,
     unindexed: FxHashSet<Key>,
+    // Jellyflow allocates a cell vector on each upsert. Stage only live keys
+    // until commit and let the existing narrow phase test their current geometry.
+    preview: FxHashMap<Key, Option<CanvasRect>>,
+    staging: bool,
     scratch: Mutex<QueryScratch<Key>>,
 }
 
@@ -22,13 +26,34 @@ impl<Key> Default for SpatialLayer<Key> {
         Self {
             index: HierarchicalSpatialIndex::default(),
             unindexed: FxHashSet::default(),
+            preview: FxHashMap::default(),
+            staging: false,
             scratch: Mutex::default(),
         }
     }
 }
 
 impl<Key: Copy + Ord + Hash> SpatialLayer<Key> {
+    pub(crate) fn begin_preview(&mut self) {
+        self.staging = true;
+    }
+
+    pub(crate) fn finish_preview(&mut self, commit: bool) {
+        self.staging = false;
+        let mut pending = std::mem::take(&mut self.preview);
+        for (key, bounds) in pending.drain() {
+            if commit {
+                self.upsert(key, bounds);
+            }
+        }
+        self.preview = pending;
+    }
+
     pub(crate) fn upsert(&mut self, key: Key, bounds: Option<CanvasRect>) {
+        if self.staging {
+            self.preview.insert(key, bounds);
+            return;
+        }
         if let Some(bounds) = bounds {
             self.index.upsert(key, bounds);
         } else {
@@ -42,6 +67,7 @@ impl<Key: Copy + Ord + Hash> SpatialLayer<Key> {
     }
 
     pub(crate) fn remove(&mut self, key: Key) {
+        self.preview.remove(&key);
         self.index.remove(key);
         self.unindexed.remove(&key);
     }
@@ -61,7 +87,9 @@ impl<Key: Copy + Ord + Hash> SpatialLayer<Key> {
             self.index
                 .query_rect_into(bounds, &mut scratch.keys, &mut scratch.seen);
             scratch.keys.extend(self.unindexed.iter().copied());
+            scratch.keys.extend(self.preview.keys().copied());
             scratch.keys.sort_unstable();
+            scratch.keys.dedup();
             QueryKeys {
                 range: 0..scratch.keys.len(),
                 scratch,

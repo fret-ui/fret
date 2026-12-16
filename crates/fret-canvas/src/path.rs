@@ -532,7 +532,7 @@ pub(super) fn visit_cubic<Break>(
         return ControlFlow::Continue(());
     };
     curve.try_flatten(tolerance_or_default(tolerance), |leaf, _| {
-        visit(leaf.ends().map(|point| wide(narrow(point))))
+        visit(leaf.ends())
     })
 }
 
