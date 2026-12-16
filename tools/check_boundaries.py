@@ -159,6 +159,7 @@ KIT_DEPS: dict[str, set[str]] = {
     "fret-datetime": {"fret-base", "fret-core", "fret-data", "fret-render"},
     "fret-derive": set(),
     "fret-dockspace": {"fret-base", "fret-core", "fret-data", "fret-render"},
+    "fret-editor": {"fret-core", "fret-render"},
     "fret-fluent": {"fret-core", "fret-data"},
     "fret-game": {"fret-base", "fret-canvas", "fret-core", "fret-data", "fret-render"},
     "fret-graph": {"fret-base", "fret-canvas", "fret-core", "fret-data", "fret-render"},
@@ -195,7 +196,7 @@ HOSTLESS_RUNTIME = {
     "fret-compiler",
     "fret-render", "fret-core", "fret-cpu", "fret-data", "fret-dockspace", "fret-base", "fret-canvas",
     "fret-inspector", "fret-devtools", "fret-datetime", "fret-fluent", "fret-game", "fret-graph",
-    "fret-grid", "fret-table", "fret-timeline",
+    "fret-editor", "fret-grid", "fret-table", "fret-timeline",
 }
 HOSTLESS = HOSTLESS_RUNTIME | {"fret-tooling", "fret-ui-assets", "fret-lsp"}
 RUNTIME_SOURCE_CRATES = HOSTLESS_RUNTIME | {"fret-driver", "fret-wgpu"}
@@ -228,6 +229,7 @@ ALLOWED_EXTERNAL_DEPS = {
     "fret-canvas": set(),
     "fret-cpu": {"rustc-hash", "smallvec", "swash"},
     "fret-dockspace": {"dockspace", "dockspace_chrome", "serde", "thiserror"},
+    "fret-editor": set(),
     "fret-driver": {"pollster", "raw-window-handle", "thiserror", "web-time", "wgpu"},
     "fret-graph": {"jellyflow", "rustc-hash", "smallvec", "smol_str", "thiserror"},
     "fret-lsp": {"dunce", "serde_json", "tempfile", "tokio", "tower-lsp-server"},
@@ -243,7 +245,7 @@ BANNED_PACKAGES = {"chrono", "fret-dock"}
 MINIMAL_ROOTS = {
     "fret",
     "fret-syntax", "fret-loader", "fret-core", "fret-data", "fret-base", "fret-render", "fret-cpu",
-    "fret-dockspace", "fret-datetime", "fret-game", "fret-graph", "fret-timeline",
+    "fret-dockspace", "fret-datetime", "fret-editor", "fret-game", "fret-graph", "fret-timeline",
 }
 CI_TARGETS = (
     "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin", "wasm32-unknown-unknown",
@@ -251,7 +253,7 @@ CI_TARGETS = (
 COMPILER_FREE_ROOTS = {
     "Cargo.toml": {"fret-data", "fret-base", "fret-driver", "fret-devtools", "fret-inspector"},
     "kits/Cargo.toml": {
-        "fret-fluent", "fret-dockspace", "fret-grid", "fret-table", "fret-datetime", "fret-game",
+        "fret-fluent", "fret-dockspace", "fret-editor", "fret-grid", "fret-table", "fret-datetime", "fret-game",
         "fret-graph", "fret-timeline", "fret-ui-assets",
     },
     "ffi/fret-ffi/Cargo.toml": {"fret-ffi"},

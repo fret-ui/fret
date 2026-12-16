@@ -377,6 +377,9 @@ def check_package_archive(path: Path, package: dict, *, licensed: bool) -> None:
     expected = {"README.md": local_readme.read_bytes()}
     if package["name"] == "fret":
         expected["src/lib.rs"] = (crate_dir / "src/lib.rs").read_bytes()
+    if package["name"] == "fret-editor":
+        for example in ("examples/rich_document.rs", "examples/rich_document/host.rs"):
+            expected[example] = (crate_dir / example).read_bytes()
     if licensed:
         expected.update((name, (ROOT / name).read_bytes()) for name in LICENSES)
     check_assets = package["name"] == "fret-ui-assets"

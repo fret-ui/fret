@@ -941,6 +941,19 @@ class BoundaryReportTests(unittest.TestCase):
         self.assertIn("disallowed internal dependencies ['fret-base']", stderr)
         self.assertIn("forbidden external dependencies ['winit']", stderr)
 
+    def test_editor_geometry_only_uses_core_and_render(self):
+        edges = [{"name": name} for name in ("fret-core", "fret-render")]
+        status, _, stderr, _ = self.report(dependencies={"fret-editor": edges})
+        self.assertEqual(status, 0, stderr)
+        status, _, stderr, _ = self.report(dependencies={
+            "fret-editor": [*edges, {"name": "fret-base"}, {"name": "ropey"}],
+            "fret-core": [{"name": "fret-editor"}],
+        })
+        self.assertEqual(status, 1)
+        self.assertIn("fret-editor: disallowed internal dependencies ['fret-base']", stderr)
+        self.assertIn("fret-editor: forbidden external dependencies ['ropey']", stderr)
+        self.assertIn("fret-core: disallowed internal dependencies ['fret-editor']", stderr)
+
     def test_gridloom_core_is_allowed_only_with_no_runtime_features(self):
         for options, expected_status in (
             ({"uses_default_features": False, "features": []}, 0),
@@ -1163,7 +1176,7 @@ class BoundaryReportTests(unittest.TestCase):
         }, {
             *(('Cargo.toml', root) for root in ('fret-data', 'fret-base', 'fret-driver', 'fret-devtools', 'fret-inspector')),
             *(('kits/Cargo.toml', root) for root in ('fret-fluent', 'fret-dockspace', 'fret-grid', 'fret-table',
-                                                  'fret-datetime', 'fret-game', 'fret-graph', 'fret-timeline',
+                                                  'fret-datetime', 'fret-editor', 'fret-game', 'fret-graph', 'fret-timeline',
                                                   'fret-ui-assets')),
             ("ffi/fret-ffi/Cargo.toml", "fret-ffi"),
         })

@@ -1941,6 +1941,49 @@ impl TextLayoutCache {
         metrics
     }
 
+    /// Visits public grapheme boundaries, including the end, in source order.
+    /// Each callback receives UTF-8 and UTF-16 offsets and the upstream and
+    /// downstream editor carets in tree layout coordinates. Masked nodes return
+    /// `None` without visiting any offsets.
+    pub fn visit_grapheme_carets(
+        &mut self,
+        tree: &UiTree,
+        id: NodeId,
+        mut visit: impl FnMut(usize, usize, Rect, Rect),
+    ) -> Option<()> {
+        let (entry, content) = self.geometry(tree, id, false)?;
+        if entry.presentation.is_masked() {
+            self.entries.discard_transient();
+            return None;
+        }
+        let origin = entry.local_origin(tree, id, content);
+        let geometry = entry.edit_geometry(content);
+        let edit = tree.text_edit(id);
+        let mut units = 0;
+        for (byte, grapheme) in entry
+            .text
+            .grapheme_indices(true)
+            .chain([(entry.text.len(), "")])
+        {
+            let selection = geometry.selection(
+                [byte; 2],
+                [super::Affinity::Upstream, super::Affinity::Downstream],
+            );
+            let utf16 = edit
+                .and_then(|state| state.utf16_at_byte(byte))
+                .unwrap_or(units);
+            visit(
+                byte,
+                utf16,
+                geometry.caret_rect(selection.anchor()).translated(origin),
+                geometry.caret_rect(selection.focus()).translated(origin),
+            );
+            units += grapheme.encode_utf16().count();
+        }
+        self.entries.discard_transient();
+        Some(())
+    }
+
     /// Full text line byte ranges and bounds relative to the node's layout box.
     /// Display elision preserves the source ranges and line geometry for assistive technology.
     pub fn semantic_lines(

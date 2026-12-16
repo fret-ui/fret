@@ -71,6 +71,27 @@ class PackageArchiveTests(unittest.TestCase):
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(check_workspace(crate, [package]), [])
 
+    def test_editor_archive_includes_the_runnable_host_example(self):
+        self.ROOT = "fret-editor-0.1.0"
+        example = "examples/rich_document.rs"
+        with tempfile.TemporaryDirectory() as directory:
+            crate = Path(directory)
+            archive = crate / f"{self.ROOT}.crate"
+            package = {
+                "name": "fret-editor", "version": "0.1.0",
+                "manifest_path": crate / "Cargo.toml", "readme": "README.md",
+                "targets": [{"kind": ["lib"], "src_path": crate / "src/lib.rs"}],
+            }
+            (crate / "examples/rich_document").mkdir(parents=True)
+            files = {"README.md": b"README", example: b"fn main() {}", "examples/rich_document/host.rs": b""}
+            for name, data in files.items():
+                (crate / name).write_bytes(data)
+            archive.write_bytes(self.archive(missing=example, extra=files))
+            self.assertIn(f"missing {example}", check_workspace(crate, [package])[0])
+            archive.write_bytes(self.archive(extra=files))
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(check_workspace(crate, [package]), [])
+
     def test_readme_must_point_to_the_local_readme_even_without_license_checks(self):
         self.ROOT = "fret-cli-0.1.0"
         with tempfile.TemporaryDirectory() as directory:
