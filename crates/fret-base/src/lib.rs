@@ -96,3 +96,5 @@ mod public_boundary_contracts {
     //! }
     //! ```
 }
+
+pub use runtime::drag_number::{NumberFormatOptions, NumberParseStatus, NumberSyntax};

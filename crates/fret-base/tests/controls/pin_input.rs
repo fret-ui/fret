@@ -1387,3 +1387,67 @@ fn pending_ime_and_paste_replace_a_complete_code_atomically() {
     assert!(ui.paste_through_host("98"));
     assert_eq!(ui.draft(), "129856");
 }
+
+#[test]
+fn any_pin_uses_visible_slots_across_typing_paste_ime_and_undo() {
+    for g in ["é", "🇨🇳", "👩‍💻", "👍🏽", "🦀"] {
+        let mut ui = PinUi::new(r#"length: 3, pattern: "any""#, INLINE_SLOTS);
+        ui.focus();
+        ui.type_text(g);
+        assert_eq!(ui.slot_text(), [g, "", ""]);
+        ui.key(KeyCode::Backspace);
+        assert_eq!(ui.draft(), "");
+        ui.type_text("x");
+        assert!(ui.paste_through_host(&format!("Ａ{g}７extra")));
+        assert_eq!(ui.slot_text(), ["A", g, "7"]);
+        ui.shortcut("z");
+        assert_eq!(ui.draft(), "x");
+        ui.dispatch(InputEvent::ImePreedit {
+            text: "あ".into(),
+            selection_utf16: None,
+        });
+        ui.type_text(g);
+        assert_eq!(ui.slot_text(), ["x", g, ""]);
+        ui.select([1; 2]);
+        ui.type_text("Z");
+        assert_eq!(ui.draft(), "xZ");
+    }
+}
+
+#[test]
+fn scalar_budget_rejects_whole_pin_replacements_without_overwriting() {
+    let skin = INLINE_SLOTS.replace(r#"key: "editor","#, r#"key: "editor", max_length: 2,"#);
+    let mut ui = PinUi::new(r#"length: 3, pattern: "any""#, &skin);
+    ui.focus();
+    ui.type_text("AB");
+    ui.select([0; 2]);
+    ui.type_text("é");
+    assert_eq!(ui.draft(), "AB");
+    ui.select([0, 2]);
+    ui.type_text("👩‍💻");
+    assert_eq!(ui.draft(), "AB");
+    ui.type_text("é");
+    assert_eq!(ui.draft(), "é");
+}
+
+#[test]
+fn typing_parts_of_one_cluster_preserves_the_following_slot() {
+    for (first, rest) in [
+        ("e", "\u{301}"),
+        ("🇨", "🇳"),
+        ("👍", "🏽"),
+        ("👩", "\u{200d}💻"),
+    ] {
+        let mut ui = PinUi::new(r#"length: 3, pattern: "any""#, INLINE_SLOTS);
+        ui.focus();
+        ui.type_text("ABC");
+        ui.select([0; 2]);
+        ui.type_text(first);
+        for ch in rest.chars() {
+            ui.type_text(&ch.to_string());
+        }
+        assert_eq!(ui.draft(), format!("{first}{rest}BC"));
+        ui.key(KeyCode::Backspace);
+        assert_eq!(ui.draft(), "BC");
+    }
+}

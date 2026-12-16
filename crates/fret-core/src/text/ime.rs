@@ -104,12 +104,19 @@ records! {
         pub node: NodeId,
         /// Input purpose to advertise to the platform.
         pub purpose: ImePurpose,
-        /// Clipped caret or marked-text rectangle for candidate placement.
+        /// Clipped single-line caret rectangle for candidate placement.
         pub cursor_area: Rect,
         /// The candidate area is fully clipped while the editor still owns the IME session.
         pub clipped: bool,
         /// Active marked text, in UTF-16 code units of the current draft.
         pub marked_range_utf16: Option<Utf16Range>,
+    }
+}
+
+impl ImeQuery {
+    /// Single-line visual caret anchor in the query's current coordinate space.
+    pub fn ime_anchor_rect(&self) -> Rect {
+        self.cursor_area
     }
 }
 
@@ -248,7 +255,7 @@ impl TextEditState {
                 selection: self.selection_state(),
             }
         });
-        let changed = self.document.draft.replace(span, text);
+        let changed = self.document.replace(span, text);
         let content = self.draft();
         let selection = selected.map_or_else(
             || replacement_caret(content, marked.start, text),
@@ -275,7 +282,7 @@ impl TextEditState {
         let Some(mark) = self.document.composition.take() else {
             return false;
         };
-        let changed = self.document.draft.replace(range, &mark.replaced);
+        let changed = self.document.replace(range, &mark.replaced);
         self.apply_document(changed, mark.selection);
         self.document.history.stop_coalescing();
         true
@@ -286,7 +293,7 @@ impl TextEditState {
         let mark = self.document.composition.take()?;
         let start = range.start;
         let len = text.map_or(range.len(), str::len);
-        let content_changed = text.is_some_and(|text| self.document.draft.replace(range, text));
+        let content_changed = text.is_some_and(|text| self.document.replace(range, text));
         let text = &self.document.draft[start..start + len];
         let after = replacement_caret(&self.document.draft, start, text);
         let changed = if mark.replaced.as_str() != text {
@@ -548,9 +555,8 @@ impl UiTree {
             let edit = self.active_text_edit(node)?;
             let view = text.editor_view(self, root, node)?;
             let marked = edit.marked_range();
-            let caret = edit.caret();
             let world = self.content_to_surface(node)?;
-            let candidate = edit.range_bounds(&view.geometry, marked.clone().unwrap_or(caret..caret))
+            let candidate = edit.ime_anchor_rect(&view.geometry)
                 .translated(view.origin);
             let content_clip = if self.text_projection(node).is_some_and(|sample| sample.glide.is_some()) {
                 view.content

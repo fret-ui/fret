@@ -1,4 +1,6 @@
 mod input;
+mod syntax;
+pub use syntax::{NumberFormatOptions, NumberParseStatus, NumberSyntax};
 
 pub(super) use input::{NumberRuntime, NumberTextOutcome};
 
@@ -107,6 +109,7 @@ pub(crate) const SPEC: ControlSpec = ControlSpec {
 
 #[derive(Debug)]
 pub(crate) struct DragNumber {
+    format: NumberFormatOptions,
     min: f64,
     max: f64,
     soft_min: f64,
@@ -378,6 +381,7 @@ impl Default for DragNumber {
             wheel_adjust: false,
             wheel_focus_required: true,
             allow_empty: false,
+            format: Default::default(),
             pressed: None,
             precision: None,
             unit: SmolStr::default(),
@@ -387,9 +391,11 @@ impl Default for DragNumber {
 
 impl DragNumber {
     pub fn configure(&mut self, prop: TypedProps<impl Fn(&str) -> UiValue>) {
+        let format = self.format;
         let pressed = self.pressed;
         *self = Self::from_props(prop);
         self.pressed = pressed;
+        self.format = format;
     }
 
     pub fn from_props(prop: TypedProps<impl Fn(&str) -> UiValue>) -> Self {
@@ -434,6 +440,7 @@ impl DragNumber {
             wheel_adjust: prop.bool("wheel-adjust", false),
             wheel_focus_required: prop.bool("wheel-focus-required", true),
             allow_empty: prop.bool("allow-empty", false),
+            format: Default::default(),
             pressed: None,
             precision: prop
                 .i64("precision")
@@ -539,11 +546,11 @@ impl DragNumber {
             (None, text)
         };
         // Keep arithmetic precedence when the authored unit overlaps math syntax.
-        let operand = Arithmetic::evaluate(expression, "").or_else(|| {
+        let operand = Arithmetic::evaluate(expression, "", self.format.syntax()).or_else(|| {
             if unit.is_empty() {
                 None
             } else {
-                Arithmetic::evaluate(expression, unit)
+                Arithmetic::evaluate(expression, unit, self.format.syntax())
             }
         })?;
         let Some(operator) = operator else {
@@ -840,6 +847,7 @@ impl DragNumber {
             },
             _ => return SmolStr::default(),
         };
+        let display = self.format.localize(display);
         if self.unit.is_empty() {
             display
         } else {
@@ -1106,13 +1114,14 @@ pub(crate) fn step_factor(modifiers: Modifiers) -> f64 {
 }
 
 struct Arithmetic<'a> {
+    syntax: NumberSyntax,
     rest: &'a str,
     unit: &'a str,
 }
 
 impl<'a> Arithmetic<'a> {
-    fn evaluate(rest: &'a str, unit: &'a str) -> Option<f64> {
-        let mut arithmetic = Self { rest, unit };
+    fn evaluate(rest: &'a str, unit: &'a str, syntax: NumberSyntax) -> Option<f64> {
+        let mut arithmetic = Self { rest, unit, syntax };
         let value = arithmetic.sum(0)?;
         arithmetic.rest.trim().is_empty().then_some(value)
     }
@@ -1196,30 +1205,11 @@ impl<'a> Arithmetic<'a> {
             self.rest = &self.rest[2..];
             return Some(std::f64::consts::PI);
         }
-        let mantissa = self
-            .rest
-            .bytes()
-            .take_while(|byte| byte.is_ascii_digit() || *byte == b'.')
-            .count();
-        let mut end = mantissa;
-        let bytes = self.rest.as_bytes();
-        if matches!(bytes.get(end), Some(b'e' | b'E')) {
-            let mut exponent = end + 1;
-            exponent += usize::from(matches!(bytes.get(exponent), Some(b'+' | b'-')));
-            let digits = bytes[exponent..]
-                .iter()
-                .take_while(|byte| byte.is_ascii_digit())
-                .count();
-            if digits > 0 {
-                end = exponent + digits;
-            }
+        let (value, end) = self.syntax.decimal_value(self.rest)?;
+        if !value.is_finite() {
+            return None;
         }
-        let (number, rest) = self.rest.split_at(end);
-        let value = number
-            .parse::<f64>()
-            .ok()
-            .filter(|value| value.is_finite())?;
-        self.rest = rest;
+        self.rest = &self.rest[end..];
         Some(value)
     }
 }
@@ -1270,4 +1260,19 @@ fn fill_uses_each_configured_soft_endpoint_or_its_hard_fallback() {
             expected
         );
     }
+}
+
+#[test]
+fn default_number_syntax_keeps_inline_labels_and_arithmetic_allocation_free() {
+    let number = DragNumber::default();
+    let measured = allocation_counter::measure(|| {
+        for _ in 0..1000 {
+            assert_eq!(number.label(&UiValue::F64(1.25)), "1.25");
+            assert_eq!(
+                Arithmetic::evaluate("2.5e1*4", "", NumberSyntax::ASCII),
+                Some(100.0)
+            );
+        }
+    });
+    assert_eq!((measured.count_total, measured.bytes_total), (0, 0));
 }

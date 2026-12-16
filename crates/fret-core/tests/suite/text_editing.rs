@@ -1179,3 +1179,46 @@ fn escape_owns_repeat_and_release_after_cancelling_preedit() {
     );
     assert_eq!(tree.text_edit(id).unwrap().draft(), "base新");
 }
+
+#[test]
+fn wrapped_preedit_and_bidi_candidates_follow_the_visual_focus() {
+    for value in [
+        "春夏秋冬天地山川江河日月星辰花草树木中文输入法候选窗口定位测试春夏秋冬天地山川江河日月星辰花草树木",
+        "مرحبا 1234 بالعالم",
+    ] {
+        let mut tree = UiTree::new();
+        let id = editor(&mut tree, "", true, 80.0, 220.0);
+        let mut cache = TextLayoutCache::new();
+        assert_eq!(cache.register_font_bytes(ttf_noto_sans::REGULAR), 1);
+        let mut lines = Vec::new();
+        let len = value.encode_utf16().count();
+        for pos in 0..len {
+            assert!(
+                tree.dispatch(
+                    id,
+                    InputEvent::ImePreedit {
+                        text: value.into(),
+                        selection_utf16: Some(Utf16Range::new(pos, pos))
+                    },
+                    Default::default()
+                )
+                .consumed
+            );
+            solve(&mut tree, &mut cache);
+            let query = tree.ime_query(id, &mut cache).unwrap();
+            assert_eq!(query.marked_range_utf16, Some(Utf16Range::new(0, len)));
+            let actual = query.ime_anchor_rect();
+            let expected = caret(&tree, id, &mut cache);
+            assert!(!query.clipped, "{pos}: {expected:?}");
+            assert!((actual.x - expected.x).abs() * 1.5 <= 1.0);
+            assert!((actual.y - expected.y).abs() < 0.1);
+            assert!(actual.width <= 1.1 && actual.height <= expected.height + 0.1);
+            if !lines.contains(&expected.y) {
+                lines.push(expected.y);
+            }
+        }
+        if value.starts_with('春') {
+            assert!(lines.len() >= 3, "{lines:?}");
+        }
+    }
+}

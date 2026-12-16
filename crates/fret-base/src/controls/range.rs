@@ -316,6 +316,48 @@ impl Domain {
     }
 }
 
+// Only operate on scaled integers if both operands round-trip exactly. In
+// particular, never snap an off-grid peer to the active thumb's step.
+fn decimal_add(a: f64, b: f64) -> f64 {
+    if b == 0.0 {
+        return a;
+    }
+    if let Some(scale) = (Domain {
+        min: a,
+        max: a,
+        step: b.abs(),
+    })
+    .decimal_scale()
+    {
+        let sum = (a * scale).round() + (b * scale).round();
+        if sum.abs() < EXACT_F64_INTEGER {
+            return sum / scale;
+        }
+    }
+    a + b
+}
+fn decimal_sub(a: f64, b: f64) -> f64 {
+    decimal_add(a, -b)
+}
+fn decimal_mul_steps(step: f64, count: f64) -> f64 {
+    if count == 0.0 || step == 0.0 {
+        return 0.0;
+    }
+    if let Some(scale) = (Domain {
+        min: 0.0,
+        max: step,
+        step,
+    })
+    .decimal_scale()
+    {
+        let product = (step * scale).round() * count;
+        if product.abs() < EXACT_F64_INTEGER {
+            return product / scale;
+        }
+    }
+    step * count
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Collision {
     #[default]
@@ -385,7 +427,13 @@ impl Slider {
         if slots == 0 {
             return 0.0;
         }
-        (self.domain.step * self.gap_steps).min((self.domain.max - self.domain.min) / slots as f64)
+        let gap = decimal_mul_steps(self.domain.step, self.gap_steps);
+        let span = decimal_sub(self.domain.max, self.domain.min);
+        if decimal_mul_steps(gap, slots as f64) <= span {
+            gap
+        } else {
+            span / slots as f64
+        }
     }
 
     fn values(&self, value: &UiValue) -> Values {
@@ -406,9 +454,13 @@ impl Slider {
         let gap = self.gap();
         let mut lower = self.domain.min;
         for (index, value) in values.iter_mut().enumerate() {
-            let upper = (self.domain.max - (count - 1 - index) as f64 * gap).max(lower);
+            let upper = (decimal_sub(
+                self.domain.max,
+                decimal_mul_steps(gap, (count - 1 - index) as f64),
+            ))
+            .max(lower);
             *value = value.clamp(lower, upper).min(self.domain.max);
-            lower = (*value + gap).min(self.domain.max);
+            lower = (decimal_add(*value, gap)).min(self.domain.max);
         }
         values
     }
@@ -419,9 +471,13 @@ impl Slider {
             Collision::None => domain = self.neighbor_domain(values, index),
             Collision::Push => {
                 let gap = self.gap();
-                domain.min = (domain.min + index as f64 * gap).min(values[index]);
-                domain.max =
-                    (domain.max - (values.len() - 1 - index) as f64 * gap).max(values[index]);
+                domain.min = (decimal_add(domain.min, decimal_mul_steps(gap, index as f64)))
+                    .min(values[index]);
+                domain.max = (decimal_sub(
+                    domain.max,
+                    decimal_mul_steps(gap, (values.len() - 1 - index) as f64),
+                ))
+                .max(values[index]);
             }
             Collision::Swap => {}
         }
@@ -432,10 +488,10 @@ impl Slider {
         let mut domain = self.domain;
         let gap = self.gap();
         if let Some(previous) = index.checked_sub(1) {
-            domain.min = (values[previous] + gap).min(values[index]);
+            domain.min = (decimal_add(values[previous], gap)).min(values[index]);
         }
         if let Some(next) = values.get(index + 1) {
-            domain.max = (*next - gap).max(values[index]);
+            domain.max = (decimal_sub(*next, gap)).max(values[index]);
         }
         domain
     }
@@ -467,17 +523,20 @@ impl Slider {
         let gap = self.gap();
         let mut active = index;
         if matches!(self.collision, Collision::Push) {
-            let lower = self.domain.min + index as f64 * gap;
-            let upper = self.domain.max - (values.len() - 1 - index) as f64 * gap;
+            let lower = decimal_add(self.domain.min, decimal_mul_steps(gap, index as f64));
+            let upper = decimal_sub(
+                self.domain.max,
+                decimal_mul_steps(gap, (values.len() - 1 - index) as f64),
+            );
             values[index] = value.clamp(lower.min(upper), upper);
             for peer in (0..index).rev() {
                 values[peer] = values[peer]
-                    .min(values[peer + 1] - gap)
+                    .min(decimal_sub(values[peer + 1], gap))
                     .max(self.domain.min);
             }
             for peer in index + 1..values.len() {
                 values[peer] = values[peer]
-                    .max(values[peer - 1] + gap)
+                    .max(decimal_add(values[peer - 1], gap))
                     .min(self.domain.max);
             }
         } else {
@@ -508,18 +567,18 @@ impl Slider {
             }
             let lower = active
                 .checked_sub(1)
-                .map_or(self.domain.min, |peer| values[peer] + gap);
+                .map_or(self.domain.min, |peer| decimal_add(values[peer], gap));
             let upper = values
                 .get(active + 1)
-                .map_or(self.domain.max, |peer| *peer - gap);
+                .map_or(self.domain.max, |peer| decimal_sub(*peer, gap));
             if lower > upper && matches!(self.collision, Collision::Swap) {
                 let mut values = self.values(previous);
                 let lower = index
                     .checked_sub(1)
-                    .map_or(self.domain.min, |peer| values[peer] + gap);
+                    .map_or(self.domain.min, |peer| decimal_add(values[peer], gap));
                 let upper = values
                     .get(index + 1)
-                    .map_or(self.domain.max, |peer| *peer - gap);
+                    .map_or(self.domain.max, |peer| decimal_sub(*peer, gap));
                 values[index] = value.clamp(lower.min(old_value), upper.max(old_value));
                 return Some((self.encode(values, previous), index));
             }
@@ -1073,7 +1132,7 @@ impl Range {
                 slider.decimal_scale = slider.domain.decimal_scale();
                 slider.large_step = prop
                     .positive("large-step")
-                    .unwrap_or_else(|| (step * 10.0).min(f64::MAX));
+                    .unwrap_or_else(|| decimal_mul_steps(step, 10.0).min(f64::MAX));
                 slider.gap_steps = prop.f64("min-steps-between-values", 0.0).max(0.0).floor();
                 slider.collision = match prop.smol_str("collision").as_deref() {
                     Some("push") => Collision::Push,
@@ -1934,7 +1993,15 @@ impl Range {
             }
             _ => numeric.step,
         };
-        self.adjust(control, target, numeric.value + step * sign)
+        self.adjust(
+            control,
+            target,
+            if matches!(self.model, Model::Slider(_)) {
+                decimal_add(numeric.value, step * sign)
+            } else {
+                numeric.value + step * sign
+            },
+        )
     }
 
     pub fn semantic(
@@ -3235,5 +3302,17 @@ fn with_segment(rect: Rect, axis: Orientation, origin: f32, length: f32) -> Rect
     match axis {
         Orientation::Horizontal => Rect::new(origin, rect.y, length, rect.height),
         Orientation::Vertical => Rect::new(rect.x, origin, rect.width, length),
+    }
+}
+
+#[test]
+fn decimal_lattice_round_trips_without_drift() {
+    for step in [0.01, 0.1] {
+        let mut value = -0.3;
+        for _ in 0..10_000 {
+            value = decimal_add(value, decimal_mul_steps(step, 3.0));
+            value = decimal_sub(value, decimal_mul_steps(step, 3.0));
+            assert_eq!(value, -0.3);
+        }
     }
 }

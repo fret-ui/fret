@@ -3,7 +3,10 @@ use std::{borrow::Cow, ops::Range};
 use accesskit::{Node, NodeId as AccessId, Role, TextPosition, TextSelection};
 use fret_core::{
     NodeId, UiTree,
-    text::{Affinity, Caret, DocRevision, SemanticTextRun, TextDirection, TextEditState},
+    text::{
+        Affinity, Caret, DocRevision, SemanticRunStamp, SemanticTextRun, TextDirection,
+        TextEditState,
+    },
 };
 
 use crate::{Nodes, bounds, synthetic_id};
@@ -43,6 +46,7 @@ struct TextRun {
     id: AccessId,
     line: usize,
     bytes: Range<usize>,
+    utf16_start: usize,
     hard_break: bool,
     node: Node,
 }
@@ -72,23 +76,37 @@ impl EditorRevision {
 
 #[derive(Debug)]
 pub(super) struct PublishedText {
+    stamp: SemanticRunStamp,
     value: Box<str>,
     editor: Option<EditorRevision>,
     runs: Vec<TextRun>,
 }
 
 impl PublishedText {
+    pub(super) fn stamp(&self, editor: Option<EditorRevision>) -> Option<SemanticRunStamp> {
+        let compatible = match (self.editor, editor) {
+            (Some(a), Some(b)) => a.run_epoch == b.run_epoch && a.wrap_width == b.wrap_width,
+            (None, None) => true,
+            _ => false,
+        };
+        compatible.then_some(self.stamp)
+    }
+    pub(super) fn reuse(mut self, editor: Option<EditorRevision>) -> Self {
+        self.editor = editor;
+        self
+    }
     pub(super) fn build(
+        stamp: SemanticRunStamp,
         value: &str,
         geometry: Vec<SemanticTextRun>,
         editor: Option<EditorRevision>,
         previous: Option<Self>,
         next_id: &mut u64,
     ) -> (Self, Nodes) {
-        let previous = previous.as_ref().filter(|old| {
-            // A caller-managed layout can reflow text before installing editor geometry.
-            old.editor == editor && (editor.is_none() || old.has_same_mapping(&geometry))
-        });
+        let previous = previous
+            .as_ref()
+            .filter(|old| old.stamp(editor).is_some() || old.value.as_ref() != value);
+        let mut utf16_start = 0;
         let mut prior = previous.into_iter().flat_map(|old| &old.runs).peekable();
         let mut runs = Vec::with_capacity(geometry.len());
         let mut changes = Vec::new();
@@ -101,7 +119,14 @@ impl PublishedText {
         let mut last = None::<(TextRun, Option<&Node>)>;
         for span in geometry {
             while prior.next_if(|old| old.line < span.line).is_some() {}
-            let old = prior.next_if(|old| old.line == span.line);
+            let old = prior.next_if(|old| old.line == span.line).filter(|old| {
+                previous.is_some_and(|previous| {
+                    previous.editor.is_none()
+                        || (previous.value[old.bytes.clone()] == value[span.bytes.clone()]
+                            && old.hard_break == span.hard_break
+                            && old.node.character_lengths() == span.lengths)
+                })
+            });
             let id = old.map_or_else(|| synthetic_id(next_id), |old| old.id);
             let mut node = Node::new(Role::TextRun);
             let text = &value[span.bytes.clone()];
@@ -130,6 +155,7 @@ impl PublishedText {
             last = Some((
                 TextRun {
                     id,
+                    utf16_start,
                     line: span.line,
                     bytes: span.bytes,
                     hard_break: span.hard_break,
@@ -137,28 +163,20 @@ impl PublishedText {
                 },
                 old.map(|old| &old.node),
             ));
+            utf16_start += text.encode_utf16().count();
         }
         if let Some((run, old)) = last {
             finish(run, old);
         }
         (
             Self {
+                stamp,
                 value: value.into(),
                 editor,
                 runs,
             },
             changes,
         )
-    }
-
-    fn has_same_mapping(&self, geometry: &[SemanticTextRun]) -> bool {
-        self.runs.len() == geometry.len()
-            && self.runs.iter().zip(geometry).all(|(run, span)| {
-                run.line == span.line
-                    && run.bytes == span.bytes
-                    && run.hard_break == span.hard_break
-                    && run.node.character_lengths() == span.lengths
-            })
     }
 
     pub(super) fn ids(&self) -> impl Iterator<Item = AccessId> + '_ {
@@ -216,6 +234,14 @@ impl PublishedText {
         } else {
             Affinity::Downstream
         };
-        Some((self.value.get(..byte)?.encode_utf16().count(), affinity))
+        Some((
+            run.utf16_start
+                + self
+                    .value
+                    .get(run.bytes.start..byte)?
+                    .encode_utf16()
+                    .count(),
+            affinity,
+        ))
     }
 }

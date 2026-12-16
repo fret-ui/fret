@@ -797,3 +797,68 @@ fn flat_tree_item_keeps_model_metadata_and_rejects_a_recycled_disclosure_id() {
         ActionResult::Ignored
     );
 }
+
+#[test]
+fn tree_grid_exposes_rows_and_distinct_visible_column_labels() {
+    let mut tree = UiTree::new();
+    let root = box_node(&mut tree, None);
+    let mut add = |parent, sem| {
+        let id = box_node(&mut tree, Some(parent));
+        tree.node_mut(id).unwrap().set_semantics(Some(sem)).unwrap();
+        id
+    };
+    let grid = add(
+        root,
+        SemanticsNode::new(R::Table).with(|s| {
+            s.tree_grid = true;
+            s.size_of_set = Some(100000);
+            s.properties_mut().column_count = Some(3);
+        }),
+    );
+    let outer = add(grid, SemanticsNode::new(R::ColumnHeader));
+    let leaf = add(grid, SemanticsNode::new(R::ColumnHeader));
+    let group = add(
+        grid,
+        SemanticsNode::new(R::Row).with(|s| {
+            s.level = Some(0);
+            s.flags.insert(F::EXPANDED);
+        }),
+    );
+    let row = add(
+        grid,
+        SemanticsNode::new(R::Row).with(|s| {
+            s.level = Some(1);
+            s.row_parent = Some(group);
+            s.position_in_set = Some(42);
+        }),
+    );
+    let cell = add(
+        row,
+        SemanticsNode::new(R::Cell).with(|s| {
+            s.position_in_set = Some(2);
+            s.set_column_header_targets([outer, leaf, outer, leaf]);
+        }),
+    );
+    let mut projection = Projection::new(TreeId::ROOT);
+    let initial = projection.update(&mut tree, root);
+    let get = |id| node(&initial, projection.id(id));
+    assert_eq!(get(grid).role(), Role::TreeGrid);
+    assert_eq!(get(grid).row_count(), Some(100000));
+    assert_eq!(get(grid).column_count(), Some(3));
+    assert_eq!(get(row).level(), Some(1));
+    assert_eq!(get(row).row_index(), Some(41));
+    assert_eq!(get(group).is_expanded(), Some(true));
+    assert_eq!(get(row).member_of(), Some(projection.id(group)));
+    assert_eq!(get(cell).column_index(), Some(1));
+    assert_eq!(
+        get(cell).labelled_by(),
+        [projection.id(outer), projection.id(leaf)]
+    );
+    tree.set_aria_hidden(outer, true);
+    let delta = projection.update(&mut tree, root);
+    assert_eq!(
+        node(&delta, projection.id(cell)).labelled_by(),
+        [projection.id(leaf)]
+    );
+    assert!(!delta.nodes.iter().any(|(id, _)| *id == projection.id(row)));
+}

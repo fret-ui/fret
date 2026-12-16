@@ -822,7 +822,7 @@ fn scroll_batches_update_one_transform_and_no_text_runs_then_flush_on_settle() {
         updates
             .iter()
             .flat_map(|update| &update.nodes)
-            .any(|(_, node)| node.role() == Role::TextRun)
+            .all(|(_, node)| node.role() != Role::TextRun)
     );
     consumer.apply(updates);
     assert_eq!(
@@ -835,7 +835,7 @@ fn scroll_batches_update_one_transform_and_no_text_runs_then_flush_on_settle() {
             .tree()
             .state()
             .node_by_tree_local_id(run, TreeId::ROOT)
-            .is_none()
+            .is_some()
     );
     let editor = bridge.published_id(row).unwrap();
     let current = ActionRequest {

@@ -137,6 +137,14 @@ fn install_system_ui_aliases(fonts: &mut Collection) {
     }
 }
 
+/// Identity and placement of a cached semantic text layout.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SemanticRunStamp {
+    revision: u64,
+    origin: Rect,
+    vertical: Option<[f32; 2]>,
+}
+
 records! {
     #[derive(Clone)]
     /// Font face and instance selected by Parley for a [`GlyphKey`].
@@ -152,7 +160,7 @@ records! {
     }
     #[derive(Default)]
     struct CachedTextLayout {
-        font_rev: Option<u64>, text: String, style: TextStyle, layout: Arc<TextLayout>,
+        run_revision:u64, font_rev: Option<u64>, text: String, style: TextStyle, layout: Arc<TextLayout>,
         numeric: Option<NumericLine>, canonical_width: Option<f32>,
         presentation: TextPresentation, map: Option<Arc<DisplayMap>>, text_x: [f32; 2],
         explicit_isolates: bool,
@@ -261,6 +269,7 @@ impl CachedTextLayout {
                 hi.max((left + metrics.advance) / scale),
             ]
         });
+        self.run_revision = crate::tree::next_identity();
         self.line_width = Some(width);
         self.cap_trim = cap_trim;
     }
@@ -1984,6 +1993,16 @@ impl TextLayoutCache {
     /// Full logical text runs with character geometry relative to the node's layout box.
     /// Private text never leaves the text cache through this projection.
     pub fn semantic_runs(&mut self, tree: &UiTree, id: NodeId) -> Option<Vec<SemanticTextRun>> {
+        self.semantic_runs_since(tree, id, None)?.1
+    }
+
+    /// Returns no run payload when the previous layout and its local placement still match.
+    pub fn semantic_runs_since(
+        &mut self,
+        tree: &UiTree,
+        id: NodeId,
+        previous: Option<SemanticRunStamp>,
+    ) -> Option<(SemanticRunStamp, Option<Vec<SemanticTextRun>>)> {
         if tree
             .surface_ancestors(id)
             .any(|ancestor| !tree.eligibility(ancestor).is_a11y_projected())
@@ -2003,14 +2022,25 @@ impl TextLayoutCache {
         let runs = (!entry.presentation.is_masked()).then(|| {
             let [x, y] = entry.local_origin(tree, id, local_content);
             let origin = Rect::new(x, y, local_content.width, local_content.height);
-            shape_runs(
-                &entry.text,
-                &entry.layout,
+            let vertical = entry
+                .editor_line(&entry.layout)
+                .map(|line| line.content_vertical);
+            let stamp = SemanticRunStamp {
+                revision: entry.run_revision,
                 origin,
-                entry.map.as_deref(),
-                entry
-                    .editor_line(&entry.layout)
-                    .map(|line| line.content_vertical),
+                vertical,
+            };
+            (
+                stamp,
+                (previous != Some(stamp)).then(|| {
+                    shape_runs(
+                        &entry.text,
+                        &entry.layout,
+                        origin,
+                        entry.map.as_deref(),
+                        vertical,
+                    )
+                }),
             )
         });
         self.entries.discard_transient();

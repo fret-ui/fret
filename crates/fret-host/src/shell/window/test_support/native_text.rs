@@ -726,7 +726,7 @@ impl crate::session::driver::Driver<()> {
                 .tree
                 .ime_query(ui.root, &mut driver.session.text)
                 .unwrap()
-                .cursor_area;
+                .ime_anchor_rect();
             let physical = mapping
                 .physical_rect(local.translated([pane.layout_bounds.x, pane.layout_bounds.y]));
             let expected = [
@@ -980,5 +980,60 @@ fn native_clock_expires_idle_clicks_and_native_shift_extends_selection() {
     assert_eq!(
         click(&mut ui, Duration::from_secs(3), beta),
         Utf16Range::new(1, 7)
+    );
+}
+
+#[test]
+fn native_selection_updates_reuse_published_runs_and_bound_allocations() {
+    use fret_a11y::{
+        Accessibility, GraftTarget,
+        accesskit::{Role, TreeId},
+    };
+    let (mut ui, mut text) = editor();
+    // Keep every caret visible. Horizontal reveal is a geometry change.
+    ui.tree
+        .node_mut(ui.root)
+        .unwrap()
+        .set_bounds(Rect::new(0., 0., 240., 60.))
+        .unwrap();
+    assert!(ui.tree.set_text_selection_utf16(ui.root, [0; 2]));
+    let mut bridge = Accessibility::default();
+    bridge.set_active(true);
+    let mut publish = |ui: &HostedSurface, initial: bool| {
+        let mut seen = false;
+        bridge.update_if_active(
+            &ui.tree,
+            ui.root,
+            &mut text,
+            GraftTarget {
+                tree_id: TreeId::ROOT,
+                scale: 1.0,
+            },
+            |produce| {
+                let update = produce();
+                assert_eq!(
+                    update.nodes.iter().any(|(_, n)| n.role() == Role::TextRun),
+                    initial
+                );
+                assert!(update.nodes.len() <= 4);
+                seen = true;
+            },
+        );
+        assert!(seen);
+    };
+    publish(&ui, true);
+    let mut move_to = |pos| {
+        assert!(ui.tree.set_text_selection_utf16(ui.root, [pos; 2]));
+        publish(&ui, false);
+    };
+    move_to(1);
+    let measured = allocation_counter::measure(|| {
+        for i in 1..=1000 {
+            move_to((i + 1) % 10);
+        }
+    });
+    assert!(
+        measured.count_total <= 64000 && measured.bytes_total <= 16_384_000,
+        "{measured:?}"
     );
 }

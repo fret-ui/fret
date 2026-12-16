@@ -730,7 +730,12 @@ fn ime_query_clips_caret_and_marked_text_in_surface_logical_pixels() {
         query.marked_range_utf16,
         Some(fret_core::Utf16Range::new(1, 3))
     );
-    assert_eq!(query.cursor_area, Rect::new(31.0, 34.0, 16.0, 6.0));
+    assert_eq!(query.ime_anchor_rect(), Rect::new(31.0, 34.0, 1.0, 6.0));
+    let full = tree
+        .bounds_for_range_utf16(id, query.marked_range_utf16.unwrap(), &mut cache)
+        .unwrap();
+    assert_eq!((full.x, full.width), (31.0, 32.0));
+    assert!(full.height > query.cursor_area.height);
 }
 
 #[test]

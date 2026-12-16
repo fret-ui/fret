@@ -1144,7 +1144,8 @@ impl Accessibility {
                     .filter(|sem| sem.role == SemanticsRole::Row)
                     .and_then(|sem| sem.size_of_set);
                 let role = semantic.as_ref().map(|sem| role(sem, false));
-                let table_boundary = |role| matches!(role, Role::Table | Role::Grid | Role::Row);
+                let table_boundary =
+                    |role| matches!(role, Role::Table | Role::Grid | Role::TreeGrid | Role::Row);
                 if old_columns != columns
                     || old
                         .as_ref()
@@ -1258,7 +1259,7 @@ impl Accessibility {
                     node.add_action(Action::ScrollIntoView);
                 }
             }
-            if matches!(node.role(), Role::Table | Role::Grid)
+            if matches!(node.role(), Role::Table | Role::Grid | Role::TreeGrid)
                 && node.column_count().is_none()
                 && let Some(columns) = pass.column_count_from_rows(id)
             {
@@ -1337,19 +1338,24 @@ impl Accessibility {
                 node.set_column_count(columns);
             }
             let wide = !flow_grid && child_ids.len() > INLINE_CHILD_LIMIT;
-            let mut previous = old.filter(|_| !rotated);
+            // A revision rotates the action target, but an unchanged run is still
+            // addressable under the new shell. Never carry it across occupants.
+            let mut old = old;
+            let old_text = old
+                .as_mut()
+                .filter(|old| {
+                    let mut identity = old.exposure.identity;
+                    identity.text = exposure.identity.text;
+                    identity == exposure.identity && old.exposure.logical == exposure.logical
+                })
+                .and_then(|old| old.text.take());
+            let previous = old.filter(|_| !rotated);
             let old_scroll = previous
                 .as_ref()
                 .and_then(|old| old.scroll.as_ref())
                 .map(|(id, _)| *id);
             let mut contents = previous.as_ref().and_then(|old| old.contents);
-            let published_text = self.project_text(
-                tree,
-                id,
-                text,
-                &semantic,
-                previous.as_mut().and_then(|old| old.text.take()),
-            );
+            let published_text = self.project_text(tree, id, text, &semantic, old_text);
             let text = published_text.map(|(text, runs)| {
                 if let Some(selection) = tree.text_edit(id).and_then(|edit| text.selection(edit)) {
                     node.set_text_selection(selection);
@@ -1530,7 +1536,7 @@ impl Accessibility {
         loop {
             let published = self.nodes.get(&id)?;
             match published.shell.role() {
-                Role::Table | Role::Grid => return Some(id),
+                Role::Table | Role::Grid | Role::TreeGrid => return Some(id),
                 Role::Row => return None,
                 _ => id = published.parent?,
             }
@@ -1574,12 +1580,18 @@ impl Accessibility {
             TextContent::Plain(text) => text,
             TextContent::Rich(rich) => rich.text.as_str(),
         };
-        let runs = cache.semantic_runs(tree, id)?;
+
         let editor = tree
             .text_edit(id)
             .filter(|edit| edit.draft() == value)
             .map(|edit| EditorRevision::current(tree, id, edit));
+        let (stamp, runs) =
+            cache.semantic_runs_since(tree, id, old.as_ref().and_then(|old| old.stamp(editor)))?;
+        let Some(runs) = runs else {
+            return Some((old?.reuse(editor), Vec::new()));
+        };
         Some(PublishedText::build(
+            stamp,
             value,
             runs,
             editor,
@@ -1714,6 +1726,9 @@ impl Accessibility {
                 let revision = text.selection_revision()?;
                 let anchor = text.utf16(selection.anchor)?;
                 let focus = text.utf16(selection.focus)?;
+                let [anchor, focus] = tree
+                    .text_edit(id)?
+                    .normalize_semantic_selection([anchor, focus])?;
                 tree.validate_and_apply_text_selection(id, revision, anchor, focus)
             }
             (
@@ -1941,6 +1956,8 @@ fn link_targets(tree: &UiTree, id: NodeId, semantic: &SemanticsNode) -> Vec<Node
     ]
     .into_iter()
     .flatten()
+    .chain(relations.column_header_targets())
+    .chain(relations.row_parent)
     .chain(relations.labelled_by_targets())
     .chain(relations.described_by_targets())
     .chain(semantic.labelled_by_targets())
@@ -1988,13 +2005,21 @@ fn project_links(
         }
         ids
     };
-    let labels = relation(&mut semantic.labelled_by_targets());
+    // AccessKit 0.25 exposes column label references through labelled_by.
+    let labels = relation(
+        &mut semantic
+            .labelled_by_targets()
+            .chain(semantic.column_header_targets()),
+    );
     if !labels.is_empty() {
         node.set_labelled_by(labels);
     }
     let descriptions = relation(&mut semantic.described_by_targets());
     if !descriptions.is_empty() {
         node.set_described_by(descriptions);
+    }
+    if let Some((parent, _)) = semantic.row_parent.and_then(&mut resolved) {
+        node.set_member_of(parent);
     }
     if let Some((target, _)) = semantic
         .properties
@@ -2102,6 +2127,7 @@ fn role(semantic: &SemanticsNode, editable: bool) -> Role {
         R::Slider => Role::Slider,
         R::RadioButton => Role::RadioButton,
         R::RadioGroup => Role::RadioGroup,
+        R::Table if semantic.tree_grid => Role::TreeGrid,
         R::Table => Role::Table,
         R::Grid => Role::Grid,
         R::Row => Role::Row,
@@ -2303,11 +2329,11 @@ fn project_node(tree: &UiTree, id: NodeId, semantic: &SemanticsNode) -> Node {
     }
     if let Some(size) = semantic.size_of_set {
         node.set_size_of_set(size);
-        if matches!(role, Role::Table | Role::Grid) {
+        if matches!(role, Role::Table | Role::Grid | Role::TreeGrid) {
             node.set_row_count(size);
         }
     }
-    if matches!(role, Role::Table | Role::Grid)
+    if matches!(role, Role::Table | Role::Grid | Role::TreeGrid)
         && let Some(columns) = semantic
             .properties
             .as_ref()

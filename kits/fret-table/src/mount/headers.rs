@@ -38,6 +38,8 @@ impl ManagedSort {
 pub(super) struct HeaderScratch {
     offsets: HashMap<NodeId, [NodeId; 3]>,
     managed_sort: HashMap<NodeId, ManagedSort>,
+    rows: Vec<NodeId>,
+    labels: Vec<(usize, usize, NodeId)>,
     columns: Vec<NodeId>,
     pending: Vec<NodeId>,
     previous: HashMap<NodeId, ColumnKey>,
@@ -53,6 +55,14 @@ fn release_offsets(tree: &mut UiTree, [clip, column, divider]: [NodeId; 3]) {
 }
 
 impl HeaderScratch {
+    pub(super) fn targets(&self, index: usize) -> impl Iterator<Item = NodeId> + '_ {
+        let start = self.labels.partition_point(|(rank, _, _)| *rank < index);
+        self.labels[start..]
+            .iter()
+            .take_while(move |(rank, _, _)| *rank == index)
+            .map(|&(_, _, id)| id)
+    }
+
     pub(super) fn retain_offsets(
         &mut self,
         tree: &mut UiTree,
@@ -133,12 +143,15 @@ impl MountedTable {
     ) -> Result<usize, TreeError> {
         self.header_scratch
             .retain_offsets(tree, self.semantic_root, |_| true);
+        self.header_scratch.labels.clear();
         let Some(root) = self.semantic_root else {
             return Ok(0);
         };
         let HeaderScratch {
             offsets,
             managed_sort,
+            rows,
+            labels,
             columns,
             pending,
             previous,
@@ -149,16 +162,66 @@ impl MountedTable {
         columns.clear();
         ranks.clear();
         ranked.clear();
-        let header = tree.children(root).iter().copied().find(|&node| {
-            if node == self.root || !has_role(tree, node, SemanticsRole::Row) {
-                return false;
+        rows.clear();
+        for &node in tree.children(root) {
+            if node == self.root
+                || !has_role(tree, node, SemanticsRole::Row)
+                || !tree.eligibility(node).is_a11y_projected()
+            {
+                continue;
             }
+            columns.clear();
             collect_column_headers(tree, node, columns, pending);
-            !columns.is_empty()
-        });
+            if !columns.is_empty() {
+                rows.push(node);
+            }
+        }
+        // The last physical header row owns resizing and sorting. Earlier rows
+        // contribute spanning labels, using the solved logical column ranks.
+        let header = rows.last().copied();
+        for (depth, &row) in rows.iter().enumerate() {
+            columns.clear();
+            collect_column_headers(tree, row, columns, pending);
+            if Some(row) == header {
+                break;
+            }
+            let mut sem = tree.authored_semantics(row).cloned().unwrap_or_default();
+            sem.position_in_set = Some(depth + 1);
+            sem.size_of_set = Some(window.column_count);
+            tree.node_mut(row)?.set_semantics(Some(sem))?;
+            let spans = window
+                .header_groups
+                .get(depth)
+                .map_or(&[][..], |group| group.cells.as_slice());
+            for (index, &node) in columns.iter().enumerate() {
+                if !tree.eligibility(node).is_a11y_projected() {
+                    continue;
+                }
+                // Pinning can split one keyed group into several logical spans.
+                // A hidden or missing group must not fall back to a sibling's rank.
+                let mut first = None;
+                for (slot, span) in spans.iter().enumerate() {
+                    let key = match &span.kind {
+                        crate::HeaderKind::Group { key, .. } => key.as_str(),
+                        crate::HeaderKind::Leaf(key) => key.as_str(),
+                        crate::HeaderKind::Placeholder(_) => continue,
+                    };
+                    if !span.visible || tree.key(node).map_or(index != slot, |k| key != k) {
+                        continue;
+                    }
+                    first.get_or_insert(span.first_column);
+                    for rank in span.first_column..span.first_column + span.col_span {
+                        labels.push((rank, depth, node));
+                    }
+                }
+                let mut sem = tree.authored_semantics(node).cloned().unwrap_or_default();
+                sem.position_in_set = first.map(|rank| rank + 1);
+                tree.node_mut(node)?.set_semantics(Some(sem))?;
+            }
+        }
         self.header_keys
             .retain(|node, _| tree.kind(*node).is_some());
-        let count = window.row_count + usize::from(header.is_some());
+        let count = window.row_count + rows.len();
         let keyed = header.is_some_and(|header| {
             columns.iter().any(|&column| {
                 header_divider(tree, header, column).is_some()
@@ -203,7 +266,7 @@ impl MountedTable {
             return Ok(0);
         };
         let mut sem = tree.authored_semantics(header).cloned().unwrap_or_default();
-        sem.position_in_set = Some(1);
+        sem.position_in_set = Some(rows.len());
         sem.size_of_set = Some(column_count);
         tree.node_mut(header)?.set_semantics(Some(sem))?;
         visible.clear();
@@ -323,6 +386,13 @@ impl MountedTable {
             tree.set_control_hidden(node, false);
         }
         self.previous_hidden_headers.clear();
+        for &node in columns.iter() {
+            let rank = ranks[&node];
+            if rank != usize::MAX && tree.eligibility(node).is_a11y_projected() {
+                labels.push((rank, rows.len() - 1, node));
+            }
+        }
+        labels.sort_unstable();
         if keyed {
             order_header_columns(tree, header, ranks, ranked, &mut self.slot_order)?;
         }
@@ -331,15 +401,15 @@ impl MountedTable {
                 self.header_targets.contains_key(&node)
             });
         self.fit_header_to_positioned_clips(tree, header, clip_height)?;
+        self.slot_order.clear();
+        self.slot_order.extend_from_slice(&self.header_scratch.rows);
         if root != self.root {
-            reorder_slots(tree, root, &[header, self.root])?;
+            self.slot_order.push(self.root);
         } else {
-            self.slot_order.clear();
-            self.slot_order.push(header);
             self.slot_order.extend(self.bands.iter().flatten().copied());
-            reorder_slots(tree, root, &self.slot_order)?;
         }
-        Ok(1)
+        reorder_slots(tree, root, &self.slot_order)?;
+        Ok(self.header_scratch.rows.len())
     }
 
     fn fit_header_to_positioned_clips(

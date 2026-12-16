@@ -464,3 +464,104 @@ fn unkeyed_headers_release_only_adapter_sort_directions() {
         assert_eq!(sort(tree, qty), Some(Direction::Descending));
     });
 }
+
+#[test]
+fn grouped_headers_and_row_parents_follow_recycled_slots() {
+    use fret_core::{
+        NodeKind, NodeStyle,
+        semantics::{SemanticsFlags as F, SemanticsNode, SemanticsRole as R},
+    };
+    with_mount(true, |tree, mounted, leaf_row| {
+        mounted.table = scaled_model(true, 100_000, true);
+        assert!(mounted.table.set_column_pin("price", ColumnPin::Left));
+        let table = tree.parent(leaf_row).unwrap();
+        let qty = tree.children(leaf_row)[2];
+        let viewport = tree.children(table)[0];
+        let price = tree.children(leaf_row)[1];
+        let parent = tree
+            .spawn_child(table, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let metrics = tree
+            .spawn_child(parent, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        tree.node_mut(parent)
+            .unwrap()
+            .set_semantics(Some(SemanticsNode::new(R::Row)))
+            .unwrap();
+        tree.node_mut(metrics).unwrap().set_key("metrics").unwrap();
+        tree.node_mut(metrics)
+            .unwrap()
+            .set_semantics(Some(SemanticsNode::new(R::ColumnHeader)))
+            .unwrap();
+        tree.reorder_children(table, &[parent, leaf_row, viewport])
+            .unwrap();
+        let mut buffers = TableWindowBuffers::default();
+        for (y, hidden) in [
+            (0., false),
+            (1_200_000., true),
+            (2_000_000., false),
+            (0., false),
+        ] {
+            tree.set_aria_hidden(metrics, hidden);
+            let window = mounted
+                .sync_window_into(tree, request(y), &mut buffers, |_, _| {})
+                .unwrap();
+            assert!(tree.semantic_node(table).unwrap().tree_grid);
+            let mut checked = 0;
+            for row in &window.rows {
+                let Some(node) = mounted.row_node(&row.row.key) else {
+                    continue;
+                };
+                let sem = tree.authored_semantics(node).unwrap();
+                assert_eq!(sem.level, Some(row.row.depth));
+                assert_eq!(sem.position_in_set, Some(row.index + 3));
+                assert_eq!(sem.flags.contains(F::EXPANDED), row.row.expanded);
+                if row.row.depth == 1 && y == 0. {
+                    assert_eq!(sem.row_parent, mounted.row_node(&window.rows[0].row.key));
+                    assert!(sem.row_parent.is_some());
+                }
+                let TableRowKey::Data(key) = &row.row.key else {
+                    continue;
+                };
+                let cell = mounted
+                    .cell_node(&CellKey {
+                        row: key.clone(),
+                        column: "price".into(),
+                    })
+                    .unwrap();
+                let expected = if hidden {
+                    vec![price]
+                } else {
+                    vec![metrics, price]
+                };
+                assert_eq!(
+                    tree.semantic_node(cell)
+                        .unwrap()
+                        .column_header_targets()
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+                let qty_cell = mounted
+                    .cell_node(&CellKey {
+                        row: key.clone(),
+                        column: "qty".into(),
+                    })
+                    .unwrap();
+                let expected = if hidden {
+                    vec![qty]
+                } else {
+                    vec![metrics, qty]
+                };
+                assert_eq!(
+                    tree.semantic_node(qty_cell)
+                        .unwrap()
+                        .column_header_targets()
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+                checked += 1;
+            }
+            assert!(checked > 1);
+        }
+    });
+}

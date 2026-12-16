@@ -140,6 +140,25 @@ pub(in crate::runtime) enum NumberTextOutcome {
 }
 
 impl BaseRuntime {
+    /// Configures a mounted numeric control. The setting survives property refreshes.
+    /// Existing edit text is retained until the current draft settles.
+    pub fn set_number_format(
+        &mut self,
+        tree: &mut UiTree,
+        id: ControlId,
+        format: super::NumberFormatOptions,
+    ) -> bool {
+        let Some(control) = self.controls.get_mut(id) else {
+            return false;
+        };
+        let Behavior::DragNumber(number) = &mut control.behavior else {
+            return false;
+        };
+        number.format = format;
+        self.project(tree, id);
+        true
+    }
+
     pub(in crate::runtime) fn retire_number_input(&mut self, tree: &mut UiTree, id: ControlId) {
         let Behavior::DragNumber(number) = &mut self.controls[id].behavior else {
             return;
@@ -218,6 +237,7 @@ impl BaseRuntime {
         } else {
             EditPhase::Live
         };
+        let partial = !submit && number.format.syntax().partial(&text);
         let value = drag_number::step(
             number,
             drag_number::Event::Text {
@@ -227,7 +247,8 @@ impl BaseRuntime {
             },
             control.read_view(),
         )
-        .proposal;
+        .proposal
+        .filter(|_| !partial);
         let authored = matches!(control.port(), ValuePort::AuthoredControlled { .. });
         let authored_live = authored && !submit;
         let publish_live = authored_live
@@ -239,6 +260,12 @@ impl BaseRuntime {
         let draft = control.value_state.draft.as_mut()?;
         if draft.reason != ChangeReason::ImeCommit || !submit {
             draft.reason = reason;
+        }
+        if partial {
+            draft.text = Some(text);
+            control.value_state.issue = None;
+            self.project(tree, id);
+            return Some(NumberTextOutcome::Edited);
         }
         let valid = value.is_some();
         if let Some(proposal) = &value {

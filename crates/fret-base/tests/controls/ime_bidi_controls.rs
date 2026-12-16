@@ -727,34 +727,31 @@ fn pin_tab_is_ime_owned_until_kana_commits() {
 }
 
 #[test]
-fn pin_any_paste_distributes_and_truncates_by_scalar() {
+fn pin_any_paste_distributes_and_truncates_by_grapheme() {
     let mut ui = Ui::new(&PIN.replace("@PROPS@", r#"length: 10, pattern: "any""#));
     let editor = ui.focus("pin-editor");
     let pin = ui.control("pin");
     ui.paste(editor, GRAPHEMES);
-    // Ten slots hold the seven family scalars and the first three scalars of the next emoji.
-    let expected = "👨\u{200d}👩\u{200d}👧\u{200d}👦👩🏽\u{200d}";
-    assert_eq!(ui.draft(editor), expected);
+    assert_eq!(ui.draft(editor), GRAPHEMES);
     assert_eq!(
         ui.base.state(pin).unwrap().accepted_value().as_str(),
-        Some(expected)
+        Some(GRAPHEMES)
     );
-    ui.assert_caret(editor, 36, 16);
-    ui.assert_slots(&[
-        "👨", "\u{200d}", "👩", "\u{200d}", "👧", "\u{200d}", "👦", "👩", "🏽", "\u{200d}",
-    ]);
-
-    ui.layout();
-    assert!(ui.key(KeyCode::Backspace).consumed);
+    ui.assert_caret(editor, 47, 22);
+    ui.assert_slots(&[FAMILY, DEVELOPER, "é", "🦀", "", "", "", "", "", ""]);
+    for (end, unit) in [(43, 20), (40, 18), (25, 11)] {
+        ui.layout();
+        assert!(ui.key(KeyCode::Backspace).consumed);
+        assert_eq!(ui.draft(editor), &GRAPHEMES[..end]);
+        ui.assert_caret(editor, end, unit);
+    }
     assert_eq!(ui.draft(editor), FAMILY);
     assert_eq!(
         ui.base.state(pin).unwrap().accepted_value().as_str(),
         Some(FAMILY)
     );
     ui.assert_caret(editor, 25, 11);
-    ui.assert_slots(&[
-        "👨", "\u{200d}", "👩", "\u{200d}", "👧", "\u{200d}", "👦", "", "", "",
-    ]);
+    ui.assert_slots(&[FAMILY, "", "", "", "", "", "", "", "", ""]);
     ui.layout();
     assert!(ui.key(KeyCode::Arrow(NavDirection::Left)).consumed);
     ui.assert_caret(editor, 0, 0);
@@ -765,6 +762,9 @@ fn pin_any_paste_distributes_and_truncates_by_scalar() {
         Some("")
     );
     ui.assert_slots(&[""; 10]);
+    ui.paste(editor, &format!("123456789{GRAPHEMES}"));
+    assert_eq!(ui.draft(editor), format!("123456789{FAMILY}"));
+    ui.assert_slots(&["1", "2", "3", "4", "5", "6", "7", "8", "9", FAMILY]);
 }
 
 #[test]
@@ -1153,4 +1153,46 @@ fn pasted_unicode_invalidates_the_old_field_receipt_and_validation_gates_form_su
         if ui.store.action_interner().resolve(*action) == Some("form.save")),
         "{actions:?}"
     );
+}
+
+#[test]
+fn localized_number_uses_one_unit_and_precision_for_paste_ime_and_step() {
+    use fret_base::{NumberFormatOptions, NumberSyntax};
+    let source=NUMBER.replace("default_value: 12.0",r#"default_value: 12.0, precision: 2, unit: "kg""#)
+        .replace("as export part handle","as export part handle\n        button(key: \"more\", w: 24px, h: 32px) as export part increase");
+    let mut ui = Ui::new(&source);
+    let number = ui.control("number");
+    let editor = ui.node("number-editor");
+    assert!(ui.base.set_number_format(
+        &mut ui.tree,
+        number,
+        NumberFormatOptions::new(NumberSyntax::DE_DE)
+    ));
+    assert_eq!(ui.draft(editor), "12,00 kg");
+    ui.focus("number-editor");
+    ui.tree.set_text_editing(editor, true);
+    ui.select(editor, 0, 8);
+    ui.paste(editor, "1,25 kg");
+    ui.key(KeyCode::Enter);
+    assert_eq!(
+        ui.base.state(number).unwrap().accepted_value(),
+        &UiValue::F64(1.25)
+    );
+    ui.tree.set_text_editing(editor, true);
+    ui.select(editor, 0, 7);
+    ui.preedit("2,5", None);
+    assert!(ui.commit("2,5 kg").consumed);
+    ui.tree.finish_ime_key_sequence(ui.mount.root());
+    ui.key(KeyCode::Enter);
+    assert_eq!(
+        ui.base.state(number).unwrap().accepted_value(),
+        &UiValue::F64(2.5)
+    );
+    assert_eq!(ui.draft(editor), "2,50 kg");
+    assert!(ui.click(ui.node("more")).consumed);
+    assert_eq!(
+        ui.base.state(number).unwrap().accepted_value(),
+        &UiValue::F64(3.5)
+    );
+    assert_eq!(ui.draft(editor), "3,50 kg");
 }

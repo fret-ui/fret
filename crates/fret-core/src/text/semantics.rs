@@ -32,6 +32,42 @@ pub struct SemanticTextRun {
     pub hard_break: bool,
 }
 
+impl super::TextEditState {
+    /// Expands directed native character ranges to extended graphemes. A collapsed
+    /// position inside a cluster snaps toward its visual affinity, staying collapsed.
+    pub fn normalize_semantic_selection(
+        &self,
+        mut endpoints: [(usize, Affinity); 2],
+    ) -> Option<[(usize, Affinity); 2]> {
+        let [a, b] = endpoints.map(|p| p.0);
+        let endpoints_affinity = endpoints[1].1;
+        for (units, affinity) in &mut endpoints {
+            let byte = self
+                .utf16_byte_range(Utf16Range::new(*units, *units))?
+                .start;
+            let leading = if a == b {
+                endpoints_affinity == Affinity::Downstream
+            } else {
+                *units == a.min(b)
+            };
+            let aligned = if leading {
+                super::edit::grapheme_floor(self.draft(), byte)
+            } else {
+                super::edit::grapheme_ceil(self.draft(), byte)
+            };
+            if aligned != byte {
+                *units = self.utf16_offset(aligned);
+                *affinity = if leading {
+                    Affinity::Downstream
+                } else {
+                    Affinity::Upstream
+                };
+            }
+        }
+        Some(endpoints)
+    }
+}
+
 impl UiTree {
     /// Applies directed UTF-16 selection endpoints from a published editor revision.
     /// The revision also identifies the editor incarnation. Both endpoints must be

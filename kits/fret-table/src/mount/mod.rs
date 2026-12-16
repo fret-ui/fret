@@ -650,6 +650,7 @@ impl MountedTable {
             self.clear_nodes(tree, change);
             return Err(error);
         }
+        let hierarchical = self.table.hierarchical();
         self.publish_collection_semantics(tree, Some(window));
         let header_count = self.publish_header_semantics(tree, window, &columns)?;
         self.refresh_gesture_window(tree, window, &columns);
@@ -677,6 +678,11 @@ impl MountedTable {
                         .insert(node, (row.row.key.clone(), token.occupant()));
                 }
                 let mut sem = tree.authored_semantics(node).cloned().unwrap_or_default();
+                sem.level = hierarchical.then_some(row.row.depth);
+                sem.row_parent = self
+                    .table
+                    .parent_key(&row.row)
+                    .and_then(|parent| self.rows.get(&parent));
                 sem.actions.set(
                     SemanticsActions::EXPAND,
                     row.row.has_children && !row.row.expanded,
@@ -730,6 +736,7 @@ impl MountedTable {
                     tree.set_pseudo_state(node, PseudoState::SELECTED, selected);
                     let mut sem = tree.authored_semantics(node).cloned().unwrap_or_default();
                     sem.flags.set(SemanticsFlags::SELECTED, selected);
+                    sem.set_column_header_targets(self.header_scratch.targets(column.index));
                     sem.actions.insert(SemanticsActions::ACTIVATE);
                     tree.node_mut(node)?.set_semantics(Some(sem))?;
                     if tree.focus_mode(node) == fret_core::FocusMode::None {
@@ -868,6 +875,7 @@ impl MountedTable {
         self.defaulted_role |= current.is_none_or(|sem| sem.role == Auto);
         let mut sem = current.cloned().unwrap_or_default();
         sem.role = Table;
+        sem.tree_grid = self.table.hierarchical();
         if let Some(window) = window {
             sem.multiselectable = self.table.selected_rows.mode() == crate::SelectionMode::Multiple
                 || self.table.selected_cells.mode() == crate::SelectionMode::Multiple;
@@ -960,6 +968,7 @@ impl MountedTable {
         if defaulted_role && !keep_role && sem.role == SemanticsRole::Table {
             sem.role = SemanticsRole::Auto;
         }
+        sem.tree_grid = false;
         sem.size_of_set = None;
         sem.active_descendant = None;
         tree.node_mut(root)

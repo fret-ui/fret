@@ -1985,6 +1985,12 @@ fn rejected_number_scrub_restarts_from_the_accepted_value() {
         &number_source("value <=> reading", BOUNDS),
         &[("reading", UiValue::F64(20.0))],
     );
+    let id = ui.runtime.control(ui.node("caliper")).unwrap();
+    assert!(ui.runtime.set_number_format(
+        &mut ui.tree,
+        id,
+        fret_base::NumberFormatOptions::new(fret_base::NumberSyntax::DE_DE)
+    ));
     let point = ui.center("knurl");
     for travel in [20.0, 10.0] {
         let end = [point[0] + travel, point[1]];
@@ -2638,5 +2644,110 @@ export component Orrery() { Dial { on change(value) => emit request(value) } }
         assert_eq!(ui.state("beam").edit_key(), Some(edit));
         assert_eq!(ui.state("beam").draft_value(), Some(&draft));
         assert_eq!(ui.actions().len(), 1);
+    }
+}
+
+#[test]
+fn decimal_spacing_clamps_exactly_on_both_sides() {
+    for (step, min, gap, upper, expected) in [
+        ("0.1", "0", 0.1, 0.3, 0.2),
+        ("0.01", "-1", 0.01, 0.03, 0.02),
+        ("0.1", "0.1", 0.1, 0.3, 0.2),
+    ] {
+        let source = SLIDER
+            .replace("@COLLISION@", "none")
+            .replace("step: 5", &format!("step: {step}"))
+            .replace("min: 0", &format!("min: {min}"))
+            .replace("min_steps_between_values: 2", "min_steps_between_values: 1");
+        let mut ui = Surface::new(&source, &[("channels", values(&[gap, upper, 1.0]))]);
+        ui.focus("peg-a");
+        assert!(ui.key(KeyCode::End, Modifiers::default()));
+        assert_eq!(
+            ui.state("beam").displayed_value(),
+            &values(&[expected, upper, 1.0])
+        );
+    }
+}
+
+#[test]
+fn number_syntax_localizes_editor_arithmetic_and_partial_drafts() {
+    use fret_base::{NumberFormatOptions, NumberParseStatus as P, NumberSyntax as S};
+    for (syntax, input, expected) in [
+        (S::EN_US, "1,234.50", 1234.5),
+        (S::DE_DE, "1,25", 1.25),
+        (S::FR_FR, "1 234,50", 1234.5),
+        (S::AR_EG, "١٢٫٥", 12.5),
+    ] {
+        assert_eq!(syntax.parse(input, 0.0, 1500.0), P::Valid(expected));
+        assert_eq!(syntax.parse(input, 0.0, 1.0), P::OutOfRange);
+        let mut ui = Surface::new(
+            &number_source("default_value: 20", "min: 0, max: 1500"),
+            &[],
+        );
+        let id = ui.runtime.control(ui.node("caliper")).unwrap();
+        assert!(ui.runtime.set_number_format(
+            &mut ui.tree,
+            id,
+            NumberFormatOptions::new(syntax).with_grouping(true)
+        ));
+        ui.type_number(input);
+        ui.key(KeyCode::Enter, Modifiers::default());
+        assert_eq!(
+            ui.state("caliper").accepted_value(),
+            &UiValue::F64(expected)
+        );
+        if syntax == S::DE_DE {
+            assert_eq!(syntax.parse("12.34,50", 0.0, 2000.0), P::Invalid);
+            for invalid in ["e", "1e--", "1,,", "1e2e", "1+2,"] {
+                assert_eq!(syntax.parse(invalid, 0.0, 2000.0), P::Invalid);
+            }
+            for draft in ["-", "1,", "1e-"] {
+                assert_eq!(syntax.parse(draft, 0.0, 2000.0), P::Partial);
+                ui.type_number(draft);
+                assert_eq!(ui.state("caliper").draft_text(), Some(draft));
+                assert!(ui.state("caliper").issue().is_none());
+            }
+            for (input, value) in [("+=1,5", 2.75), ("=2,5*4", 10.0)] {
+                ui.type_number(input);
+                ui.key(KeyCode::Enter, Modifiers::default());
+                assert_eq!(ui.state("caliper").accepted_value(), &UiValue::F64(value));
+            }
+        }
+    }
+}
+
+#[test]
+fn decimal_collisions_share_pointer_key_and_semantic_limits() {
+    for (mode, expected) in [
+        ("none", [0.2, 0.3, 0.5]),
+        ("push", [0.4, 0.5, 0.6]),
+        ("swap", [0.3, 0.4, 0.5]),
+    ] {
+        let source = SLIDER
+            .replace("@COLLISION@", mode)
+            .replace("max: 100", "max: 1")
+            .replace("step: 5", "step: 0.1, large_step: 0.3")
+            .replace("min_steps_between_values: 2", "min_steps_between_values: 1");
+        for input in 0..3 {
+            let mut ui = Surface::new(&source, &[("channels", values(&[0.1, 0.3, 0.5]))]);
+            ui.focus("peg-a");
+            match input {
+                0 => assert!(ui.key(KeyCode::PageUp, Modifiers::default())),
+                1 => assert!(ui.semantic("peg-a", SemanticsActions::SET_VALUE, Some(0.4))),
+                _ => {
+                    let from = ui.center("peg-a");
+                    let rail = ui.tree.bounds(ui.node("groove")).unwrap();
+                    let to = [rail.x + 6.0 + (rail.width - 12.0) * 0.4, from[1]];
+                    assert!(ui.pointer(PointerButton::Primary, from, true));
+                    assert!(ui.motion(from, to));
+                    assert!(ui.pointer(PointerButton::Primary, to, false));
+                }
+            }
+            assert_eq!(
+                ui.state("beam").displayed_value(),
+                &values(&expected),
+                "{mode} {input}"
+            );
+        }
     }
 }

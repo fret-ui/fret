@@ -314,6 +314,11 @@ records! {
         pub numeric: Option<SemanticsNumeric>,
         /// Current pressed state for a toggle button.
         pub pressed: Option<bool>,
+        /// Whether this table exposes hierarchical rows.
+        pub tree_grid: bool,
+        /// Resident logical parent of a tree grid row, independent of clipping containers.
+        pub row_parent: Option<NodeId>,
+        pub(crate) column_headers: SmallVec<[NodeId; 2]>,
         /// First label target, also exposed for singular consumers.
         pub labelled_by: Option<NodeId>,
         /// First description target, also exposed for singular consumers.
@@ -647,6 +652,26 @@ impl SemanticsNode {
         Arc::make_mut(self.properties.get_or_insert_default())
     }
 
+    /// Column labels from outermost group to leaf, in reading order.
+    pub fn column_header_targets(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.column_headers.iter().copied()
+    }
+
+    /// Replaces all column labels and drops duplicate targets.
+    pub fn set_column_header_targets(&mut self, targets: impl IntoIterator<Item = NodeId>) -> bool {
+        let mut next = SmallVec::<[NodeId; 2]>::new();
+        for target in targets {
+            if !next.contains(&target) {
+                next.push(target);
+            }
+        }
+        if next == self.column_headers {
+            return false;
+        }
+        self.column_headers = next;
+        true
+    }
+
     /// Label targets in naming order.
     pub fn labelled_by_targets(&self) -> impl Iterator<Item = NodeId> + '_ {
         relation_targets(self.labelled_by, &self.additional_labels)
@@ -672,6 +697,8 @@ impl SemanticsNode {
     }
 
     pub(crate) fn retain_relation_targets(&mut self, valid: impl Fn(NodeId) -> bool) {
+        self.column_headers.retain(|target| valid(*target));
+        self.row_parent = self.row_parent.filter(|target| valid(*target));
         for (first, rest) in [
             (&mut self.labelled_by, &mut self.additional_labels),
             (&mut self.described_by, &mut self.additional_descriptions),
@@ -693,6 +720,7 @@ impl SemanticsNode {
                 self.live, self.active_descendant, self.level, self.position_in_set, self.size_of_set,
                 self.orientation, self.has_popup, self.multiselectable,
             ),
+            (self.tree_grid,self.row_parent,&self.column_headers),
             (&self.controls, &self.owns, &self.properties, &self.additional_labels, &self.additional_descriptions),
         ).hash(hash);
     }
@@ -1533,6 +1561,17 @@ impl UiTree {
                 ..Default::default()
             });
         }
+        let visible_relation = |target| {
+            target != id
+                && self.kind(target).is_some()
+                && self.eligibility(target).is_a11y_projected()
+                && !self
+                    .semantic_flags(target)
+                    .intersects(F::SECRET | F::AGENT_HIDDEN)
+        };
+        node.column_headers
+            .retain(|target| visible_relation(*target));
+        node.row_parent = node.row_parent.filter(|target| visible_relation(*target));
         if node.role == R::ScrollBar
             && let (Some(orientation), Some(numeric)) = (node.orientation, &mut node.numeric)
         {

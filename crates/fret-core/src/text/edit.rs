@@ -12,7 +12,8 @@ use super::{
     buffer::EditBuffer,
     geometry::{Caret, EditGeometry, EditViewport},
     history::{Edit, EditKind, EditSelection, HistoryDirection},
-    ime::{ImeCommitState, byte_range},
+    ime::ImeCommitState,
+    offsets::Offsets,
     paint_mark,
     session::{EditorOwner, EditorSession},
 };
@@ -72,6 +73,7 @@ impl TextEditState {
         let identity = next_identity();
         Self {
             document: TextDocument {
+                offsets: Offsets::new(&draft),
                 selection: EditSelection::at(draft.len()),
                 draft,
                 revision: DocRevision(identity),
@@ -131,6 +133,9 @@ impl TextEditState {
     }
 
     fn reset_document(&mut self, changed: bool) {
+        if changed {
+            self.document.offsets = Offsets::new(self.draft());
+        }
         let text = &self.document.draft;
         if let Some(session) = &mut self.session {
             session.baseline.clone_from(text);
@@ -238,8 +243,10 @@ impl TextEditState {
         /// Returns the selected UTF-8 byte range with endpoints in ascending order.
         pub fn selection(&self) -> Range<usize> = self.document.selection.range();
         pub(crate) fn composing(&self) -> bool = self.document.composition.is_some();
-        pub(super) fn utf16_byte_range(&self, range: Utf16Range) -> Option<Range<usize>> = byte_range(self.draft(), range);
-        pub(super) fn utf16_offset(&self, byte: usize) -> usize = self.draft()[..byte].encode_utf16().count();
+        /// Maps a UTF-8 scalar boundary in the current draft to UTF-16 units.
+        pub fn utf16_at_byte(&self, byte:usize)->Option<usize> = self.draft().is_char_boundary(byte).then(||self.utf16_offset(byte));
+        pub(super) fn utf16_byte_range(&self, range: Utf16Range) -> Option<Range<usize>> = self.document.offsets.range(self.draft(), range);
+        pub(super) fn utf16_offset(&self, byte: usize) -> usize = self.document.offsets.units(self.draft(),byte);
         pub(super) fn to_utf16(&self, range: Range<usize>) -> Utf16Range = Utf16Range::new(self.utf16_offset(range.start), self.utf16_offset(range.end));
         pub(super) fn geometry<T>(&self, f: impl FnOnce(&EditGeometry, [f32; 2]) -> T) -> Option<T> = {
             Some(f(self.viewport.geometry.as_ref()?, self.viewport.edit_scroll))
@@ -249,6 +256,23 @@ impl TextEditState {
             geometry.selection(selection.bytes, selection.affinity)
         };
         pub(super) fn selection_state(&self) -> EditSelection = self.document.selection;
+    }
+
+    pub(super) fn ime_anchor_rect(&self, geometry: &EditGeometry) -> Rect {
+        geometry.caret_rect(self.selection_in(geometry).focus())
+    }
+
+    fn selection_rects(&self, geometry: &EditGeometry, mut visit: impl FnMut(Rect)) {
+        self.selection_in(geometry)
+            .geometry_with(&geometry.layout, |r, _| visit(geometry.rect(r)));
+    }
+
+    fn marked_rects(&self, geometry: &EditGeometry, mut visit: impl FnMut(Rect)) {
+        if let Some(mark) = self.marked_range() {
+            geometry
+                .selection([mark.start, mark.end], [Affinity::Downstream; 2])
+                .geometry_with(&geometry.layout, |r, _| visit(geometry.rect(r)));
+        }
     }
 
     pub(super) fn range_bounds(&self, geometry: &EditGeometry, range: Range<usize>) -> Rect {
@@ -313,7 +337,7 @@ impl TextEditState {
         let before = self.document.selection;
         let start = range.start;
         let edit = (removed != text).then(|| Edit::new(start, removed, text));
-        let changed = self.document.draft.replace(range, text);
+        let changed = self.document.replace(range, text);
         let after = replacement_caret(self.draft(), start, text);
         if let Some(edit) = edit {
             self.document.share_source = false;
@@ -335,11 +359,12 @@ impl TextEditState {
         let Some(maximum) = self.config.and_then(|config| config.max_length) else {
             return text;
         };
-        let retained = self.draft()[..range.start]
-            .chars()
-            .chain(self.draft()[range.end..].chars())
-            .take(maximum)
-            .count();
+        if text.is_empty() {
+            return text;
+        }
+        let count = |byte| self.document.offsets.scalars(self.draft(), byte);
+        let retained =
+            (count(range.start) + (count(self.draft().len()) - count(range.end))).min(maximum);
         let end = text
             .char_indices()
             .nth(maximum - retained)
@@ -348,10 +373,27 @@ impl TextEditState {
             return &text[..end];
         }
         // Regional indicators and combining sequences can join text already in the draft.
-        let mut candidate = self.document.draft.clone();
-        candidate.replace(range.clone(), text);
-        let boundary = grapheme_floor(&candidate, range.start + end);
-        &text[..boundary.saturating_sub(range.start)]
+        // Supply the real left context on demand without materializing a candidate draft.
+        let start = range.start;
+        let mut cursor = GraphemeCursor::new(start + end, start + text.len(), true);
+        loop {
+            match cursor.is_boundary(text, start) {
+                Ok(true) => return &text[..end],
+                Err(unicode_segmentation::GraphemeIncomplete::PreContext(at)) => {
+                    cursor.provide_context(&self.draft()[..at], 0)
+                }
+                _ => break,
+            }
+        }
+        loop {
+            match cursor.prev_boundary(text, start) {
+                Ok(Some(at)) => return &text[..at - start],
+                Err(unicode_segmentation::GraphemeIncomplete::PreContext(at)) => {
+                    cursor.provide_context(&self.draft()[..at], 0)
+                }
+                _ => return "",
+            }
+        }
     }
 
     fn replay_history(&mut self, direction: HistoryDirection) -> Option<bool> {
@@ -361,6 +403,7 @@ impl TextEditState {
             .step(direction, &self.document.draft)?;
         let changed = self.draft() != draft.as_str();
         if changed {
+            self.document.offsets = Offsets::new(&draft);
             self.document.draft = draft;
         }
         self.apply_document(changed, selection);
@@ -399,24 +442,18 @@ impl TextEditState {
         caret_visible: bool,
         out: &mut DrawList,
     ) {
-        let rect = |box_| geometry.rect(box_).translated(origin);
         let selection = self.selection_in(geometry);
         if selection_color.a > 0.0 {
-            selection.geometry_with(&geometry.layout, |r, _| {
-                paint_mark(out, rect(r), selection_color);
+            self.selection_rects(geometry, |r| {
+                paint_mark(out, r.translated(origin), selection_color)
             });
         }
-        if caret_color.a > 0.0
-            && let Some(mark) = self.marked_range()
-        {
-            geometry
-                .selection([mark.start, mark.end], [Affinity::Downstream; 2])
-                .geometry_with(&geometry.layout, |r, _| {
-                    let mut r = rect(r);
-                    r.y += r.height - 1.0;
-                    r.height = 1.0;
-                    paint_mark(out, r, caret_color);
-                });
+        if caret_color.a > 0.0 {
+            self.marked_rects(geometry, |mut r| {
+                r.y += r.height - 1.0;
+                r.height = 1.0;
+                paint_mark(out, r.translated(origin), caret_color);
+            });
         }
         if caret_visible && caret_color.a > 0.0 && selection.is_collapsed() {
             paint_mark(
@@ -748,7 +785,7 @@ impl UiTree {
             if edit.limit_replacement(&(0..draft.len()), normalized.as_deref().unwrap_or(value))
                 != draft
             {
-                let range = Utf16Range::new(0, draft.encode_utf16().count());
+                let range = Utf16Range::new(0, edit.utf16_offset(draft.len()));
                 return self.edit_semantic_text_utf16(root, id, range, value);
             }
         }
@@ -1834,14 +1871,43 @@ pub(super) fn grapheme_ceil(text: &str, index: usize) -> usize {
             .unwrap_or(text.len())
     }
 }
+// Start with a small window. GraphemeCursor asks for more context only for
+// clusters crossing the window or context-sensitive rules such as RI parity.
+pub(super) fn adjacent_boundary(
+    text: &str,
+    caret: usize,
+    backwards: bool,
+    mut visit: impl FnMut(usize),
+) -> Option<usize> {
+    let mut radius = 64usize;
+    loop {
+        let start = text.floor_char_boundary(caret.saturating_sub(radius));
+        let end = text.ceil_char_boundary(caret.saturating_add(radius).min(text.len()));
+        let chunk = &text[start..end];
+        visit(chunk.len());
+        let mut cursor = GraphemeCursor::new(caret, text.len(), true);
+        let result = if backwards {
+            cursor.prev_boundary(chunk, start)
+        } else {
+            cursor.next_boundary(chunk, start)
+        };
+        match result {
+            Ok(next) => return next,
+            Err(_) if start > 0 || end < text.len() => radius = radius.saturating_mul(2),
+            Err(_) => return None,
+        }
+    }
+}
 fn step_text(text: &str, caret: usize, backwards: bool, word: bool) -> usize {
-    let mut words = text.unicode_word_indices();
-    let mut clusters = text.grapheme_indices(true);
-    let next = match (word, backwards) {
-        (true, true) => words.rfind(|(i, _)| *i < caret).map(|(i, _)| i),
-        (true, false) => words.map(|(i, word)| i + word.len()).find(|&i| i > caret),
-        (false, true) => clusters.rfind(|(i, _)| *i < caret).map(|(i, _)| i),
-        (false, false) => clusters.find(|(i, _)| *i > caret).map(|(i, _)| i),
+    let next = if word {
+        let mut words = text.unicode_word_indices();
+        if backwards {
+            words.rfind(|(i, _)| *i < caret).map(|(i, _)| i)
+        } else {
+            words.map(|(i, w)| i + w.len()).find(|&i| i > caret)
+        }
+    } else {
+        adjacent_boundary(text, caret, backwards, |_| {})
     };
     next.unwrap_or(if backwards { 0 } else { text.len() })
 }
