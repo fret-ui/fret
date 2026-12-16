@@ -1,0 +1,472 @@
+use super::{Document, DocumentEdit, GROUP_SIZE, GROUPS, Result, SceneObject, Targets};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in super::super) enum Destination {
+    Before,
+    After,
+    Inside,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Placement {
+    parent: Option<usize>,
+    index: usize,
+}
+
+// A detached root retains its subtree and reflected values in its stable object slot.
+// Only the root link and the liveness of its descendants change on delete or restore.
+pub(in super::super) struct Link {
+    id: usize,
+    before: Option<Placement>,
+    after: Option<Placement>,
+}
+
+pub(in super::super) enum Structure {
+    Links(Vec<Link>),
+    Rename {
+        id: usize,
+        before: String,
+        after: String,
+    },
+    Layer {
+        id: usize,
+        before: u8,
+        after: u8,
+    },
+    Lock {
+        id: usize,
+        locked: bool,
+    },
+}
+
+impl Targets {
+    pub(super) fn scene() -> Self {
+        const PARENTS: [Option<usize>; GROUP_SIZE] = [
+            None,
+            Some(0),
+            Some(1),
+            Some(2),
+            Some(2),
+            Some(1),
+            Some(5),
+            Some(5),
+            Some(0),
+            Some(8),
+        ];
+        let mut scene = Self {
+            roots: Vec::with_capacity(GROUPS),
+            objects: (0..GROUPS * GROUP_SIZE).map(SceneObject::new).collect(),
+            preview: Default::default(),
+        };
+        for id in 0..scene.objects.len() {
+            let slot = id % GROUP_SIZE;
+            let parent = PARENTS[slot].map(|p| id - slot + p);
+            scene.objects[id].parent = parent;
+            scene.children_mut(parent).push(id);
+        }
+        scene
+    }
+
+    fn live(&self, id: usize) -> Option<&SceneObject> {
+        self.objects.get(id).filter(|o| o.alive)
+    }
+
+    fn children(&self, parent: Option<usize>) -> &[usize] {
+        parent.map_or(&self.roots, |id| &self.objects[id].children)
+    }
+
+    fn children_mut(&mut self, parent: Option<usize>) -> &mut Vec<usize> {
+        match parent {
+            Some(id) => &mut self.objects[id].children,
+            None => &mut self.roots,
+        }
+    }
+
+    fn placement(&self, id: usize) -> Option<Placement> {
+        let parent = self.live(id)?.parent;
+        let index = self.children(parent).iter().position(|&s| s == id)?;
+        Some(Placement { parent, index })
+    }
+
+    fn ancestors(&self, id: usize) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(self.objects[id].parent, |&p| self.objects[p].parent)
+    }
+
+    fn top_level(&self, ids: &[usize]) -> Option<Vec<usize>> {
+        let sources: HashSet<_> = ids.iter().copied().collect();
+        let mut roots = Vec::new();
+        for &id in &sources {
+            if self.live(id)?.locked {
+                return None;
+            }
+            if !self.ancestors(id).any(|p| sources.contains(&p)) {
+                roots.push(id);
+            }
+        }
+        Some(roots)
+    }
+
+    fn plan_move(&self, ids: &[usize], target: usize, zone: Destination) -> Option<Vec<Link>> {
+        if self.live(target)?.locked
+            || ids.contains(&target)
+            || self.ancestors(target).any(|p| ids.contains(&p))
+        {
+            return None;
+        }
+        let mut to = match zone {
+            Destination::Inside => Placement {
+                parent: Some(target),
+                index: self.objects[target].children.len(),
+            },
+            Destination::Before | Destination::After => self.placement(target)?,
+        };
+        to.index += usize::from(zone == Destination::After);
+        if to.parent.is_some_and(|id| self.objects[id].locked) {
+            return None;
+        }
+        let mut roots = Vec::new();
+        for id in self.top_level(ids)? {
+            let from = self.placement(id)?;
+            let mut order = vec![from.index];
+            for parent in self.ancestors(id) {
+                order.push(self.placement(parent)?.index);
+            }
+            order.reverse();
+            roots.push((order, id, from));
+        }
+        roots.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        to.index -= roots
+            .iter()
+            .filter(|(_, _, p)| p.parent == to.parent && p.index < to.index)
+            .count();
+        let links: Vec<_> = roots
+            .into_iter()
+            .enumerate()
+            .map(|(offset, (_, id, from))| Link {
+                id,
+                before: Some(from),
+                after: Some(Placement {
+                    index: to.index + offset,
+                    ..to
+                }),
+            })
+            .collect();
+        links.iter().any(|l| l.before != l.after).then_some(links)
+    }
+
+    pub(super) fn apply_structure(&mut self, edit: &Structure, redo: bool) -> Result<()> {
+        match edit {
+            Structure::Rename { id, before, after } => {
+                let (from, to) = if redo {
+                    (before, after)
+                } else {
+                    (after, before)
+                };
+                let object = self
+                    .objects
+                    .get_mut(*id)
+                    .filter(|o| o.alive && o.name == *from)
+                    .ok_or("Stale rename")?;
+                object.name.clone_from(to);
+            }
+            Structure::Layer { id, before, after } => {
+                let (from, to) = if redo {
+                    (before, after)
+                } else {
+                    (after, before)
+                };
+                let object = self
+                    .objects
+                    .get_mut(*id)
+                    .filter(|o| o.alive && o.layer == *from)
+                    .ok_or("Stale layer")?;
+                object.layer = *to;
+            }
+            Structure::Lock { id, locked } => {
+                let object = self
+                    .objects
+                    .get_mut(*id)
+                    .filter(|o| o.alive && o.locked == (*locked != redo))
+                    .ok_or("Stale lock")?;
+                object.locked = !object.locked;
+            }
+            Structure::Links(links) => self.apply_links(links, redo)?,
+        }
+        Ok(())
+    }
+
+    fn apply_links(&mut self, links: &[Link], redo: bool) -> Result<()> {
+        // Validate and stage only affected sibling lists before changing any object.
+        let keys: HashSet<_> = links.iter().map(|l| l.id).collect();
+        let mut staged = HashMap::new();
+        let mut placements = Vec::with_capacity(links.len());
+        for link in links {
+            let (from, to) = if redo {
+                (link.before, link.after)
+            } else {
+                (link.after, link.before)
+            };
+            if self
+                .objects
+                .get(link.id)
+                .is_none_or(|o| o.alive != from.is_some())
+                || self.placement(link.id) != from
+                || to.and_then(|p| p.parent).is_some_and(|parent| {
+                    self.live(parent).is_none()
+                        || keys.contains(&parent)
+                        || self.ancestors(parent).any(|a| keys.contains(&a))
+                })
+            {
+                return Err("Stale scene placement".into());
+            }
+            for p in [from, to].into_iter().flatten() {
+                staged
+                    .entry(p.parent)
+                    .or_insert_with(|| self.children(p.parent).to_vec());
+            }
+            placements.push((link.id, to));
+        }
+        for siblings in staged.values_mut() {
+            siblings.retain(|id| !keys.contains(id));
+        }
+        placements.sort_unstable_by_key(|(_, to)| to.map(|p| p.index));
+        for &(id, to) in &placements {
+            if let Some(p) = to {
+                let siblings = staged.get_mut(&p.parent).expect("staged parent");
+                if p.index > siblings.len() {
+                    return Err("Stale insertion index".into());
+                }
+                siblings.insert(p.index, id);
+            }
+        }
+        for (parent, children) in staged {
+            *self.children_mut(parent) = children;
+        }
+        let mut pending = Vec::new();
+        for (id, to) in placements {
+            self.objects[id].parent = to.and_then(|p| p.parent);
+            if self.objects[id].alive != to.is_some() {
+                pending.push(id);
+                while let Some(i) = pending.pop() {
+                    self.objects[i].alive = to.is_some();
+                    pending.extend_from_slice(&self.objects[i].children);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Document {
+    fn structure(&mut self, label: &str, edit: Structure) -> Result<bool> {
+        self.targets.apply_structure(&edit, true)?;
+        self.record(label, DocumentEdit::Structure(edit));
+        self.hierarchy_revision = self.revision;
+        Ok(true)
+    }
+
+    pub fn create(&mut self, parent: Option<usize>, index: usize, name: &str) -> Result<usize> {
+        if name.trim().is_empty()
+            || parent.is_some_and(|p| self.targets.live(p).is_none_or(|o| o.locked))
+            || index > self.targets.children(parent).len()
+        {
+            return Err("Invalid scene insertion".into());
+        }
+        let id = self.targets.objects.len();
+        let mut object = SceneObject::new(id);
+        object.name = name.to_owned();
+        object.alive = false;
+        self.targets.objects.push(object);
+        self.structure(
+            "Create object",
+            Structure::Links(vec![Link {
+                id,
+                before: None,
+                after: Some(Placement { parent, index }),
+            }]),
+        )?;
+        Ok(id)
+    }
+
+    pub fn rename(&mut self, id: usize, name: &str) -> Result<bool> {
+        let Some(o) = self
+            .targets
+            .live(id)
+            .filter(|o| !o.locked && !name.is_empty() && o.name != name)
+        else {
+            return Ok(false);
+        };
+        self.structure(
+            "Rename",
+            Structure::Rename {
+                id,
+                before: o.name.clone(),
+                after: name.to_owned(),
+            },
+        )
+    }
+
+    pub fn next_layer(&mut self, id: usize) -> Result<Option<u8>> {
+        let Some(o) = self.targets.live(id).filter(|o| !o.locked) else {
+            return Ok(None);
+        };
+        let after = o.layer % 4 + 1;
+        self.structure(
+            "Change layer",
+            Structure::Layer {
+                id,
+                before: o.layer,
+                after,
+            },
+        )?;
+        Ok(Some(after))
+    }
+
+    pub fn toggle_lock(&mut self, id: usize) -> Result<bool> {
+        let Some(o) = self.targets.live(id) else {
+            return Ok(false);
+        };
+        self.structure(
+            "Toggle lock",
+            Structure::Lock {
+                id,
+                locked: !o.locked,
+            },
+        )
+    }
+
+    pub fn delete(&mut self, ids: &[usize]) -> Result<bool> {
+        let Some(roots) = self.targets.top_level(ids).filter(|ids| !ids.is_empty()) else {
+            return Ok(false);
+        };
+        let links = roots
+            .into_iter()
+            .map(|id| Link {
+                id,
+                before: self.targets.placement(id),
+                after: None,
+            })
+            .collect();
+        self.structure("Delete subtree", Structure::Links(links))
+    }
+
+    pub fn reparent(&mut self, ids: &[usize], target: usize, zone: Destination) -> Result<bool> {
+        let Some(links) = self.targets.plan_move(ids, target, zone) else {
+            return Ok(false);
+        };
+        self.structure("Reparent objects", Structure::Links(links))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        HistoryDirection::{Redo, Undo},
+        PREVIEW_OBJECT,
+    };
+    use super::*;
+
+    #[test]
+    fn outliner_reparents_top_level_sources_in_tree_order_and_replays_as_one_edit() -> Result<()> {
+        let mut doc = Document::default();
+        let root = doc.create(None, 0, "root")?;
+        let a = doc.create(Some(root), 0, "a")?;
+        let child = doc.create(Some(a), 0, "a-child")?;
+        let b = doc.create(Some(root), 1, "b")?;
+        let destination = doc.create(None, 1, "destination")?;
+        let existing = doc.create(Some(destination), 0, "existing")?;
+        let sources = [b, child, a];
+        for zone in [Destination::Before, Destination::Inside, Destination::After] {
+            assert!(!doc.reparent(&[a, b], child, zone)?);
+        }
+        doc.toggle_lock(b)?;
+        assert!(!doc.reparent(&sources, destination, Destination::Inside)?);
+        doc.toggle_lock(b)?;
+        let links = doc
+            .targets
+            .plan_move(&sources, destination, Destination::Inside)
+            .ok_or("Batch move rejected")?;
+        assert!(doc.reparent(&sources, destination, Destination::Inside)?);
+        assert_eq!(doc.targets.objects[destination].children, [existing, a, b]);
+        assert_eq!(doc.targets.objects[child].parent, Some(a));
+        assert!(!doc.reparent(&sources, existing, Destination::After)?);
+        assert!(doc.replay(Undo)?);
+        assert_eq!(doc.targets.objects[root].children, [a, b]);
+        assert!(doc.delete(&[b])?);
+        assert!(doc.targets.apply_links(&links, true).is_err());
+        assert_eq!(doc.targets.objects[a].parent, Some(root));
+        Ok(())
+    }
+
+    #[test]
+    fn d02_headless_scene_round_trips_all_live_objects_and_order() -> Result<()> {
+        let mut doc = Document::default();
+        let snapshot = |doc: &Document| {
+            (
+                doc.targets.roots.clone(),
+                doc.targets
+                    .objects
+                    .iter()
+                    .filter(|o| o.alive)
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let initial = snapshot(&doc);
+        let id = doc.create(Some(0), 1, "New")?;
+        assert_ne!(id as u64, PREVIEW_OBJECT.0);
+        assert_eq!(doc.targets.objects[0].children, [1, id, 8]);
+        assert!(doc.rename(id, "Camera")?);
+        assert!(doc.toggle_visibility(id)?);
+        assert_eq!(doc.next_layer(id)?, Some(2));
+        assert!(doc.reparent(&[id], 5, Destination::Before)?);
+        assert_eq!(doc.targets.objects[1].children, [2, id, 5]);
+        assert!(doc.toggle_lock(id)?);
+        let moved = snapshot(&doc);
+        assert!(doc.delete(&[2, 3, 5, 8, 10])?);
+        assert_eq!(doc.targets.objects[1].children, [id]);
+        assert_eq!(doc.targets.objects[id].name, "Camera");
+        assert!(!doc.targets.objects[id].visible && doc.targets.objects[id].locked);
+        assert!((10..20).all(|i| !doc.targets.objects[i].alive));
+        let final_state = snapshot(&doc);
+        let count = doc.history.undo_len();
+        for i in 0..count {
+            assert!(doc.replay(Undo)?);
+            if i == 0 {
+                assert_eq!(snapshot(&doc), moved);
+            }
+            assert_eq!(doc.revision, (count + i + 1) as u64);
+        }
+        assert_eq!(snapshot(&doc), initial);
+        for _ in 0..count {
+            assert!(doc.replay(Redo)?);
+        }
+        assert_eq!(snapshot(&doc), final_state);
+        assert_eq!(doc.revision, 3 * count as u64);
+        Ok(())
+    }
+
+    #[test]
+    fn d04_async_save_records_the_captured_state_only_on_success() -> Result<()> {
+        let mut doc = Document::default();
+        for _ in 0..8 {
+            doc.toggle_visibility(0)?;
+        }
+        let saved = doc.history.begin_save().unwrap();
+        assert_eq!(saved, 8);
+        doc.toggle_visibility(1)?;
+        assert_eq!(doc.revision, 9);
+        doc.history.finish_save(saved, true);
+        assert!(doc.history.is_dirty());
+        let failed = doc.history.begin_save().unwrap();
+        doc.history.finish_save(failed, false);
+        assert_eq!(doc.history.saved_revision, Some(8));
+        assert!(doc.history.is_dirty());
+        assert!(doc.replay(Undo)?);
+        assert!(!doc.history.is_dirty());
+        assert!(doc.replay(Redo)?);
+        assert!(doc.history.is_dirty());
+        Ok(())
+    }
+}

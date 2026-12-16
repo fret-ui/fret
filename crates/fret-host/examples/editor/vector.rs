@@ -1,9 +1,13 @@
+use super::{
+    HistoryDirection,
+    model::{Document, DocumentEdit},
+};
 use std::convert::Infallible;
 
 use fret_canvas::{
-    BezierCurve, CanvasCmd, CurveKeyId, CurveSnapshot, EditTransaction, GradientInterpolation,
-    GradientRamp, GradientSnapshot, GradientStop, GradientStopId, Painter2D, Stroke, TangentMode,
-    TangentSide, ViewPanner,
+    BezierCurve, CanvasCmd, CurveKeyId, EditTransaction, GradientInterpolation, GradientRamp,
+    GradientSnapshot, GradientStop, GradientStopId, Painter2D, Stroke, TangentMode, TangentSide,
+    ViewPanner,
 };
 use fret_core::input::CaptureRequest;
 use fret_core::{
@@ -32,7 +36,7 @@ pub(super) struct CanvasEditors {
     curve_selection: Option<CurvePoint>,
     stop_selection: Option<GradientStopId>,
     capture: Option<Capture>,
-    curve_history: EditHistory<EditTransaction<CurveSnapshot>>,
+    curve_revision: u64,
     gradient_history: EditHistory<EditTransaction<GradientSnapshot>>,
     painter: Painter2D,
 }
@@ -82,16 +86,10 @@ struct Capture {
 }
 
 impl CanvasEditors {
-    pub(super) fn new(curve_plot: NodeId, gradient_ramp: NodeId) -> Self {
+    pub(super) fn new(curve_plot: NodeId, gradient_ramp: NodeId, document: &Document) -> Self {
         let mut curve = BezierCurve::new(0.0..=1.0, 0.0..=1.0).expect("valid curve ranges");
-        let start = curve.add_key([0.0, 0.12]).expect("unique key");
-        let middle = curve.add_key([0.48, 0.60]).expect("unique key");
-        let end = curve.add_key([1.0, 0.88]).expect("unique key");
-        curve.set_tangent_mode(start, TangentMode::Broken);
-        curve.drag_tangent(start, TangentSide::Out, [0.19, 0.0]);
-        curve.set_tangent_mode(end, TangentMode::Broken);
-        curve.drag_tangent(end, TangentSide::In, [-0.17, 0.0]);
-
+        curve.restore(&document.curve.snapshot());
+        let middle = curve.keys()[1].id;
         // The initial gradient is editable document content. The skin supplies the chrome.
         let mut gradient = GradientRamp::new(
             Color::from_srgb8(51, 91, 179, 255),
@@ -111,9 +109,24 @@ impl CanvasEditors {
             curve_selection: Some(CurvePoint::Key(middle)),
             stop_selection: Some(stop),
             capture: None,
-            curve_history: EditHistory::new(MAX_EDITS),
+            curve_revision: document.curve_revision,
             gradient_history: EditHistory::new(MAX_EDITS),
             painter: Painter2D::new(),
+        }
+    }
+
+    pub fn sync_curve(&mut self, tree: &mut UiTree, document: &Document) {
+        if self.curve_revision != document.curve_revision {
+            if self
+                .capture
+                .is_some_and(|capture| matches!(capture.drag, Drag::Curve(..)))
+            {
+                self.end_drag(tree, false);
+            }
+            self.curve.restore(&document.curve.snapshot());
+            self.curve_revision = document.curve_revision;
+            self.reconcile_selection();
+            tree.mark_dirty(self.curve_plot, DirtyFlags::PAINT);
         }
     }
 
@@ -124,7 +137,9 @@ impl CanvasEditors {
         root: NodeId,
         device: InputDeviceId,
         event: &InputEvent,
+        document: &mut Document,
     ) -> Option<NodeId> {
+        self.sync_curve(tree, document);
         if self.lost_capture(tree) {
             let node = self.end_drag(tree, false);
             if let Some(node) = node {
@@ -167,11 +182,46 @@ impl CanvasEditors {
                     if !tree.can_interact_in(root, node, Interaction::Edit) {
                         return None;
                     }
-                    self.keyboard(tree, pane, stroke, repeat).then_some(node)
+                    if pane == Pane::Curve
+                        && tree.shortcut_platform().is_primary(stroke.modifiers)
+                        && character(&stroke.key, "z")
+                    {
+                        let (direction, entry) = if stroke.modifiers.shift {
+                            (HistoryDirection::Redo, document.history.redo_entry())
+                        } else {
+                            (HistoryDirection::Undo, document.history.undo_entry())
+                        };
+                        // Non-curve commands must continue through the workspace's normal routing.
+                        if !matches!(entry.map(|e| e.commands()), Some([DocumentEdit::Curve(_)])) {
+                            return None;
+                        }
+                        super::report(document.replay(direction));
+                        self.sync_curve(tree, document);
+                        Some(node)
+                    } else {
+                        self.keyboard(tree, pane, stroke, repeat).then_some(node)
+                    }
                 }
                 _ => None,
             }
         }?;
+        // A pointer gesture is a draft until release. Keyboard edits settle in the same call.
+        if node == self.curve_plot
+            && self.capture.is_none()
+            && self.curve.active_gesture().is_some()
+        {
+            if self
+                .curve
+                .pending_transaction()
+                .is_none_or(|edit| document.commit_curve(edit))
+            {
+                self.curve.finalize_gesture();
+                self.curve_revision = document.curve_revision;
+            } else {
+                self.curve.rollback_gesture();
+                self.reconcile_selection();
+            }
+        }
         tree.mark_dirty(node, DirtyFlags::PAINT);
         Some(node)
     }
@@ -453,7 +503,10 @@ impl CanvasEditors {
             return;
         };
         match (capture.drag, commit) {
-            (Drag::Curve(..), _) => self.settle_curve_edit(commit),
+            (Drag::Curve(..), false) => {
+                self.curve.rollback_gesture();
+            }
+            (Drag::Curve(..), true) => {}
             (Drag::Gradient(..), _) => self.settle_gradient_edit(commit),
             (Drag::Pan, true) => {
                 self.view
@@ -467,19 +520,6 @@ impl CanvasEditors {
             }
         }
         self.reconcile_selection();
-    }
-
-    fn settle_curve_edit(&mut self, commit: bool) {
-        if commit
-            && self
-                .curve
-                .pending_transaction()
-                .is_none_or(|edit| record_edit(&mut self.curve_history, edit))
-        {
-            self.curve.finalize_gesture();
-        } else {
-            self.curve.rollback_gesture();
-        }
     }
 
     fn settle_gradient_edit(&mut self, commit: bool) {
@@ -509,16 +549,9 @@ impl CanvasEditors {
     fn keyboard(&mut self, tree: &UiTree, pane: Pane, stroke: &KeyStroke, repeat: bool) -> bool {
         let modifiers = stroke.modifiers;
         if tree.shortcut_platform().is_primary(modifiers) && character(&stroke.key, "z") {
-            match pane {
-                Pane::Curve => replay_edit(&mut self.curve_history, modifiers.shift, |snapshot| {
-                    self.curve.restore(snapshot);
-                }),
-                Pane::Gradient => {
-                    replay_edit(&mut self.gradient_history, modifiers.shift, |snapshot| {
-                        self.gradient.restore(snapshot);
-                    });
-                }
-            }
+            replay_edit(&mut self.gradient_history, modifiers.shift, |snapshot| {
+                self.gradient.restore(snapshot);
+            });
             self.reconcile_selection();
             return true;
         }
@@ -605,7 +638,7 @@ impl CanvasEditors {
                 self.curve.set_tangent_mode(id, mode);
             }
         }
-        self.settle_curve_edit(true);
+
         true
     }
 
@@ -1117,6 +1150,7 @@ mod tests {
         tree: UiTree,
         root: NodeId,
         canvas: CanvasEditors,
+        document: Document,
     }
 
     impl Scene {
@@ -1146,10 +1180,12 @@ mod tests {
             let curve = tree.find_by_key(root, "curve").unwrap();
             let gradient = tree.find_by_key(root, "gradient").unwrap();
             tree.layout(LayoutPass::new(ViewportMetrics::new([420.0, 112.0])));
+            let document = Document::default();
             Self {
                 tree,
                 root,
-                canvas: CanvasEditors::new(curve, gradient),
+                canvas: CanvasEditors::new(curve, gradient, &document),
+                document,
             }
         }
 
@@ -1159,6 +1195,7 @@ mod tests {
                 self.root,
                 InputDeviceId::DEFAULT,
                 &phase.at(PointerId::Mouse, point),
+                &mut self.document,
             )
         }
 
@@ -1175,6 +1212,7 @@ mod tests {
                     },
                     repeat: false,
                 },
+                &mut self.document,
             )
         }
     }
@@ -1213,8 +1251,8 @@ mod tests {
             Some(plot)
         );
         assert_eq!(scene.pointer(up, outside), Some(plot));
-        assert_eq!(scene.canvas.curve_history.undo_len(), 1);
-        assert_eq!(scene.canvas.curve_history.redo_len(), 0);
+        assert_eq!(scene.document.history.undo_len(), 1);
+        assert_eq!(scene.document.history.redo_len(), 0);
         assert!(scene.tree.pointer_capture(PointerId::Mouse).is_none());
         let committed = scene.canvas.curve.keys()[1];
         assert_ne!(committed.out_tangent, original.out_tangent);

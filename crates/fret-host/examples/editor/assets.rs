@@ -385,6 +385,14 @@ impl AssetBrowser {
                 .collect(),
         }])?;
         set_value(store, "editor.grid_selection", self.selection_value());
+        if let Some(id) = store
+            .find_path("editor.active_asset")
+            .and_then(|p| store.get(p))
+            .and_then(UiValue::as_u64)
+            && self.grid.cell_of(&RowKey::Uint(id)).is_none()
+        {
+            set_value(store, "editor.active_asset", UiValue::Null);
+        }
         let previous = self.inventory.replace(rows);
         self.window_rows = None;
         self.restore_anchor(anchor, previous.as_deref().unwrap_or_default());

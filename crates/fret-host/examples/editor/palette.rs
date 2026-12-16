@@ -31,6 +31,42 @@ fn is_open(ui: &HostedSurface, panel: NodeId) -> bool {
     ui.tree.layers().contains(panel) && !ui.tree.pseudo_state(panel).contains(PseudoState::EXITING)
 }
 
+// The registry caps the results viewport independently of the current row density.
+// Resolve the cap after the skin flush so a theme change also snaps to whole rows.
+pub(super) fn fit_results(
+    tree: &mut fret_core::UiTree,
+    results: NodeId,
+) -> Result<(), fret_core::TreeError> {
+    use fret_core::layout::{AxisSizing, Length};
+    let Some(AxisSizing::BoundedFit {
+        min,
+        max: Some(Length::Px(cap)),
+    }) = tree.style(results).and_then(|s| s.h)
+    else {
+        return Ok(());
+    };
+    let Some(&first) = tree.children(results).first() else {
+        return Ok(());
+    };
+    let Some(height) = tree
+        .bounds(first)
+        .map(|r| r.height)
+        .filter(|&h| h > 0.0 && h <= cap)
+    else {
+        return Ok(());
+    };
+    let snapped = ((cap + 0.01) / height).floor() * height;
+    if (snapped - cap).abs() > 0.01 {
+        tree.node_mut(results)?.edit_style(|s| {
+            s.h = Some(AxisSizing::BoundedFit {
+                min,
+                max: Some(Length::Px(snapped)),
+            })
+        })?;
+    }
+    Ok(())
+}
+
 pub(super) fn register(ui: &mut HostedSurface) {
     let action = ui.store.action_interner_mut().intern(OPEN);
     ui.tree

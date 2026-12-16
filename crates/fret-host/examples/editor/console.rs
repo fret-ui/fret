@@ -246,7 +246,7 @@ pub(super) struct ConsoleRows {
 impl ConsoleRows {
     fn projected_row_height(&self, tree: &UiTree) -> Option<f64> {
         let root = *tree.children(self.canvas?).first()?;
-        let time = tree.find_by_key(root, "time")?;
+        let time = tree.find_by_key(root, "time-cell")?;
         let height = match tree.style(time)?.h {
             Some(
                 AxisSizing::Fixed(Length::Px(height)) | AxisSizing::Length(Length::Px(height)),

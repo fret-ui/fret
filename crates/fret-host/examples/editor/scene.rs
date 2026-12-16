@@ -14,7 +14,7 @@ use super::{
 pub(super) const TEXTURE: TextureId = TextureId(1);
 pub(super) const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const UNIFORM_SIZE: usize = (GROUP_SIZE * 3 + 1) * size_of::<[f32; 4]>();
+const UNIFORM_SIZE: usize = (GROUP_SIZE * 4 + 1) * size_of::<[f32; 4]>();
 
 pub(super) struct Camera {
     pub yaw: f32,
@@ -273,7 +273,7 @@ impl SceneGpu {
         };
         let camera = [yaw, camera.pitch, camera.distance, aspect];
         let first = active / GROUP_SIZE * GROUP_SIZE;
-        let objects = objects[first..first + GROUP_SIZE]
+        let objects = objects[first..objects.len().min(first + GROUP_SIZE)]
             .iter()
             .flat_map(|object| {
                 let [x, y, z] = object.position;
@@ -282,6 +282,7 @@ impl SceneGpu {
                     .is_ok();
                 [
                     [x, y, z, object.size as f32],
+                    object.rotation,
                     object.tint.to_array(),
                     [
                         f32::from(object.visible && object.alive),
@@ -362,6 +363,7 @@ pub(super) fn texture(
 const SHADER: &str = r"
 struct Object {
     transform: vec4f,
+    rotation: vec4f,
     tint: vec4f,
     flags: vec4f,
 }
@@ -404,6 +406,11 @@ fn project(world: vec3f) -> vec4f {
         (depth - near) * far / (far - near), depth);
 }
 
+fn rotate(q: vec4f, v: vec3f) -> vec3f {
+    let t = 2.0 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
+}
+
 @vertex fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> Vertex {
     if instance == 0u {
         let world = vec3f(FLOOR[vertex].x, -0.03, FLOOR[vertex].y);
@@ -414,13 +421,17 @@ fn project(world: vec3f) -> vec4f {
     if object.flags.x == 0.0 {
         return Vertex(vec4f(3,3,1,1), vec3f(0.0), vec3f(0.0), 0u);
     }
-    let point = (POINTS[TRIANGLES[vertex]] + vec3f(0,1,0)) * object.transform.w * 0.5;
+    let r = abs(object.rotation);
+    let scale = max(max(r.x, r.y), max(r.z, r.w));
+    var q = vec4f(0,0,0,1);
+    if scale > 0.0 { q = normalize(object.rotation / scale); }
+    let point = (rotate(q, POINTS[TRIANGLES[vertex]]) + vec3f(0,1,0)) * object.transform.w * 0.5;
     let ring = f32(i) * 0.6981317;
     let radius = select(2.4 + 0.35 * f32(i % 2u), 0.0, i == 0u);
     let world = point + vec3f(sin(ring) * radius, 0, cos(ring) * radius) + object.transform.xyz;
     let tinted = mix(PALETTE[i % 3u], object.tint.rgb, object.tint.a * 0.5);
     let base = mix(tinted, vec3f(0.20,0.75,0.52), object.flags.y * 0.8);
-    let light = 0.40 + 0.60 * max(0.0, dot(NORMALS[vertex / 6u], normalize(vec3f(0.25,0.9,0.45))));
+    let light = 0.40 + 0.60 * max(0.0, dot(rotate(q, NORMALS[vertex / 6u]), normalize(vec3f(0.25,0.9,0.45))));
     return Vertex(project(world), world, base * light * (0.84 + 0.14 * point.y), 0u);
 }
 

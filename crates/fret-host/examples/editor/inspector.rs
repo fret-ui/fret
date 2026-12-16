@@ -259,63 +259,57 @@ impl WorkbenchInspector {
         Ok(())
     }
 
-    pub fn apply_actions(
+    pub fn apply_action(
         &mut self,
         ui: &mut HostedSurface,
         document: &mut Document,
-        actions: Vec<PublishedAction>,
-    ) -> Result<(bool, Vec<UiAction>)> {
-        let mut changed = self.apply_color_events(ui, document)?;
-        let mut forwarded = Vec::new();
-        if actions.is_empty() {
-            return Ok((changed, forwarded));
+        item: PublishedAction,
+    ) -> Result<(bool, Option<UiAction>)> {
+        let mut changed = false;
+        if !item.is_deliverable_in(&ui.tree) {
+            return Ok((changed, None));
         }
-        for item in actions {
-            if !item.is_deliverable_in(&ui.tree) {
-                continue;
-            }
-            if self.handle_picker_action(ui, &item, document)? {
-                changed |= self.apply_color_events(ui, document)?;
-                continue;
-            }
-            if matches!(&item.action, UiAction::Trigger { source, action, .. }
+        if self.handle_picker_action(ui, &item, document)? {
+            changed |= self.apply_color_events(ui, document)?;
+            return Ok((changed, None));
+        }
+        if matches!(&item.action, UiAction::Trigger { source, action, .. }
                 if self.session.mount().is_live_node(*source) && ui.store.action_interner().resolve(*action) == Some("editor.inspector_pin"))
-            {
-                self.toggle_pin(ui, document)?;
-                continue;
-            }
-            let result = self.session.handle_action(
+        {
+            self.toggle_pin(ui, document)?;
+            return Ok((changed, None));
+        }
+        let result = document.edit_targets(|targets, history| {
+            self.session.handle_action(
                 &mut ui.tree,
                 &mut ui.store,
                 &mut ui.controls,
                 &item,
-                &mut document.targets,
-                &mut document.history,
-            )?;
-            match result {
-                None => continue,
-                Some(InspectorAction::Forward) => {
-                    forwarded.push(item.action);
-                    continue;
-                }
-                Some(InspectorAction::Handled) => {
-                    let folds = &self.session.controller().folds;
-                    if document.inspector_folds != *folds {
-                        document.inspector_folds.clone_from(folds);
-                    }
-                }
-                Some(InspectorAction::Applied(edit)) => {
-                    changed |= !edit.applied.changes.is_empty();
-                    self.feedback(ui, "");
-                    self.color
-                        .sync_inspector(&mut ui.tree, &mut ui.store, &self.session)?;
-                }
-                Some(InspectorAction::Rejected(issue)) => self.feedback(ui, issue.message.as_str()),
+                targets,
+                history,
+            )
+        })?;
+        match result {
+            None => return Ok((false, None)),
+            Some(InspectorAction::Forward) => {
+                return Ok((false, Some(item.action)));
             }
-            self.flush(ui)?;
+            Some(InspectorAction::Handled) => {
+                let folds = &self.session.controller().folds;
+                if document.inspector_folds != *folds {
+                    document.inspector_folds.clone_from(folds);
+                }
+            }
+            Some(InspectorAction::Applied(edit)) => {
+                changed |= !edit.applied.changes.is_empty();
+                self.feedback(ui, "");
+                self.color
+                    .sync_inspector(&mut ui.tree, &mut ui.store, &self.session)?;
+            }
+            Some(InspectorAction::Rejected(issue)) => self.feedback(ui, issue.message.as_str()),
         }
         self.flush(ui)?;
-        Ok((changed, forwarded))
+        Ok((changed, None))
     }
 
     fn toggle_pin(&mut self, ui: &mut HostedSurface, document: &Document) -> Result<()> {
@@ -464,7 +458,7 @@ impl WorkbenchInspector {
         Ok(())
     }
 
-    fn apply_color_events(
+    pub fn apply_color_events(
         &mut self,
         ui: &mut HostedSurface,
         document: &mut Document,
@@ -475,13 +469,15 @@ impl WorkbenchInspector {
         let settled_text =
             self.color
                 .settle_text_commits(&mut ui.tree, &mut ui.store, self.session.mount())?;
-        let result = self.color.settle_inspector(
-            &mut ui.tree,
-            &mut ui.store,
-            &mut self.session,
-            &mut document.targets,
-            &mut document.history,
-        )?;
+        let result = document.edit_targets(|targets, history| {
+            self.color.settle_inspector(
+                &mut ui.tree,
+                &mut ui.store,
+                &mut self.session,
+                targets,
+                history,
+            )
+        })?;
         if let Some(issue) = result.issue {
             self.feedback(ui, &issue.message);
         } else if result.changed {
@@ -546,6 +542,22 @@ mod tests {
     use fret_data::WriterAuthority;
 
     impl WorkbenchInspector {
+        fn apply_actions(
+            &mut self,
+            ui: &mut HostedSurface,
+            document: &mut Document,
+            actions: impl IntoIterator<Item = PublishedAction>,
+        ) -> Result<(bool, Vec<UiAction>)> {
+            let mut changed = self.apply_color_events(ui, document)?;
+            let mut forwarded = Vec::new();
+            for item in actions {
+                let (applied, action) = self.apply_action(ui, document, item)?;
+                changed |= applied;
+                forwarded.extend(action);
+            }
+            Ok((changed, forwarded))
+        }
+
         fn drain_actions<const N: usize>(
             &mut self,
             ui: &mut HostedSurface,
