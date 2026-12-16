@@ -32,7 +32,14 @@ skin SegmentSkin(invalid: Bool = false) {
             bg: mix_color($AppTokens.accent.primary, $AppTokens.status.info_solid, 0.24)
         }
     }
-    when .pressed && !.disabled {
+    when .pressed && .checked && !.disabled {
+        bg: mix_color($AppTokens.surface.pressed, $AppTokens.surface.elevated, 0.35)
+        color: $AppTokens.text.primary
+        border_color: $AppTokens.accent.primary
+        box_shadow: { color: $AppTokens.accent.primary, spread: 3px, inset: true }
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+    when .pressed && !.checked && !.disabled {
         bg: $AppTokens.surface.pressed
         color: $AppTokens.text.primary
         border_color: $AppTokens.status.info

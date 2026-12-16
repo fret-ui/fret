@@ -239,6 +239,9 @@ component TrackDisclosure(label: String, collapsed: Bool) wraps headless::Button
 }
 
 export component DopeSheet(
+    muted_label: String = "muted",
+    locked_label: String = "locked",
+    collapsed_label: String = "collapsed",
     tracks_label: String = "Keyframe tracks",
     rows: List<TimelineTrackRow> = [],
     ruler: List<TimelineRulerTick> = [],
@@ -272,6 +275,9 @@ export component DopeSheet(
                 border_end_color: $StudioTokens.border.separator,
             ) as export part tracks: Skin<Paint> {
                 for track in rows key track.id {
+                    let muted_suffix = track.muted ? f", {muted_label}" : ""
+                    let locked_suffix = track.locked ? f", {locked_label}" : ""
+                    let collapsed_suffix = track.collapsed ? f", {collapsed_label}" : ""
                     let show_actions = track.muted || track.locked || $StudioDensityTokens.density.input >= 30dp
                     let row_bg = track.selected ? $StudioTokens.accent.subtle : track.group ? $StudioTokens.surface.section : $StudioTokens.surface.panel
                     stack &track_row(
@@ -302,7 +308,7 @@ export component DopeSheet(
                             max_lines: 1,
                             truncate: true,
                             selectable: false,
-                            a11y_label: f"{track.label}{track.muted ? ", muted" : ""}{track.locked ? ", locked" : ""}{track.collapsed ? ", collapsed" : ""}",
+                            a11y_label: f"{track.label}{muted_suffix}{locked_suffix}{collapsed_suffix}",
                         )
                         row(
                             w: .fit,
@@ -506,6 +512,9 @@ component TimelineSplitPanel(resize_label: String = "Resize timeline panes", mod
 }
 
 export component TimelineEditor(
+    muted_label: String = "muted",
+    locked_label: String = "locked",
+    collapsed_label: String = "collapsed",
     tracks_label: String = "Keyframe tracks",
     curves_label: String = "Value curves",
     view_label: String = "Timeline view",
@@ -626,6 +635,9 @@ export component TimelineEditor(
         TimelineSplitPanel(resize_label: resize_label, mode: mode) {
             fill first {
                 DopeSheet(
+                    muted_label: muted_label,
+                    locked_label: locked_label,
+                    collapsed_label: collapsed_label,
                     tracks_label: tracks_label,
                     rows: rows,
                     show_ruler: mode == "DopeSheet",

@@ -46,3 +46,37 @@ pub fn fixture(source: &str) -> UiBlueprint {
 pub fn source(uri: &str) -> &'static str {
     package_fixture::static_source(&mut BuiltinAssetProvider::new(), uri)
 }
+
+#[cfg(feature = "surface-audit")]
+pub fn open_plugin_palette(ui: &mut fret_test::FretTester) {
+    use fret_data::UiValue;
+    let actions = ui.take_output().actions;
+    let [
+        fret_core::UiAction::Trigger {
+            action,
+            payload: Some(UiValue::Object(request)),
+            ..
+        },
+    ] = actions.as_slice()
+    else {
+        panic!("expected fallback, got {actions:?}")
+    };
+    assert_eq!(
+        ui.store.action_interner().resolve(*action),
+        Some("fallback")
+    );
+    let UiValue::U64(branch) = request["branch"] else {
+        panic!("missing branch key")
+    };
+    assert_eq!(branch, 7);
+    let commands = fret_ui_assets::menu_fallback_commands(&request["items"], branch);
+    let rows = commands.as_list().unwrap();
+    assert_eq!(rows.len(), 2);
+    let path = ui.store.path("commands");
+    assert!(ui.store.set(path, commands));
+    ui.pump_until_settled().unwrap();
+    let path = ui.store.path("palette");
+    assert!(ui.store.set(path, true.into()));
+    ui.pump(std::time::Duration::from_millis(16)).unwrap();
+    ui.pump_until_settled().unwrap();
+}

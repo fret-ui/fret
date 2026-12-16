@@ -322,8 +322,10 @@ component MenuLimit(
     selected: RowKey?,
     close_on_select: Bool?,
     depth_label: String,
+    palette_label: String,
 ) {
     event select(RowKey)
+    event fallback(RowKey)
     event check_request(MenuCheckRequest)
     for item in items key item.id {
         if item.kind == .Submenu || len(item.items) > 0 {
@@ -337,6 +339,17 @@ component MenuLimit(
             ) as export part entry: Skin<Paint, Typography> {
                 MenuCaption(item: item)
                 text(depth_label, selectable: false)
+            }
+            MenuOption(
+                item: {
+                    id: item.id,
+                    label: f"{palette_label} · {item.label}",
+                    disabled: item.disabled || len(item.items) == 0,
+                },
+                selected: null,
+                close_on_select: true,
+            ) as export part entry = entry {
+                on select(key) => emit self::fallback(key)
             }
         } else {
             MenuEntry(item: item, selected: selected, close_on_select: close_on_select)
@@ -355,8 +368,10 @@ component MenuLeaves(
     selected: RowKey?,
     close_on_select: Bool?,
     depth_label: String,
+    palette_label: String,
 ) {
     event select(RowKey)
+    event fallback(RowKey)
     event check_request(MenuCheckRequest)
     for item in items key item.id {
         if item.kind == .Submenu || len(item.items) > 0 {
@@ -366,11 +381,13 @@ component MenuLeaves(
                 fill items {
                     MenuLimit(
                         depth_label: depth_label,
+                        palette_label: palette_label,
                         items: item.items,
                         selected: selected,
                         close_on_select: item.close_on_select ?? close_on_select,
                     ) as part entry = entry {
                         on select(key) => emit self::select(key)
+                        on fallback(key) => emit self::fallback(key)
                         on check_request(request) => emit self::check_request(request)
                     }
                 }
@@ -392,8 +409,10 @@ component MenuGrandchildren(
     selected: RowKey?,
     close_on_select: Bool?,
     depth_label: String,
+    palette_label: String,
 ) {
     event select(RowKey)
+    event fallback(RowKey)
     event check_request(MenuCheckRequest)
     for item in items key item.id {
         if item.kind == .Submenu || len(item.items) > 0 {
@@ -403,11 +422,13 @@ component MenuGrandchildren(
                 fill items {
                     MenuLeaves(
                         depth_label: depth_label,
+                        palette_label: palette_label,
                         items: item.items,
                         selected: selected,
                         close_on_select: item.close_on_select ?? close_on_select,
                     ) as part entry = entry {
                         on select(key) => emit self::select(key)
+                        on fallback(key) => emit self::fallback(key)
                         on check_request(request) => emit self::check_request(request)
                     }
                 }
@@ -429,8 +450,10 @@ component MenuChildren(
     selected: RowKey?,
     close_on_select: Bool?,
     depth_label: String,
+    palette_label: String,
 ) {
     event select(RowKey)
+    event fallback(RowKey)
     event check_request(MenuCheckRequest)
     for item in items key item.id {
         if item.kind == .Submenu || len(item.items) > 0 {
@@ -440,11 +463,13 @@ component MenuChildren(
                 fill items {
                     MenuGrandchildren(
                         depth_label: depth_label,
+                        palette_label: palette_label,
                         items: item.items,
                         selected: selected,
                         close_on_select: item.close_on_select ?? close_on_select,
                     ) as part entry = entry {
                         on select(key) => emit self::select(key)
+                        on fallback(key) => emit self::fallback(key)
                         on check_request(request) => emit self::check_request(request)
                     }
                 }
@@ -466,8 +491,10 @@ component MenuItems(
     selected: RowKey?,
     close_on_select: Bool?,
     depth_label: String,
+    palette_label: String,
 ) {
     event select(RowKey)
+    event fallback(RowKey)
     event check_request(MenuCheckRequest)
     for item in items key item.id {
         if item.kind == .Submenu || len(item.items) > 0 {
@@ -477,11 +504,13 @@ component MenuItems(
                 fill items {
                     MenuChildren(
                         depth_label: depth_label,
+                        palette_label: palette_label,
                         items: item.items,
                         selected: selected,
                         close_on_select: item.close_on_select ?? close_on_select,
                     ) as part entry = entry {
                         on select(key) => emit self::select(key)
+                        on fallback(key) => emit self::fallback(key)
                         on check_request(request) => emit self::check_request(request)
                     }
                 }
@@ -504,9 +533,11 @@ export component Submenu(
     selected: RowKey? = null,
     close_on_select: Bool? = null,
     depth_label: String = "Menu depth limit",
+    palette_label: String = "Command palette",
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event select(RowKey)
+    event fallback(RowKey)
     event check_request(MenuCheckRequest)
     SubmenuPopup(item: item, ...root) as export part entry = entry {
         export part trigger = trigger
@@ -527,11 +558,13 @@ export component Submenu(
             slot items {
                 MenuChildren(
                     depth_label: depth_label,
+                    palette_label: palette_label,
                     items: item.items,
                     selected: selected,
                     close_on_select: item.close_on_select ?? close_on_select,
                 ) as part entry = entry {
                     on select(key) => emit self::select(key)
+                    on fallback(key) => emit self::fallback(key)
                     on check_request(request) => emit self::check_request(request)
                 }
             }
@@ -544,12 +577,14 @@ export component Menu(
     selected: RowKey? = null,
     close_on_select: Bool? = null,
     depth_label: String = "Menu depth limit",
+    palette_label: String = "Command palette",
     inout open: Bool?,
     title: String = "",
     trigger_label: String = "Open menu",
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Menu {
     event select(RowKey)
+    event fallback(RowKey)
     event check_request(MenuCheckRequest)
     event dismiss()
     col &host(w: .fit, skin: AppTextSkin, ...root, open <=>? open)
@@ -600,10 +635,12 @@ export component Menu(
                 MenuItems(
                     items: items,
                     depth_label: depth_label,
+                    palette_label: palette_label,
                     selected: selected,
                     close_on_select: close_on_select,
                 ) {
                     on select(key) => emit self::select(key)
+                    on fallback(key) => emit self::fallback(key)
                     on check_request(request) => emit self::check_request(request)
                     export part entry = entry
                     export part label = label
@@ -619,11 +656,13 @@ export component ContextMenu(
     selected: RowKey? = null,
     close_on_select: Bool? = null,
     depth_label: String = "Menu depth limit",
+    palette_label: String = "Command palette",
     label: String = "Context menu",
     inout open: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::ContextMenu {
     event select(RowKey)
+    event fallback(RowKey)
     event check_request(MenuCheckRequest)
     event dismiss()
     col &host(w: .fit, skin: AppTextSkin, ...root, open <=>? open, a11y_label: label)
@@ -653,10 +692,12 @@ export component ContextMenu(
                 MenuItems(
                     items: items,
                     depth_label: depth_label,
+                    palette_label: palette_label,
                     selected: selected,
                     close_on_select: close_on_select,
                 ) {
                     on select(key) => emit self::select(key)
+                    on fallback(key) => emit self::fallback(key)
                     on check_request(request) => emit self::check_request(request)
                     export part entry = entry
                     export part label = label

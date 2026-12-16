@@ -45,7 +45,14 @@ skin TabSkin {
         color: $AppTokens.text.on_accent
         border_color: $AppTokens.accent.primary
     }
-    when .pressed && !.disabled {
+    when .pressed && .selected && !.disabled {
+        bg: mix_color($AppTokens.surface.pressed, $AppTokens.surface.elevated, 0.35)
+        color: $AppTokens.text.primary
+        border_color: $AppTokens.accent.primary
+        box_shadow: { color: $AppTokens.accent.primary, spread: 3px, inset: true }
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+    when .pressed && !.selected && !.disabled {
         bg: $AppTokens.surface.pressed
         color: $AppTokens.text.primary
         border_color: $AppTokens.status.info
@@ -127,7 +134,7 @@ export component Tabs(
                         ) as export part tab: Skin<Paint, Typography> {
                             text(tab.label, key: "tab_label", selectable: false)
                             if tab.closable {
-                                frame(
+                                frame &close_button(
                                     key: "tab_close",
                                     disabled: tab.disabled,
                                     w: 24dp,
@@ -136,26 +143,33 @@ export component Tabs(
                                     item_key: tab.id,
                                     a11y_label: f"{close_prefix} {tab.label}",
                                 ) as export part close: Skin<Paint> {
-                                    when .hover && !.disabled { bg: $AppTokens.surface.hover }
-                                    when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
+                                    when .hover && !.disabled {
+                                        bg: $AppTokens.surface.hover;
+                                        color: $AppTokens.text.primary
+                                    }
+                                    when .pressed && !.disabled {
+                                        bg: $AppTokens.surface.pressed;
+                                        color: $AppTokens.text.primary
+                                    }
                                     icon(
                                         $Icons.close,
+                                        key: "close_icon",
                                         size: 14dp,
                                         anchor: .center,
                                         a11y: .decorative,
-                                    )
+                                    ) @visual_from(&close_button, .hover, .pressed, .disabled) {
+                                        when (.hover || .pressed) && !.disabled {
+                                            color: $AppTokens.text.primary
+                                        }
+                                        when .disabled { color: $AppTokens.text.disabled }
+                                    }
                                 }
                             }
                         }
                     }
                 }
-                frame(
-                    w: vertical ? 2px : 0px,
-                    h: vertical ? 0px : 2px,
-                    bg: $AppTokens.accent.selection,
-                    a11y: .decorative,
-                    hit: .none,
-                ) as export part indicator: Skin<Paint>
+                frame(w: 0px, h: 0px, bg: #00000000, a11y: .decorative, hit: .none)
+                    as export part indicator: Skin<Paint>
             }
         }
         for tab in items key tab.id {

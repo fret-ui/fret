@@ -43,6 +43,9 @@ impl Collection {
         if let Some(loading) = control.part(LOADING) {
             tree.set_control_hidden(loading, !self.loading());
         }
+        if let Some(failure) = control.part(FAILURE) {
+            tree.set_control_hidden(failure, !self.results_error());
+        }
         let chip = self.active_chip(tree);
         for part in control.parts.iter().filter(|part| {
             matches!(
@@ -92,13 +95,27 @@ impl Collection {
                     }
                 }
                 CHIP_REMOVE => {
+                    // Resolve the affordance from the same retained key as the chip.
+                    let key = self.chip_keys.get(&part.node);
+                    let removable = key.is_some_and(|key| self.removable(tree, key));
+                    projection.pseudo.set(P::DISABLED, !removable);
+                    if let (Some(prefix), Some(key)) = (&self.remove_prefix, key) {
+                        let label = self
+                            .item_label(key)
+                            .cloned()
+                            .unwrap_or_else(|| key_text(&key.to_value()));
+                        projection.semantics.label =
+                            Some(smol_str::format_smolstr!("{prefix} {label}"));
+                    }
+                    // A previous denial must not latch when the host restores permission.
+                    let previous = tree
+                        .control_semantics(part.node)
+                        .map_or(P::empty(), |s| s.state);
                     let enabled = self.multi_combobox()
                         && self.selection_writable(tree, control)
-                        && self.chip_keys.get(&part.node).is_some_and(|key| {
-                            self.selection.contains(key) && self.removable(tree, key)
-                        })
-                        && !tree
-                            .pseudo_state(part.node)
+                        && removable
+                        && key.is_some_and(|key| self.selection.contains(key))
+                        && !(tree.pseudo_state(part.node) - previous)
                             .intersects(P::DISABLED | P::READ_ONLY);
                     activation(tree, part.node, FocusMode::None, ControlKeys::empty());
                     tree.set_focus_on_pointer(part.node, FocusOnPointer::KeepPrior);
@@ -439,7 +456,8 @@ impl Collection {
             .then(|| self.items.get(index))
             .flatten();
         let position = self.position(index);
-        let visible = position.is_some() && (command.is_some() || option.is_some());
+        let visible =
+            !self.blocked() && position.is_some() && (command.is_some() || option.is_some());
         tree.set_control_hidden(row.node, !visible);
         activation(tree, row.node, FocusMode::None, ControlKeys::empty());
         tree.set_control_pointer_focus(row.node, owner);

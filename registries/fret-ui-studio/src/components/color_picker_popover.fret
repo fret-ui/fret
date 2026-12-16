@@ -794,7 +794,7 @@ export component ColorPickerPopover(
                         if has_alpha {
                             ColorChannelField(
                                 label: "A",
-                                accessible_name: "Opacity",
+                                accessible_name: opacity_label,
                                 channel: .Alpha,
                                 value: view.alpha,
                                 disabled: disabled,

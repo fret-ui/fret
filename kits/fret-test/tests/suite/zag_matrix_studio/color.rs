@@ -156,8 +156,25 @@ fn hdr_hex_error_is_related_to_the_focused_editor_and_escape_rolls_back_the_draf
     let root = ui.root();
     assert!(ui.tree.set_focus_in(root, hex));
     replace_text(&mut ui, hex, "#MISMATCH");
-    // The mounted color skin consumes the host's validation projection.
-    publish(&mut ui, "picker_view", picker_view(Some("hex"), true));
+    // Validate the actual editor draft while open and the accepted value after dismissal.
+    let validate = |ui: &mut FretTester| {
+        let shown = ui.store.find_path("popup_open").unwrap();
+        let value = if ui.store.get(shown) == Some(&UiValue::Bool(true)) {
+            ui.tree.text_edit(hex).unwrap().draft()
+        } else {
+            let path = ui.store.find_path("hex_value").unwrap();
+            ui.store.get(path).unwrap().as_str().unwrap()
+        };
+        let valid = value.strip_prefix('#').is_some_and(|digits| {
+            matches!(digits.len(), 6 | 8) && digits.bytes().all(|b| b.is_ascii_hexdigit())
+        });
+        publish(
+            ui,
+            "picker_view",
+            picker_view((!valid).then_some("hex"), true),
+        );
+    };
+    validate(&mut ui);
     tick(&mut ui);
     let error = ui
         .tree
@@ -179,7 +196,7 @@ fn hdr_hex_error_is_related_to_the_focused_editor_and_escape_rolls_back_the_draf
     assert_eq!(ui.tree.text_edit(hex).unwrap().draft(), "#MISMATCH");
 
     press(&mut ui, KeyCode::Escape);
-    publish(&mut ui, "picker_view", picker_view(None, true));
+    validate(&mut ui);
     tick(&mut ui);
     let native = AccessFrame::read(&ui);
     assert_eq!(native.node(hex).value(), Some("#FF8844"));
@@ -191,7 +208,7 @@ fn hdr_hex_error_is_related_to_the_focused_editor_and_escape_rolls_back_the_draf
     for blur in [false, true] {
         assert!(ui.tree.set_focus_in(root, hex));
         replace_text(&mut ui, hex, "#XYZ");
-        publish(&mut ui, "picker_view", picker_view(Some("hex"), true));
+        validate(&mut ui);
         tick(&mut ui);
         assert!(AccessFrame::read(&ui).node(hex).error_message().is_some());
         if blur {
@@ -204,30 +221,34 @@ fn hdr_hex_error_is_related_to_the_focused_editor_and_escape_rolls_back_the_draf
         // Cancel the editor before retiring the popup. Blur alone preserves an Enter draft.
         assert!(ui.tree.set_focus_in(root, hex));
         press(&mut ui, KeyCode::Escape);
-        let actions = ui.take_output().actions;
+        let mut actions = ui.take_output().actions;
         let shown = ui.store.path("popup_open");
-        if actions.is_empty() {
-            publish(&mut ui, "popup_open", false);
+        let reason = if actions.is_empty() {
+            // The first Escape belonged to the editor. Dismiss the layer separately.
+            assert_eq!(ui.tree.text_edit(hex).unwrap().draft(), "#FF8844");
+            press(&mut ui, KeyCode::Escape);
+            actions = ui.take_output().actions;
+            fret_core::ChangeReason::Escape
+        } else if blur {
+            fret_core::ChangeReason::Blur
         } else {
-            let close = super::collections::close_transaction(
-                &actions,
-                shown,
-                fret_core::ChangeSource::Keyboard,
-                if blur {
-                    fret_core::ChangeReason::Blur
-                } else {
-                    fret_core::ChangeReason::Escape
-                },
-            );
-            super::collections::accept_close(&mut ui, close, shown);
-        }
+            fret_core::ChangeReason::Escape
+        };
+        let close = super::collections::close_transaction(
+            &actions,
+            shown,
+            fret_core::ChangeSource::Keyboard,
+            reason,
+        );
+        super::collections::accept_close(&mut ui, close, shown);
         assert_eq!(ui.store.get(path), Some(&picker_view(Some("hex"), true)));
         let hex_path = ui.store.path("hex_value");
         assert_eq!(
             ui.store.get(hex_path).and_then(UiValue::as_str),
             Some("#FF8844")
         );
-        publish(&mut ui, "picker_view", hdr.clone());
+        assert!(!ui.tree.layers().contains(panel));
+        validate(&mut ui);
         ui.pump(std::time::Duration::from_millis(140)).unwrap();
         publish(&mut ui, "popup_open", true);
         ui.pump(std::time::Duration::from_millis(160)).unwrap();

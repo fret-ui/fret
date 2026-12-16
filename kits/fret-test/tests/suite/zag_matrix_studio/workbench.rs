@@ -664,7 +664,7 @@ fn compact_locale_matrix_reaches_the_clipped_dock_action_by_keyboard() {
             for scale in [1.25, 1.5] {
                 let body = format!(
                     r#"col(w:{width}dp, h:220dp, gap:10dp,bg:$StudioTokens.surface.panel, color:$StudioTokens.text.primary) @theme(apply:compact) {{
-                    text("{title}",font_size:0.9rem,font_weight:600, selectable:false)
+                    row(w:100%,pad_start:8dp,pad_end:8dp,pad_top:6dp) {{ text("{title}",key:"compact_title",w:1fr,truncate:true,font_size:0.9rem,font_weight:600, selectable:false) }}
                     DockTabBar(active <=> active, w:100%, h:52dp, tabs:[{{id:1u64,label:"{first}"}},{{id:3u64,label:"{search}"}},{{id:4u64,label:"{title}"}},{{id:2u64,label:"{last}",closable:true,close_label:"{close}"}}]) {{
                         on close(key:key) => emit close_tab(key)
                     }}
@@ -721,7 +721,32 @@ action close_tab(RowKey)"#,
                         && (visible.height - bounds.height).abs() < 1.0,
                     "{locale} {bounds:?} {visible:?}"
                 );
+                let neighbor = labelled_role(&ui, title, Some(SemanticsRole::Tab));
+                let clip = ui.tree.visual_bounds(viewport).unwrap();
+                let header = ui
+                    .tree
+                    .visual_bounds(super::keyed(&ui, "compact_title"))
+                    .unwrap();
+                let dock = ui.tree.visual_bounds(super::keyed(&ui, "tabs")).unwrap();
+                for id in [tab, neighbor] {
+                    let rect = ui.tree.visual_bounds(id).unwrap();
+                    assert!(
+                        rect.x >= clip.x - 1. && rect.x + rect.width <= clip.x + clip.width + 1.,
+                        "{locale} {rect:?} {clip:?}"
+                    );
+                    assert!(
+                        rect.width >= 100.
+                            && (ui.tree.bounds(id).unwrap().width - rect.width).abs() < 1.
+                    );
+                    assert!(
+                        rect.x >= dock.x + 2. && rect.x + rect.width <= dock.x + dock.width - 2.
+                    );
+                }
+                assert!(
+                    header.x >= dock.x + 4. && header.x + header.width <= dock.x + dock.width - 4.
+                );
                 let native = AccessFrame::read(&ui);
+                assert_eq!(native.node(neighbor).label(), Some(title));
                 assert_eq!(native.node(tab).label(), Some(last));
                 let action = labelled_role(&ui, close, Some(SemanticsRole::Button));
                 assert_eq!(native.node(action).label(), Some(close));

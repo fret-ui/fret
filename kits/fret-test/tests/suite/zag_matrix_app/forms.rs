@@ -1329,8 +1329,12 @@ export component Main() {
     expect_event(&mut ui, "cleared", None);
     let reset_generation = submission + 1;
     set(&mut ui, "generation", reset_generation);
-    // Deliver both obsolete failures to the mounted field, including their actual messages.
+    // Reject stale responses before either half of the accepted response changes.
     let deliver = |ui: &mut FretTester, revision: i64, message: &str| {
+        let generation = ui.store.path("generation");
+        if ui.store.get(generation) != Some(&UiValue::I64(revision)) {
+            return;
+        }
         let id = ui.store.path("response");
         assert!(ui.store.set(id, revision.into()));
         set(ui, "issue", message);
@@ -1353,6 +1357,25 @@ export component Main() {
     let native = Projection::new(&ui);
     assert_eq!(native.node(editor).invalid(), Some(Invalid::True));
     assert!(native.node(editor).error_message().is_some());
+    for late in [blur, submission, reset_generation] {
+        deliver(&mut ui, late, "");
+        let native = Projection::new(&ui);
+        assert_eq!(native.node(editor).invalid(), Some(Invalid::True));
+        let error = ui
+            .tree
+            .semantic_node(editor)
+            .unwrap()
+            .properties
+            .unwrap()
+            .error_message
+            .unwrap();
+        assert_eq!(native.node(editor).error_message(), Some(native.id(error)));
+        let issue = ui.store.path("issue");
+        assert_eq!(
+            ui.store.get(issue).and_then(UiValue::as_str),
+            Some("Name unavailable")
+        );
+    }
     Projection::new(&ui).invoke(&mut ui, reset);
     expect_event(&mut ui, "cleared", None);
     set(&mut ui, "generation", current + 1);

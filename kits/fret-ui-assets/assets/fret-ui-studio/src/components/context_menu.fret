@@ -461,10 +461,14 @@ export component ContextMenu(
     disabled: Bool = false,
     inout open: Bool,
     items: List<MenuEntry> = [],
+    plugin_menus: List<PluginMenu> = [],
+    depth_label: String = "Menu depth limit",
+    palette_label: String = "Command palette",
     close_on_select: Bool? = null,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::ContextMenu {
     event open()
+    event fallback(key: RowKey)
     event select(key: RowKey)
     event check(request: MenuCheckRequest)
     event dismiss()
@@ -519,6 +523,19 @@ export component ContextMenu(
             ) {
             on dismiss => emit self::dismiss()
             slot items {
+                PluginLevel(items: plugin_menus) {
+                    on select(key) => emit self::select(key)
+                    fill branch(children) {
+                        PluginBranches(
+                            items: children,
+                            depth_label: depth_label,
+                            palette_label: palette_label,
+                        ) {
+                            on select(key) => emit self::select(key)
+                            on fallback(key) => emit self::fallback(key)
+                        }
+                    }
+                }
                 MenuItems(items: items, close_on_select: close_on_select) {
                     on select(key) => emit self::select(key)
                     on check(request) => emit self::check(request)
@@ -588,13 +605,60 @@ component PluginLevel(items: List<PluginMenu>) {
     }
 }
 
+component PluginBranches(items: List<PluginMenu>, depth_label: String, palette_label: String) {
+    event select(key: RowKey)
+    event fallback(key: RowKey)
+    PluginLevel(items: items) {
+        on select(key) => emit self::select(key)
+        fill branch(third) {
+            PluginLevel(items: third) {
+                on select(key) => emit self::select(key)
+                fill branch(fourth) {
+                    PluginLevel(items: fourth) {
+                        on select(key) => emit self::select(key)
+                        fill branch(fifth) {
+                            for command in fifth key command.id {
+                                let overflow = len(command.items) > 0
+                                ActionMenuOption(
+                                    close_on_select: null,
+                                    item: {
+                                        id: command.id,
+                                        label: overflow ? f"{command.label} · {depth_label}" : command.label,
+                                        disabled: command.disabled || overflow,
+                                    },
+                                ) as part entry {
+                                    on select(key) => emit self::select(key)
+                                }
+                                if overflow {
+                                    ActionMenuOption(
+                                        close_on_select: true,
+                                        item: {
+                                            id: command.id,
+                                            label: f"{palette_label} · {command.label}",
+                                            disabled: command.disabled,
+                                        },
+                                    ) as part entry {
+                                        on select(key) => emit self::fallback(key)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 export(package) component PluginBarMenu(
     item: PluginMenu,
     menu_group: String,
     depth_label: String,
+    palette_label: String,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event select(key: RowKey)
+    event fallback(key: RowKey)
     MenuFlyout(
         label: item.label,
         item_key: item.id,
@@ -603,33 +667,13 @@ export(package) component PluginBarMenu(
         ...root,
     ) as part entry {
         fill items {
-            PluginLevel(items: item.items) {
+            PluginBranches(
+                items: item.items,
+                depth_label: depth_label,
+                palette_label: palette_label,
+            ) {
                 on select(key) => emit self::select(key)
-                fill branch(third) {
-                    PluginLevel(items: third) {
-                        on select(key) => emit self::select(key)
-                        fill branch(fourth) {
-                            PluginLevel(items: fourth) {
-                                on select(key) => emit self::select(key)
-                                fill branch(fifth) {
-                                    for command in fifth key command.id {
-                                        let overflow = len(command.items) > 0
-                                        ActionMenuOption(
-                                            close_on_select: null,
-                                            item: {
-                                                id: command.id,
-                                                label: overflow ? f"{command.label} · {depth_label}" : command.label,
-                                                disabled: command.disabled || overflow,
-                                            },
-                                        ) as part entry {
-                                            on select(key) => emit self::select(key)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                on fallback(key) => emit self::fallback(key)
             }
         }
     }

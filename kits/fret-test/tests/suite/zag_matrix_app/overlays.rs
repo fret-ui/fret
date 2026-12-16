@@ -321,6 +321,54 @@ export component Main() {
     let close = commit(&mut ui, "shown", false.into());
     assert_eq!(ui.tree.layer_open_generation(panel), Some(generation));
     accept(&mut ui, &close, false.into());
+    ui.pump_until_settled().unwrap();
+    assert!(ui.tree.layer_open_generation(panel).is_none());
+    assert!(ui.tree.pointer_capture(touch).is_none());
+    assert_eq!(ui.tree.focused(), Some(opener));
+    assert!(ui.take_output().actions.is_empty());
+}
+
+#[test]
+fn drawer_swipe_reopens_at_35ms_and_ignores_held_escape() {
+    let mut ui = mount(
+        r#"@fret(1)
+
+import { light } from "@fret_ui/app/themes"
+
+import { Drawer } from "@fret_ui/app/core"
+
+extern shown: Bool
+
+export component Main() {
+    col(w: 100%, h: 100%, align_x: .start, pad: 12px) {
+        Drawer(open <=> shown) {
+            frame(h: 160px)
+        }
+    }
+}
+"#,
+        &[("shown", false.into())],
+    );
+    let opener = part(&ui, "drawer", "trigger");
+    focus(&mut ui, opener);
+    assert!(press(&mut ui, KeyCode::Enter).consumed);
+    let open = commit(&mut ui, "shown", true.into());
+    accept(&mut ui, &open, true.into());
+    ui.pump_until_settled().unwrap();
+    let panel = part(&ui, "drawer", "content");
+    let generation = ui.tree.layer_open_generation(panel).unwrap();
+    let start = center(&ui, part(&ui, "drawer", "handle"));
+    let end = [start[0], start[1] + 144.0];
+    let touch = PointerId::Touch(1);
+    ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(touch, start));
+    ui.dispatch(PointerPhase::Move([0.0, 144.0]).at(touch, end));
+    frame(&mut ui);
+    assert_eq!(ui.tree.state_attr(panel, "data-swipe-offset"), Some("144"));
+    assert!(ui.take_output().actions.is_empty());
+    ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(touch, end));
+    let close = commit(&mut ui, "shown", false.into());
+    assert_eq!(ui.tree.layer_open_generation(panel), Some(generation));
+    accept(&mut ui, &close, false.into());
     advance(&mut ui, 35);
     set(&mut ui, "shown", true);
     advance(&mut ui, 300);
@@ -773,18 +821,34 @@ fn plugin_menu_matrix_keeps_the_fifth_command_and_reports_deeper_branches() {
     use fret_core::NavDirection;
     let mut ui = mount_at(
         r#"@fret(1)
-import { Menu } from "@fret_ui/app"
+import { Menu, MenuItem, CommandPalette, CommandItem } from "@fret_ui/app"
+struct FallbackRequest { branch: RowKey; items: List<MenuItem> }
+state plugins: List<MenuItem> = [{id:1u64,label:"Plugins",items:[
+    {id:2u64,label:"Export",items:[{id:3u64,label:"Image",items:[
+        {id:4u64,label:"Format",items:[{id:5u64,label:"Disabled",disabled:true},
+            {id:6u64,label:"PNG"},{id:7u64,label:"Extra",items:[
+                {id:10u64,label:"Blocked",disabled:true,items:[{id:11u64,label:"Offline"}]},
+                {id:8u64,label:"Custom"}]}]}
+    ]}]}]}, {id:9u64,label:"Settings"}]
+extern commands: List<CommandItem>
+extern palette: Bool
+action fallback(FallbackRequest)
 action run_plugin(RowKey)
 export component Main() {
     col(w:100vw,h:100vh,pad:24dp, direction:.rtl,align_x:.end) {
-        Menu(items:[{id:1u64,label:"Plugins",items:[
-            {id:2u64,label:"Export",items:[{id:3u64,label:"Image",items:[
-                {id:4u64,label:"Format",items:[{id:5u64,label:"Disabled",disabled:true},
-                    {id:6u64,label:"PNG"},{id:7u64,label:"Extra",items:[{id:8u64,label:"Custom"}]}]}
-            ]}]}]}, {id:9u64,label:"Settings"}]) {on select(key) => emit run_plugin(key)}
+        Menu(items:plugins) {
+            on select(key) => emit run_plugin(key)
+            on fallback(key) => emit fallback({branch:key,items:plugins})
+        }
+        CommandPalette(open <=> palette,items:commands,show_trigger:false) {
+            on select(key) => emit run_plugin(key)
+        }
     }
 }"#,
-        &[],
+        &[
+            ("commands", UiValue::List([].into())),
+            ("palette", false.into()),
+        ],
         (1360., 520.),
         |env| env.reduced_motion = Some(true),
     );
@@ -830,6 +894,46 @@ export component Main() {
     super::move_pointer(&mut ui, PointerId::Mouse, diagonal, outside);
     advance(&mut ui, 500);
     assert_eq!(Projection::new(&ui).node(parent).is_expanded(), Some(false));
+    assert!(ui.take_output().actions.is_empty());
+    press(&mut ui, KeyCode::Escape);
+    focus(&mut ui, opener);
+    press(&mut ui, KeyCode::Enter);
+    for _ in 0..4 {
+        press(&mut ui, KeyCode::Arrow(NavDirection::Left));
+    }
+    let fallback = super::one(
+        &ui,
+        fret_test::Finder::Role(fret_core::semantics::SemanticsRole::MenuItem)
+            .and(fret_test::Finder::Label("Command palette · Extra")),
+    );
+    press(&mut ui, KeyCode::End);
+    assert_eq!(ui.tree.focused(), Some(fallback));
+    press(&mut ui, KeyCode::Enter);
+    crate::package_fixtures::open_plugin_palette(&mut ui);
+    let native = Projection::new(&ui);
+    let option = |label| {
+        super::one(
+            &ui,
+            fret_test::Finder::Role(fret_core::semantics::SemanticsRole::Option)
+                .and(fret_test::Finder::Label(label)),
+        )
+    };
+    let blocked = option("Plugins / Export / Image / Format / Extra / Blocked / Offline");
+    assert!(native.node(blocked).is_disabled());
+    let custom = option("Plugins / Export / Image / Format / Extra / Custom");
+    assert_eq!(
+        native
+            .node(part(&ui, "command_palette", "input"))
+            .active_descendant(),
+        Some(native.id(custom))
+    );
+    press(&mut ui, KeyCode::Enter);
+    let output = ui.take_output().actions;
+    assert!(
+        matches!(output.as_slice(),[UiAction::Trigger{action,payload:Some(UiValue::U64(8)),..}] if ui.store.action_interner().resolve(*action)==Some("run_plugin")),
+        "{output:?}"
+    );
+    ui.pump_until_settled().unwrap();
     assert!(ui.take_output().actions.is_empty());
 }
 

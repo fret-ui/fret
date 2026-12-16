@@ -48,6 +48,7 @@ skin DockCloseSkin {
 
 export component DockTabBar(
     label: String = "Workspace",
+    unsaved_label: String = "unsaved changes",
     tabs: List<DockTab> = [],
     inout active: RowKey? = null,
     group_focused: Bool = true,
@@ -77,9 +78,11 @@ export component DockTabBar(
             h: clamp($StudioDensityTokens.density.chrome, .fit, 64dp),
             align_y: .center,
             gap: $StudioTokens.space.sm,
+            pad_start: $StudioTokens.space.sm,
+            pad_end: $StudioTokens.space.sm,
             border_bottom_width: 1px,
             border_bottom_color: $StudioTokens.border.subtle,
-        ) {
+        ) @container(axis: .inline) {
             scroll_view(
                 w: 1fr,
                 h: 100%,
@@ -99,8 +102,11 @@ export component DockTabBar(
                             dirty: tab.dirty,
                             closable: tab.closable,
                             disabled: tab.disabled,
-                            a11y_label: tab.dirty ? f"{tab.label}, unsaved changes" : tab.label,
+                            a11y_label: tab.dirty ? f"{tab.label}, {unsaved_label}" : tab.label,
                         ) as export part tab: Skin<Paint> {
+                            when container.w < 320dp { w: 134dp }
+                            when container.w < 276dp { w: 124dp }
+                            when container.w < 240dp { w: clamp(48dp, .fit, 168dp) }
                             row(
                                 w: clamp(0dp, .fit, 240dp),
                                 overflow: .clip,
@@ -109,6 +115,11 @@ export component DockTabBar(
                                 pad_x: $StudioTokens.space.lg,
                                 gap: $StudioTokens.space.sm,
                             ) {
+                                when container.w < 320dp { w: 100%; pad_x: $StudioTokens.space.sm }
+                                when container.w < 240dp {
+                                    w: clamp(0dp, .fit, 168dp)
+                                    pad_x: $StudioTokens.space.sm
+                                }
                                 text(
                                     tab.label,
                                     w: clamp(0dp, 1fr, .unbounded),

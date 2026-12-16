@@ -7,9 +7,9 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 import { TagBorder } from "./tag.fret"
 
-import { AppTextSkin, Button } from "./button.fret"
+import { AppTextSkin, AppControl } from "./button.fret"
 
-import { EditorInk, FieldSkin } from "./field.fret"
+import { SingleLineEditorInk, FieldSkin } from "./field.fret"
 
 import { ChoiceItem, ChoiceRow, SelectOption } from "./select.fret"
 
@@ -36,8 +36,6 @@ skin ChipCloseSkin {
     }
 }
 
-// Use the host control namespace for the collection revision and metadata ports.
-// Both editors resolve to the standard Combobox controller at mount time.
 export component Combobox(
     items: List<ChoiceItem> = [],
     virtualized: Bool = false,
@@ -59,7 +57,7 @@ export component Combobox(
     inout open: Bool? = null,
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) wraps fret_base::Combobox {
+) wraps headless::Combobox {
     event retry()
     event dismiss()
     col(
@@ -150,10 +148,8 @@ export component Combobox(
                     text(loading_label, role: .status, a11y_live: .polite, selectable: false)
                         as export part loading: Skin<Paint, Typography>
                 }
-                if !loading && load_error != "" && (
-                    query_revision == null || query_revision == results_revision
-                ) {
-                    col(w: 100%, h: .fit, gap: $AppTokens.space.xs) {
+                if load_error != "" {
+                    col(w: 100%, h: .fit, gap: $AppTokens.space.xs) as part failure {
                         slot load_error {
                             text(
                                 load_error,
@@ -164,13 +160,14 @@ export component Combobox(
                             ) as export part load_error: Skin<Paint, Typography>
                         }
                         slot retry {
-                            Button(
-                                label: retry_label,
-                                size: .Sm,
+                            button(
+                                a11y_label: retry_label,
+                                skin: AppControl(high_contrast: $env.prefers_high_contrast),
                                 h: clamp(32dp, .fit, .unbounded),
                                 disabled: disabled,
-                            ) as export part retry = surface: Skin<Paint> {
-                                on activate => emit self::retry()
+                            ) as export part retry: Skin<Paint> {
+                                on click => emit self::retry()
+                                text(retry_label, selectable: false)
                             }
                         }
                     }
@@ -196,13 +193,14 @@ skin TagInputPopupSkin {
 
 export component TagInput(
     items: List<ChoiceItem>,
+    remote: Bool = false,
     remove_prefix: String = "Remove",
     inout value: List<RowKey> = [],
     label: String = "Tags",
     description: String = "",
     error: String = "",
     placeholder: String = "Find tags",
-    selected_items: List<SelectedItem> = [],
+    selected_items: List<SelectedItem>? = null,
     loading: Bool = false,
     loading_label: String = "Loading…",
     load_error: String = "",
@@ -233,7 +231,8 @@ export component TagInput(
             open <=>? open,
             disabled: disabled,
             required: required,
-            selected_items: selected_items,
+            selected_items: selected_items ?? [],
+            remote: remote || selected_items != null || results_revision != null || !local_filter,
             remove_prefix: remove_prefix,
             results_revision: results_revision,
             query_revision: query_revision,
@@ -270,13 +269,14 @@ export component TagInput(
             }
             fill retry(relay: true) {
                 slot retry {
-                    Button(
-                        label: retry_label,
-                        size: .Sm,
+                    button(
+                        a11y_label: retry_label,
+                        skin: AppControl(high_contrast: $env.prefers_high_contrast),
                         h: clamp(32dp, .fit, .unbounded),
                         disabled: disabled,
-                    ) as export part retry = surface: Skin<Paint> {
-                        on activate => emit self::retry()
+                    ) as export part retry: Skin<Paint> {
+                        on click => emit self::retry()
+                        text(retry_label, selectable: false)
                     }
                 }
             }
@@ -297,6 +297,7 @@ export component TagInput(
 
 component TagEditor(
     items: List<ChoiceItem>,
+    remote: Bool = false,
     remove_prefix: String = "Remove",
     inout value: List<RowKey> = [],
     label: String = "Tags",
@@ -314,11 +315,9 @@ component TagEditor(
     required: Bool = false,
     local_filter: Bool = true,
     close_on_select: Bool = false,
-) wraps fret_base::Combobox {
+) wraps headless::Combobox {
     event dismiss()
     event create(String)
-    // Forward the typed editor draft on the controller’s create signal.
-    state draft: String = ""
     let close_size = $env.pointer_coarse ? 44dp : 32dp
     col &host(
         w: 100%,
@@ -326,6 +325,7 @@ component TagEditor(
         skin: AppTextSkin,
         text_style: $AppTokens.font.body,
         multiple: true,
+        remove_prefix: remove_prefix,
         local_filter: local_filter,
         close_on_select: close_on_select,
         selected_items: selected_items,
@@ -341,7 +341,7 @@ component TagEditor(
         as export part host: Skin<Paint>
         @portal_host(space: .local, clip: .surface, modal: .surface) {
         when results_revision != null { results_revision: results_revision }
-        on create => emit self::create(draft)
+        on create(value: query) => emit self::create(query)
         if label != "" {
             text &tag_label(label, font_weight: 500, overflow_wrap: .anywhere, selectable: false)
                 @visual_from(&host, .invalid, .disabled) {
@@ -361,12 +361,8 @@ component TagEditor(
             h: clamp($AppDensityTokens.control.height, .fit, .unbounded),
             aria_invalid: error != "",
         ) as export part frame: Skin<Paint> @visual_from(&input, .focused, .invalid, .disabled) {
-            for tag, index in value key tag {
-                if len(selected_items) > 0 || len(items) == 0 || results_revision != null || !local_filter {
-                    // The controller projects the label by key, even after a page is evicted.
-                    let metadata = index < len(selected_items) && selected_items[index].id == tag ? selected_items[index] : null
-                    let name = metadata?.label ?? f"{tag}"
-                    let locked = (metadata?.disabled ?? false) || !(metadata?.removable ?? true)
+            for tag in value key tag {
+                if remote {
                     row(
                         w: clamp(0dp, .fit, 100%),
                         skin: TagBorder(high_contrast: $env.prefers_high_contrast),
@@ -380,27 +376,37 @@ component TagEditor(
                             outline: { width: 2px, color: $AppTokens.border.focus }
                         }
                         text &chip_text(
-                            name,
+                            f"{tag}",
                             item_key: tag,
                             w: clamp(0dp, .fit, 100% - close_size - $AppTokens.space.xs),
                             truncate: true,
                             selectable: false,
                         ) as export part chip: Skin<Paint, Typography>
-                        frame &remove_remote(
+                        stack &remove_remote(
                             skin: ChipCloseSkin,
                             size: close_size,
                             item_key: tag,
-                            a11y_label: f"{remove_prefix} {name}",
-                            disabled: locked,
-                            described_by: metadata == null ? &chip_text : null,
+                            a11y_label: remove_prefix,
                         ) as export part chip_remove: Skin<Paint> {
-                            Icon(
-                                glyph: locked ? $Icons.lock : $Icons.close,
+                            icon(
+                                $Icons.close,
+                                key: "remove_icon",
                                 size: 12dp,
+                                anchor: .center,
                                 color: $AppTokens.text.secondary,
                                 a11y: .decorative,
                             ) @visual_from(&remove_remote, .disabled) {
-                                when .disabled { color: $AppTokens.text.disabled }
+                                when .disabled { display: .none; color: $AppTokens.text.disabled }
+                            }
+                            icon(
+                                $Icons.lock,
+                                key: "lock_icon",
+                                size: 12dp,
+                                anchor: .center,
+                                color: $AppTokens.text.disabled,
+                                a11y: .decorative,
+                            ) @visual_from(&remove_remote, .disabled) {
+                                when !.disabled { display: .none }
                             }
                         }
                     }
@@ -450,7 +456,7 @@ component TagEditor(
             }
             text_input &input(
                 w: clamp(96dp, 1fr, .unbounded),
-                skin: EditorInk,
+                skin: SingleLineEditorInk,
                 placeholder: placeholder,
                 a11y_label: label,
                 aria_invalid: error != "",
@@ -459,7 +465,6 @@ component TagEditor(
                 described_by: description != "" ? &tag_hint : null,
                 aria_errormessage: error != "" ? &tag_error : null,
             ) as export part input: Skin<Paint, Typography> {
-                on change(next) => set draft = next
                 when .active { caret_color: #00000000 }
             }
         }
@@ -508,10 +513,8 @@ component TagEditor(
                     }
                 }
                 slot loading(part: loading)
-                if !loading && load_error != "" && (
-                    query_revision == null || query_revision == results_revision
-                ) {
-                    col(w: 100%, h: .fit, gap: $AppTokens.space.xs) {
+                if load_error != "" {
+                    col(w: 100%, h: .fit, gap: $AppTokens.space.xs) as part failure {
                         slot load_error
                         slot retry
                     }

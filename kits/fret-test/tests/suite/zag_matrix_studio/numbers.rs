@@ -660,7 +660,7 @@ fn relative_scrub_cancels_preview_then_commits_one_undo_record() {
     let mut ui = scalar_scene(UiValue::Null);
     let editor = labelled(&ui, "Gain value");
     let mut values = [2.0, 5.0];
-    let mut undo = Vec::new();
+    let mut history = fret_core::behaviors::EditHistory::default();
     for cancel in [true, false] {
         let origin = center(&ui, handle(&ui, editor));
         let end = [origin[0] + 24.0, origin[1]];
@@ -707,12 +707,36 @@ fn relative_scrub_cancels_preview_then_commits_one_undo_record() {
                 matches!(&action,UiAction::SetPath{tx:id,mode:applied,..} if id==tx && mode==applied)
             );
             assert!(accept(&mut ui, &action, UiValue::Null));
-            undo.push(std::mem::replace(&mut values, preview));
+            assert_eq!(history.undo_len(), 0);
+            history.push((values, preview));
+            values = preview;
+            assert!(history.is_dirty());
             assert!(!accept(&mut ui, &action, UiValue::Null));
         }
     }
     assert_eq!(values, [5.0, 8.0]);
-    values = undo.pop().unwrap();
+    assert_eq!(history.undo_len(), 1);
+    assert!(
+        history
+            .try_undo::<()>(|edits| {
+                assert_eq!(edits.len(), 1);
+                assert_eq!(values, edits[0].1);
+                values = edits[0].0;
+                Ok(())
+            })
+            .unwrap()
+    );
     assert_eq!(values, [2.0, 5.0]);
-    assert!(undo.is_empty());
+    assert_eq!((history.undo_len(), history.redo_len()), (0, 1));
+    assert!(!history.is_dirty());
+    assert!(
+        history
+            .try_redo::<()>(|edits| {
+                assert_eq!(values, edits[0].0);
+                values = edits[0].1;
+                Ok(())
+            })
+            .unwrap()
+    );
+    assert_eq!(values, [5.0, 8.0]);
 }

@@ -1303,6 +1303,28 @@ export component Scene() {
         ui.tree.state_attr(chips[0], "data-disabled-reason"),
         Some("Policy")
     );
+    let buttons: Vec<_> = package_fixtures::parts(&ui, "chip_remove").collect();
+    assert_eq!(buttons.len(), 3);
+    for (label, locked) in [
+        ("Remove Core", true),
+        ("Remove Design", false),
+        ("Remove 7", false),
+    ] {
+        let button = *buttons
+            .iter()
+            .find(|&&n| ui.tree.semantic_node(n).unwrap().label.as_deref() == Some(label))
+            .unwrap();
+        assert_eq!(
+            ui.tree
+                .is_painted(ui.tree.find_by_key(button, "lock_icon").unwrap()),
+            locked
+        );
+        assert_eq!(
+            ui.tree
+                .is_painted(ui.tree.find_by_key(button, "remove_icon").unwrap()),
+            !locked
+        );
+    }
     assert_eq!(package_fixtures::parts(&ui, "option").count(), 0);
 }
 

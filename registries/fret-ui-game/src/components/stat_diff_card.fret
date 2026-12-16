@@ -106,7 +106,7 @@ export component StatDiffCard(
             let improvement = stat.lower_is_better ? -delta : delta
             let sign = delta > 0.0 ? "+" : ""
             let change = f"{sign}{delta:.1}{stat.unit}"
-            let cue = improvement == 0.0 ? "" : improvement > 0.0 ? "▲ " : "▼ "
+            let cue = delta == 0.0 ? "" : delta > 0.0 ? "▲ " : "▼ "
             let meaning = improvement == 0.0 ? "Unchanged" : improvement > 0.0 ? "Better" : "Worse"
             let ink = improvement == 0.0 ? $GameTokens.muted : improvement > 0.0 ? $GameTokens.resource.health : $GameTokens.signal.danger
             row &stat_row(

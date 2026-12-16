@@ -457,6 +457,38 @@ fn app_collections_reveal_and_commit_a_key_outside_the_window() {
 }
 
 #[test]
+fn native_virtual_combobox_keeps_an_unversioned_window_selectable() {
+    let mut scene = Scene::new(&load(STORY), true);
+    let specimen = &SPECIMENS[0];
+    assert_eq!(specimen.adapter, COMBOBOX_OPTIONS_ADAPTER);
+    let id = scene.control(specimen);
+    assert!(
+        scene.base.set_collection_items_by_key(
+            &mut scene.tree,
+            id,
+            (0..ROW_COUNT)
+                .map(|index| CollectionItem::new_typed(RowKey::from(key(index)), label(index)))
+                .collect()
+        )
+    );
+    let owner = scene.open(specimen);
+    let combo = scene.base.collection(id).unwrap();
+    assert!(!combo.loading() && !combo.results_error());
+    assert_eq!(combo.results_revision(), None);
+    assert!(scene.virtual_rows(id) > 0);
+    scene.press(KeyCode::Arrow(NavDirection::Down));
+    let active = scene.active_row(owner);
+    assert!(scene.tree.is_painted(active));
+    // Row one is disabled in the adapter even though the backing model allows it.
+    assert_eq!(
+        scene.mount.virtual_item_key(&scene.tree, active),
+        Some(&VirtualItemKey::Row(ValueKey::U64(key(2))))
+    );
+    scene.press(KeyCode::Enter);
+    assert_eq!(scene.selection(specimen), &UiValue::U64(key(2)));
+}
+
+#[test]
 fn app_collections_keep_working_without_virtual_adapters() {
     let blueprint = load(STORY);
     for specimen in &SPECIMENS {

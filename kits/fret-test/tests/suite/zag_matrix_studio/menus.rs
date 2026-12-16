@@ -297,3 +297,88 @@ fn plugin_menu_matrix_studio_bar_reaches_fifth_level_in_rtl() {
     ui.pump_until_settled().unwrap();
     assert!(ui.take_output().actions.is_empty());
 }
+
+#[test]
+fn plugin_menu_matrix_executes_a_deep_command_from_bar_and_context() {
+    for context in [false, true] {
+        let mut ui = mount(
+            r#"
+import { MenuBar, ContextMenu, PluginMenu, CommandPalette, CommandItem } from "@fret_ui/studio"
+struct FallbackRequest { branch: RowKey; items: List<PluginMenu> }
+state plugins: List<PluginMenu> = [{id:1u64,label:"Plugins",items:[
+    {id:2u64,label:"Export",items:[{id:3u64,label:"Image",items:[
+        {id:4u64,label:"Format",items:[{id:5u64,label:"Disabled",disabled:true},
+            {id:6u64,label:"PNG"},{id:7u64,label:"Extra",items:[
+                {id:10u64,label:"Blocked",disabled:true,items:[{id:11u64,label:"Offline"}]},
+                {id:8u64,label:"Fallback"}]}]}
+    ]}]}]}, {id:9u64,label:"Settings"}]
+extern commands: List<CommandItem>
+extern palette: Bool
+state shown: Bool = true
+action fallback(FallbackRequest)
+action execute(RowKey)"#,
+            &r#"MENU(plugin_menus:plugins) {
+            on fallback(key) => emit fallback({branch:key,items:plugins})
+            on select(key) => emit execute(key)
+        }
+        CommandPalette(open <=> palette,commands:commands) { on select(key) => emit execute(key) }
+        "#
+            .replace(
+                "MENU(",
+                if context {
+                    "ContextMenu(open <=> shown,"
+                } else {
+                    "MenuBar("
+                },
+            ),
+            &[
+                ("commands", UiValue::List([].into())),
+                ("palette", false.into()),
+            ],
+        );
+        ui.store.set_system_locale(Some("ar"), Direction::Rtl);
+        tick(&mut ui);
+        if context {
+            let plugins = menu_node(&ui, "Plugins", SemanticsRole::MenuItem);
+            assert!(ui.tree.set_focus_in(ui.root(), plugins));
+            press(&mut ui, KeyCode::Arrow(NavDirection::Left));
+        } else {
+            press(&mut ui, KeyCode::Tab);
+            press(&mut ui, KeyCode::Arrow(NavDirection::Down));
+        }
+        for _ in 0..3 {
+            press(&mut ui, KeyCode::Arrow(NavDirection::Left));
+        }
+        let fallback = menu_node(&ui, "Command palette · Extra", SemanticsRole::MenuItem);
+        press(&mut ui, KeyCode::End);
+        assert_eq!(ui.tree.focused(), Some(fallback), "context={context}");
+        press(&mut ui, KeyCode::Enter);
+        crate::package_fixtures::open_plugin_palette(&mut ui);
+        let native = AccessFrame::read(&ui);
+        let blocked = menu_node(
+            &ui,
+            "Plugins / Export / Image / Format / Extra / Blocked / Offline",
+            SemanticsRole::Option,
+        );
+        let leaf = menu_node(
+            &ui,
+            "Plugins / Export / Image / Format / Extra / Fallback",
+            SemanticsRole::Option,
+        );
+        assert!(native.node(blocked).is_disabled());
+        assert_eq!(
+            native
+                .node(keyed(&ui, "studio_command_palette_search"))
+                .active_descendant(),
+            Some(native.id(leaf))
+        );
+        press(&mut ui, KeyCode::Enter);
+        let output = ui.take_output().actions;
+        assert!(
+            matches!(output.as_slice(),[UiAction::Trigger{action,payload:Some(UiValue::U64(8)),..}] if ui.store.action_interner().resolve(*action)==Some("execute")),
+            "{output:?}"
+        );
+        ui.pump_until_settled().unwrap();
+        assert!(ui.take_output().actions.is_empty());
+    }
+}

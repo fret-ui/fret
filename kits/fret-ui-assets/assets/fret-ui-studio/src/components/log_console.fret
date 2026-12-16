@@ -241,6 +241,10 @@ component LogFilter(
 }
 
 export component LogConsole(
+    info_label: String = "Info",
+    warnings_label: String = "Warnings",
+    errors_label: String = "Errors",
+    success_label: String = "Success",
     show_prefix: String = "Show",
     search_label: String = "Search log messages",
     label: String = "Output",
@@ -359,7 +363,7 @@ export component LogConsole(
                 }
                 LogFilter(
                     show_prefix: show_prefix,
-                    label: "Info",
+                    label: info_label,
                     checked <=>? info,
                     counts: severity_counts.info,
                     collapse: collapse,
@@ -368,7 +372,7 @@ export component LogConsole(
                 }
                 LogFilter(
                     show_prefix: show_prefix,
-                    label: "Warnings",
+                    label: warnings_label,
                     checked <=>? warning,
                     counts: severity_counts.warning,
                     collapse: collapse,
@@ -377,7 +381,7 @@ export component LogConsole(
                 }
                 LogFilter(
                     show_prefix: show_prefix,
-                    label: "Errors",
+                    label: errors_label,
                     checked <=>? error,
                     counts: severity_counts.error,
                     collapse: collapse,
@@ -386,7 +390,7 @@ export component LogConsole(
                 }
                 LogFilter(
                     show_prefix: show_prefix,
-                    label: "Success",
+                    label: success_label,
                     checked <=>? success,
                     counts: severity_counts.success,
                     collapse: collapse,
