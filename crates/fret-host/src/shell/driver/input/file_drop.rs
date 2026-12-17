@@ -361,7 +361,7 @@ impl<A: HostApp> Driver<A> {
             return false;
         }
         let dock_surfaces = (id == HostWindowId::PRIMARY)
-            .then(|| self.session.dock.as_ref())
+            .then_some(self.session.dock.as_ref())
             .flatten()
             .map(|dock| dock.open_surfaces())
             .unwrap_or_default();
