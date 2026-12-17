@@ -44,4 +44,6 @@ zeroize = { workspace = true }
 allocation-counter = { workspace = true }
 font-test-data = { workspace = true }
 fret-render = { workspace = true, features = ["raster-png"] }
+icu_provider = { version = "2.4.0", default-features = false }
+icu_segmenter = { version = "~2.4.0", default-features = false }
 ttf-noto-sans = { workspace = true }

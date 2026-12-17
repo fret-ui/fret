@@ -374,6 +374,9 @@ impl TextShaper {
         let mut builder = self
             .scratch
             .ranged_builder(&mut self.fonts, text, scale, true);
+        if let Some(provider) = self.dictionary_provider.as_deref() {
+            builder.set_dictionary_provider(Some(provider));
+        }
         builder.push_default(StyleProperty::Locale(language));
         if general.is_empty() {
             builder.push_default(StyleProperty::FontFamily(stack.authored.into()));

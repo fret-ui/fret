@@ -1218,6 +1218,8 @@ dependencies = [
  "font-test-data",
  "fret-render",
  "icu_properties",
+ "icu_provider",
+ "icu_segmenter",
  "parley",
  "rustc-hash 2.1.4",
  "serde",

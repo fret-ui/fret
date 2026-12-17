@@ -25,7 +25,7 @@ fret-core = { version = "0.1.0", path = "../../crates/fret-core" }
 fret-data = { version = "0.1.0", path = "../../crates/fret-data", default-features = false, features = ["hot-reload"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-wgpu = { version = "30.0.2", default-features = false, features = ["noop"] }
+wgpu = { version = "30.0.2", features = ["default", "noop"] }
 
 [lints.rust]
 unsafe_code = "forbid"
