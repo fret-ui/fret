@@ -1,8 +1,9 @@
 use std::time::Duration;
 
 use fret_base::{
-    BaseRuntime, ControlAttachErrorKind, ControlEvent, ControlInput, DraftPhase, WriteIssue,
-    WriteOutcome, WriteRejection,
+    BaseRuntime, ControlAttachErrorKind, ControlEvent, ControlId, ControlInput,
+    CrossFieldViolation, DraftPhase, FieldValidationState, WriteIssue, WriteOutcome,
+    WriteRejection,
 };
 use fret_core::{
     ChangeSource, EditMode, EditPhase, InputEvent, InputRoutePolicy, KeyCode, KeyStroke,
@@ -203,10 +204,12 @@ impl Harness {
             .unwrap()
     }
 
+    fn id(&self, key: &str) -> ControlId {
+        self.runtime.control(self.node(key)).unwrap()
+    }
+
     fn control(&self, key: &str) -> &fret_base::ControlState {
-        self.runtime
-            .state(self.runtime.control(self.node(key)).unwrap())
-            .unwrap()
+        self.runtime.state(self.id(key)).unwrap()
     }
 
     fn focus(&mut self, key: &str) {
@@ -1382,6 +1385,371 @@ fn losing_edit_eligibility_retires_space_even_if_restored_before_release() {
         stroke: KeyStroke::logical(KeyCode::Space, Default::default()),
     });
     assert!(ui.semantics("lock").flags.contains(SemanticsFlags::MIXED));
+}
+
+const CROSS_FIELD_FORM: &str = r#"
+@fret(1)
+extern frozen: Bool
+action save() = "save"
+export component Editor() {
+    form(key: "form") {
+        on submit => emit save()
+        col {
+            field(key: "start") {
+                text_input(key: "first", w: 200px, h: 32px) as export part input
+            }
+            field(key: "end") {
+                text_input(key: "second", w: 200px, h: 32px) as export part input
+                text("", key: "feedback", h: 24px) as export part error
+            }
+            if !frozen {
+                field(key: "extra") {
+                    text_input(key: "third", w: 200px, h: 32px) as export part input
+                }
+            }
+            row(key: "save", w: 80px, h: 32px, a11y_label: "Save") as export part trigger
+        }
+    }
+}
+"#;
+
+fn violation(field: ControlId, code: &str) -> CrossFieldViolation {
+    CrossFieldViolation::new(
+        field,
+        WriteIssue::Rejected(WriteRejection {
+            code: code.into(),
+            message: "Check the related fields.".into(),
+        }),
+    )
+}
+
+#[test]
+fn validation_dependencies_retire_transitive_results_even_in_cycles() {
+    let mut ui = Harness::new(CROSS_FIELD_FORM, "Editor");
+    let [form, a, b, c] = ["form", "start", "end", "extra"].map(|key| ui.id(key));
+    assert!(!ui.runtime.link_field_validation_dependency(a, b, c));
+    assert!(!ui.runtime.link_field_validation_dependency(form, a, form));
+    assert!(!ui.runtime.link_field_validation_dependency(form, a, a));
+    for (source, dependent) in [(a, b), (b, c), (b, a), (c, a)] {
+        assert!(
+            ui.runtime
+                .link_field_validation_dependency(form, source, dependent)
+        );
+        assert!(
+            !ui.runtime
+                .link_field_validation_dependency(form, source, dependent)
+        );
+    }
+    let pending = ui.runtime.begin_field_validation(&mut ui.tree, b).unwrap();
+    let failed = ui.runtime.begin_field_validation(&mut ui.tree, c).unwrap();
+    assert!(ui.runtime.resolve_field_validation(
+        &mut ui.tree,
+        failed,
+        Err(WriteRejection {
+            code: "old".into(),
+            message: "Old value".into(),
+        })
+    ));
+    assert_eq!(ui.attr("extra", "data-error-code"), Some("old"));
+    ui.focus("first");
+    ui.dispatch(InputEvent::TextCommit("1".into()));
+    for field in [a, b, c] {
+        assert_eq!(
+            ui.runtime.field_validation_state(field),
+            Some(&FieldValidationState::Idle)
+        );
+    }
+    assert_eq!(ui.attr("end", "data-validating"), None);
+    assert_eq!(ui.attr("extra", "data-error-code"), None);
+    assert_eq!(ui.attr("form", "data-invalid"), None);
+    assert!(
+        !ui.runtime
+            .resolve_field_validation(&mut ui.tree, pending, Ok(()))
+    );
+    assert!(ui.runtime.unlink_field_validation_dependency(form, b, c));
+    let retained = ui.runtime.begin_field_validation(&mut ui.tree, c).unwrap();
+    ui.dispatch(InputEvent::TextCommit("2".into()));
+    assert!(
+        ui.runtime
+            .resolve_field_validation(&mut ui.tree, retained, Ok(()))
+    );
+    ui.runtime.clear_field_validation_dependencies(form);
+    assert!(!ui.runtime.unlink_field_validation_dependency(form, a, b));
+}
+
+#[test]
+fn accepted_number_updates_invalidate_dependent_validation_and_form_feedback() {
+    let source = LEDGER.replace("required: true", "required: false");
+    let mut ui = Harness::new(&source, "LedgerPage");
+    let [form, amount, origin] = ["ledger", "amount", "origin"].map(|key| ui.id(key));
+    assert!(
+        ui.runtime
+            .link_field_validation_dependency(form, amount, origin)
+    );
+    assert!(ui.runtime.register_cross_field_rule(
+        &mut ui.tree,
+        form,
+        "limit",
+        &[amount, origin],
+        move |ctx| {
+            let weight = ctx.field_value(amount)?.as_f64()?;
+            (weight > 20.0 && ctx.field_is_empty(origin)?).then(|| violation(origin, "limit"))
+        }
+    ));
+    assert!(!ui.runtime.revalidate_form(&mut ui.tree, &ui.store, form));
+    assert_eq!(ui.attr("origin", "data-error-code"), Some("limit"));
+    let pending = ui
+        .runtime
+        .begin_field_validation(&mut ui.tree, origin)
+        .unwrap();
+    ui.set("weight", UiValue::F64(15.0));
+    assert_eq!(ui.attr("origin", "data-error-code"), None);
+    assert!(
+        !ui.runtime
+            .resolve_field_validation(&mut ui.tree, pending, Ok(()))
+    );
+    assert!(ui.runtime.revalidate_form(&mut ui.tree, &ui.store, form));
+}
+
+#[test]
+fn numeric_range_rule_blocks_submit_and_recovers_focus_until_fixed() {
+    let mut ui = Harness::new(CROSS_FIELD_FORM, "Editor");
+    let [form, start, end] = ["form", "start", "end"].map(|key| ui.id(key));
+    ui.focus("first");
+    ui.dispatch(InputEvent::TextCommit("10".into()));
+    ui.focus("second");
+    ui.dispatch(InputEvent::TextCommit("2".into()));
+    ui.focus("first");
+    assert!(ui.runtime.register_cross_field_rule(
+        &mut ui.tree,
+        form,
+        "range",
+        &[start, end],
+        move |ctx| {
+            let lower = ctx.field_value(start)?.as_str()?.parse::<i32>().ok()?;
+            let upper = ctx.field_text(end)?.parse::<i32>().ok()?;
+            (lower > upper).then(|| violation(end, "range"))
+        }
+    ));
+    assert!(ui.activate("save").is_none());
+    assert_eq!(ui.action_count("save"), 0);
+    assert_eq!(ui.tree.focused(), Some(ui.node("second")));
+    assert_eq!(ui.attr("end", "data-error-code"), Some("range"));
+    for key in ["end", "second", "form"] {
+        assert!(
+            ui.tree
+                .pseudo_state(ui.node(key))
+                .contains(PseudoState::INVALID)
+        );
+    }
+    ui.focus("first");
+    let first = ui.node("first");
+    assert!(ui.tree.set_text_selection_utf16(first, [0, 2]));
+    ui.dispatch(InputEvent::TextCommit("2".into()));
+    assert_eq!(ui.attr("end", "data-error"), None);
+    assert!(
+        !ui.tree
+            .pseudo_state(ui.node("second"))
+            .contains(PseudoState::INVALID)
+    );
+    assert!(ui.runtime.revalidate_form(&mut ui.tree, &ui.store, form));
+    assert!(ui.activate("save").is_some());
+    assert_eq!(ui.action_count("save"), 1);
+}
+
+#[test]
+fn password_confirmation_compares_live_secret_drafts_without_disclosing_text() {
+    let source = CROSS_FIELD_FORM
+        .replace(
+            r#"key: "first","#,
+            r#"key: "first", value: secret("密a7"),"#,
+        )
+        .replace(
+            r#"key: "second","#,
+            r#"key: "second", value: secret("密b7"),"#,
+        );
+    let mut ui = Harness::new(&source, "Editor");
+    let [form, password, confirm] = ["form", "start", "end"].map(|key| ui.id(key));
+    for key in ["first", "second"] {
+        assert!(
+            ui.tree
+                .semantic_flags(ui.node(key))
+                .contains(SemanticsFlags::SECRET)
+        );
+    }
+    assert!(ui.runtime.register_cross_field_rule(
+        &mut ui.tree,
+        form,
+        "confirm",
+        &[password, confirm],
+        move |ctx| {
+            for field in [password, confirm] {
+                assert!(ctx.field_value(field).is_none());
+                assert!(ctx.field_text(field).is_none());
+                assert_eq!(ctx.field_is_empty(field), Some(false));
+                assert_eq!(ctx.field_char_count(field), Some(3));
+            }
+            (!ctx.secret_fields_equal(password, confirm).unwrap())
+                .then(|| violation(confirm, "mismatch"))
+        }
+    ));
+    assert!(ui.activate("save").is_none());
+    assert_eq!(ui.action_count("save"), 0);
+    assert_eq!(ui.attr("end", "data-error-code"), Some("mismatch"));
+    let second = ui.node("second");
+    assert_eq!(ui.tree.focused(), Some(second));
+    assert!(ui.tree.set_text_selection_utf16(second, [0, 3]));
+    assert!(ui.dispatch(InputEvent::TextCommit("密a7".into())).consumed);
+    assert_eq!(ui.attr("end", "data-error"), None);
+    assert!(ui.activate("save").is_some());
+    assert_eq!(ui.action_count("save"), 1);
+    let public = format!(
+        "{:?}",
+        ui.tree.snapshot(fret_core::observe::SnapshotMode::Public)
+    );
+    assert!(!public.contains("密a7") && !public.contains("密b7"));
+}
+
+#[test]
+fn cross_field_rules_preserve_local_errors_and_replace_only_their_own_feedback() {
+    let source = CROSS_FIELD_FORM.replace(
+        r#"field(key: "start")"#,
+        r#"field(key: "start", required: true)"#,
+    );
+    let mut ui = Harness::new(&source, "Editor");
+    let [form, start, end] = ["form", "start", "end"].map(|key| ui.id(key));
+    let key = ui
+        .runtime
+        .begin_field_validation(&mut ui.tree, end)
+        .unwrap();
+    assert!(ui.runtime.resolve_field_validation(
+        &mut ui.tree,
+        key,
+        Err(WriteRejection {
+            code: "async".into(),
+            message: "Unavailable".into(),
+        })
+    ));
+    assert!(ui.runtime.register_cross_field_rule(
+        &mut ui.tree,
+        form,
+        "both",
+        &[start, end],
+        move |_| { [violation(end, "first"), violation(start, "second")] }
+    ));
+    assert!(ui.runtime.register_cross_field_rule(
+        &mut ui.tree,
+        form,
+        "other",
+        &[start, end],
+        move |_| Some(violation(end, "other"))
+    ));
+    assert!(!ui.runtime.revalidate_form(&mut ui.tree, &ui.store, form));
+    assert_eq!(ui.attr("start", "data-error-code"), Some("valueMissing"));
+    assert_eq!(ui.attr("end", "data-error-code"), Some("async"));
+    let key = ui
+        .runtime
+        .begin_field_validation(&mut ui.tree, end)
+        .unwrap();
+    assert!(
+        ui.runtime
+            .resolve_field_validation(&mut ui.tree, key, Ok(()))
+    );
+    assert_eq!(ui.attr("end", "data-error-code"), Some("first"));
+    assert!(ui.runtime.register_cross_field_rule(
+        &mut ui.tree,
+        form,
+        "both",
+        &[start, end],
+        |_| None
+    ));
+    assert_eq!(ui.attr("end", "data-error-code"), Some("other"));
+    assert!(
+        ui.runtime
+            .remove_cross_field_rule(&mut ui.tree, form, "other")
+    );
+    assert_eq!(ui.attr("end", "data-error-code"), None);
+    assert_eq!(
+        ui.runtime.field_validation_state(end),
+        Some(&FieldValidationState::Valid)
+    );
+    ui.runtime.clear_cross_field_rules(&mut ui.tree, form);
+    assert!(
+        !ui.runtime
+            .remove_cross_field_rule(&mut ui.tree, form, "both")
+    );
+}
+
+#[test]
+fn form_reset_keeps_rules_and_field_retirement_removes_referencing_rules_and_edges() {
+    let mut ui = Harness::new(CROSS_FIELD_FORM, "Editor");
+    let [form, start, end, extra] = ["form", "start", "end", "extra"].map(|key| ui.id(key));
+    assert!(
+        ui.runtime
+            .link_field_validation_dependency(form, start, extra)
+    );
+    assert!(
+        ui.runtime
+            .link_field_validation_dependency(form, extra, end)
+    );
+    assert!(ui.runtime.register_cross_field_rule(
+        &mut ui.tree,
+        form,
+        "extra",
+        &[end, extra],
+        move |_| Some(violation(end, "extra"))
+    ));
+    assert!(!ui.runtime.revalidate_form(&mut ui.tree, &ui.store, form));
+    assert_eq!(ui.attr("end", "data-error-code"), Some("extra"));
+    assert!(ui.runtime.reset_form(&mut ui.tree, form));
+    assert_eq!(ui.attr("end", "data-error-code"), None);
+    assert!(ui.activate("save").is_none());
+    assert_eq!(ui.attr("end", "data-error-code"), Some("extra"));
+    let pending = ui
+        .runtime
+        .begin_field_validation(&mut ui.tree, end)
+        .unwrap();
+    ui.set("frozen", true.into());
+    assert!(ui.runtime.state(extra).is_none());
+    assert!(
+        !ui.runtime
+            .resolve_field_validation(&mut ui.tree, pending, Ok(()))
+    );
+    assert_eq!(ui.attr("end", "data-error-code"), None);
+    assert!(
+        !ui.runtime
+            .unlink_field_validation_dependency(form, start, extra)
+    );
+    assert!(
+        !ui.runtime
+            .unlink_field_validation_dependency(form, extra, end)
+    );
+    assert!(
+        !ui.runtime
+            .remove_cross_field_rule(&mut ui.tree, form, "extra")
+    );
+    assert!(ui.activate("save").is_some());
+    assert!(
+        ui.runtime
+            .link_field_validation_dependency(form, start, end)
+    );
+    assert!(ui.runtime.register_cross_field_rule(
+        &mut ui.tree,
+        form,
+        "remaining",
+        &[start, end],
+        move |_| Some(violation(end, "remaining"))
+    ));
+    ui.runtime
+        .unmount(&mut ui.tree, &mut ui.store, &mut ui.mount);
+    assert!(
+        !ui.runtime
+            .unlink_field_validation_dependency(form, start, end)
+    );
+    assert!(
+        !ui.runtime
+            .remove_cross_field_rule(&mut ui.tree, form, "remaining")
+    );
 }
 
 #[test]
