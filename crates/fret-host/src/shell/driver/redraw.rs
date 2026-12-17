@@ -816,32 +816,43 @@ fn acquire_window_texture(
     let Some(graphics) = &window.gpu else {
         return Ok(None);
     };
-    // wgpu reports acquisition OOM through the error scope and device loss via its observer.
-    let mut scopes = Some(GpuErrorScopes::new(&gpu.device));
     #[cfg(test)]
     {
         window.gpu_acquires += 1;
     }
-    let acquired = graphics.surface.get_current_texture();
-    let error = (!matches!(acquired, Acquire::Success(_) | Acquire::Suboptimal(_)))
-        .then(|| scopes.take().and_then(GpuErrorScopes::resolve))
-        .flatten();
-    let (outcome, frame) = match (acquired, error) {
-        _ if gpu.errors.is_lost() => {
-            let _ = scopes.take().and_then(GpuErrorScopes::resolve);
-            (SurfaceAcquireOutcome::DeviceLost, None)
-        }
-        (_, Some(wgpu::Error::OutOfMemory { .. })) => (SurfaceAcquireOutcome::OutOfMemory, None),
-        (_, Some(error)) => return Err(gpu_error(error)),
-        (Acquire::Success(frame), None) => (SurfaceAcquireOutcome::Ok, Some(frame)),
-        (Acquire::Suboptimal(frame), None) => (SurfaceAcquireOutcome::Suboptimal, Some(frame)),
-        (Acquire::Timeout, None) => (SurfaceAcquireOutcome::Timeout, None),
-        (Acquire::Occluded, None) => (SurfaceAcquireOutcome::Occluded, None),
-        (Acquire::Outdated, None) => (SurfaceAcquireOutcome::Outdated, None),
-        (Acquire::Lost, None) => (SurfaceAcquireOutcome::SurfaceLost, None),
-        (Acquire::Validation, None) => {
-            return Err(gpu_error("invalid surface configuration"));
-        }
+    #[cfg(test)]
+    let injected = window.next_acquire_override.take();
+    #[cfg(not(test))]
+    let injected: Option<SurfaceAcquireOutcome> = None;
+    let (scopes, (outcome, frame)) = if let Some(outcome) = injected {
+        (None, (outcome, None))
+    } else {
+        // wgpu reports acquisition OOM through the error scope and device loss via its observer.
+        let mut scopes = Some(GpuErrorScopes::new(&gpu.device));
+        let acquired = graphics.surface.get_current_texture();
+        let error = (!matches!(acquired, Acquire::Success(_) | Acquire::Suboptimal(_)))
+            .then(|| scopes.take().and_then(GpuErrorScopes::resolve))
+            .flatten();
+        let result = match (acquired, error) {
+            _ if gpu.errors.is_lost() => {
+                let _ = scopes.take().and_then(GpuErrorScopes::resolve);
+                (SurfaceAcquireOutcome::DeviceLost, None)
+            }
+            (_, Some(wgpu::Error::OutOfMemory { .. })) => {
+                (SurfaceAcquireOutcome::OutOfMemory, None)
+            }
+            (_, Some(error)) => return Err(gpu_error(error)),
+            (Acquire::Success(frame), None) => (SurfaceAcquireOutcome::Ok, Some(frame)),
+            (Acquire::Suboptimal(frame), None) => (SurfaceAcquireOutcome::Suboptimal, Some(frame)),
+            (Acquire::Timeout, None) => (SurfaceAcquireOutcome::Timeout, None),
+            (Acquire::Occluded, None) => (SurfaceAcquireOutcome::Occluded, None),
+            (Acquire::Outdated, None) => (SurfaceAcquireOutcome::Outdated, None),
+            (Acquire::Lost, None) => (SurfaceAcquireOutcome::SurfaceLost, None),
+            (Acquire::Validation, None) => {
+                return Err(gpu_error("invalid surface configuration"));
+            }
+        };
+        (scopes, result)
     };
     let now = Instant::now();
     let action = window.surface_schedule.advance(outcome, now);
@@ -1145,7 +1156,13 @@ impl<A: HostApp> Driver<A> {
             started,
             budget: window.update_refresh(started),
         };
-        let frame = if let Some(surface) = surface {
+        #[cfg(feature = "backend-wgpu")]
+        let defer_gpu_admit = !software && window.popup.is_none();
+        #[cfg(not(feature = "backend-wgpu"))]
+        let defer_gpu_admit = false;
+        // Defer non-popup GPU frame admission until a swapchain texture is acquired so
+        // aborted redraws (e.g. Occluded/Outdated on first reveal) do not run Flush/Layout.
+        let frame = if let Some(surface) = surface.filter(|_| !defer_gpu_admit) {
             let (ui, _) = host
                 .surfaces
                 .get_mut(&surface)
@@ -1207,7 +1224,7 @@ impl<A: HostApp> Driver<A> {
         return self.redraw_gpu(
             event_loop,
             id,
-            frame,
+            (frame, surface.filter(|_| defer_gpu_admit)),
             commands,
             #[cfg(feature = "devtools")]
             latency,
@@ -1221,7 +1238,7 @@ impl<A: HostApp> Driver<A> {
         &mut self,
         event_loop: &dyn ActiveEventLoop,
         id: HostWindowId,
-        mut admitted: Option<AdmittedWindowFrame>,
+        (mut admitted, deferred): (Option<AdmittedWindowFrame>, Option<SurfaceId>),
         commands: &mut Vec<HostCommand>,
         #[cfg(feature = "devtools")] latency: FrameLatency,
     ) -> Result<(), HostError> {
@@ -1266,25 +1283,62 @@ impl<A: HostApp> Driver<A> {
         let Some((frame, scopes)) = acquire_window_texture(window, gpu)? else {
             return Ok(());
         };
-        if pixels != window.coordinates.pixels
-            && let Some(frame) = &mut admitted
-            && let Some((ui, _)) = host.surfaces.get(&frame.surface)
-        {
-            frame.input = window.frame_input(ui, frame.clock.dt_seconds);
-        }
         let errors = gpu.errors.clone();
         let mut scopes = Some(scopes);
-        let result = if id == HostWindowId::PRIMARY && host.dock.is_some() {
-            self.redraw_dock_wgpu(
-                event_loop,
-                frame,
-                &mut scopes,
-                commands,
-                #[cfg(feature = "devtools")]
-                latency,
-            )
+        let admitted = if let Some(surface) = deferred {
+            match host
+                .surfaces
+                .get_mut(&surface)
+                .ok_or(HostError::MissingSurface(surface))
+            {
+                Ok((ui, _)) => begin_window_frame(
+                    window,
+                    surface,
+                    ui,
+                    &mut self.app,
+                    &mut host.text,
+                    &mut RedrawActions {
+                        profiler: &mut host.profiler,
+                        services: (
+                            &mut host.clipboard,
+                            &mut host.on_action,
+                            &mut host.rendering.uploads,
+                        )
+                            .into(),
+                        commands,
+                    },
+                )
+                .map(|(input, clock)| {
+                    Some(AdmittedWindowFrame {
+                        surface,
+                        input,
+                        clock,
+                    })
+                }),
+                Err(error) => Err(error),
+            }
         } else {
-            self.redraw_wgpu(
+            if pixels != window.coordinates.pixels
+                && let Some(admitted) = &mut admitted
+                && let Some((ui, _)) = host.surfaces.get(&admitted.surface)
+            {
+                admitted.input = window.frame_input(ui, admitted.clock.dt_seconds);
+            }
+            Ok(admitted)
+        };
+        let result = match admitted {
+            Ok(admitted) if id == HostWindowId::PRIMARY && host.dock.is_some() => {
+                let _ = admitted;
+                self.redraw_dock_wgpu(
+                    event_loop,
+                    frame,
+                    &mut scopes,
+                    commands,
+                    #[cfg(feature = "devtools")]
+                    latency,
+                )
+            }
+            Ok(admitted) => self.redraw_wgpu(
                 event_loop,
                 id,
                 admitted,
@@ -1292,7 +1346,12 @@ impl<A: HostApp> Driver<A> {
                 &mut scopes,
                 #[cfg(feature = "devtools")]
                 latency,
-            )
+            ),
+            Err(error) => {
+                // Discard the unpresented texture before popping the frame's GPU error scopes.
+                drop(frame);
+                Err(error)
+            }
         };
         // A renderer or application error can discard the encoder before submission.
         if !validate_encoding(&errors, &mut scopes)? {

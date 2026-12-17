@@ -86,6 +86,8 @@ records! {
         pub(super) pacing: WindowPacing,
         #[cfg(all(test, feature = "backend-wgpu"))]
         pub(super) gpu_acquires: u64,
+        #[cfg(all(test, feature = "backend-wgpu"))]
+        pub(super) next_acquire_override: Option<crate::surface::SurfaceAcquireOutcome>,
         #[cfg(any(feature = "backend-wgpu", all(feature = "backend-cpu", feature = "devtools")))]
         display_refresh: DisplayRefresh,
         #[cfg(feature = "backend-wgpu")]
@@ -155,6 +157,8 @@ impl NativeWindow {
                 pacing,
                 #[cfg(all(test, feature = "backend-wgpu"))]
                 gpu_acquires: 0,
+                #[cfg(all(test, feature = "backend-wgpu"))]
+                next_acquire_override: None,
                 #[cfg(any(feature = "backend-wgpu", all(feature = "backend-cpu", feature = "devtools")))]
                 display_refresh: DisplayRefresh::default(),
                 #[cfg(feature = "backend-wgpu")]
