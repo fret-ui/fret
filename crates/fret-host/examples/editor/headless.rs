@@ -1325,7 +1325,7 @@ mod tests {
             .lines()
             .filter_map(|line| line.trim().strip_suffix(" = \"deny\""))
             .collect();
-        assert_eq!(denied.len(), 15);
+        assert_eq!(denied.len(), 16);
         assert_eq!(denied, super::super::CRAFT_LINTS);
         use super::super::{CONTROL_TAGS, compile_module, inspector, load_editor_sources};
         let sources = load_editor_sources()?;
