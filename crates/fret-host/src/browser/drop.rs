@@ -219,8 +219,9 @@ impl<F> BrowserFileDrop<F> {
             InputEvent::ExternalFileDrop { paths, point },
             DispatchOptions::default().with_file_metadata(&metadata),
         );
-        let mut result = BrowserFileDropResult::verdict(response.target.is_some(), true);
-        if result.prevent_default {
+        let accepted = response.target.is_some();
+        let mut result = BrowserFileDropResult::verdict(accepted, true);
+        if accepted {
             for (_, file) in files {
                 if self.files.len() == Self::CAPACITY {
                     self.files.pop_first();

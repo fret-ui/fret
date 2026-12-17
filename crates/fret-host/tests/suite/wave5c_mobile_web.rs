@@ -1769,7 +1769,7 @@ fn browser_aria_rejects_stale_projection_callbacks() {
     use fret_host::browser::AriaProjector;
     let (mut tree, root, editor, mut text) = editor_fixture("focus", TextEditConfig::default());
     let secondary = SeatId(7);
-    tree.set_focus_for_seat(root, secondary, editor);
+    assert!(tree.set_focus_for_seat(root, secondary, editor));
     SurfaceFrameInput::new(root, ViewportMetrics::new([300.0, 100.0]), 1.0, 0.0)
         .with_mapping(mapping([300.0, 100.0], 1.0))
         .layout(&mut tree, &mut text);
