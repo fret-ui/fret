@@ -87,7 +87,7 @@ impl super::Editor {
 pub(super) struct Studio {
     pub services: Box<PlatformServices>,
     dialog: Option<(FileDialogRequestId, FileDialogKind)>,
-    native_context: Option<Arc<CommandContext>>,
+    pub(super) native_context: Option<Arc<CommandContext>>,
     pub catalog: Catalog,
     pub commands: super::palette::CommandRegistry,
     inventory_revision: (u64, u64),
@@ -571,7 +571,9 @@ impl Studio {
         } else {
             self.project_menu(&ui.tree, &context, "bar")
         };
-        let context_key = menu_context_key(&context, self.commands.revision);
+        let editor_context = self.commands.context();
+        let context_key =
+            menu_context_key(&editor_context, context.target(), self.commands.revision);
         self.services
             .menu()
             .sync_menu_bar_for_context(context_key, &bar);
@@ -634,7 +636,7 @@ impl Studio {
         }
     }
 
-    fn project_menu(
+    pub(super) fn project_menu(
         &self,
         tree: &UiTree,
         context: &CommandContext,
@@ -775,11 +777,13 @@ impl Studio {
     }
 }
 
-fn menu_context_key(context: &CommandContext, revision: u64) -> u64 {
+fn menu_context_key(context: &super::panels::CommandContext, target: NodeId, revision: u64) -> u64 {
+    use super::panels::{DocumentBinding, Focus};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     context.document.hash(&mut hasher);
     context.surface.hash(&mut hasher);
     context.seat.hash(&mut hasher);
+    target.hash(&mut hasher);
     revision.hash(&mut hasher);
     context
         .targets
@@ -792,8 +796,8 @@ fn menu_context_key(context: &CommandContext, revision: u64) -> u64 {
         Focus::Inspector(binding) => {
             3_u8.hash(&mut hasher);
             match binding {
-                panels::DocumentBinding::FollowActive => 0_u8.hash(&mut hasher),
-                panels::DocumentBinding::Pinned(document) => {
+                DocumentBinding::FollowActive => 0_u8.hash(&mut hasher),
+                DocumentBinding::Pinned(document) => {
                     1_u8.hash(&mut hasher);
                     document.hash(&mut hasher);
                 }

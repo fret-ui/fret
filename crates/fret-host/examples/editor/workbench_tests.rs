@@ -101,7 +101,12 @@ fn native_context_dismissal_clears_editor_context_and_rejects_late_callback() ->
     let menus = RecordingMenuProvider::default();
     let studio = &mut editor.app.workspace.studio;
     studio.services.menu().set_provider(menus.clone());
-    let context = Arc::new(studio.commands.context());
+    let context = Arc::new(
+        scene
+            .tree
+            .capture_command_context(scene.root, fret_core::SeatId::PRIMARY, None)
+            .ok_or("missing command context")?,
+    );
     let menu = studio.project_menu(&scene.tree, &context, "properties");
     let revision = studio
         .services
