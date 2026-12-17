@@ -171,6 +171,130 @@ fn catalog_compares_full_resolved_chords_and_hint_owners_after_remapping() {
 }
 
 #[test]
+fn catalog_includes_only_live_registered_mount_bindings_with_valid_conditions() {
+    use fret_core::{ShortcutCatalog, ShortcutOwner, WhenExpr};
+    let (mut tree, root, node) = setup();
+    let action = ActionId(31);
+    commands(&mut tree, &[action]);
+    let chord = shortcut(&[KeyCode::Function(4)]);
+    let host = tree
+        .keymap_mut()
+        .bind_tracked(KeyBinding::new(chord.clone(), ActionId(30)));
+    let condition = WhenExpr::Defined("active".into());
+    let id = tree.keymap_mut().compile_when(&condition).unwrap();
+    let mut mounted = KeyBinding::new(shortcut(&[KeyCode::Function(2)]), action);
+    mounted.when = Some(id);
+    let unregistered = KeyBinding::new(chord.clone(), ActionId(32));
+    assert!(tree.install_keymap(root, vec![mounted.clone(), unregistered]));
+    let catalog = |tree: &UiTree| {
+        ShortcutCatalog::from_sources(ShortcutPlatform::Linux, tree.keymap(), tree.commands())
+    };
+    assert!(catalog(&tree).conflicts().is_empty());
+    assert!(tree.commands_mut().remap(action, Some(chord.clone())));
+    let active = catalog(&tree);
+    let conflicts = active.conflicts();
+    let [pair] = conflicts.as_slice() else {
+        unreachable!()
+    };
+    assert_eq!(pair.first().token(), Some(host));
+    assert_eq!(pair.second().owner(), ShortcutOwner::MountedBinding(root));
+    assert_eq!(pair.second().token(), None);
+    assert_eq!(pair.second().binding(), Some(&mounted));
+    assert_eq!(pair.second().when(), Some(&condition));
+    assert_eq!(pair.second().chord(), Some(&chord));
+    assert!(tree.keymap_mut().remove_when(id));
+    assert!(catalog(&tree).conflicts().is_empty());
+
+    let owner = Arc::new(());
+    mounted.when = None;
+    assert!(tree.install_owned_keymap(node, vec![mounted], Arc::downgrade(&owner)));
+    assert_eq!(catalog(&tree).conflicts().len(), 1);
+    drop(owner);
+    assert!(catalog(&tree).conflicts().is_empty());
+}
+
+#[test]
+fn catalog_keeps_exclusive_conditions_on_independent_hover_and_focus_routes() {
+    use fret_core::{KeyRoutePolicy, ShortcutCatalog, WhenExpr};
+    let (mut tree, _, _) = setup();
+    let active = WhenExpr::Defined("active".into());
+    let inactive = WhenExpr::Not(Box::new(active.clone()));
+    for (action, route, condition) in [
+        (ActionId(1), KeyRoutePolicy::HoverThenFocus, active),
+        (ActionId(2), KeyRoutePolicy::Focus, inactive.clone()),
+        (ActionId(3), KeyRoutePolicy::HoverThenFocus, inactive),
+    ] {
+        let mut binding = KeyBinding::new(shortcut(&[KeyCode::Function(7)]), action);
+        binding.route = route;
+        binding.when = Some(tree.keymap_mut().compile_when(&condition).unwrap());
+        tree.keymap_mut().bind(binding);
+    }
+    let catalog =
+        ShortcutCatalog::from_sources(ShortcutPlatform::Linux, tree.keymap(), tree.commands());
+    assert_eq!(catalog.conflicts().len(), 3);
+}
+
+#[test]
+fn catalog_matches_physical_ascii_keypad_and_dead_key_aliases_in_either_order() {
+    use fret_core::{PhysicalKey, ShortcutCatalog};
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    let locked = Modifiers {
+        caps_lock: true,
+        ..ctrl
+    };
+    let physical = KeyStroke::physical(PhysicalKey::from_ascii(b'K').unwrap(), locked);
+    for (left, right, expected) in [
+        (
+            physical.clone(),
+            KeyStroke::logical(character("k"), ctrl),
+            1,
+        ),
+        (
+            physical.clone(),
+            KeyStroke::logical(character("K"), ctrl),
+            1,
+        ),
+        (
+            physical.clone(),
+            KeyStroke::logical(character("j"), ctrl),
+            0,
+        ),
+        (
+            physical,
+            KeyStroke::logical(character("k"), Modifiers::default()),
+            0,
+        ),
+        (
+            KeyStroke::physical(PhysicalKey(0x59), ctrl),
+            KeyStroke::logical(KeyCode::Numpad1, ctrl),
+            1,
+        ),
+        (
+            KeyStroke::logical(KeyCode::Dead(Some('É')), ctrl),
+            KeyStroke::logical(character("é"), ctrl),
+            1,
+        ),
+    ] {
+        for strokes in [[&left, &right], [&right, &left]] {
+            let (mut tree, _, _) = setup();
+            for (action, stroke) in [ActionId(1), ActionId(2)].into_iter().zip(strokes) {
+                tree.keymap_mut()
+                    .bind(KeyBinding::new(KeyChord::single(stroke.clone()), action));
+            }
+            let catalog = ShortcutCatalog::from_sources(
+                ShortcutPlatform::Windows,
+                tree.keymap(),
+                tree.commands(),
+            );
+            assert_eq!(catalog.conflicts().len(), expected, "{left:?} vs {right:?}");
+        }
+    }
+}
+
+#[test]
 fn catalog_proves_exclusive_slot_conditions_but_allows_nested_tags() {
     use fret_core::{ShortcutCatalog, UiValue, WhenExpr, WhenOperand};
     let (mut tree, _, _) = setup();

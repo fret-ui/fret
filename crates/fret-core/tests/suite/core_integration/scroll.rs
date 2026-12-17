@@ -1,3 +1,4 @@
+use fret_core::behaviors::ScrollBounceConfig;
 use fret_core::input::CaptureRequest;
 use fret_core::input::{
     CaptureIntercept, CaptureRule, DragKindId, DragPayload, PointerCapture, PointerPhase,
@@ -2336,6 +2337,128 @@ fn scroll_bounce_configuration_changes_overscroll_and_disabled_clamps() {
         disabled_tree.visual_bounds(disabled_content).unwrap().y,
         -200.0
     );
+}
+
+#[test]
+fn disabling_bounce_preserves_controller_and_wheel_glide_leases_even_on_repeated_writes() {
+    let mut tree = UiTree::new();
+    let root = viewport(&mut tree, 100.0, 100.0);
+    tree.spawn_child(root, NodeKind::Box, box_size(300.0, 300.0))
+        .unwrap();
+    layout(&mut tree);
+    tree.set_wheel_glide(root, true);
+    let wheel = PointerPhase::Wheel([0.0, 80.0], Modifiers::default());
+    assert!(
+        tree.dispatch(
+            root,
+            wheel.at(PointerId::Mouse, [20.0; 2]),
+            Default::default()
+        )
+        .consumed
+    );
+    let glide = tree.scroll_write_lease(root, 1).unwrap();
+    let controller = tree.acquire_scroll_write_lease(root, root, 0).unwrap();
+    for changed in [true, false] {
+        assert_eq!(
+            tree.set_scroll_bounce_config(root, ScrollBounceConfig::disabled()),
+            changed
+        );
+        assert_eq!(tree.scroll_write_lease(root, 0), Some(controller));
+        assert_eq!(tree.scroll_write_lease(root, 1), Some(glide));
+        assert!(tree.write_leased_scroll(controller, 25.0));
+    }
+    assert!(tree.tick_animations(0.04));
+    let [x, y] = tree.scroll_offset(root);
+    assert_eq!(x, 25.0);
+    assert!(y > 0.0 && y < 80.0);
+}
+
+fn held_touch_overscroll() -> (UiTree, NodeId, NodeId) {
+    let mut tree = UiTree::new();
+    let root = viewport(&mut tree, 100.0, 100.0);
+    let child = tree
+        .spawn_child(root, NodeKind::Box, box_size(300.0, 300.0))
+        .unwrap();
+    layout(&mut tree);
+    let finger = PointerId::Touch(5);
+    for (phase, y) in [
+        (PointerPhase::Down(PointerButton::Primary), 20.0),
+        (PointerPhase::Move([0.0, 40.0]), 60.0),
+    ] {
+        let _ = tree.dispatch(root, phase.at(finger, [8.0, y]), Default::default());
+    }
+    assert!(tree.visual_bounds(child).unwrap().y > 5.0);
+    (tree, root, child)
+}
+
+fn release_touch_overscroll(tree: &mut UiTree, root: NodeId) {
+    let up = PointerPhase::Up(PointerButton::Primary).at(PointerId::Touch(5), [8.0, 60.0]);
+    let _ = tree.dispatch(root, up, Default::default());
+    assert!(tree.tick_animations(0.02));
+}
+
+#[test]
+fn disabling_bounce_clears_held_overshoot_and_retires_only_rebound_leases() {
+    for released in [false, true] {
+        let (mut tree, root, child) = held_touch_overscroll();
+        if released {
+            release_touch_overscroll(&mut tree, root);
+        }
+        let vertical = tree.scroll_write_lease(root, 1).unwrap();
+        let controller = tree.acquire_scroll_write_lease(root, root, 0).unwrap();
+        assert!(tree.visual_bounds(child).unwrap().y > 0.0);
+        assert!(tree.set_scroll_bounce_config(root, ScrollBounceConfig::disabled()));
+        assert_eq!(tree.visual_bounds(child).unwrap().y, 0.0);
+        assert_eq!(
+            tree.scroll_write_lease(root, 1),
+            (!released).then_some(vertical)
+        );
+        assert!(tree.write_leased_scroll(controller, 12.0));
+        assert!(!tree.set_scroll_bounce_config(root, ScrollBounceConfig::disabled()));
+        assert!(tree.write_leased_scroll(controller, 24.0));
+    }
+}
+
+#[test]
+fn tightening_bounce_immediately_clamps_touch_and_rebound_geometry() {
+    for released in [false, true] {
+        let (mut tree, root, child) = held_touch_overscroll();
+        if released {
+            release_touch_overscroll(&mut tree, root);
+        }
+        let lease = tree.scroll_write_lease(root, 1).unwrap();
+        assert!(tree.visual_bounds(child).unwrap().y > 4.0);
+        let tight = ScrollBounceConfig::default().with_max_overscroll_ratio(4.0);
+        assert!(tree.set_scroll_bounce_config(root, tight));
+        assert_eq!(tree.visual_bounds(child).unwrap().y, 4.0);
+        assert_eq!(tree.scroll_write_lease(root, 1), Some(lease));
+        assert!(tree.set_scroll_bounce_config(root, tight.tighten(0.0)));
+        assert_eq!(tree.visual_bounds(child).unwrap().y, 0.0);
+        assert_eq!(tree.scroll_offset(root), [0.0; 2]);
+        assert_eq!(
+            tree.scroll_write_lease(root, 1),
+            (!released).then_some(lease)
+        );
+        assert!(tree.set_scroll_bounce_config(root, ScrollBounceConfig::default()));
+        assert_eq!(tree.visual_bounds(child).unwrap().y, 0.0);
+    }
+}
+
+#[test]
+fn tightening_to_zero_allows_a_fling_to_finish_without_an_invisible_rebound() {
+    let mut tree = UiTree::new();
+    let root = viewport(&mut tree, 100.0, 60.0);
+    tree.spawn_child(root, NodeKind::Box, box_size(100.0, 100.0))
+        .unwrap();
+    layout(&mut tree);
+    swipe(&mut tree, root, &[55.0, 40.0, 20.0]);
+    assert_eq!(tree.scroll_offset(root)[1], 35.0);
+    let coast = tree.scroll_write_lease(root, 1).unwrap();
+    assert!(tree.set_scroll_bounce_config(root, ScrollBounceConfig::default().tighten(0.0)));
+    assert_eq!(tree.scroll_write_lease(root, 1), Some(coast));
+    let _ = tree.tick_animations(0.04);
+    assert_eq!(tree.scroll_offset(root)[1], 40.0);
+    assert_eq!(tree.scroll_write_lease(root, 1), None);
 }
 
 #[test]

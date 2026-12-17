@@ -180,7 +180,7 @@ struct Rebound {
 }
 
 impl Rebound {
-    fn displacement(self) -> f32 {
+    fn sample(self) -> (f64, f64) {
         crate::behaviors::SpringState::critical_offset_with_damping(
             f64::from(self.response),
             f64::from(self.damping),
@@ -188,7 +188,6 @@ impl Rebound {
             f64::from(self.velocity),
             f64::from(self.elapsed),
         )
-        .0 as f32
     }
 
     fn step(mut self, dt: f32) -> ScrollMode {
@@ -199,10 +198,10 @@ impl Rebound {
             return ScrollMode::Idle;
         }
         self.elapsed += dt;
-        let displacement = self.displacement();
-        if self.elapsed >= 1.0
-            || !displacement.is_finite()
-            || self.elapsed > self.response.recip() && displacement.abs() < 0.05
+        let (displacement, velocity) = self.sample();
+        if !displacement.is_finite()
+            || !velocity.is_finite()
+            || displacement.abs() < 0.05 && velocity.abs() < 0.1
         {
             ScrollMode::Idle
         } else {
@@ -237,7 +236,7 @@ impl ScrollMode {
         match self {
             Self::Held { overshoot } => overshoot,
             Self::Rebound(rebound) => {
-                let displacement = rebound.displacement();
+                let displacement = rebound.sample().0 as f32;
                 if displacement.is_finite() {
                     displacement.clamp(-max_overscroll, max_overscroll)
                 } else {
@@ -1101,7 +1100,7 @@ impl UiTree {
 
     /// Sets the overscroll configuration for a scroll container.
     ///
-    /// Returns whether the stored configuration changed or active overscroll was clamped.
+    /// Clamps live overscroll immediately and returns whether the configuration changed.
     pub fn set_scroll_bounce_config(&mut self, id: NodeId, config: ScrollBounceConfig) -> bool {
         if self.kind(id).is_none() {
             return false;
@@ -1112,19 +1111,35 @@ impl UiTree {
             id,
             (config != ScrollBounceConfig::default()).then_some(config),
         );
-        if !config.enabled {
-            self.stop_scroll_motion(id);
-            let offset = self.scroll_offset_f64(id);
-            let clamped = self.write_scroll(id, offset, self.scroll_limit(id));
-            changed || clamped
-        } else {
-            if let Some(track) = self.scroll_motion.tracks.get_mut(&id) {
-                for axis in &mut track.axes {
-                    axis.max_overscroll = config.max_overscroll_ratio;
-                }
-            }
-            changed
+        if !changed {
+            return false;
         }
+        let Some(track) = self.scroll_motion.tracks.get_mut(&id) else {
+            return true;
+        };
+        let before = track.overshoot();
+        let limit = if config.enabled {
+            config.max_overscroll_ratio
+        } else {
+            0.0
+        };
+        for axis in &mut track.axes {
+            match &mut axis.mode {
+                ScrollMode::Held { overshoot } => {
+                    *overshoot = (*overshoot).clamp(-limit, limit);
+                    axis.max_overscroll = limit;
+                }
+                ScrollMode::Rebound(_) if limit == 0.0 => *axis = AxisMotion::default(),
+                ScrollMode::Rebound(_) => axis.max_overscroll = limit,
+                _ => {}
+            }
+        }
+        let visual_changed = before != track.overshoot();
+        if !track.axes.iter().any(|axis| axis.active()) {
+            self.scroll_motion.tracks.remove(&id);
+        }
+        self.scroll_geometry_changed(id, visual_changed);
+        true
     }
 
     /// Returns the configured overscroll behavior, or the legacy default.
@@ -2907,7 +2922,7 @@ impl UiTree {
                 *sticky_dirty |= moved;
             } else {
                 let config = self.scroll_bounce_config(node);
-                if !config.enabled {
+                if !config.enabled || config.max_overscroll_ratio == 0.0 {
                     continue;
                 }
                 let rebound = ScrollMode::Rebound(Rebound {
@@ -3509,6 +3524,34 @@ mod tests {
             assert_eq!(impact.velocity, velocity);
             assert_eq!(impact.time_left, 0.1);
         }
+    }
+
+    #[test]
+    fn rebound_uses_angular_frequency_and_settles_after_slow_motion_and_zero_crossings() {
+        let slow = Rebound {
+            start: 10.0,
+            velocity: 0.0,
+            elapsed: 0.0,
+            response: 1.0,
+            damping: 1.0,
+        };
+        let mode = slow.step(1.0);
+        let expected = 20.0 / std::f32::consts::E;
+        assert!((mode.overshoot(MAX_OVERSHOOT) - expected).abs() < 0.0001);
+        assert!(matches!(slow.step(12.0), ScrollMode::Idle));
+
+        // For damping 1/2 and zero initial velocity, the first zero is at phase 2π/3.
+        let oscillating = Rebound {
+            response: 8.0,
+            damping: 0.5,
+            ..slow
+        };
+        let crossing = std::f32::consts::TAU / (3.0 * 8.0 * 0.75_f32.sqrt());
+        let mode = oscillating.step(crossing);
+        assert!(mode.overshoot(MAX_OVERSHOOT).abs() < 0.0001);
+        let (next, _, _) = mode.tick(0.0, 0.0, 0.05, false);
+        assert!(next.overshoot(MAX_OVERSHOOT) < -0.1);
+        assert!(matches!(oscillating.step(3.0), ScrollMode::Idle));
     }
 
     #[test]

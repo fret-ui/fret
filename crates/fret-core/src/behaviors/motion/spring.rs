@@ -136,25 +136,31 @@ fn clamp_velocity(velocity: f32, max_velocity: f32) -> f32 {
     }
 }
 
-fn decay_velocity(velocity: f32, dt: f32, timeout: f32) -> f32 {
-    if timeout <= 0.0 {
+fn stationary_decay(elapsed: &mut f32, dt: f32, timeout: f32) -> f32 {
+    let previous = *elapsed;
+    *elapsed += dt;
+    if timeout == 0.0 || *elapsed >= 9.0 * timeout {
+        // Discard the residual after eight decay time constants.
         return 0.0;
     }
-    let factor = (-dt / timeout).exp();
-    if factor.is_finite() {
-        velocity * factor
-    } else {
-        0.0
-    }
+    let decay_seconds = (*elapsed - previous.max(timeout)).max(0.0);
+    (-decay_seconds / timeout).exp()
 }
 
-fn clamp_velocity_2d(velocity: [f32; 2], max_velocity: f32) -> [f32; 2] {
+fn clamp_velocity_2d(velocity: [f64; 2], max_velocity: f32) -> [f32; 2] {
     let magnitude = velocity[0].hypot(velocity[1]);
-    let limit = max_velocity * std::f32::consts::SQRT_2;
-    if !magnitude.is_finite() || !limit.is_finite() || magnitude <= limit {
-        return velocity.map(|value| if value.is_finite() { value } else { 0.0 });
+    let limit = f64::from(max_velocity);
+    let scale = if magnitude > limit {
+        limit / magnitude
+    } else {
+        1.0
+    };
+    let rounded = velocity.map(|value| (value * scale) as f32);
+    // Rounding both components outward can put the stored vector outside the circle.
+    if f64::from(rounded[0]).hypot(f64::from(rounded[1])) > limit {
+        return rounded.map(|value| value.abs().next_down().max(0.0).copysign(value));
     }
-    velocity.map(|value| value * limit / magnitude)
+    rounded
 }
 
 /// A scalar spring that follows a pointer directly while dragging.
@@ -253,23 +259,19 @@ impl DragSpring {
         if let Some(previous) = self.pointer
             && dt.is_finite()
             && dt > 0.0
-            && dt <= DRAG_MAX_SAMPLE_SECONDS
         {
             let delta = position - previous;
-            if delta.is_finite() {
-                if delta == 0.0 {
-                    self.stationary_seconds += dt;
-                    if self.stationary_seconds >= self.config.stall_timeout_seconds {
-                        self.sampled_velocity = decay_velocity(
-                            self.sampled_velocity,
-                            dt,
-                            self.config.stall_timeout_seconds,
-                        );
-                    }
-                } else {
-                    self.stationary_seconds = 0.0;
+            if delta == 0.0 {
+                self.sampled_velocity *= stationary_decay(
+                    &mut self.stationary_seconds,
+                    dt,
+                    self.config.stall_timeout_seconds,
+                );
+            } else {
+                self.stationary_seconds = 0.0;
+                if dt <= DRAG_MAX_SAMPLE_SECONDS && delta.is_finite() {
                     let raw = clamp_velocity(delta / dt, self.config.max_velocity);
-                    let alpha = self.config.velocity_smoothing.clamp(0.0, 1.0);
+                    let alpha = self.config.velocity_smoothing;
                     self.sampled_velocity = clamp_velocity(
                         self.sampled_velocity + (raw - self.sampled_velocity) * alpha,
                         self.config.max_velocity,
@@ -411,29 +413,25 @@ impl DragSpring2D {
         if let Some(previous) = self.pointer
             && dt.is_finite()
             && dt > 0.0
-            && dt <= DRAG_MAX_SAMPLE_SECONDS
         {
-            let delta = std::array::from_fn(|axis| position[axis] - previous[axis]);
-            if delta.into_iter().all(f32::is_finite) {
-                if delta == [0.0; 2] {
-                    self.stationary_seconds += dt;
-                    if self.stationary_seconds >= self.config.stall_timeout_seconds {
-                        self.sampled_velocity = self.sampled_velocity.map(|velocity| {
-                            decay_velocity(velocity, dt, self.config.stall_timeout_seconds)
-                        });
-                    }
-                } else {
-                    self.stationary_seconds = 0.0;
-                    let raw =
-                        delta.map(|value| clamp_velocity(value / dt, self.config.max_velocity));
-                    let alpha = self.config.velocity_smoothing.clamp(0.0, 1.0);
-                    self.sampled_velocity = clamp_velocity_2d(
-                        std::array::from_fn(|axis| {
-                            self.sampled_velocity[axis]
-                                + (raw[axis] - self.sampled_velocity[axis]) * alpha
-                        }),
-                        self.config.max_velocity,
-                    );
+            if position == previous {
+                let decay = stationary_decay(
+                    &mut self.stationary_seconds,
+                    dt,
+                    self.config.stall_timeout_seconds,
+                );
+                self.sampled_velocity = self.sampled_velocity.map(|velocity| velocity * decay);
+            } else {
+                self.stationary_seconds = 0.0;
+                if dt <= DRAG_MAX_SAMPLE_SECONDS {
+                    let alpha = f64::from(self.config.velocity_smoothing);
+                    let velocity = std::array::from_fn(|axis| {
+                        let delta = f64::from(position[axis]) - f64::from(previous[axis]);
+                        let raw = delta / f64::from(dt);
+                        let sampled = f64::from(self.sampled_velocity[axis]);
+                        sampled * (1.0 - alpha) + raw * alpha
+                    });
+                    self.sampled_velocity = clamp_velocity_2d(velocity, self.config.max_velocity);
                 }
             }
         }
@@ -735,6 +733,31 @@ mod tests {
     }
 
     #[test]
+    fn stationary_decay_counts_only_time_past_timeout_and_accepts_long_stalls() {
+        let sample = |steps: &[f32]| {
+            let mut scalar = super::DragSpring::new(0.0, config());
+            let mut planar = super::DragSpring2D::new([0.0; 2], config());
+            scalar.track(10.0, 0.1);
+            planar.track([10.0, -20.0], 0.1);
+            for &dt in steps {
+                scalar.track(10.0, dt);
+                planar.track([10.0, -20.0], dt);
+            }
+            scalar.release(0.0);
+            planar.release([0.0; 2]);
+            let [x, y] = planar.velocity();
+            [scalar.velocity(), x, y]
+        };
+        assert_eq!(sample(&[0.09]), [100.0, 100.0, -200.0]);
+        for (once, split) in sample(&[0.2]).into_iter().zip(sample(&[0.09, 0.11])) {
+            assert!((once - split).abs() < 0.0001);
+            assert!(once.abs() > 0.0 && once.abs() < 100.0);
+        }
+        assert_eq!(sample(&[1.0]), [0.0; 3]);
+        assert_eq!(sample(&[0.2; 5]), [0.0; 3]);
+    }
+
+    #[test]
     fn invalid_samples_and_time_do_not_poison_state() {
         let mut spring = super::DragSpring::new(0.0, config());
         spring.track(f32::NAN, 0.1);
@@ -750,10 +773,20 @@ mod tests {
 
     #[test]
     fn two_dimensional_velocity_is_radially_clamped() {
-        let mut spring = super::DragSpring2D::new([0.0; 2], config());
-        spring.track([1000.0, 1000.0], 0.001);
-        let velocity = spring.velocity();
-        assert!(velocity[0].hypot(velocity[1]) <= config().max_velocity * 2.0_f32.sqrt());
+        for (point, ratio) in [
+            ([1000.0, 1000.0], 1.0),
+            ([1000.0, -250.0], -0.25),
+            ([f32::MAX, f32::MAX / 2.0], 0.5),
+        ] {
+            let mut spring = super::DragSpring2D::new([0.0; 2], config());
+            spring.track(point, 0.001);
+            spring.release([0.0; 2]);
+            let [x, y] = spring.velocity();
+            let speed = x.hypot(y);
+            assert!(speed <= config().max_velocity);
+            assert!(config().max_velocity - speed < 0.001);
+            assert!((y / x - ratio).abs() < 0.000001);
+        }
     }
 
     #[test]

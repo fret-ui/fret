@@ -140,6 +140,10 @@ impl KeyBinding {
             route: KeyRoutePolicy::Focus,
         }
     }
+
+    fn effective_chord<'a>(&'a self, commands: &'a CommandRegistry) -> &'a KeyChord {
+        commands.shortcut(self.action).unwrap_or(&self.chord)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -840,7 +844,7 @@ impl UiTree {
                 Some(Candidate {
                     id,
                     binding,
-                    chord: commands.shortcut(binding.action).unwrap_or(&binding.chord),
+                    chord: binding.effective_chord(commands),
                     score: (binding.layer, depth, Reverse(mount_depth), id.position()),
                 })
             };
@@ -913,14 +917,7 @@ impl UiTree {
         mounted
             .chain(host)
             .filter(move |binding| binding.args.as_ref() == args)
-            .map(|binding| {
-                (
-                    binding.action,
-                    map.commands
-                        .shortcut(binding.action)
-                        .unwrap_or(&binding.chord),
-                )
-            })
+            .map(|binding| (binding.action, binding.effective_chord(&map.commands)))
     }
 
     /// Returns the highest-priority usable shortcut for this command in the captured route.
@@ -960,10 +957,7 @@ impl UiTree {
         } = source;
         let binding = move |id| {
             let spec = map.binding(id)?.spec;
-            Some((
-                spec.action,
-                commands.shortcut(spec.action).unwrap_or(&spec.chord),
-            ))
+            Some((spec.action, spec.effective_chord(commands)))
         };
         let ShortcutScratch {
             candidates,

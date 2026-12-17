@@ -307,6 +307,7 @@ fn disabled_menu_commands_keep_their_remaps_and_recheck_context() {
     let ctx = context(&tree, root, target);
     tree.commands_mut().register(
         CommandDescriptor::new(RENAME, "Rename")
+            .with_shortcut_hint("F2")
             .with_availability(|_, _, _| disabled("Locked"))
             .with_checked(|_, _, _| false),
     );
@@ -340,13 +341,27 @@ fn disabled_menu_commands_keep_their_remaps_and_recheck_context() {
     assert_eq!(node.command().shortcut(), None);
     assert_eq!(node.command().availability(), &disabled("Locked"));
     assert_eq!(node.command().checked(), Some(false));
+    let supplied = KeyChord::from_hint("F6").unwrap();
+    let explicit = menus.project_with_shortcuts(
+        tree.commands(),
+        &tree,
+        &ctx,
+        "menu",
+        tree.shortcut_platform(),
+        |_| Some(&supplied),
+    );
+    let [ProjectedMenuItem::Command(node)] = explicit.items() else {
+        unreachable!()
+    };
+    assert_eq!(node.shortcut(), Some("F6"));
+    assert_eq!(node.command().shortcut(), None);
     tree.commands_mut()
         .set_context_validator(|_, _| Err("Retired".into()));
     let after = project(&tree);
     let [ProjectedMenuItem::Command(node)] = after.items() else {
         unreachable!()
     };
-    assert_eq!(node.shortcut(), None);
+    assert_eq!(node.shortcut(), Some("F2"));
     assert_eq!(node.command().availability(), &disabled("Retired"));
     assert_eq!(node.command().checked(), None);
 }
