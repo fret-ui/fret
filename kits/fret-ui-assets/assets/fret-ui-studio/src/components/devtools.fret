@@ -318,6 +318,7 @@ export component DevTools(
     devtools_panel(
         w: 1fr,
         h: 1fr,
+        row_template: "DevToolsElementPoolRow",
         margin_color: margin_color,
         box_border_color: box_border_color,
         padding_color: padding_color,

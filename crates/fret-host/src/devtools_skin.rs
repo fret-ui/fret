@@ -104,13 +104,33 @@ impl Appearance {
         if tree.kind(root).is_none() || tree.kind(parent).is_none() {
             return Err(fret_core::TreeError::MissingNode.into());
         }
+        let skin = Self::read(tree, store, root).skin()?;
+        self.open_with_skin(tools, tree, store, root, parent, &skin)
+    }
+
+    /// Opens DevTools with a caller-supplied skin after publishing the inspected surface
+    /// appearance (`host.devtools.theme`, `host.devtools.row_height`, and `host.devtools.bundle_style`).
+    pub fn open_with_skin(
+        &mut self,
+        tools: &mut DevTools,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        root: NodeId,
+        parent: NodeId,
+        skin: &DevToolsSkin,
+    ) -> Result<(), DevToolsError> {
+        if tools.is_open() {
+            return Err(DevToolsError::AlreadyOpen);
+        }
+        if tree.kind(root).is_none() || tree.kind(parent).is_none() {
+            return Err(fret_core::TreeError::MissingNode.into());
+        }
         let appearance = Self::read(tree, store, root);
-        let skin = appearance.skin()?;
         store.with_mount_inputs(Self::INPUTS, |store| {
             appearance.publish(store)?;
             let bundle_style = store.path(Self::BUNDLE_STYLE);
             let _ = store.set(bundle_style, UiValue::Null);
-            tools.open(tree, store, root, parent, &skin)
+            tools.open(tree, store, root, parent, skin)
         })?;
         *self = appearance;
         Ok(())
@@ -130,9 +150,27 @@ impl Appearance {
         if *self != appearance {
             let skin = appearance.skin()?;
             // Element rows are separate mounts with a fixed stride and may be idle.
+            self.refresh_with_skin(tools, tree, store, root, mounts, &skin)?;
+        }
+        Ok(())
+    }
+
+    /// Updates the open caller-supplied skin when the inspected surface's appearance changes.
+    pub fn refresh_with_skin(
+        &mut self,
+        tools: &mut DevTools,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        root: NodeId,
+        mounts: &mut [&mut MountedBlueprint],
+        skin: &DevToolsSkin,
+    ) -> Result<(), DevToolsError> {
+        tools.check_owner(tree, store)?;
+        let appearance = Self::read(tree, store, root);
+        if *self != appearance {
             store.with_mount_inputs(Self::INPUTS, |store| {
                 appearance.publish(store)?;
-                tools.replace_skin(tree, store, mounts, &skin)
+                tools.replace_skin(tree, store, mounts, skin)
             })?;
             *self = appearance;
         }
@@ -334,5 +372,163 @@ mod tests {
             assert_eq!(values(&foreign), before);
             assert_eq!(foreign.value_revision(), revision);
         }
+    }
+
+    fn custom_module() -> Arc<CompiledModule> {
+        const SOURCE: &str = r#"@fret(1)
+extern readonly tools_theme: String = "host.devtools.theme"
+struct Empty {}
+export component CustomPanel() {
+    state view: String = "elements"
+    state elements: Empty? = null
+    state element_query: String = ""
+    state style: Empty? = null
+    state store_model: Empty? = null
+    state store_query: String = ""
+    state store_draft: String = ""
+    state events: Empty? = null
+    state perf: Empty? = null
+    devtools_panel(key: "custom_panel") {
+        col as part elements {
+            text(tools_theme, key: "theme_label")
+            scroll_view(axis: .y, w: 120dp, h: 64dp) {
+                host_slot(key: "element_rows", w: .fill, h: .fit) as part element_rows
+            }
+        }
+        frame as part style
+        frame as part store
+        frame as part events
+        col as part perf {
+            frame as part perf_plot
+        }
+    }
+}
+export component CustomRow() {
+    state label: String = ""
+    state depth: Int = 0
+    state branch: Bool = false
+    state expanded: Bool = false
+    state selected: Bool = false
+    devtools_element(h: 20dp) {
+        text(label) as part item
+    }
+}
+"#;
+        let tags = [DevToolsParts::TAGS, CONTROL_TAGS].concat();
+        parse_blueprint_with_tags(SOURCE, &tags)
+            .unwrap()
+            .compile(&tags)
+            .unwrap()
+    }
+
+    fn custom_skin(row_height: f32) -> DevToolsSkin {
+        DevToolsSkin::new(custom_module(), "CustomPanel", "CustomRow", row_height, 8)
+    }
+
+    #[test]
+    fn open_and_refresh_with_skin_mount_caller_skin_and_track_environment() {
+        let (mut tree, root) = surface();
+        let parent = tree.spawn(NodeKind::Box, Default::default());
+        tree.append_child(root, parent).unwrap();
+        let mut store = DataStore::new();
+        let mut tools = DevTools::default();
+        let mut appearance = Appearance::default();
+        let skin = custom_skin(20.0);
+
+        appearance
+            .open_with_skin(&mut tools, &mut tree, &mut store, root, parent, &skin)
+            .unwrap();
+        let panel_root = tools.root().unwrap();
+        assert!(tree.find_by_key(panel_root, "custom_panel").is_some());
+        assert_eq!(
+            store.get(store.find_path(Appearance::THEME).unwrap()),
+            Some(&UiValue::from("dark"))
+        );
+
+        let revision = store.value_revision();
+        appearance
+            .refresh_with_skin(&mut tools, &mut tree, &mut store, root, &mut [], &skin)
+            .unwrap();
+        assert_eq!(store.value_revision(), revision);
+        assert_eq!(tools.root(), Some(panel_root));
+
+        let mut env = fret_data::SurfaceEnvironment::new(
+            fret_core::layout::ViewportMetrics::new([320.0, 240.0]),
+            96.0,
+            2.0,
+        );
+        env.color_scheme = Some(fret_data::ColorScheme::Light);
+        store.set_surface_environment(&tree, root, env);
+        let scaled = custom_skin(40.0);
+        appearance
+            .refresh_with_skin(&mut tools, &mut tree, &mut store, root, &mut [], &scaled)
+            .unwrap();
+        assert_eq!(
+            store.get(store.find_path(Appearance::THEME).unwrap()),
+            Some(&UiValue::from("light"))
+        );
+        assert_eq!(
+            store.get(store.find_path(Appearance::HEIGHT).unwrap()),
+            Some(&UiValue::Length(Length::Px(48.0)))
+        );
+        assert!(
+            tree.find_by_key(tools.root().unwrap(), "custom_panel")
+                .is_some()
+        );
+        assert!(matches!(
+            appearance.open_with_skin(&mut tools, &mut tree, &mut store, root, parent, &skin),
+            Err(DevToolsError::AlreadyOpen)
+        ));
+
+        tools.close(&mut tree, &mut store, &mut []).unwrap();
+        appearance = Appearance::default();
+        appearance
+            .open(&mut tools, &mut tree, &mut store, root, parent)
+            .unwrap();
+        assert!(
+            tree.find_by_key(tools.root().unwrap(), "show_elements")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn failed_refresh_with_skin_restores_inputs_and_cached_appearance() {
+        let (mut tree, root) = surface();
+        let parent = tree.spawn(NodeKind::Box, Default::default());
+        tree.append_child(root, parent).unwrap();
+        let mut store = DataStore::new();
+        let mut tools = DevTools::default();
+        let mut appearance = Appearance::default();
+        let skin = custom_skin(20.0);
+        appearance
+            .open_with_skin(&mut tools, &mut tree, &mut store, root, parent, &skin)
+            .unwrap();
+        let before = values(&store);
+        let prior = appearance;
+        let mut env = fret_data::SurfaceEnvironment::new(
+            fret_core::layout::ViewportMetrics::new([320.0, 240.0]),
+            96.0,
+            1.0,
+        );
+        env.high_contrast = true;
+        store.set_surface_environment(&tree, root, env);
+        let invalid = DevToolsSkin::new(custom_module(), "MissingPanel", "CustomRow", 20.0, 8);
+        assert!(matches!(
+            appearance.refresh_with_skin(
+                &mut tools,
+                &mut tree,
+                &mut store,
+                root,
+                &mut [],
+                &invalid
+            ),
+            Err(DevToolsError::Blueprint(_))
+        ));
+        assert_eq!(values(&store), before);
+        assert_eq!(appearance, prior);
+        assert!(
+            tree.find_by_key(tools.root().unwrap(), "custom_panel")
+                .is_some()
+        );
     }
 }
