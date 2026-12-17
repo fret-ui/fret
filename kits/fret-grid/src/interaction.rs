@@ -1,10 +1,9 @@
 use std::{
     collections::{HashMap, HashSet},
     fmt,
-    fmt::Write,
     ops::Range,
     sync::{
-        Arc,
+        OnceLock,
         atomic::{AtomicU32, Ordering},
     },
 };
@@ -23,7 +22,6 @@ use fret_core::{
     layout::{EdgeInsets, Length, Position},
     semantics::{SemanticsActions, SemanticsFlags, SemanticsRole},
 };
-use fret_data::reflect::SmolStr;
 
 use crate::{
     Cell, Data, Grid, GridError, GridItem, GridPlan, GridSlot, GridTile, ItemLocation, Place,
@@ -60,7 +58,8 @@ pub(crate) struct Slots {
     pub(super) cached_eligibility: CachedEligibility<RowKey>,
     pub(super) selection_presses: HashMap<PointerId, (OccupantId, Modifiers)>,
     drag_mapper: Option<DragPayloadMapper>,
-    group_payload: Option<CachedGroupPayload>,
+    eligibility_revision: u64,
+    group_payload: CachedGroupPayload,
     payloads: HashMap<NodeId, Option<DragPayload>>,
     spring_targets: HashMap<GridSlot, SpringLoad>,
     focus: VirtualFocus<RowKey>,
@@ -144,7 +143,8 @@ impl Default for Slots {
             cached_eligibility: CachedEligibility::default(),
             selection_presses: HashMap::new(),
             drag_mapper: None,
-            group_payload: None,
+            eligibility_revision: 0,
+            group_payload: CachedGroupPayload::default(),
             payloads: HashMap::new(),
             spring_targets: HashMap::new(),
             focus: VirtualFocus::default(),
@@ -166,18 +166,19 @@ struct ItemMove {
     swap: bool,
 }
 
-#[derive(Debug)]
-struct CachedGroupPayload {
+#[derive(Debug, Default, PartialEq, Eq)]
+struct GroupRevision {
     selection_revision: u64,
     order_revision: u64,
     item_generation: u64,
-    payload: Option<Arc<GroupPayload>>,
+    eligibility_revision: u64,
 }
 
-#[derive(Debug)]
-struct GroupPayload {
-    text: SmolStr,
-    indices: HashMap<RowKey, u64>,
+#[derive(Debug, Default)]
+struct CachedGroupPayload {
+    revision: GroupRevision,
+    token: u64,
+    members: OnceLock<Vec<(RowKey, u64)>>,
 }
 
 impl Slots {
@@ -649,12 +650,8 @@ impl Grid {
             self.slots
                 .slot_key(tile.slot.clone(), (!responsive).then_some(tile.cell))
         }));
-        let group_payload = if self.slots.drag_mapper.is_none() {
-            self.group_payload()
-        } else {
-            None
-        };
         self.snapshot_live_eligibility(tree, parent);
+        self.refresh_group_revision();
         let mut pool = std::mem::take(&mut self.slots.pool);
         pool.reconcile_revision(
             tree,
@@ -671,7 +668,7 @@ impl Grid {
                         tree.set_spring_load(*node, None);
                         let item = matches!(&key.slot, GridSlot::Item(_));
                         if let GridSlot::Item(key) = &key.slot {
-                            self.sync_slot_drag(tree, *node, key, true, group_payload.as_deref());
+                            self.sync_slot_drag(tree, *node, key, true);
                             tree.set_control_pointer_focus(*node, Some(parent));
                         } else {
                             tree.set_drag_source(*node, None);
@@ -789,7 +786,7 @@ impl Grid {
             tree.append_child(container, node)?;
             set_slot_geometry(tree, node, rect)?;
             if let GridSlot::Item(key) = &tile.slot {
-                self.sync_slot_drag(tree, node, key, false, group_payload.as_deref());
+                self.sync_slot_drag(tree, node, key, false);
             }
             tree.set_spring_load(node, self.slots.spring_targets.get(&tile.slot).copied());
             let token = self
@@ -805,8 +802,7 @@ impl Grid {
                     generation: slot_key.generation,
                 },
             );
-            let selected =
-                matches!(&tile.slot, GridSlot::Item(key) if self.marquee_selected(tree, key));
+            let selected = matches!(&tile.slot, GridSlot::Item(key) if self.projected_selection(tree, node, key));
             tree.set_pseudo_state(node, PseudoState::SELECTED, selected);
         }
         if let Some((_, row_node)) = current_row {
@@ -872,7 +868,7 @@ impl Grid {
         {
             self.cancel_focus(request.seat);
         }
-        self.snapshot_live_eligibility(tree, parent);
+        self.refresh_drag_sources(tree, parent);
         self.publish_collection_semantics(tree, parent);
         Ok(())
     }
@@ -891,11 +887,12 @@ impl Grid {
                 && let Some(location) = self.locations.get(key)
             {
                 let semantics = tree.semantic_flags(node);
-                let (mut flags, mut read_only) = self
+                let previous = self
                     .slots
                     .cached_eligibility
                     .get(key, location.generation)
                     .unwrap_or((ItemEligibility::all(), false));
+                let (mut flags, mut read_only) = previous;
                 if parent_visible {
                     flags.set(
                         ItemEligibility::VISIBLE,
@@ -912,9 +909,16 @@ impl Grid {
                 if !parent_read_only {
                     read_only = semantics.contains(SemanticsFlags::READ_ONLY);
                 }
-                self.slots
-                    .cached_eligibility
-                    .record(key, location.generation, flags, read_only);
+                if (flags, read_only) != previous {
+                    self.slots.eligibility_revision =
+                        self.slots.eligibility_revision.wrapping_add(1);
+                    self.slots.cached_eligibility.record(
+                        key,
+                        location.generation,
+                        flags,
+                        read_only,
+                    );
+                }
             }
         }
         self.slots
@@ -1017,14 +1021,7 @@ impl Grid {
         Ok(node)
     }
 
-    fn sync_slot_drag(
-        &mut self,
-        tree: &mut UiTree,
-        node: NodeId,
-        key: &RowKey,
-        binding: bool,
-        group: Option<&GroupPayload>,
-    ) {
+    fn sync_slot_drag(&mut self, tree: &mut UiTree, node: NodeId, key: &RowKey, binding: bool) {
         let previous = self.slots.payloads.get(&node);
         let mapper = self.slots.drag_mapper.as_ref();
         if !binding
@@ -1038,7 +1035,7 @@ impl Grid {
         {
             return;
         }
-        let default_payload = || self.payload_for(key, group);
+        let default_payload = || self.payload_for(key);
         let payload = mapper.map_or_else(default_payload, |mapper| {
             self.item(key).and_then(|item| (mapper.0)(item))
         });
@@ -1076,6 +1073,7 @@ impl Grid {
         }
         self.slots.managed_focus = false;
         self.slots.cached_eligibility.clear();
+        self.slots.eligibility_revision = self.slots.eligibility_revision.wrapping_add(1);
         self.slots.occupancies.clear();
         if let Some(drop) = self.slots.root_drop.take() {
             let _ = tree.remove_subtree(drop.node);
@@ -1159,7 +1157,20 @@ impl Grid {
         );
     }
 
+    fn projected_selection(&self, tree: &UiTree, node: NodeId, key: &RowKey) -> bool {
+        if self.selected().is_all_except() {
+            let flags = tree.semantic_flags(node);
+            if flags.contains(SemanticsFlags::DISABLED)
+                || !NodeEligibility::projects_semantics(flags)
+            {
+                return false;
+            }
+        }
+        self.marquee_selected(tree, key)
+    }
+
     pub(super) fn publish_selection(&mut self, tree: &mut UiTree, parent: NodeId) {
+        self.refresh_drag_sources(tree, parent);
         for resident in self.slots.targets.values() {
             if let GridSlot::Item(key) = &resident.tile.slot
                 && let Some(occupant) = self.slots.resident_occupant(tree, resident)
@@ -1167,7 +1178,7 @@ impl Grid {
                 tree.set_pseudo_state(
                     occupant.node,
                     PseudoState::SELECTED,
-                    self.marquee_selected(tree, key),
+                    self.projected_selection(tree, occupant.node, key),
                 );
             }
         }
@@ -1253,6 +1264,13 @@ impl Grid {
         let Some(movement) = self.prepare_drop(origin, target, payload, destination.zone) else {
             return Ok(false);
         };
+        if movement
+            .items
+            .iter()
+            .any(|(key, _, _)| !origin.can_drag_item(tree, seat, key))
+        {
+            return Ok(false);
+        }
         self.apply_move(movement, source)
     }
 
@@ -1300,10 +1318,10 @@ impl Grid {
             let selected: Vec<_> = items
                 .iter()
                 .map(|(key, _, _)| key)
-                .filter(|key| origin.selected().contains(key))
+                .filter(|key| origin.selected_view().contains(key))
                 .collect();
             let primary = &items[primary].0;
-            let primary_selected = origin.selected().contains(primary);
+            let primary_selected = origin.selected_view().contains(primary);
             origin.prepare_selection_removal(|key| transferring.contains(key));
             let mut moved = origin.take_items(&items, &transferring);
             origin.order_revision = origin.order_revision.wrapping_add(1);
@@ -1389,21 +1407,12 @@ impl Grid {
         }) {
             return Ok(false);
         }
-        let can_edit_item = |key: &RowKey| {
-            access.is_none_or(|(tree, surface, _)| {
-                let Some(location) = self.locations.get(key) else {
-                    return false;
-                };
-                if let Some(occupant) = self.slots.item_occupant(tree, key, location.place) {
-                    tree.can_interact_for_seat(surface, seat, occupant.node, Interaction::Edit)
-                } else {
-                    self.slots
-                        .cached_eligibility
-                        .get(key, location.generation)
-                        .is_none_or(|(flags, read_only)| flags.is_selectable() && !read_only)
-                }
-            })
-        };
+        if let Some((tree, parent)) = mounted {
+            self.snapshot_live_eligibility(tree, parent);
+        }
+        self.refresh_group_revision();
+        let can_edit_item =
+            |key: &RowKey| mounted.is_none_or(|(tree, _)| self.can_drag_item(tree, seat, key));
         let Some(key) = self.selection_cursor_for_seat(seat).cloned() else {
             return Ok(false);
         };
@@ -1411,12 +1420,12 @@ impl Grid {
             return Ok(false);
         }
         let mut neighbor = key.clone();
-        let group = self.selected().contains(&key);
+        let group = self.selected_view().contains(&key);
         let to = loop {
             let Some(next) = self.neighbor(&neighbor, direction) else {
                 return Ok(false);
             };
-            if !group || !self.selected().contains(&next) {
+            if !group || !self.selected_view().contains(&next) {
                 if !can_edit_item(&next) {
                     return Ok(false);
                 }
@@ -1435,8 +1444,7 @@ impl Grid {
             }
             neighbor = next;
         };
-        let group = self.build_group_payload();
-        let Some(payload) = self.payload_for(&key, group.as_ref()) else {
+        let Some(payload) = self.payload_for(&key) else {
             return Ok(false);
         };
         let Some(movement) = self.prepare_move(self, &payload, to) else {
@@ -1499,106 +1507,135 @@ impl Grid {
                     && matches!(resident.tile.slot, GridSlot::Item(_)))
     }
 
-    fn drag_keys(&self, payload: &DragPayload) -> Option<(Vec<RowKey>, usize)> {
-        let (instance, generation, lead) = match payload.handles.as_slice() {
-            [instance, generation] => (*instance, *generation, None),
-            [instance, generation, lead] => {
-                (*instance, *generation, Some(usize::try_from(*lead).ok()?))
+    fn group_revision(&self) -> GroupRevision {
+        GroupRevision {
+            selection_revision: self.selection.revision,
+            order_revision: self.order_revision,
+            item_generation: self.item_generation,
+            eligibility_revision: self.slots.eligibility_revision,
+        }
+    }
+
+    fn refresh_group_revision(&mut self) -> bool {
+        let revision = self.group_revision();
+        let group = &mut self.slots.group_payload;
+        if group.revision == revision {
+            return false;
+        }
+        group.revision = revision;
+        group.token = group.token.wrapping_add(1);
+        group.members.take();
+        true
+    }
+
+    pub(super) fn refresh_drag_sources(&mut self, tree: &mut UiTree, parent: NodeId) {
+        self.snapshot_live_eligibility(tree, parent);
+        if !self.refresh_group_revision() || self.slots.drag_mapper.is_some() {
+            return;
+        }
+        let targets = std::mem::take(&mut self.slots.targets);
+        for (&node, resident) in &targets {
+            if let GridSlot::Item(key) = &resident.tile.slot
+                && self.slots.resident_occupant(tree, resident).is_some()
+            {
+                self.sync_slot_drag(tree, node, key, false);
             }
-            _ => return None,
+        }
+        self.slots.targets = targets;
+    }
+
+    fn cached_draggable(&self, key: &RowKey, generation: u64) -> bool {
+        self.slots
+            .cached_eligibility
+            .get(key, generation)
+            .is_none_or(|(flags, read_only)| flags.is_selectable() && !read_only)
+    }
+
+    fn can_drag_item(&self, tree: &UiTree, seat: SeatId, key: &RowKey) -> bool {
+        let Some(location) = self.locations.get(key) else {
+            return false;
+        };
+        if self.slots.tree != Some(tree.id()) {
+            return self.cached_draggable(key, location.generation);
+        }
+        let Some(parent) = self.slot_parent_in(tree) else {
+            return false;
+        };
+        let surface = tree.interaction_root(parent);
+        if let Some(occupant) = self.slots.item_occupant(tree, key, location.place) {
+            return NodeEligibility::projects_semantics(tree.semantic_flags(occupant.node))
+                && tree.can_interact_for_seat(surface, seat, occupant.node, Interaction::Edit);
+        }
+        self.node(&GridSlot::Item(key.clone())).is_none()
+            && tree.can_interact_for_seat(surface, seat, parent, Interaction::Edit)
+            && self.cached_draggable(key, location.generation)
+    }
+
+    fn build_group_members(&self) -> Vec<(RowKey, u64)> {
+        let selected = self.selected_view();
+        let mut members: Vec<_> = selected
+            .iter()
+            .filter_map(|key| {
+                let location = self.locations.get(key)?;
+                self.cached_draggable(key, location.generation)
+                    .then(|| (key.clone(), location.generation))
+            })
+            .collect();
+        if !selected.is_all_except() {
+            members.sort_unstable_by_key(|(key, _)| self.locations[key].place);
+        }
+        members
+    }
+
+    fn drag_keys(&self, payload: &DragPayload) -> Option<(Vec<RowKey>, usize)> {
+        let [instance, generation, rest @ ..] = payload.handles.as_slice() else {
+            return None;
         };
         if payload.kind != GRID_ITEM_DRAG
-            || instance != u64::from(self.slots.instance)
+            || *instance != u64::from(self.slots.instance)
             || payload.effect != DragEffect::Move
         {
             return None;
         }
-        let mut text = payload.text.as_deref()?;
-        let Some(lead) = lead else {
-            let key = RowKey::from_focus_key(text)?;
-            return (self.locations.get(&key)?.generation == generation).then(|| (vec![key], 0));
-        };
-        let mut keys = Vec::new();
-        while !text.is_empty() {
-            let (length, rest) = text.split_once(':')?;
-            let (generation, rest) = rest.split_once(':')?;
-            let (encoded, rest) = rest.split_at_checked(length.parse().ok()?)?;
-            let key = RowKey::from_focus_key(encoded)?;
-            if self.locations.get(&key)?.generation != generation.parse::<u64>().ok()? {
+        let key = RowKey::from_focus_key(payload.text.as_deref()?)?;
+        if self.locations.get(&key)?.generation != *generation
+            || !self.cached_draggable(&key, *generation)
+        {
+            return None;
+        }
+        if rest.is_empty() {
+            return Some((vec![key], 0));
+        }
+        let group = &self.slots.group_payload;
+        if rest != [group.token]
+            || (group.members.get().is_none() && group.revision != self.group_revision())
+        {
+            return None;
+        }
+        let members = group.members.get_or_init(|| self.build_group_members());
+        let lead = members.iter().position(|(member, _)| member == &key)?;
+        let mut keys = Vec::with_capacity(members.len());
+        for (member, generation) in members {
+            if self.locations.get(member)?.generation != *generation
+                || !self.cached_draggable(member, *generation)
+            {
                 return None;
             }
-            keys.push(key);
-            text = rest;
+            keys.push(member.clone());
         }
-        (lead < keys.len()).then_some((keys, lead))
+        Some((keys, lead))
     }
 
-    fn group_payload(&mut self) -> Option<Arc<GroupPayload>> {
-        if let Some(cached) = &self.slots.group_payload
-            && cached.selection_revision == self.selection.revision
-            && cached.order_revision == self.order_revision
-            && cached.item_generation == self.item_generation
-        {
-            return cached.payload.clone();
-        }
-        let payload = self.build_group_payload().map(Arc::new);
-        self.slots.group_payload = Some(CachedGroupPayload {
-            selection_revision: self.selection.revision,
-            order_revision: self.order_revision,
-            item_generation: self.item_generation,
-            payload: payload.clone(),
-        });
-        payload
-    }
-
-    fn build_group_payload(&self) -> Option<GroupPayload> {
-        if self.selected().len() < 2 {
-            return None;
-        }
-        let mut members: Vec<_> = self
-            .selected()
-            .iter()
-            .filter_map(|key| Some((self.locations.get(key)?, key)))
-            .collect();
-        if members.len() < 2 {
-            return None;
-        }
-        members.sort_unstable_by_key(|(location, _)| location.place);
-        let mut text = String::new();
-        let indices = members
-            .into_iter()
-            .enumerate()
-            .map(|(index, (location, key))| {
-                let key_text = key.focus_key();
-                let _ = write!(
-                    &mut text,
-                    "{}:{}:{key_text}",
-                    key_text.len(),
-                    location.generation
-                );
-                (key.clone(), index as u64)
-            })
-            .collect();
-        Some(GroupPayload {
-            text: text.into(),
-            indices,
-        })
-    }
-
-    fn payload_for(&self, key: &RowKey, group: Option<&GroupPayload>) -> Option<DragPayload> {
+    fn payload_for(&self, key: &RowKey) -> Option<DragPayload> {
         let generation = self.locations.get(key)?.generation;
         let mut payload =
             DragPayload::with_handles(GRID_ITEM_DRAG, [u64::from(self.slots.instance), generation]);
-        payload.text = Some(
-            if let Some(group) = group
-                && let Some(&index) = group.indices.get(key)
-            {
-                payload.handles.push(index);
-                group.text.clone()
-            } else {
-                key.focus_key()
-            },
-        );
+        if (self.selected().is_all_except() || self.selected().len() > 1)
+            && self.selected_view().contains(key)
+        {
+            payload.handles.push(self.slots.group_payload.token);
+        }
+        payload.text = Some(key.focus_key());
         Some(payload)
     }
 
@@ -2156,8 +2193,9 @@ mod tests {
                     assert!(origin.add_selection(&key.into()));
                 }
                 let primary = "second".into();
-                let group = origin.group_payload().unwrap();
-                let payload = origin.payload_for(&primary, Some(&group)).unwrap();
+                origin.refresh_group_revision();
+                let payload = origin.payload_for(&primary).unwrap();
+                assert_eq!(origin.drag_keys(&payload).unwrap().0.len(), 3);
                 if selection_changes {
                     assert!(origin.select_item(&primary, fret_core::Modifiers::PRIMARY));
                     assert!(!origin.selected().contains(&primary));
@@ -2197,26 +2235,51 @@ mod tests {
         let [a, b, c] = ["a", "b", "c"].map(RowKey::from);
         assert!(grid.add_selection(&a));
         assert!(grid.add_selection(&b));
-        let first = grid.group_payload().unwrap();
-
         let mut tree = UiTree::new();
         let root = tree.spawn(fret_core::NodeKind::Box, Default::default());
+        grid.sync_nodes(&mut tree, root, &[], |_, _| {}).unwrap();
+        assert!(grid.slots.group_payload.members.get().is_none());
+        let first = grid.payload_for(&b).unwrap();
+        assert_eq!(grid.drag_keys(&first).unwrap().0.len(), 2);
         for scroll in [0.0, 20.0, 40.0, 0.0] {
             grid.scroll_to([0.0, scroll]);
             grid.sync_nodes(&mut tree, root, &[], |_, _| {}).unwrap();
-            assert!(Arc::ptr_eq(&first, &grid.group_payload().unwrap()));
+            assert_eq!(first, grid.payload_for(&b).unwrap());
+            assert!(grid.slots.group_payload.members.get().is_some());
         }
 
         assert!(grid.add_selection(&c));
-        let expanded = grid.group_payload().unwrap();
-        assert_eq!(expanded.indices.len(), 3);
-        assert!(!Arc::ptr_eq(&first, &expanded));
+        grid.sync_nodes(&mut tree, root, &[], |_, _| {}).unwrap();
+        assert!(grid.slots.group_payload.members.get().is_none());
+        let expanded = grid.payload_for(&b).unwrap();
+        assert_eq!(grid.drag_keys(&expanded).unwrap().0.len(), 3);
+        assert!(grid.drag_keys(&first).is_none());
 
         grid.set_sections(vec![section(&["c", "b", "a", "d", "e", "f"])])
             .unwrap();
-        let reordered = grid.group_payload().unwrap();
-        assert_eq!(reordered.indices[&c], 0);
-        let drag = grid.payload_for(&b, Some(&reordered)).unwrap();
+        grid.sync_nodes(&mut tree, root, &[], |_, _| {}).unwrap();
+        let drag = grid.payload_for(&b).unwrap();
+        assert!(grid.drag_keys(&expanded).is_none());
         assert_eq!(grid.drag_keys(&drag).unwrap(), (vec![c, b, a], 1));
+    }
+
+    #[test]
+    fn eligibility_alone_invalidates_an_already_resolved_drag_group() {
+        let mut grid = flow(&["first", "second", "third"]);
+        let [first, second, third] = ["first", "second", "third"].map(RowKey::from);
+        for key in [&first, &second, &third] {
+            assert!(grid.add_selection(key));
+        }
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, Default::default());
+        grid.sync_nodes(&mut tree, root, &[], |_, _| {}).unwrap();
+        let before = grid.payload_for(&first).unwrap();
+        assert_eq!(grid.drag_keys(&before).unwrap().0.len(), 3);
+        let node = grid.node(&GridSlot::Item(second)).unwrap();
+        tree.set_pseudo_state(node, PseudoState::DISABLED, true);
+        grid.sync_nodes(&mut tree, root, &[], |_, _| {}).unwrap();
+        assert!(grid.drag_keys(&before).is_none());
+        let after = grid.payload_for(&first).unwrap();
+        assert_eq!(grid.drag_keys(&after).unwrap(), (vec![first, third], 0));
     }
 }

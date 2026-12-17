@@ -2,7 +2,7 @@ use fret_base::{WriteOutcome, WriteRejection};
 use fret_core::{
     ActiveInputDevice, EditMode, EditPhase, InputDeviceId, InputEvent, KeyCode, KeyStroke,
     Modifiers, NavDirection, NodeId, PathId, PointerButton, PointerDispatchOptions, PointerId,
-    SeatId, UiAction, UiTree, UiValue,
+    SeatId, SelectionCore, UiAction, UiTree, UiValue,
     input::{PointerPhase, PointerSequenceKey},
     layout::{LayoutPass, ViewportMetrics},
     semantics::{SemanticActionRequest, SemanticsActions, SemanticsFlags},
@@ -213,6 +213,14 @@ export component Main() {{
         }));
     }
 
+    fn select_all(&mut self) {
+        let primary = self.tree.shortcut_platform().primary_modifiers();
+        assert!(self.send(InputEvent::KeyDown {
+            stroke: KeyStroke::logical(KeyCode::Character("a".into()), primary),
+            repeat: false,
+        }));
+    }
+
     fn space(&mut self) {
         let stroke = KeyStroke::logical(KeyCode::Space, Modifiers::default());
         assert!(self.send(InputEvent::KeyDown {
@@ -224,8 +232,9 @@ export component Main() {{
 
     fn assert_selection(&self, keys: &[RowKey]) {
         let grid = self.grids.get(self.node).unwrap();
-        assert_eq!(grid.selected().len(), keys.len());
-        assert!(keys.iter().all(|key| grid.selected().contains(key)));
+        let _: &SelectionCore<RowKey> = grid.selected();
+        assert_eq!(grid.selected_view().len(), keys.len());
+        assert!(keys.iter().all(|key| grid.selected_view().contains(key)));
         for key in [RowKey::Uint(1), RowKey::Uint(4), RowKey::Uint(7)] {
             let slot = grid.node(&GridSlot::Item(key.clone())).unwrap();
             assert_eq!(
@@ -290,7 +299,7 @@ fn local_select_all_projects_eligible_items_and_toggles_exceptions() {
     fixture.assert_selection(&[RowKey::Uint(1), RowKey::Uint(4)]);
     fixture.click(RowKey::Uint(4), primary);
     fixture.assert_selection(&[RowKey::Uint(1)]);
-    let selected = fixture.grids.get(fixture.node).unwrap().selected();
+    let selected = fixture.grids.get(fixture.node).unwrap().selected_view();
     assert_eq!(selected.exceptions().unwrap().len(), 1);
     assert_eq!(
         selected.iter().cloned().collect::<Vec<_>>(),
@@ -309,6 +318,115 @@ fn local_select_all_projects_eligible_items_and_toggles_exceptions() {
             .selected()
             .is_all_except()
     );
+}
+
+#[test]
+fn mounted_select_all_and_exception_sync_stay_bounded_at_100k() {
+    let mut fixture = MountedGrid::new("multiple: true", UiValue::Null);
+    let grid = fixture.grids.get_mut(fixture.node).unwrap();
+    grid.set_sections(vec![GridSection {
+        items: (1..=100_000)
+            .map(|id| GridItem {
+                key: RowKey::Uint(id),
+                value: UiValue::U64(id),
+            })
+            .collect(),
+        ..Default::default()
+    }])
+    .unwrap();
+    grid.sync_nodes_borrowed(&mut fixture.tree, fixture.node, &[], |_, _| {})
+        .unwrap();
+    fixture
+        .tree
+        .layout(LayoutPass::new(ViewportMetrics::new([120.0, 24.0])));
+    fixture.click(RowKey::Uint(1), Modifiers::default());
+    let primary = fixture.tree.shortcut_platform().primary_modifiers();
+    for _ in 0..4 {
+        fixture.select_all();
+        for exceptions in [0, 1, 0] {
+            let grid = fixture.grids.get_mut(fixture.node).unwrap();
+            let stats = allocation_counter::measure(|| {
+                grid.sync_nodes_borrowed(&mut fixture.tree, fixture.node, &[], |_, _| {})
+                    .unwrap();
+            });
+            assert_eq!(stats.bytes_total, 0, "{stats:?}");
+            assert_eq!(grid.selected().exceptions().unwrap().len(), exceptions);
+            assert!(grid.selected_view().contains(&RowKey::Uint(100_000)));
+            fixture.click(RowKey::Uint(2), primary);
+        }
+    }
+}
+
+#[test]
+fn group_drag_excludes_newly_disabled_members_and_rechecks_before_commit() {
+    for disable_before_drag in [true, false] {
+        let mut fixture = MountedGrid::new("multiple: true", UiValue::Null);
+        fixture.click(RowKey::Uint(1), Modifiers::default());
+        fixture.select_all();
+        fixture.click(
+            RowKey::Uint(7),
+            fixture.tree.shortcut_platform().primary_modifiers(),
+        );
+        fixture.tree.set_input_modifiers(Modifiers::default());
+        let grid = fixture.grids.get_mut(fixture.node).unwrap();
+        let tree = &mut fixture.tree;
+        let root = fixture.mount.root();
+        grid.sync_nodes(tree, fixture.node, &[], |_, _| {}).unwrap();
+        let second = grid.node(&GridSlot::Item(RowKey::Uint(4))).unwrap();
+        if disable_before_drag {
+            tree.set_pseudo_state(second, fret_core::PseudoState::DISABLED, true);
+            grid.sync_nodes(tree, fixture.node, &[], |_, _| {}).unwrap();
+            assert!(!grid.selected_view().contains(&RowKey::Uint(4)));
+        }
+        tree.layout(LayoutPass::new(ViewportMetrics::new([120.0, 24.0])));
+        let pointer = PointerId::Mouse;
+        let button = PointerButton::Primary;
+        let _ = tree.dispatch(
+            root,
+            PointerPhase::Down(button).at(pointer, [10., 12.]),
+            Default::default(),
+        );
+        let _ = tree.dispatch(
+            root,
+            PointerPhase::Move([10., 0.]).at(pointer, [20., 12.]),
+            Default::default(),
+        );
+        assert_eq!(
+            grid.drag_item(tree.drag_session().unwrap()).unwrap().key,
+            RowKey::Uint(1)
+        );
+        let _ = tree.dispatch(
+            root,
+            PointerPhase::Up(button).at(pointer, [115., 12.]),
+            fret_core::DispatchOptions::default().with_drop_allowed(
+                &|_, _, target, payload, zone| grid.allows_drop_from(grid, target, payload, zone),
+            ),
+        );
+        let action = tree
+            .drain_actions()
+            .find(|action| matches!(action, UiAction::DragEnd { .. }))
+            .unwrap();
+        if !disable_before_drag {
+            tree.set_pseudo_state(second, fret_core::PseudoState::DISABLED, true);
+        }
+        assert_eq!(
+            grid.apply_drop(tree, &action, None).unwrap(),
+            disable_before_drag
+        );
+        let expected = if disable_before_drag {
+            [4, 7, 1]
+        } else {
+            [1, 4, 7]
+        };
+        assert_eq!(
+            grid.sections().unwrap()[0]
+                .items
+                .iter()
+                .map(|item| item.key.clone())
+                .collect::<Vec<_>>(),
+            expected.map(RowKey::Uint)
+        );
+    }
 }
 
 #[test]

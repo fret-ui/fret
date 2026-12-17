@@ -22,7 +22,7 @@ fn select_all_and_two_primary_clicks_store_only_two_exceptions_at_100k() {
         assert!(!table.table.is_row_selected(key));
     }
     assert_eq!(table.table.row_selection().exceptions().unwrap().len(), 2);
-    assert_eq!(table.table.row_selection().len(), 99_998);
+    assert_eq!(table.table.row_selection_view().len(), 99_998);
     assert!(table.table.is_row_selected("99999"));
     assert_eq!(table.table.selected_rows().take(2).collect::<Vec<_>>(), ["0", "3"]);
     reconcile(&mut ui.tree, table, &window);
@@ -30,6 +30,40 @@ fn select_all_and_two_primary_clicks_store_only_two_exceptions_at_100k() {
         let node = table.row_node(&row(key)).unwrap();
         assert_eq!(ui.tree.semantic_flags(node).contains(SemanticsFlags::SELECTED), selected);
     }
+}
+
+#[test]
+fn programmatic_row_selection_respects_cached_disabled_rows() {
+    let mut ui = Fixture::new();
+    let mounted = ui.tables.get_mut(ui.id).unwrap();
+    mounted.table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Single);
+    mounted.table.set_rows(["A", "B", "C"].map(Row::new).into()).unwrap();
+    let window = mount_window(&mut ui.tree, mounted, window_request([120.0, 52.5]));
+    let disable = |tree: &mut UiTree, mounted: &MountedTable, key: &str| {
+        tree.set_pseudo_state(mounted.row_node(&row(key)).unwrap(), PseudoState::DISABLED, true);
+    };
+    disable(&mut ui.tree, mounted, "B");
+    reconcile(&mut ui.tree, mounted, &window);
+    let table = &mut mounted.table;
+    assert!(!table.select_row("B", false, false));
+    assert!(table.row_selection().cursor(SeatId::PRIMARY).is_none());
+    assert!(table.select_row("A", false, false));
+    assert!(table.select_row("C", true, false));
+    assert!(!table.row_selection().contains("B"));
+    assert!(table.select_all());
+    assert!(!table.select_row("B", false, true));
+    assert!(!table.select_row("B", true, false));
+    assert!(table.row_selection().exceptions().unwrap().is_empty());
+    assert_eq!(table.row_selection().cursor(SeatId::PRIMARY).unwrap().anchor.as_deref(), Some("A"));
+    assert!(!table.row_selection_view().contains("B"));
+
+    disable(&mut ui.tree, mounted, "A");
+    disable(&mut ui.tree, mounted, "C");
+    reconcile(&mut ui.tree, mounted, &window);
+    assert!(mounted.table.select_all());
+    assert!(mounted.table.row_selection().is_all_except());
+    assert!(mounted.table.row_selection().cursor(SeatId::PRIMARY).is_none());
+    assert!(mounted.table.row_selection_view().is_empty());
 }
 
 #[test]
@@ -778,7 +812,7 @@ fn paging_select_all_typeahead_and_reorder_share_the_projected_rows() {
         &page,
         &key(KeyCode::Character("a".into()), primary)
     ));
-    assert_eq!(table.table.row_selection().len(), 4);
+    assert_eq!(table.table.row_selection_view().len(), 4);
     assert!(table.handle_row_key(&mut ui.tree, &page, &InputEvent::TextCommit("de".into())));
     let offset = table.take_scroll_request().unwrap();
     let end = table.table.window(WindowRequest {

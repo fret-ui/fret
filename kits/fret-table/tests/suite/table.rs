@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use fret_core::{SeatId, UiValue};
+use fret_core::{SeatId, SelectionCore, UiValue};
 use fret_data::ValueKey;
 use fret_table::{
     Aggregation, ColumnDef, ColumnGroup, ColumnGroupChild, ColumnPin, Filter, GroupValue,
@@ -8,6 +8,27 @@ use fret_table::{
     SortDirection, Table, TableError, TableMarquee, TableQueryMode, TableRowKey, TableWindow,
     WindowRequest,
 };
+
+#[test]
+fn select_all_before_the_first_remote_result_includes_arriving_rows() {
+    let mut table = Table::default();
+    let _: &SelectionCore<RowKey> = table.row_selection();
+    assert!(!table.select_all());
+    table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Single);
+    table.set_query_mode(TableQueryMode::Remote);
+    let request = table.take_query_request().unwrap();
+    assert!(table.select_all());
+    assert!(table.row_selection().is_all_except());
+    assert!(table.row_selection().cursor(SeatId::PRIMARY).is_none());
+    assert!(table.row_selection_view().is_empty());
+    assert!(
+        table
+            .apply_remote_rows(request.generation, ["b", "a"].map(Row::new).into())
+            .unwrap()
+    );
+    assert_eq!(table.row_selection_view().len(), 2);
+    assert_eq!(table.selected_rows().collect::<Vec<_>>(), ["b", "a"]);
+}
 
 #[test]
 fn a_resized_row_above_the_view_preserves_its_start_anchor() {

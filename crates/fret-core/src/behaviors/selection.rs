@@ -141,7 +141,8 @@ pub trait NavDelegate<K> {
 pub struct SelectionCore<K> {
     mode: SelectionMode,
     selected: FxHashSet<K>,
-    exceptions: Option<FxHashSet<K>>,
+    exceptions: FxHashSet<K>,
+    all_except: bool,
     cursors: FxHashMap<SeatId, SeatSelectionCursor<K>>,
     scratch: FxHashSet<K>,
     // A selected key with claims here is temporary. Entries exist only for keys
@@ -224,7 +225,8 @@ impl<K> SelectionCore<K> {
         Self {
             mode,
             selected: FxHashSet::default(),
-            exceptions: None,
+            exceptions: FxHashSet::default(),
+            all_except: false,
             cursors: FxHashMap::default(),
             scratch: FxHashSet::default(),
             contributions: RangeContributions {
@@ -241,12 +243,12 @@ impl<K> SelectionCore<K> {
 
     /// Whether membership defaults to selected for every selectable key.
     pub fn is_all_except(&self) -> bool {
-        self.exceptions.is_some()
+        self.all_except
     }
 
     /// Borrows excluded keys in lazy mode. Explicit selection returns `None`.
     pub fn exceptions(&self) -> Option<&FxHashSet<K>> {
-        self.exceptions.as_ref()
+        self.all_except.then_some(&self.exceptions)
     }
 
     /// Iterates explicit members in unspecified order. For both models use
@@ -293,9 +295,10 @@ impl<K: Eq + Hash + Clone> SelectionCore<K> {
     where
         K: Borrow<Q>,
     {
-        match &self.exceptions {
-            Some(exceptions) => !exceptions.contains(key),
-            None => self.selected.contains(key),
+        if self.all_except {
+            !self.exceptions.contains(key)
+        } else {
+            self.selected.contains(key)
         }
     }
 
@@ -333,15 +336,16 @@ impl<K: Eq + Hash + Clone> SelectionCore<K> {
             return false;
         }
         self.contributions.clear();
-        if let Some(exceptions) = &mut self.exceptions {
-            let changed = !exceptions.is_empty();
-            exceptions.clear();
-            return changed;
-        }
-        self.selected = FxHashSet::default();
-        self.scratch = FxHashSet::default();
-        self.exceptions = Some(FxHashSet::default());
-        true
+        let changed = !self.all_except || !self.exceptions.is_empty();
+        self.selected.clear();
+        self.exceptions.clear();
+        self.all_except = true;
+        changed
+    }
+
+    fn reset_exceptions(&mut self) {
+        self.exceptions.clear();
+        self.all_except = false;
     }
 
     /// Applies pointer selection modifiers. Shift takes precedence over Ctrl or Meta.
@@ -384,11 +388,11 @@ impl<K: Eq + Hash + Clone> SelectionCore<K> {
             match op {
                 SelectionOp::Toggle => {
                     self.contributions.remove(key);
-                    if let Some(exceptions) = &mut self.exceptions {
-                        if let Some(restored) = exceptions.take(key) {
+                    if self.all_except {
+                        if let Some(restored) = self.exceptions.take(key) {
                             delta.added.push(restored);
                         } else {
-                            exceptions.insert(key.clone());
+                            self.exceptions.insert(key.clone());
                             delta.removed.push(key.clone());
                         }
                     } else if let Some(removed) = self.selected.take(key) {
@@ -401,12 +405,12 @@ impl<K: Eq + Hash + Clone> SelectionCore<K> {
                     return;
                 }
                 SelectionOp::Extend => {
-                    if let Some(exceptions) = &mut self.exceptions {
+                    if self.all_except {
                         self.contributions.clear();
                         let anchor = cursor.anchor.get_or_insert_with(|| key.clone());
                         for candidate in topology.range(anchor, key) {
                             if topology.eligibility(candidate).is_selectable() {
-                                delta.added.extend(exceptions.take(candidate));
+                                delta.added.extend(self.exceptions.take(candidate));
                             }
                         }
                         set_endpoint(&mut cursor.range_head, Some(key));
@@ -429,7 +433,8 @@ impl<K: Eq + Hash + Clone> SelectionCore<K> {
             }
         }
         self.contributions.clear();
-        self.exceptions = None;
+        self.exceptions.clear();
+        self.all_except = false;
         replace_membership(&mut self.selected, &mut self.scratch, [key], delta);
         set_endpoint(&mut cursor.anchor, Some(key));
         set_endpoint(&mut cursor.range_head, Some(key));
@@ -456,8 +461,8 @@ impl<K: Eq + Hash + Clone> SelectionCore<K> {
     }
 
     fn add_member(&mut self, key: &K, delta: &mut SelectionDelta<K>) -> bool {
-        if let Some(exceptions) = &mut self.exceptions {
-            let Some(restored) = exceptions.take(key) else {
+        if self.all_except {
+            let Some(restored) = self.exceptions.take(key) else {
                 return false;
             };
             delta.added.push(restored);
@@ -471,7 +476,12 @@ impl<K: Eq + Hash + Clone> SelectionCore<K> {
     pub fn remove(&mut self, key: &K, delta: &mut SelectionDelta<K>) {
         delta.clear();
         self.contributions.remove(key);
-        remove_member(&mut self.selected, &mut self.exceptions, key, delta);
+        remove_member(
+            &mut self.selected,
+            self.all_except.then_some(&mut self.exceptions),
+            key,
+            delta,
+        );
     }
 
     /// Returns to explicit empty selection, reporting only explicit removals.
@@ -479,7 +489,7 @@ impl<K: Eq + Hash + Clone> SelectionCore<K> {
         delta.clear();
         self.cursors.clear();
         self.contributions.clear();
-        self.exceptions = None;
+        self.reset_exceptions();
         delta.removed.extend(self.selected.drain());
     }
 
@@ -502,12 +512,13 @@ impl<K: Eq + Hash + Clone> SelectionCore<K> {
             .presentation_order()
             .filter(|key| topology.eligibility(key).is_selectable())
             .take(limit);
-        if let Some(exceptions) = self.exceptions.take() {
+        if self.all_except {
             for key in keys {
-                if self.selected.insert(key.clone()) && exceptions.contains(key) {
+                if self.selected.insert(key.clone()) && self.exceptions.contains(key) {
                     delta.added.push(key.clone());
                 }
             }
+            self.reset_exceptions();
         } else {
             replace_membership(&mut self.selected, &mut self.scratch, keys, delta);
         }
@@ -562,7 +573,12 @@ impl<K: Eq + Hash + Clone> SelectionCore<K> {
         self.contributions.retain(|key, claims| {
             claims.retain_mut(|claim| claim.seat != seat || std::mem::take(&mut claim.seen));
             if claims.is_empty() {
-                remove_member(&mut self.selected, &mut self.exceptions, key, delta);
+                remove_member(
+                    &mut self.selected,
+                    self.all_except.then_some(&mut self.exceptions),
+                    key,
+                    delta,
+                );
                 false
             } else {
                 true
@@ -608,9 +624,9 @@ impl<K: Eq + Hash + Clone> SelectionCore<K> {
                 false
             }
         });
-        if let Some(exceptions) = &mut self.exceptions {
+        if self.all_except {
             let selectable = |key: &K| current.eligibility(key).is_selectable();
-            exceptions.retain(selectable);
+            self.exceptions.retain(selectable);
             self.contributions.retain(|key, _| selectable(key));
         } else {
             self.contributions.retain(|key, _| exists(key));
@@ -643,7 +659,7 @@ fn set_endpoint<K: Eq + Clone>(slot: &mut Option<K>, key: Option<&K>) {
 
 fn remove_member<K: Eq + Hash + Clone>(
     selected: &mut FxHashSet<K>,
-    exceptions: &mut Option<FxHashSet<K>>,
+    exceptions: Option<&mut FxHashSet<K>>,
     key: &K,
     delta: &mut SelectionDelta<K>,
 ) {
@@ -989,6 +1005,24 @@ mod tests {
         {
             self.keys.iter()
         }
+    }
+
+    #[test]
+    fn selecting_all_without_an_anchor_includes_future_keys() {
+        let mut selection = SelectionCore::new(SelectionMode::Multiple);
+        let empty = Rows {
+            keys: &[],
+            disabled: 2,
+        };
+        assert!(selection.select_all_except());
+        assert!(selection.is_all_except());
+        assert_eq!(selection.selected_count(&empty), 0);
+        assert!(selection.cursor(SeatId::PRIMARY).is_none());
+        let populated = Rows {
+            keys: &[0, 1, 2],
+            disabled: 2,
+        };
+        assert_eq!(selection.selected_count(&populated), 2);
     }
 
     #[test]

@@ -511,7 +511,7 @@ impl Grid {
             return;
         }
 
-        let selected = self.selected();
+        let selected = self.selected_view();
         let removed = |key: &RowKey| !selected.contains(key);
         let previous = self.items(Some(tree), seat);
         let canonical = Items {
@@ -527,8 +527,8 @@ impl Grid {
     pub(super) fn selection_matches(&self, proposal: &UiValue) -> bool {
         // Proposals contain each selected key once and use the presentation order.
         selection_keys(proposal).try_fold(0, |count, key| {
-            self.selected().contains(&key).then_some(count + 1)
-        }) == Some(self.selected().len())
+            self.selected_view().contains(&key).then_some(count + 1)
+        }) == Some(self.selected_view().len())
     }
 
     pub(super) fn valid_selection_value(&self, value: &UiValue, list_port: bool) -> bool {
@@ -547,7 +547,7 @@ impl Grid {
 
     pub(super) fn selection_value(&self) -> UiValue {
         if self.selection.core.is_all_except() {
-            return UiValue::List(self.selected().iter().map(RowKey::to_value).collect());
+            return UiValue::List(self.selected_view().iter().map(RowKey::to_value).collect());
         }
         if self.selected().mode() == SelectionMode::Single {
             return self
@@ -586,8 +586,13 @@ impl Grid {
         self.selection.core.is_all_except() || !self.selection.delta.is_empty()
     }
 
-    /// Borrows selection membership, resolving lazy keys against the grid.
-    pub fn selected(&self) -> GridSelectionView<'_> {
+    /// Borrows the selection model, including exceptions and per-seat cursors.
+    pub fn selected(&self) -> &SelectionCore<RowKey> {
+        &self.selection.core
+    }
+
+    /// Resolves lazy membership against the current grid and item eligibility.
+    pub fn selected_view(&self) -> GridSelectionView<'_> {
         GridSelectionView(self)
     }
 
@@ -666,7 +671,7 @@ impl Grid {
         let items = Items::new(&self.data, &self.locations, &self.geometry);
         self.selection
             .update(|core, delta| core.add(key, &items, delta));
-        self.selected().contains(key)
+        self.selected_view().contains(key)
     }
 
     fn items<'a>(&'a self, tree: Option<&'a UiTree>, seat: SeatId) -> Items<'a> {
@@ -800,6 +805,7 @@ impl Grid {
                 button: PointerButton::Primary,
                 ..
             } => {
+                self.refresh_drag_sources(tree, parent);
                 self.take_selection_press(device, *id);
                 if let Some(occupant) = response
                     .target
