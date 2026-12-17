@@ -187,11 +187,11 @@ impl<A: HostApp> Driver<A> {
             // Winit's external offers already carry receiving-window coordinates, including
             // on Wayland. A desktop pointer sample could belong to another seat or window.
             let cursor = window.files.drop_position(offer);
-            let hit = cursor.and_then(|cursor| self.file_hit(id, cursor, None));
-            let target = hit.and_then(|hit| hit.receiver(&self.session.surfaces));
             // X11 winit-x11 0.31.0-beta.4 can send XdndStatus before the first
             // DragPosition, so a missing position needs a tentative file action.
             let tentative = cursor.is_none() && self.window_has_file_target(id);
+            let hit = cursor.and_then(|cursor| self.file_hit(id, cursor, None));
+            let target = hit.and_then(|hit| hit.receiver(&self.session.surfaces));
             let files = &mut self.session.windows.get_mut(&id).unwrap().files;
             let action = files.action_with_tentative(offer, target, tentative);
             if files.publish_action(offer, action) {

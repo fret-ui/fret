@@ -167,7 +167,7 @@ impl NativeMenuBridge {
     fn next_revision(&mut self) -> NativeMenuRevision {
         NativeMenuRevision(
             NEXT_NATIVE_MENU_REVISION
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                     value.checked_add(1)
                 })
                 .expect("menu revisions exhausted"),

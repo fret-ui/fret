@@ -261,7 +261,7 @@ impl FileDialogService {
         }
         let id = FileDialogRequestId(
             NEXT_FILE_DIALOG_REQUEST_ID
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                     value.checked_add(1)
                 })
                 .map_err(|_| FileDialogError::Exhausted)?,

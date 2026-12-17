@@ -126,7 +126,7 @@ impl EyedropperService {
         self.unavailable = true;
         let id = EyedropperRequestId(
             NEXT_EYEDROPPER_REQUEST_ID
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                     value.checked_add(1)
                 })
                 .ok()?,
@@ -151,6 +151,9 @@ impl EyedropperService {
             .active
             .and_then(|active| self.provider.poll_for(active))
         {
+            if Some(id) != self.active {
+                continue;
+            }
             self.active = None;
             return Some(match outcome {
                 EyedropperOutcome::Sampled(color) => EyedropperSample::new(color)
