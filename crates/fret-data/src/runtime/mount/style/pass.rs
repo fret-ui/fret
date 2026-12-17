@@ -1994,7 +1994,9 @@ impl<'a> Projection<'a> {
         } else if binding.key == PropKey::SplitScope {
             self.split = self.split_config(value);
         } else if let (PropKey::Editor(prop), Some(config)) = (binding.key, &mut self.editor) {
-            project_editor_config(config, prop, value);
+            if prop != super::props::EditorProp::Reveal || (node.secret && input.layer.is_none()) {
+                project_editor_config(config, prop, value);
+            }
         }
         Ok(())
     }

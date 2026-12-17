@@ -447,6 +447,8 @@ records! {
         pub clear_on_escape: bool,
         /// Replacement character used when the editor's text presentation is masked.
         pub mask: char,
+        /// Displays the draft of a secret editor while retaining all privacy protections.
+        pub reveal_masked: bool,
         /// Selects the entire draft when the editor first receives focus.
         pub select_all_on_focus: bool,
         /// Collapses the selection when the editor loses focus.
@@ -499,6 +501,7 @@ impl Default for TextEditConfig {
             submit_on_primary_enter: false,
             clear_on_escape: false,
             mask: '●',
+            reveal_masked: false,
             select_all_on_focus: false,
             deselect_on_focus_loss: true,
             max_length: None,

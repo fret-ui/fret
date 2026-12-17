@@ -500,7 +500,18 @@ impl UiTree {
         /// Enables editing on focus for a plain-text node.
         pub fn set_text_input(&mut self, id: NodeId, config: Option<TextEditConfig>) -> () = {
             self.refresh_text_occupant(id);
-            if self.text_edit(id).and_then(TextEditState::config) == config { return; }
+            let previous = self.text_edit(id).and_then(TextEditState::config);
+            if previous == config { return; }
+            if let (Some(mut old), Some(next)) = (previous, config) {
+                old.reveal_masked = next.reveal_masked;
+                if old == next {
+                    let edit = &mut self.text_edits[id];
+                    edit.config = config;
+                    edit.invalidate_geometry();
+                    self.mark_dirty(id, DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                    return;
+                }
+            }
             if config.is_some() && !matches!(self.kind(id), Some(NodeKind::Text(_))) { return; }
             let was_search = self.text_edit(id).and_then(TextEditState::config)
                 .is_some_and(|config| config.ime_purpose == crate::ImePurpose::Search);
@@ -1204,7 +1215,7 @@ impl UiTree {
         pub(super) fn active_text_edit(&self, id: NodeId) -> Option<&TextEditState> = self.current_text_edit(id).filter(|edit| edit.is_editing());
         pub(crate) fn selection_edit(&self, id: NodeId) -> Option<&TextEditState> = self.current_text_edit(id).filter(|edit|
             edit.is_editing() || edit.selectable || edit.config.is_some() && self.has_presentation_flag(id, SemanticsFlags::READ_ONLY));
-        pub(crate) fn secret_text(&self, id: NodeId) -> bool = self.text_presentation(id).is_masked();
+        pub(crate) fn secret_text(&self, id: NodeId) -> bool = self.display_presentation(id).is_private();
         fn clipboard_selection(&self, root: NodeId, seat: SeatId) -> Option<(NodeId, Range<usize>, &str)> = {
             let id = self.focused_for_seat(seat)?;
             if self.visible_text_seat(root, id) != Some(seat) { return None; }

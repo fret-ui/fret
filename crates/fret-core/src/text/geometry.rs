@@ -18,6 +18,7 @@ use crate::{
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct TextPresentation {
     pub(super) mask: Option<char>,
+    pub(super) revealed: bool,
     pub(super) single_line: bool,
     pub(super) optical_control: bool,
     pub(super) editable: bool,
@@ -43,9 +44,11 @@ impl TextPresentation {
         // Static protected text uses the same bullet as authored redactions. Only
         // editors have a configurable mask (a larger black circle by default).
         let mask = secret.then(|| config.map_or('•', |config| config.mask));
+        let revealed = secret && config.is_some_and(|config| config.reveal_masked);
         let single_line = config.is_some_and(|config| !config.multiline);
         Self {
-            mask: mask.map(|ch| {
+            revealed,
+            mask: mask.filter(|_| !revealed).map(|ch| {
                 if ch.is_control() || ch.is_whitespace() {
                     TextEditConfig::default().mask
                 } else {
@@ -64,8 +67,12 @@ impl TextPresentation {
         self.mask.is_some()
     }
 
+    pub(super) fn is_private(self) -> bool {
+        self.is_masked() || self.revealed
+    }
+
     pub(super) fn reveal_allowed(self) -> bool {
-        !self.editable && !self.is_masked()
+        !self.editable && !self.is_private()
     }
 
     pub(super) fn shaping_style(self, mut style: ResolvedTextStyle<'_>) -> ResolvedTextStyle<'_> {
@@ -97,7 +104,7 @@ impl TextPresentation {
         edit: Option<&TextEditState>,
         semantics: Option<&'a SemanticsNode>,
     ) -> Option<&'a str> {
-        if self.is_masked() {
+        if self.is_private() {
             // Use the placeholder for intrinsic sizing and baselines at every draft length.
             edit?.config?;
             semantics?.placeholder.as_deref().filter(|s| !s.is_empty())
@@ -108,7 +115,17 @@ impl TextPresentation {
 }
 
 impl UiTree {
+    /// Protected presentation for public paint, input routing and semantic projections.
     pub(crate) fn text_presentation(&self, id: NodeId) -> TextPresentation {
+        let mut presentation = self.display_presentation(id);
+        if presentation.revealed {
+            presentation.mask = Some(TextEditConfig::default().mask);
+            presentation.revealed = false;
+        }
+        presentation
+    }
+
+    pub(super) fn display_presentation(&self, id: NodeId) -> TextPresentation {
         TextPresentation::resolve(
             id,
             &self.links,

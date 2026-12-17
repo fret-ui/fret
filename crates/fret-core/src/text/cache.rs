@@ -1015,7 +1015,7 @@ impl TextShaper {
         });
         let presentation = presentation.shaping_key();
         let (style, scale) = style.normalized(scale);
-        let ranges = if presentation.is_masked() {
+        let ranges = if presentation.is_private() {
             &[][..]
         } else {
             isolates()
@@ -1023,7 +1023,7 @@ impl TextShaper {
                 .map_or(&[][..], |s| &s.ranges)
         };
         let explicit_isolates = !ranges.is_empty();
-        let rich = rich.filter(|_| !presentation.is_masked());
+        let rich = rich.filter(|_| !presentation.is_private());
         let same_rich = match (entry.rich.as_ref(), rich) {
             (None, None) => true,
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -1057,6 +1057,7 @@ impl TextShaper {
                 mask,
                 presentation.single_line,
             )))),
+            None if presentation.revealed => None,
             None => {
                 let clipped;
                 let ranges = if text.len() < full_text.len() && !ranges.is_empty() {
@@ -1089,7 +1090,7 @@ impl TextShaper {
         entry.explicit_isolates = explicit_isolates;
         entry.rich = rich.cloned();
         entry.paint_spans_valid = false;
-        if presentation.is_masked() {
+        if presentation.is_private() {
             use zeroize::Zeroize;
             entry.text.zeroize();
         } else {
@@ -1858,6 +1859,16 @@ impl TextLayoutCache {
         id: NodeId,
         for_inline_boxes: bool,
     ) -> Option<(&CachedTextLayout, Rect)> {
+        self.presented_geometry(tree, id, tree.text_presentation(id), for_inline_boxes)
+    }
+
+    fn presented_geometry(
+        &mut self,
+        tree: &UiTree,
+        id: NodeId,
+        presentation: TextPresentation,
+        for_inline_boxes: bool,
+    ) -> Option<(&CachedTextLayout, Rect)> {
         let content = tree.shaping_text_content(id)?;
         let key = (tree.id(), id);
         let scale = tree
@@ -1874,7 +1885,7 @@ impl TextLayoutCache {
             content,
             (style, scale),
             (
-                tree.text_presentation(id),
+                presentation,
                 PrepareUse {
                     shared: true,
                     numeric_width: None,
@@ -1897,7 +1908,8 @@ impl TextLayoutCache {
         id: NodeId,
     ) -> Option<EditorView> {
         let edit = tree.text_edit(id)?;
-        let (entry, content) = self.geometry(tree, id, false)?;
+        let (entry, content) =
+            self.presented_geometry(tree, id, tree.display_presentation(id), false)?;
         let sample = tree.text_projection(id);
         let visible = sample.map_or(content, |sample| tree.content_in_box(id, sample.outer));
         let geometry = entry.edit_geometry(visible);
@@ -2273,7 +2285,7 @@ impl TextLayoutCache {
                 + tree.glyph_effect(style).map_or(0.0, |sample| sample.effect.displacement());
             if y - margin >= clip.y + clip.height { return false; }
             // Above the clip, multiline text may extend below its allocated box.
-            let raw_presentation = tree.text_presentation(id);
+            let raw_presentation = tree.display_presentation(id);
             let (style, scale) = raw_presentation.shaping_style(style).normalized(scale);
             let presentation = raw_presentation.shaping_key();
             let edit = tree.text_edit(id);
@@ -2472,7 +2484,7 @@ impl TextLayoutCache {
         } else if self.measured.remove(key).is_some() {
             self.sync_entry_budget();
         }
-        if presentation.is_masked() {
+        if presentation.is_private() {
             // Intrinsic layout depends on public editor metrics and the authored hint.
             // Keep this probe in the placeholder cache so it leaves the editor geometry intact.
             let baseline = self.measure_presented(
@@ -2482,6 +2494,7 @@ impl TextLayoutCache {
                 (width, scale),
                 TextPresentation {
                     mask: None,
+                    revealed: false,
                     ..presentation
                 },
                 true,
@@ -2556,7 +2569,7 @@ impl TextLayoutCache {
         let modifier_unit = style
             .text_modifier_range
             .map(|modifier| modifier.unit)
-            .filter(|_| !presentation.is_masked());
+            .filter(|_| !presentation.is_private());
         let width = entry.width_key(max_width, scale);
         let preserve_text = purpose == ShapePurpose::Edit
             && (entry.style.max_lines.is_some() || entry.style.text_overflow.is_ellipsis());
@@ -2864,7 +2877,7 @@ impl TextLayoutCache {
                 opacity,
                 effect,
                 modifier_groups: &entry.reveal_groups,
-                private: presentation.is_masked(),
+                private: presentation.is_private(),
             }
             .paint(out, &entry.glyphs, 0..entry.glyphs.len(), fill);
             self.entries.discard_transient();
@@ -2939,13 +2952,13 @@ impl TextLayoutCache {
                 opacity,
                 effect,
                 modifier_groups: &entry.reveal_groups,
-                private: presentation.is_masked(),
+                private: presentation.is_private(),
             },
             fill,
             reveal,
         );
         if !style.inline_token_paints.is_empty()
-            && !presentation.is_masked()
+            && !presentation.is_private()
             && let Some(entry) = self.entries.just_finished((tree.id(), id))
         {
             paint_inline_prompts(
@@ -2966,6 +2979,7 @@ impl TextLayoutCache {
                 (Some(bounds.width), scale),
                 TextPresentation {
                     mask: None,
+                    revealed: false,
                     ..presentation
                 },
                 (ShapePurpose::Placeholder, false),
@@ -2984,7 +2998,7 @@ impl TextLayoutCache {
                     opacity: hint_opacity,
                     effect,
                     modifier_groups: &hint.reveal_groups,
-                    private: presentation.is_masked(),
+                    private: presentation.is_private(),
                 },
                 hint_fill,
                 None,
@@ -3227,6 +3241,85 @@ mod tests {
             "/tests/fixtures/InterVariable-subset.ttf"
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn password_reveal_keeps_private_routes_and_releases_unmasked_geometry() {
+        use crate::{
+            ChangeSource, DirtyFlags, ImePurpose,
+            observe::SnapshotMode,
+            semantics::{LiveRegion, SemanticsFlags, SemanticsNode},
+            text::TextEditConfig,
+        };
+
+        let mut tree = UiTree::new();
+        let id = tree.spawn(
+            NodeKind::Text(Default::default()),
+            NodeStyle::default().with(|style| style.focus_mode = crate::FocusMode::All),
+        );
+        tree.node_mut(id)
+            .unwrap()
+            .set_semantics(Some(SemanticsNode::default().with(|node| {
+                node.flags = SemanticsFlags::SECRET;
+            })))
+            .unwrap();
+        let mut config = TextEditConfig::default();
+        tree.set_text_input(id, Some(config));
+        tree.set_bounds(id, Rect::new(0.0, 0.0, 220.0, 40.0));
+        assert!(tree.set_focus_in(id, id));
+        let password = "Secret7!";
+        assert!(tree.insert_text(id, id, password, ChangeSource::Keyboard));
+        assert!(tree.set_text_selection_utf16(id, [0, password.len()]));
+        let mut cache = TextLayoutCache::new();
+        cache.register_font_bytes(font_test_data::AHEM);
+        let mut announcements = tree.subscribe_a11y_announcements(id);
+        let key = (tree.id(), id);
+        let mut revealed_layout = std::sync::Weak::new();
+        assert!(tree.display_presentation(id).is_masked());
+        for reveal in [true, false] {
+            tree.clear_dirty();
+            config.reveal_masked = reveal;
+            tree.set_text_input(id, Some(config));
+            assert!(
+                tree.dirty_flags(id)
+                    .contains(DirtyFlags::LAYOUT | DirtyFlags::PAINT)
+            );
+            assert_eq!(tree.display_presentation(id).is_masked(), !reveal);
+            assert!(tree.text_presentation(id).is_masked());
+            assert!(tree.semantic_flags(id).contains(SemanticsFlags::SECRET));
+            assert!(revealed_layout.upgrade().is_none());
+            cache.refresh_editor(&mut tree, id, id).unwrap();
+            let edit = tree.text_edit(id).unwrap();
+            assert_eq!(edit.draft(), password);
+            assert_eq!(edit.selection(), 0..password.len());
+            if reveal {
+                revealed_layout = edit
+                    .geometry(|geometry, _| Arc::downgrade(&geometry.layout))
+                    .unwrap();
+                assert!(cache.entries.just_finished(key).is_none());
+            } else {
+                let entry = cache.entries.get(key).unwrap();
+                assert!(entry.text.is_empty());
+                assert!(entry.presentation.is_masked());
+            }
+            assert_eq!(
+                tree.ime_query(id, &mut cache).unwrap().purpose,
+                ImePurpose::Password
+            );
+            assert_eq!(tree.copy_selection(id), None);
+            assert_eq!(tree.cut_selection(id, ChangeSource::Keyboard), None);
+            tree.announce(id, password, LiveRegion::Polite);
+            assert!(announcements.pull(&tree).is_empty());
+            assert!(!format!("{:?}", tree.snapshot(SnapshotMode::Inspector)).contains(password));
+            assert!(cache.semantic_runs(&tree, id).is_none());
+            assert!(cache.semantic_lines(&tree, id).next().is_none());
+            assert!(cache.full_text_metrics(&tree, id).is_none());
+            assert!(
+                cache
+                    .visit_grapheme_carets(&tree, id, |_, _, _, _| panic!())
+                    .is_none()
+            );
+        }
     }
 
     #[test]
