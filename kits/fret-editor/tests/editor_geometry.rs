@@ -3,6 +3,8 @@
 #[path = "../examples/rich_document/host.rs"]
 mod host;
 
+#[path = "editor_geometry/binding.rs"]
+mod binding;
 #[path = "editor_geometry/conformance.rs"]
 mod conformance;
 #[path = "editor_geometry/host_and_reuse.rs"]

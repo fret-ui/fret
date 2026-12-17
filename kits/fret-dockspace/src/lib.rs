@@ -16,6 +16,7 @@ pub use panels::{
 };
 pub mod pane;
 pub mod surface;
+pub mod tab_bar;
 pub mod workspace;
 
 pub use input::{
@@ -26,4 +27,8 @@ pub use measure::{PaneMetrics, StaticMetrics, TabLabelMeasurer, TabTextNodes};
 pub use paint::{DockPainter, paint_surface};
 pub use pane::{PanePlacement, PointerClearance};
 pub use surface::{DockChromeState, PresentedTab, SolvedOpenPopup, SolvedSurface, SurfaceHit};
+pub use tab_bar::{
+    DockReorderEdge, DockTabBarAction, DockTabBarProjection, DockTabBarProjectionError,
+    DockTabBarTab,
+};
 pub use workspace::{WorkspaceError, WorkspaceManager};

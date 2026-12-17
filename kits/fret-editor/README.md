@@ -17,6 +17,16 @@ Text offsets are leaf-local UTF-8 byte indices at extended grapheme boundaries. 
 
 Reuse a `Vec<Rect>` for `selection_rects` and `marked_rects`. Once it holds the requested fragments, geometry queries allocate zero bytes. Pass the active position to `ime_anchor_rect` for a single-line candidate anchor even during multiline composition.
 
+## Authored selection binding
+
+Bind a directed selection to a local component as a pair of positions in anchor, focus order.
+Each position is a triple of unsigned values: stable leaf key, leaf-local offset, and affinity
+(0 upstream, 1 downstream). Use an offset of 0 or 1 for an inline object and a UTF-8 byte
+offset for text. A matching authored tuple type is `((u64, u64, u64), (u64, u64, u64))`.
+Publish `EditorRange::to_ui_value()` after selection changes. Decode the returned event with
+`EditorRange::from_ui_value()`, then call `range_to_display` on the current geometry to validate
+both endpoints before applying the selection. Keep document data and IME composition in the host.
+
 ## Examples
 
 Run the [rich document host](examples/rich_document.rs) to edit bold and italic leaves, select across a mention chip, compose and commit text, and restore the document through `EditHistory`.
