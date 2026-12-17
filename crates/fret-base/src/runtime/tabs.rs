@@ -1211,6 +1211,7 @@ impl BaseRuntime {
         if tree.pointer_hover_is_deferred() || self.owner.is_none_or(|owner| owner.0 != tree.id()) {
             return;
         }
+        self.reconcile_rating_hover(tree);
         self.reconcile_menu_pointer_focus(tree);
         self.sync_paused_toasts(tree);
     }

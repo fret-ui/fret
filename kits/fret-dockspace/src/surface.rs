@@ -301,7 +301,7 @@ impl DockChromeState {
     fn solve_chrome(
         &mut self,
         dock: &Dockspace,
-        layout: SurfaceLayout,
+        mut layout: SurfaceLayout,
         measurer: &mut TabLabelMeasurer<'_>,
         pane_metrics: PaneMetrics,
     ) -> SolvedSurface {
@@ -425,7 +425,47 @@ impl DockChromeState {
             }
         }
 
+        // Resolve the range against the very same weights and constraints as the
+        // rectangles. All consumers, including paint and hit testing, use this flag.
+        let mut splitters = BTreeMap::new();
+        for tree in layout
+            .edge_docks
+            .iter_mut()
+            .filter_map(|edge| edge.tree.as_mut())
+            .chain(layout.main.iter_mut())
+            .chain(layout.contained.iter_mut().map(|float| &mut float.tree))
+        {
+            for split in &mut tree.splitters {
+                let range = dock
+                    .splitter_range(surface, split.id, bounds, direction, &pane_metrics)
+                    .ok();
+                split.operable &=
+                    dock.policy().allow_resizing && range.is_some_and(|r| r.min < r.max);
+                // Track logical neighbors, never coordinates, across resize and reordering.
+                let neighbors = [split.before_bounds, split.after_bounds].map(|track| {
+                    tree.node_bounds
+                        .iter()
+                        .filter_map(|(&id, bounds)| {
+                            let adjacent = match split.id {
+                                SplitterId::Split { .. } => *bounds == track,
+                                SplitterId::GridTrack {
+                                    axis: Axis::Horizontal,
+                                    ..
+                                } => bounds.x() == track.x() && bounds.width() == track.width(),
+                                SplitterId::GridTrack {
+                                    axis: Axis::Vertical,
+                                    ..
+                                } => bounds.y() == track.y() && bounds.height() == track.height(),
+                            };
+                            adjacent.then_some(id)
+                        })
+                        .collect()
+                });
+                splitters.insert(split.id, SplitterSnapshot { range, neighbors });
+            }
+        }
         SolvedSurface(std::sync::Arc::new(SurfaceSnapshot {
+            splitters,
             pane_metrics,
             config: dock.config().clone(),
             surface,
@@ -468,7 +508,14 @@ fn collect_tree_panes(surface: SurfaceId, tree: &SolvedTree, out: &mut Vec<PaneP
 pub struct SolvedSurface(std::sync::Arc<SurfaceSnapshot>);
 
 #[derive(Debug, PartialEq)]
+struct SplitterSnapshot {
+    range: Option<dockspace::SplitterRange>,
+    neighbors: [Vec<NodeId>; 2],
+}
+
+#[derive(Debug, PartialEq)]
 struct SurfaceSnapshot {
+    splitters: BTreeMap<SplitterId, SplitterSnapshot>,
     config: dockspace::LayoutConfig,
     pane_metrics: PaneMetrics,
     surface: SurfaceId,
@@ -512,6 +559,16 @@ impl SolvedSurface {
 
     pub fn layout(&self) -> &SurfaceLayout {
         &self.0.layout
+    }
+
+    /// Numeric position and limits captured with the solved geometry.
+    pub fn splitter_range(&self, id: SplitterId) -> Option<dockspace::SplitterRange> {
+        self.0.splitters.get(&id)?.range
+    }
+
+    /// Logical identities of the nodes on each adjacent track, in physical order.
+    pub fn splitter_neighbors(&self, id: SplitterId) -> Option<&[Vec<NodeId>; 2]> {
+        Some(&self.0.splitters.get(&id)?.neighbors)
     }
 
     pub fn strips(&self) -> &BTreeMap<NodeId, SolvedTabStrip> {

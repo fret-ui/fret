@@ -50,6 +50,8 @@ bitflags! {
         const PAGE_UP = 1 << 18;
         /// Claims only Page Down, leaving Page Up available for scrolling.
         const PAGE_DOWN = 1 << 19;
+        /// Claims Backspace without Shift.
+        const BACKSPACE = 1 << 20;
     }
 }
 
@@ -96,6 +98,7 @@ impl ControlKeys {
                 Self::TYPEAHEAD
             }
             Delete if !modifiers.shift => Self::DELETE,
+            KeyCode::Backspace if !modifiers.shift => Self::BACKSPACE,
             _ => return false,
         };
         self.contains(flag)

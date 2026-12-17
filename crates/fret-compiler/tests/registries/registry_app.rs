@@ -835,7 +835,7 @@ fn official_button_slots_reject_nested_buttons_in_both_press_modes() {
     fs.insert_text(
         "registry_app/src/main.fret",
         r#"@fret(1)
-import { Button, CheckboxGroup, DataTable, Dialog, Menu, Toolbar } from "@fret_ui/app"
+import { Button, CheckboxGroup, DataTable, Dialog, Menu, Rating, Toolbar } from "@fret_ui/app"
 
 component Wrapped() {
     Button(label: "Wrapper") {
@@ -849,6 +849,9 @@ export component RegistryApp(hold_ms: Int?) {
             fill suffix { Button(label: "Inner suffix") }
         }
         Wrapped() { fill entry { Button(label: "Relayed inner") } }
+        button { rating { row as part item } }
+        button { Rating() }
+        Wrapped() { fill entry { Rating() } }
         button { CheckboxGroup(items: [{ id: 1u64, label: "Choice" }]) }
         DataTable()
         Dialog()
@@ -860,7 +863,7 @@ export component RegistryApp(hold_ms: Int?) {
     );
     let result = compile_package(&fs, "registry_app", None, &CompileOptions::default());
     assert!(result.fretb.is_some(), "{:#?}", result.diagnostics);
-    assert_eq!(result.diagnostics.len(), 4, "{:#?}", result.diagnostics);
+    assert_eq!(result.diagnostics.len(), 7, "{:#?}", result.diagnostics);
     assert!(
         result
             .diagnostics

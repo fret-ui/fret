@@ -480,6 +480,7 @@ impl HostedSurface {
                     | ControlKind::ScrollArea
                     | ControlKind::DragNumber
                     | ControlKind::Slider
+                    | ControlKind::Rating
             )
         ) && matches!(
             action,
@@ -2067,6 +2068,9 @@ export component Main() {
         drag_number &number(default_value: 10.0, min: 0, max: 100, step: 1, w: 160px, h: 32px) {
             text_input &editor(w: 160px, h: 32px) as part input
         }
+        rating &rating(default_value: 10.0, count: 20, w: 160px, h: 32px) {
+            row as part item
+        }
         slider &range(default_value: 10.0, min: 0, max: 100, step: 1, w: 160px, h: 32px) {
             row as part track
             row &thumb as part thumb
@@ -2090,7 +2094,11 @@ export component Main() {
         &mut TextLayoutCache::new(),
     )
     .unwrap();
-    for (name, part) in [("range", "thumb"), ("number", "editor")] {
+    for (name, part) in [
+        ("range", "thumb"),
+        ("number", "editor"),
+        ("rating", "rating"),
+    ] {
         let node = mount.named_node(name).unwrap();
         let control = ui.controls.control(node).unwrap();
         let target = [node, mount.named_node(part).unwrap()]
@@ -2100,7 +2108,7 @@ export component Main() {
         for (action, proposal, expected) in [
             (A::INCREMENT, 80., 11.),
             (A::DECREMENT, 80., 10.),
-            (A::SET_VALUE, 35., 35.),
+            (A::SET_VALUE, 35., if name == "rating" { 20. } else { 35. }),
         ] {
             assert!(ui.run_semantic_action(SemanticActionRequest {
                 target,

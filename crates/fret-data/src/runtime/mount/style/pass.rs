@@ -1374,7 +1374,8 @@ impl MountedBundle {
         Ok(())
     }
 
-    pub(crate) fn projected_property(
+    /// Evaluates a property against pending bindings before controller publication.
+    pub fn projected_property(
         &self,
         tree: &UiTree,
         store: &DataStore,

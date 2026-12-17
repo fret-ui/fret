@@ -536,34 +536,6 @@ impl DockContainer {
         self.a11y.chrome_action(node)
     }
 
-    /// Select through the keyboard controller so Escape, focus restoration and
-    /// subsequent physical arrow keys share the same exclusive resize session.
-    fn select_splitter(
-        &mut self,
-        surface: &SolvedSurface,
-        id: dockspace::SplitterId,
-    ) -> Result<bool, dockspace::DockError> {
-        for _ in surface.layout().all_splitters().filter(|s| s.operable) {
-            if self.input.focused_splitter() == Some(id) {
-                return Ok(true);
-            }
-            if self
-                .input
-                .handle_key(
-                    &mut self.dock,
-                    &mut self.chrome,
-                    surface,
-                    fret_core::SeatId::PRIMARY,
-                    &fret_core::KeyCode::Function(6),
-                )?
-                .is_none()
-            {
-                return Ok(false);
-            }
-        }
-        Ok(self.input.focused_splitter() == Some(id))
-    }
-
     pub(super) fn dispatch_splitter(
         &mut self,
         id: dockspace::SplitterId,
@@ -595,20 +567,17 @@ impl DockContainer {
             return Ok(false);
         }
         let metrics = surface.pane_metrics();
-        let range = self.dock.splitter_range(
-            layout.surface,
-            id,
-            layout.bounds,
-            layout.direction,
-            metrics,
-        )?;
-        if range.min >= range.max {
+        let Some(range) = surface.splitter_range(id) else {
             return Ok(false);
-        }
+        };
         let seat = SeatId::PRIMARY;
         let scale = frame.mapping.scale();
         let key = match (request.action, &request.data) {
-            (Action::Focus, None) => return self.select_splitter(&surface, id),
+            (Action::Focus, None) => {
+                return self
+                    .input
+                    .focus_splitter(&mut self.dock, &surface, seat, id);
+            }
             (Action::Increment | Action::Decrement, None) => {
                 let increment = request.action == Action::Increment;
                 let direction = match split.axis {
@@ -624,27 +593,29 @@ impl DockContainer {
             (Action::SetValue, Some(ActionData::NumericValue(value))) if value.is_finite() => None,
             _ => return Ok(false),
         };
-        if !self.select_splitter(&surface, id)? {
-            return Ok(false);
-        }
-        if let Some(key) = key
-            && self
-                .input
-                .handle_key(&mut self.dock, &mut self.chrome, &surface, seat, &key)?
-                .is_none()
+        if !self
+            .input
+            .focus_splitter(&mut self.dock, &surface, seat, id)?
         {
             return Ok(false);
         }
-        // A native adjustment is a complete operation. Commit the keyboard
-        // gesture so the layout version and durable notifications advance.
-        self.input.handle_key(
-            &mut self.dock,
-            &mut self.chrome,
-            &surface,
-            seat,
-            &KeyCode::Enter,
-        )?;
-        if let Some(ActionData::NumericValue(value)) = &request.data {
+        if let Some(key) = key {
+            if self
+                .input
+                .handle_key(&mut self.dock, &mut self.chrome, &surface, seat, &key)?
+                .is_none()
+            {
+                return Ok(false);
+            }
+            self.input.handle_key(
+                &mut self.dock,
+                &mut self.chrome,
+                &surface,
+                seat,
+                &KeyCode::Enter,
+            )?;
+        } else if let Some(ActionData::NumericValue(value)) = &request.data {
+            self.input.blur_splitter(&mut self.dock);
             // AccessKit reports the logical share of this pair. Delta takes
             // logical points, including for a physically reversed RTL pair.
             let extent = split.before_bounds.axis_extent(split.axis)
@@ -672,7 +643,8 @@ impl DockContainer {
             metrics.clone(),
             &mut measurer,
         )?;
-        self.select_splitter(&updated, id)
+        self.input
+            .focus_splitter(&mut self.dock, &updated, seat, id)
     }
 
     pub(super) fn published_pane(
@@ -1186,6 +1158,7 @@ impl DockContainer {
         }
         self.pane_presentations
             .retain(|_, pane| pane.last_seen == epoch);
+        self.a11y.retain_splitters(&surface);
         self.presented = Some(DockPresentation { surface, mapping });
     }
 
@@ -1370,6 +1343,23 @@ pub(super) enum DockChromeAction {
     },
 }
 
+struct SplitterNode {
+    external: accesskit::NodeId,
+    neighbors: [Vec<dockspace::NodeId>; 2],
+}
+
+impl SplitterNode {
+    fn new(neighbors: [Vec<dockspace::NodeId>; 2]) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        // Keep the splitter namespace distinct from tab chrome across remounts.
+        static NEXT: AtomicU64 = AtomicU64::new((1 << 62) | (5 << 56));
+        Self {
+            external: accesskit::NodeId(NEXT.fetch_add(1, Ordering::Relaxed)),
+            neighbors,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct DockAccessibility {
     pub(super) active: bool,
@@ -1380,6 +1370,7 @@ pub(super) struct DockAccessibility {
     window_nodes: Vec<(accesskit::NodeId, accesskit::Node)>,
     focus: Option<(accesskit::NodeId, accesskit::TreeId)>,
     chrome_actions: HashMap<accesskit::NodeId, DockChromeAction>,
+    splitter_nodes: HashMap<dockspace::SplitterId, SplitterNode>,
     pub(super) panes: HashMap<SurfaceId, PaneAccessibility>,
 }
 
@@ -1457,6 +1448,16 @@ pub(super) struct DockA11yChrome<'a> {
 }
 
 impl DockAccessibility {
+    fn retain_splitters(&mut self, surface: &SolvedSurface) {
+        self.splitter_nodes.retain(|id, node| {
+            let live = surface.splitter_neighbors(*id) == Some(&node.neighbors);
+            if !live {
+                self.chrome_actions.remove(&node.external);
+            }
+            live
+        });
+    }
+
     pub(super) fn set_active(&mut self, active: bool) {
         *self = Self {
             active,
@@ -1563,12 +1564,16 @@ impl DockAccessibility {
         }) = chrome.filter(|_| !scope.blocks(None))
         {
             let layout = dock_surface.layout();
+            self.retain_splitters(dock_surface);
             for split in layout.all_splitters() {
-                let mut hash = std::collections::hash_map::DefaultHasher::new();
-                std::hash::Hash::hash(&split.id, &mut hash);
-                let id = NodeId(
-                    (1 << 62) | (5 << 56) | (std::hash::Hasher::finish(&hash) & ((1 << 54) - 1)),
-                );
+                let Some(neighbors) = dock_surface.splitter_neighbors(split.id) else {
+                    continue;
+                };
+                let id = self
+                    .splitter_nodes
+                    .entry(split.id)
+                    .or_insert_with(|| SplitterNode::new(neighbors.clone()))
+                    .external;
                 let mut node = Node::new(Role::Splitter);
                 node.set_label("Resize panes");
                 node.set_bounds(dock_rect(split.hit_bounds, mapping));
@@ -1577,15 +1582,7 @@ impl DockAccessibility {
                     dockspace::Axis::Vertical => accesskit::Orientation::Horizontal,
                 });
                 if split.operable
-                    && dock.policy().allow_resizing
-                    && let Ok(range) = dock.splitter_range(
-                        layout.surface,
-                        split.id,
-                        layout.bounds,
-                        layout.direction,
-                        dock_surface.pane_metrics(),
-                    )
-                    && range.min < range.max
+                    && let Some(range) = dock_surface.splitter_range(split.id)
                 {
                     node.set_numeric_value(range.current);
                     node.set_min_numeric_value(range.min);

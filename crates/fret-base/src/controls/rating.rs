@@ -20,7 +20,7 @@ use crate::{
     ControlKind, ControlPartSpec, ControlPortSpec, ControlProjector, ControlSpec, ControlState,
     PartCardinality, PortKind,
     logical_axis::is_rtl,
-    projector::{Projection, activation},
+    projector::Projection,
     registry::{ITEM, project, schema_parts, value_ports},
 };
 
@@ -58,11 +58,68 @@ pub(crate) const SPEC: ControlSpec = ControlSpec {
     ..ControlSpec::leaf("rating", ControlKind::Rating)
 };
 
-#[derive(Debug, Default)]
-pub(crate) struct Rating {
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct RatingDomain {
     count: u8,
     half: bool,
-    pub(crate) clear: bool,
+}
+
+impl RatingDomain {
+    pub(crate) fn read(mut prop: impl FnMut(&str) -> UiValue) -> Self {
+        Self {
+            count: scalar(&prop("count")).unwrap_or(5.).clamp(1., 20.) as u8,
+            half: prop("allow-half").as_bool().unwrap_or(false),
+        }
+    }
+
+    pub(crate) fn hit(
+        &self,
+        tree: &UiTree,
+        root: fret_core::NodeId,
+        parts: &[crate::PartBinding],
+        point: [f32; 2],
+    ) -> Option<f64> {
+        let rtl = is_rtl(tree, root);
+        for (index, part) in parts.iter().take(usize::from(self.count)).enumerate() {
+            let (Some(point), Some(bounds)) =
+                (tree.layout_point(part.node, point), tree.bounds(part.node))
+            else {
+                continue;
+            };
+            if bounds.width <= 0.
+                || bounds.height <= 0.
+                || point[0] < bounds.x
+                || point[0] >= bounds.x + bounds.width
+                || point[1] < bounds.y
+                || point[1] >= bounds.y + bounds.height
+            {
+                continue;
+            }
+            let leading = (point[0] < bounds.x + bounds.width * 0.5) != rtl;
+            return Some(index as f64 + if self.half && leading { 0.5 } else { 1. });
+        }
+        None
+    }
+
+    fn step(self) -> f64 {
+        if self.half { 0.5 } else { 1. }
+    }
+
+    pub(crate) fn normalize_rating_value(self, value: f64) -> f64 {
+        (value.clamp(0., f64::from(self.count)) / self.step()).round() * self.step()
+    }
+
+    pub(crate) fn value(self, value: &UiValue) -> f64 {
+        self.normalize_rating_value(scalar(value).unwrap_or_default())
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Rating {
+    pub(crate) domain: RatingDomain,
+    pub(crate) domain_changed: bool,
+    clear: bool,
+    pub(crate) hover: crate::hover::HoverTracker,
     pub(crate) preview: Option<f64>,
     label: SmolStr,
     // The semantic API takes an Arc. Prepare the bounded vocabulary once on configuration.
@@ -71,19 +128,19 @@ pub(crate) struct Rating {
 
 impl Rating {
     pub(crate) fn configure(&mut self, props: TypedProps<impl Fn(&str) -> UiValue>) {
-        let count = props.f64("count", 5.).clamp(1., 20.) as u8;
-        let half = props.bool("allow-half", false);
-        let label = props.nonempty("item-label").unwrap_or_default();
+        let domain = RatingDomain::read(|name| props.raw(name));
+        let raw = props.raw("item-label");
+        let label = raw.as_str().unwrap_or_default();
         self.clear = props.bool("allow-clear", false);
-        if (self.count, self.half, &self.label) == (count, half, &label) {
+        self.domain_changed = self.domain != domain;
+        if !self.domain_changed && self.label.as_str() == label {
             return;
         }
-        self.preview = None;
-        self.count = count;
-        self.half = half;
-        self.label = label;
+        self.domain = domain;
+        let RatingDomain { count, half } = domain;
+        self.label = label.into();
         self.values.clear();
-        let step = self.step();
+        let step = self.domain.step();
         for index in 0..=count * if half { 2 } else { 1 } {
             let mut properties = SemanticsProperties::default();
             let value = f64::from(index) * step;
@@ -101,58 +158,39 @@ impl Rating {
         }
     }
 
-    fn step(&self) -> f64 {
-        if self.half { 0.5 } else { 1. }
-    }
-
-    pub(crate) fn snap(&self, value: f64) -> f64 {
-        (value.clamp(0., f64::from(self.count)) / self.step()).round() * self.step()
-    }
-
     pub(crate) fn value(&self, value: &UiValue) -> f64 {
-        self.snap(scalar(value).unwrap_or_default())
+        self.domain.value(value)
+    }
+
+    fn minimum(&self, accepted: f64) -> f64 {
+        if self.clear {
+            0.
+        } else {
+            accepted.min(self.domain.step())
+        }
+    }
+
+    pub(crate) fn user_value(&self, control: &ControlState, value: f64) -> f64 {
+        self.domain
+            .normalize_rating_value(value)
+            .max(self.minimum(self.value(control.accepted_value())))
     }
 
     pub(crate) fn numeric(&self, control: &ControlState) -> SemanticsNumeric {
+        let value = self.value(control.accepted_value());
         SemanticsNumeric {
-            value: self.value(control.accepted_value()),
-            min: 0.,
-            max: f64::from(self.count),
-            step: self.step(),
+            value,
+            min: self.minimum(value),
+            max: f64::from(self.domain.count),
+            step: self.domain.step(),
         }
-    }
-
-    pub(crate) fn hit(
-        &self,
-        tree: &UiTree,
-        control: &ControlState,
-        point: [f32; 2],
-    ) -> Option<f64> {
-        let rtl = is_rtl(tree, control.node());
-        for (index, part) in control
-            .parts()
-            .iter()
-            .take(usize::from(self.count))
-            .enumerate()
-        {
-            let Some(bounds) = tree.visual_bounds(part.node) else {
-                continue;
-            };
-            if point[0] < bounds.x
-                || point[0] >= bounds.x + bounds.width
-                || point[1] < bounds.y
-                || point[1] >= bounds.y + bounds.height
-            {
-                continue;
-            }
-            let leading = (point[0] < bounds.x + bounds.width * 0.5) != rtl;
-            return Some(index as f64 + if self.half && leading { 0.5 } else { 1. });
-        }
-        None
     }
 
     pub(crate) fn activate(&self, control: &ControlState, hit: Option<f64>) -> f64 {
-        let cursor = hit.unwrap_or_else(|| self.value(control.displayed_value()).max(self.step()));
+        let cursor = hit.unwrap_or_else(|| {
+            self.value(control.displayed_value())
+                .max(self.domain.step())
+        });
         if self.clear && cursor == self.value(control.accepted_value()) {
             0.
         } else {
@@ -163,7 +201,7 @@ impl Rating {
     pub(crate) fn key(&self, tree: &UiTree, control: &ControlState, key: KeyCode) -> Option<f64> {
         use NavDirection::{Down, Left, Right, Up};
         let value = self.value(control.displayed_value());
-        let min = if self.clear { 0. } else { self.step() };
+        let min = self.minimum(self.value(control.accepted_value()));
         Some(match key {
             KeyCode::Arrow(direction) => {
                 let increment = match direction {
@@ -172,13 +210,13 @@ impl Rating {
                     Right | Left => (direction == Right) != is_rtl(tree, control.node()),
                 };
                 if increment {
-                    value + self.step()
+                    value + self.domain.step()
                 } else {
-                    (value - self.step()).max(min.min(value))
+                    (value - self.domain.step()).max(min.min(value))
                 }
             }
             KeyCode::Home => min,
-            KeyCode::End => f64::from(self.count),
+            KeyCode::End => f64::from(self.domain.count),
             KeyCode::Delete | KeyCode::Backspace if self.clear => 0.,
             KeyCode::Space | KeyCode::Enter | KeyCode::NumpadEnter => self.activate(control, None),
             _ => return None,
@@ -210,16 +248,19 @@ impl Rating {
             .get((numeric.value / numeric.step) as usize)
             .cloned();
         let mut keys = ControlKeys::empty();
-        if control.writable() && tree.is_available(root) {
+        let writable = control.writable() && tree.is_available(root);
+        if writable {
             projection.semantics.actions = A::SET_VALUE | A::INCREMENT | A::DECREMENT;
             keys = ControlKeys::HORIZONTAL
                 | ControlKeys::VERTICAL
                 | ControlKeys::EDGES
                 | ControlKeys::SPACE
                 | ControlKeys::ENTER;
-            keys.set(ControlKeys::DELETE, self.clear);
+            keys.set(ControlKeys::DELETE | ControlKeys::BACKSPACE, self.clear);
         }
-        activation(tree, root, FocusMode::All, keys);
+        tree.set_control_focus_mode(root, Some(FocusMode::All));
+        tree.set_control_activation(root, writable);
+        tree.set_control_keys(root, keys);
         tree.set_strict_pointer_tap(root, true);
         projector.project(tree, control.spec, root, None, projection);
         for (index, item) in control.parts().iter().enumerate() {
@@ -275,16 +316,28 @@ mod tests {
 
     impl Scene {
         fn new(props: &str) -> Self {
+            Self::configured(&format!("hit: .force, {props}"), 2., "Note", false)
+        }
+
+        fn configured(props: &str, score: f64, label: &str, output: bool) -> Self {
             let mut store = DataStore::new();
-            let score = store.path("score");
-            assert!(store.set(score, 2.0.into()));
+            for (name, value) in [
+                ("score", score.into()),
+                ("half", true.into()),
+                ("limit", 5.0.into()),
+            ] {
+                let path = store.path(name);
+                assert!(store.set(path, value));
+            }
             let mut tree = UiTree::new();
             let mut base = BaseRuntime::default();
             let source = r#"@fret(1)
 extern score: Number
+extern half: Bool
+extern limit: Number
 export component Main() {
-    col(w: 300px, h: 100px) {
-        rating &rating(w: 200px, h: 40px, hit: .force, item_label: "Note", PROPS) {
+    scroll_view &viewport(axis: .y, w: 300px, h: 100px) {
+        rating &rating(w: 200px, h: 40px, item_label: "LABEL", PROPS) {
             row(w: 200px, h: 40px, hit: .none) {
                 row(size: 40px) as part item
                 row(size: 40px) as part item
@@ -293,9 +346,20 @@ export component Main() {
                 row(size: 40px) as part item
             }
         }
+        OUTPUT
+        button &next(w: 60px, h: 160px)
     }
 }"#
-            .replace("PROPS", props);
+            .replace("PROPS", props)
+            .replace("LABEL", label)
+            .replace(
+                "OUTPUT",
+                if output {
+                    r#"text &result(f"{&rating.value}")"#
+                } else {
+                    ""
+                },
+            );
             let mount = base
                 .mount(
                     &mut tree,
@@ -317,14 +381,54 @@ export component Main() {
                 id,
             }
         }
-        fn send(&mut self, event: InputEvent) {
+        fn send(&mut self, event: InputEvent) -> fret_core::InputResponse {
             self.base.dispatch(
                 &mut self.tree,
                 &mut self.store,
                 self.mount.root(),
                 event,
                 Default::default(),
+            )
+        }
+        fn set(&mut self, name: &str, value: UiValue) {
+            let path = self.store.path(name);
+            assert!(self.store.set(path, value));
+            self.flush();
+        }
+        fn flush(&mut self) {
+            self.base
+                .flush(&mut self.tree, &mut self.store, &mut self.mount)
+                .unwrap();
+        }
+        fn assert_score(&self, expected: f64) {
+            assert_eq!(self.value(), expected);
+            assert_eq!(
+                self.tree
+                    .semantic_node(self.node)
+                    .unwrap()
+                    .numeric
+                    .unwrap()
+                    .value,
+                expected
             );
+            let result = self.mount.named_node("result").unwrap();
+            assert_eq!(
+                self.tree
+                    .text_content(result)
+                    .unwrap()
+                    .as_str()
+                    .parse::<f64>()
+                    .unwrap(),
+                expected
+            );
+            for i in 1..=5 {
+                let state = self.tree.pseudo_state(self.item(i));
+                assert_eq!(state.contains(PseudoState::CHECKED), i as f64 <= expected);
+                assert_eq!(
+                    state.contains(PseudoState::INDETERMINATE),
+                    i as f64 == expected + 0.5
+                );
+            }
         }
         fn key(&mut self, key: KeyCode) {
             let stroke = KeyStroke::logical(key, Default::default());
@@ -361,6 +465,262 @@ export component Main() {
                 SeatId::PRIMARY,
                 request,
             );
+        }
+    }
+
+    #[test]
+    fn rating_output_tracks_raw_host_values_and_local_domain_changes() {
+        Scene::configured("default_value: 3.6", 2., "", true).assert_score(4.);
+        let mut ui = Scene::configured(
+            "value <=> score, count: limit, allow_half: half",
+            3.6,
+            "",
+            true,
+        );
+        ui.assert_score(3.5);
+        ui.set("half", false.into());
+        ui.assert_score(4.);
+        ui.set("limit", 3.0.into());
+        ui.assert_score(3.);
+        ui.set("half", true.into());
+        ui.set("limit", 5.0.into());
+        ui.assert_score(3.5);
+        ui.set("score", 1.3.into());
+        ui.assert_score(1.5);
+
+        let mut ui = Scene::configured("default_value: 3, allow_half: half", 2., "", true);
+        ui.semantic(A::SET_VALUE, Some(2.5));
+        ui.flush();
+        ui.assert_score(2.5);
+        ui.base.take_delta();
+        ui.set("half", false.into());
+        ui.assert_score(3.);
+        assert!(ui.base.take_delta().ports.iter().any(|delta| matches!(
+            delta,
+            crate::PortDelta::ValueChanged {
+                previous: UiValue::F64(2.5),
+                current: UiValue::F64(3.),
+                ..
+            }
+        )));
+        ui.set("half", true.into());
+        ui.assert_score(3.);
+    }
+
+    #[test]
+    fn rating_relative_actions_use_accepted_score_and_protect_positive_minimum() {
+        for (half, step) in [(true, 0.5), (false, 1.)] {
+            let mut ui = Scene::new(&format!("allow_half: {half}, default_value: 0"));
+            for (action, operand, expected) in [
+                (A::DECREMENT, None, 0.),
+                (A::SET_VALUE, Some(0.), 0.),
+                (A::INCREMENT, Some(5.), step),
+                (A::DECREMENT, Some(5.), step),
+                (A::DECREMENT, None, step),
+                (A::SET_VALUE, Some(0.), step),
+                (A::INCREMENT, Some(0.), 2. * step),
+                (A::DECREMENT, Some(5.), step),
+            ] {
+                ui.semantic(action, operand);
+                assert_eq!(ui.value(), expected);
+                let numeric = ui.tree.semantic_node(ui.node).unwrap().numeric.unwrap();
+                assert_eq!(numeric.min, expected.min(step));
+            }
+        }
+    }
+
+    #[test]
+    fn rating_rejects_malformed_receipts_without_retiring_the_pending_edit() {
+        let mut ui = Scene::new("value <=> score");
+        ui.click(150.);
+        let key = ui.base.state(ui.id).unwrap().edit_key().unwrap();
+        for value in [UiValue::List([4.0.into()].into()), UiValue::F64(f64::NAN)] {
+            for outcome in [
+                WriteOutcome::Accepted {
+                    canonical: value.clone(),
+                    revision: 2,
+                },
+                WriteOutcome::Conflict {
+                    current: value.clone(),
+                    revision: 2,
+                },
+            ] {
+                assert!(
+                    !ui.base
+                        .acknowledge_write(&mut ui.tree, &mut ui.store, key, outcome)
+                );
+                assert_eq!(ui.value(), 2.);
+                assert_eq!(ui.base.state(ui.id).unwrap().edit_key(), Some(key));
+            }
+        }
+        assert!(ui.base.acknowledge_write(
+            &mut ui.tree,
+            &mut ui.store,
+            key,
+            WriteOutcome::Accepted {
+                canonical: 4.0.into(),
+                revision: 2
+            }
+        ));
+        assert_eq!(ui.value(), 4.);
+        ui.click(60.);
+        let newer = ui.base.state(ui.id).unwrap().edit_key().unwrap();
+        assert_ne!(newer, key);
+        ui.pointer(PointerPhase::Move([0., 0.]), 180.);
+        assert!(!ui.base.acknowledge_write(
+            &mut ui.tree,
+            &mut ui.store,
+            key,
+            WriteOutcome::Rejected(WriteRejection {
+                code: "old".into(),
+                message: "Old".into()
+            })
+        ));
+        assert_eq!(ui.base.state(ui.id).unwrap().edit_key(), Some(newer));
+        assert!(
+            ui.tree
+                .pseudo_state(ui.item(5))
+                .contains(PseudoState::SELECTED)
+        );
+    }
+
+    #[test]
+    fn rating_hover_reconciles_after_scroll_tab_and_idle_layout() {
+        let mut ui = Scene::new("default_value: 1");
+        ui.pointer(PointerPhase::Move([0., 0.]), 150.);
+        assert!(
+            ui.tree
+                .pseudo_state(ui.item(4))
+                .contains(PseudoState::SELECTED)
+        );
+        assert!(ui.tree.set_focus_in(ui.mount.root(), ui.node));
+        ui.key(KeyCode::Tab);
+        assert_eq!(ui.tree.focused(), ui.mount.named_node("next"));
+        assert!(
+            !ui.tree
+                .pseudo_state(ui.item(4))
+                .contains(PseudoState::SELECTED)
+        );
+        let mut ui = Scene::new("default_value: 1");
+        let viewport = ui.mount.named_node("viewport").unwrap();
+        ui.pointer(PointerPhase::Move([1., 0.]), 151.);
+        assert!(
+            ui.tree
+                .pseudo_state(ui.item(4))
+                .contains(PseudoState::SELECTED)
+        );
+        assert!(ui.tree.set_scroll_offset(viewport, [0., 60.]));
+        ui.tree.reconcile_pointer_hover(ui.mount.root());
+        ui.base.sync_layout(&mut ui.tree);
+        assert!(
+            !ui.tree
+                .pseudo_state(ui.item(4))
+                .contains(PseudoState::SELECTED)
+        );
+        ui.tree.clear_dirty();
+        ui.base.sync_layout(&mut ui.tree);
+        assert!(ui.tree.dirty_nodes().is_empty());
+    }
+
+    #[test]
+    fn rating_hover_is_scoped_to_each_device_and_seat() {
+        use fret_core::InputDeviceId;
+        let mut ui = Scene::new("default_value: 1");
+        ui.tree.set_pointer_device_seat(InputDeviceId(2), SeatId(2));
+        let mut sample = |device, x: Option<f32>, expected| {
+            let event = x.map_or(
+                InputEvent::PointerLeave {
+                    id: PointerId::Mouse,
+                },
+                |x| PointerPhase::Move([0., 0.]).at(PointerId::Mouse, [x, 20.]),
+            );
+            ui.base.dispatch_for_pointer(
+                &mut ui.tree,
+                &mut ui.store,
+                ui.mount.root(),
+                event,
+                Default::default(),
+                (Some(InputDeviceId(device)), None),
+            );
+            for i in 1..=5 {
+                assert_eq!(
+                    ui.tree
+                        .pseudo_state(ui.item(i))
+                        .contains(PseudoState::SELECTED),
+                    i <= expected
+                );
+            }
+        };
+        sample(1, Some(60.), 2);
+        sample(2, Some(140.), 4);
+        sample(1, None, 4);
+        sample(1, Some(60.), 2);
+        sample(1, None, 4);
+        sample(2, None, 0);
+    }
+
+    #[test]
+    fn rating_pen_hover_and_tap_use_transformed_half_star_coordinates() {
+        use fret_core::input::{PenInput, PenPhase, PenSample};
+        for (props, x) in [
+            ("allow_half: true", 130.),
+            ("allow_half: true, rotate: 180deg", 70.),
+        ] {
+            let mut ui = Scene::new(props);
+            let pen = |phase| {
+                InputEvent::Pen(
+                    PenInput {
+                        id: 17,
+                        phase,
+                        sample: PenSample {
+                            point: [x, 20.],
+                            time_ns: 1,
+                            dynamics: Default::default(),
+                        },
+                        coalesced: Default::default(),
+                    }
+                    .into(),
+                )
+            };
+            ui.send(pen(PenPhase::Move([0., 0.])));
+            assert!(
+                ui.tree
+                    .pseudo_state(ui.item(4))
+                    .contains(PseudoState::SELECTED | PseudoState::INDETERMINATE)
+            );
+            ui.send(pen(PenPhase::Down(PointerButton::Primary)));
+            ui.send(pen(PenPhase::Up(PointerButton::Primary)));
+            assert_eq!(ui.value(), 3.5);
+        }
+    }
+
+    #[test]
+    fn rating_backspace_claim_precedes_bubbling_and_respects_engine_routing() {
+        use fret_core::{ActionId, EventKind, InputRoutePolicy, InputRoutingVerdict};
+        for engine in [false, true] {
+            let mut ui = Scene::new("default_value: 3, allow_clear: true");
+            assert!(ui.tree.set_focus_in(ui.mount.root(), ui.node));
+            let parent = ui.mount.named_node("viewport").unwrap();
+            ui.tree
+                .set_event_actions(parent, &[(EventKind::KeyDown, ActionId(1))]);
+            if engine {
+                ui.tree
+                    .set_active_stack_scope(parent, Some(InputRoutePolicy::EngineOnly));
+            }
+            let response = ui.send(InputEvent::KeyDown {
+                stroke: KeyStroke::logical(KeyCode::Backspace, Default::default()),
+                repeat: false,
+            });
+            assert_eq!(
+                response.verdict,
+                if engine {
+                    InputRoutingVerdict::PassToEngine
+                } else {
+                    InputRoutingVerdict::ControlDefault
+                }
+            );
+            assert!(ui.tree.pending_actions().is_empty());
+            assert_eq!(ui.value(), if engine { 3. } else { 0. });
         }
     }
 
@@ -523,8 +883,72 @@ export component Main() {
     }
 
     #[test]
+    fn rating_read_only_retains_focus_and_leaves_space_to_ancestor_scroll() {
+        use fret_core::InputRoutingVerdict;
+        // The default hit policy permits the viewport's click handler to bubble.
+        let mut ui = Scene::configured("read_only: true, default_value: 2", 2., "Note", false);
+        assert!(ui.tree.set_focus_in(ui.mount.root(), ui.node));
+        for event in [
+            InputEvent::KeyDown {
+                stroke: KeyStroke::logical(KeyCode::Enter, Default::default()),
+                repeat: false,
+            },
+            InputEvent::Confirm {
+                device: ActiveInputDevice::Gamepad,
+                seat: SeatId::PRIMARY,
+            },
+        ] {
+            let response = ui.send(event);
+            // Core routes focused keys to ControlDefault even when no owner consumes them.
+            assert_eq!(response.verdict, InputRoutingVerdict::ControlDefault);
+            assert!(!response.consumed);
+            assert_eq!(ui.tree.input_control_key(), None);
+            assert!(ui.tree.pending_actions().is_empty());
+        }
+        let viewport = ui.mount.named_node("viewport").unwrap();
+        ui.tree
+            .set_click_action(viewport, Some(fret_core::ActionId(7)));
+        ui.click(140.);
+        assert_eq!(ui.tree.input_activation(), Some(viewport));
+        ui.tree.set_click_action(viewport, None);
+        assert_eq!(ui.tree.focused(), Some(ui.node));
+        ui.key(KeyCode::Space);
+        let viewport = ui.mount.named_node("viewport").unwrap();
+        assert!(ui.tree.scroll_offset(viewport)[1] > 0.);
+        assert_eq!(ui.value(), 2.);
+        assert_eq!(ui.tree.focused(), Some(ui.node));
+    }
+
+    #[test]
+    fn rating_localized_bound_sync_allocates_nothing_after_warmup() {
+        let mut ui = Scene::configured(
+            "value <=> score, allow_half: true",
+            2.,
+            "当前评分 {value} / {count} 星",
+            false,
+        );
+        let mut delta = crate::BaseDelta::default();
+        let mut cycle = || {
+            ui.set("score", 3.5.into());
+            ui.set("score", 2.0.into());
+            ui.base.take_delta_into(&mut delta);
+            ui.tree.clear_dirty();
+        };
+        for _ in 0..5 {
+            cycle();
+        }
+        let measured = allocation_counter::measure(cycle);
+        assert_eq!(measured.bytes_total, 0, "{measured:?}");
+    }
+
+    #[test]
     fn warmed_hover_focus_and_key_updates_allocate_nothing() {
-        let mut ui = Scene::new("default_value: 2.0, allow_half: true");
+        let mut ui = Scene::configured(
+            "default_value: 2.0, allow_half: true",
+            2.,
+            "当前评分 {value} / {count} 星",
+            false,
+        );
         let mut delta = crate::BaseDelta::default();
         let mut cycle = || {
             ui.tree.clear_focus_for_seat(SeatId::PRIMARY);
@@ -534,6 +958,11 @@ export component Main() {
             ui.send(InputEvent::PointerLeave {
                 id: PointerId::Mouse,
             });
+            ui.click(130.);
+            assert_eq!(ui.value(), 3.5);
+            ui.semantic(A::SET_VALUE, Some(2.));
+            ui.semantic(A::INCREMENT, None);
+            ui.semantic(A::DECREMENT, None);
             ui.key(KeyCode::Arrow(NavDirection::Up));
             assert_eq!(ui.value(), 2.5);
             ui.key(KeyCode::Arrow(NavDirection::Down));

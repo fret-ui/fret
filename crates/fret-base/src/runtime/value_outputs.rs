@@ -14,6 +14,7 @@ use super::tree_view::{TreeViewPoolMounts, TreeViewPoolReload, TreeViewPoolReloa
 use super::{
     BaseRuntime, ControlId, ControlMount, DataStore, InstanceId, MountedBlueprint, UiValue,
 };
+use crate::controls::rating::RatingDomain;
 use crate::{CONTROL_SPECS, ValuePort, controls::Behavior, port::ReadPort};
 
 impl BaseRuntime {
@@ -91,9 +92,111 @@ impl BaseRuntime {
         }
     }
 
+    pub(super) fn stage_value_outputs(
+        &mut self,
+        tree: &UiTree,
+        store: &mut DataStore,
+        mount: &MountedBundle,
+        instance: InstanceId,
+        settlements: &[EditSettlement],
+    ) {
+        let mut pending = std::mem::take(&mut self.value_output_work);
+        let mut seen = std::mem::take(&mut self.value_output_seen);
+        let mut collect = |id| {
+            if seen.insert(id) {
+                pending.push(id);
+            }
+        };
+        for &id in self
+            .pending_value_outputs
+            .get(&instance)
+            .into_iter()
+            .flatten()
+        {
+            collect(id);
+        }
+        mount.visit_pending_control_bindings(
+            store,
+            |node, _| {
+                self.mount_control(instance, node)
+                    .is_some_and(|id| self.controls[id].has_value_output)
+            },
+            |node| {
+                if let Some(id) = self.mount_control(instance, node) {
+                    collect(id);
+                }
+            },
+        );
+        for settlement in settlements {
+            if let Some(id) = self.mount_control(instance, settlement.occupant.node) {
+                collect(id);
+            }
+        }
+        for id in pending.drain(..) {
+            seen.remove(&id);
+            let Some(control) = self.controls.get(id).filter(|control| {
+                control.mount_instance == Some(instance)
+                    && control.has_value_output
+                    && tree.occupant_id(control.root).is_some()
+            }) else {
+                continue;
+            };
+            let Some(port) = control.spec.value_port() else {
+                continue;
+            };
+            let value = if control.secret || control.port.is_secret(store) {
+                UiValue::Null
+            } else {
+                let applied = control.draft.as_ref().is_some_and(|draft| {
+                    settlements.iter().any(|receipt| {
+                        receipt.tx.0 == draft.key.tx
+                            && receipt.occupant == draft.control_occupant
+                            && matches!(receipt.outcome, SettlementOutcome::Applied { .. })
+                    })
+                });
+                let authored = match &control.port {
+                    ValuePort::Local(_) if control.local_edited => None,
+                    ValuePort::Local(_) => port
+                        .default_prop
+                        .and_then(|name| mount.projected_property(tree, store, control.root, name)),
+                    _ => mount.projected_property(tree, store, control.root, port.name),
+                };
+                if let Behavior::Rating(rating) = &control.behavior {
+                    let domain = RatingDomain::read(|name| {
+                        mount
+                            .projected_property(tree, store, control.root, name)
+                            .unwrap_or_default()
+                    });
+                    let value = authored
+                        .as_ref()
+                        .filter(|value| {
+                            applied || domain != rating.domain || **value != control.observed
+                        })
+                        .unwrap_or_else(|| control.accepted_value());
+                    let accepted = UiValue::F64(domain.value(value));
+                    mount.publish_controller_sample(
+                        store,
+                        control.root,
+                        port.name,
+                        &accepted,
+                        authored,
+                    );
+                    continue;
+                } else {
+                    authored
+                        .filter(|value| applied || *value != control.observed)
+                        .unwrap_or_else(|| control.accepted_value().clone())
+                }
+            };
+            mount.publish_controller_output(store, control.root, port.name, &value);
+        }
+        self.value_output_work = pending;
+        self.value_output_seen = seen;
+    }
+
     pub(super) fn stage_candidate_value(
         &self,
-        tree: &UiTree,
+        now: std::time::Duration,
         store: &mut DataStore,
         instance: InstanceId,
         candidate: &ControllerCandidate<'_>,
@@ -115,6 +218,9 @@ impl BaseRuntime {
             .previous()
             .and_then(|node| self.mount_control(instance, node))
             .and_then(|id| self.state(id));
+        let domain = (spec.kind == crate::ControlKind::Rating).then(|| {
+            RatingDomain::read(|name| candidate.property(store, name).unwrap_or_default())
+        });
         let value = if let Some(value) = candidate.property(store, port.name) {
             let read = candidate.read_binding(port.name);
             let write = candidate.write_binding(port.name);
@@ -125,6 +231,7 @@ impl BaseRuntime {
             previous
                 .filter(|control| {
                     control.observed == value
+                        && !matches!(&control.behavior, Behavior::Rating(rating) if Some(rating.domain) != domain)
                         && match &control.port {
                             ValuePort::Local(_) => false,
                             ValuePort::Controlled { read, .. }
@@ -157,9 +264,13 @@ impl BaseRuntime {
                         .rfind(|(name, _)| *name == key)
                         .map_or(UiValue::Null, |(_, value)| value.clone())
                 },
-                self.timed.now(tree),
+                now,
             );
             behavior.default_value()
+        };
+        let value = match domain {
+            Some(domain) => UiValue::F64(domain.value(&value)),
+            None => value,
         };
         edits.value(port.name, value);
     }
@@ -288,29 +399,13 @@ impl Drop for BasePublication<'_> {
 impl MountPublication for BasePublication<'_> {
     fn stage_bundle(
         &mut self,
-        _tree: &UiTree,
+        tree: &UiTree,
         store: &mut DataStore,
         mount: &MountedBundle,
-        _settlements: &[EditSettlement],
+        settlements: &[EditSettlement],
     ) {
-        if let Some(pending) = self
-            .controls
-            .pending_value_outputs
-            .get(&mount.root_instance())
-        {
-            for &id in pending {
-                if let Some(control) = self.controls.controls.get(id)
-                    && let Some(port) = control.spec.value_port()
-                {
-                    mount.publish_controller_output(
-                        store,
-                        control.root,
-                        port.name,
-                        control.accepted_value(),
-                    );
-                }
-            }
-        }
+        self.controls
+            .stage_value_outputs(tree, store, mount, mount.root_instance(), settlements);
     }
 
     fn pending_bundle(&self, _tree: &UiTree, store: &DataStore, mount: &MountedBundle) -> bool {
@@ -347,8 +442,13 @@ impl MountPublication for BasePublication<'_> {
             candidate.bundle_parts(),
             edits,
         );
-        self.controls
-            .stage_candidate_value(tree, store, instance, &candidate, edits);
+        self.controls.stage_candidate_value(
+            self.controls.timed.now(tree),
+            store,
+            instance,
+            &candidate,
+            edits,
+        );
     }
 
     fn commit_bundle(
@@ -440,79 +540,15 @@ impl MountPublication for BasePublication<'_> {
         mount: &MountedBlueprint,
         settlements: &[EditSettlement],
     ) {
-        let instance = mount.root_instance();
-        let controls = self.controls_for_mut(mount);
-        let mut pending = std::mem::take(&mut controls.value_output_work);
-        let mut seen = std::mem::take(&mut controls.value_output_seen);
-        let mut collect = |id| {
-            if seen.insert(id) {
-                pending.push(id);
-            }
-        };
-        for &id in controls
-            .pending_value_outputs
-            .get(&instance)
-            .into_iter()
-            .flatten()
-        {
-            collect(id);
+        if let Some(bundle) = mount.mounted_bundle() {
+            self.controls_for_mut(mount).stage_value_outputs(
+                tree,
+                store,
+                bundle,
+                mount.root_instance(),
+                settlements,
+            );
         }
-        mount.visit_pending_binding_nodes(
-            tree,
-            store,
-            |node, _| {
-                controls
-                    .mount_control(instance, node)
-                    .is_some_and(|id| controls.controls[id].has_value_output)
-            },
-            |node| {
-                if let Some(id) = controls.mount_control(instance, node) {
-                    collect(id);
-                }
-            },
-        );
-        for settlement in settlements {
-            if let Some(id) = controls.mount_control(instance, settlement.occupant.node) {
-                collect(id);
-            }
-        }
-        for id in pending.drain(..) {
-            seen.remove(&id);
-            let Some(control) = controls.controls.get(id).filter(|control| {
-                control.mount_instance == Some(instance)
-                    && control.has_value_output
-                    && tree.occupant_id(control.root).is_some()
-            }) else {
-                continue;
-            };
-            let Some(port) = control.spec.value_port() else {
-                continue;
-            };
-            let value = if control.secret || control.port.is_secret(store) {
-                UiValue::Null
-            } else {
-                let applied = control.draft.as_ref().is_some_and(|draft| {
-                    settlements.iter().any(|receipt| {
-                        receipt.tx.0 == draft.key.tx
-                            && receipt.occupant == draft.control_occupant
-                            && matches!(receipt.outcome, SettlementOutcome::Applied { .. })
-                    })
-                });
-                let authored = match &control.port {
-                    ValuePort::Local(_) if control.local_edited => None,
-                    ValuePort::Local(_) => port.default_prop.and_then(|name| {
-                        mount.project_controller_property(tree, store, control.root, name)
-                    }),
-                    _ => mount.project_controller_property(tree, store, control.root, port.name),
-                };
-                authored
-                    .filter(|value| applied || *value != control.observed)
-                    .unwrap_or_else(|| control.accepted_value().clone())
-            };
-            mount.publish_controller_output(store, control.root, port.name, &value);
-        }
-        controls.value_output_work = pending;
-        controls.value_output_seen = seen;
     }
 
     fn prepare(
@@ -536,7 +572,13 @@ impl MountPublication for BasePublication<'_> {
             candidate.owned_parts(tree, mount),
             edits,
         );
-        controls.stage_candidate_value(tree, store, mount.root_instance(), &candidate, edits);
+        controls.stage_candidate_value(
+            controls.timed.now(tree),
+            store,
+            mount.root_instance(),
+            &candidate,
+            edits,
+        );
     }
 
     fn has_resident_mounts(&self, mount: &MountedBlueprint, _reloading: bool) -> bool {

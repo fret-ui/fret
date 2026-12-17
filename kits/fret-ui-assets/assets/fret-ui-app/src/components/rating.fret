@@ -36,10 +36,9 @@ skin RatingSkin {
 }
 
 skin RatingItemSkin {
-    color: $AppTokens.text.muted
-    when .checked || .indeterminate { color: $AppTokens.status.warning_ink }
+    color: $AppTokens.status.warning_ink
     when .selected { color: $AppTokens.accent.selection }
-    when .readonly { color: $AppTokens.text.secondary }
+    when .readonly { color: $AppTokens.text.primary }
     when .disabled { color: $AppTokens.text.disabled }
 }
 
@@ -71,10 +70,16 @@ export component Rating(
     ) {
         for index in rating_indices key index {
             if index == 1 || index <= count {
-                stack &star(size: extent, skin: RatingItemSkin, hit: .none, a11y: .decorative)
+                stack &star(size: extent, hit: .none, a11y: .decorative)
                     as export part item: Skin<Paint, Typography> {
-                    text("☆", anchor: .center, selectable: false, a11y: .decorative)
-                        @visual_from(&star, .checked) {
+                    text(
+                        "☆",
+                        anchor: .center,
+                        color: $AppTokens.text.muted,
+                        selectable: false,
+                        a11y: .decorative,
+                    ) @visual_from(&star, .checked, .disabled) {
+                        when .disabled { color: $AppTokens.text.disabled }
                         when .checked { visible: false }
                     }
                     frame(
@@ -89,12 +94,13 @@ export component Rating(
                         when .indeterminate { w: extent / 2 }
                         text(
                             "★",
+                            skin: RatingItemSkin,
                             w: extent,
                             self_align_y: .center,
                             text_align: .center,
                             selectable: false,
                             a11y: .decorative,
-                        )
+                        ) @visual_from(&star, .selected, .readonly, .disabled)
                     }
                 }
             }

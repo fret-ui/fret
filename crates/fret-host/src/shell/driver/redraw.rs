@@ -1936,6 +1936,7 @@ impl<A: HostApp> Driver<A> {
             return Ok(());
         };
         window.dock_mapping = Some(mapping);
+        self.validate_presented_splitter();
         self.commit_dock_focus(event_loop)?;
         let Some(window) = live_window(&mut self.session.windows, id) else {
             return Ok(());
