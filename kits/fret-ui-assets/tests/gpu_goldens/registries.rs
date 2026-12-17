@@ -39,10 +39,11 @@ fn compare_goldens(kind: &'static str, size: [u32; 2], cases: &[(&str, &str, boo
                 &path(&format!("../fret-test/tests/goldens/{kind}-{case}.png")),
                 GoldenTolerance {
                     // Allows ±3 UNORM8 LSB variance between Apple Metal and Vulkan linear-to-sRGB
-                    // ROP rounding, plus up to 64 AA toe pixels (0.006% of 1.05M px) on dark-on-light
-                    // high-contrast glyphs where the 12.92x linear-to-sRGB slope amplifies ±1 LSB to 4..6.
+                    // ROP rounding, plus up to 96 AA toe pixels (0.009% of 1.05M px) on dark-on-light
+                    // high-contrast glyphs (including solid-pill active Workspace/Overview controls)
+                    // where the 12.92x linear-to-sRGB slope amplifies ±1 LSB to 4..6 (0 pixels > 6).
                     max_channel_delta: 3,
-                    max_differing_pixels: 64,
+                    max_differing_pixels: 96,
                 },
             )
             .unwrap();
