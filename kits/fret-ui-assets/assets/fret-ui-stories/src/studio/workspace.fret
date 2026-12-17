@@ -308,6 +308,7 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
                     PreviewInspector(
                         inventory: preview_inventory,
                         windowed: preview_matches != null,
+                        empty: preview_matches != null ? len(preview_matches ?? []) == 0 : null,
                         open <=> preview_open,
                         query <=> preview_query,
                     ) {
