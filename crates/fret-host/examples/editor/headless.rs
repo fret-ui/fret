@@ -4415,13 +4415,6 @@ mod tests {
         open_palette(&mut editor, &mut scene)?;
         editor.frame(SCENE, &mut scene, SIZE, Duration::from_millis(150))?;
         editor.dispatch(SCENE, &mut scene, InputEvent::TextCommit("o".into()))?;
-        key(
-            &mut editor,
-            SCENE,
-            &mut scene,
-            KeyCode::Arrow(NavDirection::Down),
-            Default::default(),
-        )?;
         let control = scene
             .controls
             .control(palette::control(&scene).unwrap().node())
@@ -4433,7 +4426,38 @@ mod tests {
                 .highlighted_row_key()
                 .cloned()
         };
-        let cursor = active(&scene).ok_or("Palette has no active command")?;
+        let row_label = |ui: &HostedSurface, key: &fret_base::RowKey| {
+            let fret_base::RowKey::Uint(id) = key else {
+                return None;
+            };
+            ui.store
+                .get(ui.store.find_path("editor.palette_rows").unwrap())
+                .unwrap()
+                .as_list()
+                .unwrap()
+                .iter()
+                .filter_map(|item| item.as_object())
+                .find(|row| row["id"].as_u64() == Some(*id))
+                .and_then(|row| row["label"].as_str())
+                .map(str::to_owned)
+        };
+        let mut cursor = None;
+        for _ in 0..4 {
+            key(
+                &mut editor,
+                SCENE,
+                &mut scene,
+                KeyCode::Arrow(NavDirection::Down),
+                Default::default(),
+            )?;
+            let candidate = active(&scene).ok_or("Palette has no active command")?;
+            let label = row_label(&scene, &candidate);
+            if !matches!(label.as_deref(), Some("Undo" | "Redo")) {
+                cursor = Some(candidate);
+                break;
+            }
+        }
+        let cursor = cursor.ok_or("Palette has no non-history command for query 'o'")?;
         let disabled = |ui: &HostedSurface, label: &str| {
             ui.store
                 .get(ui.store.find_path("editor.palette_rows").unwrap())
