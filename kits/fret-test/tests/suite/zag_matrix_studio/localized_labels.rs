@@ -176,7 +176,7 @@ fn localized_labels_matrix_preserves_english_and_publishes_host_overrides() {
             ],
         ),
         (
-            "studio::AssetPickerPopover(open <=> opened,items:[], PROPS)",
+            "studio::AssetPickerPopover(open <=> opened,items:[],empty:false, PROPS)",
             r#"matches_label:"匹配资源""#,
             "Matching assets",
             "匹配资源",
@@ -247,7 +247,7 @@ fn localized_labels_matrix_preserves_english_and_publishes_host_overrides() {
                 part("canvas", Pane),
                 role(RadioGroup),
                 part("handle", Splitter),
-                role(GenericContainer),
+                part("range_bar", Button),
             ],
         ),
         (

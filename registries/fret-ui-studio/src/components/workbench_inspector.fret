@@ -9,13 +9,16 @@ import { studio_popup_enter, studio_popup_exit } from "./asset_picker_popover.fr
 
 import { ToggleButton } from "./toggle_button.fret"
 
-import { StudioSelectionSkin } from "./icon_button.fret"
+import { IconButton, StudioSelectionSkin } from "./icon_button.fret"
 
-import { InspectorSection } from "./inspector_section.fret"
+import {
+    ColorChannel,
+    ColorPickerView,
+    ColorPlaneMode,
+    ColorReadout,
+} from "./color_picker_popover.fret"
 
-import { ColorPickerView } from "./color_picker_popover.fret"
-
-import { PropertyRow, studio_aligned_labels } from "./property_row.fret"
+import { AssetReferenceField, PropertyRow, studio_aligned_labels } from "./property_row.fret"
 
 import { ScrubAxis, ScrubField, StudioInputSkin } from "./scrub_number.fret"
 
@@ -50,6 +53,7 @@ export enum InspectorFieldKind {
     List,
     Map,
     Record,
+    Optional,
 }
 
 export struct InspectorNumeric {
@@ -141,6 +145,89 @@ export struct InspectorEditRequest {
 export struct InspectorColorEdit {
     path: String
     value: Color
+}
+
+skin InspectorSectionHeaderSkin {
+    h: clamp($StudioDensityTokens.density.section, .fit, 60dp)
+    gap: $StudioTokens.space.sm
+    bg: $StudioTokens.surface.section
+    color: $StudioTokens.text.primary
+    border: { width: 1px, color: $StudioTokens.surface.section }
+    @transition(prop: .bg, duration: 90ms, curve: .ease_out)
+    when .hover && !.disabled { bg: $StudioTokens.surface.hover }
+    when .pressed && !.disabled {
+        bg: $StudioTokens.surface.pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+    when .focus_visible { outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus } }
+}
+
+component InspectorSectionTrigger(label: String, expanded: Bool, disabled: Bool) wraps headless::Button {
+    event toggle()
+
+    row &trigger(
+        w: 1fr,
+        align_y: .center,
+        pad_start: $StudioTokens.space.sm,
+        skin: InspectorSectionHeaderSkin,
+        aria_expanded: expanded,
+        disabled: disabled,
+        a11y_label: label,
+    ) as export part trigger: Skin<Layout, Paint> {
+        on press => emit self::toggle()
+        icon(
+            expanded ? $Icons.chevron_down : $Icons.chevron_right,
+            size: 14dp,
+            mirror_rtl: !expanded,
+            a11y: .decorative,
+        )
+        text(
+            label,
+            w: 1fr,
+            truncate: true,
+            font_weight: 600,
+            color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+            selectable: false,
+        )
+    }
+}
+
+// Plain group container avoids headless::Collapsible propagating READ_ONLY onto child editors
+// when `expanded` is driven by a read-only `InspectorGroup.expanded` projection.
+component SyncedInspectorSection(label: String, expanded: Bool, disabled: Bool) {
+    event toggle(expanded: Bool)
+
+    col &section(
+        w: 1fr,
+        bg: $StudioTokens.surface.panel,
+        color: $StudioTokens.text.primary,
+        text_style: $StudioTokens.font.body,
+        a11y_role: .group,
+    ) as export part section: Skin<Paint> {
+        row(
+            w: 1fr,
+            align_y: .center,
+            pad_end: $StudioTokens.space.sm,
+            bg: $StudioTokens.surface.section,
+        ) {
+            when !expanded {
+                border_bottom_width: 1px
+                border_color: $StudioTokens.border.default
+            }
+            InspectorSectionTrigger(label: label, expanded: expanded, disabled: disabled)
+                as export part trigger = trigger: Skin<Layout, Paint> {
+                on toggle => emit self::toggle(!expanded)
+            }
+        }
+        col(
+            w: 1fr,
+            gap: $StudioTokens.space.xs,
+            display: expanded ? .auto : .none,
+            a11y_role: .group,
+        ) as export part content: Skin<Layout, Paint> {
+            slot
+        }
+    }
 }
 
 component InspectorCheckbox(label: String, value: Bool?, disabled: Bool, reason: String) wraps headless::Checkbox {
@@ -272,16 +359,18 @@ component InspectorTextField(
     label: String,
     reason: String,
     read_only: Bool,
+    disabled: Bool,
     mixed: Bool,
 ) wraps headless::Field {
     event change(value: String)
 
-    col(w: 1fr, value: value, readonly: read_only) {
+    col(w: 1fr, value: value, readonly: read_only, disabled: disabled) {
         on change(next) => emit self::change(next)
         text_input(
             w: 1fr,
             skin: StudioInputSkin,
             readonly: read_only,
+            disabled: disabled,
             a11y_label: label,
             a11y_description: reason,
             placeholder: mixed ? "Mixed" : "",
@@ -289,13 +378,33 @@ component InspectorTextField(
     }
 }
 
-component InspectorFieldEditor(field: InspectorField) {
+component InspectorFieldEditor(field: InspectorField, disabled: Bool = false) {
     event edit(request: InspectorEditRequest)
     event color_preview(request: InspectorColorEdit)
     event color_edit(request: InspectorColorEdit)
+    event color_cancel(field: RowKey)
+    event color_choose(field: RowKey, color: Color)
+    event color_open(row: RowKey?)
+    event color_dismiss(field: RowKey)
+    event color_save_swatch(field: RowKey)
+    event color_eyedropper(field: RowKey)
+    event color_cancel_eyedropper(field: RowKey)
+    event color_channel_change(field: RowKey, channel: ColorChannel, value: Number)
+    event color_hex_change(field: RowKey, hex: String)
+    event color_plane_mode_change(field: RowKey, mode: ColorPlaneMode)
+    event color_readout_change(field: RowKey, mode: ColorReadout)
+    event asset_choose(field: RowKey, path: String?)
+    event asset_clear(field: RowKey, path: String?)
+    event collection_add(path: String)
+    event collection_remove(path: String, index: Int)
+    event collection_move(path: String, from: Int, to: Int)
+    event collection_set_present(path: String, present: Bool)
 
     let read_only = field.status.read_only || field.status.driven
+    let locked = disabled || read_only
     let reason = field.status.reason ?? ""
+    let is_integer = field.numeric.kind == .Int || field.kind == .Int
+    let target_path = field.path ?? field.address
 
     col(w: 1fr, gap: $StudioTokens.space.xs) {
         let uint_text = field.uint_value == null ? "" : f"{field.uint_value ?? 0u64}"
@@ -311,6 +420,7 @@ component InspectorFieldEditor(field: InspectorField) {
                         label: "↔",
                         accessible_name: field.label,
                         reason: field.status.mixed ? "Mixed" : reason,
+                        disabled: disabled,
                         read_only: read_only,
                         placeholder: field.status.mixed ? "Mixed" : "—",
                         min: field.numeric.min,
@@ -319,7 +429,8 @@ component InspectorFieldEditor(field: InspectorField) {
                         soft_max: field.status.mixed ? field.numeric.mixed_max : field.numeric.soft_max,
                         step: field.numeric.step,
                         wheel_adjust: true,
-                        precision: field.numeric.precision,
+                        integer: is_integer,
+                        precision: is_integer ? 0 : field.numeric.precision,
                         drag_speed: field.numeric.speed,
                         unit: field.numeric.unit,
                     },
@@ -331,7 +442,7 @@ component InspectorFieldEditor(field: InspectorField) {
                 InspectorCheckbox(
                     label: field.label,
                     value: value,
-                    disabled: read_only,
+                    disabled: locked,
                     reason: reason,
                 ) {
                     on change(value) => emit self::edit({ field: field.id, value: .Boolean(value) })
@@ -343,6 +454,7 @@ component InspectorFieldEditor(field: InspectorField) {
                     label: field.label,
                     reason: reason,
                     read_only: read_only,
+                    disabled: disabled,
                     mixed: field.status.mixed,
                 ) {
                     on change(value) => emit self::edit({ field: field.id, value: .Text(value) })
@@ -353,7 +465,7 @@ component InspectorFieldEditor(field: InspectorField) {
                     label: field.label,
                     value: value,
                     choices: field.choices,
-                    disabled: read_only,
+                    disabled: locked,
                     reason: reason,
                 ) {
                     on change(value) => emit self::edit({ field: field.id, value: .Choice(value) })
@@ -364,20 +476,25 @@ component InspectorFieldEditor(field: InspectorField) {
                     linear: color,
                     plane_color: color ?? $StudioTokens.picker.hue_red,
                 }
+                let preview_path = field.path ?? (
+                    field.address != "" ? field.address : f"{field.id}"
+                )
                 WorkbenchColorPicker(
                     label: field.label,
                     color: color,
                     confirmed_view: field.picker_view ?? default_picker_view,
                     read_only: read_only,
+                    disabled: disabled,
                     mixed: field.status.mixed,
+                    has_alpha: field.kind != .Rgb,
                     row: field.id,
                     reason: reason,
                 ) {
-                    on preview(value) => {
-                        if let path = field.path {
-                            emit self::color_preview({ path: path, value: value })
-                        }
-                    }
+                    on open(row) => emit self::color_open(row)
+                    on dismiss => emit self::color_dismiss(field.id)
+                    on preview(value) => emit self::color_preview(
+                        { path: preview_path, value: value },
+                    )
                     on commit(value) => {
                         if let path = field.path {
                             emit self::color_edit({ path: path, value: value })
@@ -385,31 +502,143 @@ component InspectorFieldEditor(field: InspectorField) {
                             emit self::edit({ field: field.id, value: .Color(value) })
                         }
                     }
+                    on cancel => emit self::color_cancel(field.id)
+                    on choose(value) => {
+                        emit self::color_choose(field.id, value)
+                        if let path = field.path {
+                            emit self::color_edit({ path: path, value: value })
+                        } else {
+                            emit self::edit({ field: field.id, value: .Color(value) })
+                        }
+                    }
+                    on save_swatch => emit self::color_save_swatch(field.id)
+                    on eyedropper => emit self::color_eyedropper(field.id)
+                    on cancel_eyedropper => emit self::color_cancel_eyedropper(field.id)
+                    on channel_change(channel, value) => emit self::color_channel_change(
+                        field.id,
+                        channel,
+                        value,
+                    )
+                    on hex_change(hex) => emit self::color_hex_change(field.id, hex)
+                    on plane_mode_change(mode) => emit self::color_plane_mode_change(field.id, mode)
+                    on readout_change(mode) => emit self::color_readout_change(field.id, mode)
                 }
             }
             .Asset(reference) => {
                 slot asset(field: field, reference: reference) {
-                    text(
-                        reference == "" ? "No asset" : reference,
-                        w: 1fr,
-                        truncate: true,
-                        color: $StudioTokens.text.primary,
-                        selectable: true,
-                    )
+                    row(w: 1fr, align_y: .center, gap: $StudioTokens.space.xs) {
+                        AssetReferenceField(
+                            label: field.label,
+                            reference: reference,
+                            disabled: locked,
+                            reason: reason,
+                        ) {
+                            on activate => emit self::asset_choose(field.id, field.path)
+                        }
+                        if reference != "" && !locked {
+                            IconButton(label: f"Clear {field.label}", icon: $Icons.close) {
+                                on activate => emit self::asset_clear(field.id, field.path)
+                            }
+                        }
+                    }
                 }
             }
             .Collection => {
-                let collection_label = match field.kind {
-                    .List => "list",
-                    .Map => "map",
-                    _ => "record",
+                slot collection(field: field) {
+                    let collection_caption = match field.kind {
+                        .List => f"list ({field.count})",
+                        .Map => f"map ({field.count})",
+                        .Optional => field.count > 0 ? "some" : "none",
+                        _ => f"record ({field.count})",
+                    }
+                    row(w: 1fr, align_y: .center, gap: $StudioTokens.space.xs) {
+                        text(
+                            collection_caption,
+                            w: 1fr,
+                            color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+                            selectable: false,
+                        )
+                        if !locked {
+                            match field.kind {
+                                .Optional => {
+                                    if field.count == 0 {
+                                        IconButton(label: f"Set {field.label}", icon: $Icons.plus) {
+                                            on activate => emit self::collection_set_present(
+                                                target_path,
+                                                true,
+                                            )
+                                        }
+                                    } else {
+                                        IconButton(
+                                            label: f"Clear {field.label}",
+                                            icon: $Icons.minus,
+                                        ) {
+                                            on activate => emit self::collection_set_present(
+                                                target_path,
+                                                false,
+                                            )
+                                        }
+                                    }
+                                }
+                                .List => {
+                                    IconButton(label: f"Add to {field.label}", icon: $Icons.plus) {
+                                        on activate => emit self::collection_add(target_path)
+                                    }
+                                    if field.count > 0 {
+                                        IconButton(
+                                            label: f"Remove from {field.label}",
+                                            icon: $Icons.minus,
+                                        ) {
+                                            on activate => emit self::collection_remove(
+                                                target_path,
+                                                field.count - 1,
+                                            )
+                                        }
+                                    }
+                                    if field.count > 1 {
+                                        IconButton(
+                                            label: f"Move item up in {field.label}",
+                                            icon: $Icons.chevron_up,
+                                        ) {
+                                            on activate => emit self::collection_move(
+                                                target_path,
+                                                field.count - 1,
+                                                field.count - 2,
+                                            )
+                                        }
+                                        IconButton(
+                                            label: f"Move item down in {field.label}",
+                                            icon: $Icons.chevron_down,
+                                        ) {
+                                            on activate => emit self::collection_move(
+                                                target_path,
+                                                0,
+                                                1,
+                                            )
+                                        }
+                                    }
+                                }
+                                .Map => {
+                                    IconButton(label: f"Add to {field.label}", icon: $Icons.plus) {
+                                        on activate => emit self::collection_add(target_path)
+                                    }
+                                    if field.count > 0 {
+                                        IconButton(
+                                            label: f"Remove from {field.label}",
+                                            icon: $Icons.minus,
+                                        ) {
+                                            on activate => emit self::collection_remove(
+                                                target_path,
+                                                field.count - 1,
+                                            )
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                 }
-                text(
-                    f"{collection_label} ({field.count})",
-                    w: 1fr,
-                    color: $StudioTokens.text.primary,
-                    selectable: false,
-                )
             }
             .Unavailable => {
                 if len(field.channels) == 0 {
@@ -426,6 +655,7 @@ component InspectorFieldEditor(field: InspectorField) {
                         numeric: field.numeric,
                         group: field.address,
                         read_only: read_only,
+                        disabled: disabled,
                     ) {
                         on change(value) => emit self::edit(
                             { field: field.id, channel: channel.id, value: .Number(value) },
@@ -443,8 +673,11 @@ component InspectorChannelField(
     numeric: InspectorNumeric,
     group: String,
     read_only: Bool,
+    disabled: Bool = false,
 ) {
     event change(value: Number?)
+
+    let is_integer = numeric.kind == .Int
 
     ScrubField(
         value: channel.value,
@@ -461,9 +694,11 @@ component InspectorChannelField(
             soft_max: channel.mixed ? channel.mixed_max : numeric.soft_max,
             wheel_adjust: true,
             step: numeric.step,
-            precision: numeric.precision,
+            integer: is_integer,
+            precision: is_integer ? 0 : numeric.precision,
             drag_speed: numeric.speed,
             unit: numeric.unit,
+            disabled: disabled,
             read_only: read_only || channel.read_only,
             scrub_group: group == "" ? field_label : group,
             compact: true,
@@ -480,17 +715,38 @@ export component WorkbenchInspector(
     model: InspectorModel = {},
     inout query: String = "",
     pinned: Bool = false,
+    disabled: Bool = false,
+    can_copy: Bool = false,
     feedback: String = "",
     label_ratio: Ratio = 0.34,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event filter(query: String)
     event pin()
+    event toggle_section(id: RowKey, expanded: Bool)
     event edit(request: InspectorEditRequest)
     event color_preview(request: InspectorColorEdit)
     event color_edit(request: InspectorColorEdit)
+    event color_cancel(field: RowKey)
+    event color_choose(field: RowKey, color: Color)
+    event color_open(row: RowKey?)
+    event color_dismiss(field: RowKey)
+    event color_save_swatch(field: RowKey)
+    event color_eyedropper(field: RowKey)
+    event color_cancel_eyedropper(field: RowKey)
+    event color_channel_change(field: RowKey, channel: ColorChannel, value: Number)
+    event color_hex_change(field: RowKey, hex: String)
+    event color_plane_mode_change(field: RowKey, mode: ColorPlaneMode)
+    event color_readout_change(field: RowKey, mode: ColorReadout)
+    event asset_choose(field: RowKey, path: String?)
+    event asset_clear(field: RowKey, path: String?)
+    event collection_add(path: String)
+    event collection_remove(path: String, index: Int)
+    event collection_move(path: String, from: Int, to: Int)
+    event collection_set_present(path: String, present: Bool)
     event revert_override(path: String)
     event keyframe(address: String)
+    event copy(field: RowKey, path: String?)
 
     col(
         w: 1fr,
@@ -507,6 +763,7 @@ export component WorkbenchInspector(
                 w: 1fr,
                 value <=>? query using .change,
                 skin: StudioInputSkin,
+                disabled: disabled,
                 a11y_label: filter_label,
                 placeholder: f"{filter_label}…",
             ) as export part filter: Skin<Paint, Typography> {
@@ -517,7 +774,7 @@ export component WorkbenchInspector(
                 label: pinned ? "Follow selection" : "Pin inspector",
                 icon: $Icons.pin,
                 checked: pinned,
-                disabled: !pinned && len(model.targets) == 0,
+                disabled: disabled || (!pinned && len(model.targets) == 0),
             ) {
                 on change => emit self::pin()
             }
@@ -547,7 +804,12 @@ export component WorkbenchInspector(
                     )
                 }
                 for group in model.groups key group.id {
-                    InspectorSection(label: group.label, default_expanded: group.expanded) {
+                    SyncedInspectorSection(
+                        label: group.label,
+                        expanded: group.expanded,
+                        disabled: disabled,
+                    ) {
+                        on toggle(expanded) => emit self::toggle_section(group.id, expanded)
                         fill {
                             for field in group.fields key field.id {
                                 PropertyRow(
@@ -558,11 +820,14 @@ export component WorkbenchInspector(
                                     mixed: field.status.mixed,
                                     can_reset: field.path != null,
                                     can_keyframe: field.status.can_keyframe || field.status.keyframed,
+                                    can_copy: can_copy,
                                     read_only: field.status.read_only || field.status.driven,
+                                    disabled: disabled,
                                     reason: field.status.reason ?? "",
                                     keyframe_state: field.status.driven ? .Driven : field.status.keyframed ? .Keyed : .None,
                                 ) {
                                     on keyframe => emit self::keyframe(field.address)
+                                    on copy => emit self::copy(field.id, field.path)
                                     on reset => {
                                         if let path = field.path {
                                             emit self::revert_override(path)
@@ -570,23 +835,19 @@ export component WorkbenchInspector(
                                     }
                                     fill control {
                                         slot editor(field: field) {
-                                            InspectorFieldEditor(field: field) {
+                                            InspectorFieldEditor(field: field, disabled: disabled) {
                                                 fill asset(
                                                     field: asset_field,
                                                     reference: reference,
+                                                    relay: true,
                                                 ) {
                                                     slot asset(
                                                         field: asset_field,
                                                         reference: reference,
-                                                    ) {
-                                                        text(
-                                                            reference == "" ? "No asset" : reference,
-                                                            w: 1fr,
-                                                            truncate: true,
-                                                            color: $StudioTokens.text.primary,
-                                                            selectable: true,
-                                                        )
-                                                    }
+                                                    )
+                                                }
+                                                fill collection(field: coll_field, relay: true) {
+                                                    slot collection(field: coll_field)
                                                 }
                                                 on edit(request) => emit self::edit(request)
                                                 on color_preview(request) => emit self::color_preview(
@@ -594,6 +855,63 @@ export component WorkbenchInspector(
                                                 )
                                                 on color_edit(request) => emit self::color_edit(
                                                     request,
+                                                )
+                                                on color_cancel(id) => emit self::color_cancel(id)
+                                                on color_choose(id, color) => emit self::color_choose(
+                                                    id,
+                                                    color,
+                                                )
+                                                on color_open(row) => emit self::color_open(row)
+                                                on color_dismiss(id) => emit self::color_dismiss(id)
+                                                on color_save_swatch(id) => emit self::color_save_swatch(
+                                                    id,
+                                                )
+                                                on color_eyedropper(id) => emit self::color_eyedropper(
+                                                    id,
+                                                )
+                                                on color_cancel_eyedropper(id) => emit self::color_cancel_eyedropper(
+                                                    id,
+                                                )
+                                                on color_channel_change(id, channel, value) => emit self::color_channel_change(
+                                                    id,
+                                                    channel,
+                                                    value,
+                                                )
+                                                on color_hex_change(id, hex) => emit self::color_hex_change(
+                                                    id,
+                                                    hex,
+                                                )
+                                                on color_plane_mode_change(id, mode) => emit self::color_plane_mode_change(
+                                                    id,
+                                                    mode,
+                                                )
+                                                on color_readout_change(id, mode) => emit self::color_readout_change(
+                                                    id,
+                                                    mode,
+                                                )
+                                                on asset_choose(id, path) => emit self::asset_choose(
+                                                    id,
+                                                    path,
+                                                )
+                                                on asset_clear(id, path) => emit self::asset_clear(
+                                                    id,
+                                                    path,
+                                                )
+                                                on collection_add(path) => emit self::collection_add(
+                                                    path,
+                                                )
+                                                on collection_remove(path, index) => emit self::collection_remove(
+                                                    path,
+                                                    index,
+                                                )
+                                                on collection_move(path, from, to) => emit self::collection_move(
+                                                    path,
+                                                    from,
+                                                    to,
+                                                )
+                                                on collection_set_present(path, present) => emit self::collection_set_present(
+                                                    path,
+                                                    present,
                                                 )
                                             }
                                         }
@@ -625,17 +943,38 @@ export component PropertyInspector(
     model: InspectorModel = {},
     inout query: String = "",
     pinned: Bool = false,
+    disabled: Bool = false,
+    can_copy: Bool = false,
     feedback: String = "",
     label_ratio: Ratio = 0.34,
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event filter(query: String)
     event pin()
+    event toggle_section(id: RowKey, expanded: Bool)
     event edit(request: InspectorEditRequest)
     event color_preview(request: InspectorColorEdit)
     event color_edit(request: InspectorColorEdit)
+    event color_cancel(field: RowKey)
+    event color_choose(field: RowKey, color: Color)
+    event color_open(row: RowKey?)
+    event color_dismiss(field: RowKey)
+    event color_save_swatch(field: RowKey)
+    event color_eyedropper(field: RowKey)
+    event color_cancel_eyedropper(field: RowKey)
+    event color_channel_change(field: RowKey, channel: ColorChannel, value: Number)
+    event color_hex_change(field: RowKey, hex: String)
+    event color_plane_mode_change(field: RowKey, mode: ColorPlaneMode)
+    event color_readout_change(field: RowKey, mode: ColorReadout)
+    event asset_choose(field: RowKey, path: String?)
+    event asset_clear(field: RowKey, path: String?)
+    event collection_add(path: String)
+    event collection_remove(path: String, index: Int)
+    event collection_move(path: String, from: Int, to: Int)
+    event collection_set_present(path: String, present: Bool)
     event revert_override(path: String)
     event keyframe(address: String)
+    event copy(field: RowKey, path: String?)
 
     WorkbenchInspector(
         inspector_label: inspector_label,
@@ -643,22 +982,53 @@ export component PropertyInspector(
         model: model,
         query <=>? query,
         pinned: pinned,
+        disabled: disabled,
+        can_copy: can_copy,
         feedback: feedback,
         label_ratio: label_ratio,
         ...root,
-    ) as export part sections = sections: Skin<Paint> {
+    ) as export part inspector = inspector: Skin<Paint> {
+        export part filter = filter: Skin<Paint, Typography>
+        export part sections = sections: Skin<Paint>
+        export part feedback = feedback: Skin<Paint, Typography>
         fill editor(field: field, relay: true) {
             slot editor(field: field)
         }
         fill asset(field: field, reference: reference, relay: true) {
             slot asset(field: field, reference: reference)
         }
+        fill collection(field: field, relay: true) {
+            slot collection(field: field)
+        }
         on keyframe(address) => emit self::keyframe(address)
+        on copy(field, path) => emit self::copy(field, path)
         on filter(query) => emit self::filter(query)
         on pin => emit self::pin()
+        on toggle_section(id, expanded) => emit self::toggle_section(id, expanded)
         on edit(request) => emit self::edit(request)
         on color_preview(request) => emit self::color_preview(request)
         on color_edit(request) => emit self::color_edit(request)
+        on color_cancel(field) => emit self::color_cancel(field)
+        on color_choose(field, color) => emit self::color_choose(field, color)
+        on color_open(row) => emit self::color_open(row)
+        on color_dismiss(field) => emit self::color_dismiss(field)
+        on color_save_swatch(field) => emit self::color_save_swatch(field)
+        on color_eyedropper(field) => emit self::color_eyedropper(field)
+        on color_cancel_eyedropper(field) => emit self::color_cancel_eyedropper(field)
+        on color_channel_change(field, channel, value) => emit self::color_channel_change(
+            field,
+            channel,
+            value,
+        )
+        on color_hex_change(field, hex) => emit self::color_hex_change(field, hex)
+        on color_plane_mode_change(field, mode) => emit self::color_plane_mode_change(field, mode)
+        on color_readout_change(field, mode) => emit self::color_readout_change(field, mode)
+        on asset_choose(field, path) => emit self::asset_choose(field, path)
+        on asset_clear(field, path) => emit self::asset_clear(field, path)
+        on collection_add(path) => emit self::collection_add(path)
+        on collection_remove(path, index) => emit self::collection_remove(path, index)
+        on collection_move(path, from, to) => emit self::collection_move(path, from, to)
+        on collection_set_present(path, present) => emit self::collection_set_present(path, present)
         on revert_override(path) => emit self::revert_override(path)
     }
 }

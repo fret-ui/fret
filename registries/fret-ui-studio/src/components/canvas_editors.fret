@@ -1,7 +1,13 @@
 @fret(1)
+import { Icons } from "@fret_ui/icons"
+
 import { StudioTokens } from "../themes/dark.fret"
 
 import { StudioDensityTokens } from "../themes/density.fret"
+
+import { IconButton, StudioSelectionSkin } from "./icon_button.fret"
+
+import { ScrubNumber } from "./scrub_number.fret"
 
 export(package) skin CanvasFocusSkin {
     when .focus_visible { outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus } }
@@ -46,7 +52,57 @@ export(package) component StudioCanvas(
     }
 }
 
-export component CanvasEditors(...root: Props<Layout, Paint, A11y>) {
+export enum CanvasTangentMode { Linked, Broken, Auto, Linear }
+
+export enum CanvasGradientInterpolation { LinearRgb, Oklab, Step }
+
+component CanvasModeButton(label: String, selected: Bool, disabled: Bool) wraps headless::Button {
+    event activate()
+
+    row(
+        w: .fit,
+        align_y: .center,
+        skin: StudioSelectionSkin(selected: selected),
+        disabled: disabled,
+        a11y_label: label,
+    ) as part trigger {
+        on press => emit self::activate()
+        text(
+            label,
+            font_size: $StudioTokens.font.size_sm,
+            color: disabled ? $StudioTokens.text.disabled : selected ? $StudioTokens.accent.text : $StudioTokens.text.primary,
+            selectable: false,
+        )
+    }
+}
+
+export component CanvasEditors(
+    curve_label: String = "Curve",
+    gradient_label: String = "Gradient",
+    curve_height: Size = 92dp,
+    gradient_height: Size = 92dp,
+    disabled: Bool = false,
+    show_controls: Bool = false,
+    tangent_mode: CanvasTangentMode = .Auto,
+    gradient_interpolation: CanvasGradientInterpolation = .LinearRgb,
+    selected_key_count: Int = 0,
+    selected_key_x: Number? = null,
+    selected_key_y: Number? = null,
+    selected_stop_position: Number? = null,
+    selected_stop_color: Color? = null,
+    zoom: Number = 1.0,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    event tangent_mode_change(mode: CanvasTangentMode)
+    event add_key()
+    event delete_key()
+    event reset_curve_view()
+    event interpolation_change(interpolation: CanvasGradientInterpolation)
+    event add_stop()
+    event delete_stop()
+    event stop_position_change(position: Number)
+    event reset_gradient_view()
+
     flow(
         w: 1fr,
         wrap: true,
@@ -61,28 +117,210 @@ export component CanvasEditors(...root: Props<Layout, Paint, A11y>) {
     ) as export part editors: Skin<Paint> {
         col(w: clamp(132dp, 1fr, 720dp), gap: $StudioTokens.space.xs) {
             row(h: clamp($StudioDensityTokens.density.section, .fit, 48dp), align_y: .center) {
-                text("Curve", color: $StudioTokens.text.secondary, selectable: false)
+                text(
+                    curve_label,
+                    w: 1fr,
+                    color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+                    selectable: false,
+                )
+                if show_controls && zoom != 1.0 {
+                    text(
+                        f"{zoom:.2}x",
+                        font_family: $StudioTokens.font.mono,
+                        font_size: $StudioTokens.font.size_sm,
+                        font_numeric: .tabular,
+                        direction: .ltr,
+                        color: $StudioTokens.text.secondary,
+                        selectable: false,
+                    )
+                }
+            }
+            if show_controls {
+                slot curve_controls {
+                    flow(
+                        w: 1fr,
+                        wrap: true,
+                        align_y: .center,
+                        gap: $StudioTokens.space.xs,
+                        a11y_label: f"{curve_label} controls",
+                    ) {
+                        CanvasModeButton(
+                            label: "Auto",
+                            selected: tangent_mode == .Auto,
+                            disabled: disabled,
+                        ) {
+                            on activate => emit self::tangent_mode_change(.Auto)
+                        }
+                        CanvasModeButton(
+                            label: "Linear",
+                            selected: tangent_mode == .Linear,
+                            disabled: disabled,
+                        ) {
+                            on activate => emit self::tangent_mode_change(.Linear)
+                        }
+                        CanvasModeButton(
+                            label: "Linked",
+                            selected: tangent_mode == .Linked,
+                            disabled: disabled,
+                        ) {
+                            on activate => emit self::tangent_mode_change(.Linked)
+                        }
+                        CanvasModeButton(
+                            label: "Broken",
+                            selected: tangent_mode == .Broken,
+                            disabled: disabled,
+                        ) {
+                            on activate => emit self::tangent_mode_change(.Broken)
+                        }
+                        IconButton(label: "Add curve key", icon: $Icons.plus, disabled: disabled) {
+                            on activate => emit self::add_key()
+                        }
+                        IconButton(
+                            label: "Delete curve key",
+                            icon: $Icons.minus,
+                            disabled: disabled || selected_key_count <= 0,
+                        ) {
+                            on activate => emit self::delete_key()
+                        }
+                        IconButton(
+                            label: "Reset curve view",
+                            icon: $Icons.reset,
+                            disabled: disabled,
+                        ) {
+                            on activate => emit self::reset_curve_view()
+                        }
+                        if selected_key_x != null || selected_key_y != null {
+                            text(
+                                f"({selected_key_x ?? 0.0:.2}, {selected_key_y ?? 0.0:.2})",
+                                font_family: $StudioTokens.font.mono,
+                                font_size: $StudioTokens.font.size_sm,
+                                font_numeric: .tabular,
+                                direction: .ltr,
+                                color: $StudioTokens.text.secondary,
+                                selectable: false,
+                            )
+                        }
+                    }
+                }
             }
             slot curve {
                 StudioCanvas(
-                    label: "Curve",
-                    h: 92dp,
+                    label: curve_label,
+                    h: curve_height,
+                    focusable: !disabled,
                     mount_key: "curve-plot",
                     canvas_cursor: .Crosshair,
-                ) as export part curve = canvas: Skin<Paint>
+                ) as export part curve = canvas: Skin<Paint> {
+                    fill overlay {
+                        slot curve_overlay
+                    }
+                }
             }
         }
         col(w: clamp(132dp, 1fr, 720dp), gap: $StudioTokens.space.xs) {
             row(h: clamp($StudioDensityTokens.density.section, .fit, 48dp), align_y: .center) {
-                text("Gradient", color: $StudioTokens.text.secondary, selectable: false)
+                text(
+                    gradient_label,
+                    w: 1fr,
+                    color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+                    selectable: false,
+                )
+            }
+            if show_controls {
+                slot gradient_controls {
+                    flow(
+                        w: 1fr,
+                        wrap: true,
+                        align_y: .center,
+                        gap: $StudioTokens.space.xs,
+                        a11y_label: f"{gradient_label} controls",
+                    ) {
+                        CanvasModeButton(
+                            label: "Linear",
+                            selected: gradient_interpolation == .LinearRgb,
+                            disabled: disabled,
+                        ) {
+                            on activate => emit self::interpolation_change(.LinearRgb)
+                        }
+                        CanvasModeButton(
+                            label: "OKLab",
+                            selected: gradient_interpolation == .Oklab,
+                            disabled: disabled,
+                        ) {
+                            on activate => emit self::interpolation_change(.Oklab)
+                        }
+                        CanvasModeButton(
+                            label: "Step",
+                            selected: gradient_interpolation == .Step,
+                            disabled: disabled,
+                        ) {
+                            on activate => emit self::interpolation_change(.Step)
+                        }
+                        IconButton(
+                            label: "Add gradient stop",
+                            icon: $Icons.plus,
+                            disabled: disabled,
+                        ) {
+                            on activate => emit self::add_stop()
+                        }
+                        IconButton(
+                            label: "Delete gradient stop",
+                            icon: $Icons.minus,
+                            disabled: disabled || selected_stop_position == null,
+                        ) {
+                            on activate => emit self::delete_stop()
+                        }
+                        IconButton(
+                            label: "Reset gradient view",
+                            icon: $Icons.reset,
+                            disabled: disabled,
+                        ) {
+                            on activate => emit self::reset_gradient_view()
+                        }
+                        if let stop_color = selected_stop_color {
+                            frame(
+                                w: 18dp,
+                                h: 14dp,
+                                bg: stop_color,
+                                radius: $StudioTokens.radius.xs,
+                                border: { width: 1px, color: $StudioTokens.border.control },
+                                a11y: .decorative,
+                            ) {}
+                        }
+                        if selected_stop_position != null {
+                            ScrubNumber(
+                                label: "Pos",
+                                accessible_name: "Stop position",
+                                value: selected_stop_position,
+                                min: 0.0,
+                                max: 1.0,
+                                step: 0.01,
+                                precision: 2,
+                                disabled: disabled,
+                                w: 72dp,
+                            ) {
+                                on change(next) => {
+                                    if let pos = next {
+                                        emit self::stop_position_change(pos)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             slot gradient {
                 StudioCanvas(
-                    label: "Gradient",
-                    h: 92dp,
+                    label: gradient_label,
+                    h: gradient_height,
+                    focusable: !disabled,
                     mount_key: "gradient-ramp",
                     canvas_cursor: .ColResize,
-                ) as export part gradient = canvas: Skin<Paint>
+                ) as export part gradient = canvas: Skin<Paint> {
+                    fill overlay {
+                        slot gradient_overlay
+                    }
+                }
             }
         }
     }
