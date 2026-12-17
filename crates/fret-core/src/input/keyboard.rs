@@ -157,25 +157,51 @@ impl UiTree {
         self.ime_owns_input_for_seat(root, seat, event)
     }
 
-    fn ime_owns_input_for_seat(&self, root: NodeId, seat: SeatId, event: &InputEvent) -> bool {
-        let editor = self.focused_text_editor(root, seat);
-        let composing = editor
+    /// Reports whether the seat's focused editor is composing on this surface.
+    pub fn ime_composing_for_seat(&self, root: NodeId, seat: SeatId) -> bool {
+        self.focused_text_editor(root, seat)
             .and_then(|id| self.selection_edit(id))
-            .is_some_and(|edit| edit.composing());
-        let active_round = editor.is_some_and(|id| self.text_commit_is_ime(id));
+            .is_some_and(|edit| edit.composing())
+    }
+
+    /// Tests a press against composition, held repeats and the native confirm-key handoff.
+    pub fn ime_owns_key_for_seat(
+        &self,
+        root: NodeId,
+        seat: SeatId,
+        stroke: &KeyStroke,
+        repeat: bool,
+    ) -> bool {
+        if self.ime_composing_for_seat(root, seat)
+            || repeat && self.input.ime.held_key(root, seat, stroke).is_some()
+        {
+            return true;
+        }
+        if !composition_key(stroke) {
+            return false;
+        }
+        let escape = stroke.key == KeyCode::Escape;
+        escape
+            && self
+                .focused_text_editor(root, seat)
+                .is_some_and(|id| self.text_commit_is_ime(id))
+            || self
+                .ending_composition(root, seat)
+                .is_some_and(|ending| ending.allow_escape || !escape)
+    }
+
+    fn ime_owns_input_for_seat(&self, root: NodeId, seat: SeatId, event: &InputEvent) -> bool {
         match event {
             InputEvent::KeyDown { stroke, repeat } => {
-                *repeat && self.input.ime.held_key(root, seat, stroke).is_some()
-                    || composing
-                    || composition_key(stroke) && stroke.key == KeyCode::Escape && active_round
-                    || composition_key(stroke)
-                        && self.ending_composition(root, seat).is_some_and(|ending| {
-                            ending.allow_escape || stroke.key != KeyCode::Escape
-                        })
+                self.ime_owns_key_for_seat(root, seat, stroke, *repeat)
             }
             InputEvent::KeyUp { stroke } => self.input.ime.held_key(root, seat, stroke).is_some(),
-            InputEvent::Confirm { .. } | InputEvent::Navigate { .. } => composing,
-            InputEvent::Cancel { .. } => active_round,
+            InputEvent::Confirm { .. } | InputEvent::Navigate { .. } => {
+                self.ime_composing_for_seat(root, seat)
+            }
+            InputEvent::Cancel { .. } => self
+                .focused_text_editor(root, seat)
+                .is_some_and(|id| self.text_commit_is_ime(id)),
             _ => false,
         }
     }
@@ -268,10 +294,7 @@ impl UiTree {
             && !self
                 .active_transfer_drags()
                 .any(|transfer| (transfer.surface, transfer.session.seat()) == (root, seat))
-            && !self
-                .focused_text_editor(root, seat)
-                .and_then(|id| self.selection_edit(id))
-                .is_some_and(|edit| edit.composing())
+            && !self.ime_composing_for_seat(root, seat)
     }
 
     pub(super) fn shortcut_is_editing(&self, root: NodeId, seat: SeatId) -> bool {
@@ -299,18 +322,18 @@ impl UiTree {
         self.clear_space_press_where(|_, surface, _, _| surface == root);
     }
 
-    fn owns_dismiss_key(&mut self, root: NodeId, event: &InputEvent) -> bool {
-        let (stroke, release) = match event {
-            InputEvent::KeyDown {
-                stroke,
-                repeat: true,
-            } => (stroke, false),
-            InputEvent::KeyUp { stroke } => (stroke, true),
-            _ => return false,
-        };
-        let seat = self.event_seat();
-        let Some(index) = self
-            .input
+    /// Reports whether a layer dismissal still owns this key until release.
+    pub fn owns_dismiss_key_for_seat(
+        &self,
+        root: NodeId,
+        seat: SeatId,
+        stroke: &KeyStroke,
+    ) -> bool {
+        self.dismiss_key_index(root, seat, stroke).is_some()
+    }
+
+    fn dismiss_key_index(&self, root: NodeId, seat: SeatId, stroke: &KeyStroke) -> Option<usize> {
+        self.input
             .dismiss_keys
             .iter()
             .position(|&(surface, owner, key)| {
@@ -320,7 +343,18 @@ impl UiTree {
                         _ => stroke.key == KeyCode::Escape,
                     }
             })
-        else {
+    }
+
+    fn owns_dismiss_key(&mut self, root: NodeId, event: &InputEvent) -> bool {
+        let (stroke, release) = match event {
+            InputEvent::KeyDown {
+                stroke,
+                repeat: true,
+            } => (stroke, false),
+            InputEvent::KeyUp { stroke } => (stroke, true),
+            _ => return false,
+        };
+        let Some(index) = self.dismiss_key_index(root, self.event_seat(), stroke) else {
             return false;
         };
         if release {
