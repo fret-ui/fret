@@ -623,6 +623,15 @@ pub struct FormValidationContext<'a> {
     fields: &'a [ControlId],
 }
 
+impl std::fmt::Debug for FormValidationContext<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FormValidationContext")
+            .field("form", &self.form)
+            .field("fields", &self.fields)
+            .finish_non_exhaustive()
+    }
+}
+
 impl FormValidationContext<'_> {
     fn field(&self, id: ControlId) -> Option<&Field> {
         let field = self.runtime.field_state(id)?;
