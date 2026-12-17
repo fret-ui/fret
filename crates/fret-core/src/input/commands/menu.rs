@@ -370,13 +370,7 @@ impl MenuRegistry {
             if row.availability == CommandAvailability::Hidden {
                 return None;
             }
-            let chord = match row.availability {
-                CommandAvailability::Enabled => {
-                    winners.get(&action.0).copied().or_else(|| shortcut(action))
-                }
-                _ if row.hint.is_none() => winners.get(&action.0).copied(),
-                _ => None,
-            };
+            let chord = winners.get(&action.0).copied().or_else(|| shortcut(action));
             Some(MenuNode::new(row.clone(), chord, platform))
         })
     }

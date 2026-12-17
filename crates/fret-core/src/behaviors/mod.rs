@@ -67,7 +67,7 @@ pub struct ScrollBounceConfig {
     pub resistance: f32,
     /// Maximum overscroll in logical pixels.
     pub max_overscroll_ratio: f32,
-    /// Rebound oscillator frequency in cycles per second.
+    /// Undamped angular frequency of the rebound oscillator in rad/s (default 19.0).
     pub rebound_response: f32,
     /// Rebound damping ratio.
     pub rebound_damping: f32,
@@ -153,7 +153,7 @@ impl ScrollBounceConfig {
         self
     }
 
-    /// Sets the rebound frequency.
+    /// Sets the undamped rebound angular frequency in rad/s.
     pub const fn with_rebound_response(mut self, response: f32) -> Self {
         self.rebound_response = response;
         self

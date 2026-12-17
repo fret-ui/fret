@@ -4,11 +4,12 @@ use rustc_hash::FxHashMap;
 use smol_str::SmolStr;
 
 use super::{
-    KeyBinding, KeyChord, Keymap, KeymapBindingToken, ShortcutStroke, WhenExpr, WhenOperand,
+    KeyBinding, KeyChord, KeyRoutePolicy, Keymap, KeymapBindingToken, ShortcutStroke, WhenExpr,
+    WhenOperand,
 };
 use crate::{
-    ActionId, CommandRegistry, KeyCode, KeyStroke, Modifiers, NavDirection, ShortcutPlatform,
-    UiValue,
+    ActionId, CommandRegistry, KeyCode, KeyStroke, Modifiers, NavDirection, NodeId, PhysicalKey,
+    ShortcutPlatform, UiValue,
 };
 
 impl ShortcutPlatform {
@@ -133,6 +134,8 @@ pub enum ShortcutOwner {
     BuiltinNavigation,
     /// Host binding registered in a keymap.
     KeymapBinding,
+    /// Binding installed on this mount root.
+    MountedBinding(NodeId),
     /// Controller shortcut documented on a command descriptor.
     CommandHint,
 }
@@ -145,7 +148,7 @@ pub struct ShortcutEntry {
     label: SmolStr,
     hint: Option<SmolStr>,
     chord: Option<KeyChord>,
-    binding: Option<Box<(KeymapBindingToken, KeyBinding)>>,
+    binding: Option<Box<(Option<KeymapBindingToken>, KeyBinding)>>,
     when: Option<Arc<WhenExpr>>,
     editor_only: bool,
 }
@@ -173,13 +176,13 @@ impl ShortcutEntry {
     }
     /// Exact host registration token, including for otherwise identical bindings.
     pub fn token(&self) -> Option<KeymapBindingToken> {
-        self.binding.as_ref().map(|pair| pair.0)
+        self.binding.as_ref().and_then(|pair| pair.0)
     }
-    /// Original host declaration including its tag, route, arguments and layer.
+    /// Original host or mounted declaration including its tag, route, arguments and layer.
     pub fn binding(&self) -> Option<&KeyBinding> {
         self.binding.as_ref().map(|pair| &pair.1)
     }
-    /// Original bounded condition of the host binding.
+    /// Original bounded condition of the binding.
     pub fn when(&self) -> Option<&WhenExpr> {
         self.when.as_deref()
     }
@@ -195,6 +198,14 @@ impl ShortcutEntry {
                     .is_some_and(|binding| !binding.allow_in_text_input)
         {
             return false;
+        }
+        // Hover and focus may read different values for the same context slot.
+        if [self, other].iter().any(|entry| {
+            entry
+                .binding()
+                .is_some_and(|binding| binding.route == KeyRoutePolicy::HoverThenFocus)
+        }) {
+            return true;
         }
         match (self.when(), other.when()) {
             (Some(left), Some(right)) => !disjoint(left, false, right, false),
@@ -220,10 +231,16 @@ impl<'a> ShortcutConflict<'a> {
     pub fn second(&self) -> &'a ShortcutEntry {
         self.second
     }
-    /// Shared sequence with primary modifiers resolved, locks cleared and characters folded.
+    /// Earlier sequence with primary modifiers resolved, locks cleared and characters folded.
     pub fn strokes(&self) -> &'a [KeyStroke] {
         self.strokes
     }
+}
+
+#[derive(Debug)]
+struct ResolvedSequence {
+    entry: usize,
+    strokes: Box<[KeyStroke]>,
 }
 
 /// Platform-specific inventory for diagnostics. Rebuild after changing registrations or remaps.
@@ -231,7 +248,7 @@ impl<'a> ShortcutConflict<'a> {
 pub struct ShortcutCatalog {
     platform: ShortcutPlatform,
     entries: Vec<ShortcutEntry>,
-    sequences: FxHashMap<Vec<KeyStroke>, Vec<usize>>,
+    sequences: FxHashMap<Vec<Modifiers>, Vec<ResolvedSequence>>,
 }
 
 impl ShortcutCatalog {
@@ -246,15 +263,34 @@ impl ShortcutCatalog {
         catalog
     }
 
-    /// Collects Core defaults, live host bindings in registration order and hints in action order.
+    /// Collects Core defaults, host bindings, live mounts in installation order and hints in action order.
     pub fn from_sources(
         platform: ShortcutPlatform,
         map: &Keymap,
         commands: &CommandRegistry,
     ) -> Self {
         let mut catalog = Self::new(platform);
-        for host in &map.commands.host_bindings {
-            let binding = &host.binding;
+        let mut mounts: Vec<_> = map
+            .mounts
+            .iter()
+            .filter(|(_, mount)| mount.is_live())
+            .collect();
+        mounts.sort_unstable_by_key(|(_, mount)| mount.revision);
+        let hosts = map.commands.host_bindings.iter().map(|host| {
+            (
+                ShortcutOwner::KeymapBinding,
+                Some(host.token),
+                &host.binding,
+                host.registered,
+            )
+        });
+        let mounted = mounts.into_iter().flat_map(|(&root, mount)| {
+            mount
+                .bindings
+                .iter()
+                .map(move |binding| (ShortcutOwner::MountedBinding(root), None, binding, true))
+        });
+        for (owner, token, binding, registered) in hosts.chain(mounted) {
             let when = match binding.when {
                 Some(id) => {
                     let Some((_, expr)) = map.when_exprs.get(&id) else {
@@ -265,23 +301,18 @@ impl ShortcutCatalog {
                 None => None,
             };
             let command = commands.get(binding.action);
-            if host.registered && command.is_none() {
+            if registered && command.is_none() {
                 continue;
             }
             catalog.insert(ShortcutEntry {
-                owner: ShortcutOwner::KeymapBinding,
+                owner,
                 action: Some(binding.action),
                 label: command
                     .map(|descriptor| descriptor.label.clone())
                     .unwrap_or_default(),
                 hint: None,
-                chord: Some(
-                    commands
-                        .shortcut(binding.action)
-                        .unwrap_or(&binding.chord)
-                        .clone(),
-                ),
-                binding: Some(Box::new((host.token, binding.clone()))),
+                chord: Some(binding.effective_chord(commands).clone()),
+                binding: Some(Box::new((token, binding.clone()))),
                 when,
                 editor_only: false,
             });
@@ -313,11 +344,17 @@ impl ShortcutCatalog {
     /// Unknown predicates and dynamic command availability are treated conservatively.
     pub fn conflicts(&self) -> Vec<ShortcutConflict<'_>> {
         let mut pairs = Vec::new();
-        for (strokes, indices) in &self.sequences {
-            for (position, &later) in indices.iter().enumerate() {
-                for &earlier in &indices[..position] {
-                    if self.entries[earlier].overlaps(&self.entries[later]) {
-                        pairs.push((later, earlier, strokes));
+        for sequences in self.sequences.values() {
+            for (position, later) in sequences.iter().enumerate() {
+                for earlier in &sequences[..position] {
+                    if earlier
+                        .strokes
+                        .iter()
+                        .zip(later.strokes.iter())
+                        .all(|(a, b)| strokes_overlap(a, b))
+                        && self.entries[earlier.entry].overlaps(&self.entries[later.entry])
+                    {
+                        pairs.push((later.entry, earlier.entry, earlier.strokes.as_ref()));
                     }
                 }
             }
@@ -335,24 +372,30 @@ impl ShortcutCatalog {
 
     fn insert(&mut self, entry: ShortcutEntry) {
         if let Some(chord) = entry.chord() {
-            let strokes = chord
+            let strokes: Box<[_]> = chord
                 .strokes()
                 .iter()
                 .map(|stroke| {
                     let mut key = stroke.resolved(self.platform);
                     key.modifiers = key.modifiers.without_locks();
-                    if key.physical_key.is_some() {
-                        key.key = KeyCode::Unidentified;
-                    } else if let KeyCode::Character(text) = &key.key {
-                        key.key = KeyCode::Character(text.to_lowercase().into());
+                    if let KeyCode::Character(text) = &key.key {
+                        key.key = KeyCode::Character(
+                            text.chars()
+                                .flat_map(char::to_lowercase)
+                                .collect::<String>()
+                                .into(),
+                        );
                     }
                     key
                 })
                 .collect();
             self.sequences
-                .entry(strokes)
+                .entry(strokes.iter().map(|stroke| stroke.modifiers).collect())
                 .or_default()
-                .push(self.entries.len());
+                .push(ResolvedSequence {
+                    entry: self.entries.len(),
+                    strokes,
+                });
         }
         self.entries.push(entry);
     }
@@ -540,6 +583,26 @@ impl ShortcutCatalog {
             }
         }
     }
+}
+
+// The bucket already fixes the held modifiers and chord length. Dispatch matching
+// is directional (dead keys and keypad aliases), so try either stroke as the event.
+fn strokes_overlap(left: &KeyStroke, right: &KeyStroke) -> bool {
+    if left.matches(right) || right.matches(left) {
+        return true;
+    }
+    let (physical, logical) = match (left.physical_key, right.physical_key) {
+        (Some(position), None) => (position, &right.key),
+        (None, Some(position)) => (position, &left.key),
+        _ => return false,
+    };
+    // A physical declaration can omit the logical character supplied by the host.
+    let ascii = match logical {
+        KeyCode::Character(text) if text.len() == 1 => text.as_bytes()[0],
+        KeyCode::Space => b' ',
+        _ => return false,
+    };
+    PhysicalKey::from_ascii(ascii) == Some(physical)
 }
 
 fn disjoint(left: &WhenExpr, negate_left: bool, right: &WhenExpr, negate_right: bool) -> bool {
