@@ -116,7 +116,7 @@ fn finite_positive_or(value: f32, fallback: f32) -> f32 {
     if value.is_nan() {
         fallback
     } else {
-        value.max(0.0001).min(f32::MAX)
+        value.clamp(0.0001, f32::MAX)
     }
 }
 
@@ -124,7 +124,7 @@ fn finite_nonnegative_or(value: f32, fallback: f32) -> f32 {
     if value.is_nan() {
         fallback
     } else {
-        value.max(0.0).min(f32::MAX)
+        value.clamp(0.0, f32::MAX)
     }
 }
 

@@ -1300,7 +1300,7 @@ impl Grid {
             let selected: Vec<_> = items
                 .iter()
                 .map(|(key, _, _)| key)
-                .filter(|key| origin.selected().contains(*key))
+                .filter(|key| origin.selected().contains(key))
                 .collect();
             let primary = &items[primary].0;
             let primary_selected = origin.selected().contains(primary);

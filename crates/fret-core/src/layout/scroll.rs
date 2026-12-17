@@ -1045,6 +1045,7 @@ impl UiTree {
     pub(crate) fn remove_wheel_scroll_target(&mut self, part: NodeId) {
         self.scroll_motion.wheel_targets.remove(part);
         self.scroll_motion.wheel_glides.remove(part);
+        self.scroll_motion.bounce_configs.remove(part);
     }
 
     pub(crate) fn wheel_scroll_target(&self, part: NodeId) -> NodeId {
@@ -1099,23 +1100,30 @@ impl UiTree {
     }
 
     /// Sets the overscroll configuration for a scroll container.
+    ///
+    /// Returns whether the stored configuration changed or active overscroll was clamped.
     pub fn set_scroll_bounce_config(&mut self, id: NodeId, config: ScrollBounceConfig) -> bool {
         if self.kind(id).is_none() {
             return false;
         }
         let config = config.sanitized();
-        self.scroll_motion.bounce_configs.insert(id, config);
+        let changed = update_sparse(
+            &mut self.scroll_motion.bounce_configs,
+            id,
+            (config != ScrollBounceConfig::default()).then_some(config),
+        );
         if !config.enabled {
             self.stop_scroll_motion(id);
             let offset = self.scroll_offset_f64(id);
-            self.write_scroll(id, offset, self.scroll_limit(id))
-        } else if let Some(track) = self.scroll_motion.tracks.get_mut(&id) {
-            for axis in &mut track.axes {
-                axis.max_overscroll = config.max_overscroll_ratio;
-            }
-            true
+            let clamped = self.write_scroll(id, offset, self.scroll_limit(id));
+            changed || clamped
         } else {
-            true
+            if let Some(track) = self.scroll_motion.tracks.get_mut(&id) {
+                for axis in &mut track.axes {
+                    axis.max_overscroll = config.max_overscroll_ratio;
+                }
+            }
+            changed
         }
     }
 
@@ -2754,7 +2762,7 @@ impl UiTree {
                     && session.idle_left <= 0.0
                 {
                     axis_dt = (-session.idle_left).min(dt);
-                    axis.release(0.0, self.scroll_bounce_config(owner.root()));
+                    axis.release(0.0, self.scroll_bounce_config(id));
                 }
                 let (mode, next, impact) =
                     axis.mode

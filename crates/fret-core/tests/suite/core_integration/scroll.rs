@@ -2306,7 +2306,10 @@ fn scroll_bounce_configuration_changes_overscroll_and_disabled_clamps() {
             .unwrap();
         layout(&mut tree);
         assert!(tree.set_scroll_offset(root, [0.0, 200.0]));
-        assert!(tree.set_scroll_bounce_config(root, config));
+        assert_eq!(
+            tree.set_scroll_bounce_config(root, config),
+            config != fret_core::behaviors::ScrollBounceConfig::default()
+        );
         let _ = tree.dispatch(
             root,
             PointerPhase::TrackpadScroll([0.0, 40.0], Modifiers::default(), ScrollPhase::Moved)
@@ -2350,14 +2353,12 @@ fn scroll_bounce_sanitization_and_tightening_are_monotonic() {
             .max_overscroll_ratio
             <= 36.0
     );
-    let safe = fret_core::behaviors::ScrollBounceConfig {
-        resistance: f32::NAN,
-        max_overscroll_ratio: -1.0,
-        rebound_response: f32::INFINITY,
-        rebound_damping: 0.0,
-        ..Default::default()
-    }
-    .sanitized();
+    let mut unsafe_cfg = fret_core::behaviors::ScrollBounceConfig::default();
+    unsafe_cfg.resistance = f32::NAN;
+    unsafe_cfg.max_overscroll_ratio = -1.0;
+    unsafe_cfg.rebound_response = f32::INFINITY;
+    unsafe_cfg.rebound_damping = 0.0;
+    let safe = unsafe_cfg.sanitized();
     assert!(safe.resistance.is_finite());
     assert!(safe.max_overscroll_ratio >= 0.0);
     assert!(safe.rebound_response > 0.0 && safe.rebound_damping > 0.0);

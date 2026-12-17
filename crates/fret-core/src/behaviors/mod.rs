@@ -107,17 +107,17 @@ impl ScrollBounceConfig {
             max_overscroll_ratio: if self.max_overscroll_ratio.is_nan() {
                 defaults.max_overscroll_ratio
             } else {
-                self.max_overscroll_ratio.max(0.0).min(f32::MAX)
+                self.max_overscroll_ratio.clamp(0.0, f32::MAX)
             },
             rebound_response: if self.rebound_response.is_nan() {
                 defaults.rebound_response
             } else {
-                self.rebound_response.max(0.0001).min(f32::MAX)
+                self.rebound_response.clamp(0.0001, f32::MAX)
             },
             rebound_damping: if self.rebound_damping.is_nan() {
                 defaults.rebound_damping
             } else {
-                self.rebound_damping.max(0.0001).min(f32::MAX)
+                self.rebound_damping.clamp(0.0001, f32::MAX)
             },
         }
     }
