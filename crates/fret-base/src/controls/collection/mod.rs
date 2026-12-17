@@ -178,7 +178,8 @@ const COMBOBOX_PARTS: [ControlPartSpec; 13] = {
 const RESULTS_REVISION: PropSpec = PropSpec::new("results-revision", PropType::Any);
 const LOADING_PROP: PropSpec = PropSpec::new("loading", PropType::Bool);
 const ERROR_PROP: PropSpec = PropSpec::new("error", PropType::Bool);
-const EDITOR_PROPERTIES: [PropSpec; 7] = [
+const LOCAL_FILTER_PROP: PropSpec = PropSpec::new("local-filter", PropType::Bool);
+const EDITOR_PROPERTIES: [PropSpec; 8] = [
     value_props(VALUE)[0],
     value_props(VALUE)[1],
     PropSpec::new("open", PropType::Bool),
@@ -186,6 +187,7 @@ const EDITOR_PROPERTIES: [PropSpec; 7] = [
     RESULTS_REVISION,
     LOADING_PROP,
     ERROR_PROP,
+    LOCAL_FILTER_PROP,
 ];
 const PALETTE_PARTS: [ControlPartSpec; 10] = [
     TRIGGER_PART,
@@ -308,7 +310,7 @@ pub(crate) const COMBOBOX: ControlSpec = ControlSpec {
         ERROR_PROP,
         PropSpec::new("selected-items", PropType::Any),
         PropSpec::new("remove-prefix", PropType::Text),
-        PropSpec::new("local-filter", PropType::Bool),
+        LOCAL_FILTER_PROP,
     ],
     keyed_parts: &[OPTION, CHIP, CHIP_REMOVE],
     projections: &{

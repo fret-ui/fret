@@ -18,7 +18,8 @@ export struct CommandItem {
     label: String,
     disabled: Bool = false,
     shortcut: String? = null,
-    detail: String? = null
+    detail: String? = null,
+    disabled_reason: String? = null
 }
 
 // The fixed-window adapter uses the same scalable baseline as its authored row.
@@ -63,6 +64,17 @@ component CommandRow(item: CommandItem, ...root: Props<Layout, Paint, Typography
                 ) @visual_from(&option, .disabled) {
                     when .disabled { color: $AppTokens.text.disabled }
                 }
+            }
+            if let reason = item.disabled_reason {
+                text(
+                    reason,
+                    color: $AppTokens.text.disabled,
+                    font_size: $AppTokens.font.size_xs,
+                    line_height: 1.4x,
+                    max_lines: 2,
+                    truncate: true,
+                    selectable: false,
+                ) as export part disabled_reason: Skin<Paint, Typography>
             }
         }
         if let hint = item.shortcut {
@@ -238,6 +250,7 @@ component CommandPalettePanel(
                     CommandRow(item: item, h: command_row_extent) as export part option = option {
                         export part option_label = option_label
                         export part shortcut = shortcut
+                        export part disabled_reason = disabled_reason
                         on select(key) => emit self::select(key)
                     }
                 }
@@ -344,6 +357,7 @@ export component CommandPalette(
                 export part option = option
                 export part option_label = option_label
                 export part shortcut = shortcut
+                export part disabled_reason = disabled_reason
                 on select(key) => emit self::select(key)
                 fill results(relay: true) {
                     slot results(search_query: query, matches: result_matches) {
@@ -351,6 +365,7 @@ export component CommandPalette(
                             CommandRow(item: item) as export part option = option {
                                 export part option_label = option_label
                                 export part shortcut = shortcut
+                                export part disabled_reason = disabled_reason
                                 on select(key) => emit self::select(key)
                             }
                         }

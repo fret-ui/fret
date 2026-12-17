@@ -140,6 +140,7 @@ fn window(
                 disabled,
                 ("shortcut", "Ctrl+P".into()),
                 ("detail", UiValue::Null),
+                ("disabled_reason", UiValue::Null),
             ])
         } else {
             record(common)
@@ -553,6 +554,7 @@ export component Main() {
                                 ("disabled", false.into()),
                                 ("shortcut", UiValue::Null),
                                 ("detail", detail.into()),
+                                ("disabled_reason", UiValue::Null),
                             ]),
                         )
                     })

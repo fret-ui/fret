@@ -630,7 +630,7 @@ impl Controller {
             )
             | (Listbox | Select | Combobox | ToggleGroup | Accordion, "multiple")
             | (ToggleGroup, "allow_empty")
-            | (Combobox, "local_filter")
+            | (Combobox | Autocomplete, "local_filter")
             | (Combobox | Autocomplete | CommandPalette, "error")
             | (
                 Select | Combobox | Menu | MenuItem | MenuItemCheckbox | MenuItemRadio,

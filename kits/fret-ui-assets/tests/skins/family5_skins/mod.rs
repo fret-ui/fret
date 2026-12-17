@@ -411,6 +411,7 @@ fn mount(source: &str, template: &str) -> FretTester {
             ]);
             if tabs {
                 fields.insert("closable".into(), true.into());
+                fields.insert("dirty".into(), false.into());
             }
             UiValue::Object(Arc::new(fields))
         })

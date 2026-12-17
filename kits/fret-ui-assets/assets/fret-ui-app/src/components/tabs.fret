@@ -14,7 +14,8 @@ export struct TabItem {
     label: String,
     disabled: Bool = false,
     content: String = "",
-    closable: Bool = false
+    closable: Bool = false,
+    dirty: Bool = false
 }
 
 export enum ActivationMode { Automatic, Manual }
@@ -136,7 +137,7 @@ export component Tabs(
             ) {
                 slot tabs {
                     for tab in items key tab.id {
-                        row(
+                        row &tab_row(
                             key: "tab",
                             w: vertical ? 100% : clamp(72dp, .fit, .unbounded),
                             skin: TabSkin,
@@ -144,11 +145,30 @@ export component Tabs(
                             align_y: .center,
                             item_key: tab.id,
                             closable: tab.closable,
+                            dirty: tab.dirty,
                             disabled: tab.disabled,
                             hit: .opaque,
                             a11y_label: tab.label,
                         ) as export part tab: Skin<Paint, Typography> {
                             text(tab.label, key: "tab_label", selectable: false)
+                            if tab.dirty {
+                                frame(
+                                    key: "tab_dirty",
+                                    size: 6dp,
+                                    radius: $AppTokens.radius.pill,
+                                    bg: $AppTokens.accent.primary,
+                                    item_key: tab.id,
+                                    hit: .none,
+                                    a11y: .decorative,
+                                )
+                                    as export part dirty_indicator: Skin<Paint>
+                                    @visual_from(&tab_row, .selected, .pressed, .disabled) {
+                                    when .selected && !.pressed && !.disabled {
+                                        bg: $AppTokens.text.on_accent
+                                    }
+                                    when .disabled { bg: $AppTokens.text.disabled }
+                                }
+                            }
                             if tab.closable {
                                 frame &close_button(
                                     key: "tab_close",
