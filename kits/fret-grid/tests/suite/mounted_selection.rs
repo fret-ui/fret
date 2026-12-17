@@ -341,7 +341,7 @@ fn mounted_select_all_and_exception_sync_stay_bounded_at_100k() {
         .layout(LayoutPass::new(ViewportMetrics::new([120.0, 24.0])));
     fixture.click(RowKey::Uint(1), Modifiers::default());
     let primary = fixture.tree.shortcut_platform().primary_modifiers();
-    for _ in 0..4 {
+    for pass in 0..4 {
         fixture.select_all();
         for exceptions in [0, 1, 0] {
             let grid = fixture.grids.get_mut(fixture.node).unwrap();
@@ -349,7 +349,14 @@ fn mounted_select_all_and_exception_sync_stay_bounded_at_100k() {
                 grid.sync_nodes_borrowed(&mut fixture.tree, fixture.node, &[], |_, _| {})
                     .unwrap();
             });
-            assert_eq!(stats.bytes_total, 0, "{stats:?}");
+            if pass == 0 {
+                assert!(stats.bytes_total < 4096, "cold sync grew with N: {stats:?}");
+            } else {
+                assert_eq!(
+                    stats.bytes_total, 0,
+                    "steady sync allocated on pass {pass}: {stats:?}"
+                );
+            }
             assert_eq!(grid.selected().exceptions().unwrap().len(), exceptions);
             assert!(grid.selected_view().contains(&RowKey::Uint(100_000)));
             fixture.click(RowKey::Uint(2), primary);

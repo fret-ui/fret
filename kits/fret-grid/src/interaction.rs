@@ -1421,6 +1421,12 @@ impl Grid {
         }
         let mut neighbor = key.clone();
         let group = self.selected_view().contains(&key);
+        if group
+            && !self.selected().is_all_except()
+            && self.selected().iter().any(|member| !can_edit_item(member))
+        {
+            return Ok(false);
+        }
         let to = loop {
             let Some(next) = self.neighbor(&neighbor, direction) else {
                 return Ok(false);

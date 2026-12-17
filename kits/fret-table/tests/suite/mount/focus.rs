@@ -319,8 +319,8 @@ fn disabled_rows_and_cells_survive_a_filter_round_trip_offscreen() {
         repeat: false,
     };
     assert!(table.handle_row_key(&mut ui.tree, &window, &select_all));
-    assert_eq!(table.table.row_selection().len(), 3);
-    assert!(!table.table.row_selection().contains("disabled-row"));
+    assert_eq!(table.table.row_selection_view().len(), 3);
+    assert!(!table.table.row_selection_view().contains("disabled-row"));
     assert!(
         ui.tree
             .set_focus_in(surface, table.cell_node(&cell("start", "flag")).unwrap())
@@ -344,7 +344,7 @@ fn disabled_rows_and_cells_survive_a_filter_round_trip_offscreen() {
             .set_focus_in(surface, table.row_node(&row("start")).unwrap())
     );
     assert!(table.handle_row_key(&mut ui.tree, &window, &select_all));
-    assert_eq!(table.table.row_selection().len(), 4);
+    assert_eq!(table.table.row_selection_view().len(), 4);
 }
 
 #[test]
