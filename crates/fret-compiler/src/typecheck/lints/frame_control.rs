@@ -44,8 +44,8 @@ fn uses_frame(control: Controller) -> bool {
         // These controls deliberately place their surfaces in layers.
         Menu | Overlay | RadialMenu => false,
         Button | HoldButton | TextEdit | Toggle | Switch | Checkbox | CheckboxGroup
-        | RadioGroup | ToggleGroup | Toolbar | Field | Fieldset | Form | PinInput | Slider
-        | DragNumber | Meter | ScrollBar | ScrollArea | Listbox | Select | Combobox
+        | RadioGroup | ToggleGroup | Toolbar | Field | Fieldset | Form | PinInput | Rating
+        | Slider | DragNumber | Meter | ScrollBar | ScrollArea | Listbox | Select | Combobox
         | Autocomplete | CommandPalette | Collapsible | Accordion | Tabs | MenuItem
         | MenuItemCheckbox | MenuItemRadio | TreeView | Carousel | Typewriter | SlotTransfer
         | InputCapture => true,

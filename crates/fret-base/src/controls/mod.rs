@@ -5,6 +5,7 @@ pub(crate) use crate::runtime::typewriter;
 pub(crate) mod controlled;
 pub(crate) mod pointer_lease;
 pub(crate) mod props;
+pub(crate) mod rating;
 pub(crate) mod tabs;
 pub(crate) mod toggle;
 
@@ -62,6 +63,8 @@ impl Behavior {
             | ControlKind::RadioGroup
             | ControlKind::ToggleGroup
             | ControlKind::Toolbar => Self::Choices(Box::new(Choices::new(kind))),
+            // A rating is a single numeric range with item parts in place of a thumb.
+            ControlKind::Rating => Self::Range(Box::new(Range::new(ControlKind::Slider))),
             ControlKind::Field
             | ControlKind::Fieldset
             | ControlKind::Form
@@ -188,7 +191,10 @@ impl Behavior {
             Self::DragNumber(number) => number.project(projector, tree, control),
             Self::Choices(choices) => choices.project(projector, tree, control),
             Self::Form(form) => form.project(projector, tree, control),
-            Self::Range(range) => range.project(projector, tree, control),
+            Self::Range(range) => match &control.rating {
+                Some(rating) => rating.project(projector, tree, control),
+                None => range.project(projector, tree, control),
+            },
             Self::Collection(collection) => collection.project(projector, tree, control),
             Self::Disclosure(disclosure) => disclosure.project(projector, tree, control),
             Self::Menus(menus) => menus.project(projector, tree, control),

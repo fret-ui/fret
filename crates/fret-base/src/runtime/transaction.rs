@@ -72,6 +72,7 @@ struct BindingChange {
 #[derive(Debug)]
 pub struct PortValueState {
     pub(crate) port: ValuePort,
+    pub(crate) rating: Option<Box<crate::controls::rating::Rating>>,
     value: ControlledValue<UiValue>,
     pub(crate) draft: Option<Draft>,
     pub(crate) issue: Option<WriteIssue>,
@@ -90,6 +91,7 @@ impl PortValueState {
     pub(super) fn new(id: ControlId) -> Self {
         Self {
             port: ValuePort::Local(LocalSlotId(id)),
+            rating: None,
             value: ControlledValue::new(UiValue::Null, ChangeSource::Programmatic),
             draft: None,
             issue: None,
@@ -1473,6 +1475,15 @@ impl BaseRuntime {
             let _ = tree.cancel_text_editing(input);
         }
         let control = &mut self.controls[id];
+        if control.spec.kind == ControlKind::Rating {
+            let rating = control.rating.get_or_insert_default();
+            rating.configure(crate::controls::props::TypedProps::new(|name| {
+                mount.active_prop(store, root, name).unwrap_or_default()
+            }));
+            if binding_changed || !policy.writable() || !tree.is_available(root) {
+                rating.preview = None;
+            }
+        }
         let privacy_changed = control.secret != secret;
         let value = if unbound_field || secret {
             Some(UiValue::Null)
@@ -1484,6 +1495,13 @@ impl BaseRuntime {
         control
             .value_state
             .rebind(next, binding_changed, secret, policy);
+        let value = if let Some(rating) = control.rating.as_deref() {
+            Some(UiValue::F64(
+                rating.value(value.as_ref().unwrap_or(control.accepted_value())),
+            ))
+        } else {
+            value
+        };
         let Some(value) = value else {
             self.normalize_edited_pin_input(id);
             return;
@@ -2353,6 +2371,13 @@ impl BaseRuntime {
     fn reject(&mut self, tree: &mut UiTree, key: EditKey, issue: WriteIssue) {
         if let Some(mut port) = self.controlled_port(key.control) {
             port.reject(key, issue);
+            // A discrete rating has no editor in which to correct a rejected draft.
+            if let Some(rating) = &mut port.control.rating {
+                rating.preview = None;
+                port.control.value.cancel_draft();
+                port.control.draft = None;
+                self.active_edits.remove(&key.control);
+            }
             self.finish_menu_write(tree, key, false);
         }
     }
@@ -2478,6 +2503,11 @@ impl BaseRuntime {
         source: ChangeSource,
         reason: ChangeReason,
     ) -> bool {
+        let value = if let Some(rating) = self.controls[id].rating.as_deref() {
+            UiValue::F64(rating.value(&value))
+        } else {
+            value
+        };
         let previous =
             self.controls[id]
                 .value_state

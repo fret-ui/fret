@@ -437,6 +437,7 @@ pub(crate) enum Controller {
     Form,
     PinInput,
     Slider,
+    Rating,
     DragNumber,
     Meter,
     ScrollBar,
@@ -495,6 +496,7 @@ impl Controller {
             "Form" | "form" => Form,
             "PinInput" | "pin_input" => PinInput,
             "Slider" | "slider" => Slider,
+            "Rating" | "rating" => Rating,
             "DragNumber" | "drag_number" => DragNumber,
             "meter" => Meter,
             "Meter" if explicit => Meter,
@@ -539,7 +541,7 @@ impl Controller {
             | (ToastViewport, "expanded") => TY_BOOL_ID,
             (Field | PinInput | InputCapture | RadialMenu, "value") => nullable(TY_STRING_ID),
             (Carousel, "page") => nullable(TY_INT_ID),
-            (Meter | ScrollBar | SplitPane | DragNumber, "value") => TY_NUMBER_ID,
+            (Rating | Meter | ScrollBar | SplitPane | DragNumber, "value") => TY_NUMBER_ID,
             _ => return None,
         })
     }
@@ -564,6 +566,7 @@ impl Controller {
                 | Accordion | Tabs | Carousel,
                 "orientation",
             ) => Keyword(&["horizontal", "vertical"]),
+            (Rating, "item_label") => Exact(TY_STRING_ID),
             (Slider, "collision") => Keyword(&["none", "push", "swap"]),
             (RadioGroup | Tabs, "activation") => Keyword(&["automatic", "manual"]),
             (ScrollBar | ScrollArea, "visibility") => Keyword(&["always", "hover", "scrolling"]),
@@ -664,6 +667,7 @@ impl Controller {
             | (ToastViewport, "expanded" | "default_expanded" | "swipe_motion")
             | (Listbox, "click_replaces")
             | (TreeView, "activate_on_click" | "swipe_toggle")
+            | (Rating, "allow_half" | "allow_clear")
             | (Carousel, "loop" | "swipe")
             | (Typewriter, "paused" | "reduced_motion")
             | (SlotTransfer, "enabled" | "preview_rejected" | "drop_rejected")
@@ -671,7 +675,8 @@ impl Controller {
             | (TextEdit, "multiline" | "secret") => Exact(TY_BOOL_ID),
             (Slider | DragNumber | Meter, "min" | "max" | "minimum" | "maximum")
             | (Slider | DragNumber | ScrollBar | ScrollArea | SplitPane, "step")
-            | (DragNumber | Meter | ScrollBar | SplitPane, "value" | "default_value")
+            | (Rating | DragNumber | Meter | ScrollBar | SplitPane, "value" | "default_value")
+            | (Rating, "count")
             | (HoldButton, "hold_ms" | "decay_rate")
             | (Slider, "large_step" | "min_steps_between_values")
             | (DragNumber, "drag_speed" | "soft_min" | "soft_max" | "snap_step")
@@ -1335,6 +1340,7 @@ impl Checker<'_> {
             (Toggle | Checkbox | MenuItemCheckbox | MenuItemRadio, "change") => {
                 &[("value", value(nullable(TY_BOOL_ID)))]
             }
+            (Rating, "change") => &[("value", TY_NUMBER_ID)],
             (Switch, "change") => &[("value", TY_BOOL_ID)],
             (TextEdit | PinInput | RadialMenu | InputCapture, "change") => {
                 &[("value", TY_STRING_ID)]

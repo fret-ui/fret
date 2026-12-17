@@ -61,6 +61,7 @@ const MODULES: &[&str] = &[
     "components/popover.fret",
     "components/progress.fret",
     "components/radio_group.fret",
+    "components/rating.fret",
     "components/scroll_area.fret",
     "components/search_input.fret",
     "components/segmented_control.fret",
@@ -130,6 +131,7 @@ export component RegistryApp(contrast: Bool = false) {
     state autocomplete_key: RowKey = 1
     state amount: Number? = 8.0
     state level: Number = 50.0
+    state rating: Number = 3.5
     state range: List<Number> = [20.0, 80.0]
     state page: Int = 1
     state render_quality: String? = "Balanced"
@@ -181,6 +183,7 @@ export component RegistryApp(contrast: Bool = false) {
                     }
                     Slider::<Number>(value <=> level, min: 25.0, max: 100.0)
                     RangeSlider(value <=> range, collision: "push")
+                    Rating(value <=> rating, allow_half: true, allow_clear: true)
                     Select(options: choices, value <=> required_choice, open <=> maybe_open, required: true)
                     Select(items: ["First", "Second"], value <=> selected_text)
                     Select(virtualized: true, adapter: choice_window, value <=> selected)
@@ -310,7 +313,7 @@ fn app_modules() -> Vec<String> {
 #[test]
 fn app_inventory_exports_and_format_are_canonical() {
     let modules = app_modules();
-    assert_eq!(MODULES.len(), 61);
+    assert_eq!(MODULES.len(), 62);
     assert_eq!(
         modules,
         MODULES

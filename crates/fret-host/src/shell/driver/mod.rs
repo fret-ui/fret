@@ -1494,6 +1494,134 @@ impl<A: HostApp> Driver<A> {
         }
     }
 
+    fn dispatch_dock_chrome(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        request: accesskit::ActionRequest,
+    ) {
+        let id = HostWindowId::PRIMARY;
+        let Some(dock) = &mut self.session.dock else {
+            return;
+        };
+        let Some(action) = dock.published_chrome_action(request.target_node) else {
+            return;
+        };
+        match (action, request.action) {
+            (super::docking::DockChromeAction::Splitter { id: splitter }, _) => {
+                let active = self
+                    .session
+                    .windows
+                    .get(&id)
+                    .and_then(|window| window.active)
+                    .unwrap_or(SurfaceId::ROOT);
+                if self.session.surfaces.get(&active).is_some_and(|(ui, _)| {
+                    ui.tree.active_ime_editors().next().is_some()
+                        || ui.tree.layers().paint_order().any(|layer| {
+                            matches!(
+                                layer.kind,
+                                fret_core::behaviors::LayerKind::Menu
+                                    | fret_core::behaviors::LayerKind::Modal
+                            )
+                        })
+                }) {
+                    return;
+                }
+                match dock.dispatch_splitter(splitter, &request, &mut self.session.text) {
+                    Ok(false) => return,
+                    Err(error) => {
+                        self.app.on_error(id, &error.to_string());
+                        return;
+                    }
+                    Ok(true) => {}
+                }
+                let focus = dock.input.focused_splitter();
+                dock.titles.splitter_focus = focus;
+                dock.a11y.focus_splitter(focus);
+                if let Some((ui, _)) = self.session.surfaces.get_mut(&active)
+                    && let Some(target) =
+                        ui.tree.focused().and_then(|node| ui.tree.occupant_id(node))
+                {
+                    dock.saved_focus = Some((active, target));
+                    ui.tree.clear_focus_for_seat(fret_core::SeatId::PRIMARY);
+                    if let Some(window) = self.session.windows.get_mut(&id) {
+                        window.validate_ime_session(Some(ui));
+                    }
+                }
+                self.request_dock_redraw();
+            }
+            (
+                super::docking::DockChromeAction::ActivateTab { tabs_node, key },
+                accesskit::Action::Click | accesskit::Action::Focus,
+            ) => {
+                if dock.dock.select_tab(tabs_node, key).is_err() {
+                    return;
+                }
+                if let Some(strip) = dock
+                    .presented
+                    .as_ref()
+                    .and_then(|frame| frame.surface.strip(tabs_node))
+                {
+                    dock.chrome.ensure_tab_visible(tabs_node, key, strip);
+                }
+                dock.dismiss_overflow();
+                self.finish_dock_tab_activation(event_loop, key);
+            }
+            (super::docking::DockChromeAction::CloseTab { key }, accesskit::Action::Click) => {
+                let scope = match key {
+                    dockspace::TabKey::Item(item) => dockspace::CloseScope::Item(item),
+                    dockspace::TabKey::Layout(node) => dockspace::CloseScope::Node(node),
+                };
+                if let Err(error) = dock.request_close_scope(scope) {
+                    self.app.on_error(id, &error.to_string());
+                    return;
+                }
+                dock.dismiss_overflow();
+                if let Err(error) = self.approve_dock_closes(event_loop) {
+                    self.app.on_error(id, &error.to_string());
+                }
+                self.request_dock_redraw();
+            }
+            (
+                super::docking::DockChromeAction::ToggleOverflow { tabs_node },
+                accesskit::Action::Click,
+            ) => {
+                if dock.chrome.open_popup_node() == Some(tabs_node) {
+                    dock.dismiss_overflow();
+                } else if let Some(frame) = dock.presented.as_ref()
+                    && let Some(anchor) = frame
+                        .surface
+                        .strip(tabs_node)
+                        .and_then(|strip| strip.overflow_menu)
+                        .or_else(|| {
+                            frame
+                                .surface
+                                .layout()
+                                .all_tabs()
+                                .find(|tabs| tabs.node == tabs_node)
+                                .and_then(|tabs| tabs.header_bounds)
+                        })
+                {
+                    dock.chrome.open_popup(tabs_node, anchor);
+                    dock.popup_highlight = frame
+                        .surface
+                        .layout()
+                        .all_tabs()
+                        .find(|tabs| tabs.node == tabs_node)
+                        .and_then(|tabs| {
+                            tabs.members
+                                .iter()
+                                .find(|m| m.visible && m.selected)
+                                .or_else(|| tabs.members.iter().find(|m| m.visible))
+                                .map(|m| m.key)
+                        });
+                    dock.reveal_popup_highlight = dock.popup_highlight.is_some();
+                }
+                self.request_dock_redraw();
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn handle_host_event(&mut self, event_loop: &dyn ActiveEventLoop, event: HostEvent) {
         self.flush_mouse_motion(event_loop);
         match event {
@@ -1525,98 +1653,7 @@ impl<A: HostApp> Driver<A> {
                         AccessEventKind::AccessibilityDeactivated => dock.a11y.set_active(false),
                         AccessEventKind::ActionRequested(request) => {
                             if request.target_tree == accesskit::TreeId::ROOT {
-                                let Some(action) =
-                                    dock.published_chrome_action(request.target_node)
-                                else {
-                                    return;
-                                };
-                                match (action, request.action) {
-                                    (
-                                        super::docking::DockChromeAction::ActivateTab {
-                                            tabs_node,
-                                            key,
-                                        },
-                                        accesskit::Action::Click | accesskit::Action::Focus,
-                                    ) => {
-                                        if dock.dock.select_tab(tabs_node, key).is_err() {
-                                            return;
-                                        }
-                                        if let Some(strip) = dock
-                                            .presented
-                                            .as_ref()
-                                            .and_then(|frame| frame.surface.strip(tabs_node))
-                                        {
-                                            dock.chrome.ensure_tab_visible(tabs_node, key, strip);
-                                        }
-                                        dock.dismiss_overflow();
-                                        self.finish_dock_tab_activation(event_loop, key);
-                                    }
-                                    (
-                                        super::docking::DockChromeAction::CloseTab { key },
-                                        accesskit::Action::Click,
-                                    ) => {
-                                        let scope = match key {
-                                            dockspace::TabKey::Item(item) => {
-                                                dockspace::CloseScope::Item(item)
-                                            }
-                                            dockspace::TabKey::Layout(node) => {
-                                                dockspace::CloseScope::Node(node)
-                                            }
-                                        };
-                                        if let Err(error) = dock.request_close_scope(scope) {
-                                            self.app.on_error(id, &error.to_string());
-                                            return;
-                                        }
-                                        dock.dismiss_overflow();
-                                        if let Err(error) = self.approve_dock_closes(event_loop) {
-                                            self.app.on_error(id, &error.to_string());
-                                        }
-                                        self.request_dock_redraw();
-                                    }
-                                    (
-                                        super::docking::DockChromeAction::ToggleOverflow {
-                                            tabs_node,
-                                        },
-                                        accesskit::Action::Click,
-                                    ) => {
-                                        if dock.chrome.open_popup_node() == Some(tabs_node) {
-                                            dock.dismiss_overflow();
-                                        } else if let Some(frame) = dock.presented.as_ref()
-                                            && let Some(anchor) = frame
-                                                .surface
-                                                .strip(tabs_node)
-                                                .and_then(|strip| strip.overflow_menu)
-                                                .or_else(|| {
-                                                    frame
-                                                        .surface
-                                                        .layout()
-                                                        .all_tabs()
-                                                        .find(|tabs| tabs.node == tabs_node)
-                                                        .and_then(|tabs| tabs.header_bounds)
-                                                })
-                                        {
-                                            dock.chrome.open_popup(tabs_node, anchor);
-                                            dock.popup_highlight = frame
-                                                .surface
-                                                .layout()
-                                                .all_tabs()
-                                                .find(|tabs| tabs.node == tabs_node)
-                                                .and_then(|tabs| {
-                                                    tabs.members
-                                                        .iter()
-                                                        .find(|m| m.visible && m.selected)
-                                                        .or_else(|| {
-                                                            tabs.members.iter().find(|m| m.visible)
-                                                        })
-                                                        .map(|m| m.key)
-                                                });
-                                            dock.reveal_popup_highlight =
-                                                dock.popup_highlight.is_some();
-                                        }
-                                        self.request_dock_redraw();
-                                    }
-                                    _ => {}
-                                }
+                                self.dispatch_dock_chrome(event_loop, request);
                                 return;
                             }
                             let target =
@@ -1807,6 +1844,192 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
 #[cfg(test)]
 #[path = "test_support/native_shutdown.rs"]
 pub(in crate::session) mod native_shutdown;
+
+#[cfg(test)]
+mod splitter_actions {
+    use super::*;
+    use crate::session::{SurfaceCoordinates, docking::DockA11yChrome};
+    use accesskit::{Action, ActionData, ActionRequest, Role, TreeId};
+    use dockspace::{Axis, DockLayout, DockNode, ItemId, LayoutDirection};
+    use fret_core::{FocusMode, NodeKind, NodeStyle, UiTree};
+
+    struct App;
+    impl HostApp for App {
+        fn pane_sizing(&self, _: SurfaceId) -> Option<dockspace::PaneSizing> {
+            Some(
+                dockspace::PaneSizing::builder()
+                    .min_width(120.)
+                    .min_height(90.)
+                    .build()
+                    .unwrap(),
+            )
+        }
+    }
+
+    fn publish(driver: &mut Driver<App>) -> (accesskit::NodeId, accesskit::Node) {
+        let session = &mut driver.session;
+        let dock = session.dock.as_mut().unwrap();
+        let mapping = SurfaceCoordinates::new([800, 600], 1., 1.).mapping();
+        let frame = dock
+            .prepare(&driver.app, &mut session.text, mapping.logical_size(), 1.)
+            .unwrap();
+        dock.present_for_test(frame, mapping).unwrap();
+        let mut divider = None;
+        dock.a11y.publish_with_chrome(
+            (
+                &[],
+                Some(DockA11yChrome {
+                    surface: &dock.presented.as_ref().unwrap().surface,
+                    dock: &dock.dock,
+                    bindings: &dock.bindings,
+                }),
+                |_| true,
+            ),
+            None,
+            mapping,
+            (&mut session.surfaces, &mut session.text, &mut driver.app),
+            Instant::now(),
+            |update| {
+                if let Some(pair) = update
+                    .nodes
+                    .into_iter()
+                    .find(|(_, node)| node.role() == Role::Splitter)
+                {
+                    divider = Some(pair);
+                }
+            },
+        );
+        divider.unwrap()
+    }
+
+    #[test]
+    fn live_splitter_requests_preserve_logical_direction_constraints_and_pane_focus() {
+        for (axis, direction) in [
+            (Axis::Horizontal, LayoutDirection::Ltr),
+            (Axis::Horizontal, LayoutDirection::Rtl),
+            (Axis::Vertical, LayoutDirection::Rtl),
+        ] {
+            let pane = || {
+                let mut tree = UiTree::new();
+                let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+                tree.set_control_focus_mode(root, Some(FocusMode::All));
+                assert!(tree.set_focus_in(root, root));
+                HostedSurface::new(tree, Default::default(), Default::default(), root)
+            };
+            let mut session = HostSession::new_with_fonts(
+                Default::default(),
+                pane(),
+                crate::FontPolicy::BundledOnly,
+            );
+            let other = SurfaceId(SurfaceId::ROOT.0 + 1);
+            assert!(session.add_tab(other, pane(), KeepLifecycle::Keep));
+            let pair = DockNode::split(
+                axis,
+                [SurfaceId::ROOT, other]
+                    .map(|sid| (DockNode::pane(ItemId::try_new(sid.0).unwrap()), 1.)),
+            )
+            .unwrap();
+            session.set_dockspace(DockLayout::single(pair)).unwrap();
+            session
+                .set_dock_chrome(
+                    None,
+                    crate::session::docking::DockMetrics {
+                        direction,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            session.dock.as_mut().unwrap().a11y.set_active(true);
+            let mut driver = Driver::new(session, App);
+            let (node, initial) = publish(&mut driver);
+            let send = |driver: &mut Driver<App>, target_node, action, data| {
+                driver.dispatch_dock_chrome(
+                    &native_shutdown::NoWindows,
+                    ActionRequest {
+                        action,
+                        target_tree: TreeId::ROOT,
+                        target_node,
+                        data,
+                    },
+                );
+            };
+            let focused =
+                |driver: &Driver<App>| driver.session.surfaces[&SurfaceId::ROOT].0.tree.focused();
+            let before = focused(&driver).unwrap();
+            send(&mut driver, accesskit::NodeId(999), Action::Focus, None);
+            send(
+                &mut driver,
+                node,
+                Action::SetValue,
+                Some(ActionData::NumericValue(f64::NAN)),
+            );
+            assert_eq!(focused(&driver), Some(before));
+            let resizing = |driver: &mut Driver<App>, enabled| {
+                let dock = driver.session.dock.as_mut().unwrap();
+                dock.dock.policy_mut().allow_resizing = enabled;
+            };
+            resizing(&mut driver, false);
+            // The previous tree still advertises the old action until publication.
+            send(&mut driver, node, Action::Focus, None);
+            assert_eq!(focused(&driver), Some(before));
+            let (_, disabled) = publish(&mut driver);
+            assert!(disabled.is_disabled());
+            assert!(!disabled.supports_action(Action::Focus));
+            resizing(&mut driver, true);
+            send(&mut driver, node, Action::Increment, None);
+            assert_eq!(focused(&driver), Some(before));
+            let (node, _) = publish(&mut driver);
+            send(&mut driver, node, Action::Focus, None);
+            assert_eq!(focused(&driver), None);
+            let dock = driver.session.dock.as_ref().unwrap();
+            assert_eq!(dock.saved_focus.unwrap().1.node, before);
+            assert!(dock.input.focused_splitter().is_some());
+            assert_eq!(dock.titles.splitter_focus, dock.input.focused_splitter());
+            send(&mut driver, node, Action::Increment, None);
+            let version = driver.session.dock.as_ref().unwrap().dock.version();
+            send(&mut driver, node, Action::Increment, None);
+            assert_eq!(
+                driver.session.dock.as_ref().unwrap().dock.version(),
+                version,
+                "stale presentation"
+            );
+            let (_, increased) = publish(&mut driver);
+            assert!(increased.numeric_value().unwrap() > initial.numeric_value().unwrap());
+            let old = initial.bounds().unwrap();
+            let new = increased.bounds().unwrap();
+            match axis {
+                Axis::Horizontal => assert_eq!(
+                    new.x0 - old.x0,
+                    if direction == LayoutDirection::Rtl {
+                        -8.
+                    } else {
+                        8.
+                    }
+                ),
+                Axis::Vertical => assert_eq!(new.y0 - old.y0, 8.),
+            }
+            send(&mut driver, node, Action::Decrement, None);
+            let (_, restored) = publish(&mut driver);
+            assert!(
+                (restored.numeric_value().unwrap() - initial.numeric_value().unwrap()).abs() < 1e-6
+            );
+            for target in [0.65, 2., -1.] {
+                send(
+                    &mut driver,
+                    node,
+                    Action::SetValue,
+                    Some(ActionData::NumericValue(target)),
+                );
+                let (_, updated) = publish(&mut driver);
+                let expected = target.clamp(
+                    initial.min_numeric_value().unwrap(),
+                    initial.max_numeric_value().unwrap(),
+                );
+                assert!((updated.numeric_value().unwrap() - expected).abs() < 1e-6);
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod publication_fixture;
