@@ -1075,3 +1075,118 @@ export component Main() {
     check(&ui, 7, "7", false);
     assert!(ui.take_output().actions.is_empty());
 }
+
+#[test]
+fn empty_non_virtual_select_remains_enabled_and_shows_empty_label() {
+    let mut ui = mount(
+        r#"@fret(1)
+import { Select } from "@fret_ui/app/core"
+extern picked: RowKey?
+export component Main() {
+    col(w: 100%, h: 100%, pad: 16px) {
+        Select::<RowKey>(
+            value <=> picked,
+            label: "Empty picker",
+            empty_label: "Nothing here",
+        )
+    }
+}"#,
+        &[("picked", UiValue::Null)],
+    );
+    let trigger = part(&ui, "select", "trigger");
+    assert!(
+        !ui.tree
+            .pseudo_state(trigger)
+            .contains(fret_core::PseudoState::DISABLED)
+    );
+    let pt = center(&ui, trigger);
+    ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, pt));
+    ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, pt));
+    frame(&mut ui);
+    let empty = part(&ui, "select", "empty");
+    assert_eq!(
+        ui.tree.text_content(empty).map(|t| t.as_str()),
+        Some("Nothing here")
+    );
+    assert!(ui.tree.eligibility(empty).is_painted());
+}
+
+#[test]
+fn select_read_only_projects_pseudo_state() {
+    let ui = mount(
+        r#"@fret(1)
+import { Select } from "@fret_ui/app/core"
+extern picked: RowKey?
+export component Main() {
+    col(w: 100%, h: 100%, pad: 16px) {
+        Select::<RowKey>(
+            value <=> picked,
+            label: "Locked",
+            read_only: true,
+            options: [{ id: 1u64, label: "Alpha" }],
+        )
+    }
+}"#,
+        &[("picked", 1u64.into())],
+    );
+    let trigger = part(&ui, "select", "trigger");
+    assert!(
+        ui.tree
+            .pseudo_state(trigger)
+            .contains(fret_core::PseudoState::READ_ONLY)
+    );
+}
+
+#[test]
+fn autocomplete_and_command_palette_render_async_states() {
+    let ac = mount(
+        r#"@fret(1)
+import { Autocomplete } from "@fret_ui/app/core"
+extern query: String
+export component Main() {
+    col(w: 100%, h: 100%, pad: 16px) {
+        Autocomplete(
+            value <=> query,
+            open: true,
+            loading: true,
+            loading_label: "Fetching…",
+            error: "Network offline",
+        )
+    }
+}"#,
+        &[("query", "".into())],
+    );
+    assert!(ac.tree.node_ids().any(|id| {
+        ac.tree
+            .text_content(id)
+            .is_some_and(|t| t.as_str() == "Fetching…")
+    }));
+    assert!(ac.tree.node_ids().any(|id| {
+        ac.tree
+            .text_content(id)
+            .is_some_and(|t| t.as_str() == "Network offline")
+    }));
+
+    let cp = mount(
+        r#"@fret(1)
+import { CommandPalette } from "@fret_ui/app/core"
+extern shown: Bool
+export component Main() {
+    col(w: 100%, h: 100%, pad: 16px) {
+        CommandPalette(
+            open <=> shown,
+            loading: true,
+            error: "Search failed",
+            placement_inset: 16dp,
+            items: [{ id: 1u64, label: "Publish", disabled: true }],
+        )
+    }
+}"#,
+        &[("shown", true.into())],
+    );
+    assert!(cp.tree.node_ids().any(|id| {
+        cp.tree
+            .text_content(id)
+            .is_some_and(|t| t.as_str() == "Search failed")
+    }));
+}

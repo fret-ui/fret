@@ -10,6 +10,25 @@ import {
     PopupMotionSkin,
 } from "./overlay_motion.fret"
 
+export enum PopupSide { Top, Right, Bottom, Left }
+
+export enum PopupAlign { Start, Center, End }
+
+export(package) fn popup_side_name(side: PopupSide) -> String {
+    match side { .Top => "top", .Right => "right", .Bottom => "bottom", .Left => "left" }
+}
+
+export(package) fn popup_align_name(align: PopupAlign) -> String {
+    match align { .Start => "start", .Center => "center", .End => "end" }
+}
+
+export(package) skin PopupArrowSkin {
+    w: 8dp
+    h: 8dp
+    bg: $AppTokens.surface.overlay
+    border: { width: 1px, color: $AppTokens.border.subtle }
+}
+
 export component Popover(
     inout open: Bool = false,
     title: String = "Details",
@@ -17,6 +36,12 @@ export component Popover(
     trigger_label: String = "Show details",
     attached: Bool = false,
     auto_focus: Bool = true,
+    side: PopupSide = .Bottom,
+    align: PopupAlign = .Start,
+    placement_gap: Int = 8,
+    placement_margin: Int = 4,
+    show_arrow: Bool = false,
+    spring_load_delay: Duration = 0ms,
     request_open: Bool = false,
     request_dismiss: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
@@ -30,10 +55,13 @@ export component Popover(
         ...root,
         open <=>? open,
         auto_focus: auto_focus,
+        side: popup_side_name(side),
+        align: popup_align_name(align),
+        spring_load_delay: spring_load_delay,
         delegate_open: request_open,
         delegate_dismiss: request_dismiss,
-        placement_gap: 8,
-        placement_margin: 4,
+        placement_gap: placement_gap,
+        placement_margin: placement_margin,
         trigger_wrapper: attached,
     ) as export part root: Skin<Paint> {
         row(
@@ -85,6 +113,15 @@ export component Popover(
                 slot body
             }
             slot footer
+            if show_arrow {
+                frame(
+                    key: "popup_arrow",
+                    skin: PopupArrowSkin,
+                    anchor: .top_start,
+                    hit: .none,
+                    a11y: .decorative,
+                ) as export part arrow: Skin<Paint>
+            }
         }
     }
 }

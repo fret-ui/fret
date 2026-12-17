@@ -268,7 +268,11 @@ impl UiTree {
                 return false;
             };
             let raw = path.as_os_str().as_encoded_bytes();
-            if !raw.ends_with(name.as_encoded_bytes()) || raw.ends_with(b"\\") {
+            if !raw.ends_with(name.as_encoded_bytes())
+                || raw.ends_with(b"\\")
+                || raw.ends_with(b"/")
+                || raw.contains(&0)
+            {
                 return false;
             }
             let Some(name) = name.to_str() else {
@@ -284,17 +288,9 @@ impl UiTree {
             let Some(accept) = accept else {
                 return true;
             };
-            accept.split(',').map(str::trim).any(|rule| {
-                let extension = rule
-                    .strip_prefix('*')
-                    .unwrap_or(rule)
-                    .trim_start_matches('.');
-                !extension.is_empty()
-                    && name.len() > extension.len() + 1
-                    && name
-                        .get(name.len() - extension.len() - 1..)
-                        .and_then(|suffix| suffix.strip_prefix('.'))
-                        .is_some_and(|suffix| suffix.eq_ignore_ascii_case(extension))
+            accept.split(',').any(|raw| {
+                !raw.bytes().any(|b| b.is_ascii_control() && b != b'\t')
+                    && matches_accept_rule(name, raw.trim())
             })
         })
     }
@@ -347,6 +343,170 @@ impl UiTree {
             }
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum MimeRule<'a> {
+    Any,
+    TypeWildcard(&'a str),
+    Exact(&'a str, &'a str),
+}
+
+fn is_valid_mime_name(part: &str) -> bool {
+    let bytes = part.as_bytes();
+    bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'+' | b'_'))
+}
+
+fn parse_mime_rule(rule: &str) -> Option<MimeRule<'_>> {
+    let essence = rule.split(';').next()?.trim();
+    let (kind, subtype) = essence.split_once('/')?;
+    if kind == "*" && subtype == "*" {
+        return Some(MimeRule::Any);
+    }
+    if !is_valid_mime_name(kind) {
+        return None;
+    }
+    if subtype == "*" {
+        return Some(MimeRule::TypeWildcard(kind));
+    }
+    if !is_valid_mime_name(subtype) {
+        return None;
+    }
+    Some(MimeRule::Exact(kind, subtype))
+}
+
+fn canonical_mime_for_extension(ext: &str) -> Option<(&'static str, &'static str)> {
+    const MAX_EXT_LEN: usize = 12;
+    if ext.is_empty() || ext.len() > MAX_EXT_LEN || !ext.is_ascii() {
+        return None;
+    }
+    let mut lower = [0u8; MAX_EXT_LEN];
+    for (dst, src) in lower.iter_mut().zip(ext.bytes()) {
+        *dst = src.to_ascii_lowercase();
+    }
+    let ext = std::str::from_utf8(&lower[..ext.len()]).ok()?;
+    Some(match ext {
+        // Images
+        "apng" => ("image", "apng"),
+        "avif" => ("image", "avif"),
+        "bmp" => ("image", "bmp"),
+        "gif" => ("image", "gif"),
+        "heic" => ("image", "heic"),
+        "heif" => ("image", "heif"),
+        "ico" => ("image", "x-icon"),
+        "jpeg" | "jpg" => ("image", "jpeg"),
+        "png" => ("image", "png"),
+        "svg" => ("image", "svg+xml"),
+        "tif" | "tiff" => ("image", "tiff"),
+        "webp" => ("image", "webp"),
+        // Audio
+        "aac" => ("audio", "aac"),
+        "flac" => ("audio", "flac"),
+        "m4a" => ("audio", "mp4"),
+        "mid" | "midi" => ("audio", "midi"),
+        "mp3" => ("audio", "mpeg"),
+        "oga" | "ogg" => ("audio", "ogg"),
+        "opus" => ("audio", "opus"),
+        "wav" => ("audio", "wav"),
+        "weba" => ("audio", "webm"),
+        // Video
+        "avi" => ("video", "x-msvideo"),
+        "m4v" | "mp4" => ("video", "mp4"),
+        "mkv" => ("video", "x-matroska"),
+        "mov" => ("video", "quicktime"),
+        "ogv" => ("video", "ogg"),
+        "webm" => ("video", "webm"),
+        // Text
+        "css" => ("text", "css"),
+        "csv" => ("text", "csv"),
+        "htm" | "html" => ("text", "html"),
+        "js" | "mjs" => ("text", "javascript"),
+        "log" | "text" | "txt" => ("text", "plain"),
+        "markdown" | "md" => ("text", "markdown"),
+        "tsv" => ("text", "tab-separated-values"),
+        // Application
+        "7z" => ("application", "x-7z-compressed"),
+        "bin" => ("application", "octet-stream"),
+        "doc" => ("application", "msword"),
+        "docx" => (
+            "application",
+            "vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+        "gz" | "gzip" => ("application", "gzip"),
+        "json" => ("application", "json"),
+        "pdf" => ("application", "pdf"),
+        "ppt" => ("application", "vnd.ms-powerpoint"),
+        "pptx" => (
+            "application",
+            "vnd.openxmlformats-officedocument.presentationml.presentation",
+        ),
+        "rar" => ("application", "vnd.rar"),
+        "rtf" => ("application", "rtf"),
+        "tar" => ("application", "x-tar"),
+        "toml" => ("application", "toml"),
+        "wasm" => ("application", "wasm"),
+        "xls" => ("application", "vnd.ms-excel"),
+        "xlsx" => (
+            "application",
+            "vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ),
+        "xml" => ("application", "xml"),
+        "yaml" | "yml" => ("application", "yaml"),
+        "zip" => ("application", "zip"),
+        // Fonts
+        "otf" => ("font", "otf"),
+        "ttf" => ("font", "ttf"),
+        "woff" => ("font", "woff"),
+        "woff2" => ("font", "woff2"),
+        // Models
+        "glb" => ("model", "gltf-binary"),
+        "gltf" => ("model", "gltf+json"),
+        "obj" => ("model", "obj"),
+        _ => return None,
+    })
+}
+
+fn file_mime(name: &str) -> Option<(&'static str, &'static str)> {
+    let (stem, ext) = name.rsplit_once('.')?;
+    if stem.is_empty() {
+        return None;
+    }
+    canonical_mime_for_extension(ext)
+}
+
+fn matches_accept_rule(name: &str, rule: &str) -> bool {
+    if rule.is_empty() || rule.bytes().any(|b| b.is_ascii_control()) {
+        return false;
+    }
+    if rule.contains('/') {
+        let Some(mime_rule) = parse_mime_rule(rule) else {
+            return false;
+        };
+        return match mime_rule {
+            MimeRule::Any => true,
+            MimeRule::TypeWildcard(kind) => {
+                file_mime(name).is_some_and(|(mime_kind, _)| mime_kind.eq_ignore_ascii_case(kind))
+            }
+            MimeRule::Exact(kind, subtype) => {
+                file_mime(name).is_some_and(|(mime_kind, mime_sub)| {
+                    mime_kind.eq_ignore_ascii_case(kind) && mime_sub.eq_ignore_ascii_case(subtype)
+                })
+            }
+        };
+    }
+    let extension = rule
+        .strip_prefix('*')
+        .unwrap_or(rule)
+        .trim_start_matches('.');
+    !extension.is_empty()
+        && name.len() > extension.len() + 1
+        && name
+            .get(name.len() - extension.len() - 1..)
+            .and_then(|suffix| suffix.strip_prefix('.'))
+            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(extension))
 }
 
 pub(super) mod paths {
@@ -417,5 +577,239 @@ pub(super) mod paths {
                     .ok_or_else(|| Error::custom("file path uses a foreign OS encoding"))
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{NodeKind, NodeStyle};
+
+    fn accepts(accept: Option<&str>, paths: &[&str], metadata: &[FileMetadata]) -> bool {
+        accepts_with_limits(accept, None, None, None, paths, metadata)
+    }
+
+    fn accepts_with_limits(
+        accept: Option<&str>,
+        max_size: Option<&str>,
+        max_files: Option<&str>,
+        multiple: Option<&str>,
+        paths: &[&str],
+        metadata: &[FileMetadata],
+    ) -> bool {
+        let mut tree = UiTree::new();
+        let node = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let channel = tree.intern_state_attr_channel("external-file-policy");
+        if let Some(value) = accept {
+            tree.set_state_attr(node, channel, "data-accept", Some(value));
+        }
+        if let Some(value) = max_size {
+            tree.set_state_attr(node, channel, "data-max-file-size", Some(value));
+        }
+        if let Some(value) = max_files {
+            tree.set_state_attr(node, channel, "data-max-files", Some(value));
+        }
+        if let Some(value) = multiple {
+            tree.set_state_attr(node, channel, "data-multiple", Some(value));
+        }
+        let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        tree.accepts_files(node, &paths, metadata)
+    }
+
+    #[test]
+    fn accepts_files_matches_mime_wildcards_exact_types_and_extensions() {
+        assert!(accepts(Some("*/*"), &["README"], &[]));
+        assert!(accepts(Some("*/*"), &["photo.png"], &[]));
+        assert!(accepts(Some("*/*"), &["unknown.xyz"], &[]));
+        assert!(accepts(Some("image/*"), &["photo.png", "scan.JPG"], &[]));
+        assert!(accepts(Some("IMAGE/*"), &["icon.svg", "hero.webp"], &[]));
+        assert!(!accepts(Some("image/*"), &["report.pdf"], &[]));
+        assert!(!accepts(Some("image/*"), &["README"], &[]));
+        assert!(accepts(Some("application/pdf"), &["report.PDF"], &[]));
+        assert!(!accepts(Some("application/pdf"), &["notes.txt"], &[]));
+        assert!(accepts(
+            Some("text/plain; charset=utf-8"),
+            &["notes.txt", "run.log"],
+            &[],
+        ));
+        assert!(accepts(
+            Some("IMAGE/SVG+XML ; version=1.1"),
+            &["logo.svg"],
+            &[],
+        ));
+        assert!(accepts(
+            Some(".png, image/jpeg"),
+            &["a.png", "b.jpg", "c.JPEG"],
+            &[],
+        ));
+        assert!(!accepts(Some(".png, image/jpeg"), &["d.gif"], &[]));
+        assert!(accepts(Some("*.png, .custom"), &["a.png", "b.custom"], &[]));
+        assert!(accepts(Some("png"), &["a.png"], &[]));
+        assert!(accepts(None, &["anything.custom", "README"], &[]));
+        assert!(accepts(Some("   "), &["anything.custom"], &[]));
+    }
+
+    #[test]
+    fn accepts_files_rejects_malformed_mime_rules_and_unsafe_paths() {
+        for rule in [
+            "/",
+            "image/",
+            "/png",
+            "*/png",
+            "image/png/extra",
+            "image/*/*",
+            "image / png",
+            "image/*+xml",
+            "image/png\n",
+            "image/\0png",
+            ".png;foo/bar",
+            ", ,",
+        ] {
+            assert!(
+                !accepts(Some(rule), &["photo.png"], &[]),
+                "malformed rule {rule:?} must not match"
+            );
+        }
+
+        // Security hardening holds even for */* and unrestricted accept.
+        for accept in [None, Some("*/*"), Some("image/*"), Some(".png")] {
+            for bad_path in [
+                "",
+                "   ",
+                ".png",
+                "..png",
+                " .png",
+                "dir/photo.png/",
+                "a.png\0",
+            ] {
+                assert!(
+                    !accepts(accept, &[bad_path], &[FileMetadata::Regular(12)]),
+                    "accept={accept:?} must reject unsafe path {bad_path:?}"
+                );
+            }
+            assert!(!accepts(accept, &["dir.png"], &[FileMetadata::NonFile]));
+            assert!(!accepts_with_limits(
+                accept,
+                Some("10"),
+                None,
+                None,
+                &["big.png"],
+                &[FileMetadata::Regular(11)],
+            ));
+            assert!(!accepts_with_limits(
+                accept,
+                Some("10"),
+                None,
+                None,
+                &["unknown.png"],
+                &[FileMetadata::Unknown],
+            ));
+        }
+
+        // Trailing dot and unknown extensions fail MIME rules (except */*).
+        assert!(!accepts(Some("image/*"), &["photo."], &[]));
+        assert!(!accepts(Some("image/png"), &["photo.png.bak"], &[]));
+        assert!(!accepts(Some("image/png"), &["png"], &[]));
+        assert!(!accepts(
+            Some("text/plain"),
+            &["notes.veryverylongext"],
+            &[]
+        ));
+
+        // Multi-file and metadata length checks remain enforced.
+        assert!(!accepts_with_limits(
+            Some("image/*"),
+            None,
+            None,
+            Some("false"),
+            &["a.png", "b.png"],
+            &[],
+        ));
+        assert!(!accepts_with_limits(
+            Some("image/*"),
+            None,
+            Some("1"),
+            None,
+            &["a.png", "b.png"],
+            &[],
+        ));
+        assert!(!accepts(
+            Some("image/*"),
+            &["a.png", "b.png"],
+            &[FileMetadata::Regular(4)],
+        ));
+    }
+
+    #[test]
+    fn accepts_files_is_monotone_under_accept_tightening() {
+        let corpus = [
+            "photo.png",
+            "photo.jpg",
+            "photo.jpeg",
+            "photo.webp",
+            "logo.svg",
+            "report.pdf",
+            "notes.txt",
+            "README",
+            "data.unknown",
+            ".png",
+            "folder.png/",
+            "bad\0.png",
+            "   ",
+            "photo.",
+            "photo.png.txt",
+        ];
+        // Each pair is (tighter, looser): anything accepted by tighter must be accepted by looser.
+        let pairs = [
+            ("image/png", "image/*"),
+            (".png", "image/*"),
+            ("image/jpeg", "image/*"),
+            (".jpg", "image/jpeg"),
+            (".jpeg", "image/jpeg"),
+            ("image/png", "image/png, image/jpeg"),
+            (".png, image/jpeg", "image/*"),
+            ("image/*", "*/*"),
+            ("application/pdf", "*/*"),
+            ("text/plain", "text/*"),
+            ("text/plain; charset=utf-8", "text/plain"),
+            ("text/*", "*/*"),
+            ("image/svg+xml", "image/*"),
+            ("/", "image/png"),
+            ("image/", "image/*"),
+            (", ,", ".png"),
+        ];
+        for (tighter, looser) in pairs {
+            for file in corpus {
+                for meta in [
+                    &[][..],
+                    &[FileMetadata::Regular(0)][..],
+                    &[FileMetadata::Regular(64)][..],
+                    &[FileMetadata::NonFile][..],
+                    &[FileMetadata::Unknown][..],
+                ] {
+                    if accepts(Some(tighter), &[file], meta) {
+                        assert!(
+                            accepts(Some(looser), &[file], meta),
+                            "monotonicity violated: {file:?} ({meta:?}) accepted by {tighter:?} but rejected by {looser:?}"
+                        );
+                    }
+                }
+            }
+        }
+        // */* is strictly tighter than or equal to unrestricted (None).
+        for file in corpus {
+            for meta in [
+                &[][..],
+                &[FileMetadata::Regular(1)][..],
+                &[FileMetadata::NonFile][..],
+            ] {
+                if accepts(Some("*/*"), &[file], meta) {
+                    assert!(
+                        accepts(None, &[file], meta),
+                        "monotonicity violated: {file:?} ({meta:?}) accepted by */* but rejected by None"
+                    );
+                }
+            }
+        }
     }
 }

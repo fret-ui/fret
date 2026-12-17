@@ -533,6 +533,9 @@ export component Autocomplete<T>(
     inout! value: T,
     label: String = "Search",
     placeholder: String = "Start typing",
+    loading: Bool = false,
+    loading_label: String = "Loading…",
+    error: String = "",
     results_height: Int = 140,
     inout open: Bool? = null,
     disabled: Bool = false,
@@ -612,6 +615,18 @@ export component Autocomplete<T>(
                             export part option_label = option_label
                         }
                     }
+                }
+                if loading {
+                    text(loading_label, role: .status, a11y_live: .polite, selectable: false)
+                }
+                if error != "" {
+                    text(
+                        error,
+                        role: .alert,
+                        color: $AppTokens.status.danger_ink,
+                        overflow_wrap: .anywhere,
+                        selectable: true,
+                    )
                 }
                 text(
                     empty_label,
