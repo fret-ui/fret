@@ -698,7 +698,7 @@ impl MountedTable {
                     .get_or_insert_with(|| row_name(&row.row.key).into());
                 if let TableRowKey::Data(key) = &row.row.key {
                     sem.actions.insert(SemanticsActions::ACTIVATE);
-                    let selected = self.table.row_selection().contains(key);
+                    let selected = self.table.is_row_selected(key);
                     sem.flags.set(SemanticsFlags::SELECTED, selected);
                     tree.set_pseudo_state(node, PseudoState::SELECTED, selected);
                 } else {

@@ -107,16 +107,12 @@ impl MountedTable {
         let (code, modifiers) = match event {
             InputEvent::KeyDown { stroke, .. } => {
                 if stroke.primary_letter_for(tree.shortcut_platform(), b'a') {
-                    let access = self.interaction(tree, surface, seat);
-                    let (rows, row_eligibility) = (&self.rows, &self.row_eligibility);
-                    return self.table.select_all_rows_for_seat(seat, |key| {
-                        access.allows(
-                            rows,
-                            row_eligibility,
-                            &TableRowKey::Data(key.clone()),
-                            Interaction::Activate,
-                        )
-                    });
+                    self.snapshot_slot_eligibility(tree);
+                    let focused = match &key {
+                        TableRowKey::Data(row) => Some(row),
+                        TableRowKey::Group { .. } => None,
+                    };
+                    return self.table.select_all_rows_for_seat(seat, focused);
                 }
                 (stroke.key.clone(), stroke.modifiers)
             }

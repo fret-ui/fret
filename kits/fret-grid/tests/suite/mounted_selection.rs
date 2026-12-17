@@ -270,6 +270,72 @@ fn omitted_and_false_multiple_are_single_select_for_mouse_and_keyboard() {
 }
 
 #[test]
+fn local_select_all_projects_eligible_items_and_toggles_exceptions() {
+    let mut fixture = MountedGrid::new("multiple: true", UiValue::Null);
+    fixture.click(RowKey::Uint(1), Modifiers::default());
+    let disabled = fixture
+        .grids
+        .get(fixture.node)
+        .unwrap()
+        .node(&GridSlot::Item(RowKey::Uint(7)))
+        .unwrap();
+    fixture
+        .tree
+        .set_pseudo_state(disabled, fret_core::PseudoState::DISABLED, true);
+    let primary = fixture.tree.shortcut_platform().primary_modifiers();
+    assert!(fixture.send(InputEvent::KeyDown {
+        stroke: KeyStroke::logical(KeyCode::Character("a".into()), primary),
+        repeat: false,
+    }));
+    fixture.assert_selection(&[RowKey::Uint(1), RowKey::Uint(4)]);
+    fixture.click(RowKey::Uint(4), primary);
+    fixture.assert_selection(&[RowKey::Uint(1)]);
+    let selected = fixture.grids.get(fixture.node).unwrap().selected();
+    assert_eq!(selected.exceptions().unwrap().len(), 1);
+    assert_eq!(
+        selected.iter().cloned().collect::<Vec<_>>(),
+        [RowKey::Uint(1)]
+    );
+    assert!(!selected.contains(&RowKey::Uint(99)));
+    fixture.click(RowKey::Uint(4), primary);
+    fixture.assert_selection(&[RowKey::Uint(1), RowKey::Uint(4)]);
+    fixture.click(RowKey::Uint(4), Modifiers::default());
+    fixture.assert_selection(&[RowKey::Uint(4)]);
+    assert!(
+        !fixture
+            .grids
+            .get(fixture.node)
+            .unwrap()
+            .selected()
+            .is_all_except()
+    );
+}
+
+#[test]
+fn bound_select_all_proposes_presentation_order_and_waits_for_readback() {
+    let mut fixture = MountedGrid::new(
+        "multiple: true, selection: picked",
+        UiValue::List([UiValue::U64(4)].into()),
+    );
+    fixture.tree.set_focus(Some(fixture.node));
+    let primary = fixture.tree.shortcut_platform().primary_modifiers();
+    assert!(fixture.send(InputEvent::KeyDown {
+        stroke: KeyStroke::logical(KeyCode::Character("a".into()), primary),
+        repeat: false,
+    }));
+    fixture.assert_selection(&[RowKey::Uint(4)]);
+    let expected = UiValue::List([1, 4, 7].map(UiValue::U64).into());
+    let events = fixture.publish();
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0].edit.as_ref().unwrap().mode,
+        EditMode::Absolute(expected.clone())
+    );
+    fixture.update(expected);
+    fixture.assert_selection(&[RowKey::Uint(1), RowKey::Uint(4), RowKey::Uint(7)]);
+}
+
+#[test]
 fn desktop_click_replaces_and_primary_click_toggles() {
     let mut grid = MountedGrid::new("multiple: true", UiValue::Null);
     for key in [1, 4, 4] {

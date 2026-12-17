@@ -61,8 +61,9 @@ impl GridSelection {
         &mut self,
         edit: impl FnOnce(&mut SelectionCore<RowKey>, &mut SelectionDelta<RowKey>),
     ) {
+        let lazy = self.core.is_all_except();
         edit(&mut self.core, &mut self.delta);
-        if !self.delta.is_empty() {
+        if lazy != self.core.is_all_except() || !self.delta.is_empty() {
             self.revision = self.revision.wrapping_add(1);
         }
     }
@@ -413,6 +414,64 @@ impl Data {
     }
 }
 
+/// Selection projected over item identities and their cached eligibility.
+#[derive(Debug, Clone, Copy)]
+pub struct GridSelectionView<'a>(&'a Grid);
+
+impl std::ops::Deref for GridSelectionView<'_> {
+    type Target = SelectionCore<RowKey>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0.selection.core
+    }
+}
+
+impl<'a> GridSelectionView<'a> {
+    /// Borrows a seat's range endpoints for the lifetime of the grid.
+    pub fn cursor(self, seat: SeatId) -> Option<&'a SeatSelectionCursor<RowKey>> {
+        self.0.selection.core.cursor(seat)
+    }
+
+    /// Resolves a lazy member against the current item generation.
+    pub fn contains(self, key: &RowKey) -> bool {
+        let grid = self.0;
+        grid.selection.core.contains(key)
+            && (!self.is_all_except()
+                || grid.locations.get(key).is_some_and(|location| {
+                    grid.slots
+                        .cached_eligibility
+                        .get(key, location.generation)
+                        .is_none_or(|(flags, _)| flags.is_selectable())
+                }))
+    }
+
+    /// Iterates explicit keys or lazily projects selected items in presentation order.
+    pub fn iter(self) -> impl Iterator<Item = &'a RowKey> {
+        let projected = self
+            .is_all_except()
+            .then_some(self.0)
+            .into_iter()
+            .flat_map(|grid| grid.data.ordered_items(None))
+            .map(|item| &item.key)
+            .filter(move |key| self.contains(key));
+        self.0.selection.core.iter().chain(projected)
+    }
+
+    /// Counts selected items, walking lazy membership without allocating.
+    pub fn len(self) -> usize {
+        if self.is_all_except() {
+            self.iter().count()
+        } else {
+            self.0.selection.core.len()
+        }
+    }
+
+    /// Whether the current selection contains any items.
+    pub fn is_empty(self) -> bool {
+        self.iter().next().is_none()
+    }
+}
+
 impl Grid {
     pub(super) fn configure_selection(&mut self, multiple: bool, bound: bool) {
         let mode = if multiple {
@@ -421,7 +480,8 @@ impl Grid {
             SelectionMode::Single
         };
         if self.selection.core.mode() != mode {
-            let local = (!bound && !self.selection.bound).then(|| self.selection_value());
+            let local = (!bound && !self.selection.bound && !self.selection.core.is_all_except())
+                .then(|| self.selection_value());
             self.selection.core = SelectionCore::new(mode);
             self.selection.revision = self.selection.revision.wrapping_add(1);
             self.selection.marquees.clear();
@@ -486,6 +546,9 @@ impl Grid {
     }
 
     pub(super) fn selection_value(&self) -> UiValue {
+        if self.selection.core.is_all_except() {
+            return UiValue::List(self.selected().iter().map(RowKey::to_value).collect());
+        }
         if self.selected().mode() == SelectionMode::Single {
             return self
                 .selected()
@@ -520,11 +583,53 @@ impl Grid {
     }
 
     pub(super) fn selection_changed(&self) -> bool {
-        !self.selection.delta.is_empty()
+        self.selection.core.is_all_except() || !self.selection.delta.is_empty()
     }
 
-    pub fn selected(&self) -> &SelectionCore<RowKey> {
-        &self.selection.core
+    /// Borrows selection membership, resolving lazy keys against the grid.
+    pub fn selected(&self) -> GridSelectionView<'_> {
+        GridSelectionView(self)
+    }
+
+    fn select_all_items(&mut self, tree: &UiTree, seat: SeatId) {
+        let items = self.items(Some(tree), seat);
+        let key = self
+            .selection_cursor_for_seat(seat)
+            .filter(|key| items.eligibility(key).is_selectable())
+            .or_else(|| items.edge(false))
+            .cloned();
+        let changes: Vec<_> = self
+            .slot_nodes()
+            .filter_map(|node| {
+                let key = self.resident_item(tree, node)?;
+                let generation = self.locations.get(key)?.generation;
+                let (cached, read_only) = self
+                    .slots
+                    .cached_eligibility
+                    .get(key, generation)
+                    .unwrap_or((ItemEligibility::all(), false));
+                let flags = items.eligibility(key);
+                (flags != cached).then(|| (key.clone(), generation, flags, read_only))
+            })
+            .collect();
+        let eligibility_changed = !changes.is_empty();
+        for (key, generation, flags, read_only) in changes {
+            self.slots
+                .cached_eligibility
+                .record(&key, generation, flags, read_only);
+        }
+        self.selection.delta.clear();
+        if self.selection.core.select_all_except() || eligibility_changed {
+            self.selection.revision = self.selection.revision.wrapping_add(1);
+        }
+        self.selection.intended = true;
+        self.selection.core.set_cursor(
+            seat,
+            SeatSelectionCursor {
+                anchor: key.clone(),
+                range_head: key,
+            },
+        );
     }
 
     /// The primary seat's active item for navigation, independently of its range anchor.
@@ -851,26 +956,7 @@ impl Grid {
                     _ if self.selected().mode() == SelectionMode::Multiple
                         && stroke.primary_letter_for(tree.shortcut_platform(), b'a') =>
                     {
-                        let items = Items::new(&self.data, &self.locations, &self.geometry).live(
-                            Some(tree),
-                            &self.slots,
-                            seat,
-                        );
-                        let key = self
-                            .selection_cursor_for_seat(seat)
-                            .filter(|key| items.eligibility(key).is_selectable())
-                            .or_else(|| items.edge(false))
-                            .cloned();
-                        self.selection
-                            .update(|core, delta| core.select_all(&items, delta));
-                        self.selection.intended = true;
-                        self.selection.core.set_cursor(
-                            seat,
-                            SeatSelectionCursor {
-                                anchor: key.clone(),
-                                range_head: key,
-                            },
-                        );
+                        self.select_all_items(tree, seat);
                     }
                     _ => return self.handle_typeahead(tree, event, response, parent),
                 }

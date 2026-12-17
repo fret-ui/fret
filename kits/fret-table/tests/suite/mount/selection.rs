@@ -1,4 +1,38 @@
 #[test]
+fn select_all_and_two_primary_clicks_store_only_two_exceptions_at_100k() {
+    let mut ui = Fixture::new();
+    let surface = ui.mounted.root();
+    let table = ui.tables.get_mut(ui.id).unwrap();
+    table.table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Single);
+    table.table.set_rows((0..100_000).map(|index| Row::new(index.to_string())).collect()).unwrap();
+    let window = mount_window(&mut ui.tree, table, window_request([120.0, 52.5]));
+    assert!(ui.tree.set_focus_in(surface, table.row_node(&row("0")).unwrap()));
+    let primary = ui.tree.shortcut_platform().primary_modifiers();
+    let event = InputEvent::KeyDown {
+        stroke: KeyStroke::logical(KeyCode::Character("a".into()), primary),
+        repeat: false,
+    };
+    assert!(table.handle_row_key(&mut ui.tree, &window, &event));
+    assert!(table.table.is_all_rows_selected_except());
+    assert_eq!(table.table.row_selection().exceptions().unwrap().capacity(), 0);
+    assert_eq!(table.table.selected_row_count(), 100_000);
+    for key in ["1", "2"] {
+        let token = table.row_slot_token(&row(key)).unwrap();
+        assert!(table.select_row_slot(&ui.tree, surface, SeatId::PRIMARY, token, primary));
+        assert!(!table.table.is_row_selected(key));
+    }
+    assert_eq!(table.table.row_selection().exceptions().unwrap().len(), 2);
+    assert_eq!(table.table.row_selection().len(), 99_998);
+    assert!(table.table.is_row_selected("99999"));
+    assert_eq!(table.table.selected_rows().take(2).collect::<Vec<_>>(), ["0", "3"]);
+    reconcile(&mut ui.tree, table, &window);
+    for (key, selected) in [("0", true), ("1", false), ("2", false)] {
+        let node = table.row_node(&row(key)).unwrap();
+        assert_eq!(ui.tree.semantic_flags(node).contains(SemanticsFlags::SELECTED), selected);
+    }
+}
+
+#[test]
 fn native_cell_activation_selects_only_a_live_cell_occupant() {
     let mut ui = Fixture::new();
     let surface = ui.mounted.root();
