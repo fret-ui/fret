@@ -4389,7 +4389,7 @@ mod tests {
     }
 
     fn open_palette(editor: &mut HeadlessEditor, scene: &mut HostedSurface) -> Result<()> {
-        let mut modifiers = primary();
+        let mut modifiers = scene.tree.shortcut_platform().primary_modifiers();
         modifiers.shift = true;
         key(
             editor,

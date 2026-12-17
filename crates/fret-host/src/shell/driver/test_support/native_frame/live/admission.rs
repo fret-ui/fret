@@ -356,3 +356,111 @@ pub(super) fn inactive_pane_applies_window_environment_before_pointer_and_wheel_
     assert_eq!(driver.app.input, [(false, true), (true, false)]);
     assert_eq!(driver.session.windows[&PRIMARY].active, Some(SURFACE));
 }
+
+#[cfg(feature = "backend-wgpu")]
+pub(super) fn unacquired_gpu_redraw_skips_admission_until_texture_is_ready(
+    events: &dyn ActiveEventLoop,
+    proxy: &HostEventProxy,
+) {
+    use std::sync::{Arc, Mutex};
+
+    use fret_core::UiTree;
+    use fret_render::{
+        ProfileEvent::{Enter, Exit},
+        ProfileSpan::{self, *},
+        ProfilerSink, RecordingProfiler,
+    };
+
+    use crate::session::{HostBackend, HostConfig, HostSession};
+    use crate::surface::SurfaceAcquireOutcome;
+
+    struct Shared(Arc<Mutex<RecordingProfiler>>);
+    impl ProfilerSink for Shared {
+        fn enter(&mut self, span: ProfileSpan) {
+            self.0.lock().unwrap().enter(span);
+        }
+        fn exit(&mut self, span: ProfileSpan) {
+            self.0.lock().unwrap().exit(span);
+        }
+    }
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+    let config = HostConfig {
+        backend: HostBackend::Wgpu,
+        ..HostConfig::new("Deferred GPU admission regression", 160, 96)
+    };
+    let mut session = HostSession::new(config, ui);
+    let log = Arc::new(Mutex::new(RecordingProfiler::default()));
+    session.set_profiler(Some(Box::new(Shared(Arc::clone(&log)))));
+    let mut driver = Driver::open_native_test_window(session, (), events, proxy);
+    assert!(log.lock().unwrap().events().is_empty());
+    let before_acquires = driver.session.windows[&PRIMARY].gpu_acquires;
+    driver
+        .session
+        .windows
+        .get_mut(&PRIMARY)
+        .unwrap()
+        .next_acquire_override = Some(SurfaceAcquireOutcome::Outdated);
+    driver
+        .session
+        .windows
+        .get_mut(&PRIMARY)
+        .unwrap()
+        .pacing
+        .reset();
+    driver
+        .session
+        .surface_mut(SURFACE)
+        .unwrap()
+        .tree
+        .request_anim_frame(root);
+
+    driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
+    assert_eq!(
+        driver.session.windows[&PRIMARY].gpu_acquires,
+        before_acquires + 1
+    );
+    assert!(
+        log.lock().unwrap().events().is_empty(),
+        "aborted GPU acquire must not emit Flush/Layout spans: {:?}",
+        log.lock().unwrap().events()
+    );
+    assert!(driver.session.windows[&PRIMARY].frame.is_none());
+    assert!(
+        driver
+            .session
+            .surface_mut(SURFACE)
+            .unwrap()
+            .tree
+            .take_anim_frame_request()
+    );
+
+    driver
+        .session
+        .windows
+        .get_mut(&PRIMARY)
+        .unwrap()
+        .pacing
+        .reset();
+    driver.native_test_event(events, PRIMARY, WindowEvent::RedrawRequested);
+    assert!(driver.session.windows[&PRIMARY].frame.is_some());
+    let recorded = log.lock().unwrap();
+    let (pairs, remainder) = recorded.events().as_chunks::<2>();
+    assert!(remainder.is_empty());
+    let spans: Vec<_> = pairs
+        .iter()
+        .map(|pair| match pair {
+            [Enter(start), Exit(end)] => {
+                assert_eq!(start, end);
+                *start
+            }
+            _ => panic!("unbalanced spans: {recorded:?}"),
+        })
+        .collect();
+    assert_eq!(
+        spans,
+        [Flush, Layout, Prepare, Layout, Extract, Prepare, Record]
+    );
+}
