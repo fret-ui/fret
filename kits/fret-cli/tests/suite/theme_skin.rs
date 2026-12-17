@@ -295,6 +295,65 @@ export theme light for BrandTokens {
 }
 
 #[test]
+fn custom_accent_checks_each_surface_and_resolved_high_contrast_override() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let palette = r#"@fret(1)
+export tokens Brand {
+    surface { base: Color = #ffffff; card: Color = #ffffff }
+    accent { primary: Color = #000000; text: Color = #000000 }
+    text { on_accent: Color = #ffffff }
+}
+"#;
+    let check = |source: &str, success| {
+        fs::write(dir.join("brand.fret"), source).unwrap();
+        fret(dir, &["tokens", "check", "brand.fret", "--json"], success)
+    };
+    let report = check(palette, true);
+    assert_eq!(report["pairs"].as_array().unwrap().len(), 3);
+    for (field, replacement, foreground, background) in [
+        (
+            "card: Color = #ffffff",
+            "card: Color = #000000",
+            "accent.text",
+            "surface.card",
+        ),
+        (
+            "primary: Color = #000000",
+            "primary: Color = #ffffff",
+            "text.on_accent",
+            "accent.primary",
+        ),
+    ] {
+        let report = check(&palette.replace(field, replacement), false);
+        let failures: Vec<_> = report["pairs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|pair| pair["status"] == "failed")
+            .collect();
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0]["foreground"], foreground);
+        assert_eq!(failures[0]["background"], background);
+        assert_eq!(failures[0]["cr"], 1.0);
+        assert_eq!(failures[0]["min_cr"], 4.5);
+    }
+    let high = "export theme high_contrast for Brand { accent { text = #767676 } }";
+    let report = check(&format!("{palette}{high}"), false);
+    assert!(report["pairs"].as_array().unwrap().iter().any(|pair| {
+        pair["theme"] == "high-contrast"
+            && pair["background"] == "surface.card"
+            && pair["min_cr"] == 7.0
+            && pair["status"] == "failed"
+    }));
+    fret(
+        dir,
+        &["tokens", "check", "brand.fret", "--wcag", "aa", "--json"],
+        true,
+    );
+}
+
+#[test]
 fn tokens_check_composites_colors_and_enforces_the_selected_thresholds() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();

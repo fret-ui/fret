@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use fret_core::{UiValue, input::DropZone};
 use gridloom_core::{
     DisplayKey, FilterExpr, FilterId, MissingOrder, NullOrder, OccurrenceId, SortKeySpec, SortSpec,
-    TextCollation,
+    SubPx, TextCollation,
 };
 
 use crate::{
@@ -29,60 +29,14 @@ impl Table {
         self.freeze_cell_region();
         let previous_cells = self.selected_cell_candidates();
         let previous_rows = std::mem::take(&mut self.projected_rows);
-        let identity_neighbor = (self.last_scroll_y.is_some() && is_identity_flat)
-            .then(|| {
-                let (rank, intra) = self
-                    .engine
-                    .row_axis()
-                    .locate(self.engine.viewport().scroll_y)?;
-                let rank = rank as usize;
-                let TableRowKey::Data(anchored_key) = &previous_rows.get(rank)?.key else {
-                    return None;
-                };
-                if raw.get(anchored_key).is_some() {
-                    return None;
-                }
-                for distance in 1..=previous_rows.len() {
-                    for candidate in [rank.checked_add(distance), rank.checked_sub(distance)]
-                        .into_iter()
-                        .flatten()
-                    {
-                        if let Some(TableRowKey::Data(key)) =
-                            previous_rows.get(candidate).map(|row| &row.key)
-                            && raw.get(key).is_some()
-                        {
-                            return Some((key.clone(), intra));
-                        }
-                    }
-                }
-                None
-            })
-            .flatten();
+        let anchor = self.reading_position();
         self.retire_row_heights(&raw);
         self.retain_expansion(&raw);
         self.raw = raw;
         self.binding_revision = self.binding_revision.wrapping_add(1);
         self.invalidate_focus_requests();
         self.invalidate_projection();
-        self.prepare_rows();
-        if let Some((neighbor_key, intra)) = identity_neighbor
-            && let Some(new_rank) = self.data_index(&neighbor_key)
-        {
-            let axis = self.engine.row_axis();
-            if let (Some(start), Some(height)) = (
-                axis.prefix(new_rank as u64),
-                axis.height_at(new_rank as u64),
-            ) {
-                let clamped_intra = intra.0.min(u64::from(height.saturating_sub(1)));
-                let scroll_x = self.engine.viewport().scroll_x;
-                let mode = self.engine.anchor_mode();
-                self.engine.scroll_to(
-                    scroll_x,
-                    gridloom_core::SubPx(start.0.saturating_add(clamped_intra)),
-                    mode,
-                );
-            }
-        }
+        self.prepare_projection(anchor, Some(&previous_rows));
         self.selected_rows.retain_with_topology(
             &row_topology(&previous_rows, &self.raw, None, |_| true),
             &row_topology(
@@ -254,6 +208,19 @@ impl Table {
     }
 
     pub(crate) fn prepare_rows(&mut self) {
+        if self.rows_dirty {
+            self.prepare_projection(self.reading_position(), None);
+        }
+    }
+
+    fn reading_position(&self) -> Option<(u64, SubPx)> {
+        self.last_scroll_y?;
+        self.engine
+            .row_axis()
+            .locate(self.engine.viewport().scroll_y)
+    }
+
+    fn prepare_projection(&mut self, anchor: Option<(u64, SubPx)>, previous: Option<&[TableRow]>) {
         if !std::mem::take(&mut self.rows_dirty) {
             return;
         }
@@ -291,6 +258,15 @@ impl Table {
         if changed {
             self.prepare_engine();
         }
+        let resolved = anchor.map(|(rank, intra)| {
+            let rows = previous.unwrap_or(&self.projected_rows);
+            let rank = rank as usize;
+            let next = (0..rows.len())
+                .flat_map(|distance| [rank.checked_add(distance), rank.checked_sub(distance)])
+                .flatten()
+                .find_map(|index| self.row_index(&rows.get(index)?.key));
+            (next, intra)
+        });
         let source = RowSource::new(&self.raw, &self.fields, &self.filters);
         bind_rows(
             &mut self.projected_rows,
@@ -299,6 +275,16 @@ impl Table {
         );
         if self.revalidate_measurement_shapes() {
             self.prepare_engine();
+        }
+        if let Some((rank, intra)) = resolved {
+            let offset = rank
+                .and_then(|index| self.row_offset(index, intra))
+                .unwrap_or(SubPx(0));
+            let viewport = self.engine.viewport();
+            if viewport.scroll_y != offset {
+                self.engine
+                    .scroll_to(viewport.scroll_x, offset, self.engine.anchor_mode());
+            }
         }
     }
 

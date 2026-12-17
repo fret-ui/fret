@@ -112,6 +112,96 @@ fn reading_anchor_survives_prepend_sort_and_filtering_a_variable_row() {
 }
 
 #[test]
+fn keyed_window_preserves_subpixels_across_sorted_prepend_and_group_changes() {
+    use fret_table::gridloom_core::SubPx;
+
+    let mut table = Table::default();
+    table.set_row_height(20.0);
+    let dataset = |keys: &[&str]| {
+        keys.iter()
+            .map(|&key| record(key, &[("name", text(key)), ("team", text("blue"))]))
+            .collect()
+    };
+    table.set_rows(dataset(&["d", "b", "c", "e"])).unwrap();
+    table.resize_row("b", Some(32.5));
+    let key = TableRowKey::Data("c".into());
+    let mut request = WindowRequest {
+        viewport: [100.0, 8.0],
+        ..Default::default()
+    };
+    let first = table.window_at_row(request, &key, SubPx(401)).unwrap();
+    let intra = 401.0 / 64.0;
+    assert_eq!(first.scroll[1], 52.5 + intra);
+    request.scroll = first.scroll;
+    table.set_sort(vec![SortColumn {
+        column: "name".into(),
+        direction: SortDirection::Ascending,
+    }]);
+    for (step, start) in [32.5, 52.5, 72.5, 52.5].into_iter().enumerate() {
+        match step {
+            1 => table.set_rows(dataset(&["a", "d", "b", "c", "e"])).unwrap(),
+            2 => table.set_group_by(Some("team".into())),
+            3 => table.set_group_by(None),
+            _ => {}
+        }
+        let _ = table.row_order();
+        let window = table.window(request);
+        assert_eq!(window.rows[0].row.key, key);
+        assert_eq!(window.scroll[1], start + intra);
+        assert_eq!(window.rows[0].y, -intra);
+        request.scroll = window.scroll;
+    }
+    table.set_group_by(Some("team".into()));
+    let jump = table.window_at(request);
+    assert_eq!(jump.scroll, request.scroll);
+    assert_eq!(jump.rows[0].row.key, TableRowKey::Data("b".into()));
+}
+
+#[test]
+fn projected_anchor_uses_previous_neighbors_and_clamps_to_their_height() {
+    let mut table = Table::default();
+    table.set_row_height(20.0);
+    let dataset = |keys: &[&str]| {
+        keys.iter()
+            .map(|&key| record(key, &[("name", text(key)), ("team", text("blue"))]))
+            .collect()
+    };
+    table.set_rows(dataset(&["a", "c", "d", "b", "e"])).unwrap();
+    table.set_sort(vec![SortColumn {
+        column: "name".into(),
+        direction: SortDirection::Descending,
+    }]);
+    table.set_group_by(Some("team".into()));
+    table.resize_row("b", Some(6.0));
+    let mut request = WindowRequest {
+        viewport: [100.0, 4.0],
+        scroll: [0.0, 72.5],
+        ..Default::default()
+    };
+    assert_eq!(
+        table.window(request).rows[0].row.key,
+        TableRowKey::Data("c".into())
+    );
+    table.set_rows(dataset(&["d", "b", "a", "e"])).unwrap();
+    let next = table.window(request);
+    assert_eq!(next.rows[0].row.key, TableRowKey::Data("b".into()));
+    assert_eq!(next.scroll[1], 66.0 - 1.0 / 64.0);
+    request.scroll = next.scroll;
+    table.set_filters(vec![Filter::Contains {
+        column: "name".into(),
+        text: "d".into(),
+    }]);
+    let filtered = table.window(request);
+    assert_eq!(filtered.rows[0].row.key, TableRowKey::Data("d".into()));
+    assert_eq!(filtered.scroll[1], 26.0 - 1.0 / 64.0);
+    request.scroll = filtered.scroll;
+    table.set_rows(Vec::new()).unwrap();
+    let empty = table.window(request);
+    assert!(empty.rows.is_empty());
+    assert_eq!(empty.scroll[1], 0.0);
+}
+
+#[test]
 fn expansion_overrides_survive_filtering_but_not_removal_and_reinsertion() {
     let mut table = Table::default();
     let records = || {
