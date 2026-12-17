@@ -44,7 +44,7 @@ Distilled from real downstream 3D engine integration audits and Bevy/wgpu embedd
   - `InspectorController` submits document edits through `TransactionSink`, so the host can record reflected field edits alongside gizmo transforms and hierarchy changes in one Undo history.
 - **`[DONE]` Structured Rejection Reasons & Draft-Preserving Inline Feedback (`fret-data`, `fret-base`, `fret-inspector`)**
   - Reflected writes report structured errors to the inspector skin. A rejected field edit retains the user's draft and exposes the reason for inline feedback.
-- **`[NEXT]` Downstream Engine Embedding Contract Suite (Multi-Viewport, Reload & Quarantine Fixture)**
+- **`[DONE]` Downstream Engine Embedding Contract Suite (Multi-Viewport, Reload & Quarantine Fixture)**
   - Exercise the [tree and surface contract](contracts.md#tree-and-surface-ownership) in an
     end-to-end fixture modeled on real 3D engine embedding: shared `wgpu::Device`/`Queue`,
     the same HUD at two interactive sizes alongside a Studio viewport and an independent App
@@ -52,7 +52,7 @@ Distilled from real downstream 3D engine integration audits and Bevy/wgpu embedd
     quarantine and rollback, HDR + multi-seat HUD composition, and a rejected save leaving
     its confirmation modal open until the host accepts a later request and writes back
     `extern` state.
-- **`[PLANNED]` Zero-Overhead Frame Profiling Seam (`fret-core`, `fret-data`, `fret-wgpu`, `fret-host`)**
+- **`[DONE]` Zero-Overhead Frame Profiling Seam (`fret-core`, `fret-data`, `fret-wgpu`, `fret-host`)**
   - Add an optional `profile` feature (or host-injected zero-cost `ProfilerSink` / `tracing`
     spans) instrumenting `flush`, `layout`, `extract`, `prepare`, and `record` so embedding
     engines can project Fret's exact microsecond frame costs into Tracy, Puffin, or
@@ -63,7 +63,7 @@ Distilled from real downstream 3D engine integration audits and Bevy/wgpu embedd
   - Warm `editor --headless`, then redraw only the scene texture. Assert changed scene pixels,
     no UI re-extraction, and zero `instance_upload_bytes` and `atlas_upload_bytes`. Exercise
     resize and view replacement to show the test sees fresh scene output.
-- **`[PLANNED]` Optional Tier-1 `fret-bevy` Bridge Crate & Adjacent `wgpu` Compatibility Policy**
+- **`[IN PROGRESS]` Optional Tier-1 `fret-bevy` Bridge Crate & Adjacent `wgpu` Compatibility Policy**
   - Place the Bevy bridge in a separate repository or standalone workspace. Share Bevy's
     device, queue, and HDR/MSAA targets without readback, and bridge asset reload and reflection.
   - Publish a compatibility matrix for adjacent `wgpu` versions that makes explicit
@@ -81,7 +81,7 @@ Distilled from real downstream 3D engine integration audits and Bevy/wgpu embedd
 
 Inspired by Blender 4.x, Godot 4 Editor, Dear ImGui, and Rerun:
 
-- **`[NEXT]` Studio Inspector & Outliner Ergonomics**
+- **`[DONE]` Studio Inspector & Outliner Ergonomics**
   - Collapsible `PropertyGroup` sections with clean disclosure animation and remembered open state.
   - `TreeOutliner` subtle indentation guide lines, hover row highlights, and crisp drop-zone indicators (above / inside / below).
   - Enhanced `ColorPickerPopover`: saved swatches, HDR linear-vs-sRGB toggle, eyedropper hook, alpha checkerboard preview.
@@ -119,7 +119,7 @@ Addressing the real-world "last 10%" runtime gaps highlighted by Unity UI Toolki
   - Compare small Windows 100% DPI glyphs against DirectWrite/ClearType on light, dark, and
     translucent surfaces before adjusting grayscale gamma or contrast.
   - Track upstream `parley` vertical-writing (`writing-mode: vertical-rl`) support for CJK diegetic banners and visual-novel layouts without forking text shaping.
-- **`[PLANNED]` Controller and Click-Through HUD Recipes**
+- **`[DONE]` Controller and Click-Through HUD Recipes**
   - Completed under archived Plan 14 (`14a`/`14b`): ship copyable wireframe recipes (`Hotbar`, `RadialWheel`, `DialogBox`, `QuestTracker`, `InventoryGrid`) plus an alpha-threshold click-through helper verifying transparent edges pass rays to the 3D scene.
 - **`[PLANNED]` Resource Producers and Incremental Asset Bundles**
   - Supply example producers for `asset://` compressed textures, `rt://` or `scene://` resolved
@@ -172,12 +172,12 @@ Distilled from LoopUI, `egui_kittest`, Slint Live-Preview, and W3C DTCG 2025.10:
     direct source copy. [Editor support](../editors/README.md) · [Registry guide](../registries/README.md)
 - **`[DONE]` Local Authoring Loop**
   - Completed in archived Plan 11: `fret-lsp`, shared CLI/MCP diagnostics and preview, transactional source writeback, and open `fret add`.
-- **`[PLANNED]` Offscreen Driver, Live-Window Automation & Test Ergonomics (`fret drive` / `FRET_DRIVER` / `fret-test`)**
+- **`[IN PROGRESS]` Offscreen Driver, Live-Window Automation & Test Ergonomics (`fret drive` / `FRET_DRIVER` / `fret-test`)**
   - Completed under archived Plan 16 (`16a`): unified hostless observation/action driver informed by `cua-driver` (`get_surface_state` bundling semantic tree + `element_token` + pixels + single-use `capture_id`, verifiable Action Ladder, startup-locked capability manifests) shared across `fret drive`, `.fret-test`, `kits/fret-test`, and `fret mcp` with zero runtime overhead in core.
   - Add an opt-in in-process live-window automation driver (`FRET_DRIVER=stdin|socket` in `fret-host`) guarded by a three-lock boundary (`feature` + `debug_assertions` + env var), exposing semantic selectors (`click role:button label:Save within=dialog`, `drag`, `scroll`, `key`, `screenshot`, `record`) over `fret-a11y` and `fret-wgpu` readback, `deny_input(window)` for sensitive windows, offscreen frame capture when occluded, and error replies listing visible labels/paths.
   - Pair with `fret-test` ergonomic upgrades: `within(scope)` scoping without wrapper nodes, modifier-preserving clicks, stable `(y, x)` `find_all`, and visible-path diagnostics on assertion failure.
   - Structured input-routing telemetry (`blockedBy`, `moved_target`, `clipped_target`), motion settlement reports (`settled`, `reasons`), and deterministic work-count budgets for layout, text shaping, and atlas rasterization.
-- **`[PLANNED]` Interactive Catalog, Browser Playground, Theme DX & Transactional `fret upgrade`**
+- **`[DONE]` Interactive Catalog, Browser Playground, Theme DX & Transactional `fret upgrade`**
   - Completed under archived Plan 14 (`14a`/`14b`/`14d`): single-source standalone `.fret` stories powering native Gallery, WebGPU/Canvas2D Browser Playground, `fret theme init`, `fret tokens check`, `fret skin check --suite l1-l2`, and `fret diff`/`fret upgrade`.
   - Expand the reproducible cross-framework benchmark matrix to include `egui` with and without
     AccessKit and `bevy_ui`.
@@ -189,9 +189,9 @@ Distilled from LoopUI, `egui_kittest`, Slint Live-Preview, and W3C DTCG 2025.10:
 
 ## Track 6 — Adversarial Quality Gate, Ecosystem Stability & Adjacent GPU Verticals
 
-- **`[PLANNED]` Full-Stack Adversarial Cross-Audit & Fearless Refactoring Gate**
+- **`[DONE]` Full-Stack Adversarial Cross-Audit & Fearless Refactoring Gate**
   - Completed under archived Plan 18: mandatory pre-freeze second-pass cross-audit of `fret-base`, all official skins, all `kits/*`, and core architectural blind spots / negative findings from ecosystem research, with root-cause fearless refactoring and expanded stateful oracle fuzzing before Plan 19.
-- **`[PLANNED]` Public Line-by-Line Core Audit Sign-Off, API Hardening & Downstream Bridges**
+- **`[DONE]` Public Line-by-Line Core Audit Sign-Off, API Hardening & Downstream Bridges**
   - Completed under archived Plan 19: public API surface audit + `compile_fail` boundary guards, manual line-by-line audit for safe Rust, `@fret(1)` grammar and `DrawList` ABI freeze, optional typed Action Payload Schemas in `fret-bindgen`, separate-repo `fret-bevy` bridge, and a reproducible public downstream integration/upgrade receipt.
 - **`[EXPLORATORY]` Adjacent Hostless GPU Verticals**
   - Audio plugin UIs (`nih-plug` / `baseview` alternative with rock-solid HiDPI & drag handling), CAD / robotics / scientific 3D visualization workbenches, and evaluating Linebender `subduction` OS compositor integration.
@@ -239,7 +239,7 @@ Guided by Rust's own design ethic — **make illegal states unrepresentable, com
   - **D12-I** propagated imported theme overrides through derived token slots, fixed conditional virtual extent evaluation, and enabled authoring lints for fixed rows, nested scrolling, RTL icon rotation, and literal key collisions.
 - **`[DEFERRED]` Secure `PasswordInput` visual reveal**
   - Add a masked-display mode inside the `Secret` `EditBuffer` so the reveal toggle can change presentation while keeping plaintext out of the data store, accessibility tree, and Mods.
-- **`[PLANNED]` Thin `fret` Umbrella Facade Crate & Pre-1.0 Cross-Seam Public API Stability Gate**
+- **`[DONE]` Thin `fret` Umbrella Facade Crate & Pre-1.0 Cross-Seam Public API Stability Gate**
   - Ship a thin `fret` umbrella crate with clean feature flags (`core`, `data`, `base`, `render`, `wgpu`, `host`, `a11y`) re-exporting matching workspace crates under `fret::{core, data, base, render, wgpu, host}` so downstream engines depend on one version-aligned entry crate while keeping every underlying crate independently usable and hostless.
   - Before tagging 1.0, complete a workspace-wide `#[non_exhaustive]` + private-field builder audit across cross-crate seam types (`QuadDecoration`, `BundleMountOptions`, `DispatchOptions`, `HostConfig`, etc.) paired with `trybuild` `compile_fail` boundary guards and a CI `cargo-semver-checks` gate so 1.x upgrades never break downstream engines.
 - **`[PLANNED]` Headless Control Composable Primitives (`fret-base` Slimming)**

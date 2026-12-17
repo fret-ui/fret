@@ -2793,7 +2793,7 @@ const fn query_field(
     }
 }
 
-use crate::{TY_BOOL_ID, TY_LENGTH_ID, TY_NUMBER_ID};
+use crate::{NULLABLE_TYPE_BIT, TY_BOOL_ID, TY_LENGTH_ID, TY_NUMBER_ID, TY_STRING_ID};
 use QueryRoot::{Container, Env, View};
 
 const QUERY_FIELDS: &[QueryField] = &[
@@ -2883,6 +2883,20 @@ const QUERY_FIELDS: &[QueryField] = &[
         5,
         TY_LENGTH_ID,
         "Bottom inset of the on-screen keyboard.",
+    ),
+    query_field(
+        Env,
+        "prefers_reduced_transparency",
+        6,
+        TY_BOOL_ID,
+        "System preference for reduced transparency.",
+    ),
+    query_field(
+        Env,
+        "color_scheme",
+        7,
+        TY_STRING_ID | NULLABLE_TYPE_BIT,
+        "System preferred color scheme (`\"light\"`, `\"dark\"`, or `null`).",
     ),
     query_field(
         Container,

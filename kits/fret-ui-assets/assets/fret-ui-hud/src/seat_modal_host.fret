@@ -14,7 +14,7 @@ export component SeatModalHost(
     dismiss_on_escape: Bool = true,
     open: Bool = false,
     title: String = "Paused",
-    reduced_transparency: Bool = false,
+    reduced_transparency: Bool = $env.prefers_reduced_transparency,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     event dismiss()

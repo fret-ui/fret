@@ -386,3 +386,126 @@ fn actions_from(tree: &mut UiTree, node: fret_core::NodeId) -> Vec<ActionId> {
         })
         .collect()
 }
+
+#[test]
+fn environment_transparency_and_color_scheme_are_typed_and_reactive() {
+    use fret_data::ColorScheme;
+
+    let module = parse_blueprint(
+        r#"@fret(1)
+export component Main() {
+    text &trans($env.prefers_reduced_transparency ? "opaque" : "translucent")
+    text &scheme($env.color_scheme ?? "none")
+}
+"#,
+    )
+    .unwrap()
+    .compile(&[])
+    .unwrap();
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut a = module
+        .mount(&mut tree, &mut store, "Main", Default::default())
+        .unwrap();
+    let mut b = module
+        .mount(&mut tree, &mut store, "Main", Default::default())
+        .unwrap();
+    let viewport = ViewportMetrics::new([320.0, 200.0]);
+    let mut env = SurfaceEnvironment::new(viewport, 1.0, 1.0);
+    store.set_surface_environment(&tree, b.root(), env);
+
+    for (reduced_transparency, color_scheme, want_trans, want_scheme) in [
+        (false, None, "translucent", "none"),
+        (true, Some(ColorScheme::Light), "opaque", "light"),
+        (false, Some(ColorScheme::Dark), "translucent", "dark"),
+        (true, None, "opaque", "none"),
+    ] {
+        env.reduced_transparency = reduced_transparency;
+        env.color_scheme = color_scheme;
+        store.set_surface_environment(&tree, a.root(), env);
+        a.flush(&mut tree, &mut store).unwrap();
+        b.flush(&mut tree, &mut store).unwrap();
+        let a_children = tree.children(a.root());
+        let b_children = tree.children(b.root());
+        assert_eq!(
+            tree.text_content(a_children[0]).unwrap().as_str(),
+            want_trans
+        );
+        assert_eq!(
+            tree.text_content(a_children[1]).unwrap().as_str(),
+            want_scheme
+        );
+        assert_eq!(
+            tree.text_content(b_children[0]).unwrap().as_str(),
+            "translucent"
+        );
+        assert_eq!(tree.text_content(b_children[1]).unwrap().as_str(), "none");
+    }
+}
+
+#[test]
+fn data_swiping_projects_to_dragging_pseudo_state() {
+    use fret_core::AttrChannel;
+
+    let module = parse_blueprint(
+        r#"@fret(1)
+export component Main() {
+    frame &card(opacity: 1.0) {
+        when .dragging { opacity: 0.5 }
+    }
+}
+"#,
+    )
+    .unwrap()
+    .compile(&[])
+    .unwrap();
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut mount = module
+        .mount(&mut tree, &mut store, "Main", Default::default())
+        .unwrap();
+    let card = mount.named_node("card").unwrap();
+    assert_eq!(tree.style(card).unwrap().opacity, 1.0);
+    tree.set_state_attr(card, AttrChannel::DEFAULT, "data-swiping", Some("true"));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.style(card).unwrap().opacity, 0.5);
+    tree.set_state_attr(card, AttrChannel::DEFAULT, "data-swiping", None);
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.style(card).unwrap().opacity, 1.0);
+}
+
+#[test]
+fn data_instant_snaps_finite_enter_animation_only() {
+    use fret_core::AttrChannel;
+
+    let module = parse_blueprint(
+        r#"@fret(1)
+keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+export component Main() {
+    frame &instant_panel(opacity: 1.0) @animation(frames: fade, track: "enter", duration: 200ms, phase: .enter, fill: .forwards)
+    frame &normal_panel(opacity: 1.0) @animation(frames: fade, track: "enter", duration: 200ms, phase: .enter, fill: .forwards)
+}
+"#,
+    )
+    .unwrap()
+    .compile(&[])
+    .unwrap();
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mount = module
+        .mount(&mut tree, &mut store, "Main", Default::default())
+        .unwrap();
+    let instant_panel = mount.named_node("instant_panel").unwrap();
+    let normal_panel = mount.named_node("normal_panel").unwrap();
+    tree.set_state_attr(
+        instant_panel,
+        AttrChannel::DEFAULT,
+        "data-instant",
+        Some("group"),
+    );
+    let _ = tree.tick_animations(0.016);
+    assert!(!tree.animation_running(instant_panel));
+    assert_eq!(tree.style(instant_panel).unwrap().opacity, 1.0);
+    assert!(tree.animation_running(normal_panel));
+    assert!(tree.style(normal_panel).unwrap().opacity < 1.0);
+}

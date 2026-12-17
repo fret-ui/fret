@@ -863,7 +863,7 @@ pub fn verify_single_flat_expr_dag(
                     return Err(LoadError::InvalidExprDagTopology);
                 }
                 if role == BundleRole::Mod {
-                    // Mod forbids $view(0); $env(1) permits slots 0..=1 only with HDR grant (forbids pointer_coarse/keyboard_inset)
+                    // Mod forbids $view(0); $env(1) permits slots 0..=1 only with HDR grant (forbids pointer_coarse, keyboard_inset_bottom, prefers_reduced_transparency, color_scheme)
                     if arg_a == 0 || (arg_a == 1 && (!allow_mod_hdr_headroom || arg_b > 1)) {
                         return Err(LoadError::ModPolicyOrBoundsViolation);
                     }
