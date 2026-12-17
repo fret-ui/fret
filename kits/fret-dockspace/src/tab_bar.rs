@@ -233,7 +233,12 @@ impl DockTabBarProjection {
         self.close(dock, id, true)
     }
 
-    fn close(&self, dock: &mut Dockspace, id: &RowKey, confirmed: bool) -> Result<DockTabBarAction, DockError> {
+    fn close(
+        &self,
+        dock: &mut Dockspace,
+        id: &RowKey,
+        confirmed: bool,
+    ) -> Result<DockTabBarAction, DockError> {
         let Some(tab) = self.enabled_tab(dock, id) else {
             return Ok(DockTabBarAction::Ignored);
         };
@@ -345,13 +350,18 @@ mod tests {
         .unwrap();
 
         assert_eq!(projection.active_value(), UiValue::U64(first.get()));
-        assert_eq!(field(&projection.to_ui_value(), "group_focused"), &UiValue::Bool(true));
+        assert_eq!(
+            field(&projection.to_ui_value(), "group_focused"),
+            &UiValue::Bool(true)
+        );
         let UiValue::List(tabs) = projection.tabs() else {
             panic!("expected tabs list");
         };
         assert_eq!(tabs.len(), 2);
         for tab in tabs.iter() {
-            let UiValue::Object(fields) = tab else { panic!("expected object") };
+            let UiValue::Object(fields) = tab else {
+                panic!("expected object")
+            };
             assert_eq!(fields.len(), 7);
             assert_eq!(fields["label"], UiValue::from("tab"));
         }
@@ -393,30 +403,55 @@ mod tests {
         let first = ItemId::const_new::<1>();
         let second = ItemId::const_new::<2>();
         let third = ItemId::const_new::<3>();
-        let nested = DockNode::tabs([second, third]).with_selected(1).named_tab("Layout");
+        let nested = DockNode::tabs([second, third])
+            .with_selected(1)
+            .named_tab("Layout");
         let root = DockNode::central_composed_tabs([first.into(), nested]);
-        let layout = DockLayout::new([DockSurface::new(SURFACE, DockRoot::new(RootId::const_new::<1>(), root))]).unwrap();
+        let layout = DockLayout::new([DockSurface::new(
+            SURFACE,
+            DockRoot::new(RootId::const_new::<1>(), root),
+        )])
+        .unwrap();
         let mut dock = Dockspace::from_layout(layout, DockPolicy::default()).unwrap();
         let group = dock.item_location(first).unwrap().node;
-        let bar = DockTabBarProjection::from_group(&dock, group, false, |member| {
-            match member.key {
+        let bar =
+            DockTabBarProjection::from_group(&dock, group, false, |member| match member.key {
                 TabKey::Item(_) => DockTabBarTab::new(1_u64.into(), "First"),
-                TabKey::Layout(_) => DockTabBarTab::new("1".into(), "Layout").with_reorder_target(Some(DockReorderEdge::Before)),
-            }
-        }).unwrap();
-        let UiValue::List(tabs) = bar.tabs() else { panic!("expected list") };
+                TabKey::Layout(_) => DockTabBarTab::new("1".into(), "Layout")
+                    .with_reorder_target(Some(DockReorderEdge::Before)),
+            })
+            .unwrap();
+        let UiValue::List(tabs) = bar.tabs() else {
+            panic!("expected list")
+        };
         assert_eq!(field(&tabs[1], "reorder_target"), &UiValue::U64(0));
-        assert_eq!(bar.apply_change(&mut dock, None).unwrap(), DockTabBarAction::Ignored);
-        assert_eq!(bar.apply_change(&mut dock, Some(&"1".into())).unwrap(), DockTabBarAction::Changed(true));
+        assert_eq!(
+            bar.apply_change(&mut dock, None).unwrap(),
+            DockTabBarAction::Ignored
+        );
+        assert_eq!(
+            bar.apply_change(&mut dock, Some(&"1".into())).unwrap(),
+            DockTabBarAction::Changed(true)
+        );
         assert!(dock.item_location(third).unwrap().active);
-        assert_eq!(bar.apply_close(&mut dock, &"1".into()).unwrap(), DockTabBarAction::Ignored);
+        assert_eq!(
+            bar.apply_close(&mut dock, &"1".into()).unwrap(),
+            DockTabBarAction::Ignored
+        );
     }
 
     #[test]
     fn hidden_members_and_duplicate_keys_cannot_be_routed() {
         let (mut dock, group, first, second) = dock();
-        let project = |dock: &Dockspace| DockTabBarProjection::from_group(dock, group, false, |_| DockTabBarTab::new("same".into(), "Tab"));
-        assert!(matches!(project(&dock), Err(DockTabBarProjectionError::DuplicateRowKey(_))));
+        let project = |dock: &Dockspace| {
+            DockTabBarProjection::from_group(dock, group, false, |_| {
+                DockTabBarTab::new("same".into(), "Tab")
+            })
+        };
+        assert!(matches!(
+            project(&dock),
+            Err(DockTabBarProjectionError::DuplicateRowKey(_))
+        ));
         dock.set_item_visibility(second, false).unwrap();
         let bar = project(&dock).unwrap();
         assert_eq!(bar.active_value(), UiValue::from("same"));
@@ -431,23 +466,40 @@ mod tests {
         let (mut dock, group, first, second) = dock();
         let bar = DockTabBarProjection::from_group(&dock, group, false, |member| {
             let item = member.item.unwrap();
-            DockTabBarTab::new(item.get().into(), "Tab").with_disabled(item == first).with_closable(item == first)
-        }).unwrap();
+            DockTabBarTab::new(item.get().into(), "Tab")
+                .with_disabled(item == first)
+                .with_closable(item == first)
+        })
+        .unwrap();
         for item in [first, second] {
-            assert_eq!(bar.apply_close(&mut dock, &item.get().into()).unwrap(), DockTabBarAction::Ignored);
+            assert_eq!(
+                bar.apply_close(&mut dock, &item.get().into()).unwrap(),
+                DockTabBarAction::Ignored
+            );
         }
-        let project = |dock: &Dockspace| DockTabBarProjection::from_group(dock, group, true, |member| {
-            DockTabBarTab::new(member.item.unwrap().get().into(), "Tab").with_dirty(true)
-        }).unwrap();
+        let project = |dock: &Dockspace| {
+            DockTabBarProjection::from_group(dock, group, true, |member| {
+                DockTabBarTab::new(member.item.unwrap().get().into(), "Tab").with_dirty(true)
+            })
+            .unwrap()
+        };
         dock.policy_mut().close = ClosePolicy::Disabled;
         let bar = project(&dock);
-        let UiValue::List(tabs) = bar.tabs() else { panic!("expected list") };
+        let UiValue::List(tabs) = bar.tabs() else {
+            panic!("expected list")
+        };
         assert_eq!(field(&tabs[0], "closable"), &UiValue::Bool(false));
         let key = first.get().into();
-        assert_eq!(bar.apply_close(&mut dock, &key).unwrap(), DockTabBarAction::Ignored);
+        assert_eq!(
+            bar.apply_close(&mut dock, &key).unwrap(),
+            DockTabBarAction::Ignored
+        );
         dock.policy_mut().close = ClosePolicy::Confirm;
         let bar = project(&dock);
-        assert!(matches!(bar.apply_close(&mut dock, &key).unwrap(), DockTabBarAction::Close(CloseOutcome::Pending(_))));
+        assert!(matches!(
+            bar.apply_close(&mut dock, &key).unwrap(),
+            DockTabBarAction::Close(CloseOutcome::Pending(_))
+        ));
         assert!(dock.has_pending_closes());
         assert!(dock.is_item_open(first));
     }

@@ -42,7 +42,7 @@ export component InspectorSection(
         atomic_change: is_provided(expanded),
         reveal_duration: $env.prefers_reduced_motion ? 0ms : reveal_duration,
     ) as export part section: Skin<Paint> {
-        on change(next) => emit self::toggle(next)
+        on open_change(open) => emit self::toggle(open)
         row(
             w: 1fr,
             align_y: .center,

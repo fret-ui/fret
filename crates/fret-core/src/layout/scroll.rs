@@ -489,7 +489,6 @@ enum WheelLock {
     #[default]
     Unlocked,
     Target(OccupantId, usize),
-    Folded(OccupantId),
     Number(OccupantId),
     SwallowingUntilEnded(NodeId),
 }
@@ -497,7 +496,7 @@ enum WheelLock {
 impl WheelLock {
     fn target(self) -> Option<OccupantId> {
         match self {
-            Self::Target(id, _) | Self::Folded(id) | Self::Number(id) => Some(id),
+            Self::Target(id, _) | Self::Number(id) => Some(id),
             _ => None,
         }
     }
@@ -1741,18 +1740,6 @@ impl UiTree {
         })
     }
 
-    fn inline_wheel_delta(&self, id: NodeId, vertical: f32) -> [f32; 2] {
-        let inline = if self.layout.direction(id).is_rtl() {
-            -vertical
-        } else {
-            vertical
-        };
-        [inline, 0.0]
-    }
-
-    /// Discrete wheels fold after native movement, containment and handlers decline.
-    /// Phased input reserves even an exhausted vertical range for the page. Only a pure
-    /// vertical sample with no such range can start a horizontal-only inline lock.
     pub(crate) fn route_smooth_wheel<const TRACE: bool>(
         &mut self,
         root: NodeId,
@@ -1760,9 +1747,6 @@ impl UiTree {
         path: &[NodeId],
         delta: [f32; 2],
     ) -> bool {
-        let mut allow_fold = delta[0] == 0.0 && delta[1] != 0.0;
-        let mut folded = None;
-        let mut folded_edge = None;
         let dominant = usize::from(delta[1].abs() > delta[0].abs());
         let order = [dominant, 1 - dominant];
         let mut fallback = [None; 2];
@@ -1775,21 +1759,6 @@ impl UiTree {
                 let steps = self.scroll_steps(id, delta, None);
                 let limit = self.scroll_limit(id);
                 let offset = self.scroll_offset_f64(id);
-                if limit[1] != 0.0 {
-                    allow_fold = false;
-                }
-                if allow_fold
-                    && folded.is_none()
-                    && style.scroll_axes() == [true, false]
-                    && limit[0] != 0.0
-                {
-                    let inline = self.inline_wheel_delta(id, delta[1]);
-                    if self.scroll_can_move(id, 0, inline[0]) || self.scroll_contains(id, inline) {
-                        folded = Some(id);
-                    } else if !self.reduced_motion() {
-                        folded_edge.get_or_insert(id);
-                    }
-                }
                 for axis in order {
                     if !style.scroll_axes()[axis] || targets[axis].is_some() || delta[axis] == 0.0 {
                         continue;
@@ -1835,19 +1804,14 @@ impl UiTree {
                 return true;
             }
         }
-        let native = target.map(|(_, id)| id).or(fallback[axis]);
-        let Some(id) = native.or_else(|| folded.or(folded_edge).filter(|_| allow_fold)) else {
+        let Some(id) = target.map(|(_, id)| id).or(fallback[axis]) else {
             return false;
         };
         let Some(target) = self.occupant_id(id) else {
             return false;
         };
         let owner = self.wheel_owner(root, pointer);
-        self.wheel_session(owner, WheelSequence::Implied).lock = if native.is_some() {
-            WheelLock::Target(target, axis)
-        } else {
-            WheelLock::Folded(target)
-        };
+        self.wheel_session(owner, WheelSequence::Implied).lock = WheelLock::Target(target, axis);
         self.chain_smooth_wheel::<TRACE>(root, pointer, id, delta, false);
         true
     }
@@ -1861,20 +1825,13 @@ impl UiTree {
         latched: bool,
     ) {
         self.refresh_smooth_wheel(root, pointer);
-        let owner = self.wheel_owner(root, pointer);
-        let delta = if delta[0] == 0.0
-            && matches!(
-                self.scroll_motion.sessions[&owner].lock,
-                WheelLock::Folded(_)
-            ) {
-            self.inline_wheel_delta(id, delta[1])
-        } else if self.scroll_motion.sample.is_none() {
+        let delta = if self.scroll_motion.sample.is_none() {
             let axes = self.styles.flags[id].scroll_axes();
             std::array::from_fn(|axis| if axes[axis] { delta[axis] } else { 0.0 })
         } else {
             delta
         };
-        self.chain_scroll::<TRACE>(owner, id, delta, None, latched);
+        self.chain_scroll::<TRACE>(self.wheel_owner(root, pointer), id, delta, None, latched);
     }
 
     fn chain_scroll<const TRACE: bool>(
@@ -2127,7 +2084,6 @@ impl UiTree {
                 return None;
             }
             WheelLock::Target(target, axis) => (target, axis),
-            WheelLock::Folded(target) => (target, 0),
             _ => return None,
         };
         let id = target.node;
@@ -2138,8 +2094,7 @@ impl UiTree {
             self.retire_wheel_gesture(owner, id);
             return None;
         }
-        let folded = matches!(gesture.lock, WheelLock::Folded(_));
-        if self.scroll_motion.sample.is_some() || folded && self.scroll_limit(id)[0] != 0.0 {
+        if self.scroll_motion.sample.is_some() {
             return Some(WheelRoute::Locked(id));
         }
         let axes = self.styles.flags[id].scroll_axes();

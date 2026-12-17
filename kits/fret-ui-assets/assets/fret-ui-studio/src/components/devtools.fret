@@ -136,14 +136,16 @@ export component DevToolsElement(
 
 skin DevToolsElementChevronSkin {
     radius: $StudioTokens.radius.xs
+    color: $StudioTokens.text.secondary
     border: { width: 1px, color: #0000 }
 
     @transition(prop: .bg, duration: 90ms, curve: .ease_out)
-    when .hover { bg: $StudioTokens.surface.hover }
-    when .pressed {
+    when .hover && !.disabled { bg: $StudioTokens.surface.hover }
+    when .pressed && !.disabled {
         bg: $StudioTokens.surface.pressed
         @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
+    when .disabled { color: $StudioTokens.text.disabled }
     when .focus_visible { outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus } }
 }
 
@@ -182,7 +184,6 @@ export(package) component DevToolsElementPoolRow() wraps headless::DevToolsEleme
                     icon(
                         expanded ? $Icons.chevron_down : $Icons.chevron_right,
                         size: 16dp,
-                        color: $StudioTokens.text.secondary,
                         mirror_rtl: !expanded,
                         a11y: .decorative,
                     )
