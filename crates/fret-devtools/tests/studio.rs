@@ -397,7 +397,7 @@ entry = "src/main.fret"
         .open(&mut tree, &mut store, surface, panel_parent, &skin)
         .expect("Studio DevTools opens with export(package) DevToolsElementPoolRow");
     assert!(devtools.matches_skin(&skin));
-    assert!(!devtools.matches_skin(&qualified));
+    assert!(devtools.matches_skin(&qualified));
 
     let mut text = TextLayoutCache::default();
     let font = fs::read(workspace.join("registries/fret-ui-app/fonts/InterVariable.ttf")).unwrap();

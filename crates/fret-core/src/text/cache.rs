@@ -12,9 +12,9 @@ pub use fallback::CjkLocale;
 
 use std::{
     borrow::Cow,
-    collections::VecDeque,
+    collections::{VecDeque, hash_map::RandomState},
     fmt,
-    hash::{Hash, Hasher},
+    hash::{BuildHasher, Hash, Hasher},
     ops::Range,
     sync::{Arc, Weak},
 };
@@ -162,7 +162,8 @@ records! {
     }
     #[derive(Default)]
     struct CachedTextLayout {
-        run_revision:u64, font_rev: Option<u64>, text: String, style: TextStyle, layout: Arc<TextLayout>,
+        run_revision:u64, font_rev: Option<u64>, text: String,
+        private_fingerprint: Option<(usize, u64, u64)>, style: TextStyle, layout: Arc<TextLayout>,
         numeric: Option<NumericLine>, canonical_width: Option<f32>,
         presentation: TextPresentation, map: Option<Arc<DisplayMap>>, text_x: [f32; 2],
         explicit_isolates: bool,
@@ -228,10 +229,18 @@ struct RevealGroup {
 
 impl CachedTextLayout {
     accessors! {
-        fn matches(&self, text: &str, style: ResolvedTextStyle<'_>, scale: f32, font_rev: u64) -> bool =
+        fn matches(
+            &self,
+            text: &str,
+            private_fingerprint: Option<(usize, u64, u64)>,
+            style: ResolvedTextStyle<'_>,
+            scale: f32,
+            font_rev: u64,
+        ) -> bool =
             self.font_rev == Some(font_rev) && self.scale() == scale
                 && self.style.font_size == Length::Px(style.font_size)
-                && self.style.resolved(style.font_size) == style && self.matches_source(text);
+                && self.style.resolved(style.font_size) == style
+                && self.matches_source(text, private_fingerprint);
         fn width_key(&self, width: Option<f32>, scale: f32) -> WidthKey = {
             let depends_on_width = self.numeric.is_none()
                 && (self.style().wraps() || self.style.alignment != Alignment::Start
@@ -372,12 +381,16 @@ impl CachedTextLayout {
         })
     }
 
-    fn matches_source(&self, text: &str) -> bool {
+    fn matches_source(&self, text: &str, private_fingerprint: Option<(usize, u64, u64)>) -> bool {
         match (self.presentation.mask, self.map.as_deref()) {
             (Some(mask), Some(DisplayMap::Mask(map))) => {
                 map.matches(text, mask, self.presentation.single_line)
             }
             (Some(_), _) => false,
+            (None, _) if self.presentation.revealed => {
+                self.private_fingerprint.is_some()
+                    && self.private_fingerprint == private_fingerprint
+            }
             (None, _) => self.text == text,
         }
     }
@@ -717,6 +730,7 @@ struct TextShaper {
     ellipses: FxHashMap<FontStyleKey<'static>, Weak<TextLayout>>,
     keycaps: VecDeque<KeycapLabel>,
     next_ellipsis_gc: usize,
+    private_hashers: [RandomState; 2],
 }
 
 impl TextShaper {
@@ -748,7 +762,16 @@ impl TextShaper {
             ellipses: FxHashMap::default(),
             keycaps: VecDeque::new(),
             next_ellipsis_gc: 64,
+            private_hashers: [RandomState::new(), RandomState::new()],
         }
+    }
+
+    fn private_fingerprint(&self, text: &str) -> (usize, u64, u64) {
+        (
+            text.len(),
+            self.private_hashers[0].hash_one(text),
+            self.private_hashers[1].hash_one(text),
+        )
     }
 
     fn bump_font_revision(&mut self) {
@@ -1014,6 +1037,9 @@ impl TextShaper {
                 && style.text_modifier_range.is_none()
         });
         let presentation = presentation.shaping_key();
+        let private_fingerprint = presentation
+            .revealed
+            .then(|| self.private_fingerprint(text));
         let (style, scale) = style.normalized(scale);
         let ranges = if presentation.is_private() {
             &[][..]
@@ -1038,7 +1064,7 @@ impl TextShaper {
         if same_shape
             && entry.presentation == presentation
             && entry.explicit_isolates == explicit_isolates
-            && entry.matches(text, style, scale, self.font_db_rev)
+            && entry.matches(text, private_fingerprint, style, scale, self.font_db_rev)
             && entry
                 .numeric
                 .is_none_or(|line| numeric_width.is_some_and(|width| line.fits(style, width)))
@@ -1084,12 +1110,14 @@ impl TextShaper {
         } else if style_changed || entry.editor_line.is_none() {
             entry.editor_line = self.measure_editor_reference(style, scale, presentation);
         }
-        let text_changed = entry.font_rev.is_some() && entry.text != text;
+        let text_changed =
+            entry.font_rev.is_some() && !entry.matches_source(text, private_fingerprint);
         entry.font_rev = Some(self.font_db_rev);
         entry.presentation = presentation;
         entry.explicit_isolates = explicit_isolates;
         entry.rich = rich.cloned();
         entry.paint_spans_valid = false;
+        entry.private_fingerprint = private_fingerprint;
         if presentation.is_private() {
             use zeroize::Zeroize;
             entry.text.zeroize();
@@ -1732,12 +1760,22 @@ impl TextLayoutCache {
                 self.placeholders.remove((owner, node));
                 self.measured.remove((owner, node));
             }
+            self.entries.retain_entries(|(tree_id, id), entry| {
+                owner != tree_id
+                    || !entry.presentation.revealed
+                    || tree.display_presentation(id).revealed
+            });
         } else {
             if let Some(input) = self.trees.get_mut(&owner) {
                 input.isolates.retain(|&id, _| tree.kind(id).is_some());
             }
             let live = |(tree_id, id)| owner != tree_id || tree.kind(id).is_some();
-            self.entries.retain(live);
+            self.entries.retain_entries(|(tree_id, id), entry| {
+                live((tree_id, id))
+                    && (owner != tree_id
+                        || !entry.presentation.revealed
+                        || tree.display_presentation(id).revealed)
+            });
             self.placeholders.retain(live);
             self.measured.retain(live);
         }
@@ -2262,7 +2300,7 @@ impl TextLayoutCache {
             (entry.glyph_key == Some((width, false)) && entry.rich.is_none()
                 && entry.presentation == TextPresentation::default()
                 && entry.numeric.is_none_or(|line| line.fits(style, available))
-                && entry.matches(text, style, scale, self.shaper.font_db_rev)).then_some(&entry.glyphs)
+                && entry.matches(text, None, style, scale, self.shaper.font_db_rev)).then_some(&entry.glyphs)
         };
         /// Returns the visual-order glyphs for a node at `max_width` in logical pixels.
         ///
@@ -2290,8 +2328,12 @@ impl TextLayoutCache {
             let presentation = raw_presentation.shaping_key();
             let edit = tree.text_edit(id);
             let align = tree.text_alignment(id, edit, tree.authored_semantics(id));
+            let private_fingerprint = presentation
+                .revealed
+                .then(|| self.shaper.private_fingerprint(value));
             if let Some(entry) = self.entries.get((tree.id(), id)).filter(|entry| {
-                entry.presentation == presentation && entry.matches(value, style, scale, self.font_db_rev())
+                entry.presentation == presentation
+                    && entry.matches(value, private_fingerprint, style, scale, self.font_db_rev())
                     && entry.line_width == Some(entry.width_key(Some(bounds.width), scale))
                     && entry.numeric.is_none_or(|line| line.fits(style, AvailableSpace::Definite(bounds.width)))
             }) {
@@ -3287,6 +3329,9 @@ mod tests {
             assert_eq!(tree.display_presentation(id).is_masked(), !reveal);
             assert!(tree.text_presentation(id).is_masked());
             assert!(tree.semantic_flags(id).contains(SemanticsFlags::SECRET));
+            if !reveal {
+                cache.prune_removed(&tree);
+            }
             assert!(revealed_layout.upgrade().is_none());
             cache.refresh_editor(&mut tree, id, id).unwrap();
             let edit = tree.text_edit(id).unwrap();
@@ -3296,7 +3341,35 @@ mod tests {
                 revealed_layout = edit
                     .geometry(|geometry, _| Arc::downgrade(&geometry.layout))
                     .unwrap();
-                assert!(cache.entries.just_finished(key).is_none());
+                let shapes_before = cache.shaper.shapes;
+                // Unchanged repaints reuse the revealed layout without reshaping.
+                cache.refresh_editor(&mut tree, id, id).unwrap();
+                assert_eq!(cache.shaper.shapes, shapes_before);
+                let second = tree
+                    .text_edit(id)
+                    .unwrap()
+                    .geometry(|geometry, _| Arc::downgrade(&geometry.layout))
+                    .unwrap();
+                assert!(revealed_layout.ptr_eq(&second));
+                // Same-length edits to a revealed password still invalidate and reshape.
+                let edited = "Secret8!";
+                assert!(tree.set_text_selection_utf16(id, [0, password.len()]));
+                assert!(tree.insert_text(id, id, edited, ChangeSource::Keyboard));
+                cache.refresh_editor(&mut tree, id, id).unwrap();
+                assert_eq!(cache.shaper.shapes, shapes_before + 1);
+                assert!(tree.set_text_selection_utf16(id, [0, edited.len()]));
+                assert!(tree.insert_text(id, id, password, ChangeSource::Keyboard));
+                assert!(tree.set_text_selection_utf16(id, [0, password.len()]));
+                cache.refresh_editor(&mut tree, id, id).unwrap();
+                assert_eq!(cache.shaper.shapes, shapes_before + 2);
+                revealed_layout = tree
+                    .text_edit(id)
+                    .unwrap()
+                    .geometry(|geometry, _| Arc::downgrade(&geometry.layout))
+                    .unwrap();
+                let entry = cache.entries.get(key).unwrap();
+                assert!(entry.text.is_empty());
+                assert!(entry.presentation.revealed);
             } else {
                 let entry = cache.entries.get(key).unwrap();
                 assert!(entry.text.is_empty());

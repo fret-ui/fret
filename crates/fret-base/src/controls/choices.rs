@@ -1929,7 +1929,7 @@ impl BaseRuntime {
             {
                 false
             }
-            Behavior::Toggle => false,
+            Behavior::Toggle(_) => false,
             _ => return false,
         };
         if button

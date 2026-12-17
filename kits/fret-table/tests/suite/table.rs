@@ -1483,3 +1483,97 @@ fn audit_regressions_anchor_tail_horizontal_bounds_filtered_leaves_and_ties() {
     assert_eq!(footer["n"], UiValue::U64(1));
     assert_eq!(facets.min_max, Some([UiValue::U64(1), UiValue::U64(1)]));
 }
+
+#[test]
+fn sticky_group_anchoring_and_viewport_growth_preserve_unobscured_reading_row() {
+    use fret_table::gridloom_core::SubPx;
+
+    // Sticky group headers occlude y=0..20, so anchoring and window_at_row must keep the
+    // target data row below the sticky header rather than underneath it.
+    let mut grouped = Table::new(vec![
+        ColumnDef::new("group", 80.0),
+        ColumnDef::new("rank", 60.0),
+    ])
+    .unwrap();
+    grouped.set_row_height(20.0);
+    grouped.set_group_by(Some("group".into()));
+    grouped
+        .set_rows(vec![
+            record("a1", &[("group", text("Alpha")), ("rank", UiValue::I64(1))]),
+            record("a2", &[("group", text("Alpha")), ("rank", UiValue::I64(2))]),
+            record("a3", &[("group", text("Alpha")), ("rank", UiValue::I64(3))]),
+            record("a4", &[("group", text("Alpha")), ("rank", UiValue::I64(4))]),
+            record("a5", &[("group", text("Alpha")), ("rank", UiValue::I64(5))]),
+        ])
+        .unwrap();
+    let req = WindowRequest {
+        viewport: [160.0, 60.0],
+        scroll: [0.0, 0.0],
+        overscan: [0, 0],
+        sticky_groups: true,
+        ..Default::default()
+    };
+    let jumped = grouped
+        .window_at_row(req, &TableRowKey::Data("a4".into()), SubPx(0))
+        .unwrap();
+    // Group header (y=0..20) + a1 (20..40) + a2 (40..60) + a3 (60..80) + a4 (80..100).
+    // With sticky header (20px), a4 sits right below the header at scroll_y = 60.
+    assert_eq!(jumped.scroll[1], 60.0);
+    let a4_row = jumped
+        .rows
+        .iter()
+        .find(|row| row.row.key == TableRowKey::Data("a4".into()))
+        .unwrap();
+    assert_eq!(a4_row.y, 20.0);
+
+    // Reverse rank sort while sticky_groups is active: a4 stays the first unobscured row at y=20.
+    grouped.set_sort(vec![SortColumn {
+        column: "rank".into(),
+        direction: SortDirection::Descending,
+    }]);
+    let after_sort = grouped.window(WindowRequest {
+        scroll: jumped.scroll,
+        ..req
+    });
+    // Descending order: header (0..20), a5 (20..40), a4 (40..60), ... -> scroll_y = 20 puts a4 at y=20.
+    assert_eq!(after_sort.scroll[1], 20.0);
+    let a4_after = after_sort
+        .rows
+        .iter()
+        .find(|row| row.row.key == TableRowKey::Data("a4".into()))
+        .unwrap();
+    assert_eq!(a4_after.y, 20.0);
+
+    // Viewport growth simultaneous with sort must capture the pre-resize reading position (D at scroll=60)
+    // before clamping scroll_y to the taller viewport's smaller maximum.
+    let mut table = Table::new(vec![ColumnDef::new("order", 60.0)]).unwrap();
+    table.set_row_height(20.0);
+    table
+        .set_rows(vec![
+            record("a", &[("order", UiValue::I64(1))]),
+            record("b", &[("order", UiValue::I64(2))]),
+            record("c", &[("order", UiValue::I64(3))]),
+            record("d", &[("order", UiValue::I64(4))]),
+            record("e", &[("order", UiValue::I64(5))]),
+        ])
+        .unwrap();
+    let initial = table.window(WindowRequest {
+        viewport: [100.0, 20.0],
+        scroll: [0.0, 60.0],
+        overscan: [0, 0],
+        ..Default::default()
+    });
+    assert_eq!(initial.rows[0].row.key, TableRowKey::Data("d".into()));
+    table.set_sort(vec![SortColumn {
+        column: "order".into(),
+        direction: SortDirection::Descending,
+    }]);
+    let grown = table.window(WindowRequest {
+        viewport: [100.0, 60.0],
+        scroll: initial.scroll,
+        overscan: [0, 0],
+        ..Default::default()
+    });
+    assert_eq!(grown.rows[0].row.key, TableRowKey::Data("d".into()));
+    assert_eq!(grown.scroll[1], 20.0);
+}

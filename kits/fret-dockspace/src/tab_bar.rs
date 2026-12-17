@@ -139,6 +139,7 @@ impl DockTabBarProjection {
             .tabs_members(tabs_node)
             .ok_or(DockTabBarProjectionError::UnknownTabsNode(tabs_node))?;
         let mut active = None;
+        let mut first_enabled = None;
         let mut tabs = Vec::with_capacity(members.len());
         let mut routed_tabs = HashMap::with_capacity(members.len());
 
@@ -154,10 +155,16 @@ impl DockTabBarProjection {
             if routed_tabs.insert(tab.id.clone(), route).is_some() {
                 return Err(DockTabBarProjectionError::DuplicateRowKey(tab.id));
             }
-            if member.selected {
-                active = Some(tab.id.clone());
+            if !tab.disabled {
+                first_enabled.get_or_insert_with(|| tab.id.clone());
+                if member.selected {
+                    active = Some(tab.id.clone());
+                }
             }
             tabs.push(encode_tab(&tab));
+        }
+        if active.is_none() {
+            active = first_enabled;
         }
 
         Ok(Self {
@@ -242,7 +249,7 @@ impl DockTabBarProjection {
         let Some(tab) = self.enabled_tab(dock, id) else {
             return Ok(DockTabBarAction::Ignored);
         };
-        if !tab.closable || (confirmed && !tab.dirty) {
+        if !tab.closable {
             return Ok(DockTabBarAction::Ignored);
         }
         let scope = match tab.key {
@@ -519,6 +526,71 @@ mod tests {
         assert!(dock.all_items().contains(&first));
         assert!(matches!(
             projection.apply_confirmed_close(&mut dock, &first_key),
+            Ok(DockTabBarAction::Close(CloseOutcome::Closed { .. }))
+        ));
+        assert!(!dock.all_items().contains(&first));
+    }
+
+    #[test]
+    fn disabled_selected_tab_falls_back_and_save_refresh_confirm_closes() {
+        let (mut dock, tabs_node, first, _second) = dock();
+        assert!(dock.tabs_members(tabs_node).unwrap()[0].selected);
+
+        let first_key = RowKey::from(10u64);
+        let second_key = RowKey::from(20u64);
+        let projection = DockTabBarProjection::from_group(&dock, tabs_node, true, |member| {
+            let id = if member.key == TabKey::Item(first) {
+                first_key.clone()
+            } else {
+                second_key.clone()
+            };
+            DockTabBarTab::new(id, "Tab")
+                .with_closable(true)
+                .with_disabled(member.key == TabKey::Item(first))
+        })
+        .unwrap();
+        assert_eq!(projection.active(), Some(&second_key));
+
+        let all_disabled = DockTabBarProjection::from_group(&dock, tabs_node, true, |member| {
+            let id = if member.key == TabKey::Item(first) {
+                first_key.clone()
+            } else {
+                second_key.clone()
+            };
+            DockTabBarTab::new(id, "Tab").with_disabled(true)
+        })
+        .unwrap();
+        assert_eq!(all_disabled.active(), None);
+
+        // Save-and-refresh clears dirty before calling apply_confirmed_close.
+        let dirty_proj = DockTabBarProjection::from_group(&dock, tabs_node, true, |member| {
+            let id = if member.key == TabKey::Item(first) {
+                first_key.clone()
+            } else {
+                second_key.clone()
+            };
+            DockTabBarTab::new(id, "Tab")
+                .with_closable(true)
+                .with_dirty(member.key == TabKey::Item(first))
+        })
+        .unwrap();
+        assert!(matches!(
+            dirty_proj.apply_close(&mut dock, &first_key),
+            Ok(DockTabBarAction::DirtyCloseConfirmationRequired { .. })
+        ));
+        let clean_proj = DockTabBarProjection::from_group(&dock, tabs_node, true, |member| {
+            let id = if member.key == TabKey::Item(first) {
+                first_key.clone()
+            } else {
+                second_key.clone()
+            };
+            DockTabBarTab::new(id, "Tab")
+                .with_closable(true)
+                .with_dirty(false)
+        })
+        .unwrap();
+        assert!(matches!(
+            clean_proj.apply_confirmed_close(&mut dock, &first_key),
             Ok(DockTabBarAction::Close(CloseOutcome::Closed { .. }))
         ));
         assert!(!dock.all_items().contains(&first));

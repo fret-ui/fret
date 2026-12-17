@@ -31,7 +31,7 @@ impl ControlState {
 
 #[derive(Debug)]
 pub(crate) enum Behavior {
-    Toggle,
+    Toggle(toggle::Toggle),
     Tabs(Box<tabs::Tabs>),
     DragNumber(Box<drag_number::DragNumber>),
     Choices(Box<Choices>),
@@ -53,7 +53,7 @@ pub(crate) enum Behavior {
 impl Behavior {
     pub fn new(kind: ControlKind) -> Self {
         match kind {
-            ControlKind::Toggle => Self::Toggle,
+            ControlKind::Toggle => Self::Toggle(toggle::Toggle::default()),
             ControlKind::Tabs => Self::Tabs(Box::default()),
             ControlKind::DragNumber => Self::DragNumber(Box::default()),
             ControlKind::Button
@@ -109,7 +109,9 @@ impl Behavior {
     pub fn configure(&mut self, prop: impl Fn(&str) -> UiValue, now: std::time::Duration) {
         let prop = props::TypedProps::new(prop);
         match self {
-            Self::Toggle => {}
+            Self::Toggle(toggle) => {
+                toggle.reset_on_disable = prop.bool("reset-on-disable", false);
+            }
             Self::Typewriter(tw) => tw.configure(prop, now),
             Self::SlotTransfer(st) => st.configure(prop),
             Self::InputCapture(cap) => cap.configure(prop),
@@ -131,7 +133,7 @@ impl Behavior {
 
     pub fn default_value(&self) -> UiValue {
         match self {
-            Self::Toggle => UiValue::Bool(false),
+            Self::Toggle(_) => UiValue::Bool(false),
             Self::Carousel(carousel) => carousel.default_value(),
             Self::Typewriter(tw) => tw.default_value(),
             Self::SlotTransfer(st) => st.default_value(),
@@ -156,7 +158,7 @@ impl Behavior {
 
     pub fn activation(&self, target: NodeId, view: ControlReadView<'_>) -> Option<EditProposal> {
         match self {
-            Self::Toggle => toggle::step((), toggle::Event::Activate, view).proposal,
+            Self::Toggle(_) => toggle::step((), toggle::Event::Activate, view).proposal,
             Self::Tabs(tabs) => tabs::step(tabs, tabs::Event::Activate(target), view).proposal,
             _ => None,
         }
@@ -164,7 +166,7 @@ impl Behavior {
 
     pub fn accepts(&self, value: &UiValue) -> bool {
         match self {
-            Self::Toggle => matches!(value, UiValue::Bool(_) | UiValue::Null),
+            Self::Toggle(_) => matches!(value, UiValue::Bool(_) | UiValue::Null),
             Self::Carousel(carousel) => carousel.accepts(value),
             Self::Typewriter(tw) => tw.accepts(value),
             Self::SlotTransfer(st) => st.accepts(value),
@@ -189,7 +191,7 @@ impl Behavior {
 
     pub fn project(&self, projector: &ControlProjector, tree: &mut UiTree, control: &ControlState) {
         match self {
-            Self::Toggle => toggle::project(projector, tree, control),
+            Self::Toggle(_) => toggle::project(projector, tree, control),
             Self::Tabs(tabs) => tabs.project(projector, tree, control),
             Self::DragNumber(number) => number.project(projector, tree, control),
             Self::Choices(choices) => choices.project(projector, tree, control),

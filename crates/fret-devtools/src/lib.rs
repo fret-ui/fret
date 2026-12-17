@@ -263,12 +263,17 @@ impl DevTools {
         Ok(())
     }
 
-    /// Returns `true` when DevTools is open with the same compiled module, templates, and row stride.
+    /// Returns `true` when DevTools is open with the same compiled module, resolved templates, and row stride.
     pub fn matches_skin(&self, skin: &DevToolsSkin) -> bool {
         self.session.as_ref().is_some_and(|session| {
+            let resolved_row = session
+                .panel
+                .mount
+                .resolve_entry_template(session.panel.parts.panel, &skin.element_row)
+                .unwrap_or(&skin.element_row);
             Arc::ptr_eq(&session.skin.module, &skin.module)
                 && session.skin.panel == skin.panel
-                && session.skin.element_row == skin.element_row
+                && session.rows.component() == resolved_row
                 && session.skin.row_height.to_bits() == skin.row_height.to_bits()
                 && session.skin.row_capacity == skin.row_capacity
         })

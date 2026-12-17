@@ -408,10 +408,14 @@ impl MountedBundle {
                 let editor_config_changed = (old.defaults.editor.is_some()
                     || node.defaults.editor.is_some())
                     && tree.text_edit(old.node).is_some_and(|edit| {
-                        edit.config()
-                            != staging
-                                .text_edit(node.node)
-                                .and_then(fret_core::text::TextEditState::config)
+                        let next = staging
+                            .text_edit(node.node)
+                            .and_then(fret_core::text::TextEditState::config);
+                        !match (edit.config(), next) {
+                            (None, None) => true,
+                            (Some(old), Some(next)) => old.preserves_session(next),
+                            _ => false,
+                        }
                     });
                 if writebacks_changed || editor_config_changed {
                     reset_sessions.insert(old.node);

@@ -374,17 +374,28 @@ impl Table {
     }
 
     /// Jump to a projected data row or group key, then follow it on subsequent windows.
-    /// Returns None for a missing or hidden key. The offset is capped at the last subpixel.
+    /// Returns None for a missing or hidden key. The offset is capped at the last subpixel
+    /// and accounts for active sticky group headers so the target row is not occluded.
     pub fn window_at_row(
         &mut self,
         mut request: WindowRequest<'_>,
         key: &crate::TableRowKey,
         intra: SubPx,
     ) -> Option<TableWindow> {
-        self.update_measurement_width(request.viewport[0]);
+        let (_, viewport_w) = normalize_viewport_extent(request.viewport[0]);
+        let (height, _) = normalize_viewport_extent(request.viewport[1]);
+        self.update_measurement_width(viewport_w);
         self.prepare_rows();
+        let index = self.row_index(key)?;
         request.scroll[1] = self
-            .row_offset(self.row_index(key)?, intra)?
+            .row_scroll_offset(
+                index,
+                intra,
+                u64::from(height),
+                u8::from(request.sticky_groups),
+                0,
+                false,
+            )?
             .to_logical_f64();
         Some(self.window_at(request))
     }
@@ -396,6 +407,67 @@ impl Table {
         Some(SubPx(
             axis.prefix(rank)?.0.saturating_add(intra.0.min(last)),
         ))
+    }
+
+    pub(crate) fn row_scroll_offset(
+        &self,
+        index: usize,
+        intra: SubPx,
+        body_height: u64,
+        max_sticky_depth: u8,
+        sticky_inset_hint: u64,
+        body_occluded: bool,
+    ) -> Option<SubPx> {
+        let point = self.row_offset(index, intra)?.0;
+        let axis = self.engine.row_axis();
+        let maximum = axis.total_extent().0.saturating_sub(body_height);
+        let Some(spans) = (!body_occluded && max_sticky_depth > 0)
+            .then(|| self.engine.prepared().and_then(|view| view.group_spans()))
+            .flatten()
+        else {
+            return Some(SubPx(point.min(maximum)));
+        };
+        let target_rank = gridloom_core::ViewRank(index as u64);
+        let exposed = |scroll: u64| {
+            let stack = gridloom_core::group::sticky_stack_at(
+                axis,
+                spans.spans_by_depth(),
+                SubPx(scroll),
+                body_height,
+                max_sticky_depth,
+            );
+            let inset = stack
+                .layers()
+                .iter()
+                .find(|layer| layer.rank == target_rank)
+                .map_or(stack.sticky_inset_subpx, |layer| layer.clip_start_subpx);
+            scroll.saturating_add(inset)
+        };
+        let guess = point.saturating_sub(sticky_inset_hint).min(maximum);
+        let exposed_guess = exposed(guess);
+        if exposed_guess == point {
+            return Some(SubPx(guess));
+        }
+        let (mut low, mut high) = if exposed_guess < point {
+            (guess, maximum)
+        } else {
+            (0, guess)
+        };
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if exposed(mid) < point {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        let left = low.saturating_sub(1);
+        let scroll = if exposed(left).abs_diff(point) < exposed(low).abs_diff(point) {
+            left
+        } else {
+            low
+        };
+        Some(SubPx(scroll))
     }
 
     /// Plans an explicit scroll against the latest geometry, even if the requested
@@ -484,6 +556,7 @@ impl Table {
             AnchorMode::Anchor
         };
         self.engine.set_anchor_mode(mode);
+        let pending_anchor = self.rows_dirty.then(|| self.reading_position()).flatten();
         let previous = self.engine.viewport();
         self.engine
             .set_viewport(gridloom_core::Viewport {
@@ -497,7 +570,9 @@ impl Table {
                 ..previous
             })
             .expect("bounded logical viewport and fixed schema");
-        self.prepare_rows();
+        if self.rows_dirty {
+            self.prepare_projection(pending_anchor, None);
+        }
         let current = self.engine.viewport();
         let x = if explicit_x {
             subpx(scroll[0])

@@ -30,6 +30,11 @@ const PRESSED_STATUS: &[&str] = &[
 ];
 const STATE: PseudoState = PseudoState::CHECKED.union(PseudoState::INVALID);
 
+#[derive(Debug, Default)]
+pub(crate) struct Toggle {
+    pub(crate) reset_on_disable: bool,
+}
+
 pub(crate) const SPEC: ControlSpec = ControlSpec {
     tag: "toggle",
     kind: ControlKind::Toggle,
@@ -42,6 +47,7 @@ pub(crate) const SPEC: ControlSpec = ControlSpec {
         value_props(VALUE)[1],
         PropSpec::new("cue-asset", PropType::Asset),
         PropSpec::new("cue-haptic", PropType::Text),
+        PropSpec::new("reset-on-disable", PropType::Bool),
     ],
     projections: &[
         projection_spec(None, SemanticsRole::Box, STATE, STATUS),

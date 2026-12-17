@@ -1993,10 +1993,10 @@ impl<'a> Projection<'a> {
             self.apply_builtin(prop, Some(binding), input, node, value, tree)?;
         } else if binding.key == PropKey::SplitScope {
             self.split = self.split_config(value);
-        } else if let (PropKey::Editor(prop), Some(config)) = (binding.key, &mut self.editor) {
-            if prop != super::props::EditorProp::Reveal || (node.secret && input.layer.is_none()) {
-                project_editor_config(config, prop, value);
-            }
+        } else if let (PropKey::Editor(prop), Some(config)) = (binding.key, &mut self.editor)
+            && (prop != super::props::EditorProp::Reveal || (node.secret && input.layer.is_none()))
+        {
+            project_editor_config(config, prop, value);
         }
         Ok(())
     }

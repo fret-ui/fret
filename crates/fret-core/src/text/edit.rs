@@ -502,15 +502,14 @@ impl UiTree {
             self.refresh_text_occupant(id);
             let previous = self.text_edit(id).and_then(TextEditState::config);
             if previous == config { return; }
-            if let (Some(mut old), Some(next)) = (previous, config) {
-                old.reveal_masked = next.reveal_masked;
-                if old == next {
-                    let edit = &mut self.text_edits[id];
-                    edit.config = config;
-                    edit.invalidate_geometry();
-                    self.mark_dirty(id, DirtyFlags::LAYOUT | DirtyFlags::PAINT);
-                    return;
-                }
+            if let (Some(old), Some(next)) = (previous, config)
+                && old.preserves_session(next)
+            {
+                let edit = &mut self.text_edits[id];
+                edit.config = config;
+                edit.invalidate_geometry();
+                self.mark_dirty(id, DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                return;
             }
             if config.is_some() && !matches!(self.kind(id), Some(NodeKind::Text(_))) { return; }
             let was_search = self.text_edit(id).and_then(TextEditState::config)

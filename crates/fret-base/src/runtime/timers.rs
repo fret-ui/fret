@@ -260,7 +260,7 @@ impl BaseRuntime {
                 continue;
             };
             match &control.behavior {
-                crate::controls::Behavior::Toggle
+                crate::controls::Behavior::Toggle(_)
                 | crate::controls::Behavior::Tabs(_)
                 | crate::controls::Behavior::Choices(_)
                 | crate::controls::Behavior::Form(_)

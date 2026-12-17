@@ -190,41 +190,55 @@ fn visual_qa_password_input_zero_plaintext_audit() {
 fn password_reveal_is_visual_only_and_resets_on_submit_and_disable() {
     let mut store = DataStore::new();
     let disabled = store.path("disabled");
+    let allow_reveal = store.path("allow_reveal");
     assert!(store.set(disabled, false.into()));
+    assert!(store.set(allow_reveal, true.into()));
     let mut ui = mount_with_declarations(
         "app",
         "light",
         &["PasswordInput"],
         r#"state password: Secret<String> = ""
-extern readonly disabled: Bool = "disabled""#,
-        r#"PasswordInput(value <=> password, label: "Account password", description: "Required to unlock", allow_reveal: true, disabled: disabled, show_submit: true)"#,
+extern readonly disabled: Bool = "disabled"
+extern readonly allow_reveal: Bool = "allow_reveal""#,
+        r#"PasswordInput(value <=> password, label: "Account password", description: "Required to unlock", allow_reveal: allow_reveal, disabled: disabled, show_submit: true)"#,
         store,
     );
     settle(&mut ui);
     let input = only(&ui, Finder::Role(SemanticsRole::TextInput));
-    let toggle = keyed(&ui, "password_reveal");
     let password = "Hunter2!";
-    let mask = "●".repeat(password.len());
     assert!(ui.tree.set_focus_in(ui.root(), input));
     assert!(
         ui.dispatch(InputEvent::TextCommit(password.into()))
             .consumed
     );
-    let check = |ui: &mut FretTester, revealed: bool, expected: &str| {
+    let check = |ui: &mut FretTester,
+                 step: &str,
+                 revealed: bool,
+                 expected: &str,
+                 expect_toggle: bool| {
         settle(ui);
-        let label = if revealed {
-            "Hide password"
+        if expect_toggle {
+            let toggle = keyed(ui, "password_reveal");
+            let label = if revealed {
+                "Hide password"
+            } else {
+                "Show password"
+            };
+            assert_eq!(only(ui, Finder::Label(label)), toggle, "{step}");
+            assert_eq!(
+                ui.tree.authored_semantics(toggle).unwrap().pressed,
+                Some(revealed),
+                "{step}"
+            );
         } else {
-            "Show password"
-        };
-        assert_eq!(only(ui, Finder::Label(label)), toggle);
-        assert_eq!(
-            ui.tree.authored_semantics(toggle).unwrap().pressed,
-            Some(revealed)
-        );
+            assert!(
+                ui.tree.find_by_key(ui.root(), "password_reveal").is_none(),
+                "{step}"
+            );
+        }
         let edit = ui.tree.text_edit(input).unwrap();
-        assert_eq!(edit.config().unwrap().reveal_masked, revealed);
-        assert_eq!(edit.draft(), expected);
+        assert_eq!(edit.config().unwrap().reveal_masked, revealed, "{step}");
+        assert_eq!(edit.draft(), expected, "{step}");
         let glyphs = glyphs_in(ui, content(ui, input)).collect::<Vec<_>>();
         let expected_mask = "●".repeat(expected.len());
         assert_glyph_text(
@@ -247,19 +261,19 @@ extern readonly disabled: Bool = "disabled""#,
             assert_password_accesskit(ui, input, keyed(ui, "field_label"), keyed(ui, "field_hint"), expected);
         }
     };
-    let _ = mask;
-    check(&mut ui, false, password);
+    check(&mut ui, "initial", false, password, true);
     // Pointer click reveals; focusing input to edit keeps reveal active; clicking toggle hides cleanly.
-    ui.click(&Finder::Id(toggle), true).unwrap();
-    check(&mut ui, true, password);
+    let toggle_id = keyed(&ui, "password_reveal");
+    ui.click(&Finder::Id(toggle_id), true).unwrap();
+    check(&mut ui, "click_reveal", true, password, true);
     assert!(ui.tree.set_focus_in(ui.root(), input));
     assert!(ui.dispatch(InputEvent::TextCommit("9".into())).consumed);
     let edited = "Hunter2!9";
-    check(&mut ui, true, edited);
-    ui.click(&Finder::Id(toggle), true).unwrap();
-    check(&mut ui, false, edited);
-    // Keyboard Space activates the headless::Button toggle as well.
-    assert!(ui.tree.set_focus_in(ui.root(), toggle));
+    check(&mut ui, "edit_revealed", true, edited, true);
+    ui.click(&Finder::Id(toggle_id), true).unwrap();
+    check(&mut ui, "click_hide", false, edited, true);
+    // Keyboard Space activates the headless::Toggle reveal control as well.
+    assert!(ui.tree.set_focus_in(ui.root(), toggle_id));
     let space = fret_core::KeyStroke::logical(fret_core::KeyCode::Space, Default::default());
     assert!(
         ui.dispatch(InputEvent::KeyDown {
@@ -269,16 +283,25 @@ extern readonly disabled: Bool = "disabled""#,
         .consumed
     );
     assert!(ui.dispatch(InputEvent::KeyUp { stroke: space }).consumed);
-    check(&mut ui, true, edited);
+    check(&mut ui, "space_reveal", true, edited, true);
     // Submitting re-masks the password.
     let submit = Finder::Label("Submit").and(Finder::Role(SemanticsRole::Button));
     ui.click(&submit, true).unwrap();
-    check(&mut ui, false, edited);
-    // Disabling re-masks while disabled.
-    ui.click(&Finder::Id(toggle), true).unwrap();
-    check(&mut ui, true, edited);
+    check(&mut ui, "submit_remasks", false, edited, true);
+    // Disabling resets revealed state so re-enabling does not auto-reveal.
+    ui.click(&Finder::Id(toggle_id), true).unwrap();
+    check(&mut ui, "re_reveal_before_disable", true, edited, true);
     assert!(ui.store.set(disabled, true.into()));
-    check(&mut ui, false, edited);
+    check(&mut ui, "disabled_resets", false, edited, true);
+    assert!(ui.store.set(disabled, false.into()));
+    check(&mut ui, "reenabled_stays_masked", false, edited, true);
+    // Revoking allow_reveal resets revealed state so restoring permission does not auto-reveal.
+    ui.click(&Finder::Id(toggle_id), true).unwrap();
+    check(&mut ui, "re_reveal_before_disallow", true, edited, true);
+    assert!(ui.store.set(allow_reveal, false.into()));
+    check(&mut ui, "disallow_resets", false, edited, false);
+    assert!(ui.store.set(allow_reveal, true.into()));
+    check(&mut ui, "reallow_stays_masked", false, edited, true);
 }
 
 const PASSWORD_DECLARATIONS: &str = r#"

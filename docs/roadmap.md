@@ -87,17 +87,14 @@ Inspired by Blender 4.x, Godot 4 Editor, Dear ImGui, and Rerun:
   - Enhanced `ColorPickerPopover`: saved swatches, HDR linear-vs-sRGB toggle, eyedropper hook, alpha checkerboard preview.
 - **`[DONE]` `crates/fret-canvas` (`Painter2D` over `CustomMaterial` / `Viewport`)**
   - Reusable 2D immediate-vector/canvas seam for pro-editor widgets without bloating core primitives: animation curve & easing editors, gradient ramp editors, node-graph wires/minimap, audio waveforms, and performance flamegraphs / timeline scrubbers.
-- **`[PLANNED]` Input & Shortcut Polish**
-  - One-axis wheel delta folding: automatically fold horizontal/vertical wheel deltas onto the active axis of single-axis scroll views (e.g., horizontal timelines / tab strips).
-  - Unified keymap collision catalog merging built-in editing/navigation shortcuts with application command bindings, plus platform-native chord rendering in `Kbd`.
-  - Automated WCAG contrast guardrails for custom accent tokens in `fret tokens`.
-- **`[PLANNED]` Native OS Multi-Viewport Plumbing & Multi-Monitor HiDPI Polish (`fret-host` + `dockspace`)**
-  - The desktop host uses `dockspace` and `fret-dockspace` for contained floating in the primary window. Independent application windows and popups use stock `winit` 0.30.
-  - Archived Plan 17b ([Plan Index](plans/README.md)) covers native pane tear-out and docking across windows, cross-window occlusion, pointer passthrough, live window moves, mixed-DPI cursor tracking, Wayland fractional-scale sync, and IME candidate positioning after a move.
-- **`[PLANNED]` Keyed Table Scroll Anchors**
-  - Add an explicit `TableRowKey` anchor policy to `fret-table` that preserves the first visible
-    row and its intra-row offset across prepend, sort, and grouping changes. Define and test a
-    deterministic fallback when that key disappears.
+- **`[IN PROGRESS]` Input & Shortcut Polish**
+  - `[DONE]` One-axis discrete perpendicular wheel delta folding (preserving two-axis containers and native 2D trackpad scroll).
+  - `[DONE]` Automated WCAG contrast guardrails for custom accent token pairings (`accent.text` across `surface.*`, `text.on_accent` across `accent.primary`/`accent.hover`/`accent.active`) in `fret tokens check`.
+  - `[PLANNED]` Unified keymap collision catalog merging built-in editing/navigation shortcuts with application command bindings, plus reusable `MenuRegistry` structure over `CommandDescriptor` and platform-native chord rendering in `Kbd`.
+- **`[IN PROGRESS]` Native OS Multi-Viewport Plumbing & Multi-Monitor HiDPI Polish (`fret-host` + `dockspace`)**
+  - `fret-host` already supports native pane tear-out (`HostCommand::TearOutPane`), pointer passthrough, and mixed-DPI popup testing alongside `dockspace` contained floating. Remaining verification covers full Wayland fractional-scale sync, cross-window occlusion, and IME candidate positioning after live window moves.
+- **`[DONE]` Keyed Table Scroll Anchors**
+  - `fret-table` preserves the first visible data or group `TableRowKey` and its intra-row `SubPx` offset across prepend, sort, filter, and grouping changes (plus explicit `window_at_row`), falling back deterministically to the nearest surviving neighbor in prior projected order or `0` when disjoint/empty.
 
 ---
 
@@ -205,12 +202,12 @@ High-leverage, hostless-compatible UI protocols benchmarked against mature open-
 - **`[PLANNED]` Declarative Layout & Shared-Element FLIP Transitions (`fret-core`, `fret-compiler`, `fret-data`)**
   - *Reference benchmarks*: Framer Motion (`layout` / `layoutId`), Flutter (`Hero`), CSS View Transitions.
   - Lift the existing core FLIP primitive (`behaviors/motion/flip.rs`) to declarative `@fret(1)` layout-transition bindings with scale-compensated child/radius correction for tab indicators, segmented controls, dock tab reorders, and inventory item flights without frame flicker.
-- **`[PLANNED]` Unified Command Descriptor Registry, Context Predicates & Transactional `UndoHistory<T>` + Form State (`fret-core`, `fret-base`, `kits/`)**
-  - *Reference benchmarks*: VS Code (`CommandService` / `ContextKeyService` / `MenuRegistry`), Blender (`Operator` / `UndoGroup`), GPUI Kit (`UndoHistory<T>`), TanStack Form.
-  - Project menus, context menus, toolbars, command palettes, and keymaps from one single-source command descriptor (`label`, `icon`, `shortcut`, `enabled`, `checked`); add a compact, hostless, injected-clock `UndoHistory<T>` (explicit `start_grouping`/`end_grouping` transactions, timed `group_interval` coalescing for 60fps `ScrubNumber` drags, `ignoring` reentrancy guard, `max_undos == 0` redo clearing) and headless form-transaction state (`touched`/`dirty`, cross-field and async validation hooks).
-- **`[PLANNED]` Headless Collection Data Pipeline & O(1) Selection Model (`kits/fret-table`, `kits/fret-grid`)**
-  - *Reference benchmarks*: TanStack Table v8, AG Grid (`RowModel`), React Aria (`SelectionManager`).
-  - Provide reusable left/right column pinning, column visibility/order persistence, TreeGrid expansion/grouping, hybrid client/host sorting & filtering, and `SelectionModel::AllExcept(excluded)` so `Ctrl+A` over 100k+ rows runs in O(1) memory.
+- **`[IN PROGRESS]` Unified Command Descriptor Registry, Context Predicates, `EditHistory<T>` & Form State (`fret-core`, `fret-base`)**
+  - `[DONE]` Hostless injected-clock `EditHistory<T>` (`crates/fret-core/src/behaviors/history.rs`) with explicit transactions, timed `group_interval` coalescing, `ignoring` reentrancy guard, `max_undos == 0` redo clearing, and savepoint isolation; `CommandDescriptor`/`CommandRegistry`/`ContextKey` projections; field-level `dirty`/`touched`/async form validation.
+  - `[PLANNED]` Reusable `MenuRegistry` placement/group/submenu layer over `CommandDescriptor`, unified built-in + app shortcut collision catalog, and cross-field form validation dependencies.
+- **`[IN PROGRESS]` Headless Collection Data Pipeline & O(1) Selection Model (`fret-core`, `kits/fret-table`, `kits/fret-grid`)**
+  - `[DONE]` Left/right column pinning, column visibility/order persistence, TreeGrid expansion/grouping, and local sorting & filtering (`kits/fret-table`).
+  - `[PLANNED]` `SelectionModel::AllExcept(excluded)` so `Ctrl+A` over 100k+ rows runs in O(1) memory, plus explicit hybrid host-managed sort/filter request & stale-response rejection protocol.
 - **`[PLANNED]` Cross-Node Selectable Document Scope (`fret-core`, `fret-base`)**
   - *Reference benchmarks*: Browser `Selection`/`Range`, Zed Rope multi-block text selection.
   - Support contiguous drag-selection and copy across sibling `text` nodes inside a declared selection scope (`LogConsole`, DevTools diagnostics, error details, streaming prose) alongside virtualized large-log views.
@@ -237,8 +234,8 @@ Guided by Rust's own design ethic — **make illegal states unrepresentable, com
   - **D12-A** polished the official registries, desktop examples, and WASM demos, including square-theme radius behavior, and added semantic diagnostics and modifier-preserving live-click coverage.
   - **D12-B** removed quadratic hot paths across core, kits, FFI, and Bevy.
   - **D12-I** propagated imported theme overrides through derived token slots, fixed conditional virtual extent evaluation, and enabled authoring lints for fixed rows, nested scrolling, RTL icon rotation, and literal key collisions.
-- **`[DEFERRED]` Secure `PasswordInput` visual reveal**
-  - Add a masked-display mode inside the `Secret` `EditBuffer` so the reveal toggle can change presentation while keeping plaintext out of the data store, accessibility tree, and Mods.
+- **`[DONE]` Secure `PasswordInput` visual reveal**
+  - Added a presentation-only `TextEditConfig::reveal_masked` mode (`display_presentation()` vs. protected `text_presentation()`) keeping `SemanticsFlags::SECRET`, zeroized `EditBuffer`, `ImePurpose::Password`, clipboard protection, Mod isolation, and `DataStore`/`AccessKit`/`observe` redaction intact (with revealed `parley::Layout` geometry released on re-mask/prune/unmount; Parley's internal `LayoutData::text` cannot yet be scrubbed in place), wired to an opt-in `allow_reveal` toggle (`headless::Toggle` with `reset_on_disable`) on `@fret_ui/app::PasswordInput`.
 - **`[DONE]` Thin `fret` Umbrella Facade Crate & Pre-1.0 Cross-Seam Public API Stability Gate**
   - Ship a thin `fret` umbrella crate with clean feature flags (`core`, `data`, `base`, `render`, `wgpu`, `host`, `a11y`) re-exporting matching workspace crates under `fret::{core, data, base, render, wgpu, host}` so downstream engines depend on one version-aligned entry crate while keeping every underlying crate independently usable and hostless.
   - Before tagging 1.0, complete a workspace-wide `#[non_exhaustive]` + private-field builder audit across cross-crate seam types (`QuadDecoration`, `BundleMountOptions`, `DispatchOptions`, `HostConfig`, etc.) paired with `trybuild` `compile_fail` boundary guards and a CI `cargo-semver-checks` gate so 1.x upgrades never break downstream engines.

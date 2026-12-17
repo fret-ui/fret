@@ -563,6 +563,7 @@ pub struct BaseRuntime {
     captured_presses: SmallVec<[input_capture::CapturedPress; 4]>,
     range_drags: FxHashMap<PointerContact, ControlId>,
     ranges: Vec<ControlId>,
+    transient_toggles: Vec<ControlId>,
     hovered_ratings: SmallVec<[ControlId; 2]>,
     tree_views: FxHashSet<ControlId>,
     authored_read_only: FxHashSet<NodeId>,
@@ -1490,6 +1491,11 @@ impl BaseRuntime {
                     Behavior::Range(range) if range.split_layout_stale(tree)
                 )
         }));
+        affected.extend(self.transient_toggles.iter().copied().filter(|&id| {
+            self.control_owned_by(id, instance)
+                && is_toggle_disabled(tree, &self.controls[id])
+                && local_toggle_port_is_true(store, &self.controls[id].port)
+        }));
         if (!delta.props_changed.is_empty()
             || !delta.spawned.is_empty()
             || !delta.removed.is_empty()
@@ -1711,6 +1717,15 @@ impl BaseRuntime {
                         |node| mount.active_prop(store, node, "arg"),
                     );
                 }
+                Behavior::Toggle(ref toggle) => {
+                    if toggle.reset_on_disable {
+                        if let Err(index) = self.transient_toggles.binary_search(&id) {
+                            self.transient_toggles.insert(index, id);
+                        }
+                    } else if let Ok(index) = self.transient_toggles.binary_search(&id) {
+                        self.transient_toggles.remove(index);
+                    }
+                }
                 Behavior::Range(_) => {
                     if let Err(index) = self.ranges.binary_search(&id) {
                         self.ranges.insert(index, id);
@@ -1739,6 +1754,16 @@ impl BaseRuntime {
                 session_reset,
                 source.is_some() && !module_changed,
             );
+            if self.reset_disabled_transient_toggle(tree, store, id) {
+                self.sync_port(
+                    tree,
+                    store,
+                    mount,
+                    id,
+                    false,
+                    source.is_some() && !module_changed,
+                );
+            }
             self.settle_collection_reveals(tree, store, id);
             self.sync_menu_radio(tree, store, id, false);
             self.queue_value_output(id);
@@ -1762,6 +1787,24 @@ impl BaseRuntime {
         self.resume_delegated_menu_closes(tree, store);
         self.resume_popup_contexts(tree, store);
         self.sync_open_menus(tree, Some(instance));
+    }
+
+    fn reset_disabled_transient_toggle(
+        &self,
+        tree: &UiTree,
+        store: &mut DataStore,
+        id: ControlId,
+    ) -> bool {
+        let Some(control) = self.controls.get(id) else {
+            return false;
+        };
+        let Behavior::Toggle(toggle) = &control.behavior else {
+            return false;
+        };
+        if !toggle.reset_on_disable || !is_toggle_disabled(tree, control) {
+            return false;
+        }
+        reset_local_toggle_port(store, &control.port)
     }
 
     pub(crate) fn check_owner(
@@ -1910,7 +1953,18 @@ impl BaseRuntime {
         let spec = self.controls[id].spec;
         self.clear_rating_hover(id);
         let rebuild = match &mut self.controls[id].behavior {
-            Behavior::Toggle | Behavior::Rating(_) => false,
+            Behavior::Toggle(toggle) => {
+                if !reset {
+                    if let Ok(index) = self.transient_toggles.binary_search(&id) {
+                        self.transient_toggles.remove(index);
+                    }
+                    if toggle.reset_on_disable {
+                        reset_local_toggle_port(store, &self.controls[id].port);
+                    }
+                }
+                false
+            }
+            Behavior::Rating(_) => false,
             Behavior::Tabs(tabs) => {
                 tabs.fallback_request = None;
                 tabs.indicator.clear(tree);
@@ -2451,9 +2505,43 @@ fn presenting_root(tree: &UiTree, node: NodeId) -> NodeId {
     root
 }
 
+fn node_is_disabled(tree: &UiTree, node: NodeId) -> bool {
+    std::iter::successors(Some(node), |&id| tree.parent(id)).any(|id| {
+        tree.pseudo_state(id).contains(PseudoState::DISABLED)
+            || tree
+                .semantic_flags(id)
+                .contains(fret_core::semantics::SemanticsFlags::DISABLED)
+    })
+}
+
+fn is_toggle_disabled(tree: &UiTree, control: &ControlState) -> bool {
+    node_is_disabled(tree, control.root)
+        || control
+            .part(registry::TRIGGER)
+            .is_some_and(|trigger| node_is_disabled(tree, trigger))
+}
+
+fn local_toggle_port_is_true(store: &DataStore, port: &crate::ValuePort) -> bool {
+    let crate::ValuePort::TwoWay { write, .. } = port else {
+        return false;
+    };
+    store.origin(write.path) == Some(fret_data::PathOrigin::Local)
+        && store.public_value(write.path) == Some(&UiValue::Bool(true))
+}
+
+fn reset_local_toggle_port(store: &mut DataStore, port: &crate::ValuePort) -> bool {
+    let crate::ValuePort::TwoWay { write, .. } = port else {
+        return false;
+    };
+    if !local_toggle_port_is_true(store, port) {
+        return false;
+    }
+    store.set(write.path, UiValue::Bool(false))
+}
+
 fn ancestry_prop_change_affects_content(tree: &UiTree, control: &ControlState) -> bool {
     match &control.behavior {
-        Behavior::Toggle
+        Behavior::Toggle(_)
         | Behavior::Tabs(_)
         | Behavior::DragNumber(_)
         | Behavior::Choices(_)

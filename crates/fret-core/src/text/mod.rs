@@ -520,6 +520,13 @@ impl TextEditConfig {
         edit(&mut self);
         self
     }
+
+    /// Returns whether switching to `other` preserves the active edit session and draft.
+    /// Visual-only display flags such as [`Self::reveal_masked`] never reset a session.
+    pub fn preserves_session(mut self, other: Self) -> bool {
+        self.reveal_masked = other.reveal_masked;
+        self == other
+    }
 }
 accessors! {
     fn positive_or(value: f32, fallback: f32) -> f32 =

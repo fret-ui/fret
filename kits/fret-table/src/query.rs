@@ -13,6 +13,14 @@ use crate::{
     source::{FRET_COMPARATOR, RawRows, RowSource},
 };
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ReadingAnchor {
+    pub(crate) rank: u64,
+    pub(crate) intra: SubPx,
+    pub(crate) sticky_inset: u64,
+    pub(crate) body_occluded: bool,
+}
+
 impl Table {
     /// Replaces the dataset atomically. Expansion follows application keys, and selection
     /// retains keys still present in the dataset.
@@ -213,14 +221,44 @@ impl Table {
         }
     }
 
-    fn reading_position(&self) -> Option<(u64, SubPx)> {
+    pub(crate) fn reading_position(&self) -> Option<ReadingAnchor> {
         self.last_scroll_y?;
-        self.engine
-            .row_axis()
-            .locate(self.engine.viewport().scroll_y)
+        let viewport = self.engine.viewport();
+        let scroll_y = viewport.scroll_y;
+        let axis = self.engine.row_axis();
+        let stack = (viewport.max_sticky_depth > 0)
+            .then(|| self.engine.prepared().and_then(|view| view.group_spans()))
+            .flatten()
+            .map(|spans| {
+                gridloom_core::group::sticky_stack_at(
+                    axis,
+                    spans.spans_by_depth(),
+                    scroll_y,
+                    u64::from(viewport.height_subpx),
+                    viewport.max_sticky_depth,
+                )
+            })
+            .unwrap_or_default();
+        let point = scroll_y.0.saturating_add(stack.sticky_inset_subpx);
+        let body_occluded = stack.body_occluded || point >= axis.total_extent().0;
+        let (rank, intra) = axis.locate(if body_occluded {
+            scroll_y
+        } else {
+            SubPx(point)
+        })?;
+        Some(ReadingAnchor {
+            rank,
+            intra,
+            sticky_inset: stack.sticky_inset_subpx,
+            body_occluded,
+        })
     }
 
-    fn prepare_projection(&mut self, anchor: Option<(u64, SubPx)>, previous: Option<&[TableRow]>) {
+    pub(crate) fn prepare_projection(
+        &mut self,
+        anchor: Option<ReadingAnchor>,
+        previous: Option<&[TableRow]>,
+    ) {
         if !std::mem::take(&mut self.rows_dirty) {
             return;
         }
@@ -258,14 +296,14 @@ impl Table {
         if changed {
             self.prepare_engine();
         }
-        let resolved = anchor.map(|(rank, intra)| {
+        let resolved = anchor.map(|anchor| {
             let rows = previous.unwrap_or(&self.projected_rows);
-            let rank = rank as usize;
+            let rank = anchor.rank as usize;
             let next = (0..rows.len())
                 .flat_map(|distance| [rank.checked_add(distance), rank.checked_sub(distance)])
                 .flatten()
                 .find_map(|index| self.row_index(&rows.get(index)?.key));
-            (next, intra)
+            (next, anchor)
         });
         let source = RowSource::new(&self.raw, &self.fields, &self.filters);
         bind_rows(
@@ -276,11 +314,20 @@ impl Table {
         if self.revalidate_measurement_shapes() {
             self.prepare_engine();
         }
-        if let Some((rank, intra)) = resolved {
-            let offset = rank
-                .and_then(|index| self.row_offset(index, intra))
-                .unwrap_or(SubPx(0));
+        if let Some((rank, anchor)) = resolved {
             let viewport = self.engine.viewport();
+            let offset = rank
+                .and_then(|index| {
+                    self.row_scroll_offset(
+                        index,
+                        anchor.intra,
+                        u64::from(viewport.height_subpx),
+                        viewport.max_sticky_depth,
+                        anchor.sticky_inset,
+                        anchor.body_occluded,
+                    )
+                })
+                .unwrap_or(SubPx(0));
             if viewport.scroll_y != offset {
                 self.engine
                     .scroll_to(viewport.scroll_x, offset, self.engine.anchor_mode());

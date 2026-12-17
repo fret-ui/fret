@@ -181,10 +181,14 @@ impl<T> Entries<T> {
     }
 
     pub(super) fn retain(&mut self, mut keep: impl FnMut(LayoutKey) -> bool) {
+        self.retain_entries(|key, _| keep(key));
+    }
+
+    pub(super) fn retain_entries(&mut self, mut keep: impl FnMut(LayoutKey, &T) -> bool) {
         let mut next = self.oldest;
         while let Some(key) = next {
             next = self.items[&key].newer;
-            if !keep(key) {
+            if !keep(key, &self.items[&key].value) {
                 self.remove(key);
             }
         }
@@ -221,7 +225,7 @@ impl Entries<CachedTextLayout> {
     pub(super) fn finish_at_budget(&mut self, key: LayoutKey, budget: usize) -> &CachedTextLayout {
         self.budget = budget;
         let bytes = Self::charged(self.items[&key].value.estimated_bytes());
-        if bytes > self.budget || self.items[&key].value.presentation.revealed {
+        if bytes > self.budget {
             let layout = self.remove(key).unwrap_or_default();
             self.make_room(0);
             return self.transient.insert(layout);
