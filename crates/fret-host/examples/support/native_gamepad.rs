@@ -78,7 +78,8 @@ impl GilrsExampleSource {
 ))]
 impl GamepadSource for GilrsExampleSource {
     fn poll(&mut self, emit: &mut dyn FnMut(fret_host::gamepad::GamepadHardwareEvent)) {
-        use fret_host::gamepad::{GamepadAxis, GamepadDeviceInfo, GamepadHardwareEvent};
+        use fret_core::input::GamepadAxis;
+        use fret_host::gamepad::{GamepadDeviceInfo, GamepadHardwareEvent};
         use gilrs::{Axis, Button, EventType};
 
         if std::mem::take(&mut self.enumerate) {
@@ -175,10 +176,11 @@ fn standard_button(button: gilrs::Button) -> Option<u8> {
 ))]
 fn emit_trigger(
     device: usize,
-    axis: fret_host::gamepad::GamepadAxis,
+    axis: fret_core::input::GamepadAxis,
     signed: f32,
     emit: &mut dyn FnMut(fret_host::gamepad::GamepadHardwareEvent),
 ) {
+    use fret_core::input::GamepadAxis;
     use fret_host::gamepad::GamepadHardwareEvent;
 
     let value = (signed + 1.0) * 0.5;
@@ -189,11 +191,7 @@ fn emit_trigger(
     });
     emit(GamepadHardwareEvent::Button {
         device,
-        button: if axis == fret_host::gamepad::GamepadAxis::L2 {
-            6
-        } else {
-            7
-        },
+        button: if axis == GamepadAxis::L2 { 6 } else { 7 },
         pressed: value >= 0.5,
     });
 }
