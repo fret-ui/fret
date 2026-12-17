@@ -296,6 +296,14 @@ impl ColorPickerParts {
         self.root
     }
 
+    pub(crate) fn view_path(&self) -> PathId {
+        self.view
+    }
+
+    pub(crate) fn is_studio(&self) -> bool {
+        self.studio
+    }
+
     fn axes(&self) -> impl Iterator<Item = (PlaneAxis, NodeId)> + '_ {
         PlaneAxis::ALL
             .into_iter()
@@ -397,6 +405,21 @@ fn picker_port(mount: &MountedBlueprint, root: NodeId, name: &str) -> Option<Pat
         .write_binding(root, name)
         .map(|binding| binding.path)
         .or_else(|| mount.binding_path(root, name))
+}
+
+pub(crate) fn studio_picker_view(
+    store: &DataStore,
+    mount: &MountedBlueprint,
+    root: NodeId,
+) -> Option<UiValue> {
+    studio_view_if_open(store, picker_port(mount, root, VIEW)?)
+}
+
+pub(crate) fn studio_view_if_open(store: &DataStore, path: PathId) -> Option<UiValue> {
+    let value = store.public_value(path)?;
+    let fields = value.as_object()?;
+    (fields.get("open") == Some(&UiValue::Bool(true)) && fields.contains_key("linear_rgba"))
+        .then(|| value.clone())
 }
 
 #[derive(Debug, thiserror::Error)]

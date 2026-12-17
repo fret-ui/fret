@@ -92,10 +92,12 @@ export struct InspectorRowStatus {
     overridden: Bool = false
     can_keyframe: Bool = false
     keyframed: Bool = false
+    animated_unkeyed: Bool = false
     driven: Bool = false
     mixed: Bool = false
     read_only: Bool = false
     reason: String? = null
+    can_copy: Bool = false
 }
 
 export struct InspectorBinding {
@@ -819,12 +821,12 @@ export component WorkbenchInspector(
                                     overridden: field.status.overridden,
                                     mixed: field.status.mixed,
                                     can_reset: field.path != null,
-                                    can_keyframe: field.status.can_keyframe || field.status.keyframed,
-                                    can_copy: can_copy,
+                                    can_keyframe: field.status.can_keyframe || field.status.keyframed || field.status.animated_unkeyed,
+                                    can_copy: can_copy || field.status.can_copy,
                                     read_only: field.status.read_only || field.status.driven,
                                     disabled: disabled,
                                     reason: field.status.reason ?? "",
-                                    keyframe_state: field.status.driven ? .Driven : field.status.keyframed ? .Keyed : .None,
+                                    keyframe_state: field.status.driven ? .Driven : field.status.keyframed ? .Keyed : field.status.animated_unkeyed ? .Animated : .None,
                                 ) {
                                     on keyframe => emit self::keyframe(field.address)
                                     on copy => emit self::copy(field.id, field.path)

@@ -93,6 +93,13 @@ export component Main() {
 "#;
 
 fn studio_blueprint() -> UiBlueprint {
+    studio_blueprint_with_source(
+        r#"import { PropertyInspector, InspectorModel as StudioModel, InspectorEditRequest as StudioEditRequest, InspectorColorEdit as StudioColorEdit, studio_dark, compact } from "@fret_ui/studio""#,
+        STUDIO_APP,
+    )
+}
+
+fn studio_blueprint_with_source(imports: &str, body: &str) -> UiBlueprint {
     fn collect(workspace: &Path, dir: &str, extension: &str, files: &mut Vec<(String, Vec<u8>)>) {
         let entries = fs::read_dir(workspace.join(dir)).unwrap();
         for entry in entries {
@@ -108,9 +115,7 @@ fn studio_blueprint() -> UiBlueprint {
     }
 
     let types = MODEL_TYPES.strip_prefix("@fret(1)").unwrap();
-    let source = format!(
-        "@fret(1)\nimport {{ PropertyInspector, InspectorModel as StudioModel, InspectorEditRequest as StudioEditRequest, InspectorColorEdit as StudioColorEdit, studio_dark, compact }} from \"@fret_ui/studio\"\n{types}\n{STUDIO_APP}"
-    );
+    let source = format!("@fret(1)\n{imports}\n{types}\n{body}");
     let mut files = vec![
         (
             "app/fret.toml".into(),
@@ -1775,4 +1780,476 @@ fn studio_unsigned_text_edits_preserve_the_entire_u64_range() {
         assert_eq!(applied, 1);
         assert_eq!(ui.weight(), [to.into(), to.into()]);
     }
+}
+
+#[test]
+fn studio_projection_exposes_animated_unkeyed_and_can_copy() {
+    let mut ui = StudioInspector::new();
+    for (keyframes, animated, can_keyframe, keyframed, animated_unkeyed) in [
+        (None, false, false, false, false),
+        (Some(None), false, true, false, false),
+        (Some(None), true, true, false, true),
+        (Some(Some(1.0.into())), true, true, true, false),
+    ] {
+        for entry in ui.entries.0.values_mut() {
+            entry.keyframes = keyframes
+                .clone()
+                .map(|value| value.into_iter().map(|v| (0, v)).collect());
+            entry.animated = animated;
+        }
+        ui.refresh();
+        let status = projected_field(&ui, "weight")["status"]
+            .as_object()
+            .unwrap();
+        assert_eq!(status["can_keyframe"], can_keyframe.into());
+        assert_eq!(status["keyframed"], keyframed.into());
+        assert_eq!(status["animated_unkeyed"], animated_unkeyed.into());
+        assert_eq!(status["can_copy"], false.into());
+    }
+
+    // Mixed keyframe state across targets does not report animated_unkeyed or keyframed.
+    ui.entries.0.get_mut(&target(A)).unwrap().keyframes = Some(BTreeMap::new());
+    ui.entries.0.get_mut(&target(A)).unwrap().animated = true;
+    ui.entries.0.get_mut(&target(B)).unwrap().keyframes =
+        Some(BTreeMap::from([(0, 1.0_f64.into())]));
+    ui.entries.0.get_mut(&target(B)).unwrap().animated = true;
+    ui.refresh();
+    let status = projected_field(&ui, "weight")["status"]
+        .as_object()
+        .unwrap();
+    assert_eq!(status["keyframed"], false.into());
+    assert_eq!(status["animated_unkeyed"], false.into());
+
+    // Enabling copy reflects on readable scalar/vector/color (including read-only) fields,
+    // stays false for collections and unavailable fields, and clears when disabled.
+    ui.entries.0.get_mut(&target(A)).unwrap().title_locked = true;
+    ui.entries
+        .0
+        .get_mut(&target(B))
+        .unwrap()
+        .values
+        .remove("maybe");
+    assert!(!ui.inspector.copy_enabled());
+    ui.inspector.set_copy_enabled(true);
+    assert!(ui.inspector.copy_enabled());
+    ui.refresh();
+    for path in ["title", "weight", "position", "tint"] {
+        let status = projected_field(&ui, path)["status"].as_object().unwrap();
+        assert_eq!(
+            status["can_copy"],
+            true.into(),
+            "expected can_copy on {path}"
+        );
+    }
+    for path in ["items", "maybe"] {
+        let status = projected_field(&ui, path)["status"].as_object().unwrap();
+        assert_eq!(
+            status["can_copy"],
+            false.into(),
+            "unexpected can_copy on {path}"
+        );
+    }
+    ui.inspector.set_copy_enabled(false);
+    ui.refresh();
+    for path in ["title", "weight", "position", "tint"] {
+        let status = projected_field(&ui, path)["status"].as_object().unwrap();
+        assert_eq!(
+            status["can_copy"],
+            false.into(),
+            "can_copy did not clear on {path}"
+        );
+    }
+}
+
+fn find_color_picker_row(
+    ui: &StudioInspector,
+    row_id: u64,
+) -> (fret_base::ControlId, NodeId, NodeId, NodeId) {
+    ui.mount
+        .live_nodes()
+        .find_map(|node| {
+            if ui.mount.tag(node) != Some(ColorPickerParts::STUDIO_TAG.tag)
+                || ui.mount.authored_row_key(&ui.store, node) != Some(row_id)
+            {
+                return None;
+            }
+            let popover = std::iter::successors(ui.tree.parent(node), |&n| ui.tree.parent(n))
+                .find(|&n| ui.mount.tag(n) == Some("popover"))?;
+            let control = ui.base.control(popover)?;
+            let state = ui.base.state(control)?;
+            Some((
+                control,
+                state.part(PartId("trigger"))?,
+                state.part(PartId("content"))?,
+                node,
+            ))
+        })
+        .unwrap_or_else(|| panic!("missing color picker for row {row_id}"))
+}
+
+fn click_node(ui: &mut StudioInspector, node: NodeId) {
+    let _ = ui.tree.scroll_into_view(ui.mount.root(), node);
+    ui.layout();
+    let rect = ui.tree.visual_bounds(node).unwrap();
+    let point = [rect.x + rect.width * 0.5, rect.y + rect.height * 0.5];
+    let surface = ui.mount.root();
+    for phase in [
+        PointerPhase::Down(PointerButton::Primary),
+        PointerPhase::Up(PointerButton::Primary),
+    ] {
+        ui.base.dispatch(
+            &mut ui.tree,
+            &mut ui.store,
+            surface,
+            phase.at(PointerId::Mouse, point),
+            Default::default(),
+        );
+    }
+    ui.base
+        .flush(&mut ui.tree, &mut ui.store, &mut ui.mount)
+        .unwrap();
+    ui.layout();
+}
+
+#[test]
+fn studio_projection_tracks_active_color_picker_view_across_switch_and_close() {
+    let mut ui = StudioInspector::with_favorites(&["tint"]);
+    let studio_field_by_group = |ui: &StudioInspector, group_label: &str, path: &str| {
+        let studio = ui
+            .store
+            .public_value(ui.store.find_path("studio_model").unwrap())
+            .unwrap()
+            .as_object()
+            .unwrap();
+        studio["groups"]
+            .as_list()
+            .unwrap()
+            .iter()
+            .map(|g| g.as_object().unwrap())
+            .find(|g| g["label"].as_str() == Some(group_label))
+            .unwrap()["fields"]
+            .as_list()
+            .unwrap()
+            .iter()
+            .map(|f| f.as_object().unwrap())
+            .find(|f| f["path"].as_str() == Some(path))
+            .unwrap()
+            .clone()
+    };
+
+    let fav_tint_id = studio_field_by_group(&ui, "Favorites", "tint")["id"]
+        .as_u64()
+        .unwrap();
+    let val_tint_id = studio_field_by_group(&ui, "Values", "tint")["id"]
+        .as_u64()
+        .unwrap();
+    assert_ne!(fav_tint_id, val_tint_id);
+    assert_eq!(
+        studio_field_by_group(&ui, "Favorites", "tint")["picker_view"],
+        UiValue::Null
+    );
+    assert_eq!(
+        studio_field_by_group(&ui, "Values", "tint")["picker_view"],
+        UiValue::Null
+    );
+    assert_eq!(projected_field(&ui, "weight")["picker_view"], UiValue::Null);
+
+    let (fav_ctrl, fav_trigger, _, fav_root) = find_color_picker_row(&ui, fav_tint_id);
+    click_node(&mut ui, fav_trigger);
+    assert_eq!(
+        ui.base.state(fav_ctrl).unwrap().accepted_value(),
+        &true.into()
+    );
+    // Before a ColorPickerController attaches, the default local view has open == false.
+    ui.refresh();
+    assert_eq!(
+        studio_field_by_group(&ui, "Favorites", "tint")["picker_view"],
+        UiValue::Null
+    );
+
+    let initial = Color::from_linear(2.0, 0.5, 0.25, 0.4);
+    let mut fav_picker = ColorPickerController::attach(
+        &mut ui.tree,
+        &mut ui.store,
+        &ui.mount,
+        fav_root,
+        ColorPicker::new(initial).unwrap(),
+    )
+    .unwrap();
+    ui.refresh();
+    let fav_view = studio_field_by_group(&ui, "Favorites", "tint")["picker_view"]
+        .as_object()
+        .cloned()
+        .expect("favorite tint should project active picker_view");
+    assert_eq!(fav_view["open"], true.into());
+    assert_eq!(fav_view["linear"].as_color(), Some(initial));
+    assert_eq!(
+        studio_field_by_group(&ui, "Values", "tint")["picker_view"],
+        UiValue::Null
+    );
+    assert_eq!(projected_field(&ui, "weight")["picker_view"], UiValue::Null);
+
+    let updated = Color::from_linear(0.2, 0.75, 0.4, 0.9);
+    fav_picker
+        .sync_confirmed_color(&mut ui.tree, &mut ui.store, updated)
+        .unwrap();
+    ui.refresh();
+    let fav_view = studio_field_by_group(&ui, "Favorites", "tint")["picker_view"]
+        .as_object()
+        .cloned()
+        .unwrap();
+    assert_eq!(fav_view["linear"].as_color(), Some(updated));
+
+    // Closing the controller clears picker_view even before the popover layer closes.
+    fav_picker.close(&mut ui.tree, &mut ui.store).unwrap();
+    ui.refresh();
+    assert_eq!(
+        studio_field_by_group(&ui, "Favorites", "tint")["picker_view"],
+        UiValue::Null
+    );
+    click_node(&mut ui, fav_trigger);
+    assert_eq!(
+        ui.base.state(fav_ctrl).unwrap().accepted_value(),
+        &false.into()
+    );
+
+    // Switching to the Values copy of tint populates only that row.
+    let (val_ctrl, val_trigger, _, val_root) = find_color_picker_row(&ui, val_tint_id);
+    click_node(&mut ui, val_trigger);
+    assert_eq!(
+        ui.base.state(val_ctrl).unwrap().accepted_value(),
+        &true.into()
+    );
+    let mut val_picker = ColorPickerController::attach(
+        &mut ui.tree,
+        &mut ui.store,
+        &ui.mount,
+        val_root,
+        ColorPicker::new(updated).unwrap(),
+    )
+    .unwrap();
+    ui.refresh();
+    assert_eq!(
+        studio_field_by_group(&ui, "Favorites", "tint")["picker_view"],
+        UiValue::Null
+    );
+    let val_view = studio_field_by_group(&ui, "Values", "tint")["picker_view"]
+        .as_object()
+        .cloned()
+        .expect("values tint should project active picker_view");
+    assert_eq!(val_view["open"], true.into());
+    assert_eq!(val_view["linear"].as_color(), Some(updated));
+    val_picker.close(&mut ui.tree, &mut ui.store).unwrap();
+}
+
+#[test]
+fn studio_projection_tracks_color_picker_session_open_switch_and_close() {
+    use fret_inspector::{
+        ColorEditTarget, ColorPickerSession, InspectorSession, color::ColorPickerPopover,
+    };
+
+    let blueprint = studio_blueprint_with_source(
+        r#"import { PropertyInspector, InspectorModel as StudioModel, studio_dark, compact } from "@fret_ui/studio""#,
+        r#"
+struct InspectorFieldRow {
+    id: String
+    role: String
+    label: String
+    in_favorites: Bool
+    editor: String
+    kind: String? = null
+    path: String? = null
+    depth: Int? = null
+    state: String? = null
+    value: String? = null
+    number_value: Number? = null
+    int_value: Int? = null
+    uint_value: u64? = null
+    bool_value: Bool? = null
+    color_value: Color? = null
+    vec2_value: List<Number>? = null
+    vec3_value: List<Number>? = null
+    vec4_value: List<Number>? = null
+    count: Int? = null
+    optional: Bool? = null
+    present: Bool? = null
+    presence_state: String? = null
+    keyframe: String? = null
+    override_state: String? = null
+    read_only: Bool? = null
+    driven: Bool? = null
+    favorite: Bool? = null
+    read_only_reason: String? = null
+    reason: String? = null
+    error_code: String? = null
+    error: String? = null
+    list_item: Bool? = null
+    widget: String? = null
+    options: List<String>? = null
+    unit: String? = null
+    tooltip: String? = null
+    precision: Int? = null
+    step: Number? = null
+    expanded: Bool? = null
+}
+
+extern readonly selection: InspectorModel
+extern readonly rows: List<InspectorRow>
+extern editors: List<InspectorFieldRow>
+extern readonly studio_model: StudioModel
+
+export component Main() {
+    state query: String = ""
+    reflection_inspector &panel(model: selection, rows: rows, editors: editors, studio_model: studio_model) {
+        PropertyInspector(model: studio_model, query <=> query, w: 800dp, h: 800dp)
+            @theme(apply: [studio_dark, compact])
+    }
+}
+"#,
+    );
+    let mut tags = CONTROL_TAGS.to_vec();
+    tags.extend([InspectorParts::TAG_SPEC, ColorPickerParts::STUDIO_TAG]);
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let model = InspectorModel {
+        document: DOCUMENT,
+        targets: vec![A],
+    };
+    let selection = store.path("selection");
+    assert!(store.set(selection, model.to_value()));
+    initialize_rows(&mut store);
+    let editors = store.path("editors");
+    assert!(store.set(editors, UiValue::List([].into())));
+    let studio = store.path("studio_model");
+    assert!(store.set(studio, model.initial_studio_value()));
+    let mount = blueprint
+        .compile(&tags)
+        .unwrap()
+        .mount(&mut tree, &mut store, "Main", tracked_mount())
+        .unwrap();
+    let panel = mount.named_node("panel").unwrap();
+    let mut controller = InspectorController::default();
+    controller.set_selection(DOCUMENT, [A]);
+    let mut entry = Entry::new();
+    let tint_color = Color::from_linear(0.25, 0.5, 0.75, 1.0);
+    let accent_color = Color::from_linear(0.9, 0.2, 0.1, 1.0);
+    entry.values.insert("tint", tint_color.into());
+    entry.weight_kind = Some(FieldKind::Rgb);
+    entry.local = Some(accent_color.into());
+    let entries = Entries(BTreeMap::from([(target(A), entry)]));
+    let mut session =
+        InspectorSession::attach(&tree, &mut store, mount, panel, controller).unwrap();
+    session.sync_reflection(&mut tree, &entries);
+    session.publish(&mut tree, &mut store).unwrap();
+
+    let mut base = BaseRuntime::default();
+    base.attach(&mut tree, &mut store, session.mount()).unwrap();
+
+    let field_by_path = |store: &DataStore, path: &str| {
+        store.public_value(studio).unwrap().as_object().unwrap()["groups"]
+            .as_list()
+            .unwrap()
+            .iter()
+            .flat_map(|g| g.as_object().unwrap()["fields"].as_list().unwrap())
+            .map(|f| f.as_object().unwrap())
+            .find(|f| {
+                f["address"]
+                    .as_str()
+                    .is_some_and(|addr| addr.ends_with(&format!("field/{path}")))
+            })
+            .unwrap()
+            .clone()
+    };
+    let popover_for = |tree: &UiTree,
+                       store: &DataStore,
+                       session: &InspectorSession,
+                       base: &BaseRuntime,
+                       row_id: u64| {
+        let controls = session
+            .mount()
+            .live_nodes()
+            .find(|&node| {
+                session.mount().tag(node) == Some(ColorPickerParts::STUDIO_TAG.tag)
+                    && session.mount().authored_row_key(store, node) == Some(row_id)
+            })
+            .unwrap();
+        let popover_node = std::iter::successors(tree.parent(controls), |&n| tree.parent(n))
+            .find(|&n| session.mount().tag(n) == Some("popover"))
+            .unwrap();
+        let trigger = base
+            .state(base.control(popover_node).unwrap())
+            .unwrap()
+            .part(PartId("trigger"))
+            .unwrap();
+        (
+            trigger,
+            ColorPickerPopover::studio(tree, session.mount(), trigger).unwrap(),
+        )
+    };
+
+    let tint = field_by_path(&store, "tint");
+    let tint_id = tint["id"].as_u64().unwrap();
+    let tint_addr = tint["address"].as_str().unwrap().to_owned();
+    let accent = field_by_path(&store, "weight");
+    let accent_id = accent["id"].as_u64().unwrap();
+    let accent_addr = accent["address"].as_str().unwrap().to_owned();
+
+    let mut color_session = ColorPickerSession::<ColorEditTarget>::default();
+    let (tint_trigger, tint_popover) = popover_for(&tree, &store, &session, &base, tint_id);
+    let tint_target = session
+        .color_edit_target(&tree, tint_trigger, &tint_addr)
+        .unwrap();
+    color_session
+        .open_inspector(
+            &mut tree,
+            &mut store,
+            &mut session,
+            tint_popover,
+            tint_target,
+        )
+        .unwrap();
+    session.publish(&mut tree, &mut store).unwrap();
+    assert_eq!(
+        field_by_path(&store, "tint")["picker_view"]
+            .as_object()
+            .unwrap()["linear"]
+            .as_color(),
+        Some(tint_color)
+    );
+    assert_eq!(
+        field_by_path(&store, "weight")["picker_view"],
+        UiValue::Null
+    );
+
+    // Switch session to the second color field (weight, Rgb).
+    let (accent_trigger, accent_popover) = popover_for(&tree, &store, &session, &base, accent_id);
+    let accent_target = session
+        .color_edit_target(&tree, accent_trigger, &accent_addr)
+        .unwrap();
+    color_session
+        .open_inspector(
+            &mut tree,
+            &mut store,
+            &mut session,
+            accent_popover,
+            accent_target,
+        )
+        .unwrap();
+    session.publish(&mut tree, &mut store).unwrap();
+    assert_eq!(field_by_path(&store, "tint")["picker_view"], UiValue::Null);
+    assert_eq!(
+        field_by_path(&store, "weight")["picker_view"]
+            .as_object()
+            .unwrap()["linear"]
+            .as_color(),
+        Some(accent_color)
+    );
+
+    // Close session and verify picker_view clears.
+    assert!(color_session.close_inspector(&mut tree, &mut store, &mut session));
+    session.publish(&mut tree, &mut store).unwrap();
+    assert_eq!(field_by_path(&store, "tint")["picker_view"], UiValue::Null);
+    assert_eq!(
+        field_by_path(&store, "weight")["picker_view"],
+        UiValue::Null
+    );
 }

@@ -475,7 +475,23 @@ impl ModelInspectorParts {
                     .and_then(UiValue::as_list)
                     .unwrap_or_default();
                 let bindings = editor_bindings(editors);
-                studio.publish(store, &model, &rows, bindings)?;
+                let active_picker = resolve_active_color_picker(
+                    controller,
+                    tree,
+                    store,
+                    mount,
+                    self.sections,
+                    studio,
+                );
+                let copy_enabled = controller.copy_enabled();
+                studio.publish(
+                    store,
+                    &model,
+                    &rows,
+                    bindings,
+                    active_picker.as_ref(),
+                    copy_enabled,
+                )?;
             }
             set_projection(store, self.rows, UiValue::List(rows.into()), ROWS)?;
             mount.flush(tree, store)?;
@@ -902,6 +918,92 @@ fn editor_bindings(editors: &[UiValue]) -> HashMap<SmolStr, EditorBindings> {
     bindings
 }
 
+enum ActivePickerMatch {
+    RowKey(u64, UiValue),
+    Path(SmolStr, UiValue),
+}
+
+impl ActivePickerMatch {
+    fn for_field(&self, id: u64, path: Option<&str>) -> Option<&UiValue> {
+        match self {
+            Self::RowKey(key, view) => (*key == id).then_some(view),
+            Self::Path(target, view) => (path == Some(target.as_str())).then_some(view),
+        }
+    }
+}
+
+fn resolve_active_color_picker(
+    controller: &InspectorController,
+    tree: &UiTree,
+    store: &DataStore,
+    mount: &MountedBlueprint,
+    sections: NodeId,
+    studio: &StudioProjection,
+) -> Option<ActivePickerMatch> {
+    if let Some(active) = &controller.active_color_picker
+        && active.store == store.id()
+        && active.generation == controller.row_generation(&active.path)
+        && mount.is_live_node(active.controls)
+        && store.get(active.open) == Some(&UiValue::Bool(true))
+        && let Some(view) = crate::color::studio_view_if_open(store, active.view)
+    {
+        if let Some(key) = active.row_key
+            && studio.scalars.contains_key(&key)
+        {
+            return Some(ActivePickerMatch::RowKey(key, view));
+        }
+        return Some(ActivePickerMatch::Path(active.path.clone(), view));
+    }
+    let surface = tree.interaction_root(sections);
+    for layer in tree.surface_layers(surface).rev() {
+        if !mount.is_live_node(layer.root)
+            || !within(tree, sections, layer.root)
+            || tree
+                .pseudo_state(layer.root)
+                .contains(fret_core::PseudoState::EXITING)
+        {
+            continue;
+        }
+        let Some(picker) = find_studio_color_picker(tree, mount, layer.root) else {
+            continue;
+        };
+        let Some(view) = crate::color::studio_picker_view(store, mount, picker) else {
+            continue;
+        };
+        if let Some(row_key) = mount.authored_row_key(store, picker) {
+            return Some(ActivePickerMatch::RowKey(row_key, view));
+        }
+    }
+    None
+}
+
+fn find_studio_color_picker(
+    tree: &UiTree,
+    mount: &MountedBlueprint,
+    root: NodeId,
+) -> Option<NodeId> {
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        if !mount.is_live_node(node) {
+            continue;
+        }
+        if mount.tag(node) == Some(ColorPickerParts::STUDIO_TAG.tag) {
+            return Some(node);
+        }
+        if node != root
+            && mount
+                .module()
+                .custom_tags()
+                .iter()
+                .any(|spec| spec.is_part_boundary() && mount.tag(node) == Some(spec.tag))
+        {
+            continue;
+        }
+        stack.extend_from_slice(tree.children(node));
+    }
+    None
+}
+
 #[derive(Debug)]
 struct StudioProjection {
     path: PathId,
@@ -941,9 +1043,11 @@ impl StudioProjection {
         selection: &UiValue,
         rows: &[UiValue],
         bindings: HashMap<SmolStr, EditorBindings>,
+        active_picker: Option<&ActivePickerMatch>,
+        copy_enabled: bool,
     ) -> Result<(), InspectorSkinError> {
         let value = self
-            .project(selection, rows, bindings)
+            .project(selection, rows, bindings, active_picker, copy_enabled)
             .ok_or(InspectorSkinError::Port(STUDIO_MODEL))?;
         set_projection(store, self.path, value, STUDIO_MODEL)
     }
@@ -953,6 +1057,8 @@ impl StudioProjection {
         selection: &UiValue,
         rows: &[UiValue],
         mut bindings: HashMap<SmolStr, EditorBindings>,
+        active_picker: Option<&ActivePickerMatch>,
+        copy_enabled: bool,
     ) -> Option<UiValue> {
         let previous = std::mem::take(&mut self.keys);
         self.scalars.clear();
@@ -985,6 +1091,8 @@ impl StudioProjection {
                 &previous,
                 row,
                 bindings.remove(row["id"].as_str()?).unwrap_or_default(),
+                active_picker,
+                copy_enabled,
             )?);
         }
         let groups = groups
@@ -1023,6 +1131,8 @@ impl StudioProjection {
         previous: &HashMap<SmolStr, u64>,
         row: &BTreeMap<SmolStr, UiValue>,
         bindings: EditorBindings,
+        active_picker: Option<&ActivePickerMatch>,
+        copy_enabled: bool,
     ) -> Option<UiValue> {
         let id = self.key(previous, row["id"].as_str()?)?;
         let scalar = row["scalar"].as_object()?;
@@ -1123,6 +1233,22 @@ impl StudioProjection {
             _ => return None,
         };
         numeric.insert("kind".into(), UiValue::U64(number_kind));
+        let keyframe = row["keyframe"].as_str();
+        let can_copy = copy_enabled
+            && (studio_kind.is_available(scalar)
+                || channels.iter().any(|c| {
+                    c.as_object()
+                        .and_then(|c| c.get("consensus"))
+                        .is_some_and(is_available_consensus)
+                }));
+        let picker_view = if matches!(studio_kind, StudioValueKind::Color) {
+            active_picker
+                .and_then(|active| active.for_field(id, row["path"].as_str()))
+                .cloned()
+                .unwrap_or(UiValue::Null)
+        } else {
+            UiValue::Null
+        };
         Some(object([
             ("id", id.into()),
             ("label", row["label"].clone()),
@@ -1153,23 +1279,22 @@ impl StudioProjection {
                 "status",
                 object([
                     ("overridden", (status == "overridden").into()),
+                    ("can_keyframe", (keyframe != Some("unsupported")).into()),
+                    ("keyframed", (keyframe == Some("keyed")).into()),
                     (
-                        "can_keyframe",
-                        (row["keyframe"].as_str() != Some("unsupported")).into(),
-                    ),
-                    (
-                        "keyframed",
-                        (row["keyframe"].as_str() == Some("keyed")).into(),
+                        "animated_unkeyed",
+                        (keyframe == Some("animated_unkeyed")).into(),
                     ),
                     ("driven", scalar["driven"].clone()),
                     ("mixed", mixed.into()),
                     ("read_only", row["read_only"].clone()),
                     ("reason", scalar["read_only_reason"].clone()),
+                    ("can_copy", can_copy.into()),
                 ]),
             ),
             ("channels", UiValue::from(channels)),
             ("choices", UiValue::from(choices)),
-            ("picker_view", UiValue::Null),
+            ("picker_view", picker_view),
         ]))
     }
 }
@@ -1217,20 +1342,33 @@ impl StudioValueKind {
         }
     }
 
+    fn reading_key(self) -> Option<&'static str> {
+        match self {
+            Self::Number => Some("number"),
+            Self::Int => Some("integer"),
+            Self::UInt => Some("unsigned"),
+            Self::Boolean => Some("boolean"),
+            Self::Text | Self::Choice | Self::Asset => Some("text"),
+            Self::Color => Some("color"),
+            Self::Collection | Self::Unavailable => None,
+        }
+    }
+
+    fn is_available(self, scalar: &BTreeMap<SmolStr, UiValue>) -> bool {
+        self.reading_key()
+            .and_then(|key| scalar.get(key))
+            .is_some_and(is_available_consensus)
+    }
+
     fn project(
         self,
         scalar: &BTreeMap<SmolStr, UiValue>,
         choices: &[(u64, &str)],
     ) -> (UiValue, bool) {
-        let reading = &scalar[match self {
-            Self::Number => "number",
-            Self::Int => "integer",
-            Self::UInt => "unsigned",
-            Self::Boolean => "boolean",
-            Self::Text | Self::Choice | Self::Asset => "text",
-            Self::Color => "color",
-            Self::Collection | Self::Unavailable => return (UiValue::U64(self.ordinal()), false),
-        }];
+        let Some(key) = self.reading_key() else {
+            return (UiValue::U64(self.ordinal()), false);
+        };
+        let reading = &scalar[key];
         let same = same_value(reading);
         let value = match self {
             Self::Number | Self::Int | Self::UInt => same
@@ -1254,6 +1392,10 @@ const MAX_EXACT_INTEGER: u64 = 1 << 53;
 
 fn exact_integer(number: f64) -> bool {
     number.abs() <= MAX_EXACT_INTEGER as f64 && number.fract() == 0.0
+}
+
+fn is_available_consensus(reading: &UiValue) -> bool {
+    !matches!(reading.as_list(), Some([UiValue::U64(3), ..]))
 }
 
 fn same_value(reading: &UiValue) -> Option<&UiValue> {
