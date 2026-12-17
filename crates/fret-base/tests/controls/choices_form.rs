@@ -1611,6 +1611,45 @@ fn password_confirmation_compares_live_secret_drafts_without_disclosing_text() {
 }
 
 #[test]
+fn edits_only_retire_rules_for_participants_and_transitive_dependents() {
+    let mut ui = Harness::new(CROSS_FIELD_FORM, "Editor");
+    let [form, a, b, c] = ["form", "start", "end", "extra"].map(|key| ui.id(key));
+    assert!(ui.runtime.register_cross_field_rule(
+        &mut ui.tree,
+        form,
+        "range",
+        &[a, b],
+        move |_| Some(violation(b, "range"))
+    ));
+    assert!(ui.runtime.register_cross_field_rule(
+        &mut ui.tree,
+        form,
+        "extra",
+        &[c],
+        move |_| Some(violation(c, "extra"))
+    ));
+    assert!(!ui.runtime.revalidate_form(&mut ui.tree, &ui.store, form));
+    assert_eq!(ui.attr("end", "data-error-code"), Some("range"));
+    assert_eq!(ui.attr("extra", "data-error-code"), Some("extra"));
+
+    ui.focus("third");
+    ui.dispatch(InputEvent::TextCommit("1".into()));
+    assert_eq!(ui.attr("extra", "data-error-code"), None);
+    assert_eq!(ui.attr("end", "data-error-code"), Some("range"));
+    ui.focus("first");
+    ui.dispatch(InputEvent::TextCommit("2".into()));
+    assert_eq!(ui.attr("end", "data-error-code"), None);
+    assert_eq!(ui.attr("form", "data-invalid"), None);
+
+    assert!(ui.runtime.link_field_validation_dependency(form, a, b));
+    assert!(ui.runtime.link_field_validation_dependency(form, b, c));
+    assert!(!ui.runtime.revalidate_form(&mut ui.tree, &ui.store, form));
+    assert_eq!(ui.attr("extra", "data-error-code"), Some("extra"));
+    ui.dispatch(InputEvent::TextCommit("3".into()));
+    assert_eq!(ui.attr("extra", "data-error-code"), None);
+}
+
+#[test]
 fn cross_field_rules_preserve_local_errors_and_replace_only_their_own_feedback() {
     let source = CROSS_FIELD_FORM.replace(
         r#"field(key: "start")"#,

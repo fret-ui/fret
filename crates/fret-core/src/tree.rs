@@ -1455,6 +1455,7 @@ impl UiTree {
         let Some(children) = self.child_lists.get(parent).cloned() else {
             return Ok(0);
         };
+        self.clear_document_selections_in(parent);
         self.on_lifecycle_transition(Transition::NodesRemoved(&children));
         let remaining = self.child_lists.remove(parent).unwrap_or_default();
         self.nonzero_z_children.remove(parent);
@@ -1579,6 +1580,7 @@ impl UiTree {
     fn children_changed(&mut self, parents: impl IntoIterator<Item = NodeId>) {
         self.invalidate_paint_order();
         for parent in parents {
+            self.refresh_document_spans_in(parent);
             self.invalidate(parent, TOPOLOGY_DIRTY, InvalidationCause::Topology);
         }
     }
@@ -1612,7 +1614,6 @@ impl UiTree {
         if !valid {
             return Err(TreeError::InvalidChildOrder);
         }
-        self.clear_document_selections_in(parent);
         self.child_lists[parent].copy_from_slice(order);
         self.layout.reorder_children(
             parent,

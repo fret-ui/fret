@@ -458,6 +458,150 @@ fn document_drag_in_both_directions_copies_and_paints_each_selected_slice() {
 }
 
 #[test]
+fn document_selection_tracks_insertions_and_reorders_between_endpoints() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    assert!(tree.set_text_selection_scope(root, true));
+    let a = document_leaf(&mut tree, root, NodeKind::Text("A".into()));
+    let parent = tree
+        .spawn_child(root, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    let c = document_leaf(&mut tree, root, NodeKind::Text("C".into()));
+    assert!(tree.set_focus_in(root, a));
+    assert!(document_key(&mut tree, root, "a").consumed);
+    assert_eq!(tree.copy_document_selection(root), Some("A\nC"));
+    let request = document_key(&mut tree, root, "c").clipboard.unwrap();
+
+    let b = document_leaf(&mut tree, parent, NodeKind::Text("B".into()));
+    assert_eq!(tree.clipboard_text(request), None);
+    assert_eq!(tree.copy_document_selection(root), Some("A\nB\nC"));
+    for leaf in [a, b, c] {
+        assert_eq!(tree.document_selected_byte_range(leaf), Some(0..1));
+    }
+    tree.reorder_children(root, &[a, c, parent]).unwrap();
+    assert_eq!(tree.document_selected_byte_range(b), None);
+    assert_eq!(tree.copy_document_selection(root), Some("A\nC"));
+    tree.reorder_children(root, &[a, parent, c]).unwrap();
+    assert_eq!(tree.document_selected_byte_range(b), Some(0..1));
+    assert_eq!(tree.copy_document_selection(root), Some("A\nB\nC"));
+}
+
+fn document_drag(tree: &mut UiTree, root: NodeId, from: [f32; 2], to: [f32; 2], clicks: u8) {
+    for _ in 1..clicks {
+        click(tree, root, from);
+        let _ = tree.tick_caret(0.2);
+    }
+    let button = PointerButton::Primary;
+    for (phase, point) in [
+        (PointerPhase::Down(button), from),
+        (PointerPhase::Move([to[0] - from[0], to[1] - from[1]]), to),
+        (PointerPhase::Up(button), to),
+    ] {
+        let _ = tree.dispatch(root, phase.at(PointerId::Mouse, point), Default::default());
+    }
+}
+
+#[test]
+fn document_double_and_triple_click_drags_include_both_units_in_either_direction() {
+    use fret_core::DocumentTextPoint;
+
+    for (clicks, low, high, expected) in [
+        (2, 4, 4, "blue\nEFGH\ngold"),
+        (3, 0, 8, "red blue\nEFGH\ngold sky"),
+    ] {
+        for backwards in [true, false] {
+            let (mut tree, root, [first, _, last]) = document();
+            tree.set_text_authoritative(first, "red blue").unwrap();
+            tree.set_text_authoritative(last, "gold sky").unwrap();
+            let mut cache = view(&mut tree);
+            let a = at(&tree, first, 6, &mut cache);
+            let b = at(&tree, last, 2, &mut cache);
+            let (from, to) = if backwards { (b, a) } else { (a, b) };
+            document_drag(&mut tree, root, from, to, clicks);
+            let selection = tree.document_selection(root).unwrap();
+            let start = DocumentTextPoint {
+                node: first,
+                offset: low,
+            };
+            let end = DocumentTextPoint {
+                node: last,
+                offset: high,
+            };
+            assert_eq!(selection.anchor(), if backwards { end } else { start });
+            assert_eq!(selection.focus(), if backwards { start } else { end });
+            assert_eq!(tree.copy_document_selection(root), Some(expected));
+        }
+    }
+}
+
+#[test]
+fn document_navigation_collapses_to_an_endpoint_and_shift_continues_there() {
+    use NavDirection::{Left, Right, Up};
+    use fret_core::{KeyCode, KeyStroke, NavDirection, ShortcutPlatform};
+
+    let plain = Modifiers::default();
+    let shift = Modifiers {
+        shift: true,
+        ..plain
+    };
+    let word = if ShortcutPlatform::default() == ShortcutPlatform::MacOs {
+        Modifiers { alt: true, ..plain }
+    } else {
+        Modifiers {
+            ctrl: true,
+            ..plain
+        }
+    };
+    for (key, modifiers, collapse_left) in [
+        (KeyCode::Arrow(Left), plain, Some(true)),
+        (KeyCode::Arrow(Right), plain, Some(false)),
+        (KeyCode::Home, plain, Some(true)),
+        (KeyCode::End, plain, Some(false)),
+        (KeyCode::Arrow(Left), word, Some(true)),
+        (KeyCode::Arrow(Right), word, Some(false)),
+        (KeyCode::Arrow(Up), shift, None),
+    ] {
+        for backwards in [true, false] {
+            let (mut tree, root, [first, _, last]) = document();
+            let mut cache = view(&mut tree);
+            let a = at(&tree, first, 1, &mut cache);
+            let b = at(&tree, last, 2, &mut cache);
+            let (from, to) = if backwards { (b, a) } else { (a, b) };
+            document_drag(&mut tree, root, from, to, 1);
+            assert_eq!(tree.copy_document_selection(root), Some("BCD\nEFGH\nIJ"));
+            let press = |tree: &mut UiTree, key, modifiers| {
+                let stroke = KeyStroke::logical(key, modifiers);
+                assert!(
+                    tree.dispatch(
+                        root,
+                        InputEvent::KeyDown {
+                            stroke,
+                            repeat: false
+                        },
+                        Default::default()
+                    )
+                    .consumed
+                );
+            };
+            press(&mut tree, key.clone(), modifiers);
+            let (leaf, offset, direction, expected) = if collapse_left.unwrap_or(backwards) {
+                (first, 1, Right, "B")
+            } else {
+                (last, 2, Left, "J")
+            };
+            assert_eq!(tree.focused(), Some(leaf));
+            assert_eq!(tree.document_selection(root), None);
+            assert_eq!(
+                tree.selected_range_utf16(leaf),
+                Some(Utf16Range::new(offset, offset))
+            );
+            press(&mut tree, KeyCode::Arrow(direction), shift);
+            assert_eq!(tree.copy_document_selection(root), Some(expected));
+        }
+    }
+}
+
+#[test]
 fn document_drag_back_to_the_starting_leaf_retires_the_previous_span() {
     let (mut tree, root, [first, middle, last]) = document();
     let mut cache = view(&mut tree);

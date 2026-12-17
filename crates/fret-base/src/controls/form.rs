@@ -2188,8 +2188,23 @@ impl BaseRuntime {
         let Some(validation) = self.form_validation.get_mut(&form) else {
             return;
         };
+        let mut dependents = FxHashSet::default();
+        if validation.dependencies.contains_key(&source) {
+            let mut stack: SmallVec<[ControlId; 4]> = smallvec::smallvec![source];
+            while let Some(id) = stack.pop() {
+                if let Some(edges) = validation.dependencies.get(&id) {
+                    for &dependent in edges {
+                        if dependent != source && dependents.insert(dependent) {
+                            stack.push(dependent);
+                        }
+                    }
+                }
+            }
+        }
         for rule in &mut validation.rules {
-            if retiring && !rule.fields.contains(&source) {
+            if !rule.fields.contains(&source)
+                && !rule.fields.iter().any(|field| dependents.contains(field))
+            {
                 continue;
             }
             targets.refresh.extend(
@@ -2199,28 +2214,7 @@ impl BaseRuntime {
                     .map(|violation| violation.field),
             );
         }
-        if validation.dependencies.contains_key(&source) {
-            let mut visited = FxHashSet::default();
-            visited.insert(source);
-            let mut stack: SmallVec<[ControlId; 4]> = smallvec::smallvec![source];
-            while let Some(id) = stack.pop() {
-                if let Some(edges) = validation.dependencies.get(&id) {
-                    for &dependent in edges {
-                        if visited.insert(dependent) {
-                            stack.push(dependent);
-                        }
-                    }
-                }
-            }
-            visited.remove(&source);
-            for dependent in visited {
-                if let Some((field, _)) = self.live_field(tree, dependent) {
-                    field.invalidate_validation();
-                    targets.refresh.push(dependent);
-                }
-            }
-        }
-        if retiring && let Some(validation) = self.form_validation.get_mut(&form) {
+        if retiring {
             validation
                 .rules
                 .retain(|rule| !rule.fields.contains(&source));
@@ -2228,6 +2222,12 @@ impl BaseRuntime {
                 edges.remove(&source);
                 id != source && !edges.is_empty()
             });
+        }
+        for dependent in dependents {
+            if let Some((field, _)) = self.live_field(tree, dependent) {
+                field.invalidate_validation();
+                targets.refresh.push(dependent);
+            }
         }
     }
 
