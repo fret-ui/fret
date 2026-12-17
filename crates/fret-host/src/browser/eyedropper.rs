@@ -1,5 +1,11 @@
 use fret_render::Color;
 
+#[cfg(all(
+    target_arch = "wasm32",
+    any(feature = "backend-cpu", feature = "backend-wgpu")
+))]
+use wasm_bindgen::JsCast;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrowserEyeDropperAvailability {
     Supported,
@@ -26,10 +32,20 @@ pub fn parse_srgb_hex(value: &str) -> Option<Color> {
 pub struct BrowserEyeDropperState {
     generation: u64,
     pending: Option<u64>,
+    #[cfg(all(
+        target_arch = "wasm32",
+        any(feature = "backend-cpu", feature = "backend-wgpu")
+    ))]
+    active_abort_controller: Option<wasm_bindgen::JsValue>,
 }
 
 impl BrowserEyeDropperState {
     pub fn begin(&mut self, availability: BrowserEyeDropperAvailability) -> Option<u64> {
+        #[cfg(all(
+            target_arch = "wasm32",
+            any(feature = "backend-cpu", feature = "backend-wgpu")
+        ))]
+        self.abort_active();
         self.pending = None;
         if availability == BrowserEyeDropperAvailability::Unsupported {
             return None;
@@ -48,14 +64,49 @@ impl BrowserEyeDropperState {
             return None;
         }
         self.pending = None;
+        #[cfg(all(
+            target_arch = "wasm32",
+            any(feature = "backend-cpu", feature = "backend-wgpu")
+        ))]
+        self.active_abort_controller = None;
         Some(outcome)
     }
 
     /// Invalidate pending work on user cancellation, window blur or visibility loss.
     pub fn cancel(&mut self) -> Option<BrowserEyeDropperOutcome> {
+        #[cfg(all(
+            target_arch = "wasm32",
+            any(feature = "backend-cpu", feature = "backend-wgpu")
+        ))]
+        self.abort_active();
         self.pending
             .take()
             .map(|_| BrowserEyeDropperOutcome::Cancelled)
+    }
+
+    #[cfg(all(
+        target_arch = "wasm32",
+        any(feature = "backend-cpu", feature = "backend-wgpu")
+    ))]
+    fn set_abort_controller(&mut self, controller: wasm_bindgen::JsValue) {
+        self.active_abort_controller = Some(controller);
+    }
+
+    #[cfg(all(
+        target_arch = "wasm32",
+        any(feature = "backend-cpu", feature = "backend-wgpu")
+    ))]
+    fn abort_active(&mut self) {
+        let Some(controller) = self.active_abort_controller.take() else {
+            return;
+        };
+        let Ok(abort) = js_sys::Reflect::get(&controller, &"abort".into()) else {
+            return;
+        };
+        let Ok(abort) = abort.dyn_into::<js_sys::Function>() else {
+            return;
+        };
+        let _ = abort.call0(&controller);
     }
 }
 
@@ -70,8 +121,8 @@ pub use dom::{is_supported, open_promise, promise_outcome};
     any(feature = "backend-cpu", feature = "backend-wgpu")
 ))]
 mod dom {
-    use super::{BrowserEyeDropperOutcome, parse_srgb_hex};
-    use js_sys::{Array, Function, Promise, Reflect};
+    use super::{BrowserEyeDropperOutcome, BrowserEyeDropperState, parse_srgb_hex};
+    use js_sys::{Array, Function, Object, Promise, Reflect};
     use wasm_bindgen::{JsCast, JsValue};
 
     pub fn is_supported(window: &web_sys::Window) -> bool {
@@ -82,6 +133,21 @@ mod dom {
 
     /// Invoke synchronously while the user gesture is active.
     pub fn open_promise(window: &web_sys::Window) -> Option<Promise> {
+        open_promise_with_state(window, None)
+    }
+
+    /// Invoke synchronously with a cancellable browser request owned by `state`.
+    pub fn open_promise_for_state(
+        window: &web_sys::Window,
+        state: &mut BrowserEyeDropperState,
+    ) -> Option<Promise> {
+        open_promise_with_state(window, Some(state))
+    }
+
+    fn open_promise_with_state(
+        window: &web_sys::Window,
+        mut state: Option<&mut BrowserEyeDropperState>,
+    ) -> Option<Promise> {
         let constructor = Reflect::get(window.as_ref(), &"EyeDropper".into())
             .ok()?
             .dyn_into::<Function>()
@@ -91,7 +157,28 @@ mod dom {
             .ok()?
             .dyn_into::<Function>()
             .ok()?;
-        open.call0(&picker).ok()?.dyn_into::<Promise>().ok()
+        let controller = Reflect::get(window.as_ref(), &"AbortController".into())
+            .ok()
+            .and_then(|value| value.dyn_into::<Function>().ok())
+            .and_then(|constructor| Reflect::construct(&constructor, &Array::new()).ok());
+        let promise = if let Some(controller) = controller {
+            if let Ok(signal) = Reflect::get(&controller, &"signal".into()) {
+                let options = Object::new();
+                if Reflect::set(&options, &"signal".into(), &signal).is_ok() {
+                    if let Some(state) = state.as_deref_mut() {
+                        state.set_abort_controller(controller);
+                    }
+                    open.call1(&picker, &options)
+                } else {
+                    open.call0(&picker)
+                }
+            } else {
+                open.call0(&picker)
+            }
+        } else {
+            open.call0(&picker)
+        };
+        promise.ok()?.dyn_into::<Promise>().ok()
     }
 
     /// Decode a promise result before checking its generation with the state machine.

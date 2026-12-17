@@ -54,9 +54,9 @@ pub struct BrowserFileDropResult {
 }
 
 impl BrowserFileDropResult {
-    fn verdict(accepted: bool) -> Self {
+    fn verdict(accepted: bool, recognized_file: bool) -> Self {
         Self {
-            prevent_default: accepted,
+            prevent_default: recognized_file,
             drop_effect: if accepted {
                 BrowserDropEffect::Copy
             } else {
@@ -72,6 +72,7 @@ impl BrowserFileDropResult {
 pub struct BrowserFileDrop<F = BrowserFileMeta> {
     depth: usize,
     last_id: u64,
+    protected_target: Option<NodeId>,
     files: BTreeMap<BrowserDropHandleId, F>,
 }
 
@@ -80,6 +81,7 @@ impl<F> Default for BrowserFileDrop<F> {
         Self {
             depth: 0,
             last_id: 0,
+            protected_target: None,
             files: BTreeMap::new(),
         }
     }
@@ -101,6 +103,7 @@ impl<F> BrowserFileDrop<F> {
 
     fn cancel_hover(&mut self, tree: &mut UiTree, root: NodeId) {
         self.depth = 0;
+        self.protected_target = None;
         let _ = tree.dispatch(root, InputEvent::ExternalFileLeave, Default::default());
     }
 
@@ -130,9 +133,14 @@ impl<F> BrowserFileDrop<F> {
             || files.len() > Self::CAPACITY
             || !point.into_iter().all(f32::is_finite)
         {
+            self.protected_target = None;
             let _ = tree.dispatch(root, InputEvent::ExternalFileLeave, Default::default());
-            return BrowserFileDropResult::default();
+            return BrowserFileDropResult {
+                prevent_default: !files.is_empty(),
+                ..Default::default()
+            };
         }
+        self.protected_target = None;
         let (paths, metadata) = payload(files.iter());
         let response = tree.dispatch(
             root,
@@ -143,6 +151,7 @@ impl<F> BrowserFileDrop<F> {
             response.target.is_some_and(|target| {
                 tree.state_attr(target, "data-drop-rejected") != Some("true")
             }),
+            true,
         )
     }
 
@@ -160,8 +169,16 @@ impl<F> BrowserFileDrop<F> {
         }
         self.depth = self.depth.max(1);
         let point = coordinates.canvas_point(client);
-        let _ = tree.dispatch(root, InputEvent::ExternalFileLeave, Default::default());
-        BrowserFileDropResult::verdict(tree.external_file_target(root, point).is_some())
+        let target = tree
+            .external_file_target(root, point)
+            .filter(|_| tree.accepts_external_files(root, point, &[], &[]));
+        if self.protected_target != target {
+            if self.protected_target.is_some() || target.is_none() {
+                let _ = tree.dispatch(root, InputEvent::ExternalFileLeave, Default::default());
+            }
+            self.protected_target = target;
+        }
+        BrowserFileDropResult::verdict(target.is_some(), true)
     }
 
     pub fn drag_leave(&mut self, tree: &mut UiTree, root: NodeId) {
@@ -190,15 +207,19 @@ impl<F> BrowserFileDrop<F> {
             || self.last_id.checked_add(files.len() as u64).is_none()
         {
             self.cancel_hover(tree, root);
-            return BrowserFileDropResult::default();
+            return BrowserFileDropResult {
+                prevent_default: !files.is_empty(),
+                ..Default::default()
+            };
         }
+        self.protected_target = None;
         let (paths, metadata) = payload(files.iter().map(|(meta, _)| meta));
         let response = tree.dispatch(
             root,
             InputEvent::ExternalFileDrop { paths, point },
             DispatchOptions::default().with_file_metadata(&metadata),
         );
-        let mut result = BrowserFileDropResult::verdict(response.target.is_some());
+        let mut result = BrowserFileDropResult::verdict(response.target.is_some(), true);
         if result.prevent_default {
             for (_, file) in files {
                 if self.files.len() == Self::CAPACITY {
@@ -282,7 +303,10 @@ impl BrowserFileDrop<web_sys::File> {
         }
         let result = if metadata.len() != count as usize {
             self.cancel_hover(tree, root);
-            BrowserFileDropResult::default()
+            BrowserFileDropResult {
+                prevent_default: true,
+                ..Default::default()
+            }
         } else if kind == "drop" {
             self.drop_files(
                 tree,

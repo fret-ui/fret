@@ -4,7 +4,7 @@ use std::{
 };
 
 use fret_core::{
-    NodeEligibility, NodeId, OccupantId, ScopeKind, SeatId, UiTree,
+    NodeEligibility, NodeId, OccupantId, ScopeKind, SeatId, SeatStamp, UiTree,
     behaviors::{Interaction, LayerKind, OpeningId},
     semantics::{
         SemanticActionRequest, SemanticsActions, SemanticsFlags as F, SemanticsProjection,
@@ -246,6 +246,8 @@ impl SemanticPresentation {
             occupant: tree.occupant_id(id)?,
             semantics_id: tree.semantics_id(id),
             opening: self.openings[&presented],
+            projection_generation: 0,
+            seat_stamp: SeatStamp::default(),
         })
     }
 
@@ -269,6 +271,8 @@ pub struct SemanticTarget {
     occupant: OccupantId,
     semantics_id: u64,
     opening: Option<OpeningId>,
+    projection_generation: u64,
+    seat_stamp: SeatStamp,
 }
 
 impl SemanticTarget {
@@ -280,6 +284,20 @@ impl SemanticTarget {
     /// Opening that presented the element when it was published.
     pub fn opening(self) -> Option<OpeningId> {
         self.opening
+    }
+
+    /// Attaches the browser projection generation and seat stamp to this callback target.
+    pub fn with_projection_stamp(self, generation: u64, seat_stamp: SeatStamp) -> Self {
+        Self {
+            projection_generation: generation,
+            seat_stamp,
+            ..self
+        }
+    }
+
+    /// Returns whether this callback belongs to the current browser projection.
+    pub fn matches_projection(self, generation: u64, seat_stamp: SeatStamp) -> bool {
+        self.projection_generation == generation && self.seat_stamp == seat_stamp
     }
 
     /// Applies accessibility focus if this exposure and its presenting window are still live.
@@ -311,9 +329,21 @@ impl SemanticTarget {
         let mut semantics = tree.semantics_projection();
         let scope = SemanticPresentation::new(tree, surface, &mut semantics);
         let id = self.occupant.node;
-        (scope.target(tree, id, &mut semantics)? == self).then_some(())?;
+        (scope
+            .target(tree, id, &mut semantics)?
+            .same_presentation(self))
+        .then_some(())?;
         let owner = scope.action_surface(tree, id)?;
         apply_focus_for_seat(tree, owner, seat, id)
+    }
+}
+
+impl SemanticTarget {
+    fn same_presentation(self, other: Self) -> bool {
+        self.surface == other.surface
+            && self.occupant == other.occupant
+            && self.semantics_id == other.semantics_id
+            && self.opening == other.opening
     }
 }
 

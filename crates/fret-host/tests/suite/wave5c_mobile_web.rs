@@ -6,7 +6,7 @@ use fret_core::{
     input::ShortcutPlatform,
     layout::{Length, ViewportMetrics},
     paint::PaintCache,
-    semantics::{ControlSemantics, SemanticsFlags, SemanticsNode, SemanticsRole},
+    semantics::{ControlSemantics, SemanticsActions, SemanticsFlags, SemanticsNode, SemanticsRole},
     text::{EnterKeyHint, ImePurpose, InputMode, TextEditConfig, TextLayoutCache, Utf16Range},
 };
 use fret_data::{
@@ -19,7 +19,8 @@ use fret_host::{
     browser::{
         AriaId, AriaProjection, BrowserCoordinates, BrowserInput, BrowserInputPhase,
         BrowserKeyDown, BrowserTextEdit, ClipboardEventData, ImeProxySnapshot,
-        dispatch_activated_clipboard, drain_cues, native_clipboard, native_clipboard_with_controls,
+        dispatch_activated_clipboard, dispatch_activated_clipboard_for_seat, drain_cues,
+        native_clipboard, native_clipboard_for_seat, native_clipboard_with_controls,
     },
     driver_core::mobile_frame,
 };
@@ -47,6 +48,12 @@ pub fn verify_mobile_browser_contracts() {
     browser_gamepad_standard_buttons_and_slot_replacement();
     browser_eyedropper_rejects_malformed_colors_and_stale_promises();
     browser_seats_isolate_editor_sessions_keyboard_and_assistive_focus();
+    browser_clipboard_seats_never_cross_editors();
+    browser_gamepad_replacement_orders_retirement_before_reconnect();
+    #[cfg(any(feature = "backend-cpu", feature = "backend-wgpu"))]
+    browser_gamepad_navigator_idle_poll_allocates_nothing();
+    browser_aria_rejects_stale_projection_callbacks();
+    secondary_aria_focus_escapes_primary_focus_trap();
 }
 
 #[test]
@@ -420,6 +427,84 @@ fn native_clipboard_and_activation_dispatch_preserve_editor_revision() {
         Some(true)
     );
     assert_eq!(tree.text_edit(editor).unwrap().draft(), "Hello world");
+}
+
+#[test]
+fn browser_clipboard_seats_never_cross_editors() {
+    use fret_core::SeatId;
+    let (mut tree, root, first, mut text) = editor_fixture("A-primary", TextEditConfig::default());
+    let second = tree
+        .spawn_child(
+            root,
+            NodeKind::Text("B-secondary".into()),
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(120.0);
+                style.height = Length::Px(32.0);
+                style.focus_mode = FocusMode::All;
+            }),
+        )
+        .unwrap();
+    tree.set_text_input(second, Some(TextEditConfig::default()));
+    let seat = SeatId(7);
+    assert!(tree.set_focus_for_seat(root, seat, second));
+    let extent = [360.0, 100.0];
+    SurfaceFrameInput::new(root, ViewportMetrics::new(extent), 1.0, 0.0)
+        .with_mapping(mapping(extent, 1.0))
+        .layout(&mut tree, &mut text);
+
+    let mut clipboard = Clipboard {
+        allow_write: true,
+        ..Default::default()
+    };
+    assert!(tree.set_text_selection_utf16(first, [0, 1]));
+    assert!(native_clipboard(
+        &mut tree,
+        root,
+        ClipboardIntent::Copy,
+        &mut clipboard,
+    ));
+    assert_eq!(clipboard.text.as_deref(), Some("A"));
+    assert_eq!(tree.text_edit(first).unwrap().draft(), "A-primary");
+
+    assert!(tree.set_text_selection_utf16(second, [0, 1]));
+    assert!(native_clipboard_for_seat(
+        &mut tree,
+        root,
+        seat,
+        ClipboardIntent::Cut,
+        &mut clipboard,
+    ));
+    assert_eq!(clipboard.text.as_deref(), Some("B"));
+    assert_eq!(tree.text_edit(first).unwrap().draft(), "A-primary");
+    assert_eq!(tree.text_edit(second).unwrap().draft(), "-secondary");
+
+    assert!(native_clipboard_for_seat(
+        &mut tree,
+        root,
+        seat,
+        ClipboardIntent::Paste,
+        &mut clipboard,
+    ));
+    assert_eq!(tree.text_edit(first).unwrap().draft(), "A-primary");
+    assert_eq!(tree.text_edit(second).unwrap().draft(), "B-secondary");
+    let activated = dispatch_activated_clipboard_for_seat(
+        &mut tree,
+        seat,
+        true,
+        |tree, seat| tree.request_clipboard_for_seat(root, seat, ClipboardIntent::Paste),
+        |_, request| request,
+    );
+    assert!(activated.is_some());
+
+    tree.retire_input_seat(seat);
+    assert!(!native_clipboard_for_seat(
+        &mut tree,
+        root,
+        seat,
+        ClipboardIntent::Paste,
+        &mut clipboard,
+    ));
+    assert_eq!(tree.text_edit(first).unwrap().draft(), "A-primary");
 }
 
 #[test]
@@ -1248,7 +1333,7 @@ fn browser_file_hover_and_drop_validate_the_live_offer() {
     dropper.drag_leave(&mut tree, root);
     assert!(!tree.pseudo_state(zone).contains(PseudoState::DRAG_OVER));
     assert!(
-        !dropper
+        dropper
             .drag_over(&mut tree, root, coordinates, [0.0; 2], offer)
             .prevent_default
     );
@@ -1267,7 +1352,7 @@ fn browser_file_hover_and_drop_validate_the_live_offer() {
     ] {
         let hover = dropper.drag_over(&mut tree, root, coordinates, point, &batch);
         assert_eq!(hover.drop_effect, BrowserDropEffect::None);
-        assert!(!hover.prevent_default);
+        assert!(hover.prevent_default);
         assert_eq!(tree.state_attr(zone, "data-drop-rejected"), Some("true"));
         let result = dropper.drop_files(
             &mut tree,
@@ -1276,9 +1361,25 @@ fn browser_file_hover_and_drop_validate_the_live_offer() {
             point,
             batch.into_iter().map(|meta| (meta, 0)).collect(),
         );
-        assert_eq!(result, Default::default());
+        assert!(result.prevent_default);
+        assert_eq!(result.drop_effect, BrowserDropEffect::None);
+        assert!(result.accepted_handles.is_empty());
         assert!(tree.pending_actions().is_empty());
     }
+    let hover = dropper.drag_over(&mut tree, root, coordinates, point, offer);
+    assert!(hover.prevent_default);
+    assert!(tree.pseudo_state(zone).contains(PseudoState::DRAG_OVER));
+    assert!(
+        dropper
+            .protected_hover(&mut tree, root, coordinates, point, true)
+            .prevent_default
+    );
+    assert!(
+        dropper
+            .protected_hover(&mut tree, root, coordinates, point, false)
+            .prevent_default
+    );
+    assert!(tree.pseudo_state(zone).contains(PseudoState::DRAG_OVER));
     let result = dropper.drop_files(
         &mut tree,
         root,
@@ -1547,6 +1648,75 @@ fn browser_gamepad_standard_buttons_and_slot_replacement() {
 }
 
 #[test]
+fn browser_gamepad_replacement_orders_retirement_before_reconnect() {
+    use fret_core::{InputEvent, SeatId};
+    use fret_host::browser::{BrowserGamepadEvent, BrowserGamepadPoller, BrowserGamepadSnapshot};
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let mut first = BrowserGamepadSnapshot::standard(3, "Pad A");
+    first.buttons = vec![(true, 1.0)];
+    let mut second = BrowserGamepadSnapshot::standard(3, "Xbox Pad B");
+    second.buttons = vec![(false, 0.0), (true, 1.0)];
+    let mut poller = BrowserGamepadPoller::default();
+    let initial = poller.poll_events(std::slice::from_ref(&first)).to_vec();
+    for event in &initial {
+        event.apply_to(&mut tree, root);
+    }
+    let before = tree.seat_stamp(SeatId::PRIMARY);
+    let replacement = poller.poll_events(std::slice::from_ref(&second));
+    assert!(matches!(
+        replacement,
+        [
+            BrowserGamepadEvent::Input(InputEvent::GamepadButton { pressed: false, .. }),
+            BrowserGamepadEvent::Disconnected {
+                seat: SeatId::PRIMARY
+            },
+            BrowserGamepadEvent::Connected {
+                seat: SeatId::PRIMARY,
+                ..
+            },
+            BrowserGamepadEvent::Input(InputEvent::GamepadButton { pressed: true, .. }),
+        ]
+    ));
+    for event in replacement {
+        event.apply_to(&mut tree, root);
+    }
+    assert_eq!(poller.seat(3), Some(SeatId::PRIMARY));
+    assert_ne!(tree.seat_stamp(SeatId::PRIMARY), before);
+}
+
+#[test]
+fn browser_gamepad_idle_poll_reuses_event_storage() {
+    use fret_host::browser::BrowserGamepadPoller;
+    let mut poller = BrowserGamepadPoller::default();
+    assert!(poller.poll(&[]).is_empty());
+    let allocations = allocation_counter::measure(|| {
+        for _ in 0..32 {
+            assert!(poller.poll(&[]).is_empty());
+        }
+    });
+    assert_eq!(allocations.count_total, 0);
+}
+
+#[cfg(all(
+    target_arch = "wasm32",
+    any(feature = "backend-cpu", feature = "backend-wgpu")
+))]
+#[test]
+fn browser_gamepad_navigator_idle_poll_allocates_nothing() {
+    use fret_host::browser::BrowserGamepadPoller;
+    let navigator = web_sys::window().unwrap().navigator();
+    let mut poller = BrowserGamepadPoller::default();
+    assert!(poller.poll_navigator(&navigator).is_empty());
+    let allocations = allocation_counter::measure(|| {
+        for _ in 0..32 {
+            assert!(poller.poll_navigator(&navigator).is_empty());
+        }
+    });
+    assert_eq!(allocations.count_total, 0);
+}
+
+#[test]
 fn browser_eyedropper_rejects_malformed_colors_and_stale_promises() {
     use fret_host::browser::{
         BrowserEyeDropperAvailability::*, BrowserEyeDropperOutcome::*, BrowserEyeDropperState,
@@ -1591,6 +1761,117 @@ fn browser_eyedropper_rejects_malformed_colors_and_stale_promises() {
     let blurred = picker.begin(Supported).unwrap();
     assert_eq!(picker.cancel(), Some(Cancelled));
     assert_eq!(picker.complete(blurred, Sampled(Color::WHITE)), None);
+}
+
+#[test]
+fn browser_aria_rejects_stale_projection_callbacks() {
+    use fret_core::SeatId;
+    use fret_host::browser::AriaProjector;
+    let (mut tree, root, editor, mut text) = editor_fixture("focus", TextEditConfig::default());
+    let secondary = SeatId(7);
+    tree.set_focus_for_seat(root, secondary, editor);
+    SurfaceFrameInput::new(root, ViewportMetrics::new([300.0, 100.0]), 1.0, 0.0)
+        .with_mapping(mapping([300.0, 100.0], 1.0))
+        .layout(&mut tree, &mut text);
+    let mut projector = AriaProjector::with_seat(secondary);
+    projector.activate();
+    let old = projector
+        .project(&tree, root, Default::default(), None, |_| None)
+        .nodes
+        .into_iter()
+        .find(|node| node.target.node == editor)
+        .unwrap()
+        .action_target;
+    let current = projector
+        .project(&tree, root, Default::default(), None, |_| None)
+        .nodes
+        .into_iter()
+        .find(|node| node.target.node == editor)
+        .unwrap()
+        .action_target;
+    assert!(!projector.focus_from_dom(
+        &mut tree,
+        &mut DataStore::new(),
+        &mut BaseRuntime::default(),
+        root,
+        old,
+    ));
+    assert!(projector.focus_from_dom(
+        &mut tree,
+        &mut DataStore::new(),
+        &mut BaseRuntime::default(),
+        root,
+        current,
+    ));
+    tree.retire_input_seat(secondary);
+    assert!(!projector.focus_from_dom(
+        &mut tree,
+        &mut DataStore::new(),
+        &mut BaseRuntime::default(),
+        root,
+        current,
+    ));
+}
+
+#[test]
+fn secondary_aria_focus_escapes_primary_focus_trap() {
+    use fret_core::{SeatId, behaviors::FocusScope};
+    use fret_host::browser::AriaProjector;
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let trap = tree
+        .spawn_child(root, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    let inside = tree
+        .spawn_child(
+            trap,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| style.focus_mode = FocusMode::All),
+        )
+        .unwrap();
+    let outside = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| style.focus_mode = FocusMode::All),
+        )
+        .unwrap();
+    tree.node_mut(outside)
+        .unwrap()
+        .set_semantics(Some(SemanticsNode::default().with(|node| {
+            node.actions = SemanticsActions::FOCUS;
+            node.role = SemanticsRole::Tab;
+        })))
+        .unwrap();
+    tree.set_focus_scope(
+        trap,
+        Some(FocusScope {
+            trap: true,
+            ..Default::default()
+        }),
+    );
+    assert!(tree.set_focus_in(root, inside));
+    let seat = SeatId(7);
+    assert!(!tree.semantic_action_allowed(root, outside, SemanticsActions::FOCUS));
+    assert!(tree.semantic_action_allowed_for_seat(root, seat, outside, SemanticsActions::FOCUS,));
+    let mut projector = AriaProjector::with_seat(seat);
+    projector.activate();
+    let target = projector
+        .project(&tree, root, Default::default(), None, |_| None)
+        .nodes
+        .into_iter()
+        .find(|node| node.target.node == outside)
+        .unwrap()
+        .action_target;
+    assert!(projector.focus_from_dom(
+        &mut tree,
+        &mut DataStore::new(),
+        &mut BaseRuntime::default(),
+        root,
+        target,
+    ));
+    assert_eq!(tree.focused_for_seat(seat), Some(outside));
+    assert_eq!(tree.focused(), Some(inside));
 }
 
 #[test]

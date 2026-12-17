@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use fret_core::{
-    GamepadAxis, InputEvent, KeyCode, NavDirection, SeatId, behaviors::ControllerGlyphFamily,
+    GamepadAxis, InputEvent, KeyCode, NavDirection, NodeId, SeatId, UiTree,
+    behaviors::ControllerGlyphFamily,
 };
 
 /// One W3C gamepad slot. Buttons retain their original indices and analog values.
@@ -58,6 +59,40 @@ impl BrowserGamepadFamily {
             Self::Generic | Self::Xbox => ControllerGlyphFamily::Xbox,
             Self::PlayStation => ControllerGlyphFamily::PlayStation,
             Self::Nintendo => ControllerGlyphFamily::Nintendo,
+        }
+    }
+}
+
+/// A complete browser gamepad lifecycle event in dispatch order.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BrowserGamepadEvent {
+    /// Assign glyphs before delivering the device's first input.
+    Connected {
+        seat: SeatId,
+        glyph_family: ControllerGlyphFamily,
+    },
+    /// Route one normalized input through the retained tree.
+    Input(InputEvent),
+    /// Retire the seat after all neutral releases for the device.
+    Disconnected { seat: SeatId },
+}
+
+impl BrowserGamepadEvent {
+    /// Applies this lifecycle event to a retained tree.
+    pub fn apply_to(&self, tree: &mut UiTree, root: NodeId) -> bool {
+        match self {
+            Self::Connected { seat, glyph_family } => {
+                tree.set_controller_glyph_family_for_seat(*seat, *glyph_family);
+                false
+            }
+            Self::Input(input) => {
+                tree.dispatch(root, input.clone(), Default::default())
+                    .consumed
+            }
+            Self::Disconnected { seat } => {
+                tree.disconnect_gamepad_seat(*seat);
+                false
+            }
         }
     }
 }
@@ -126,28 +161,34 @@ impl Controls {
         }
     }
 
-    fn update(&mut self, seat: SeatId, next: Self, events: &mut Vec<InputEvent>) {
+    fn update(&mut self, seat: SeatId, next: Self, events: &mut Vec<BrowserGamepadEvent>) {
         for (index, button) in BUTTONS.into_iter().enumerate() {
             let pressed = next.pressed[index];
             if self.pressed[index] != pressed {
-                events.push(InputEvent::GamepadButton {
+                events.push(BrowserGamepadEvent::Input(InputEvent::GamepadButton {
                     seat,
                     button,
                     pressed,
                     repeat: false,
-                });
+                }));
             }
         }
         if self.direction != next.direction {
-            events.push(InputEvent::GamepadNavigationHold {
-                seat,
-                direction: next.direction,
-            });
+            events.push(BrowserGamepadEvent::Input(
+                InputEvent::GamepadNavigationHold {
+                    seat,
+                    direction: next.direction,
+                },
+            ));
         }
         for (index, axis) in AXES.into_iter().enumerate() {
             let value = next.axes[index];
             if self.axes[index] != value {
-                events.push(InputEvent::GamepadAxis { seat, axis, value });
+                events.push(BrowserGamepadEvent::Input(InputEvent::GamepadAxis {
+                    seat,
+                    axis,
+                    value,
+                }));
             }
         }
         *self = next;
@@ -166,6 +207,32 @@ struct Pad {
 #[derive(Debug, Default)]
 pub struct BrowserGamepadPoller {
     pads: BTreeMap<u32, Pad>,
+    events: Vec<BrowserGamepadEvent>,
+    #[cfg(all(
+        target_arch = "wasm32",
+        any(feature = "backend-cpu", feature = "backend-wgpu")
+    ))]
+    snapshots: Vec<BrowserGamepadSnapshot>,
+    #[cfg(all(
+        target_arch = "wasm32",
+        any(feature = "backend-cpu", feature = "backend-wgpu")
+    ))]
+    navigator_identities: Vec<wasm_bindgen::JsValue>,
+    #[cfg(all(
+        target_arch = "wasm32",
+        any(feature = "backend-cpu", feature = "backend-wgpu")
+    ))]
+    navigator_count: usize,
+    #[cfg(all(
+        target_arch = "wasm32",
+        any(feature = "backend-cpu", feature = "backend-wgpu")
+    ))]
+    navigator_buttons: [(bool, f32); 16],
+    #[cfg(all(
+        target_arch = "wasm32",
+        any(feature = "backend-cpu", feature = "backend-wgpu")
+    ))]
+    navigator_axes: [f32; 4],
 }
 
 impl BrowserGamepadPoller {
@@ -182,20 +249,37 @@ impl BrowserGamepadPoller {
 
     /// Release missing, replaced and unmapped devices before assigning vacant seats by index.
     pub fn poll(&mut self, snapshots: &[BrowserGamepadSnapshot]) -> Vec<InputEvent> {
-        let mut events = Vec::new();
+        self.poll_events(snapshots)
+            .iter()
+            .filter_map(|event| match event {
+                BrowserGamepadEvent::Input(input) => Some(input.clone()),
+                BrowserGamepadEvent::Connected { .. }
+                | BrowserGamepadEvent::Disconnected { .. } => None,
+            })
+            .collect()
+    }
+
+    /// Polls one complete frame and returns lifecycle events in dispatch order.
+    pub fn poll_events(&mut self, snapshots: &[BrowserGamepadSnapshot]) -> &[BrowserGamepadEvent] {
+        self.events.clear();
         let active = || {
             snapshots
                 .iter()
                 .filter(|pad| pad.connected && pad.standard_mapping)
         };
+        let mut disconnected = Vec::new();
         self.pads.retain(|&index, pad| {
             let keep = active().any(|sample| sample.index == index && sample.id == pad.id);
             if !keep {
                 pad.controls
-                    .update(pad.seat, Controls::default(), &mut events);
+                    .update(pad.seat, Controls::default(), &mut self.events);
+                disconnected.push(pad.seat);
             }
             keep
         });
+        for seat in disconnected {
+            self.events.push(BrowserGamepadEvent::Disconnected { seat });
+        }
         while let Some(sample) = active()
             .filter(|pad| !self.pads.contains_key(&pad.index))
             .min_by_key(|pad| pad.index)
@@ -213,22 +297,33 @@ impl BrowserGamepadPoller {
                     controls: Controls::default(),
                 },
             );
+            let pad = self.pads.get(&sample.index).expect("inserted gamepad");
+            self.events.push(BrowserGamepadEvent::Connected {
+                seat: pad.seat,
+                glyph_family: pad.family.glyphs(),
+            });
         }
         for (&index, pad) in &mut self.pads {
             if let Some(sample) = active().find(|sample| sample.index == index) {
                 pad.controls
-                    .update(pad.seat, Controls::sample(sample), &mut events);
+                    .update(pad.seat, Controls::sample(sample), &mut self.events);
             }
         }
-        events
+        &self.events
     }
 
     /// Release all controls on blur or visibility loss. Resume polling when visible and focused.
     pub fn reset(&mut self) -> Vec<InputEvent> {
         let mut events = Vec::new();
         for pad in self.pads.values_mut() {
+            let mut lifecycle = Vec::new();
             pad.controls
-                .update(pad.seat, Controls::default(), &mut events);
+                .update(pad.seat, Controls::default(), &mut lifecycle);
+            events.extend(lifecycle.into_iter().filter_map(|event| match event {
+                BrowserGamepadEvent::Input(input) => Some(input),
+                BrowserGamepadEvent::Connected { .. }
+                | BrowserGamepadEvent::Disconnected { .. } => None,
+            }));
         }
         events
     }
@@ -244,7 +339,7 @@ impl BrowserGamepadPoller {
         let Ok(slots) = navigator.get_gamepads() else {
             return self.poll(&[]);
         };
-        let mut snapshots = Vec::new();
+        self.navigator_count = 0;
         for slot in slots.iter() {
             let Ok(pad) = slot.dyn_into::<Gamepad>() else {
                 continue;
@@ -253,27 +348,46 @@ impl BrowserGamepadPoller {
                 continue;
             }
             let buttons: js_sys::Array = pad.buttons();
-            snapshots.push(BrowserGamepadSnapshot {
-                buttons: buttons
-                    .iter()
-                    .take(16)
-                    .map(|button| {
-                        button
-                            .dyn_into::<GamepadButton>()
-                            .map_or((false, 0.0), |button| {
-                                (button.pressed(), button.value() as f32)
-                            })
-                    })
-                    .collect(),
-                axes: pad
-                    .axes()
-                    .iter()
-                    .take(4)
-                    .map(|axis| axis.as_f64().unwrap_or_default() as f32)
-                    .collect(),
-                ..BrowserGamepadSnapshot::standard(pad.index(), pad.id())
-            });
+            self.navigator_buttons.fill((false, 0.0));
+            for (index, button) in buttons.iter().take(16).enumerate() {
+                self.navigator_buttons[index] = button
+                    .dyn_into::<GamepadButton>()
+                    .map_or((false, 0.0), |button| {
+                        (button.pressed(), button.value() as f32)
+                    });
+            }
+            self.navigator_axes.fill(0.0);
+            for (index, axis) in pad.axes().iter().take(4).enumerate() {
+                self.navigator_axes[index] = axis.as_f64().unwrap_or_default() as f32;
+            }
+            let index = pad.index();
+            let slot_index = self.navigator_count;
+            self.navigator_count += 1;
+            if slot_index == self.snapshots.len() {
+                self.snapshots
+                    .push(BrowserGamepadSnapshot::standard(index, ""));
+                self.navigator_identities.push(wasm_bindgen::JsValue::NULL);
+            }
+            if self.navigator_identities[slot_index].is_null()
+                || !js_sys::Object::is(&self.navigator_identities[slot_index], pad.as_ref())
+            {
+                self.snapshots[slot_index].id = pad.id();
+                self.navigator_identities[slot_index] = pad.as_ref().clone();
+            }
+            let snapshot = &mut self.snapshots[slot_index];
+            snapshot.index = index;
+            snapshot.connected = true;
+            snapshot.standard_mapping = true;
+            snapshot.buttons.clear();
+            snapshot.buttons.extend(self.navigator_buttons);
+            snapshot.axes.clear();
+            snapshot.axes.extend(self.navigator_axes);
         }
-        self.poll(&snapshots)
+        let snapshots = std::mem::take(&mut self.snapshots);
+        let count = self.navigator_count;
+        self.navigator_count = 0;
+        let events = self.poll(&snapshots[..count]);
+        self.snapshots = snapshots;
+        events
     }
 }
