@@ -18,7 +18,6 @@ skin SegmentSkin(invalid: Bool = false) {
     radius: $AppTokens.radius.md - 4dp
     color: $AppTokens.text.primary
     border: { width: 2px, color: #00000000 }
-    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
     when .hover && !.checked && !.disabled {
         bg: $AppTokens.surface.hover
         border_color: $AppTokens.status.info

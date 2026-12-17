@@ -1351,9 +1351,15 @@ pub(super) fn check_source_lints(
         for item in linked.ast.items() {
             if lints.check_composition
                 && let Some(skin) = ast::Skin::cast(item.syntax().clone())
-                && !referenced.contains(&lints.source.at(skin.syntax()))
             {
-                lints.standalone_skin(&skin);
+                if !referenced.contains(&lints.source.at(skin.syntax())) {
+                    lints.standalone_skin(&skin);
+                } else if skin
+                    .visibility()
+                    .is_some_and(|visibility| !visibility.is_package())
+                {
+                    lints.public_skin_transitions(&skin);
+                }
             }
             if let Some(component) = ast::Component::cast(item.syntax().clone()) {
                 lints.semantic_props(&component);

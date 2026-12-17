@@ -131,6 +131,7 @@ component DevToolsToggle(label: String, inout! checked: Bool) wraps headless::To
 
     row(skin: StudioButtonSkin, align_y: .center, a11y_label: label, value <=> checked)
         as part trigger {
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
         when .checked && !.pressed {
             bg: $StudioTokens.accent.subtle
             when .hover { bg: $StudioTokens.surface.selected_secondary }

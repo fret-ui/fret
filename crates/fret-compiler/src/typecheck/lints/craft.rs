@@ -18,7 +18,8 @@ use crate::{
 };
 
 use super::{
-    AstNode, Controller, Expr, K, Lints, Source, SyntaxNode, ast, dot, is_true, key, literal, name,
+    AstNode, BuiltinDirective, Controller, Expr, K, Lints, Source, SyntaxNode, ast, dot, is_true,
+    key, literal, name,
     sizing::{Axis, LayoutProps, inline_property},
     skins, ungroup,
 };
@@ -245,6 +246,38 @@ struct Rule {
     scope: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TransitionDuration {
+    Zero,
+    Positive,
+    Unknown,
+}
+
+impl TransitionDuration {
+    pub(super) fn maybe_nonzero(self) -> bool {
+        !matches!(self, Self::Zero)
+    }
+}
+
+pub(super) struct BgTransition {
+    pub(super) module: usize,
+    pub(super) site: SyntaxNode,
+    pub(super) guard: Guard,
+    pub(super) duration: TransitionDuration,
+}
+
+pub(super) struct ValueBranch {
+    pub(super) guard: Guard,
+    pub(super) value: String,
+}
+
+#[derive(Default)]
+pub(super) struct ColorStack {
+    pub(super) bg: Vec<ValueBranch>,
+    pub(super) color: Vec<ValueBranch>,
+    pub(super) transitions: Vec<BgTransition>,
+}
+
 impl Rule {
     fn paint(&self) -> Vec<(Paint, Expr)> {
         let caps = super::property_caps(&self.key, Some(&self.value));
@@ -317,15 +350,412 @@ fn rules(
     rules
 }
 
+fn classify_ms(
+    source: Source<'_>,
+    expr: &Expr,
+    bindings: &skins::Bindings,
+    depth: usize,
+) -> TransitionDuration {
+    if depth >= 8 {
+        return TransitionDuration::Unknown;
+    }
+    if let Some(ms) = super::milliseconds(source, expr) {
+        return if ms > 0.0 {
+            TransitionDuration::Positive
+        } else {
+            TransitionDuration::Zero
+        };
+    }
+    match ungroup(expr.clone()) {
+        Some(Expr::Ternary(ternary)) => {
+            let mut operands = ternary.operands();
+            let Some(cond) = operands.next() else {
+                return TransitionDuration::Unknown;
+            };
+            let (Some(yes), Some(no)) = (operands.next(), operands.next()) else {
+                return TransitionDuration::Unknown;
+            };
+            if let Some(known) = bindings.guard(cond, &|_| None) {
+                return classify_ms(source, if known { &yes } else { &no }, bindings, depth + 1);
+            }
+            match (
+                classify_ms(source, &yes, bindings, depth + 1),
+                classify_ms(source, &no, bindings, depth + 1),
+            ) {
+                (TransitionDuration::Zero, TransitionDuration::Zero) => TransitionDuration::Zero,
+                (TransitionDuration::Positive, TransitionDuration::Positive) => {
+                    TransitionDuration::Positive
+                }
+                _ => TransitionDuration::Unknown,
+            }
+        }
+        Some(Expr::Match(choice)) => {
+            let mut branches = bindings.match_branches(&choice).peekable();
+            if branches.peek().is_none() {
+                return TransitionDuration::Unknown;
+            }
+            let mut all_zero = true;
+            let mut all_positive = true;
+            for branch in branches {
+                match classify_ms(source, &branch, bindings, depth + 1) {
+                    TransitionDuration::Zero => all_positive = false,
+                    TransitionDuration::Positive => all_zero = false,
+                    TransitionDuration::Unknown => {
+                        all_zero = false;
+                        all_positive = false;
+                    }
+                }
+            }
+            if all_zero {
+                TransitionDuration::Zero
+            } else if all_positive {
+                TransitionDuration::Positive
+            } else {
+                TransitionDuration::Unknown
+            }
+        }
+        _ => TransitionDuration::Unknown,
+    }
+}
+
+fn parse_bg_transition(
+    source: Source<'_>,
+    directive: &ast::DirectiveAttachment,
+    guard: &Guard,
+    bindings: &skins::Bindings,
+) -> Option<BgTransition> {
+    if directive.builtin() != Some(BuiltinDirective::Transition) {
+        return None;
+    }
+    let prop = super::named_argument(directive, "prop")
+        .as_ref()
+        .and_then(dot);
+    if prop.as_deref() != Some("bg") {
+        return None;
+    }
+    let dur = super::named_argument(directive, "duration")
+        .map_or(TransitionDuration::Unknown, |expr| {
+            classify_ms(source, &expr, bindings, 0)
+        });
+    let delay = super::named_argument(directive, "delay")
+        .map_or(TransitionDuration::Zero, |expr| {
+            classify_ms(source, &expr, bindings, 0)
+        });
+    let duration = match (dur, delay) {
+        (TransitionDuration::Positive, _) | (_, TransitionDuration::Positive) => {
+            TransitionDuration::Positive
+        }
+        (TransitionDuration::Zero, TransitionDuration::Zero) => TransitionDuration::Zero,
+        _ => TransitionDuration::Unknown,
+    };
+    Some(BgTransition {
+        module: source.module,
+        site: directive.syntax().clone(),
+        guard: guard.clone(),
+        duration,
+    })
+}
+
+fn canonical_value(expr: &Expr, bindings: &skins::Bindings) -> String {
+    if let Some(Expr::Name(ident)) = ungroup(expr.clone())
+        && let Some(ident) = ident.name()
+    {
+        let text = name(ident);
+        if !text.contains("::") {
+            if let Some(lit) = bindings.literal_text(&text) {
+                return lit;
+            }
+            let (scope, target, neg) = bindings.resolve_alias(&text);
+            if scope != bindings.scope_id() || target != text || neg {
+                let prefix = if neg { "!" } else { "" };
+                return format!("{prefix}@{scope}:{target}");
+            }
+        }
+    }
+    fn push_tokens(node: &SyntaxNode, out: &mut String) {
+        use fret_syntax::SyntaxElement;
+        for child in node.children_with_tokens() {
+            match child {
+                SyntaxElement::Node(child) => push_tokens(&child, out),
+                SyntaxElement::Token(token) if !token.kind().is_trivia() => {
+                    out.push_str(token.text());
+                    out.push('\0');
+                }
+                SyntaxElement::Token(_) => {}
+            }
+        }
+    }
+    let mut out = String::new();
+    push_tokens(expr.syntax(), &mut out);
+    out
+}
+
+fn expand_value_branches(
+    expr: &Expr,
+    guard: Guard,
+    bindings: &skins::Bindings,
+    scope: usize,
+    depth: usize,
+    out: &mut Vec<ValueBranch>,
+) {
+    if guard.is_empty() {
+        return;
+    }
+    if depth >= 8 {
+        out.push(ValueBranch {
+            guard,
+            value: canonical_value(expr, bindings),
+        });
+        return;
+    }
+    match ungroup(expr.clone()) {
+        Some(Expr::Ternary(ternary)) => {
+            let mut operands = ternary.operands();
+            let (Some(cond), Some(yes), Some(no)) =
+                (operands.next(), operands.next(), operands.next())
+            else {
+                out.push(ValueBranch {
+                    guard,
+                    value: canonical_value(expr, bindings),
+                });
+                return;
+            };
+            if let Some(known) = bindings.guard(cond.clone(), &|_| None) {
+                expand_value_branches(
+                    if known { &yes } else { &no },
+                    guard,
+                    bindings,
+                    scope,
+                    depth + 1,
+                    out,
+                );
+                return;
+            }
+            let (g_yes, g_no) =
+                guards::branch_guards(&cond, bindings, scope, ternary.syntax().range().start);
+            match (guard.and(&g_yes), guard.and(&g_no)) {
+                (Some(yes_guard), Some(no_guard)) => {
+                    expand_value_branches(&yes, yes_guard, bindings, scope, depth + 1, out);
+                    expand_value_branches(&no, no_guard, bindings, scope, depth + 1, out);
+                }
+                _ => out.push(ValueBranch {
+                    guard,
+                    value: canonical_value(expr, bindings),
+                }),
+            }
+        }
+        Some(Expr::Match(choice)) => {
+            let static_branches: Vec<_> = bindings.match_branches(&choice).collect();
+            if static_branches.len() == 1 && choice.arms().count() > 1 {
+                if let Some(only) = static_branches.first() {
+                    expand_value_branches(only, guard, bindings, scope, depth + 1, out);
+                }
+                return;
+            }
+            let arms = guards::match_arm_guards(&choice, &guard, bindings, scope);
+            if arms.is_empty() {
+                out.push(ValueBranch {
+                    guard,
+                    value: canonical_value(expr, bindings),
+                });
+                return;
+            }
+            for (arm_guard, arm_value) in arms {
+                expand_value_branches(&arm_value, arm_guard, bindings, scope, depth + 1, out);
+            }
+        }
+        _ => out.push(ValueBranch {
+            guard,
+            value: canonical_value(expr, bindings),
+        }),
+    }
+}
+
+pub(super) fn collect_entries_color_stack(
+    source: Source<'_>,
+    entries: impl Iterator<Item = SyntaxNode>,
+    base_guard: &Guard,
+    bindings: &skins::Bindings,
+    scope: usize,
+    stack: &mut ColorStack,
+) {
+    guards::traverse(entries, base_guard, bindings, scope, &mut |entry, guard| {
+        if let Some(property) = ast::Property::cast(entry.clone())
+            && let (Some(prop), Some(value)) = (key(property.key()), property.value())
+        {
+            match prop.as_str() {
+                "bg" => {
+                    expand_value_branches(&value, guard.clone(), bindings, scope, 0, &mut stack.bg)
+                }
+                "color" => {
+                    expand_value_branches(
+                        &value,
+                        guard.clone(),
+                        bindings,
+                        scope,
+                        0,
+                        &mut stack.color,
+                    );
+                }
+                _ => {}
+            }
+            return;
+        }
+        let directive = ast::DirectiveAttachment::cast(entry.clone())
+            .or_else(|| ast::Directive::cast(entry).and_then(|item| item.attachment()));
+        if let Some(directive) = directive
+            && let Some(transition) = parse_bg_transition(source, &directive, guard, bindings)
+        {
+            stack.transitions.push(transition);
+        }
+    });
+}
+
+pub(super) fn skin_color_stack(
+    items: &[skins::Item<'_>],
+    base_guard: &Guard,
+    stack: &mut ColorStack,
+) {
+    for item in items {
+        let scope = item.bindings.scope_id();
+        collect_entries_color_stack(
+            item.source,
+            item.syntax.clone().into_iter(),
+            base_guard,
+            &item.bindings,
+            scope,
+            stack,
+        );
+    }
+}
+
+fn guarded_skin_variants<'a>(
+    source: Source<'a>,
+    expr: Expr,
+    guard: Guard,
+    next_scope: &mut usize,
+    depth: usize,
+) -> Option<Vec<(Guard, Vec<skins::Item<'a>>)>> {
+    if guard.is_empty() {
+        return Some(Vec::new());
+    }
+    if depth >= 16 {
+        return None;
+    }
+    let root_bindings = skins::Bindings::default();
+    match ungroup(expr.clone())? {
+        Expr::Ternary(ternary) => {
+            let mut operands = ternary.operands();
+            let (cond, yes, no) = (operands.next()?, operands.next()?, operands.next()?);
+            if let Some(known) = root_bindings.guard(cond.clone(), &|_| None) {
+                return guarded_skin_variants(
+                    source,
+                    if known { yes } else { no },
+                    guard,
+                    next_scope,
+                    depth + 1,
+                );
+            }
+            let (g_yes, g_no) =
+                guards::branch_guards(&cond, &root_bindings, 0, ternary.syntax().range().start);
+            let mut out = Vec::new();
+            if let Some(gy) = guard.and(&g_yes) {
+                out.extend(guarded_skin_variants(
+                    source,
+                    yes,
+                    gy,
+                    next_scope,
+                    depth + 1,
+                )?);
+            }
+            if let Some(gn) = guard.and(&g_no) {
+                out.extend(guarded_skin_variants(
+                    source,
+                    no,
+                    gn,
+                    next_scope,
+                    depth + 1,
+                )?);
+            }
+            (out.len() <= 64).then_some(out)
+        }
+        Expr::Match(choice) => {
+            let mut out = Vec::new();
+            for (arm_guard, arm_value) in
+                guards::match_arm_guards(&choice, &guard, &root_bindings, 0)
+            {
+                out.extend(guarded_skin_variants(
+                    source,
+                    arm_value,
+                    arm_guard,
+                    next_scope,
+                    depth + 1,
+                )?);
+                if out.len() > 64 {
+                    return None;
+                }
+            }
+            Some(out)
+        }
+        Expr::List(list) => {
+            let mut acc: Vec<(Guard, Vec<skins::Item<'a>>)> = vec![(guard, Vec::new())];
+            for entry in list.items() {
+                let ast::ListItem::Value(value) = entry else {
+                    return None;
+                };
+                let choices =
+                    guarded_skin_variants(source, value, Guard::default(), next_scope, depth + 1)?;
+                let mut next = Vec::new();
+                for (g1, items1) in &acc {
+                    for (g2, items2) in &choices {
+                        let combined = g1.and(g2)?;
+                        if combined.is_empty() {
+                            continue;
+                        }
+                        if next.len() >= 64 {
+                            return None;
+                        }
+                        let mut merged = items1.clone();
+                        merged.extend(items2.iter().cloned());
+                        next.push((combined, merged));
+                    }
+                }
+                acc = next;
+            }
+            Some(acc)
+        }
+        Expr::Binary(binary) if binary.operator()?.kind() == K::Coalesce => {
+            let mut operands = binary.operands();
+            let (left, right) = (operands.next()?, operands.next()?);
+            let mut choices =
+                guarded_skin_variants(source, left, guard.clone(), next_scope, depth + 1)?;
+            if choices.iter().any(|(_, items)| items.is_empty()) {
+                choices.extend(guarded_skin_variants(
+                    source,
+                    right,
+                    guard,
+                    next_scope,
+                    depth + 1,
+                )?);
+            }
+            (choices.len() <= 64).then_some(choices)
+        }
+        _ => {
+            let items = skins::variants_with_scope(source, expr, next_scope);
+            Some(
+                items
+                    .into_iter()
+                    .map(|list| (guard.clone(), list))
+                    .collect(),
+            )
+        }
+    }
+}
+
 fn skin_rules(items: &[skins::Item<'_>]) -> Vec<Rule> {
-    // A spread can interrupt a lexical scope and then return to it.
-    let mut scopes = std::collections::BTreeMap::new();
     let mut result = Vec::new();
     for item in items {
-        let next = scopes.len() + 1;
-        let scope = *scopes
-            .entry(std::rc::Rc::as_ptr(&item.bindings))
-            .or_insert(next);
+        let scope = item.bindings.scope_id();
         result.extend(rules(
             item.source.module,
             item.syntax.clone().into_iter(),
@@ -612,7 +1042,17 @@ impl Lints<'_, '_> {
             self.dashed_borders(&rules);
             self.hover_rules(&rules, &[], &mut BTreeSet::new());
             if self.check_composition && node.kind() != K::SkinBody {
+                let mut stack = ColorStack::default();
+                collect_entries_color_stack(
+                    self.source,
+                    node.children(),
+                    &Guard::default(),
+                    &skins::Bindings::default(),
+                    0,
+                    &mut stack,
+                );
                 self.composed_states(node, Some(&rules), &[]);
+                self.check_desynced_bg_color(node, stack, ColorStack::default(), true);
             }
         }
     }
@@ -975,6 +1415,7 @@ impl Lints<'_, '_> {
             |skin| skins::variants(self.source, skin),
         );
         let mut reported = BTreeSet::new();
+        let is_decorative = super::decorative(node);
         let local = if self.check_composition {
             let mut local = Vec::new();
             local.extend(
@@ -1017,6 +1458,83 @@ impl Lints<'_, '_> {
                     "the applied skin flips this icon in RTL; use mirror_rtl: true on the icon",
                 );
                 flips = true;
+            }
+        }
+        if !is_decorative && self.enabled("desynced_bg_color_transition") {
+            let root_bindings = skins::Bindings::default();
+            let mut skin_stack = ColorStack::default();
+            let mut opaque_skin = false;
+            if let Some(skin_expr) = skin.clone() {
+                let mut next_scope = 1;
+                if let Some(guarded) = guarded_skin_variants(
+                    self.source,
+                    skin_expr,
+                    Guard::default(),
+                    &mut next_scope,
+                    0,
+                ) {
+                    if guarded
+                        .iter()
+                        .all(|(_, items)| items.iter().all(|item| item.syntax.is_some()))
+                    {
+                        for (v_guard, items) in guarded {
+                            skin_color_stack(&items, &v_guard, &mut skin_stack);
+                        }
+                    } else {
+                        opaque_skin = true;
+                    }
+                } else {
+                    opaque_skin = true;
+                }
+            }
+            if !opaque_skin {
+                let mut inline_stack = ColorStack::default();
+                for arg in node.actuals().iter().flat_map(ast::Actuals::arguments) {
+                    let Some(prop) = key(arg.key()) else {
+                        continue;
+                    };
+                    if let Some(value) = super::actual_value(&arg) {
+                        match prop.as_str() {
+                            "bg" => expand_value_branches(
+                                &value,
+                                Guard::default(),
+                                &root_bindings,
+                                0,
+                                0,
+                                &mut inline_stack.bg,
+                            ),
+                            "color" => expand_value_branches(
+                                &value,
+                                Guard::default(),
+                                &root_bindings,
+                                0,
+                                0,
+                                &mut inline_stack.color,
+                            ),
+                            _ => {}
+                        }
+                    }
+                }
+                for directive in super::directives(node) {
+                    if let Some(transition) = parse_bg_transition(
+                        self.source,
+                        &directive,
+                        &Guard::default(),
+                        &root_bindings,
+                    ) {
+                        inline_stack.transitions.push(transition);
+                    }
+                }
+                collect_entries_color_stack(
+                    self.source,
+                    node.items().map(|item| item.syntax().clone()),
+                    &Guard::default(),
+                    &root_bindings,
+                    0,
+                    &mut inline_stack,
+                );
+                let site = skin.as_ref().map_or(node.syntax(), AstNode::syntax);
+                self.check_desynced_bg_color(site, skin_stack, inline_stack, skin.is_some());
             }
         }
     }

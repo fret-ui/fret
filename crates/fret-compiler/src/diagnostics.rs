@@ -513,6 +513,12 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         default_level: LintLevel::Warn,
         summary: "a fixed dp or px height clips text as accessibility text scale grows",
     },
+    LintRuleSpec {
+        name: "desynced_bg_color_transition",
+        group: LintGroup::A11y,
+        default_level: LintLevel::Warn,
+        summary: "a non-zero background transition lags behind a simultaneous conditional color change",
+    },
     // Mod ABI evolution group (fret semver-check)
     LintRuleSpec {
         name: "mod_breaking_part_removed",

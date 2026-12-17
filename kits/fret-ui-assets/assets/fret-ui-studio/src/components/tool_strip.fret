@@ -25,7 +25,6 @@ skin ToolItemSkin(selected: Bool = false) {
     border: { width: 1px, color: $StudioTokens.border.default }
     bg: $StudioTokens.surface.frame
     color: $StudioTokens.text.secondary
-    @transition(prop: .bg, duration: 90ms, curve: .ease_out)
     when selected {
         border_color: $StudioTokens.accent.text
         bg: $StudioTokens.accent.subtle

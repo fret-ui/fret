@@ -688,13 +688,29 @@ action close_tab(RowKey)"#,
                     .with_font_scale(2.);
                 ui.set_viewport(env.viewport);
                 ui.set_environment(env);
-                #[cfg(feature = "golden")]
-                if let Some(fonts) = std::env::var_os("FRET_MATRIX_FONTS") {
-                    for path in std::env::split_paths(&fonts) {
+                let matrix_fonts = std::env::var_os("FRET_MATRIX_FONTS");
+                if let Some(fonts) = &matrix_fonts {
+                    let paths: Vec<_> = std::env::split_paths(fonts).collect();
+                    assert!(
+                        !paths.is_empty(),
+                        "FRET_MATRIX_FONTS was set but contained no font paths"
+                    );
+                    for path in paths {
                         assert!(
-                            ui.text_cache()
-                                .register_font_bytes(&std::fs::read(path).unwrap())
-                                > 0
+                            !path.as_os_str().is_empty(),
+                            "FRET_MATRIX_FONTS contains an empty path entry"
+                        );
+                        let bytes = std::fs::read(&path).unwrap_or_else(|err| {
+                            panic!(
+                                "failed to read FRET_MATRIX_FONTS entry {}: {err}",
+                                path.display()
+                            )
+                        });
+                        let faces = ui.text_cache().register_font_bytes(&bytes);
+                        assert!(
+                            faces > 0,
+                            "FRET_MATRIX_FONTS entry {} registered 0 font faces",
+                            path.display()
                         );
                     }
                 }
@@ -706,6 +722,19 @@ action close_tab(RowKey)"#,
                 press(&mut ui, KeyCode::Tab);
                 press(&mut ui, KeyCode::End);
                 ui.pump(Duration::from_millis(200)).unwrap();
+                if matrix_fonts.is_some() {
+                    let glyphs = ui.draw_list().glyphs();
+                    assert!(
+                        !glyphs.is_empty(),
+                        "locale={locale} width={width} scale={scale}: expected drawn glyphs with FRET_MATRIX_FONTS configured"
+                    );
+                    assert!(
+                        glyphs.iter().all(|g| g.key.glyph_id != 0),
+                        "locale={locale} width={width} scale={scale}: found .notdef glyph(s) ({}/{}) with FRET_MATRIX_FONTS configured",
+                        glyphs.iter().filter(|g| g.key.glyph_id == 0).count(),
+                        glyphs.len()
+                    );
+                }
                 assert_eq!(ui.tree.focused(), Some(tab));
                 assert!(
                     ui.tree
@@ -766,4 +795,373 @@ action close_tab(RowKey)"#,
     }
     #[cfg(feature = "golden")]
     sheet.save("studio-compact-i18n-t19.png", 3);
+}
+
+fn premultiply_rgba(c: Color) -> [f32; 4] {
+    [c.r * c.a, c.g * c.a, c.b * c.a, c.a]
+}
+
+/// Porter-Duff source-over for premultiplied linear RGBA samples.
+fn composite_premul(src: [f32; 4], dst: [f32; 4]) -> [f32; 4] {
+    let inv = 1.0 - src[3];
+    [
+        src[0] + dst[0] * inv,
+        src[1] + dst[1] * inv,
+        src[2] + dst[2] * inv,
+        src[3] + dst[3] * inv,
+    ]
+}
+
+fn sample_motion_premul(
+    ui: &mut FretTester,
+    id: fret_core::NodeId,
+    prop: fret_core::behaviors::MotionProperty,
+    fallback: Color,
+) -> [f32; 4] {
+    ui.tree
+        .motion_sample(id, prop)
+        .unwrap_or_else(|| premultiply_rgba(fallback))
+}
+
+fn wcag_contrast_premul(fg: [f32; 4], bg: [f32; 4], backdrop: [f32; 4]) -> f32 {
+    let surface = composite_premul(bg, backdrop);
+    let ink = composite_premul(fg, surface);
+    let lum = |c: [f32; 4]| {
+        let (r, g, b) = if c[3] > 0.0 {
+            (c[0] / c[3], c[1] / c[3], c[2] / c[3])
+        } else {
+            (0.0, 0.0, 0.0)
+        };
+        0.2126_f32 * r + 0.7152_f32 * g + 0.0722_f32 * b
+    };
+    let lf = lum(ink);
+    let lb = lum(surface);
+    (lf.max(lb) + 0.05) / (lf.min(lb) + 0.05)
+}
+
+fn ancestor_backdrop(
+    ui: &FretTester,
+    node: fret_core::NodeId,
+    root_surface: fret_core::NodeId,
+) -> [f32; 4] {
+    let mut chain = Vec::new();
+    let mut cur = ui.tree.parent(node);
+    while let Some(ancestor) = cur {
+        chain.push(ancestor);
+        if ancestor == root_surface {
+            break;
+        }
+        cur = ui.tree.parent(ancestor);
+    }
+    let mut backdrop = [0.0_f32; 4];
+    for ancestor in chain.into_iter().rev() {
+        backdrop = composite_premul(
+            premultiply_rgba(ui.tree.style(ancestor).unwrap().background),
+            backdrop,
+        );
+    }
+    assert!(
+        backdrop[3] >= 0.999,
+        "expected opaque backdrop, got {backdrop:?}"
+    );
+    backdrop
+}
+
+fn find_descendant(
+    ui: &FretTester,
+    root: fret_core::NodeId,
+    pred: &impl Fn(fret_core::NodeId) -> bool,
+) -> Option<fret_core::NodeId> {
+    for &child in ui.tree.children(root) {
+        if pred(child) {
+            return Some(child);
+        }
+        if let Some(found) = find_descendant(ui, child, pred) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+#[test]
+fn tool_strip_selection_preserves_midframe_contrast() {
+    use fret_core::behaviors::MotionProperty;
+
+    const SAMPLES_MS: [u64; 9] = [0, 8, 16, 24, 32, 40, 56, 80, 120];
+    const CAPTURE_MS: [u64; 4] = [0, 16, 40, 80];
+    const THEMES: [&str; 4] = [
+        "studio_dark",
+        "studio_light",
+        "studio_high_contrast",
+        "slate_dark",
+    ];
+    #[cfg(feature = "cpu-golden")]
+    let mut renderer = fret_test::golden::CpuGoldenRenderer::default();
+
+    let translucent = wcag_contrast_premul(
+        [1.0, 1.0, 1.0, 1.0],
+        [0.3, 0.3, 0.3, 0.3],
+        [0.0, 0.0, 0.0, 1.0],
+    );
+    assert!(
+        (translucent - 3.0).abs() < 1e-4,
+        "expected premultiplied contrast ~3.00:1, got {translucent:.4}"
+    );
+
+    let mut dips = Vec::new();
+    let mut tool_samples = 0usize;
+    let mut tool_min = f32::INFINITY;
+
+    // 1. ToolStrip: sample trigger background and actual ToolCaption text leaf foreground.
+    for theme in THEMES {
+        let source = format!(
+            r#"@fret(1)
+import {{ StudioTokens, {theme} }} from "@fret_ui/studio/themes"
+import {{ ToolStrip }} from "@fret_ui/studio"
+extern active: RowKey?
+export component Main() {{
+    col(key: "root_surface", w: 100vw, h: 100vh, pad: 12dp, bg: $StudioTokens.surface.panel, color: $StudioTokens.text.primary) @theme(apply: {theme}) {{
+        ToolStrip(
+            active_key: active,
+            exclusive: true,
+            tools: [
+                {{id: 1u64, label: "Select", icon: null, shortcut: null, checked: null}},
+                {{id: 2u64, label: "Move", icon: null, shortcut: null, checked: null}},
+                {{id: 3u64, label: "Rotate", icon: null, shortcut: null, checked: null}},
+            ],
+        )
+    }}
+}}
+"#
+        );
+        let blueprint = crate::package_fixtures::fixture(&source);
+        let mut store = fret_data::DataStore::new();
+        let active_path = store.path("active");
+        let _ = store.set(active_path, 1_u64.into());
+        let mut ui = FretTester::mount_with_store(
+            blueprint,
+            "Main",
+            (320.0, 64.0),
+            &fret_tooling::standard_tags(),
+            store,
+        )
+        .unwrap();
+        ui.pump(Duration::from_millis(200)).unwrap();
+        let old = labelled_role(&ui, "Select", Some(SemanticsRole::Button));
+        let new = labelled_role(&ui, "Move", Some(SemanticsRole::Button));
+        let old_leaf =
+            find_descendant(&ui, old, &|n| ui.tree.text_content(n).is_some()).expect("Select leaf");
+        let new_leaf =
+            find_descendant(&ui, new, &|n| ui.tree.text_content(n).is_some()).expect("Move leaf");
+        let root_surface = ui.tree.find_by_key(ui.root(), "root_surface").unwrap();
+        let backdrop = ancestor_backdrop(&ui, old, root_surface);
+        let path = ui.store.path("active");
+        assert!(ui.store.set(path, 2_u64.into()));
+        let mut elapsed = 0_u64;
+        for ms in SAMPLES_MS {
+            ui.pump(Duration::from_millis(ms - elapsed)).unwrap();
+            elapsed = ms;
+            #[cfg(feature = "cpu-golden")]
+            if CAPTURE_MS.contains(&ms)
+                && let Some(dir) = std::env::var_os("FRET_P31_CAPTURE_DIR")
+            {
+                let dir = std::path::PathBuf::from(dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                renderer
+                    .capture(&ui)
+                    .unwrap()
+                    .image
+                    .save_png(&dir.join(format!("{theme}-ToolStrip-{ms:03}ms.png")))
+                    .unwrap();
+            }
+            for (side, item, leaf) in [("old", old, old_leaf), ("new", new, new_leaf)] {
+                let bg_fallback = ui.tree.style(item).unwrap().background;
+                let fg_fallback = ui.tree.style(leaf).unwrap().text_color;
+                let bg =
+                    sample_motion_premul(&mut ui, item, MotionProperty::Background, bg_fallback);
+                let fg =
+                    sample_motion_premul(&mut ui, leaf, MotionProperty::TextColor, fg_fallback);
+                let ratio = wcag_contrast_premul(fg, bg, backdrop);
+                tool_samples += 1;
+                tool_min = tool_min.min(ratio);
+                if ratio < 4.5 {
+                    dips.push(format!("{theme}/ToolStrip/{side}@{ms}ms={ratio:.2}"));
+                }
+            }
+        }
+    }
+    assert_eq!(tool_samples, 72);
+
+    // 2. ToggleButton round-trip (unchecked -> checked -> unchecked): trigger bg + icon leaf fg.
+    let mut toggle_samples = 0usize;
+    let mut toggle_min = f32::INFINITY;
+    for theme in THEMES {
+        let source = format!(
+            r#"@fret(1)
+import {{ Icons }} from "@fret_ui/icons"
+import {{ StudioTokens, {theme} }} from "@fret_ui/studio/themes"
+import {{ ToggleButton }} from "@fret_ui/studio"
+extern checked: Bool
+export component Main() {{
+    col(key: "root_surface", w: 100vw, h: 100vh, pad: 12dp, bg: $StudioTokens.surface.panel, color: $StudioTokens.text.primary) @theme(apply: {theme}) {{
+        ToggleButton(label: "Wireframe", icon: $Icons.mesh, checked <=> checked)
+    }}
+}}
+"#
+        );
+        let blueprint = crate::package_fixtures::fixture(&source);
+        let mut store = fret_data::DataStore::new();
+        let checked_path = store.path("checked");
+        let _ = store.set(checked_path, false.into());
+        let mut ui = FretTester::mount_with_store(
+            blueprint,
+            "Main",
+            (120.0, 64.0),
+            &fret_tooling::standard_tags(),
+            store,
+        )
+        .unwrap();
+        ui.pump(Duration::from_millis(200)).unwrap();
+        let trigger = labelled_role(&ui, "Wireframe", Some(SemanticsRole::Button));
+        let icon_leaf = *ui
+            .tree
+            .children(trigger)
+            .first()
+            .expect("ToggleButton icon child");
+        let root_surface = ui.tree.find_by_key(ui.root(), "root_surface").unwrap();
+        let backdrop = ancestor_backdrop(&ui, trigger, root_surface);
+        for (step, target_checked) in [("to_checked", true), ("to_unchecked", false)] {
+            let path = ui.store.path("checked");
+            assert!(ui.store.set(path, target_checked.into()));
+            let mut elapsed = 0_u64;
+            for ms in SAMPLES_MS {
+                ui.pump(Duration::from_millis(ms - elapsed)).unwrap();
+                elapsed = ms;
+                if ms == 0 {
+                    assert_eq!(
+                        ui.tree.pseudo_state(trigger).contains(PseudoState::CHECKED),
+                        target_checked,
+                        "{theme} ToggleButton {step}: wrong CHECKED state at 0ms"
+                    );
+                    #[cfg(feature = "cpu-golden")]
+                    if let Some(dir) = std::env::var_os("FRET_P31_CAPTURE_DIR") {
+                        let dir = std::path::PathBuf::from(dir);
+                        std::fs::create_dir_all(&dir).unwrap();
+                        renderer
+                            .capture(&ui)
+                            .unwrap()
+                            .image
+                            .save_png(&dir.join(format!("{theme}-ToggleButton-{step}-000ms.png")))
+                            .unwrap();
+                    }
+                }
+                let bg_fallback = ui.tree.style(trigger).unwrap().background;
+                let fg_fallback = ui.tree.style(icon_leaf).unwrap().text_color;
+                let bg =
+                    sample_motion_premul(&mut ui, trigger, MotionProperty::Background, bg_fallback);
+                let fg = sample_motion_premul(
+                    &mut ui,
+                    icon_leaf,
+                    MotionProperty::TextColor,
+                    fg_fallback,
+                );
+                let ratio = wcag_contrast_premul(fg, bg, backdrop);
+                toggle_samples += 1;
+                toggle_min = toggle_min.min(ratio);
+                if ratio < 4.5 {
+                    dips.push(format!("{theme}/ToggleButton/{step}@{ms}ms={ratio:.2}"));
+                }
+            }
+        }
+    }
+    assert_eq!(toggle_samples, 72);
+
+    // 3. DevToolsToggle round-trip via public DevTools ("Box model": unchecked -> checked -> unchecked).
+    let mut devtools_samples = 0usize;
+    let mut devtools_min = f32::INFINITY;
+    for theme in THEMES {
+        let source = format!(
+            r#"@fret(1)
+import {{ StudioTokens, {theme} }} from "@fret_ui/studio/themes"
+import {{ DevTools }} from "@fret_ui/studio"
+export component Main() {{
+    col(key: "root_surface", w: 100vw, h: 100vh, bg: $StudioTokens.surface.panel, color: $StudioTokens.text.primary) @theme(apply: {theme}) {{
+        DevTools(w: 1fr, h: 1fr)
+    }}
+}}
+"#
+        );
+        let blueprint = crate::package_fixtures::fixture(&source);
+        let mut ui = FretTester::mount_with_store(
+            blueprint,
+            "Main",
+            (480.0, 320.0),
+            &fret_tooling::standard_tags(),
+            fret_data::DataStore::new(),
+        )
+        .unwrap();
+        ui.pump(Duration::from_millis(200)).unwrap();
+        let toggle = labelled_role(&ui, "Box model", Some(SemanticsRole::Button));
+        let label_leaf = find_descendant(&ui, toggle, &|n| ui.tree.text_content(n).is_some())
+            .expect("Box model text leaf");
+        let root_surface = ui.tree.find_by_key(ui.root(), "root_surface").unwrap();
+        let backdrop = ancestor_backdrop(&ui, toggle, root_surface);
+        let point = center(&ui, toggle);
+        for (step, target_checked) in [("to_checked", true), ("to_unchecked", false)] {
+            down(&mut ui, point);
+            up(&mut ui, point);
+            move_to(&mut ui, point, [0.0, 0.0]);
+            let mut elapsed = 0_u64;
+            for ms in SAMPLES_MS {
+                ui.pump(Duration::from_millis(ms - elapsed)).unwrap();
+                elapsed = ms;
+                if ms == 0 {
+                    assert_eq!(
+                        ui.tree.pseudo_state(toggle).contains(PseudoState::CHECKED),
+                        target_checked,
+                        "{theme} DevToolsToggle {step}: wrong CHECKED state at 0ms"
+                    );
+                    #[cfg(feature = "cpu-golden")]
+                    if let Some(dir) = std::env::var_os("FRET_P31_CAPTURE_DIR") {
+                        let dir = std::path::PathBuf::from(dir);
+                        std::fs::create_dir_all(&dir).unwrap();
+                        renderer
+                            .capture(&ui)
+                            .unwrap()
+                            .image
+                            .save_png(&dir.join(format!("{theme}-DevToolsToggle-{step}-000ms.png")))
+                            .unwrap();
+                    }
+                }
+                let bg_fallback = ui.tree.style(toggle).unwrap().background;
+                let fg_fallback = ui.tree.style(label_leaf).unwrap().text_color;
+                let bg =
+                    sample_motion_premul(&mut ui, toggle, MotionProperty::Background, bg_fallback);
+                let fg = sample_motion_premul(
+                    &mut ui,
+                    label_leaf,
+                    MotionProperty::TextColor,
+                    fg_fallback,
+                );
+                let ratio = wcag_contrast_premul(fg, bg, backdrop);
+                devtools_samples += 1;
+                devtools_min = devtools_min.min(ratio);
+                if ratio < 4.5 {
+                    dips.push(format!("{theme}/DevToolsToggle/{step}@{ms}ms={ratio:.2}"));
+                }
+            }
+        }
+    }
+    assert_eq!(devtools_samples, 72);
+
+    if std::env::var_os("FRET_P31_CAPTURE_DIR").is_some() {
+        eprintln!(
+            "p31-b-contrast-studio: tool_strip={tool_samples} min={tool_min:.2}, toggle_button={toggle_samples} min={toggle_min:.2}, devtools_toggle={devtools_samples} min={devtools_min:.2}"
+        );
+    }
+    assert!(
+        dips.is_empty(),
+        "Studio mid-frame contrast below 4.5:1 ({} failure(s)): {dips:?}",
+        dips.len()
+    );
 }

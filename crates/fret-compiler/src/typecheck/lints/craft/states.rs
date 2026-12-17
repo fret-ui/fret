@@ -2,16 +2,18 @@
 
 use super::super::{LinkedProgram, PackageManifest};
 use super::{
-    AstNode, BTreeSet, Expr, K, LintLevel, Lints, PRESSED, Rule, Source, SyntaxNode, ast,
-    border_shorthand, name, record_fields, skin_rules, skins,
+    AstNode, BTreeSet, ColorStack, Expr, Guard, K, LintLevel, Lints, PRESSED, Rule, Source,
+    SyntaxNode, TransitionDuration, ValueBranch, ast, border_shorthand, name, record_fields,
+    skin_color_stack, skin_rules, skins,
 };
 
 const COLOR: &str = "border_color_without_border_width";
 const SHIFT: &str = "state_border_width_shift";
 const PRESS: &str = "pressed_shadowed_by_state";
+const DESYNC_BG_COLOR: &str = "desynced_bg_color_transition";
 
 pub(in super::super) fn check_composition(manifest: &PackageManifest) -> bool {
-    [COLOR, SHIFT, PRESS]
+    [COLOR, SHIFT, PRESS, DESYNC_BG_COLOR]
         .into_iter()
         .any(|rule| manifest.lints.effective_level(rule) != Some(LintLevel::Allow))
 }
@@ -114,20 +116,219 @@ fn shadows_press(backgrounds: &[&Rule], i: usize) -> bool {
     })
 }
 
+fn strip_noop_branches(branches: Vec<ValueBranch>) -> Vec<ValueBranch> {
+    // Drop any conditional assignment that writes the exact same value already winning
+    // on every sub-state of its guard (e.g. `when .checked && .disabled { bg: raised }`
+    // when the resting base `bg` is already `raised` and `.hover`/`.pressed` exclude `.disabled`).
+    let mut kept: Vec<ValueBranch> = Vec::with_capacity(branches.len());
+    for branch in branches {
+        let mut remaining = branch.guard.clone();
+        let mut changes = false;
+        for prior in kept.iter().rev() {
+            if remaining.is_empty() {
+                break;
+            }
+            if !remaining.overlaps(&prior.guard) {
+                continue;
+            }
+            if prior.value != branch.value {
+                changes = true;
+                break;
+            }
+            remaining = remaining.difference(std::slice::from_ref(&prior.guard));
+        }
+        if changes || !remaining.is_empty() {
+            kept.push(branch);
+        }
+    }
+    kept
+}
+
+type WinningBranches<'a> = Vec<(Guard, &'a str, &'a Guard)>;
+type ValuePool<'a> = Vec<(Guard, Option<&'a str>)>;
+
+fn winning_regions<'a>(
+    branches: &'a [ValueBranch],
+    unconditional: &'a Guard,
+) -> (WinningBranches<'a>, ValuePool<'a>) {
+    let mut winners = Vec::new();
+    let mut pool = Vec::new();
+    for (i, branch) in branches.iter().enumerate() {
+        let later: Vec<_> = branches[i + 1..]
+            .iter()
+            .map(|next| next.guard.clone())
+            .collect();
+        let win = branch.guard.difference(&later);
+        if !win.is_empty() {
+            pool.push((win.clone(), Some(branch.value.as_str())));
+            winners.push((win, branch.value.as_str(), &branch.guard));
+        }
+    }
+    let all: Vec<_> = branches.iter().map(|b| b.guard.clone()).collect();
+    let default_region = unconditional.difference(&all);
+    if !default_region.is_empty() {
+        pool.push((default_region, None));
+    }
+    (winners, pool)
+}
+
+fn order_cascade<T>(
+    mut skin: Vec<T>,
+    inline: Vec<T>,
+    has_skin: bool,
+    response: impl Fn(&T) -> bool,
+) -> Vec<T> {
+    skin.extend(inline);
+    if has_skin {
+        skin.sort_by_key(response);
+    }
+    skin
+}
+
 impl Lints<'_, '_> {
     pub(in super::super) fn standalone_skin(&mut self, skin: &ast::Skin) {
         let items = skins::declaration(self.source, skin);
-        self.composed_states(skin.syntax(), Some(&skin_rules(&items)), &[]);
+        let rules = skin_rules(&items);
+        self.composed_states(skin.syntax(), Some(&rules), &[]);
+        self.public_skin_transitions_items(skin.syntax(), &items);
     }
 
-    fn report_state(&mut self, code: &'static str, rule: &Rule, host: &SyntaxNode, message: &str) {
-        let site = if rule.module == self.source.module {
-            &rule.site
+    pub(in super::super) fn public_skin_transitions(&mut self, skin: &ast::Skin) {
+        if !self.enabled(DESYNC_BG_COLOR) {
+            return;
+        }
+        let items = skins::declaration(self.source, skin);
+        self.public_skin_transitions_items(skin.syntax(), &items);
+    }
+
+    fn public_skin_transitions_items(&mut self, host: &SyntaxNode, items: &[skins::Item<'_>]) {
+        if !self.enabled(DESYNC_BG_COLOR) {
+            return;
+        }
+        let mut stack = ColorStack::default();
+        skin_color_stack(items, &Guard::default(), &mut stack);
+        self.check_desynced_bg_color(host, stack, ColorStack::default(), true);
+    }
+
+    fn report_at(
+        &mut self,
+        code: &'static str,
+        module: usize,
+        site: &SyntaxNode,
+        host: &SyntaxNode,
+        message: &str,
+    ) {
+        let target = if module == self.source.module {
+            site
         } else {
             host
         };
-        if self.reported_states.insert((code, site.range().start)) {
-            self.emit(code, site, message);
+        if self.reported_states.insert((code, target.range().start)) {
+            self.emit(code, target, message);
+        }
+    }
+
+    fn report_state(&mut self, code: &'static str, rule: &Rule, host: &SyntaxNode, message: &str) {
+        self.report_at(code, rule.module, &rule.site, host, message);
+    }
+
+    pub(super) fn check_desynced_bg_color(
+        &mut self,
+        host: &SyntaxNode,
+        skin: ColorStack,
+        inline: ColorStack,
+        has_skin: bool,
+    ) {
+        if !self.enabled(DESYNC_BG_COLOR) {
+            return;
+        }
+        let transitions = order_cascade(skin.transitions, inline.transitions, has_skin, |t| {
+            t.guard.response()
+        });
+        // Only provably `0ms` transitions cancel earlier non-zero/unknown transitions.
+        // Leaving a `when` block whose own `0ms` override stops applying still falls back
+        // to the base `.bg` transition region.
+        let live_nonzero: Vec<_> = transitions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, transition)| {
+                if !transition.duration.maybe_nonzero() {
+                    return None;
+                }
+                let later_zero: Vec<_> = transitions[i + 1..]
+                    .iter()
+                    .filter(|next| next.duration == TransitionDuration::Zero)
+                    .map(|next| next.guard.clone())
+                    .collect();
+                let effective = transition.guard.difference(&later_zero);
+                (!effective.is_empty()).then_some((effective, transition))
+            })
+            .collect();
+        if live_nonzero.is_empty() {
+            return;
+        }
+        let bg_branches = strip_noop_branches(order_cascade(skin.bg, inline.bg, has_skin, |b| {
+            b.guard.response()
+        }));
+        let color_branches =
+            strip_noop_branches(order_cascade(skin.color, inline.color, has_skin, |c| {
+                c.guard.response()
+            }));
+        let uncond = Guard::default();
+        let (bg_winners, bg_pool) = winning_regions(&bg_branches, &uncond);
+        let (color_winners, color_pool) = winning_regions(&color_branches, &uncond);
+        for (win_b, val_b, orig_b) in &bg_winners {
+            if orig_b.is_unconditional() {
+                continue;
+            }
+            for (win_c, val_c, orig_c) in &color_winners {
+                if orig_c.is_unconditional() {
+                    continue;
+                }
+                let Some(win) = win_b.and(win_c) else {
+                    continue;
+                };
+                if win.is_empty() {
+                    continue;
+                }
+                for (cur, flipped) in orig_b.flipped_shared_neighbors(orig_c, &win) {
+                    for (wb_alt, vb_alt) in &bg_pool {
+                        if *vb_alt == Some(*val_b) {
+                            continue;
+                        }
+                        let Some(r1) = flipped.and(wb_alt) else {
+                            continue;
+                        };
+                        if r1.is_empty() {
+                            continue;
+                        }
+                        for (wc_alt, vc_alt) in &color_pool {
+                            if *vc_alt == Some(*val_c) {
+                                continue;
+                            }
+                            let Some(r2) = r1.and(wc_alt) else {
+                                continue;
+                            };
+                            if r2.is_empty() {
+                                continue;
+                            }
+                            if let Some((_, transition)) = live_nonzero
+                                .iter()
+                                .find(|(tg, _)| tg.overlaps(&cur) || tg.overlaps(&r2))
+                            {
+                                self.report_at(
+                                    DESYNC_BG_COLOR,
+                                    transition.module,
+                                    &transition.site,
+                                    host,
+                                    "this non-zero `.bg` transition lags behind a simultaneous conditional `bg` and `color` change; remove the `.bg` transition or override it unconditionally to `0ms` so background and foreground switch on the same frame",
+                                );
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
