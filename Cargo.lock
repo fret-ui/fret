@@ -1368,6 +1368,7 @@ dependencies = [
  "fret-tooling",
  "fret-wgpu",
  "gilrs",
+ "js-sys",
  "kqueue",
  "notify",
  "objc2 0.6.5",

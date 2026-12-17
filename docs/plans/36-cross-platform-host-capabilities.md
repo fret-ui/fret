@@ -1,0 +1,37 @@
+# Plan 36: Cross-Platform Host Capabilities
+
+> **Status**: In Progress (Tier A: `P36-W1` || `P36-W2` || `P36-W3` -> Tier B: `P36-W4`, off `3bbcad2cda`)
+> **Scope**: Deliver production cross-platform host integrations across desktop (`winit`) and browser (`wasm32` / DOM) — dynamic OS file-drop action negotiation, production desktop gamepad backend, HTML5 File Drop / Browser Gamepad / Browser EyeDropper + seat-aware ARIA/IME, activatable game input action routing, and safe platform-service seams (native menu bridge, file dialog provider, eyedropper service) — while preserving `#![forbid(unsafe_code)]`, offline locked builds, and zero `v1.0` compatibility forks.
+
+---
+
+## Codebase-Truth Baseline
+
+Verified against `main` (`3bbcad2cda`) before starting Plan 36:
+- **Already implemented**: `ExternalFileHover`/`ExternalFileDrop`/`ExternalFileLeave`, `data-accept`/MIME/extension/count/size checks (`crates/fret-core/src/input/files.rs`), `TransferDropValidator` + `ExternalDropHandoff` (`drag.rs`), `winit` `UriList` native file drop (`native_drop.rs`), dock/multi-window drop safety (`file_drop.rs`), `MenuRegistry` + `ShortcutCatalog` + Editor menus (Plan 35), `EyedropperRequest` + Editor internal `sample_ui_fill()`, Core gamepad axis/deadzone/repeat/seat-glyph/disconnect, and `ActivatableStack` + `PromptDevice` + `InputActionBar::resolve_active()`.
+- **Confirmed Plan 36 gaps & engineering constraints**:
+  1. `crates/fret-host/src/shell/window/native_drop.rs` negotiates `DndAction` only once on `DragEntered` rather than dynamically toggling `Copy <-> None` during hover/move as the pointer crosses accepting vs rejecting targets (including Wayland compositor-local targeting and leave cleanup).
+  2. Desktop gamepad polling lives only inside `crates/fret-host/examples/support/native_gamepad.rs` (single-controller, limited buttons) rather than a reusable production `fret_host::gamepad` backend with multi-controller seat assignment, full button/axis mapping, controller glyph family detection, focus/disconnect cleanup, and zero `libudev-dev` requirement on Linux CI (`gilrs` gated to Windows/macOS optional `gamepad` feature + pure-Rust non-blocking `/dev/input/js*` on Linux + injectable `GamepadSource` trait).
+  3. Browser host (`crates/fret-host/src/browser/*`) lacks HTML5 `DragEvent`/`FileList` file-drop bridging (keeping `web_sys::File` handles host-side while sending pure metadata to core), Browser `navigator.getGamepads()` polling, Browser EyeDropper adapter, and seat-aware ARIA/IME entrypoints (preserving pinned public fields of `BrowserInput` and `ImeProxySnapshot` checked by `tools/check_boundaries.py`).
+  4. `kits/fret-game`'s `ActivatableStack` manages `InputRoutePolicy` and focus scopes, but does not yet register per-layer action bindings with top-layer priority consumption, lower-HUD action suppression, and prompt-bar consistency across seats.
+  5. `fret-host` lacks safe, `#![forbid(unsafe_code)]`-compliant platform-service seams for native menu projection (consuming Plan 35's `ProjectedMenu`), file open/save dialogs, and system eyedropper providers bridged into `examples/editor`.
+
+---
+
+## Plan 36 Wave Roadmap
+
+Shared `crates/fret-host/Cargo.toml` feature plumbing (`gamepad` optional feature for `gilrs` on Windows/macOS, `js-sys`, and `web-sys` `DragEvent`/`File`/`FileList`/`Blob`/`Gamepad`/`GamepadButton`/`GamepadMappingType` features) lands directly on `main` before Tier A so all three Tier A waves run in parallel with 100% disjoint file ownership.
+
+| Tier | Wave | Focus Area | Disjoint File Boundary | Key Deliverables | Status |
+| --- | --- | --- | --- | --- | --- |
+| **A** | **P36-W1** | Native Dynamic DnD Negotiation & Production Desktop Gamepad | `crates/fret-core/src/input/files.rs`, `crates/fret-host/src/{lib.rs,gamepad.rs,shell/mod.rs,shell/driver/mod.rs,shell/driver/input/file_drop.rs,shell/window/{native_drop.rs,window_seam.rs},shell/driver/drag/multiview_driver.rs,shell/window/test_support/native_files.rs,shell/driver/test_support/native_dock_input.rs}`, `crates/fret-host/examples/support/native_gamepad.rs`, `crates/fret-host/tests/native_gamepad.rs` | Add side-effect-free `accepts_external_files` / file-drop target probe in `fret-core`; dynamically negotiate `DndAction::Copy <-> None` during native hover/move across dock/multi-window/Wayland fallback with strict leave cleanup; promote desktop gamepad support to production `fret_host::gamepad` (`GamepadSource` trait, `NativeGamepadBackend` with `gilrs` on macOS/Windows + pure-Rust `/dev/input/js*` on Linux, multi-controller seats, full buttons/triggers/sticks, glyph family detection, disconnect & focus-loss resets) | **Pending** |
+| **A** | **P36-W2** | Browser File Drop, Gamepad, EyeDropper & Seat-Aware ARIA/IME | `crates/fret-host/src/browser.rs`, `crates/fret-host/src/browser/{aria.rs,ime.rs,dom.rs,dom_patch.rs,clipboard.rs,drop.rs,gamepad.rs,eyedropper.rs}`, `crates/fret-host/tests/suite/wave5c_mobile_web.rs`, `crates/fret-a11y/src/presentation.rs`, `crates/fret-core/src/{behaviors/focus.rs,text/ime.rs}` | Add HTML5 file-drop host bridge (`BrowserFileDrop` keeping `File` handles in host, emitting pure metadata + accept/reject verdicts), `BrowserGamepad` polling (`navigator.getGamepads()` standard mapping + disconnect/focus reset + glyph family), `BrowserEyeDropper` feature-detected service seam, and seat-aware `*_for_seat` ARIA/IME APIs preserving pinned `BrowserInput`/`ImeProxySnapshot` struct layouts | **Pending** |
+| **A** | **P36-W3** | Activatable Game Input Action Routing | `kits/fret-game/src/{lib.rs,stack.rs,stack/actions.rs}`, `kits/fret-game/tests/{w1c_game_kit.rs,suite/foundation.rs}`, `crates/fret-core/src/input/keymap.rs`, `crates/fret-core/tests/suite/keymap.rs` | Add per-layer action binding registration on `ActivatableStack` with top-layer priority dispatch, modal/layer suppression of lower HUD actions, active prompt-bar action resolution matching live dispatchability, and multi-seat isolation tests | **Pending** |
+| **B** | **P36-W4** | Safe Platform Services Seam & Editor Integration | `crates/fret-host/src/shell/commands.rs`, `crates/fret-host/src/shell/commands/{menu.rs,file_dialog.rs,eyedropper.rs}`, `crates/fret-host/examples/editor/{studio.rs,inspector.rs,mod.rs,workbench_tests.rs}`, `crates/fret-host/tests/platform_services.rs` | Add `#![forbid(unsafe_code)]`-compliant provider seams & deterministic test doubles for native menu bar / context menu synchronization (`ProjectedMenu` diffing + activation routing), open/save file dialogs (typed filters, multi-select, stale-request cancellation), and system eyedropper color sampling; bridge all three into `examples/editor` | **Pending** |
+
+---
+
+## Verification & Acceptance Gates
+
+- **Parallel Tier A workers**: Edit strictly within owned disjoint files + `cargo fmt` only (no concurrent `cargo nextest` across worktrees).
+- **Merged `main` (strictly serial)**: Full root/kits/fuzz/ffi/bevy suites, `tools/check_boundaries.py`, `python -m unittest tools/test_check_boundaries.py`, `tools/check_docs.py`, Clippy (`-D warnings`, including `fret-host --features gamepad` and `--no-default-features`), `rustdoc -D warnings`, `wasm32-unknown-unknown` checks (including `fret-host --no-default-features --features backend-wgpu` and `--features backend-cpu`), `cargo package --locked --no-verify` + `check_package.py`, macOS remote verification (`ssh mac` via `remote-verify` for macOS host paths), post-merge adversarial P0/P1/P2 audit, and full `git log -p` privacy/attribution scan.

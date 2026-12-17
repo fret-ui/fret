@@ -19,11 +19,12 @@ workspace = true
 
 [features]
 default = ["backend-wgpu", "system-fonts", "hot-reload", "devtools"]
-backend-cpu = ["fret-driver/backend-cpu", "dep:fret-cpu", "dep:softbuffer", "dep:wasm-bindgen", "dep:web-sys"]
-backend-wgpu = ["fret-driver/backend-wgpu", "dep:fret-wgpu", "dep:wgpu", "dep:pollster", "dep:wasm-bindgen", "dep:web-sys"]
+backend-cpu = ["fret-driver/backend-cpu", "dep:fret-cpu", "dep:softbuffer", "dep:js-sys", "dep:wasm-bindgen", "dep:web-sys"]
+backend-wgpu = ["fret-driver/backend-wgpu", "dep:fret-wgpu", "dep:wgpu", "dep:pollster", "dep:js-sys", "dep:wasm-bindgen", "dep:web-sys"]
 bundled-fonts = ["fret-core/bundled-fonts", "dep:ttf-noto-sans"]
 complex-scripts = ["fret-core/complex-scripts"]
 devtools = ["dep:fret-devtools"]
+gamepad = ["dep:gilrs"]
 hot-reload = ["dep:kqueue", "dep:notify", "fret-data/hot-reload"]
 system-fonts = ["fret-core/system-fonts", "dep:fontique", "dep:fonttide"]
 vello = ["backend-wgpu", "fret-wgpu/vello", "fret-driver/vello"]
@@ -94,11 +95,16 @@ uuid = { version = "1", features = ["v4"] }
 wgpu = { workspace = true, features = ["default"], optional = true }
 winit = { workspace = true }
 
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+gilrs = { workspace = true, optional = true }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = { workspace = true, optional = true }
 wasm-bindgen = { workspace = true, optional = true }
 web-sys = { workspace = true, optional = true, features = [
-    "CanvasRenderingContext2d", "ClipboardEvent", "CssStyleDeclaration", "DataTransfer",
-    "Document", "Element", "Event", "FocusOptions", "HtmlCanvasElement", "HtmlElement",
+    "Blob", "CanvasRenderingContext2d", "ClipboardEvent", "CssStyleDeclaration", "DataTransfer",
+    "Document", "DragEvent", "Element", "Event", "File", "FileList", "FocusOptions", "Gamepad",
+    "GamepadButton", "GamepadMappingType", "HtmlCanvasElement", "HtmlElement",
     "HtmlTextAreaElement", "ImageData", "InputEvent", "Navigator", "Node", "PointerEvent",
     "ShadowRoot", "ShadowRootInit", "ShadowRootMode", "UserActivation", "VisualViewport", "Window",
 ] }
