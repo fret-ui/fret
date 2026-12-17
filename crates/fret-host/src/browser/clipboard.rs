@@ -1,4 +1,6 @@
-use fret_core::{ClipboardIntent, ClipboardRequest, NodeId, UiTree};
+use fret_base::BaseRuntime;
+use fret_core::{ChangeSource, ClipboardIntent, ClipboardRequest, NodeId, UiTree};
+use fret_data::DataStore;
 
 /// Synchronous `ClipboardEvent.clipboardData` access within a native copy, cut or paste.
 pub trait ClipboardEventData {
@@ -6,8 +8,13 @@ pub trait ClipboardEventData {
     fn write_text(&mut self, text: &str) -> bool;
 }
 
-/// Handles a native DOM clipboard event. Prevent its default action when this returns true.
+/// Handles a native DOM clipboard event against a raw [`UiTree`].
+/// Prevent its default action when this returns true.
 /// A cut is applied only after a successful write, using the request's editor revision.
+///
+/// Hosts running a [`BaseRuntime`] should prefer [`native_clipboard_with_controls`] so pastes
+/// run controller filtering (such as `PinInput` pattern normalization) and notify text-edited
+/// controllers when the draft revision advances.
 pub fn native_clipboard(
     tree: &mut UiTree,
     root: NodeId,
@@ -31,6 +38,48 @@ pub fn native_clipboard(
             written
         }
     }
+}
+
+/// Handles a native DOM clipboard event through [`BaseRuntime`], routing pastes via
+/// [`BaseRuntime::apply_clipboard_paste`] and notifying controllers via
+/// [`BaseRuntime::notify_text_edited`] when the editor's content revision advances.
+/// Prevent the DOM event's default action when this returns true.
+pub fn native_clipboard_with_controls(
+    controls: &mut BaseRuntime,
+    tree: &mut UiTree,
+    store: &mut DataStore,
+    root: NodeId,
+    intent: ClipboardIntent,
+    clipboard: &mut impl ClipboardEventData,
+) -> bool {
+    let Some(request) = tree.request_clipboard(root, intent) else {
+        return false;
+    };
+    let target = request.target();
+    let before = tree.text_edit(target).map(|edit| edit.content_revision());
+    let handled = match intent {
+        ClipboardIntent::Paste => clipboard
+            .read_text()
+            .is_some_and(|text| controls.apply_clipboard_paste(tree, request, &text)),
+        ClipboardIntent::Copy | ClipboardIntent::Cut => {
+            let written = tree
+                .clipboard_text(request)
+                .is_some_and(|text| clipboard.write_text(text));
+            if written && intent == ClipboardIntent::Cut {
+                let _ = tree.confirm_clipboard_cut(request);
+            }
+            written
+        }
+    };
+    if handled
+        && before.is_some_and(|revision| {
+            tree.text_edit(target)
+                .is_some_and(|edit| edit.content_revision() != revision)
+        })
+    {
+        controls.notify_text_edited(tree, store, root, target, ChangeSource::Keyboard);
+    }
+    handled
 }
 
 /// Runs Fret dispatch and starts a clipboard operation in the same user-activated DOM handler.

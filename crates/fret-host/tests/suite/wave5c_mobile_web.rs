@@ -2,6 +2,7 @@ use fret_base::{BaseRuntime, UiSurfaceRuntime};
 use fret_core::{
     ClipboardIntent, FocusMode, FrameClockSample, KeyCode, KeyStroke, NodeId, NodeKind, NodeStyle,
     SurfaceMapping, UiTree,
+    behaviors::NavTarget,
     input::ShortcutPlatform,
     layout::{Length, ViewportMetrics},
     paint::PaintCache,
@@ -18,7 +19,7 @@ use fret_host::{
     browser::{
         AriaId, AriaProjection, BrowserCoordinates, BrowserInput, BrowserInputPhase,
         BrowserKeyDown, BrowserTextEdit, ClipboardEventData, ImeProxySnapshot,
-        dispatch_activated_clipboard, native_clipboard,
+        dispatch_activated_clipboard, drain_cues, native_clipboard, native_clipboard_with_controls,
     },
     driver_core::mobile_frame,
 };
@@ -38,6 +39,8 @@ pub fn verify_mobile_browser_contracts() {
     aria_is_lazy_merges_textfield_and_keys_recycled_rows_by_business_identity();
     native_and_browser_share_live_layer_exposure_and_focus_actions();
     native_and_browser_share_virtual_viewport_membership();
+    proxy_follows_forward_focus_and_sets_purpose_attributes();
+    native_clipboard_with_controls_filters_pin_and_drains_cues();
 }
 
 #[test]
@@ -234,6 +237,11 @@ fn proxy_uses_synchronous_hit_testing_and_css_geometry_at_high_dpi() {
     assert_eq!(ImeProxySnapshot::FONT_SIZE_PX, 16);
     assert_eq!(snapshot.input_mode, "decimal");
     assert_eq!(snapshot.enter_key_hint, Some("done"));
+    assert_eq!(snapshot.purpose(), ImePurpose::Normal);
+    assert_eq!(snapshot.autocomplete(), None);
+    assert_eq!(snapshot.autocorrect(), None);
+    assert_eq!(snapshot.autocapitalize(), None);
+    assert_eq!(snapshot.spellcheck(), None);
     let mirror = snapshot.surrounding.unwrap();
     assert_eq!(mirror.text.graphemes(true).count(), 64);
     assert!(mirror.selection_backward);
@@ -969,6 +977,177 @@ fn native_and_browser_share_virtual_viewport_membership() {
             .any(|entry| entry.target.node == first)
     );
     assert!(ordinary.nodes.iter().any(|entry| entry.target.node == last));
+}
+
+#[test]
+fn proxy_follows_forward_focus_and_sets_purpose_attributes() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let wrapper = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(220.0);
+                style.height = Length::Px(40.0);
+                style.focus_mode = FocusMode::Click;
+            }),
+        )
+        .unwrap();
+    let icon = tree
+        .spawn_child(
+            wrapper,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(20.0);
+                style.height = Length::Px(20.0);
+            }),
+        )
+        .unwrap();
+    let editor = tree
+        .spawn_child(
+            wrapper,
+            NodeKind::Text("".into()),
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(160.0);
+                style.height = Length::Px(28.0);
+                style.focus_mode = FocusMode::All;
+            }),
+        )
+        .unwrap();
+    let sibling = tree
+        .spawn_child(
+            root,
+            NodeKind::Box,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(60.0);
+                style.height = Length::Px(40.0);
+            }),
+        )
+        .unwrap();
+    tree.set_text_input(
+        editor,
+        Some(TextEditConfig::default().with(|config| {
+            config.ime_purpose = ImePurpose::Password;
+        })),
+    );
+    tree.set_forward_focus(wrapper, Some(NavTarget::Node(editor)));
+    assert!(tree.set_focus_in(root, wrapper));
+    assert_eq!(tree.focused(), Some(editor));
+    let mut text = test_text();
+    let extent = [320.0, 120.0];
+    SurfaceFrameInput::new(root, ViewportMetrics::new(extent), 1.0, 0.0)
+        .with_mapping(mapping(extent, 1.0))
+        .layout(&mut tree, &mut text);
+
+    let mut browser = BrowserInput::default();
+    let icon_bounds = tree.bounds(icon).unwrap();
+    let mut focused = None;
+    assert!(browser.ime.focus_on_pointer_down(
+        &tree,
+        root,
+        [icon_bounds.x + 4.0, icon_bounds.y + 4.0],
+        |target| focused = Some(target),
+    ));
+    assert_eq!(focused, tree.occupant_id(editor));
+
+    let sibling_bounds = tree.bounds(sibling).unwrap();
+    assert!(!browser.ime.focus_on_pointer_down(
+        &tree,
+        root,
+        [sibling_bounds.x + 4.0, sibling_bounds.y + 4.0],
+        |_| panic!("unrelated sibling received keyboard focus"),
+    ));
+
+    let snapshot = browser
+        .ime
+        .synchronize(&tree, root, &mut text, BrowserCoordinates::default())
+        .unwrap();
+    assert_eq!(snapshot.purpose(), ImePurpose::Password);
+    assert_eq!(snapshot.autocomplete(), Some("off"));
+    assert_eq!(snapshot.autocorrect(), Some("off"));
+    assert_eq!(snapshot.autocapitalize(), Some("off"));
+    assert_eq!(snapshot.spellcheck(), Some("false"));
+}
+
+#[test]
+fn native_clipboard_with_controls_filters_pin_and_drains_cues() {
+    let module = parse_blueprint(
+        r#"
+@fret(1)
+extern code: String = "code"
+export component Main() {
+    pin_input &pin(length: 4, pattern: "numeric", value <=> code) {
+        text_input &editor(w: 160px, h: 32px) as part input
+    }
+}
+"#,
+    )
+    .unwrap();
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let path = store.path("code");
+    let _ = store.set(path, UiValue::from(""));
+    let mut controls = BaseRuntime::default();
+    let mounted = controls
+        .mount(&mut tree, &mut store, module, "Main", Default::default())
+        .unwrap();
+    let root = mounted.root();
+    let editor = tree.find_by_key(root, "editor").or_else(|| {
+        mounted
+            .live_nodes()
+            .find(|&node| mounted.part(node) == Some("input"))
+    });
+    let editor = editor.unwrap();
+    assert!(tree.set_focus_in(root, editor));
+    let mut text = test_text();
+    let extent = [240.0, 80.0];
+    SurfaceFrameInput::new(root, ViewportMetrics::new(extent), 1.0, 0.0)
+        .with_mapping(mapping(extent, 1.0))
+        .layout(&mut tree, &mut text);
+    let _ = tree.drain_actions().count();
+
+    let mut clipboard = Clipboard {
+        text: Some("a1-b2 3!4".into()),
+        allow_write: true,
+    };
+    assert!(native_clipboard_with_controls(
+        &mut controls,
+        &mut tree,
+        &mut store,
+        root,
+        ClipboardIntent::Paste,
+        &mut clipboard,
+    ));
+    assert_eq!(tree.text_edit(editor).unwrap().draft(), "1234");
+    let actions: Vec<_> = tree.drain_actions().collect();
+    assert!(
+        actions.iter().any(|action| match action {
+            fret_core::UiAction::SetPath {
+                mode: fret_core::EditMode::Absolute(value),
+                ..
+            } => value.as_str() == Some("1234"),
+            _ => false,
+        }),
+        "expected SetPath(\"1234\") from notify_text_edited, got {actions:?}"
+    );
+
+    // Non-matching paste does not alter the PIN draft.
+    let mut bad = Clipboard {
+        text: Some("abcd".into()),
+        allow_write: true,
+    };
+    assert!(!native_clipboard_with_controls(
+        &mut controls,
+        &mut tree,
+        &mut store,
+        root,
+        ClipboardIntent::Paste,
+        &mut bad,
+    ));
+    assert_eq!(tree.text_edit(editor).unwrap().draft(), "1234");
+
+    assert_eq!(drain_cues(&mut tree, |_| {}), 0);
 }
 
 fn mapping(size: [f32; 2], scale: f32) -> SurfaceMapping {

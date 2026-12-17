@@ -41,11 +41,37 @@ pub struct ImeProxySnapshot {
     pub enter_key_hint: Option<&'static str>,
     /// Leave the textarea's value and selection alone during an active DOM composition.
     pub surrounding: Option<SurroundingText>,
+    purpose: ImePurpose,
 }
 
 impl ImeProxySnapshot {
     /// Preserve native keyboard focus on iOS without triggering Safari's input zoom.
     pub const FONT_SIZE_PX: u8 = 16;
+
+    /// Input purpose reported by the focused editor.
+    pub fn purpose(&self) -> ImePurpose {
+        self.purpose
+    }
+
+    /// Suggested `autocomplete` attribute for the hidden IME proxy textarea.
+    pub fn autocomplete(&self) -> Option<&'static str> {
+        matches!(self.purpose, ImePurpose::Password).then_some("off")
+    }
+
+    /// Suggested `autocorrect` attribute for the hidden IME proxy textarea.
+    pub fn autocorrect(&self) -> Option<&'static str> {
+        (!matches!(self.purpose, ImePurpose::Normal)).then_some("off")
+    }
+
+    /// Suggested `autocapitalize` attribute for the hidden IME proxy textarea.
+    pub fn autocapitalize(&self) -> Option<&'static str> {
+        (!matches!(self.purpose, ImePurpose::Normal)).then_some("off")
+    }
+
+    /// Suggested `spellcheck` attribute for the hidden IME proxy textarea.
+    pub fn spellcheck(&self) -> Option<&'static str> {
+        (!matches!(self.purpose, ImePurpose::Normal)).then_some("false")
+    }
 }
 
 /// The action to take synchronously while still in the original key handler.
@@ -126,9 +152,15 @@ impl ImeProxy {
         let Some(hit) = tree.hit_test(root, point) else {
             return false;
         };
-        let Some(editor) =
-            EditorSession::current(tree, root).filter(|editor| editor.target.node == hit)
-        else {
+        let Some(editor) = EditorSession::current(tree, root).filter(|editor| {
+            editor.target.node == hit
+                || (hit != root
+                    && std::iter::successors(Some(hit), |&node| tree.parent(node))
+                        .take_while(|&node| node != root)
+                        .any(|node| {
+                            tree.pointer_focus_target(root, node) == Some(editor.target.node)
+                        }))
+        }) else {
             return false;
         };
         self.bind(Some(editor));
@@ -177,6 +209,7 @@ impl ImeProxy {
             input_mode,
             enter_key_hint: config.enter_key_hint.map(|hint| hint.as_str()),
             surrounding,
+            purpose: query.purpose,
         })
     }
 

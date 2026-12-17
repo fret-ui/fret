@@ -18,7 +18,10 @@ mod ime;
 mod presenter;
 
 pub use aria::{AriaId, AriaNode, AriaProjection, AriaProjector};
-pub use clipboard::{ClipboardEventData, dispatch_activated_clipboard, native_clipboard};
+pub use clipboard::{
+    ClipboardEventData, dispatch_activated_clipboard, native_clipboard,
+    native_clipboard_with_controls,
+};
 #[cfg(all(
     target_arch = "wasm32",
     any(feature = "backend-cpu", feature = "backend-wgpu")
@@ -34,7 +37,7 @@ pub use ime::{
 ))]
 pub use presenter::{BrowserPresentError, BrowserPresenter};
 
-use fret_core::{KeyCode, KeyStroke, input::ShortcutPlatform};
+use fret_core::{KeyCode, KeyStroke, UiCue, UiTree, input::ShortcutPlatform};
 use fret_render::Rect;
 
 /// CSS coordinates for the canvas content and `visualViewport` within the layout viewport.
@@ -80,4 +83,15 @@ impl BrowserInput {
         self.ime
             .key_down(stroke, repeat, dom_composing, monotonic_ns, shortcuts)
     }
+}
+
+/// Drains queued audio/haptic [`UiCue`] entries emitted during the turn and forwards each one to
+/// `on_cue`, returning the number of drained cues.
+pub fn drain_cues(tree: &mut UiTree, mut on_cue: impl FnMut(UiCue)) -> usize {
+    let mut count = 0;
+    for cue in tree.drain_cues() {
+        on_cue(cue);
+        count += 1;
+    }
+    count
 }

@@ -1440,6 +1440,13 @@ impl UiTree {
         self.accepts_focus_cause(target, cause).then_some(target)
     }
 
+    /// Returns the node that receives pointer focus when activating `id` inside `root`,
+    /// following any active `forward_focus` chain.
+    pub fn pointer_focus_target(&self, root: NodeId, id: NodeId) -> Option<NodeId> {
+        let eligible = |target| self.can_interact_in(root, target, Interaction::Focus);
+        self.resolve_focus_for(id, FocusCause::Pointer, &eligible)
+    }
+
     pub(crate) fn can_restore_command_focus(
         &self,
         root: NodeId,
