@@ -548,3 +548,348 @@ export component App(show: Bool) {
         0,
     );
 }
+
+#[test]
+fn desynced_bg_color_transition_flags_atomic_fg_against_lagging_bg() {
+    let rule = "desynced_bg_color_transition";
+    // Defaults to warn and upgrades to error under deny / group a11y.
+    let tab_like = r#"
+skin TabSkin {
+    color: #1f1f1f
+    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+    when .selected {
+        bg: #242424
+        color: #ffffff
+    }
+}
+export component App() { row(skin: TabSkin) }
+"#;
+    assert_output_lint_count(tab_like, &check(tab_like, ""), rule, 1);
+    assert_eq!(lint(&check(tab_like, ""), rule), Some(Severity::Warning));
+    assert_eq!(
+        lint(&check(tab_like, "a11y = 'deny'"), rule),
+        Some(Severity::Error)
+    );
+    assert_eq!(
+        lint(&check(tab_like, &format!("{rule} = 'allow'")), rule),
+        None
+    );
+
+    // Positive: TabSkin / SegmentSkin / ButtonSurfaceSkin / CalendarDaySkin / nested / split / attached.
+    for failing in [
+        // Leaving a `when` block that only overrides `.bg` to `0ms` inside `when` still lags on exit.
+        r#"
+skin SegmentSkin {
+    color: #1f1f1f
+    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+    when .checked {
+        bg: #242424
+        color: #ffffff
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    }
+}
+export component App() { row(skin: SegmentSkin) }
+"#,
+        // Public parametric skin (ButtonSurfaceSkin shape), even if locally called with one static variant.
+        r#"
+export enum Variant { Solid, Outline }
+export skin ButtonSurfaceSkin(variant: Variant = .Solid) {
+    bg: #ffffff
+    color: #1f1f1f
+    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+    when variant == .Solid {
+        bg: #242424
+        color: #ffffff
+    }
+}
+export component App() { row(skin: ButtonSurfaceSkin(variant: .Outline)) }
+"#,
+        // Skin with `.bg` transition composed with inline `when` changing both `bg` and `color` (CalendarDaySkin shape).
+        r#"
+skin DaySkin {
+    color: #1f1f1f
+    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+    when .hover { bg: #eeeeee }
+}
+export component App(solid: Bool) {
+    frame(skin: DaySkin) {
+        when solid && !.disabled {
+            bg: #2563eb
+            color: #ffffff
+        }
+    }
+}
+"#,
+        // Header-attached `@transition` on a node with simultaneous `bg` and `color` change.
+        r#"
+export component App() {
+    row(bg: #ffffff, color: #111111) @transition(prop: .bg, duration: 0.08s, curve: .ease_out) {
+        when .selected { bg: #111111; color: #ffffff }
+    }
+}
+"#,
+        // Split equivalent `when` blocks.
+        r#"
+skin Split {
+    color: #111111
+    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+    when .selected { bg: #111111 }
+    when .selected { color: #ffffff }
+}
+export component App() { row(skin: Split) }
+"#,
+        // Nested `when` blocks.
+        r#"
+skin Nested {
+    color: #111111
+    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+    when .disabled {
+        color: #555555
+        when .checked { bg: #222222 }
+    }
+}
+export component App() { row(skin: Nested) }
+"#,
+    ] {
+        check_rule(rule, failing, 1);
+    }
+
+    // Negative: `0ms`, no `.bg` transition, unconditional `0ms` override, `bg`-only hover,
+    // independent `when .disabled { color }` alongside `when .selected { bg }`, decorative layer,
+    // or non-bg transition.
+    for passing in [
+        r#"
+skin Instant {
+    color: #111111
+    @transition(prop: .bg, duration: 0ms, curve: .linear)
+    when .selected { bg: #111111; color: #ffffff }
+}
+export component App() { row(skin: Instant) }
+"#,
+        r#"
+skin NoTransition {
+    color: #111111
+    when .selected { bg: #111111; color: #ffffff }
+    when .pressed { bg: #eeeeee; @transition(prop: .bg, duration: 0ms, curve: .linear) }
+}
+export component App() { row(skin: NoTransition) }
+"#,
+        // Inline unconditional `0ms` cancels inherited base non-zero `.bg` (DevToolsToggle shape).
+        r#"
+skin BaseBtn {
+    bg: #222222
+    color: #ffffff
+    @transition(prop: .bg, duration: 90ms, curve: .ease_out)
+    when .hover { bg: #333333 }
+}
+export component App() {
+    row(skin: BaseBtn) {
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+        when .checked { bg: #112233; color: #88ccff }
+    }
+}
+"#,
+        // `bg`-only hover + separate `when .disabled { color }`.
+        r#"
+skin HoverOnly {
+    bg: #ffffff
+    color: #111111
+    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+    when .hover && !.disabled { bg: #eeeeee }
+    when .selected { bg: #e0ecff }
+    when .disabled { color: #666666 }
+}
+export component App() { row(skin: HoverOnly) }
+"#,
+        // Decorative layer.
+        r#"
+export component App() {
+    frame(a11y: .decorative) @transition(prop: .bg, duration: 80ms, curve: .ease_out) {
+        when .selected { bg: #111111; color: #ffffff }
+    }
+}
+"#,
+        // Non-`.bg` transition only.
+        r#"
+skin BorderOnly {
+    color: #111111
+    @transition(prop: .border_color, duration: 80ms, curve: .ease_out)
+    when .selected { bg: #111111; color: #ffffff }
+}
+export component App() { row(skin: BorderOnly) }
+"#,
+        // P1-2 negative: ternary flips only `bg`, not `color`.
+        r#"
+export component App(active: Bool) {
+    row(bg: active ? #222222 : #111111, color: #ffffff) @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+}
+"#,
+        // P1-2 negative: `match` flips only `bg` (and `color` is identical across arms).
+        r#"
+export enum Mode { A, B }
+export component App(mode: Mode) {
+    row(
+        bg: match mode { .A => #222222, .B => #111111 },
+        color: match mode { .A => #ffffff, .B => #ffffff },
+    ) @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+}
+"#,
+        // P1-2 negative: `skin: active ? On : Off` with `bg`-only flip or `0ms` transition.
+        r#"
+skin On { bg: #222222; @transition(prop: .bg, duration: 80ms, curve: .ease_out) }
+skin Off { bg: #111111 }
+export component App(active: Bool) { row(skin: active ? On : Off, color: #ffffff) }
+"#,
+        r#"
+skin On { bg: #ffffff; color: #000000; @transition(prop: .bg, duration: 0ms, curve: .linear) }
+skin Off { bg: #000000; color: #ffffff }
+export component App(active: Bool) { row(skin: active ? On : Off) }
+"#,
+        // P2-1 negative: mutually exclusive spread alias (`armed: !active` vs `when active`).
+        r#"
+export skin Base(armed: Bool) {
+    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+    when armed { bg: #000000 }
+}
+export skin Outer(active: Bool) {
+    bg: #ffffff
+    color: #111111
+    ...Base(armed: !active)
+    when active { color: #ffffff }
+}
+export component App(active: Bool) { row(skin: Outer(active: active)) }
+"#,
+        // P2-2 negative: ternary with both branches `0ms` is provably zero.
+        r#"
+export component App(fast: Bool) {
+    row(bg: #ffffff, color: #111111) @transition(prop: .bg, duration: fast ? 0ms : 0ms, curve: .linear) {
+        when .selected { bg: #000000; color: #ffffff }
+    }
+}
+"#,
+        // P2-3 negative: inline overrides skin's conditional `color` back to resting base `color`.
+        r#"
+skin Base {
+    bg: #ffffff
+    color: #111111
+    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+    when .hover { bg: #eeeeee; color: #ffffff }
+}
+export component App() {
+    row(skin: Base) {
+        when .hover { color: #111111 }
+    }
+}
+"#,
+    ] {
+        check_rule(rule, passing, 0);
+    }
+
+    // P1-2, P2-1, P2-2, P2-3 additional positive cases.
+    for extra_failing in [
+        // P1-2: ternary `?:` flips `bg` and `color` together.
+        r#"
+export component App(active: Bool) {
+    row(
+        bg: active ? #ffffff : #000000,
+        color: active ? #000000 : #ffffff,
+    ) @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+}
+"#,
+        // P1-2: `match` flips `bg` and `color` together (including reversed arm order).
+        r#"
+export enum Mode { A, B }
+export component App(mode: Mode) {
+    row(
+        bg: match mode { .A => #ffffff, .B => #000000 },
+        color: match mode { .B => #ffffff, .A => #000000 },
+    ) @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+}
+"#,
+        // P1-2: `skin: active ? On : Off` where `.bg` transition lives on `On`.
+        r#"
+skin On { bg: #ffffff; color: #000000; @transition(prop: .bg, duration: 80ms, curve: .ease_out) }
+skin Off { bg: #000000; color: #ffffff }
+export component App(active: Bool) { row(skin: active ? On : Off) }
+"#,
+        // P1-2: `skin: active ? On : Off` where `.bg` transition lives on the host node.
+        r#"
+skin On { bg: #ffffff; color: #000000 }
+skin Off { bg: #000000; color: #ffffff }
+export component App(active: Bool) {
+    row(skin: active ? On : Off) @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+}
+"#,
+        // P2-1: overlapping distinct guards sharing `.hover` (skin `.hover && !.disabled` + inline `.hover`).
+        r#"
+skin HoverBg {
+    bg: #ffffff
+    color: #111111
+    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+    when .hover && !.disabled { bg: #000000 }
+}
+export component App() {
+    row(skin: HoverBg) {
+        when .hover { color: #ffffff }
+    }
+}
+"#,
+        // P2-1: parametric skin spread aliasing `...Base(armed: active)`.
+        r#"
+export skin Base(armed: Bool) {
+    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+    when armed { bg: #000000 }
+}
+export skin Outer(active: Bool) {
+    bg: #ffffff
+    color: #111111
+    ...Base(armed: active)
+    when active { color: #ffffff }
+}
+export component App(active: Bool) { row(skin: Outer(active: active)) }
+"#,
+        // P2-2: parameter duration (`Unknown`) is treated as potentially non-zero.
+        r#"
+export component App(dur: Duration) {
+    row(bg: #ffffff, color: #111111) @transition(prop: .bg, duration: dur, curve: .ease_out) {
+        when .selected { bg: #000000; color: #ffffff }
+    }
+}
+"#,
+        // P2-2: ternary duration `animate ? 80ms : 0ms` is potentially non-zero.
+        r#"
+export component App(animate: Bool) {
+    row(bg: #ffffff, color: #111111) @transition(prop: .bg, duration: animate ? 80ms : 0ms, curve: .ease_out) {
+        when .selected { bg: #000000; color: #ffffff }
+    }
+}
+"#,
+        // P2-2: later `Unknown` duration override does NOT mask an earlier `80ms` transition.
+        r#"
+skin Base {
+    bg: #ffffff
+    color: #111111
+    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+}
+export component App(dur: Duration) {
+    row(skin: Base) {
+        @transition(prop: .bg, duration: dur, curve: .linear)
+        when .selected { bg: #000000; color: #ffffff }
+    }
+}
+"#,
+        // P2-3: simultaneous `.color` transition does NOT silence the lint (mid-air luminance crossing).
+        r#"
+skin BothAnimated {
+    bg: #ffffff
+    color: #000000
+    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
+    @transition(prop: .color, duration: 80ms, curve: .ease_out)
+    when .selected { bg: #000000; color: #ffffff }
+}
+export component App() { row(skin: BothAnimated) }
+"#,
+    ] {
+        check_rule(rule, extra_failing, 1);
+    }
+}

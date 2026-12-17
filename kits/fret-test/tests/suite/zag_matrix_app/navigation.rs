@@ -758,3 +758,410 @@ export component Main() {
     #[cfg(feature = "golden")]
     sheet.save("tabs-segmented-t18.png", 4);
 }
+
+fn premultiply_rgba(color: fret_render::Color) -> [f32; 4] {
+    [
+        color.r * color.a,
+        color.g * color.a,
+        color.b * color.a,
+        color.a,
+    ]
+}
+
+/// Porter-Duff source-over for premultiplied linear RGBA samples.
+fn composite_premul(src: [f32; 4], dst: [f32; 4]) -> [f32; 4] {
+    let inv = 1.0 - src[3];
+    [
+        src[0] + dst[0] * inv,
+        src[1] + dst[1] * inv,
+        src[2] + dst[2] * inv,
+        src[3] + dst[3] * inv,
+    ]
+}
+
+/// `UiTree::motion_sample` returns premultiplied linear RGBA; `Color` fallbacks are straight linear RGBA.
+fn sample_motion_premul(
+    ui: &mut FretTester,
+    id: NodeId,
+    prop: fret_core::behaviors::MotionProperty,
+    fallback: fret_render::Color,
+) -> [f32; 4] {
+    ui.tree
+        .motion_sample(id, prop)
+        .unwrap_or_else(|| premultiply_rgba(fallback))
+}
+
+fn wcag_contrast_premul(fg: [f32; 4], bg: [f32; 4], backdrop: [f32; 4]) -> f32 {
+    let surface = composite_premul(bg, backdrop);
+    let ink = composite_premul(fg, surface);
+    let lum = |c: [f32; 4]| {
+        let (r, g, b) = if c[3] > 0.0 {
+            (c[0] / c[3], c[1] / c[3], c[2] / c[3])
+        } else {
+            (0.0, 0.0, 0.0)
+        };
+        0.2126_f32 * r + 0.7152_f32 * g + 0.0722_f32 * b
+    };
+    let lf = lum(ink);
+    let lb = lum(surface);
+    (lf.max(lb) + 0.05) / (lf.min(lb) + 0.05)
+}
+
+#[cfg(feature = "cpu-golden")]
+fn maybe_capture_frame(
+    renderer: &mut fret_test::golden::CpuGoldenRenderer,
+    ui: &FretTester,
+    name: &str,
+) {
+    if let Some(dir) = std::env::var_os("FRET_P31_CAPTURE_DIR") {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(name);
+        renderer.capture(ui).unwrap().image.save_png(&file).unwrap();
+    }
+}
+
+#[test]
+fn selected_transition_preserves_midframe_contrast() {
+    use fret_core::{PseudoState, behaviors::MotionProperty};
+    use std::time::Duration;
+
+    // Guard against double-multiplying premultiplied motion samples:
+    // opaque white over premultiplied 30%-alpha white over opaque black is 1.05 / 0.35 = 3.00:1 (not 7.50:1).
+    let translucent_ratio = wcag_contrast_premul(
+        [1.0, 1.0, 1.0, 1.0],
+        [0.3, 0.3, 0.3, 0.3],
+        [0.0, 0.0, 0.0, 1.0],
+    );
+    assert!(
+        (translucent_ratio - 3.0).abs() < 1e-4,
+        "expected premultiplied contrast ~3.00:1, got {translucent_ratio:.4}"
+    );
+    assert_eq!(
+        premultiply_rgba(fret_render::Color {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.3,
+        }),
+        [0.3, 0.3, 0.3, 0.3]
+    );
+
+    const SAMPLES_MS: [u64; 9] = [0, 8, 16, 24, 32, 40, 56, 80, 120];
+    const CAPTURE_MS: [u64; 4] = [0, 16, 40, 80];
+    const THEMES: [&str; 3] = ["light", "dark", "high_contrast"];
+
+    #[cfg(feature = "cpu-golden")]
+    let mut renderer = fret_test::golden::CpuGoldenRenderer::default();
+    let mut dips = Vec::new();
+    let mut tab_seg_samples = 0usize;
+    let mut tab_seg_min = f32::INFINITY;
+
+    // 1. Tabs and SegmentedControl: 3 themes x 2 components x 9 timestamps x 2 labels = 108 samples.
+    for theme in THEMES {
+        for (component, tag, part_name) in [
+            ("Tabs", "tabs", "tab"),
+            ("SegmentedControl", "radio_group", "item"),
+        ] {
+            let source = r#"@fret(1)
+import { AppTokens, THEME, COMPONENT } from "@fret_ui/app"
+extern picked: RowKey?
+export component Main() {
+    col(key: "root_surface", w: 100vw, h: 100vh, bg: $AppTokens.surface.base, pad: 18dp, color: $AppTokens.text.primary) @theme(apply: THEME) {
+        COMPONENT(selected <=> picked, activation: .Manual, items: [{id: 1u64, label: "Design"}, {id: 2u64, label: "Preview"}, {id: 3u64, label: "Inspect"}])
+    }
+}"#
+            .replace("THEME", theme)
+            .replace("COMPONENT", component);
+            let mut ui = mount_at(&source, &[("picked", 1_u64.into())], (380.0, 84.0), |env| {
+                env.high_contrast = theme == "high_contrast";
+            });
+            advance(&mut ui, 200);
+            let old = keyed_part(&ui, tag, part_name, 1);
+            let new = keyed_part(&ui, tag, part_name, 2);
+            let root_surface = ui.tree.find_by_key(ui.root(), "root_surface").unwrap();
+            let strip = if tag == "tabs" {
+                part(&ui, tag, "strip")
+            } else {
+                control(&ui, tag).node()
+            };
+            let backdrop = composite_premul(
+                premultiply_rgba(ui.tree.style(strip).unwrap().background),
+                premultiply_rgba(ui.tree.style(root_surface).unwrap().background),
+            );
+            assert!(
+                backdrop[3] >= 0.999,
+                "{theme} {component} backdrop not opaque: {backdrop:?}"
+            );
+            let path = ui.store.path("picked");
+            assert!(ui.store.set(path, 2_u64.into()));
+            let mut elapsed = 0_u64;
+            for ms in SAMPLES_MS {
+                ui.pump(Duration::from_millis(ms - elapsed)).unwrap();
+                elapsed = ms;
+                if ms == 0 {
+                    let marker = if tag == "tabs" {
+                        PseudoState::SELECTED
+                    } else {
+                        PseudoState::CHECKED
+                    };
+                    assert!(
+                        !ui.tree.pseudo_state(old).contains(marker),
+                        "{theme} {component}: old item still held {marker:?} at 0ms"
+                    );
+                    assert!(
+                        ui.tree.pseudo_state(new).contains(marker),
+                        "{theme} {component}: new item missing {marker:?} at 0ms"
+                    );
+                }
+                #[cfg(feature = "cpu-golden")]
+                if CAPTURE_MS.contains(&ms) {
+                    maybe_capture_frame(
+                        &mut renderer,
+                        &ui,
+                        &format!("{theme}-{component}-{ms:03}ms.png"),
+                    );
+                }
+                for (side, item) in [("old", old), ("new", new)] {
+                    let (bg_fallback, fg_fallback) = {
+                        let style = ui.tree.style(item).unwrap();
+                        (style.background, style.text_color)
+                    };
+                    let bg = sample_motion_premul(
+                        &mut ui,
+                        item,
+                        MotionProperty::Background,
+                        bg_fallback,
+                    );
+                    let fg =
+                        sample_motion_premul(&mut ui, item, MotionProperty::TextColor, fg_fallback);
+                    let ratio = wcag_contrast_premul(fg, bg, backdrop);
+                    tab_seg_samples += 1;
+                    tab_seg_min = tab_seg_min.min(ratio);
+                    if ratio < 4.5 {
+                        dips.push(format!("{theme}/{component}/{side}@{ms}ms={ratio:.2}"));
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(tab_seg_samples, 108);
+
+    // 2. ButtonSurfaceSkin variant switches (Solid <-> Outline / Secondary, DestructiveSolid <-> Destructive).
+    let mut button_samples = 0usize;
+    let mut button_min = f32::INFINITY;
+    let transitions = [
+        ("Solid_to_Outline", "Outline"),
+        ("Outline_to_Solid", "Solid"),
+        ("Solid_to_Secondary", "Secondary"),
+        ("Secondary_to_Solid", "Solid"),
+        ("Solid_to_DestructiveSolid", "DestructiveSolid"),
+        ("DestructiveSolid_to_Destructive", "Destructive"),
+        ("Destructive_to_DestructiveSolid", "DestructiveSolid"),
+    ];
+    for theme in THEMES {
+        let source = r#"@fret(1)
+import { AppTokens, THEME, Button } from "@fret_ui/app"
+extern mode: String
+export component Main() {
+    col(key: "root_surface", w: 100vw, h: 100vh, bg: $AppTokens.surface.base, pad: 18dp, color: $AppTokens.text.primary) @theme(apply: THEME) {
+        Button(
+            label: "Save changes",
+            variant: match mode {
+                "Outline" => .Outline,
+                "Secondary" => .Secondary,
+                "Destructive" => .Destructive,
+                "DestructiveSolid" => .DestructiveSolid,
+                _ => .Solid,
+            },
+        )
+    }
+}"#
+        .replace("THEME", theme);
+        let mut ui = mount_at(&source, &[("mode", "Solid".into())], (220.0, 84.0), |env| {
+            env.high_contrast = theme == "high_contrast";
+        });
+        advance(&mut ui, 200);
+        let root_surface = ui.tree.find_by_key(ui.root(), "root_surface").unwrap();
+        let backdrop = premultiply_rgba(ui.tree.style(root_surface).unwrap().background);
+        assert!(
+            backdrop[3] >= 0.999,
+            "{theme} Button backdrop not opaque: {backdrop:?}"
+        );
+        let btn = ui.tree.find_by_key(ui.root(), "button").unwrap();
+        let content = ui.tree.find_by_key(btn, "button_content").unwrap();
+        let label_leaf = *ui
+            .tree
+            .children(content)
+            .iter()
+            .find(|&&child| ui.tree.text_content(child).is_some())
+            .expect("button label text leaf");
+
+        for (step, next_mode) in transitions {
+            let path = ui.store.path("mode");
+            assert!(ui.store.set(path, next_mode.into()));
+            let mut elapsed = 0_u64;
+            for ms in SAMPLES_MS {
+                ui.pump(Duration::from_millis(ms - elapsed)).unwrap();
+                elapsed = ms;
+                #[cfg(feature = "cpu-golden")]
+                if CAPTURE_MS.contains(&ms)
+                    && matches!(step, "Solid_to_Outline" | "DestructiveSolid_to_Destructive")
+                {
+                    maybe_capture_frame(
+                        &mut renderer,
+                        &ui,
+                        &format!("{theme}-Button-{step}-{ms:03}ms.png"),
+                    );
+                }
+                let btn_bg = ui.tree.style(btn).unwrap().background;
+                let bg = sample_motion_premul(&mut ui, btn, MotionProperty::Background, btn_bg);
+                for (target_name, target) in [("surface", btn), ("label", label_leaf)] {
+                    let fg_fallback = ui.tree.style(target).unwrap().text_color;
+                    let fg = sample_motion_premul(
+                        &mut ui,
+                        target,
+                        MotionProperty::TextColor,
+                        fg_fallback,
+                    );
+                    let ratio = wcag_contrast_premul(fg, bg, backdrop);
+                    button_samples += 1;
+                    button_min = button_min.min(ratio);
+                    if ratio < 4.5 {
+                        dips.push(format!(
+                            "{theme}/Button/{step}/{target_name}@{ms}ms={ratio:.2}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. CalendarDaySkin selection switch (inline `when solid` flips `bg` + `text.on_selection`).
+    let mut calendar_samples = 0usize;
+    let mut calendar_min = f32::INFINITY;
+    for theme in THEMES {
+        let source = r#"@fret(1)
+import { AppTokens, THEME, Calendar } from "@fret_ui/app"
+extern picked: String
+export component Main() {
+    col(key: "root_surface", w: 100vw, h: 100vh, bg: $AppTokens.surface.base, pad: 12dp, color: $AppTokens.text.primary) @theme(apply: THEME) {
+        Calendar(view: {
+            month: "2026-05",
+            label: "May 2026",
+            weekdays: [{short: "M", full: "Monday"}, {short: "T", full: "Tuesday"}],
+            rows: [{
+                key: "w1",
+                cells: [
+                    {date: "2026-05-01", column: 0, day: "1", label: "May 1", is_selected: picked == "2026-05-01"},
+                    {date: "2026-05-02", column: 1, day: "2", label: "May 2", is_selected: picked == "2026-05-02"},
+                ],
+            }],
+        })
+    }
+}"#
+        .replace("THEME", theme);
+        let blueprint = crate::package_fixtures::fixture(&source);
+        let mut store = fret_data::DataStore::new();
+        let path = store.path("picked");
+        let _ = store.set(path, "2026-05-01".into());
+        let mut env = fret_data::SurfaceEnvironment::new(
+            fret_core::layout::ViewportMetrics::new([320.0, 200.0]),
+            96.0,
+            1.0,
+        );
+        env.high_contrast = theme == "high_contrast";
+        let mut ui = FretTester::mount_with_options(
+            blueprint,
+            "Main",
+            (320.0, 200.0),
+            &fret_tooling::standard_tags(),
+            store,
+            fret_data::patch::MountOptions {
+                environment: fret_data::patch::EnvironmentScope::Initial(env),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        ui.set_viewport(env.viewport);
+        frame(&mut ui);
+        advance(&mut ui, 200);
+        let day1 = one(&ui, Finder::Label("May 1"));
+        let day2 = one(&ui, Finder::Label("May 2"));
+        let root_surface = ui.tree.find_by_key(ui.root(), "root_surface").unwrap();
+        let mut backdrop = [0.0_f32; 4];
+        let mut ancestors = Vec::new();
+        let mut cur = ui.tree.parent(day1);
+        while let Some(a) = cur {
+            ancestors.push(a);
+            if a == root_surface {
+                break;
+            }
+            cur = ui.tree.parent(a);
+        }
+        for a in ancestors.into_iter().rev() {
+            backdrop = composite_premul(
+                premultiply_rgba(ui.tree.style(a).unwrap().background),
+                backdrop,
+            );
+        }
+        assert!(
+            backdrop[3] >= 0.999,
+            "{theme} Calendar backdrop not opaque: {backdrop:?}"
+        );
+        let path = ui.store.path("picked");
+        assert!(ui.store.set(path, "2026-05-02".into()));
+        let mut elapsed = 0_u64;
+        for ms in SAMPLES_MS {
+            ui.pump(Duration::from_millis(ms - elapsed)).unwrap();
+            elapsed = ms;
+            if ms == 0 {
+                assert!(
+                    !ui.tree.pseudo_state(day1).contains(PseudoState::SELECTED),
+                    "{theme} Calendar: old day still selected at 0ms"
+                );
+                assert!(
+                    ui.tree.pseudo_state(day2).contains(PseudoState::SELECTED),
+                    "{theme} Calendar: new day not selected at 0ms"
+                );
+            }
+            #[cfg(feature = "cpu-golden")]
+            if CAPTURE_MS.contains(&ms) {
+                maybe_capture_frame(
+                    &mut renderer,
+                    &ui,
+                    &format!("{theme}-Calendar-{ms:03}ms.png"),
+                );
+            }
+            for (side, item) in [("old", day1), ("new", day2)] {
+                let (bg_fallback, fg_fallback) = {
+                    let style = ui.tree.style(item).unwrap();
+                    (style.background, style.text_color)
+                };
+                let bg =
+                    sample_motion_premul(&mut ui, item, MotionProperty::Background, bg_fallback);
+                let fg =
+                    sample_motion_premul(&mut ui, item, MotionProperty::TextColor, fg_fallback);
+                let ratio = wcag_contrast_premul(fg, bg, backdrop);
+                calendar_samples += 1;
+                calendar_min = calendar_min.min(ratio);
+                if ratio < 4.5 {
+                    dips.push(format!("{theme}/Calendar/{side}@{ms}ms={ratio:.2}"));
+                }
+            }
+        }
+    }
+    assert_eq!(button_samples, 378);
+    assert_eq!(calendar_samples, 54);
+
+    if std::env::var_os("FRET_P31_CAPTURE_DIR").is_some() {
+        eprintln!(
+            "p31-b-contrast: tabs_segmented={tab_seg_samples} min={tab_seg_min:.2}, button={button_samples} min={button_min:.2}, calendar={calendar_samples} min={calendar_min:.2}"
+        );
+    }
+    assert!(
+        dips.is_empty(),
+        "mid-frame contrast below 4.5:1 ({} failure(s)): {dips:?}",
+        dips.len()
+    );
+}

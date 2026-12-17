@@ -31,7 +31,6 @@ skin TabSkin {
     font_weight: 500
     color: $AppTokens.text.primary
     cursor: .default
-    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
     when (.hover || .active) && !.selected && !.disabled {
         bg: $AppTokens.surface.hover
         border_color: $AppTokens.status.info

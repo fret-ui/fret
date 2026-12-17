@@ -122,7 +122,6 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
     bg: $AppTokens.surface.raised
     color: $AppTokens.text.primary
     border: { width: 1px, color: $AppTokens.border.default }
-    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
     when variant == .Solid {
         bg: $AppTokens.accent.primary
         color: $AppTokens.text.on_accent

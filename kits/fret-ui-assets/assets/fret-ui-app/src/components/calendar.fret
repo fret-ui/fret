@@ -48,7 +48,6 @@ skin CalendarDaySkin {
     align_y: .center
     radius: $AppTokens.radius.xs
     color: $AppTokens.text.primary
-    @transition(prop: .bg, duration: 80ms, curve: .ease_out)
     when .hover && !.selected && !.disabled { bg: $AppTokens.surface.hover }
     when .pressed && !.disabled {
         bg: $AppTokens.surface.pressed

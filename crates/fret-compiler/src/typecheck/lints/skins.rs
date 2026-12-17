@@ -43,11 +43,36 @@ impl Value {
 }
 
 #[derive(Clone, Default)]
-pub(super) struct Bindings(BTreeMap<String, Option<Value>>);
+pub(super) struct Bindings {
+    values: BTreeMap<String, Option<Value>>,
+    /// Unknown parameter/`let` bindings forwarded from an outer `(scope_id, name, negated)`.
+    aliases: BTreeMap<String, (usize, String, bool)>,
+    scope_id: usize,
+}
 
 impl Bindings {
+    pub(super) fn scope_id(&self) -> usize {
+        self.scope_id
+    }
+
+    pub(super) fn resolve_alias(&self, ident: &str) -> (usize, String, bool) {
+        self.aliases
+            .get(ident)
+            .cloned()
+            .unwrap_or_else(|| (self.scope_id, ident.to_owned(), false))
+    }
+
+    pub(super) fn literal_text(&self, ident: &str) -> Option<String> {
+        match self.values.get(ident)?.as_ref()? {
+            Value::Bool(true) => Some("true".to_owned()),
+            Value::Bool(false) => Some("false".to_owned()),
+            Value::Case(case) => Some(format!(".{case}")),
+            Value::Null => Some("null".to_owned()),
+        }
+    }
+
     pub(super) fn guard(&self, expr: Expr, pseudo: &impl Fn(u16) -> Option<bool>) -> Option<bool> {
-        if self.0.is_empty()
+        if self.values.is_empty()
             && let Some(value) = super::super::evaluate_when(expr.clone(), pseudo)
         {
             return Some(value);
@@ -110,7 +135,7 @@ impl Bindings {
             }
             Expr::Name(value) => {
                 let name = name(value.name()?);
-                if let Some(value) = self.0.get(&name) {
+                if let Some(value) = self.values.get(&name) {
                     return value.clone();
                 }
                 let (_, case) = name.rsplit_once("::")?;
@@ -168,10 +193,42 @@ impl Bindings {
     }
 
     fn set(&mut self, key: String, expr: Option<Expr>, outer: &Self) {
-        self.0.insert(
-            key,
-            expr.and_then(|value| outer.value(value, &|_| None, true)),
-        );
+        let resolved = expr
+            .as_ref()
+            .and_then(|value| outer.value(value.clone(), &|_| None, true));
+        self.aliases.remove(&key);
+        if resolved.is_none()
+            && let Some(expr) = expr
+            && let Some(alias) = outer.extract_alias(expr, false, 0)
+        {
+            self.aliases.insert(key.clone(), alias);
+        }
+        self.values.insert(key, resolved);
+    }
+
+    fn extract_alias(
+        &self,
+        expr: Expr,
+        negated: bool,
+        depth: usize,
+    ) -> Option<(usize, String, bool)> {
+        if depth >= 8 {
+            return None;
+        }
+        match ungroup(expr)? {
+            Expr::Prefix(prefix) if prefix.operator()?.kind() == K::Bang => {
+                self.extract_alias(prefix.operand()?, !negated, depth + 1)
+            }
+            Expr::Name(ident) => {
+                let text = name(ident.name()?);
+                if text.contains("::") {
+                    return None;
+                }
+                let (scope, target, inner_neg) = self.resolve_alias(&text);
+                Some((scope, target, negated ^ inner_neg))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -187,8 +244,20 @@ pub(super) struct Item<'a> {
 type Choice<'a> = Option<Vec<Item<'a>>>;
 
 pub(super) fn variants(source: Source<'_>, expression: Expr) -> Vec<Vec<Item<'_>>> {
-    let mut resolver = Resolver { remaining: 4096 };
-    match resolver.choices(source, expression, 0) {
+    let mut next_scope = 1;
+    variants_with_scope(source, expression, &mut next_scope)
+}
+
+pub(super) fn variants_with_scope<'a>(
+    source: Source<'a>,
+    expression: Expr,
+    next_scope: &mut usize,
+) -> Vec<Vec<Item<'a>>> {
+    let mut resolver = Resolver {
+        remaining: 4096,
+        next_scope: *next_scope,
+    };
+    let result = match resolver.choices(source, expression, 0) {
         Some(choices) => choices.into_iter().map(Option::unwrap_or_default).collect(),
         None => vec![vec![Item {
             source,
@@ -196,23 +265,33 @@ pub(super) fn variants(source: Source<'_>, expression: Expr) -> Vec<Vec<Item<'_>
             bindings: Rc::default(),
             public: false,
         }]],
-    }
+    };
+    *next_scope = resolver.next_scope;
+    result
 }
 
 pub(super) fn declaration<'a>(source: Source<'a>, skin: &ast::Skin) -> Vec<Item<'a>> {
     // Exported skins can be invoked with any valid parameter values.
-    let bindings = Bindings(
-        skin.parameters()
+    let bindings = Bindings {
+        values: skin
+            .parameters()
             .filter_map(|param| Some((name(param.name()?), None)))
             .collect(),
-    );
+        aliases: BTreeMap::new(),
+        scope_id: 1,
+    };
     let mut items = Vec::new();
-    let _ = Resolver { remaining: 4096 }.body(source, skin, bindings, true, 0, &mut items);
+    let _ = Resolver {
+        remaining: 4096,
+        next_scope: 2,
+    }
+    .body(source, skin, bindings, true, 0, &mut items);
     items
 }
 
 struct Resolver {
     remaining: usize,
+    next_scope: usize,
 }
 
 impl Resolver {
@@ -338,7 +417,13 @@ impl Resolver {
             .parameters()
             .filter_map(|param| Some((name(param.name()?), param.default_value())))
             .collect::<Vec<_>>();
-        let mut bindings = Bindings::default();
+        let scope_id = self.next_scope;
+        self.next_scope = self.next_scope.saturating_add(1);
+        let mut bindings = Bindings {
+            values: BTreeMap::new(),
+            aliases: BTreeMap::new(),
+            scope_id,
+        };
         for (parameter, default) in &params {
             bindings.set(parameter.clone(), default.clone(), &Bindings::default());
         }

@@ -343,6 +343,7 @@ fn app_inventory_exports_and_format_are_canonical() {
         "state_border_width_shift",
         "unbounded_popup_content_width",
         "string_semantic_prop",
+        "desynced_bg_color_transition",
     ] {
         assert_eq!(lints[rule].as_str(), Some("deny"), "{rule}");
     }
