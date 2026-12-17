@@ -13,6 +13,8 @@ export enum ButtonSize { Xs, Sm, Md, Lg, Xl, Icon }
 
 export enum ButtonRole { Auto, Button, Link, MenuItem, Tab }
 
+export enum AriaCurrent { Page, Step, Location, Date, Time }
+
 const click_cue: AssetRef<Cue> = "cues/click.wav"
 
 export(package) skin AppTextSkin {
@@ -259,7 +261,12 @@ fn button_ink(variant: ButtonVariant, disabled: Bool) -> Color {
     }
 }
 
-component ButtonContent(label: String, loading: Bool, size: ButtonSize, ink: Color) {
+skin ButtonInkSkin(variant: ButtonVariant = .Solid) {
+    color: button_ink(variant, false)
+    when .disabled { color: button_ink(variant, true) }
+}
+
+component ButtonContent(label: String, loading: Bool, size: ButtonSize, variant: ButtonVariant) {
     row(
         key: "button_content",
         anchor: .center,
@@ -267,15 +274,20 @@ component ButtonContent(label: String, loading: Bool, size: ButtonSize, ink: Col
         align_y: .center,
         opacity: loading ? 0.0 : 1.0,
         aria_hidden: loading,
-        color: ink,
+        skin: ButtonInkSkin(variant: variant),
     ) {
         slot prefix {
             if size == .Icon {
-                text(label, key: "caption", color: ink, selectable: false)
+                text(
+                    label,
+                    key: "caption",
+                    skin: ButtonInkSkin(variant: variant),
+                    selectable: false,
+                )
             }
         }
         if size != .Icon {
-            text(label, key: "caption", color: ink, selectable: false)
+            text(label, key: "caption", skin: ButtonInkSkin(variant: variant), selectable: false)
                 as export part caption: Skin<Paint, Typography>
         }
         slot suffix
@@ -332,12 +344,7 @@ export(package) component PressButton(
     ) as export part trigger: Skin<Paint, Typography> {
         when joined { radius: 0dp }
         on press => emit self::activate()
-        ButtonContent(
-            label: label,
-            loading: loading,
-            size: size,
-            ink: button_ink(variant, disabled),
-        ) {
+        ButtonContent(label: label, loading: loading, size: size, variant: variant) {
             export part caption = caption
             fill prefix(relay: true) {
                 slot prefix
@@ -361,16 +368,22 @@ export component HoldButton(
     selected: Bool = false,
     role: ButtonRole = .Auto,
     test_id: String? = null,
+    cancel_threshold: Number? = null,
+    decay_rate: Number? = null,
+    hold_key: String? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::HoldButton {
     event activate()
     consume attached_buttons as joined
-    stack(
+    stack &trigger(
         key: "hold_button",
         skin: [ButtonSkin(variant: variant), ButtonSizeSkin(size: size)],
         a11y_label: label,
         ...root,
         hold_ms: hold_ms,
+        cancel_threshold: (cancel_threshold ?? 12.0) * 1px,
+        decay_rate: decay_rate ?? 0.0,
+        hold_key: hold_key,
         disabled: disabled,
         loading: loading,
         aria_invalid: aria_invalid,
@@ -389,19 +402,48 @@ export component HoldButton(
     ) as export part trigger: Skin<Paint, Typography> {
         when joined { radius: 0dp }
         on press => emit self::activate()
-        ButtonContent(
-            label: label,
-            loading: loading,
-            size: size,
-            ink: button_ink(variant, disabled),
-        ) {
-            export part caption = caption
-            fill prefix(relay: true) {
-                slot prefix
+        frame &hold_fill(
+            key: "hold_fill",
+            w: 100%,
+            h: 2dp,
+            anchor: .bottom,
+            radius: $AppTokens.radius.pill,
+            bg: match variant {
+                .Solid => $AppTokens.text.on_accent,
+                .DestructiveSolid => $AppTokens.status.danger_on_solid,
+                .Destructive => $AppTokens.status.danger,
+                _ => $AppTokens.accent.selection,
+            },
+            transform: { scale_x: 0.0, pivot: (0.0, 0.5) },
+            a11y: .decorative,
+            hit: .none,
+        ) as export part hold_fill: Skin<Paint, Motion> {
+            when .rtl { transform: { pivot: (1.0, 0.5) } }
+        }
+        stack(w: .fit, h: .fit, anchor: .center) @visual_from(&trigger, .checked) {
+            when .checked { opacity: 0.0 }
+            ButtonContent(label: label, loading: loading, size: size, variant: variant) {
+                export part caption = caption
+                fill prefix(relay: true) {
+                    slot prefix
+                }
+                fill suffix(relay: true) {
+                    slot suffix
+                }
             }
-            fill suffix(relay: true) {
-                slot suffix
-            }
+        }
+        text(
+            "Confirm again",
+            key: "hold_ready",
+            anchor: .center,
+            display: .none,
+            truncate: true,
+            text_align: .center,
+            selectable: false,
+            a11y: .decorative,
+            hit: .none,
+        ) @visual_from(&trigger, .checked) as export part hold_ready: Skin<Paint, Typography> {
+            when .checked { display: .auto }
         }
     }
 }
@@ -419,9 +461,25 @@ export component Button(
     role: ButtonRole = .Auto,
     test_id: String? = null,
     hold_ms: Int? = null,
+    cancel_threshold: Number? = null,
+    decay_rate: Number? = null,
+    hold_key: String? = null,
+    a11y_label: String? = null,
+    aria_label: String? = null,
+    a11y_description: String? = null,
+    aria_description: String? = null,
+    a11y_keyshortcuts: String? = null,
+    aria_keyshortcuts: String? = null,
+    aria_expanded: Bool? = null,
+    aria_pressed: Bool? = null,
+    aria_current: AriaCurrent? = null,
+    aria_roledescription: String? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event activate()
+    let resolved_label = a11y_label ?? aria_label ?? label
+    let resolved_description = a11y_description ?? aria_description
+    let resolved_shortcuts = a11y_keyshortcuts ?? aria_keyshortcuts
     frame(w: .fit, ...root) as export part surface: Skin<Layout, Paint, Typography> {
         if hold_ms == null {
             PressButton(
@@ -435,6 +493,20 @@ export component Button(
                 selected: selected,
                 role: role,
                 test_id: test_id,
+                a11y_label: resolved_label,
+                a11y_description: resolved_description,
+                a11y_keyshortcuts: resolved_shortcuts,
+                aria_expanded: aria_expanded,
+                aria_pressed: aria_pressed,
+                aria_current: match aria_current {
+                    .Page => .page,
+                    .Step => .step,
+                    .Location => .location,
+                    .Date => .date,
+                    .Time => .time,
+                    null => null,
+                },
+                aria_roledescription: aria_roledescription,
             ) as export part trigger = trigger: Skin<Paint, Typography> {
                 on activate => emit self::activate()
                 export part caption = caption
@@ -458,9 +530,28 @@ export component Button(
                 selected: selected,
                 role: role,
                 test_id: test_id,
+                cancel_threshold: cancel_threshold,
+                decay_rate: decay_rate,
+                hold_key: hold_key,
+                a11y_label: resolved_label,
+                a11y_description: resolved_description,
+                a11y_keyshortcuts: resolved_shortcuts,
+                aria_expanded: aria_expanded,
+                aria_pressed: aria_pressed,
+                aria_current: match aria_current {
+                    .Page => .page,
+                    .Step => .step,
+                    .Location => .location,
+                    .Date => .date,
+                    .Time => .time,
+                    null => null,
+                },
+                aria_roledescription: aria_roledescription,
             ) as export part trigger = trigger: Skin<Paint, Typography> {
                 on activate => emit self::activate()
                 export part caption = caption
+                export part hold_fill = hold_fill
+                export part hold_ready = hold_ready
                 fill prefix(relay: true) {
                     slot prefix
                 }

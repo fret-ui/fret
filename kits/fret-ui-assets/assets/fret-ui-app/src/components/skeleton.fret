@@ -23,7 +23,7 @@ export component Skeleton(
             @animation(
                 frames: skeleton_pulse,
                 duration: 900ms,
-                iterations: 2,
+                iterations: .infinite,
                 direction: .alternate,
                 track: "skeleton.pulse",
                 curve: .ease_in_out,

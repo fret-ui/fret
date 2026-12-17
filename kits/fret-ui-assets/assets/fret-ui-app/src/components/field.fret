@@ -7,6 +7,12 @@ import { Icons } from "@fret_ui/icons"
 
 import { AppTextSkin, FocusOutlineSkin } from "./button.fret"
 
+export enum InputMode { Text, Numeric, Decimal, Search, Email, Url, None }
+
+export enum ImePurpose { Normal, Password, Number, Decimal, Email, Url, Phone, Search }
+
+export enum EnterKeyHint { Enter, Done, Go, Next, Search, Send }
+
 export(package) skin EditorInk {
     color: $AppTokens.text.primary
     text_style: $AppTokens.font.body
@@ -207,8 +213,14 @@ export component Input(
     autofocus: Bool = false,
     numeric: Bool = false,
     inout value: String = "",
+    max_length: Int? = null,
+    select_all_on_focus: Bool = false,
+    input_mode: InputMode? = null,
+    ime_purpose: ImePurpose = .Normal,
+    enter_key_hint: EnterKeyHint? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
+    event submit()
     Field(
         label: label,
         description: description,
@@ -241,10 +253,45 @@ export component Input(
                     disabled: disabled,
                     read_only: read_only,
                     autofocus: autofocus,
+                    select_all_on_focus: select_all_on_focus,
+                    ime_purpose: match ime_purpose {
+                        .Normal => .normal,
+                        .Password => .password,
+                        .Number => .number,
+                        .Decimal => .decimal,
+                        .Email => .email,
+                        .Url => .url,
+                        .Phone => .phone,
+                        .Search => .search,
+                    },
                     a11y_label: label,
                     aria_invalid: invalid,
                     font_numeric: numeric ? .tabular : .proportional,
-                ) as export part input: Skin<Paint, Typography>
+                ) as export part input: Skin<Paint, Typography> {
+                    on submit => emit self::submit()
+                    when max_length != null { max_length: max_length ?? 0 }
+                    when input_mode != null {
+                        input_mode: match input_mode {
+                            .Numeric => .numeric,
+                            .Decimal => .decimal,
+                            .Search => .search,
+                            .Email => .email,
+                            .Url => .url,
+                            .None => .none,
+                            _ => .text,
+                        }
+                    }
+                    when enter_key_hint != null {
+                        enter_key_hint: match enter_key_hint {
+                            .Done => .done,
+                            .Go => .go,
+                            .Next => .next,
+                            .Search => .search,
+                            .Send => .send,
+                            _ => .enter,
+                        }
+                    }
+                }
                 slot suffix
             }
         }
@@ -263,8 +310,13 @@ component NumberEditor(
     invalid: Bool,
     disabled: Bool,
     read_only: Bool,
+    integer: Bool = false,
+    wheel_adjust: Bool = false,
+    wheel_focus_required: Bool = false,
+    autofocus: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::DragNumber {
+    event change(Number?)
     row &number(
         key: "number_frame",
         w: 100%,
@@ -281,9 +333,12 @@ component NumberEditor(
         unit: unit,
         precision: precision,
         allow_empty: allow_empty,
+        integer: integer,
+        wheel_adjust: wheel_adjust,
+        wheel_focus_required: wheel_focus_required,
         read_only: read_only,
         disabled: disabled,
-    ) @visual_from(&editor, .focused, .readonly) {
+    ) as export part frame: Skin<Paint> @visual_from(&editor, .focused, .readonly) {
         slot prefix
         row &decrease(
             key: "number_decrease",
@@ -302,6 +357,7 @@ component NumberEditor(
             skin: SingleLineEditorInk,
             font_numeric: .tabular,
             direction: .ltr,
+            autofocus: autofocus,
             a11y_label: label,
             selectable: false,
             hit: .opaque,
@@ -354,8 +410,13 @@ export component NumberField(
     unit: String? = null,
     precision: Int? = null,
     allow_empty: Bool = false,
+    integer: Bool = false,
+    wheel_adjust: Bool = false,
+    wheel_focus_required: Bool = false,
+    autofocus: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
+    event change(Number?)
     Field &number_field(
         required: required,
         required_message: required_message,
@@ -375,10 +436,16 @@ export component NumberField(
                 unit: unit,
                 precision: precision,
                 allow_empty: allow_empty,
+                integer: integer,
+                wheel_adjust: wheel_adjust,
+                wheel_focus_required: wheel_focus_required,
+                autofocus: autofocus,
                 label: label,
                 invalid: invalid,
                 disabled: disabled,
             ) @visual_from(&number_field, .invalid) {
+                on change(next) => emit self::change(next)
+                export part frame = frame
                 export part input = input
                 export part decrease = decrease
                 export part increase = increase

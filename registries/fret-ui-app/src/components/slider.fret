@@ -33,7 +33,7 @@ skin SliderThumbSkin(invalid: Bool = false) {
 }
 
 export component Slider<T>(
-    inout! value: T,
+    inout value: T,
     min: Number = 0.0,
     max: Number = 100.0,
     step: Number = 1.0,
@@ -45,18 +45,21 @@ export component Slider<T>(
     upper_label: String = "Maximum",
     collision: String = "none",
     min_steps_between_values: Int = 0,
+    large_step: Number? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Slider {
+    event change(T)
     let vertical = orientation == .Vertical
     col(
         w: 100%,
         gap: $AppTokens.space.xs,
         skin: AppTextSkin,
         ...root,
-        value <=> value,
+        value <=>? value,
         min: min,
         max: max,
         step: step,
+        large_step: large_step,
         orientation: orientation == .Vertical ? "vertical" : "horizontal",
         collision: collision,
         min_steps_between_values: min_steps_between_values,
@@ -127,7 +130,7 @@ export component Slider<T>(
 }
 
 export component RangeSlider(
-    inout! value: List<Number>,
+    inout value: List<Number>,
     min: Number = 0.0,
     max: Number = 100.0,
     step: Number = 1.0,
@@ -138,13 +141,16 @@ export component RangeSlider(
     collision: String = "none",
     min_steps_between_values: Int = 0,
     label: String = "Range",
+    large_step: Number? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
+    event change(List<Number>)
     Slider::<List<Number>>(
-        value <=> value,
+        value <=>? value,
         min: min,
         max: max,
         step: step,
+        large_step: large_step,
         orientation: orientation,
         aria_invalid: aria_invalid,
         range: true,
@@ -155,6 +161,7 @@ export component RangeSlider(
         label: label,
         ...root,
     ) {
+        on change(next) => emit self::change(next)
         export part track = track
         export part thumb = thumb
         export part fill = fill

@@ -1141,3 +1141,641 @@ export component Scene() {
         ui.pump(Duration::ZERO).unwrap();
     }
 }
+
+#[test]
+fn p32_button_a11y_forwarding_and_hold_parts() {
+    use fret_core::{ActiveInputDevice, Direction, semantics::AriaCurrent};
+
+    let mut ui = mount(
+        "app",
+        "light",
+        r#"import "@fret_ui/app/core"
+        action fired() = "test.fired""#,
+        r#"
+        Button(
+            label: "Menu",
+            a11y_label: "Open menu",
+            a11y_keyshortcuts: "Control+M",
+            aria_expanded: true,
+            aria_current: .Page,
+        ) {
+            on activate => emit fired()
+        }
+        Button(
+            label: "Purge",
+            hold_ms: 100,
+            a11y_label: "Hold to purge",
+            aria_keyshortcuts: "Shift+Delete",
+            aria_expanded: false,
+            aria_current: .Step,
+            cancel_threshold: 8,
+            decay_rate: 1.5,
+            hold_key: "e",
+        ) as part hold_surface = surface {
+            on activate => emit fired()
+        }
+        "#,
+        DataStore::new(),
+    );
+    ui.pump(Duration::ZERO).unwrap();
+    assert!(
+        ui.mounted().unwrap().part(part(&ui, "hold_surface")) == Some("hold_surface")
+            || part(&ui, "hold_surface") != ui.root()
+    );
+
+    let menu_btn = only(
+        &ui,
+        Finder::Role(SemanticsRole::Button).and(Finder::Label("Open menu")),
+    );
+    let menu_sem = ui.tree.semantic_node(menu_btn).unwrap();
+    let menu_props = menu_sem.properties.as_deref().unwrap();
+    assert!(menu_sem.flags.contains(SemanticsFlags::EXPANDED));
+    assert_eq!(menu_props.current, Some(AriaCurrent::Page));
+    assert_eq!(menu_props.keyshortcuts.as_deref(), Some("Control+M"));
+
+    let hold_btn = only(
+        &ui,
+        Finder::Role(SemanticsRole::Button).and(Finder::Label("Hold to purge")),
+    );
+    let hold_sem = ui.tree.semantic_node(hold_btn).unwrap();
+    let hold_props = hold_sem.properties.as_deref().unwrap();
+    assert!(hold_sem.flags.contains(SemanticsFlags::COLLAPSED));
+    assert_eq!(hold_props.current, Some(AriaCurrent::Step));
+    assert_eq!(hold_props.keyshortcuts.as_deref(), Some("Shift+Delete"));
+
+    let fill = ui.tree.find_by_key(hold_btn, "hold_fill").unwrap();
+    let ready = ui.tree.find_by_key(hold_btn, "hold_ready").unwrap();
+    assert_eq!(ui.tree.transform(fill).unwrap_or_default().scale[0], 0.0);
+    assert!(!ui.tree.eligibility(ready).is_painted());
+
+    assert!(ui.tree.set_focus_in(ui.root(), hold_btn));
+    let confirm = InputEvent::Confirm {
+        device: ActiveInputDevice::Gamepad,
+        seat: fret_core::SeatId::PRIMARY,
+    };
+    ui.dispatch(confirm);
+    for _ in 0..4 {
+        ui.pump(Duration::from_millis(50)).unwrap();
+    }
+    assert!(
+        ui.tree
+            .pseudo_state(hold_btn)
+            .contains(PseudoState::CHECKED),
+        "HoldButton trigger must set CHECKED when ready"
+    );
+    assert_eq!(
+        ui.tree.semantic_node(hold_btn).unwrap().label.as_deref(),
+        Some("Confirm again. Hold to purge")
+    );
+    assert!(ui.tree.eligibility(ready).is_painted());
+    assert_eq!(ui.tree.transform(fill).unwrap().scale[0], 1.0);
+
+    // Verify RTL pivot on HoldButton fill.
+    let rtl_ui = crate::craft_harness::SceneBuilder::new(
+        r#"@fret(1)
+import { HoldButton } from "@fret_ui/app/core"
+action fired() = "test.fired"
+export component Scene() {
+    col(w: 240dp, h: 80dp, pad: 12dp) {
+        HoldButton(label: "Confirm", hold_ms: 100) { on activate => emit fired() }
+    }
+}"#,
+        [240, 80],
+    )
+    .direction(Direction::Rtl)
+    .mount();
+    let rtl_fill = keyed(&rtl_ui, "hold_fill");
+    assert_eq!(rtl_ui.tree.transform(rtl_fill).unwrap().origin[0], 1.0);
+}
+
+#[test]
+fn p32_pin_input_invalid_required_and_numeric_ime() {
+    use fret_core::text::{ImePurpose, InputMode};
+
+    let mut store = DataStore::new();
+    let secret = store.path("secret_pin");
+    assert!(store.set_privacy(secret, PathPrivacy::Secret));
+    assert!(store.set(secret, "".into()));
+    let mut ui = mount(
+        "app",
+        "light",
+        r#"import "@fret_ui/app/core"
+        extern secret_pin: Secret<String>
+        action submitted() = "form.submitted""#,
+        r#"
+        Form(show_submit: true) {
+            on submit => emit submitted()
+            grid(w: 100%, cols: [1fr, 1fr], gap: 8px) {
+                PinInput(label: "OTP", length: 4, pattern: .Numeric, required: true, required_message: "OTP required")
+                PinInput(label: "Alpha", length: 4, pattern: .Alphanumeric)
+                SecretPinInput(value <=> secret_pin, label: "Vault", length: 4, pattern: .Numeric, required: true)
+                SecretPinInput(value <=> secret_pin, label: "VaultErr", length: 4, error: "Invalid vault code")
+            }
+        }
+        "#,
+        store,
+    );
+    ui.pump(Duration::ZERO).unwrap();
+    let otp = only(
+        &ui,
+        Finder::Label("OTP").and(Finder::Role(SemanticsRole::TextInput)),
+    );
+    let alpha = only(
+        &ui,
+        Finder::Label("Alpha").and(Finder::Role(SemanticsRole::TextInput)),
+    );
+    let vault = Finder::Role(SemanticsRole::TextInput)
+        .find(&ui.snapshot())
+        .into_iter()
+        .find(|&node| {
+            ui.tree
+                .semantic_flags(node)
+                .contains(SemanticsFlags::SECRET)
+        })
+        .expect("secret pin input");
+    let edit_cfg = |id| ui.tree.text_edit(id).unwrap().config().unwrap();
+    assert_eq!(edit_cfg(otp).ime_purpose, ImePurpose::Number);
+    assert_eq!(edit_cfg(otp).input_mode, Some(InputMode::Numeric));
+    assert_eq!(edit_cfg(alpha).ime_purpose, ImePurpose::Normal);
+    assert_eq!(edit_cfg(alpha).input_mode, Some(InputMode::Text));
+    assert_eq!(edit_cfg(vault).input_mode, Some(InputMode::Numeric));
+
+    let submit = only(
+        &ui,
+        Finder::Label("Submit").and(Finder::Role(SemanticsRole::Button)),
+    );
+    ui.click(&Finder::Id(submit), true).unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    assert!(ui.take_output().actions.is_empty());
+    let danger = registry_palette("app", "light")("$status.danger");
+    assert!(
+        ui.tree
+            .semantic_flags(otp)
+            .contains(SemanticsFlags::INVALID),
+        "required PinInput editor must be invalid after empty submit"
+    );
+    let otp_stack = ui.tree.parent(otp).unwrap();
+    let otp_slots: Vec<_> = parts(&ui, "slot")
+        .filter(|&node| {
+            std::iter::successors(Some(node), |&id| ui.tree.parent(id)).any(|id| id == otp_stack)
+        })
+        .collect();
+    assert_eq!(otp_slots.len(), 4);
+    for slot in otp_slots {
+        assert_eq!(
+            ui.tree.style(slot).unwrap().border_color,
+            danger,
+            "PinSlot must reflect controller .invalid"
+        );
+    }
+    assert!(
+        ui.tree.node_ids().any(|id| {
+            ui.tree
+                .text_content(id)
+                .is_some_and(|t| t.as_str() == "OTP required")
+        }),
+        "required_message must surface on empty required PinInput submit"
+    );
+    // SecretPinInput stays firewall-opaque to emptiness (`!private` in form validation),
+    // while `required` forwards to its inner Field and `error` still styles its slots.
+    let vault_err = Finder::Role(SemanticsRole::TextInput)
+        .find(&ui.snapshot())
+        .into_iter()
+        .find(|&node| {
+            node != vault
+                && ui
+                    .tree
+                    .semantic_flags(node)
+                    .contains(SemanticsFlags::SECRET)
+        })
+        .expect("second secret pin input");
+    let vault_err_stack = ui.tree.parent(vault_err).unwrap();
+    let vault_err_slots: Vec<_> = parts(&ui, "slot")
+        .filter(|&node| {
+            std::iter::successors(Some(node), |&id| ui.tree.parent(id))
+                .any(|id| id == vault_err_stack)
+        })
+        .collect();
+    assert_eq!(vault_err_slots.len(), 4);
+    for slot in vault_err_slots {
+        assert_eq!(ui.tree.style(slot).unwrap().border_color, danger);
+    }
+}
+
+#[test]
+fn p32_search_input_standalone_and_field_invalid() {
+    let mut ui = mount(
+        "app",
+        "light",
+        r#"import "@fret_ui/app/core"
+        action submitted() = "form.submitted""#,
+        r#"
+        SearchInput(label: "Standalone", aria_invalid: true)
+        Form(show_submit: true) {
+            on submit => emit submitted()
+            Field(label: "Wrapped", required: true) {
+                SearchInput(label: "Wrapped search") as part input = input
+            }
+        }
+        "#,
+        DataStore::new(),
+    );
+    ui.pump(Duration::ZERO).unwrap();
+    let danger = registry_palette("app", "light")("$status.danger");
+    let standalone = only(
+        &ui,
+        Finder::Label("Standalone").and(Finder::Role(SemanticsRole::SearchBox)),
+    );
+    let standalone_frame = ui.tree.parent(standalone).unwrap();
+    assert!(
+        ui.tree
+            .semantic_flags(standalone)
+            .contains(SemanticsFlags::INVALID)
+    );
+    assert_eq!(
+        ui.tree.style(standalone_frame).unwrap().border_color,
+        danger
+    );
+
+    let wrapped = only(
+        &ui,
+        Finder::Label("Wrapped search").and(Finder::Role(SemanticsRole::SearchBox)),
+    );
+    let wrapped_frame = ui.tree.parent(wrapped).unwrap();
+    let submit = only(
+        &ui,
+        Finder::Label("Submit").and(Finder::Role(SemanticsRole::Button)),
+    );
+    ui.click(&Finder::Id(submit), true).unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    assert!(
+        ui.tree.pseudo_state(wrapped).contains(PseudoState::INVALID),
+        "Field-wrapped SearchInput must preserve controller .invalid"
+    );
+    assert_eq!(ui.tree.style(wrapped_frame).unwrap().border_color, danger);
+}
+
+#[test]
+fn p32_toggle_icon_size_and_checked_pressed_contrast() {
+    for theme in ["light", "dark", "high-contrast"] {
+        let mut ui = mount(
+            "app",
+            theme,
+            r#"import "@fret_ui/app/core""#,
+            r#"
+            Toggle(label: "Mute", size: .Icon) {
+                fill prefix { frame(w: 14px, h: 14px) }
+            }
+            Toggle(label: "Fallback", size: .Icon)
+            Toggle(label: "Pinned", checked: true)
+            "#,
+            DataStore::new(),
+        );
+        ui.pump(Duration::ZERO).unwrap();
+        let has_text = |root: NodeId| {
+            let mut stack = vec![root];
+            while let Some(node) = stack.pop() {
+                if matches!(ui.tree.kind(node), Some(NodeKind::Text(_))) {
+                    return true;
+                }
+                stack.extend_from_slice(ui.tree.children(node));
+            }
+            false
+        };
+        let icon_only = only(
+            &ui,
+            Finder::Label("Mute").and(Finder::Role(SemanticsRole::Button)),
+        );
+        assert!(!has_text(icon_only));
+        let fallback = only(
+            &ui,
+            Finder::Label("Fallback").and(Finder::Role(SemanticsRole::Button)),
+        );
+        assert!(has_text(fallback));
+
+        let pinned = only(
+            &ui,
+            Finder::Label("Pinned").and(Finder::Role(SemanticsRole::Button)),
+        );
+        let caption = ui.tree.children(pinned)[0];
+        let min_ratio = if theme == "high-contrast" { 7.0 } else { 4.5 };
+        let rest_bg = ui.tree.style(pinned).unwrap().background;
+        ui.hover(&Finder::Id(pinned), true).unwrap();
+        ui.pump(Duration::from_millis(120)).unwrap();
+        let hover_bg = ui.tree.style(pinned).unwrap().background;
+        let hover_fg = ui.tree.node_foreground(caption);
+        assert_ne!(hover_bg, rest_bg, "{theme}");
+        assert!(
+            contrast_over(hover_fg, hover_bg) >= min_ratio,
+            "{theme} checked+hover {:.2}:1",
+            contrast_over(hover_fg, hover_bg)
+        );
+        let pt = center(&ui, pinned);
+        ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, pt));
+        ui.pump(Duration::ZERO).unwrap();
+        let press_bg = ui.tree.style(pinned).unwrap().background;
+        let press_fg = ui.tree.node_foreground(caption);
+        assert_ne!(press_bg, hover_bg, "{theme}");
+        assert!(
+            contrast_over(press_fg, press_bg) >= min_ratio,
+            "{theme} checked+pressed {:.2}:1",
+            contrast_over(press_fg, press_bg)
+        );
+        ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, pt));
+    }
+}
+
+#[test]
+fn p32_value_controls_emit_change_on_readonly_bindings() {
+    let mut store = DataStore::new();
+    for (k, v) in [
+        ("cb", UiValue::Bool(false)),
+        ("sw", UiValue::Bool(false)),
+        ("sl", UiValue::F64(10.0)),
+        (
+            "rs",
+            UiValue::from(vec![UiValue::F64(20.0), UiValue::F64(80.0)]),
+        ),
+        ("rt", UiValue::F64(2.0)),
+        ("nf", UiValue::F64(5.0)),
+        ("pin", UiValue::from("")),
+    ] {
+        let p = store.path(k);
+        assert!(store.set(p, v));
+    }
+    let mut ui = mount(
+        "app",
+        "light",
+        r#"import "@fret_ui/app/core"
+        extern readonly cb: Bool?
+        extern readonly sw: Bool
+        extern readonly sl: Number
+        extern readonly rs: List<Number>
+        extern readonly rt: Number
+        extern readonly nf: Number?
+        extern readonly pin: String
+        action on_cb(Bool?) = "cb"
+        action on_sw(Bool) = "sw"
+        action on_sl(Number) = "sl"
+        action on_rs(List<Number>) = "rs"
+        action on_rt(Number) = "rt"
+        action on_nf(Number?) = "nf"
+        action on_pin(String) = "pin""#,
+        r#"
+        Checkbox(label: "Agree", checked: cb) { on change(v) => emit on_cb(v) }
+        Switch(label: "Sync", checked: sw) { on change(v) => emit on_sw(v) }
+        Slider(label: "Gain", value: sl, min: 0, max: 100, step: 5, large_step: 20) { on change(v) => emit on_sl(v) }
+        RangeSlider(label: "Band", value: rs, min: 0, max: 100, step: 5, large_step: 25) { on change(v) => emit on_rs(v) }
+        Rating(a11y_label: "Score", value: rt) { on change(v) => emit on_rt(v) }
+        NumberField(label: "Qty", value: nf, min: 0, max: 10, step: 1) { on change(v) => emit on_nf(v) }
+        PinInput(label: "Code", value: pin, length: 4) { on change(v) => emit on_pin(v) }
+        "#,
+        store,
+    );
+    ui.pump(Duration::ZERO).unwrap();
+    let take_trigger = |ui: &mut FretTester, expected_name: &str| {
+        let actions = ui.take_output().actions;
+        actions
+            .into_iter()
+            .find_map(|a| match a {
+                UiAction::Trigger {
+                    action, payload, ..
+                } if ui.store.action_interner().resolve(action) == Some(expected_name) => payload,
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expected trigger `{expected_name}`"))
+    };
+
+    ui.click(
+        &Finder::Label("Agree").and(Finder::Role(SemanticsRole::CheckBox)),
+        true,
+    )
+    .unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(take_trigger(&mut ui, "cb"), UiValue::Bool(true));
+
+    ui.click(
+        &Finder::Label("Sync").and(Finder::Role(SemanticsRole::Switch)),
+        true,
+    )
+    .unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(take_trigger(&mut ui, "sw"), UiValue::Bool(true));
+
+    let gain = only(
+        &ui,
+        Finder::Label("Gain").and(Finder::Role(SemanticsRole::Slider)),
+    );
+    assert!(ui.tree.set_focus_in(ui.root(), gain));
+    key(&mut ui, KeyCode::PageUp);
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(take_trigger(&mut ui, "sl"), UiValue::F64(30.0));
+
+    let band_low = only(
+        &ui,
+        Finder::Label("Minimum").and(Finder::Role(SemanticsRole::Slider)),
+    );
+    assert!(ui.tree.set_focus_in(ui.root(), band_low));
+    key(&mut ui, KeyCode::PageUp);
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(
+        take_trigger(&mut ui, "rs"),
+        UiValue::from(vec![UiValue::F64(45.0), UiValue::F64(80.0)])
+    );
+
+    let score = only(
+        &ui,
+        Finder::Label("Score").and(Finder::Role(SemanticsRole::Slider)),
+    );
+    assert!(ui.tree.set_focus_in(ui.root(), score));
+    key(&mut ui, KeyCode::Arrow(fret_core::NavDirection::Right));
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(take_trigger(&mut ui, "rt"), UiValue::F64(3.0));
+
+    let inc = part(&ui, "increase");
+    ui.click(&Finder::Id(inc), true).unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(take_trigger(&mut ui, "nf"), UiValue::F64(6.0));
+
+    let code = only(
+        &ui,
+        Finder::Label("Code").and(Finder::Role(SemanticsRole::TextInput)),
+    );
+    assert!(ui.tree.set_focus_in(ui.root(), code));
+    assert!(ui.dispatch(InputEvent::TextCommit("7".into())).consumed);
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(take_trigger(&mut ui, "pin"), UiValue::from("7"));
+}
+
+#[test]
+fn p32_input_textarea_password_number_switch_rating_skeleton_props() {
+    use fret_core::text::{EnterKeyHint, ImePurpose, InputMode};
+
+    let mut store = DataStore::new();
+    let pw = store.path("pw");
+    assert!(store.set_privacy(pw, PathPrivacy::Secret));
+    assert!(store.set(pw, "abc".into()));
+    let mut ui = crate::craft_harness::SceneBuilder::new(
+        r#"@fret(1)
+import "@fret_ui/app/core"
+extern pw: Secret<String>
+action input_sub() = "input.sub"
+action area_sub() = "area.sub"
+action form_sub() = "form.sub"
+export component Scene() {
+    state note: String = ""
+    state title: String = "hello"
+    state sw: Bool = false
+    state qty: Number? = 3
+    col(w: 600dp, h: 900dp, pad: 12dp, gap: 6dp, bg: $AppTokens.surface.base) @theme(apply: light) {
+        Input(
+            label: "Email",
+            value <=> title,
+            max_length: 4,
+            select_all_on_focus: true,
+            input_mode: .Email,
+            ime_purpose: .Email,
+            enter_key_hint: .Send,
+        ) {
+            on submit => emit input_sub()
+        }
+        Form(show_submit: true) {
+            on submit => emit form_sub()
+            Input(label: "Plain")
+        }
+        TextArea(label: "Bio", value <=> note, required: true, max_length: 5, height: 64) {
+            on submit => emit area_sub()
+        }
+        PasswordInput(label: "Key", value <=> pw, read_only: true, max_length: 6, required: true)
+        NumberField(label: "Count", value <=> qty, integer: true, wheel_adjust: true, wheel_focus_required: true, autofocus: true) as part num_frame = frame
+        Switch(label: "NoEnter", checked <=> sw, enter_activates: false)
+        Rating(a11y_label: "Stars", aria_invalid: true) as part rating_root = root
+        Skeleton(key: "skel", w: 120dp, h: 20dp)
+    }
+}"#,
+        [640, 920],
+    )
+    .store(store)
+    .mount();
+    ui.pump(Duration::ZERO).unwrap();
+
+    let email = only(
+        &ui,
+        Finder::Label("Email").and(Finder::Role(SemanticsRole::TextInput)),
+    );
+    let cfg = ui.tree.text_edit(email).unwrap().config().unwrap();
+    assert_eq!(cfg.max_length, Some(4));
+    assert!(cfg.select_all_on_focus);
+    assert_eq!(cfg.input_mode, Some(InputMode::Email));
+    assert_eq!(cfg.ime_purpose, ImePurpose::Email);
+    assert_eq!(cfg.enter_key_hint, Some(EnterKeyHint::Send));
+    assert!(ui.tree.set_focus_in(ui.root(), email));
+    key(&mut ui, KeyCode::Enter);
+    ui.pump(Duration::ZERO).unwrap();
+    assert!(ui.take_output().actions.iter().any(|a| matches!(a, UiAction::Trigger { action, .. } if ui.store.action_interner().resolve(*action) == Some("input.sub"))));
+
+    // Unsubscribed Input inside Form still submits Form on Enter.
+    let plain = only(
+        &ui,
+        Finder::Label("Plain").and(Finder::Role(SemanticsRole::TextInput)),
+    );
+    assert!(ui.tree.set_focus_in(ui.root(), plain));
+    key(&mut ui, KeyCode::Enter);
+    ui.pump(Duration::ZERO).unwrap();
+    assert!(ui.take_output().actions.iter().any(|a| matches!(a, UiAction::Trigger { action, .. } if ui.store.action_interner().resolve(*action) == Some("form.sub"))));
+
+    // PasswordInput read_only + .readonly on frame + max_length.
+    let pw_input = keyed(&ui, "password_input");
+    assert!(
+        ui.tree
+            .semantic_flags(pw_input)
+            .contains(SemanticsFlags::SECRET)
+    );
+    let pw_frame = keyed(&ui, "password_frame");
+    assert!(
+        ui.tree
+            .pseudo_state(pw_input)
+            .contains(PseudoState::READ_ONLY)
+    );
+    assert_ne!(
+        ui.tree.style(pw_frame).unwrap().background,
+        registry_palette("app", "light")("$surface.input"),
+        "password_frame must mirror .readonly background from its editor via @visual_from"
+    );
+    assert_eq!(
+        ui.tree
+            .text_edit(pw_input)
+            .unwrap()
+            .config()
+            .unwrap()
+            .max_length,
+        Some(6)
+    );
+
+    // TextArea max_length + forward_focus on frame padding click + submit.
+    let bio = only(
+        &ui,
+        Finder::Label("Bio").and(Finder::Role(SemanticsRole::MultilineTextInput)),
+    );
+    assert_eq!(
+        ui.tree.text_edit(bio).unwrap().config().unwrap().max_length,
+        Some(5)
+    );
+    let bio_frame = keyed(&ui, "text_area_frame");
+    let bio_bounds = ui.tree.visual_bounds(bio_frame).unwrap();
+    // Click inside the left padding strip (avoiding the rounded top-left corner).
+    let frame_edge = [bio_bounds.x + 4.0, bio_bounds.y + bio_bounds.height * 0.5];
+    ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, frame_edge));
+    ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, frame_edge));
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(ui.tree.focused(), Some(bio));
+
+    // NumberField part frame exists.
+    assert_eq!(part(&ui, "num_frame"), keyed(&ui, "number_frame"));
+
+    // Switch enter_activates: false.
+    let sw = only(
+        &ui,
+        Finder::Label("NoEnter").and(Finder::Role(SemanticsRole::Switch)),
+    );
+    assert!(ui.tree.set_focus_in(ui.root(), sw));
+    key(&mut ui, KeyCode::Enter);
+    ui.pump(Duration::ZERO).unwrap();
+    assert!(!ui.tree.pseudo_state(sw).contains(PseudoState::CHECKED));
+
+    // Rating invalid outline and exported root part.
+    let rating_root = part(&ui, "rating_root");
+    assert_eq!(
+        rating_root,
+        only(
+            &ui,
+            Finder::Label("Stars").and(Finder::Role(SemanticsRole::Slider))
+        )
+    );
+    assert_eq!(ring_width(&ui, rating_root), 1.0);
+    assert_eq!(
+        ui.tree
+            .style(rating_root)
+            .unwrap()
+            .decoration
+            .unwrap()
+            .ring_color,
+        registry_palette("app", "light")("$status.danger")
+    );
+
+    // Skeleton pauses under reduced motion (SceneBuilder default) and loops infinitely otherwise.
+    let skel = keyed(&ui, "skel");
+    assert!(!ui.tree.animation_running(skel));
+    let mut anim_ui = mount(
+        "app",
+        "light",
+        r#"import "@fret_ui/app/core""#,
+        r#"Skeleton(key: "skel_anim", w: 120dp, h: 20dp)"#,
+        DataStore::new(),
+    );
+    anim_ui.pump(Duration::ZERO).unwrap();
+    let skel_anim = keyed(&anim_ui, "skel_anim");
+    assert!(anim_ui.tree.animation_running(skel_anim));
+    anim_ui.pump(Duration::from_secs(5)).unwrap();
+    assert!(anim_ui.tree.animation_running(skel_anim));
+}

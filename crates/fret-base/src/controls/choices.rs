@@ -1005,9 +1005,7 @@ impl Choices {
                 ..Default::default()
             };
             self.project_state(&mut projection, check);
-            if self.kind == ControlKind::HoldButton
-                && let Some(fill) = control.part(HOLD_FILL)
-            {
+            if self.kind == ControlKind::HoldButton {
                 let ready = projection.state == Some("ready");
                 projection.pseudo.set(P::CHECKED, ready);
                 if ready
@@ -1021,7 +1019,9 @@ impl Choices {
                     projection.semantics.label =
                         Some(smol_str::format_smolstr!("{}. {label}", prompt.as_str()));
                 }
-                BaseRuntime::project_hold_fill(tree, fill, self.hold_sample().0 as f32);
+                if let Some(fill) = control.part(HOLD_FILL) {
+                    BaseRuntime::project_hold_fill(tree, fill, self.hold_sample().0 as f32);
+                }
             }
             projection.semantics.actions = activatable(
                 !self.loading
@@ -2651,5 +2651,79 @@ impl BaseRuntime {
         tree.node_mut(fill)
             .and_then(|mut node| node.set_transform(transform))
             .is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BaseRuntime;
+    use fret_core::{
+        ActiveInputDevice, InputEvent, PseudoState, SeatId, UiTree,
+        layout::{LayoutPass, ViewportMetrics},
+    };
+    use fret_data::{DataStore, parse_blueprint};
+    use std::time::Duration;
+
+    #[test]
+    fn hold_button_projects_ready_state_and_label_without_hold_fill() {
+        let source = r#"@fret(1)
+action seal() = "seal"
+export component Main() {
+    hold_button(hold_ms: 100) {
+        on press => emit seal()
+        stack &trigger(key: "trigger", w: 120px, h: 36px, a11y_label: "Seal") as export part trigger {
+            text("Confirm again", key: "ready", a11y: .decorative) as export part hold_ready
+        }
+    }
+}"#;
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let mut base = BaseRuntime::default();
+        let mut mount = base
+            .mount(
+                &mut tree,
+                &mut store,
+                parse_blueprint(source).unwrap(),
+                "Main",
+                Default::default(),
+            )
+            .unwrap();
+        let root = mount.root();
+        tree.layout(LayoutPass::new(ViewportMetrics::new([300.0, 120.0])));
+        let trigger = mount.named_node("trigger").unwrap();
+        assert!(tree.set_focus_in(root, trigger));
+        assert!(
+            !tree.pseudo_state(trigger).contains(PseudoState::CHECKED),
+            "resting hold button must not be checked"
+        );
+        let confirm = InputEvent::Confirm {
+            device: ActiveInputDevice::Gamepad,
+            seat: SeatId::PRIMARY,
+        };
+        assert!(
+            base.dispatch(
+                &mut tree,
+                &mut store,
+                root,
+                confirm.clone(),
+                Default::default()
+            )
+            .consumed
+        );
+        for frame in 1..=4 {
+            base.advance(&mut tree, &mut store, frame, Duration::from_millis(50));
+        }
+        base.flush(&mut tree, &mut store, &mut mount).unwrap();
+        assert_eq!(tree.state_attr(trigger, "data-state"), Some("ready"));
+        assert!(
+            tree.pseudo_state(trigger).contains(PseudoState::CHECKED),
+            "ready hold button must set CHECKED even without hold_fill part"
+        );
+        assert_eq!(
+            tree.semantic_node(trigger)
+                .and_then(|node| node.label)
+                .as_deref(),
+            Some("Confirm again. Seal")
+        );
     }
 }
