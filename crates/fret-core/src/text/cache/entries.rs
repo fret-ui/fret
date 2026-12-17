@@ -221,7 +221,7 @@ impl Entries<CachedTextLayout> {
     pub(super) fn finish_at_budget(&mut self, key: LayoutKey, budget: usize) -> &CachedTextLayout {
         self.budget = budget;
         let bytes = Self::charged(self.items[&key].value.estimated_bytes());
-        if bytes > self.budget {
+        if bytes > self.budget || self.items[&key].value.presentation.revealed {
             let layout = self.remove(key).unwrap_or_default();
             self.make_room(0);
             return self.transient.insert(layout);

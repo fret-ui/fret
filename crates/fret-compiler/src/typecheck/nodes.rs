@@ -674,7 +674,7 @@ impl Controller {
             | (Typewriter, "paused" | "reduced_motion")
             | (SlotTransfer, "enabled" | "preview_rejected" | "drop_rejected")
             | (InputCapture, "allow_modifiers")
-            | (TextEdit, "multiline" | "secret") => Exact(TY_BOOL_ID),
+            | (TextEdit, "multiline" | "secret" | "reveal") => Exact(TY_BOOL_ID),
             (Slider | DragNumber | Meter, "min" | "max" | "minimum" | "maximum")
             | (Slider | DragNumber | ScrollBar | ScrollArea | SplitPane, "step")
             | (Rating | DragNumber | Meter | ScrollBar | SplitPane, "value" | "default_value")

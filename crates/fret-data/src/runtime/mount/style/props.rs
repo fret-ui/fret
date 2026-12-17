@@ -145,6 +145,7 @@ impl PropKey {
             "primary_enter_submit" => Self::Editor(EditorProp::PrimaryEnterSubmit),
             "clear_on_escape" => Self::Editor(EditorProp::ClearOnEscape),
             "max_length" => Self::Editor(EditorProp::MaxLength),
+            "reveal" => Self::Editor(EditorProp::Reveal),
             "caret_blink_ms" => Self::Editor(EditorProp::CaretBlinkMs),
             "ime_purpose" => Self::Editor(EditorProp::ImePurpose),
             "input_mode" => Self::Editor(EditorProp::InputMode),
@@ -210,6 +211,7 @@ pub(in crate::runtime::mount) enum EditorProp {
     PrimaryEnterSubmit,
     ClearOnEscape,
     MaxLength,
+    Reveal,
     CaretBlinkMs,
     ImePurpose,
     InputMode,
@@ -253,6 +255,7 @@ pub(super) fn project_editor_config(
             config.submit_on_primary_enter = value.as_bool().unwrap_or_default()
         }
         EditorProp::ClearOnEscape => config.clear_on_escape = value.as_bool().unwrap_or_default(),
+        EditorProp::Reveal => config.reveal_masked = value.as_bool().unwrap_or_default(),
         EditorProp::MaxLength => {
             config.max_length = value.as_i64().and_then(|n| usize::try_from(n).ok())
         }
