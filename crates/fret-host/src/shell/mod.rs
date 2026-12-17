@@ -1707,6 +1707,7 @@ records! {
         text: TextLayoutCache,
         dock: Option<Box<DockContainer>>, drag: MouseDrag, driver: HostSessionDriver,
         gamepads: Option<(SurfaceId, Box<crate::gamepad::NativeGamepadBackend>)>,
+        platform_services: Option<Box<crate::services::PlatformServices>>,
         pointer_lock: window::PointerLock,
         monitor_work_areas: docking::native_dock::MonitorWorkAreas,
         modal_lock_window_id: Option<HostWindowId>,
@@ -1748,6 +1749,18 @@ impl std::fmt::Debug for HostSession {
 type Surfaces = HashMap<SurfaceId, (Box<HostedSurface>, KeepLifecycle)>;
 
 impl HostSession {
+    /// Attaches application-supplied platform providers to this session.
+    #[must_use]
+    pub fn with_platform_services(mut self, services: crate::services::PlatformServices) -> Self {
+        self.platform_services = Some(Box::new(services));
+        self
+    }
+
+    /// Access attached services from an embedding event loop.
+    pub fn platform_services(&mut self) -> Option<&mut crate::services::PlatformServices> {
+        self.platform_services.as_deref_mut()
+    }
+
     /// Polls the supplied backend in the native event loop. Input follows the chosen
     /// surface between windows and pauses while it is inactive or its window loses focus.
     /// Use [crate::gamepad::NativeGamepadBackend::with_source] for engine-owned devices.
@@ -1955,6 +1968,7 @@ impl HostSession {
                 windows: HashMap::new(), native: HashMap::new(), dock: None, modal_lock_window_id: None, modal_shortcut_lock: None, modal_focus_owner: None,
                 monitor_work_areas: Default::default(),
                 drag: MouseDrag::default(), driver: HostSessionDriver::default(), gamepads: None,
+                platform_services: None,
                 pointer_lock: Default::default(),
                 documents: Vec::new(), tab_owners: HashMap::new(), next_close: 0, deferred_pane_close: HashMap::new(),
                 clipboard: ClipboardService::default(),

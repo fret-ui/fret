@@ -3,6 +3,105 @@ use fret_core::UiValue;
 use fret_inspector::DocumentId;
 
 #[test]
+fn native_menu_commands_route_to_the_scene_and_retire_document_dialogs() -> Result<()> {
+    use fret_host::services::{
+        FileDialogKind, FileDialogOutcome, MenuActivation, QueuedFileDialogProvider,
+        RecordingMenuProvider,
+    };
+
+    let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+    let menus = RecordingMenuProvider::default();
+    let dialogs = QueuedFileDialogProvider::default();
+    let services = &mut editor.app.workspace.studio.services;
+    services.menu().set_provider(menus.clone());
+    services.file_dialog().set_provider(dialogs.clone());
+    editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+    let select = |ui: &HostedSurface, name: &str| {
+        let bars = menus.bars();
+        let (revision, bar) = bars.last().unwrap();
+        let command = ui.store.action_interner().lookup(name).unwrap();
+        menus.activate(MenuActivation::new(bar.id(), command, *revision));
+    };
+    let snap = editor.app.workspace.snap(&scene);
+    select(&scene, "editor.toggle_snap");
+    editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+    assert_ne!(editor.app.workspace.snap(&scene), snap);
+
+    select(&scene, "editor.open_document");
+    editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+    let (open, request) = dialogs.opened().remove(0);
+    assert_eq!(request.kind(), FileDialogKind::OpenSingle);
+    assert_eq!(request.filters()[0].extensions(), &["fret", "json"]);
+    select(&scene, "editor.save_document_as");
+    editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+    let (save, request) = dialogs.opened().pop().unwrap();
+    assert_eq!(request.kind(), FileDialogKind::Save);
+    assert_eq!(dialogs.cancelled(), [open]);
+
+    editor.app.workspace.activate(&mut scene, DocumentId(2))?;
+    assert_eq!(dialogs.cancelled(), [open, save]);
+    let services = &mut editor.app.workspace.studio.services;
+    assert_eq!(services.file_dialog().pending_count(), 0);
+    dialogs.complete(save, FileDialogOutcome::Error("late reply".into()));
+    editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+    assert_ne!(get_str(&scene.store, "editor.status"), Some("late reply"));
+    Ok(())
+}
+
+#[test]
+fn system_eyedropper_commits_tint_and_retires_when_the_popup_closes() -> Result<()> {
+    use fret_host::services::{EyedropperOutcome, MockEyedropperProvider};
+    use fret_render::Color;
+
+    let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
+    let provider = MockEyedropperProvider::default();
+    let services = &mut editor.app.workspace.studio.services;
+    services.eyedropper().set_provider(provider.clone());
+    let begin = |editor: &mut HeadlessEditor, ui: &mut HostedSurface| -> Result<()> {
+        let trigger = super::super::color_trigger(ui)?;
+        click(editor, SCENE, ui, trigger)?;
+        editor.frame(SCENE, ui, SIZE, Duration::from_millis(200))?;
+        let button = labelled(ui, "Eyedropper")?;
+        click(editor, SCENE, ui, button)?;
+        Ok(())
+    };
+    let before = editor.app.workspace.document.targets.objects[0].tint;
+    let undo = editor.app.workspace.document.history.undo_len();
+    begin(&mut editor, &mut scene)?;
+    let color = Color { r: 0.25, g: 0.75, b: 0.5, a: 0.0 };
+    let expected = Color { a: before.a, ..color };
+    assert_eq!(provider.started().len(), 1);
+    provider.complete(provider.started()[0], EyedropperOutcome::Sampled(color));
+    editor.frame(SCENE, &mut scene, SIZE, Duration::from_millis(200))?;
+    let document = &editor.app.workspace.document;
+    assert_eq!(document.targets.objects[0].tint, expected);
+    assert_eq!(document.history.undo_len(), undo + 1);
+    let rows = scene.store.find_path("editor.inspector_rows").unwrap();
+    let tint = scene
+        .store
+        .get(rows)
+        .and_then(UiValue::as_list)
+        .unwrap()
+        .iter()
+        .filter_map(UiValue::as_object)
+        .find(|row| row.get("path").and_then(UiValue::as_str) == Some(model::TINT))
+        .and_then(|row| row.get("color_value"))
+        .and_then(UiValue::as_color);
+    assert_eq!(tint, Some(expected));
+
+    begin(&mut editor, &mut scene)?;
+    assert_eq!(provider.started().len(), 2);
+    let pending = provider.started()[1];
+    let panel = find(&scene, "color-picker-panel")?;
+    assert!(scene.tree.close_layer(panel));
+    provider.complete(pending, EyedropperOutcome::Sampled(before));
+    editor.frame(SCENE, &mut scene, SIZE, Duration::ZERO)?;
+    assert_eq!(provider.cancelled(), [pending]);
+    assert_eq!(editor.app.workspace.document.targets.objects[0].tint, expected);
+    Ok(())
+}
+
+#[test]
 fn t04_single_leaf_is_one_projection_and_one_validation_with_live_draft() -> Result<()> {
     let (mut editor, mut scene, _, _) = HeadlessEditor::new()?;
     let tree = &editor.app.workspace.hierarchy;
