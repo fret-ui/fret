@@ -91,6 +91,51 @@ impl Change {
 }
 
 #[test]
+fn file_negotiation_uses_the_presented_pane_or_receiving_windows_own_surface() {
+    let mapping = SurfaceCoordinates::new([800, 600], 1.0, 1.0).mapping();
+    let mut host = session(HostConfig::default());
+    present(&mut host, mapping);
+    for (surface, accept) in [(LEFT, ".png"), (RIGHT, ".txt"), (TAB, ".png")] {
+        let (ui, _) = host.surfaces.get_mut(&surface).unwrap();
+        let channel = ui.tree.intern_state_attr_channel("file-policy");
+        ui.tree
+            .set_state_attr(ui.root, channel, "data-accept", Some(accept));
+        ui.layout(mapping.render_surface(), &mut host.text).unwrap();
+    }
+    let accepts = |dock: Option<&DockContainer>, active, cursor, paths: &[PathBuf]| {
+        let hit = FileDropHit::at(dock, active, mapping, cursor);
+        hit.and_then(|hit| hit.receiver(&host.surfaces))
+            .is_some_and(|(ui, point)| ui.tree.accepts_external_files(ui.root, point, paths, &[]))
+    };
+    let dock = host.dock.as_deref();
+    let [left, right] = [LEFT, RIGHT].map(|surface| {
+        PhysicalPosition::from(
+            mapping
+                .physical_point(pane_point(&host, surface))
+                .map(f64::from),
+        )
+    });
+    let paths = [PathBuf::from("image.png")];
+    assert!(accepts(dock, None, right, &[]));
+    assert_eq!(
+        [left, right, left].map(|cursor| accepts(dock, None, cursor, &paths)),
+        [true, false, true]
+    );
+    let local = PhysicalPosition::new(20.0, 20.0);
+    assert_eq!(
+        [Some(TAB), Some(RIGHT), None, Some(TAB)]
+            .map(|active| accepts(None, active, local, &paths)),
+        [true, false, false, true]
+    );
+    assert!(!accepts(
+        None,
+        Some(TAB),
+        PhysicalPosition::new(-1.0, 20.0),
+        &paths
+    ));
+}
+
+#[test]
 fn a_delayed_file_result_cannot_retarget_after_dock_layout_changes() {
     let mapping = SurfaceCoordinates::new([800, 600], 1.0, 1.0).mapping();
     for change in Change::ALL {

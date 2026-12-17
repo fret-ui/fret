@@ -313,6 +313,142 @@ fn layout_file_drop_surface(ui: &mut HostedSurface, metrics: SurfaceCoordinates)
     dispatch(ui, &mut TextLayoutCache::new(), metrics, event);
 }
 
+#[derive(Debug)]
+struct UriList(PathBuf);
+
+impl winit::data_transfer::TypedData for UriList {
+    fn type_(&self) -> &dyn winit::data_transfer::TransferType {
+        static URI_LIST: winit::data_transfer::TypeHint = winit::data_transfer::TypeHint::UriList;
+        &URI_LIST
+    }
+
+    fn try_read(&self) -> Option<Box<dyn std::io::BufRead>> {
+        None
+    }
+
+    fn try_as_uris(&self) -> std::io::Result<Vec<String>> {
+        Ok(vec![url::Url::from_file_path(&self.0).unwrap().to_string()])
+    }
+
+    fn try_as_string(&self) -> std::io::Result<String> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn compositor_local_drag_renegotiates_on_motion_and_late_uris_then_retires() {
+    use crate::session::driver::native_shutdown::NoWindows;
+    use winit::{event::WindowEvent, event_loop::DndAction};
+
+    let metrics = SurfaceCoordinates::new([180, 120], 2.0, 1.0);
+    let (mut ui, zone) = file_drop_surface();
+    layout_file_drop_surface(&mut ui, metrics);
+    let channel = ui.tree.intern_state_attr_channel("files");
+    ui.tree
+        .set_state_attr(zone, channel, "data-accept", Some(".png"));
+    let id = DataTransferId::from_raw(42);
+    let inside = PhysicalPosition::new(30.0, 30.0);
+    let outside = PhysicalPosition::new(120.0, 30.0);
+    let motion = |position| WindowEvent::DragPosition {
+        id,
+        position,
+        proposed_action: None,
+    };
+    let receive = |serial, name: &str| WindowEvent::DataTransferReceived {
+        id,
+        serial,
+        value: std::sync::Arc::new(UriList(std::env::current_dir().unwrap().join(name))),
+    };
+    let route = |files: &mut FileDrag, event: WindowEvent| {
+        let offer = files.negotiation(&event);
+        super::winit_file_drag(&NoWindows, files, event, true);
+        offer.map(|offer| {
+            let target = files
+                .drop_position(offer)
+                .map(|cursor| (&ui, metrics.logical(cursor.into())));
+            files.actions(offer, target).first().copied()
+        })
+    };
+    let copy = Some(Some(DndAction::Copy));
+    let reject = Some(None);
+    let mut files = FileDrag::default();
+    let serial = AsyncRequestSerial::get();
+    assert_eq!(
+        files.negotiation(&WindowEvent::DragEntered {
+            id,
+            position: Some(inside)
+        }),
+        Some(id)
+    );
+    files.begin(id, serial, Some(inside));
+    assert_eq!(route(&mut files, motion(inside)), copy);
+    assert_eq!(route(&mut files, receive(serial, "notes.txt")), reject);
+    assert_eq!(route(&mut files, motion(inside)), reject);
+    let next = AsyncRequestSerial::get();
+    files.begin(id, next, None);
+    assert_eq!(route(&mut files, receive(serial, "old.png")), None);
+    assert_eq!(route(&mut files, motion(outside)), reject);
+    assert_eq!(route(&mut files, receive(next, "image.png")), reject);
+    assert_eq!(route(&mut files, motion(inside)), copy);
+    assert_eq!(route(&mut files, motion(outside)), reject);
+    assert_eq!(route(&mut files, motion(inside)), copy);
+    assert!(files.drain_hover(Some([15.0, 15.0])).is_some());
+    assert_eq!(route(&mut files, WindowEvent::DragLeft { id }), None);
+    assert!(matches!(files.drain_hover(None), Some(FileHover::Leave)));
+    assert_eq!(route(&mut files, receive(next, "late.png")), None);
+    assert_eq!(route(&mut files, motion(inside)), None);
+    assert!(files.cursor().is_none());
+    assert!(!files.pending());
+}
+
+#[test]
+fn a_late_leave_or_uri_from_another_window_cannot_retarget_the_drag() {
+    use winit::event_loop::DndAction;
+
+    let id = DataTransferId::from_raw(51);
+    let cursor = PhysicalPosition::new(30.0, 30.0);
+    let window = |scale, accept: &str| {
+        let metrics = SurfaceCoordinates::new([180, 120], scale, 1.0);
+        let (mut ui, zone) = file_drop_surface();
+        layout_file_drop_surface(&mut ui, metrics);
+        let channel = ui.tree.intern_state_attr_channel("files");
+        ui.tree
+            .set_state_attr(zone, channel, "data-accept", Some(accept));
+        (ui, metrics.logical(cursor.into()))
+    };
+    let (first, point) = window(1.0, ".png");
+    let (second, other_point) = window(2.0, ".txt");
+    let mut outgoing = FileDrag::default();
+    let mut incoming = FileDrag::default();
+    let old = AsyncRequestSerial::get();
+    let new = AsyncRequestSerial::get();
+    let paths = || Ok(vec![PathBuf::from("image.png")]);
+    outgoing.begin(id, old, Some(cursor));
+    outgoing.received(id, old, paths);
+    assert_eq!(
+        outgoing.actions(id, Some((&first, point))),
+        &[DndAction::Copy]
+    );
+    assert!(matches!(
+        outgoing.drain_hover(Some(point)),
+        Some(FileHover::Move { .. })
+    ));
+
+    outgoing.leave();
+    incoming.begin(id, new, Some(cursor));
+    let target = Some((&second, other_point));
+    assert_eq!(incoming.actions(id, target), &[DndAction::Copy]);
+    outgoing.leave_offer(id);
+    incoming.received(id, old, || panic!("a foreign serial was decoded"));
+    assert!(matches!(outgoing.drain_hover(None), Some(FileHover::Leave)));
+    assert!(!outgoing.pending());
+    incoming.received(id, new, paths);
+    assert!(incoming.actions(id, target).is_empty());
+    assert_eq!(incoming.cursor(), Some(cursor));
+    incoming.leave_offer(id);
+    assert!(!incoming.pending());
+}
+
 #[cfg(unix)]
 #[test]
 fn file_action_round_trips_non_unicode_unix_paths() {
