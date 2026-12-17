@@ -31,8 +31,9 @@ pub use layers::{
 };
 pub use motion::{
     Animation, AnimationDirection, AnimationFill, AnimationIterations, AnimationMarker, Curve,
-    CurveTrack, FlipState, KeyframeError, KeyframeTrack, MarkerEvent, MaterialParam,
-    MotionProperty, MotionSample, SpringState, TransitionSpec,
+    CurveTrack, DragSpring, DragSpring2D, DragSpringConfig, FlipState, KeyframeError,
+    KeyframeTrack, MarkerEvent, MaterialParam, MotionProperty, MotionSample, SpringState,
+    TransitionSpec, rubber_band,
 };
 pub use placement::{
     BehindPolicy, CollisionPolicy, FallbackStrategy, FitPlan, FitStatus, FloatingEngine,
@@ -55,6 +56,115 @@ pub use selection::{
 pub(crate) use focus::FocusState;
 pub(crate) use motion::MotionState;
 pub use tooltip::Tooltip;
+
+/// Host-configurable overscroll resistance and rebound parameters.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrollBounceConfig {
+    /// Enables visual overscroll and rebound motion.
+    pub enabled: bool,
+    /// Fraction of boundary residual delta retained as overscroll.
+    pub resistance: f32,
+    /// Maximum overscroll in logical pixels.
+    pub max_overscroll_ratio: f32,
+    /// Rebound oscillator frequency in cycles per second.
+    pub rebound_response: f32,
+    /// Rebound damping ratio.
+    pub rebound_damping: f32,
+}
+
+impl Default for ScrollBounceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            resistance: 0.28,
+            max_overscroll_ratio: 36.0,
+            rebound_response: 19.0,
+            rebound_damping: 1.0,
+        }
+    }
+}
+
+impl ScrollBounceConfig {
+    /// Returns a disabled configuration that clamps scroll motion to its range.
+    pub fn disabled() -> Self {
+        Self {
+            enabled: false,
+            ..Self::default()
+        }
+    }
+
+    /// Replaces invalid values and clamps each parameter to its safe domain.
+    pub fn sanitized(self) -> Self {
+        let defaults = Self::default();
+        Self {
+            enabled: self.enabled,
+            resistance: if self.resistance.is_nan() {
+                defaults.resistance
+            } else {
+                self.resistance.clamp(0.0, 1.0)
+            },
+            max_overscroll_ratio: if self.max_overscroll_ratio.is_nan() {
+                defaults.max_overscroll_ratio
+            } else {
+                self.max_overscroll_ratio.max(0.0).min(f32::MAX)
+            },
+            rebound_response: if self.rebound_response.is_nan() {
+                defaults.rebound_response
+            } else {
+                self.rebound_response.max(0.0001).min(f32::MAX)
+            },
+            rebound_damping: if self.rebound_damping.is_nan() {
+                defaults.rebound_damping
+            } else {
+                self.rebound_damping.max(0.0001).min(f32::MAX)
+            },
+        }
+    }
+
+    /// Tightens overscroll resistance and its maximum by a nonnegative factor.
+    pub fn tighten(self, factor: f32) -> Self {
+        let factor = if factor.is_nan() {
+            0.0
+        } else {
+            factor.clamp(0.0, 1.0)
+        };
+        let mut config = self.sanitized();
+        config.resistance *= factor;
+        config.max_overscroll_ratio *= factor;
+        config
+    }
+
+    /// Sets whether overscroll is enabled.
+    pub const fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// Sets the overscroll resistance.
+    pub const fn with_resistance(mut self, resistance: f32) -> Self {
+        self.resistance = resistance;
+        self
+    }
+
+    /// Sets the maximum overscroll cap.
+    pub const fn with_max_overscroll_ratio(mut self, value: f32) -> Self {
+        self.max_overscroll_ratio = value;
+        self
+    }
+
+    /// Sets the rebound frequency.
+    pub const fn with_rebound_response(mut self, response: f32) -> Self {
+        self.rebound_response = response;
+        self
+    }
+
+    /// Sets the rebound damping ratio.
+    pub const fn with_rebound_damping(mut self, damping: f32) -> Self {
+        self.rebound_damping = damping;
+        self
+    }
+}
 
 use fret_render::Rect;
 use smol_str::SmolStr;

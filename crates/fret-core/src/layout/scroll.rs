@@ -5,6 +5,7 @@ use rustc_hash::FxHashMap;
 use slotmap::SparseSecondaryMap;
 
 use super::OverscrollBehavior;
+pub use crate::behaviors::ScrollBounceConfig;
 use crate::{
     EventKind, FrameDiagnosticRecord, GestureId, InputDeviceId, InputEvent, InputResponse,
     InputRoutingVerdict, Modifiers, NodeId, OccupantId, PhysicalSequenceId, PointerId,
@@ -174,12 +175,15 @@ struct Rebound {
     start: f32,
     velocity: f32,
     elapsed: f32,
+    response: f32,
+    damping: f32,
 }
 
 impl Rebound {
     fn displacement(self) -> f32 {
-        crate::behaviors::SpringState::critical_offset(
-            f64::from(SPRING),
+        crate::behaviors::SpringState::critical_offset_with_damping(
+            f64::from(self.response),
+            f64::from(self.damping),
             f64::from(self.start),
             f64::from(self.velocity),
             f64::from(self.elapsed),
@@ -198,7 +202,7 @@ impl Rebound {
         let displacement = self.displacement();
         if self.elapsed >= 1.0
             || !displacement.is_finite()
-            || self.elapsed > SPRING.recip() && displacement.abs() < 0.05
+            || self.elapsed > self.response.recip() && displacement.abs() < 0.05
         {
             ScrollMode::Idle
         } else {
@@ -229,13 +233,13 @@ impl ScrollMode {
         matches!(self, Self::Held { .. })
     }
 
-    fn overshoot(self) -> f32 {
+    fn overshoot(self, max_overscroll: f32) -> f32 {
         match self {
             Self::Held { overshoot } => overshoot,
             Self::Rebound(rebound) => {
                 let displacement = rebound.displacement();
                 if displacement.is_finite() {
-                    displacement.clamp(-MAX_OVERSHOOT, MAX_OVERSHOOT)
+                    displacement.clamp(-max_overscroll, max_overscroll)
                 } else {
                     0.0
                 }
@@ -250,6 +254,8 @@ impl ScrollMode {
                 start: overshoot,
                 velocity: 0.0,
                 elapsed: 0.0,
+                response: SPRING,
+                damping: 1.0,
             }),
             Self::Held { .. } if velocity != 0.0 => Self::Coast { velocity },
             Self::Held { .. } => Self::Idle,
@@ -321,12 +327,25 @@ fn tick_wheel_glide(
     }
 }
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct AxisMotion {
     lease: Option<ScrollWriteLease>,
     owner: Option<AxisOwner>,
     seat: SeatStamp,
     mode: ScrollMode,
+    max_overscroll: f32,
+}
+
+impl Default for AxisMotion {
+    fn default() -> Self {
+        Self {
+            lease: None,
+            owner: None,
+            seat: SeatStamp::default(),
+            mode: ScrollMode::Idle,
+            max_overscroll: MAX_OVERSHOOT,
+        }
+    }
 }
 
 impl AxisMotion {
@@ -335,7 +354,16 @@ impl AxisMotion {
     }
 
     fn overshoot(self) -> f32 {
-        self.mode.overshoot()
+        self.mode.overshoot(self.max_overscroll)
+    }
+
+    fn release(&mut self, velocity: f32, config: ScrollBounceConfig) {
+        let mut mode = self.mode.release(velocity);
+        if let ScrollMode::Rebound(rebound) = &mut mode {
+            rebound.response = config.rebound_response;
+            rebound.damping = config.rebound_damping;
+        }
+        self.mode = mode;
     }
 }
 
@@ -620,6 +648,7 @@ pub(crate) struct ScrollMotion {
     resting: FxHashMap<NodeId, ScrollTrack>,
     wheel_targets: SparseSecondaryMap<NodeId, NodeId>,
     wheel_glides: SparseSecondaryMap<NodeId, ()>,
+    bounce_configs: SparseSecondaryMap<NodeId, ScrollBounceConfig>,
     user_revisions: SparseSecondaryMap<NodeId, u64>,
     sessions: FxHashMap<ScrollOwner, ScrollSession>,
     sample: Option<ScrollSample>,
@@ -1069,6 +1098,36 @@ impl UiTree {
         }
     }
 
+    /// Sets the overscroll configuration for a scroll container.
+    pub fn set_scroll_bounce_config(&mut self, id: NodeId, config: ScrollBounceConfig) -> bool {
+        if self.kind(id).is_none() {
+            return false;
+        }
+        let config = config.sanitized();
+        self.scroll_motion.bounce_configs.insert(id, config);
+        if !config.enabled {
+            self.stop_scroll_motion(id);
+            let offset = self.scroll_offset_f64(id);
+            self.write_scroll(id, offset, self.scroll_limit(id))
+        } else if let Some(track) = self.scroll_motion.tracks.get_mut(&id) {
+            for axis in &mut track.axes {
+                axis.max_overscroll = config.max_overscroll_ratio;
+            }
+            true
+        } else {
+            true
+        }
+    }
+
+    /// Returns the configured overscroll behavior, or the legacy default.
+    pub fn scroll_bounce_config(&self, id: NodeId) -> ScrollBounceConfig {
+        self.scroll_motion
+            .bounce_configs
+            .get(id)
+            .copied()
+            .unwrap_or_default()
+    }
+
     /// Returns the scroll offset at the far edge of each axis, signed from its layout origin.
     pub fn scroll_limit(&self, id: NodeId) -> [f32; 2] {
         self.measured_scroll_limit(id).unwrap_or_default()
@@ -1228,11 +1287,13 @@ impl UiTree {
         }
         self.scroll_motion.generation = self.scroll_motion.generation.wrapping_add(1);
         let lease = self.new_scroll_lease(node, index, self.scroll_motion.generation)?;
+        let max_overscroll = self.scroll_bounce_config(node).max_overscroll_ratio;
         self.stop_scroll_axes(node, axis_vector(index, 1.0).map(|value| value != 0.0));
         self.scroll_motion.tracks.entry(node).or_default().axes[index] = AxisMotion {
             lease: Some(lease),
             owner: Some(AxisOwner::Controller(surface, device)),
             seat,
+            max_overscroll,
             mode: ScrollMode::Held { overshoot: 0.0 },
         };
         self.mark_user_scroll(node);
@@ -1625,10 +1686,12 @@ impl UiTree {
                 else {
                     break;
                 };
+                let max_overscroll = self.scroll_bounce_config(id).max_overscroll_ratio;
                 self.scroll_motion.tracks.entry(id).or_default().axes[axis] = AxisMotion {
                     lease: Some(lease),
                     owner: Some(AxisOwner::Edge(owner)),
                     seat: owner.seat,
+                    max_overscroll,
                     mode: ScrollMode::Held { overshoot: 0.0 },
                 };
             }
@@ -1990,10 +2053,12 @@ impl UiTree {
                 continue;
             }
             let step = steps[axis];
-            let overshoot = if reduced {
+            let config = self.scroll_bounce_config(id);
+            let overshoot = if reduced || !config.enabled {
                 0.0
             } else if bounce[axis] {
-                (step.overshoot + step.residual * 0.28).clamp(-MAX_OVERSHOOT, MAX_OVERSHOOT)
+                (step.overshoot + step.residual * config.resistance)
+                    .clamp(-config.max_overscroll_ratio, config.max_overscroll_ratio)
             } else {
                 step.overshoot
             };
@@ -2007,6 +2072,7 @@ impl UiTree {
                     lease: Some(lease),
                     owner: Some(AxisOwner::Session(owner)),
                     seat,
+                    max_overscroll: config.max_overscroll_ratio,
                     mode: ScrollMode::Held { overshoot },
                 };
             }
@@ -2323,10 +2389,11 @@ impl UiTree {
 
     fn release_scroll_owner(&mut self, owner: ScrollOwner) -> bool {
         let mut released = false;
-        self.scroll_motion.tracks.retain(|_, track| {
+        let configs = &self.scroll_motion.bounce_configs;
+        self.scroll_motion.tracks.retain(|&id, track| {
             for axis in &mut track.axes {
                 if axis.owner == Some(AxisOwner::Session(owner)) && axis.mode.held() {
-                    axis.mode = axis.mode.release(0.0);
+                    axis.release(0.0, configs.get(id).copied().unwrap_or_default());
                     if !axis.active() {
                         *axis = AxisMotion::default();
                     }
@@ -2575,6 +2642,7 @@ impl UiTree {
             }
             let mut local = self.scroll_local_delta(id, Some(pan.point), velocity);
             let epoch = self.occupant_epoch(id);
+            let bounce_config = self.scroll_bounce_config(id);
             if let Some(track) = self.scroll_motion.tracks.get_mut(&id) {
                 for (motion, delta) in track.axes.iter_mut().zip(&mut local) {
                     if motion.owner == Some(AxisOwner::Session(owner))
@@ -2583,7 +2651,8 @@ impl UiTree {
                             .lease
                             .is_some_and(|lease| epoch == Some(lease.owner.occupant))
                     {
-                        let released = motion.mode.release(fling_velocity(std::mem::take(delta)));
+                        motion.release(fling_velocity(std::mem::take(delta)), bounce_config);
+                        let released = motion.mode;
                         if matches!(released, ScrollMode::Idle) {
                             *motion = AxisMotion::default();
                         } else {
@@ -2685,7 +2754,7 @@ impl UiTree {
                     && session.idle_left <= 0.0
                 {
                     axis_dt = (-session.idle_left).min(dt);
-                    axis.mode = axis.mode.release(0.0);
+                    axis.release(0.0, self.scroll_bounce_config(owner.root()));
                 }
                 let (mode, next, impact) =
                     axis.mode
@@ -2815,10 +2884,12 @@ impl UiTree {
                     if let Some(impact) = impact {
                         impacts.push((lease, impact));
                     } else if !matches!(mode, ScrollMode::Idle) {
+                        let max_overscroll = self.scroll_bounce_config(id).max_overscroll_ratio;
                         self.scroll_motion.tracks.entry(id).or_default().axes[axis] = AxisMotion {
                             lease: Some(lease),
                             owner: Some(AxisOwner::Session(owner)),
                             seat,
+                            max_overscroll,
                             mode,
                         };
                     }
@@ -2827,20 +2898,28 @@ impl UiTree {
                 changed |= moved;
                 *sticky_dirty |= moved;
             } else {
+                let config = self.scroll_bounce_config(node);
+                if !config.enabled {
+                    continue;
+                }
                 let rebound = ScrollMode::Rebound(Rebound {
                     start: 0.0,
                     velocity: impact.velocity * 0.12,
                     elapsed: 0.0,
+                    response: config.rebound_response,
+                    damping: config.rebound_damping,
                 });
                 let (mode, _, _) = rebound.tick(0.0, 0.0, impact.time_left, false);
                 if !matches!(mode, ScrollMode::Idle) {
-                    let moved = self.spatial_changed(node, mode.overshoot() != 0.0);
+                    let moved = self
+                        .spatial_changed(node, mode.overshoot(config.max_overscroll_ratio) != 0.0);
                     changed |= moved;
                     *sticky_dirty |= moved;
                     self.scroll_motion.tracks.entry(node).or_default().axes[axis] = AxisMotion {
                         lease: Some(lease),
                         owner: Some(AxisOwner::Session(owner)),
                         seat,
+                        max_overscroll: config.max_overscroll_ratio,
                         mode,
                     };
                 }
@@ -3209,6 +3288,7 @@ mod tests {
                 owner: None,
                 seat,
                 mode: ScrollMode::Coast { velocity: 1000.0 },
+                ..Default::default()
             };
         }
         let before = tree.scroll_motion.sticky_passes;
@@ -3299,12 +3379,14 @@ mod tests {
             owner: None,
             seat,
             mode: ScrollMode::Coast { velocity: 900.0 },
+            ..Default::default()
         };
         tree.scroll_motion.tracks.entry(inner).or_default().axes[1] = AxisMotion {
             lease: Some(inner_lease),
             owner: Some(AxisOwner::Session(owner)),
             seat,
             mode: ScrollMode::Coast { velocity: 160.0 },
+            ..Default::default()
         };
 
         let dt = 0.025;
@@ -3343,7 +3425,7 @@ mod tests {
         let held = ScrollMode::Held { overshoot: 12.0 };
         let rebound = held.release(200.0);
         assert!(matches!(rebound, ScrollMode::Rebound(_)));
-        assert_eq!(rebound.overshoot(), 12.0);
+        assert_eq!(rebound.overshoot(MAX_OVERSHOOT), 12.0);
         let (stopped, offset, impact) = rebound.tick(50.0, 50.0, 0.0, true);
         assert!(matches!(stopped, ScrollMode::Idle));
         assert_eq!(offset, 50.0);
@@ -3428,20 +3510,26 @@ mod tests {
                 start: f32::NAN,
                 velocity: 0.0,
                 elapsed: 0.0,
+                response: SPRING,
+                damping: 1.0,
             },
             Rebound {
                 start: 10.0,
                 velocity: f32::INFINITY,
                 elapsed: 0.0,
+                response: SPRING,
+                damping: 1.0,
             },
             Rebound {
                 start: 10.0,
                 velocity: 0.0,
                 elapsed: f32::NAN,
+                response: SPRING,
+                damping: 1.0,
             },
         ] {
             let mode = ScrollMode::Rebound(rebound);
-            assert!(mode.overshoot().is_finite());
+            assert!(mode.overshoot(MAX_OVERSHOOT).is_finite());
             let (next, offset, impact) = mode.tick(20.0, 20.0, 0.01, false);
             assert!(matches!(next, ScrollMode::Idle));
             assert_eq!(offset, 20.0);

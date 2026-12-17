@@ -6,6 +6,8 @@ use crate::{
     value::update,
 };
 
+pub use crate::behaviors::{DragSpring, DragSpring2D, DragSpringConfig, rubber_band};
+
 /// Paint policy for a changing layout box.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum FlipMode {

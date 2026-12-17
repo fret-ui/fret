@@ -42,12 +42,484 @@ impl SpringState {
         velocity: f64,
         time: f64,
     ) -> (f64, f64) {
-        Oscillator {
-            frequency,
-            damping: 1.0,
-        }
-        .offset(offset, velocity, time)
+        Self::critical_offset_with_damping(frequency, 1.0, offset, velocity, time)
     }
+
+    pub(crate) fn critical_offset_with_damping(
+        frequency: f64,
+        damping: f64,
+        offset: f64,
+        velocity: f64,
+        time: f64,
+    ) -> (f64, f64) {
+        Oscillator { frequency, damping }.offset(offset, velocity, time)
+    }
+}
+
+const DRAG_DEFAULT_RESPONSE: f32 = 0.25;
+const DRAG_DEFAULT_DAMPING: f32 = 1.0;
+const DRAG_DEFAULT_MAX_VELOCITY: f32 = 2400.0;
+const DRAG_DEFAULT_VELOCITY_SMOOTHING: f32 = 0.72;
+const DRAG_DEFAULT_STALL_TIMEOUT: f32 = 0.1;
+const DRAG_MAX_SAMPLE_SECONDS: f32 = 0.25;
+
+/// Configuration for a pointer-tracking drag spring.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DragSpringConfig {
+    /// Undamped spring period in seconds.
+    pub response: f32,
+    /// Damping ratio relative to critical damping.
+    pub damping: f32,
+    /// Maximum estimated release velocity in position units per second.
+    pub max_velocity: f32,
+    /// Exponential smoothing alpha applied to sampled pointer velocity.
+    pub velocity_smoothing: f32,
+    /// Stationary duration before sampled velocity decays toward zero.
+    pub stall_timeout_seconds: f32,
+}
+
+impl Default for DragSpringConfig {
+    fn default() -> Self {
+        Self {
+            response: DRAG_DEFAULT_RESPONSE,
+            damping: DRAG_DEFAULT_DAMPING,
+            max_velocity: DRAG_DEFAULT_MAX_VELOCITY,
+            velocity_smoothing: DRAG_DEFAULT_VELOCITY_SMOOTHING,
+            stall_timeout_seconds: DRAG_DEFAULT_STALL_TIMEOUT,
+        }
+    }
+}
+
+impl DragSpringConfig {
+    /// Replaces invalid values and clamps each parameter to its safe domain.
+    pub fn sanitized(self) -> Self {
+        let defaults = Self::default();
+        Self {
+            response: finite_positive_or(self.response, defaults.response),
+            damping: finite_positive_or(self.damping, defaults.damping),
+            max_velocity: finite_nonnegative_or(self.max_velocity, defaults.max_velocity),
+            velocity_smoothing: if self.velocity_smoothing.is_nan() {
+                defaults.velocity_smoothing
+            } else {
+                self.velocity_smoothing.clamp(0.0, 1.0)
+            },
+            stall_timeout_seconds: finite_nonnegative_or(
+                self.stall_timeout_seconds,
+                defaults.stall_timeout_seconds,
+            ),
+        }
+    }
+}
+
+fn finite_positive_or(value: f32, fallback: f32) -> f32 {
+    if value.is_nan() {
+        fallback
+    } else {
+        value.max(0.0001).min(f32::MAX)
+    }
+}
+
+fn finite_nonnegative_or(value: f32, fallback: f32) -> f32 {
+    if value.is_nan() {
+        fallback
+    } else {
+        value.max(0.0).min(f32::MAX)
+    }
+}
+
+fn clamp_velocity(velocity: f32, max_velocity: f32) -> f32 {
+    if velocity.is_finite() {
+        velocity.clamp(-max_velocity, max_velocity)
+    } else {
+        0.0
+    }
+}
+
+fn decay_velocity(velocity: f32, dt: f32, timeout: f32) -> f32 {
+    if timeout <= 0.0 {
+        return 0.0;
+    }
+    let factor = (-dt / timeout).exp();
+    if factor.is_finite() {
+        velocity * factor
+    } else {
+        0.0
+    }
+}
+
+fn clamp_velocity_2d(velocity: [f32; 2], max_velocity: f32) -> [f32; 2] {
+    let magnitude = velocity[0].hypot(velocity[1]);
+    let limit = max_velocity * std::f32::consts::SQRT_2;
+    if !magnitude.is_finite() || !limit.is_finite() || magnitude <= limit {
+        return velocity.map(|value| if value.is_finite() { value } else { 0.0 });
+    }
+    velocity.map(|value| value * limit / magnitude)
+}
+
+/// A scalar spring that follows a pointer directly while dragging.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DragSpring {
+    spring: SpringState,
+    config: DragSpringConfig,
+    travel: bool,
+    pointer: Option<f32>,
+    stationary_seconds: f32,
+    sampled_velocity: f32,
+}
+
+impl Default for DragSpring {
+    fn default() -> Self {
+        Self::new(0.0, DragSpringConfig::default())
+    }
+}
+
+impl DragSpring {
+    /// Creates a drag spring at the supplied position.
+    pub fn new(position: f32, config: DragSpringConfig) -> Self {
+        let position = if position.is_finite() { position } else { 0.0 };
+        Self {
+            spring: SpringState::new(position, position),
+            config: config.sanitized(),
+            travel: false,
+            pointer: Some(position),
+            stationary_seconds: 0.0,
+            sampled_velocity: 0.0,
+        }
+    }
+
+    /// Returns the current position.
+    pub const fn position(self) -> f32 {
+        self.spring.pos
+    }
+
+    /// Returns the current velocity.
+    pub const fn velocity(self) -> f32 {
+        self.spring.vel
+    }
+
+    /// Returns the current target.
+    pub const fn target(self) -> f32 {
+        self.spring.target
+    }
+
+    /// Returns whether the spring is traveling toward a released target.
+    pub const fn travel(self) -> bool {
+        self.travel
+    }
+
+    /// Returns the sanitized configuration.
+    pub const fn config(self) -> DragSpringConfig {
+        self.config
+    }
+
+    /// Selects direct pointer tracking or spring travel.
+    pub fn with_travel(mut self, travel: bool) -> Self {
+        self.set_travel(travel);
+        self
+    }
+
+    /// Selects direct pointer tracking or spring travel in place.
+    pub fn set_travel(&mut self, travel: bool) {
+        self.travel = travel;
+        if !travel {
+            self.spring.target = self.spring.pos;
+        }
+    }
+
+    /// Interrupts an in-flight spring and begins a drag from the current position.
+    pub fn begin_drag(&mut self) {
+        self.travel = false;
+        self.spring.target = self.spring.pos;
+        self.spring.vel = 0.0;
+        self.sampled_velocity = 0.0;
+        self.pointer = Some(self.spring.pos);
+        self.stationary_seconds = 0.0;
+    }
+
+    /// Interrupts an in-flight spring and uses the pointer position as its baseline.
+    pub fn begin_drag_at(&mut self, position: f32) {
+        self.begin_drag();
+        if position.is_finite() {
+            self.pointer = Some(position);
+        }
+    }
+
+    /// Tracks a pointer sample without trailing lag while dragging.
+    pub fn track(&mut self, position: f32, dt: f32) {
+        if !position.is_finite() {
+            return;
+        }
+        if let Some(previous) = self.pointer
+            && dt.is_finite()
+            && dt > 0.0
+            && dt <= DRAG_MAX_SAMPLE_SECONDS
+        {
+            let delta = position - previous;
+            if delta.is_finite() {
+                if delta == 0.0 {
+                    self.stationary_seconds += dt;
+                    if self.stationary_seconds >= self.config.stall_timeout_seconds {
+                        self.sampled_velocity = decay_velocity(
+                            self.sampled_velocity,
+                            dt,
+                            self.config.stall_timeout_seconds,
+                        );
+                    }
+                } else {
+                    self.stationary_seconds = 0.0;
+                    let raw = clamp_velocity(delta / dt, self.config.max_velocity);
+                    let alpha = self.config.velocity_smoothing.clamp(0.0, 1.0);
+                    self.sampled_velocity = clamp_velocity(
+                        self.sampled_velocity + (raw - self.sampled_velocity) * alpha,
+                        self.config.max_velocity,
+                    );
+                }
+            }
+        }
+        self.pointer = Some(position);
+        if !self.travel {
+            self.spring.pos = position;
+            self.spring.target = position;
+            self.spring.vel = self.sampled_velocity;
+        }
+    }
+
+    /// Releases the pointer toward a target while preserving sampled velocity.
+    pub fn release(&mut self, target: f32) {
+        self.spring.target = if target.is_finite() {
+            target
+        } else {
+            self.spring.pos
+        };
+        self.spring.vel = self.sampled_velocity;
+        self.travel = true;
+    }
+
+    /// Advances the released spring and returns whether it has settled.
+    pub fn advance(&mut self, dt: f32) -> bool {
+        if self.travel {
+            self.spring
+                .advance(dt, self.config.response, self.config.damping);
+            if self.spring.settled() {
+                self.spring = SpringState::new(self.spring.target, self.spring.target);
+            }
+        }
+        self.settled()
+    }
+
+    /// Reports whether the current spring is within its position and velocity tolerances.
+    pub fn settled(self) -> bool {
+        self.spring.settled()
+    }
+}
+
+/// A two-dimensional pointer-tracking drag spring.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DragSpring2D {
+    springs: [SpringState; 2],
+    config: DragSpringConfig,
+    travel: bool,
+    pointer: Option<[f32; 2]>,
+    stationary_seconds: f32,
+    sampled_velocity: [f32; 2],
+}
+
+impl Default for DragSpring2D {
+    fn default() -> Self {
+        Self::new([0.0; 2], DragSpringConfig::default())
+    }
+}
+
+impl DragSpring2D {
+    /// Creates a two-dimensional drag spring at the supplied position.
+    pub fn new(position: [f32; 2], config: DragSpringConfig) -> Self {
+        let position = position.map(|value| if value.is_finite() { value } else { 0.0 });
+        Self {
+            springs: position.map(|value| SpringState::new(value, value)),
+            config: config.sanitized(),
+            travel: false,
+            pointer: Some(position),
+            stationary_seconds: 0.0,
+            sampled_velocity: [0.0; 2],
+        }
+    }
+
+    /// Returns the current position.
+    pub const fn position(self) -> [f32; 2] {
+        [self.springs[0].pos, self.springs[1].pos]
+    }
+
+    /// Returns the current velocity.
+    pub const fn velocity(self) -> [f32; 2] {
+        [self.springs[0].vel, self.springs[1].vel]
+    }
+
+    /// Returns the current target.
+    pub const fn target(self) -> [f32; 2] {
+        [self.springs[0].target, self.springs[1].target]
+    }
+
+    /// Returns whether the spring is traveling toward a released target.
+    pub const fn travel(self) -> bool {
+        self.travel
+    }
+
+    /// Selects direct pointer tracking or spring travel.
+    pub fn with_travel(mut self, travel: bool) -> Self {
+        self.set_travel(travel);
+        self
+    }
+
+    /// Selects direct pointer tracking or spring travel in place.
+    pub fn set_travel(&mut self, travel: bool) {
+        self.travel = travel;
+        if !travel {
+            let position = self.position();
+            for (spring, value) in self.springs.iter_mut().zip(position) {
+                spring.target = value;
+            }
+        }
+    }
+
+    /// Interrupts an in-flight spring and begins a drag from the current position.
+    pub fn begin_drag(&mut self) {
+        self.travel = false;
+        let position = self.position();
+        for (spring, value) in self.springs.iter_mut().zip(position) {
+            spring.target = value;
+            spring.vel = 0.0;
+        }
+        self.sampled_velocity = [0.0; 2];
+        self.pointer = Some(position);
+        self.stationary_seconds = 0.0;
+    }
+
+    /// Interrupts an in-flight spring and uses the pointer position as its baseline.
+    pub fn begin_drag_at(&mut self, position: [f32; 2]) {
+        self.begin_drag();
+        if position.into_iter().all(f32::is_finite) {
+            self.pointer = Some(position);
+        }
+    }
+
+    /// Tracks a pointer sample without trailing lag while dragging.
+    pub fn track(&mut self, position: [f32; 2], dt: f32) {
+        if !position.into_iter().all(f32::is_finite) {
+            return;
+        }
+        if let Some(previous) = self.pointer
+            && dt.is_finite()
+            && dt > 0.0
+            && dt <= DRAG_MAX_SAMPLE_SECONDS
+        {
+            let delta = std::array::from_fn(|axis| position[axis] - previous[axis]);
+            if delta.into_iter().all(f32::is_finite) {
+                if delta == [0.0; 2] {
+                    self.stationary_seconds += dt;
+                    if self.stationary_seconds >= self.config.stall_timeout_seconds {
+                        self.sampled_velocity = self.sampled_velocity.map(|velocity| {
+                            decay_velocity(velocity, dt, self.config.stall_timeout_seconds)
+                        });
+                    }
+                } else {
+                    self.stationary_seconds = 0.0;
+                    let raw =
+                        delta.map(|value| clamp_velocity(value / dt, self.config.max_velocity));
+                    let alpha = self.config.velocity_smoothing.clamp(0.0, 1.0);
+                    self.sampled_velocity = clamp_velocity_2d(
+                        std::array::from_fn(|axis| {
+                            self.sampled_velocity[axis]
+                                + (raw[axis] - self.sampled_velocity[axis]) * alpha
+                        }),
+                        self.config.max_velocity,
+                    );
+                }
+            }
+        }
+        self.pointer = Some(position);
+        if !self.travel {
+            for (spring, value) in self.springs.iter_mut().zip(position) {
+                spring.pos = value;
+                spring.target = value;
+            }
+            for (spring, velocity) in self.springs.iter_mut().zip(self.sampled_velocity) {
+                spring.vel = velocity;
+            }
+        }
+    }
+
+    /// Releases the pointer toward a target while preserving sampled velocity.
+    pub fn release(&mut self, target: [f32; 2]) {
+        let position = self.position();
+        let target = [
+            if target[0].is_finite() {
+                target[0]
+            } else {
+                position[0]
+            },
+            if target[1].is_finite() {
+                target[1]
+            } else {
+                position[1]
+            },
+        ];
+        for (spring, value) in self.springs.iter_mut().zip(target) {
+            spring.target = value;
+        }
+        for (spring, velocity) in self.springs.iter_mut().zip(self.sampled_velocity) {
+            spring.vel = velocity;
+        }
+        self.travel = true;
+    }
+
+    /// Advances the released spring and returns whether it has settled.
+    pub fn advance(&mut self, dt: f32) -> bool {
+        if self.travel {
+            for spring in &mut self.springs {
+                spring.advance(dt, self.config.response, self.config.damping);
+            }
+            if self.settled() {
+                let target = self.target();
+                for (spring, value) in self.springs.iter_mut().zip(target) {
+                    *spring = SpringState::new(value, value);
+                }
+            }
+        }
+        self.settled()
+    }
+
+    /// Reports whether both axes are within their position and velocity tolerances.
+    pub fn settled(self) -> bool {
+        self.springs.into_iter().all(SpringState::settled)
+    }
+}
+
+/// Applies a bounded, odd-symmetric resistance curve to an overscroll offset.
+pub fn rubber_band(offset: f32, limit: f32, stiffness: f32) -> f32 {
+    if offset == 0.0 {
+        return 0.0;
+    }
+    if offset.is_nan()
+        || !limit.is_finite()
+        || limit <= 0.0
+        || stiffness.is_nan()
+        || stiffness <= 0.0
+    {
+        return 0.0;
+    }
+    let magnitude = if offset.is_infinite() || stiffness.is_infinite() {
+        f64::INFINITY
+    } else {
+        f64::from(offset.abs()) * f64::from(stiffness)
+    };
+    let ratio = if magnitude.is_finite() {
+        magnitude / (1.0 + magnitude)
+    } else {
+        1.0
+    };
+    let bound = f32::from_bits(limit.to_bits().saturating_sub(1));
+    (f64::from(limit) * ratio).min(f64::from(bound)) as f32 * offset.signum()
 }
 
 /// Position and velocity envelopes in the units of the property being animated.
@@ -219,6 +691,114 @@ fn settle_time(within: impl Fn(f64) -> bool) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    fn config() -> super::DragSpringConfig {
+        super::DragSpringConfig {
+            velocity_smoothing: 1.0,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn drag_tracking_has_zero_lag_and_hands_off_velocity() {
+        let mut spring = super::DragSpring::new(0.0, config());
+        spring.track(10.0, 0.1);
+        assert_eq!(spring.position(), 10.0);
+        assert_eq!(spring.target(), 10.0);
+        assert_eq!(spring.velocity(), 100.0);
+        spring.release(20.0);
+        assert_eq!(spring.velocity(), 100.0);
+        let _ = spring.advance(0.01);
+        assert!(spring.position() > 10.0);
+    }
+
+    #[test]
+    fn regrabbing_interrupts_without_teleporting() {
+        let mut spring = super::DragSpring::new(0.0, config());
+        spring.release(100.0);
+        spring.advance(0.02);
+        let before = spring.position();
+        spring.begin_drag_at(500.0);
+        assert_eq!(spring.position(), before);
+        spring.track(501.0, 0.01);
+        assert_eq!(spring.position(), 501.0);
+    }
+
+    #[test]
+    fn stationary_pointer_decays_release_velocity() {
+        let mut spring = super::DragSpring::new(0.0, config());
+        spring.track(10.0, 0.1);
+        let moving = spring.velocity();
+        for _ in 0..8 {
+            spring.track(10.0, 0.02);
+        }
+        assert!(spring.velocity().abs() < moving.abs());
+    }
+
+    #[test]
+    fn invalid_samples_and_time_do_not_poison_state() {
+        let mut spring = super::DragSpring::new(0.0, config());
+        spring.track(f32::NAN, 0.1);
+        spring.track(10.0, 0.0);
+        spring.track(20.0, f32::INFINITY);
+        spring.track(30.0, 1.0);
+        assert!(spring.position().is_finite());
+        assert!(spring.velocity().is_finite());
+        spring.release(f32::INFINITY);
+        spring.advance(0.01);
+        assert!(spring.position().is_finite());
+    }
+
+    #[test]
+    fn two_dimensional_velocity_is_radially_clamped() {
+        let mut spring = super::DragSpring2D::new([0.0; 2], config());
+        spring.track([1000.0, 1000.0], 0.001);
+        let velocity = spring.velocity();
+        assert!(velocity[0].hypot(velocity[1]) <= config().max_velocity * 2.0_f32.sqrt());
+    }
+
+    #[test]
+    fn rubber_band_is_bounded_symmetric_and_monotonic() {
+        let values: Vec<_> = [0.0, 1.0, 2.0, 10.0, 1000.0]
+            .into_iter()
+            .map(|offset| super::rubber_band(offset, 20.0, 0.5))
+            .collect();
+        assert!(values.windows(2).all(|pair| pair[0] <= pair[1]));
+        assert!(values.iter().all(|value| value.abs() < 20.0));
+        assert_eq!(super::rubber_band(0.0, 20.0, 0.5), 0.0);
+        for offset in [1.0, 2.0, 10.0] {
+            assert_eq!(
+                super::rubber_band(-offset, 20.0, 0.5),
+                -super::rubber_band(offset, 20.0, 0.5)
+            );
+        }
+        assert!(super::rubber_band(10.0, 20.0, 1.0) > super::rubber_band(10.0, 20.0, 0.5));
+    }
+
+    #[test]
+    fn drag_config_sanitization_is_safe_and_monotonic() {
+        let invalid = super::DragSpringConfig {
+            response: -1.0,
+            damping: f32::NAN,
+            max_velocity: -1.0,
+            velocity_smoothing: 2.0,
+            stall_timeout_seconds: f32::INFINITY,
+        }
+        .sanitized();
+        assert!(invalid.response > 0.0 && invalid.damping > 0.0);
+        assert!(invalid.max_velocity >= 0.0 && invalid.velocity_smoothing <= 1.0);
+        let low = super::DragSpringConfig {
+            max_velocity: 10.0,
+            ..Default::default()
+        }
+        .sanitized();
+        let high = super::DragSpringConfig {
+            max_velocity: 20.0,
+            ..Default::default()
+        }
+        .sanitized();
+        assert!(high.max_velocity >= low.max_velocity);
+    }
+
     #[test]
     fn nonpositive_damping_settles_a_direct_oscillator() {
         for damping in [0.0, -0.0, -0.2] {

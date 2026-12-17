@@ -39,7 +39,7 @@ use marker::{MarkerBudget, MarkerCursor, MarkerWindow};
 pub use material::MaterialParam;
 use material::MaterialPlayback;
 use spring::Epsilon;
-pub use spring::SpringState;
+pub use spring::{DragSpring, DragSpring2D, DragSpringConfig, SpringState, rubber_band};
 
 records! {
     #[derive(Clone, Copy, PartialEq)]
