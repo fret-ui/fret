@@ -2285,3 +2285,80 @@ fn keyboard_paging_skips_contained_axis_without_overflow() {
         }
     }
 }
+
+#[test]
+fn default_scroll_bounce_config_matches_legacy_parameters() {
+    let config = fret_core::behaviors::ScrollBounceConfig::default();
+    assert!(config.enabled);
+    assert_eq!(config.resistance, 0.28);
+    assert_eq!(config.max_overscroll_ratio, 36.0);
+    assert_eq!(config.rebound_response, 19.0);
+    assert_eq!(config.rebound_damping, 1.0);
+}
+
+#[test]
+fn scroll_bounce_configuration_changes_overscroll_and_disabled_clamps() {
+    let sample = |config: fret_core::behaviors::ScrollBounceConfig| {
+        let mut tree = UiTree::new();
+        let root = viewport(&mut tree, 120.0, 100.0);
+        let content = tree
+            .spawn_child(root, NodeKind::Box, box_size(120.0, 300.0))
+            .unwrap();
+        layout(&mut tree);
+        assert!(tree.set_scroll_offset(root, [0.0, 200.0]));
+        assert!(tree.set_scroll_bounce_config(root, config));
+        let _ = tree.dispatch(
+            root,
+            PointerPhase::TrackpadScroll([0.0, 40.0], Modifiers::default(), ScrollPhase::Moved)
+                .at(PointerId::Mouse, [20.0; 2]),
+            Default::default(),
+        );
+        (tree, content)
+    };
+
+    let (default_tree, default_content) = sample(Default::default());
+    let (custom_tree, custom_content) = sample(
+        fret_core::behaviors::ScrollBounceConfig::default()
+            .with_resistance(0.5)
+            .with_rebound_response(8.0)
+            .with_rebound_damping(0.6),
+    );
+    let default_overscroll = -default_tree.visual_bounds(default_content).unwrap().y - 200.0;
+    let custom_overscroll = -custom_tree.visual_bounds(custom_content).unwrap().y - 200.0;
+    assert!(custom_overscroll > default_overscroll);
+
+    let (disabled_tree, disabled_content) =
+        sample(fret_core::behaviors::ScrollBounceConfig::disabled());
+    assert_eq!(
+        disabled_tree.visual_bounds(disabled_content).unwrap().y,
+        -200.0
+    );
+}
+
+#[test]
+fn scroll_bounce_sanitization_and_tightening_are_monotonic() {
+    let low = fret_core::behaviors::ScrollBounceConfig::default()
+        .with_resistance(0.2)
+        .sanitized();
+    let high = fret_core::behaviors::ScrollBounceConfig::default()
+        .with_resistance(0.8)
+        .sanitized();
+    assert!(high.resistance >= low.resistance);
+    assert!(
+        fret_core::behaviors::ScrollBounceConfig::default()
+            .tighten(0.5)
+            .max_overscroll_ratio
+            <= 36.0
+    );
+    let safe = fret_core::behaviors::ScrollBounceConfig {
+        resistance: f32::NAN,
+        max_overscroll_ratio: -1.0,
+        rebound_response: f32::INFINITY,
+        rebound_damping: 0.0,
+        ..Default::default()
+    }
+    .sanitized();
+    assert!(safe.resistance.is_finite());
+    assert!(safe.max_overscroll_ratio >= 0.0);
+    assert!(safe.rebound_response > 0.0 && safe.rebound_damping > 0.0);
+}
