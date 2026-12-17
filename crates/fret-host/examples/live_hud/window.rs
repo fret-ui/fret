@@ -3,7 +3,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use fret_core::input::PointerPhase;
-use fret_core::{ImeQuery, InputEvent, Modifiers, PointerButton, PointerId, UiTree, WakeDemand};
+use fret_core::{
+    ImeQuery, InputEvent, Modifiers, NodeId, PointerButton, PointerId, UiTree, WakeDemand,
+};
 use fret_driver::native::ImeWindowAdapter;
 use fret_host::session::{
     ClipboardService, NativeKey, SurfaceCoordinates, native_ime_window_event,
@@ -264,8 +266,15 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         let Some(state) = &mut self.state else { return };
-        while let Some(input) = state.overlay.gamepads.next_input() {
-            if state.window.has_focus() {
+        let mut gamepad_events = Vec::new();
+        state
+            .overlay
+            .gamepads
+            .poll(|event| gamepad_events.push(event));
+        for event in gamepad_events {
+            if let Some(input) = event.apply_to(&mut state.live.hud.tree, NodeId::default())
+                && state.window.has_focus()
+            {
                 state.dispatch(input);
             }
         }

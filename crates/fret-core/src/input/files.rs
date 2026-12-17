@@ -217,6 +217,16 @@ impl UiTree {
         self.file_target(root, point, None)
     }
 
+    /// Reports whether the live tree contains any external-file receiver.
+    pub fn has_external_file_target(&self, root: NodeId) -> bool {
+        self.input.drop_targets.keys().any(|&node| {
+            self.drop_target(node).is_some_and(|zone| {
+                zone.accepts.contains(&DragKindId::EXTERNAL_FILES)
+                    && self.can_interact_in(root, node, Interaction::Pointer)
+            })
+        })
+    }
+
     /// Tests the live receiver and its file policy without publishing hover or drop state.
     /// Empty paths preview an unresolved offer. For known paths, omitted metadata means
     /// unknown sizes, just as it does when dispatching a drop.
@@ -248,11 +258,12 @@ impl UiTree {
     }
 
     fn accepts_files(&self, target: NodeId, paths: &[PathBuf], metadata: &[FileMetadata]) -> bool {
-        if paths.len() > 1 && self.state_attr(target, "data-multiple") == Some("false")
-            || self
-                .state_attr(target, "data-max-files")
-                .and_then(|n| n.parse::<u64>().ok())
-                .is_some_and(|limit| paths.len() as u64 > limit)
+        let max_files = self
+            .state_attr(target, "data-max-files")
+            .and_then(|n| n.parse::<u64>().ok());
+        if paths.is_empty() && max_files == Some(0)
+            || paths.len() > 1 && self.state_attr(target, "data-multiple") == Some("false")
+            || max_files.is_some_and(|limit| paths.len() as u64 > limit)
         {
             return false;
         }
@@ -624,6 +635,10 @@ mod tests {
         tree.clear_dirty();
         let probe = |tree: &UiTree| tree.accepts_external_files(root, point, &paths, &metadata);
         assert!(tree.accepts_external_files(root, point, &[], &[]));
+        tree.set_state_attr(zone, channel, "data-max-files", Some("0"));
+        assert!(!tree.accepts_external_files(root, point, &[], &[]));
+        tree.set_state_attr(zone, channel, "data-max-files", Some("1"));
+        tree.clear_dirty();
         assert!(probe(&tree));
         assert!(!tree.accepts_external_files(root, point, &["book.pdf".into()], &metadata));
         assert!(!tree.accepts_external_files(root, point, &paths, &[FileMetadata::Regular(21)]));

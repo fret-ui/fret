@@ -390,6 +390,17 @@ fn compositor_local_drag_renegotiates_on_motion_and_late_uris_then_retires() {
     assert_eq!(route(&mut files, motion(outside)), reject);
     assert_eq!(route(&mut files, receive(next, "image.png")), reject);
     assert_eq!(route(&mut files, motion(inside)), copy);
+    assert!(files.publish_action(id, Some(DndAction::Copy)));
+    ui.tree.set_pseudo_state(zone, PseudoState::DISABLED, true);
+    let target = Some((&ui, metrics.logical(inside.into())));
+    assert_eq!(files.action_with_tentative(id, target, false), None);
+    assert!(files.publish_action(id, None));
+    ui.tree.set_pseudo_state(zone, PseudoState::DISABLED, false);
+    assert_eq!(
+        files.action_with_tentative(id, target, false),
+        Some(DndAction::Copy)
+    );
+    assert!(files.publish_action(id, Some(DndAction::Copy)));
     assert_eq!(route(&mut files, motion(outside)), reject);
     assert_eq!(route(&mut files, motion(inside)), copy);
     assert!(files.drain_hover(Some([15.0, 15.0])).is_some());

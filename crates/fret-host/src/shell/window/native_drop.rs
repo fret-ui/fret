@@ -135,6 +135,7 @@ impl FileOffer {
 pub(in crate::session) enum FileHover {
     Move {
         paths: Arc<[PathBuf]>,
+        metadata: Arc<[FileMetadata]>,
         point: [f32; 2],
     },
     Leave,
@@ -143,11 +144,21 @@ pub(in crate::session) enum FileHover {
 impl FileHover {
     pub(in crate::session) fn into_event(self) -> InputEvent {
         match self {
-            Self::Move { paths, point } => InputEvent::ExternalFileHover {
-                paths: paths.to_vec(),
+            Self::Move {
+                paths,
+                metadata,
                 point,
-            },
-            Self::Leave => InputEvent::ExternalFileLeave,
+            } => {
+                crate::session::input::stage_native_file_hover_metadata(&paths, &metadata);
+                InputEvent::ExternalFileHover {
+                    paths: paths.to_vec(),
+                    point,
+                }
+            }
+            Self::Leave => {
+                crate::session::input::clear_native_file_hover_metadata();
+                InputEvent::ExternalFileLeave
+            }
         }
     }
 }
@@ -158,6 +169,7 @@ pub(in crate::session) struct FileDrag {
     submitted: VecDeque<SubmittedDrop>,
     hover_changed: bool,
     published_at: Option<[f32; 2]>,
+    published_action: Option<Option<DndAction>>,
 }
 
 const MAX_SUBMITTED_DROPS: usize = 16;
@@ -187,6 +199,7 @@ impl FileDrag {
             position,
         ));
         self.hover_changed = true;
+        self.published_action = None;
     }
 
     // Match before consuming the event so a failed URI read also revokes a preview.
@@ -207,9 +220,31 @@ impl FileDrag {
         id: DataTransferId,
         target: Option<(&crate::session::HostedSurface, [f32; 2])>,
     ) -> &'static [DndAction] {
-        if let Some((offer, Some(_))) = &self.hover
-            && offer.id == id
-            && let Some((ui, point)) = target
+        self.action_slice(self.action(id, target, false))
+    }
+
+    pub(in crate::session) fn action_with_tentative(
+        &self,
+        id: DataTransferId,
+        target: Option<(&crate::session::HostedSurface, [f32; 2])>,
+        tentative: bool,
+    ) -> Option<DndAction> {
+        self.action(id, target, tentative)
+    }
+
+    fn action(
+        &self,
+        id: DataTransferId,
+        target: Option<(&crate::session::HostedSurface, [f32; 2])>,
+        tentative: bool,
+    ) -> Option<DndAction> {
+        let Some((offer, position)) = &self.hover else {
+            return None;
+        };
+        if offer.id != id {
+            return None;
+        }
+        if let Some((ui, point)) = target
             && ui.tree.accepts_external_files(
                 ui.root,
                 point,
@@ -217,10 +252,38 @@ impl FileDrag {
                 &offer.metadata,
             )
         {
-            &[DndAction::Copy]
+            return Some(DndAction::Copy);
+        }
+        (position.is_none() && tentative).then_some(DndAction::Copy)
+    }
+
+    pub(in crate::session) fn action_slice(
+        &self,
+        action: Option<DndAction>,
+    ) -> &'static [DndAction] {
+        static COPY: [DndAction; 1] = [DndAction::Copy];
+        if action == Some(DndAction::Copy) {
+            &COPY
         } else {
             &[]
         }
+    }
+
+    pub(in crate::session) fn publish_action(
+        &mut self,
+        id: DataTransferId,
+        action: Option<DndAction>,
+    ) -> bool {
+        if self.hover.as_ref().is_none_or(|(offer, _)| offer.id != id) {
+            return false;
+        }
+        let changed = self.published_action != Some(action);
+        self.published_action = Some(action);
+        changed
+    }
+
+    pub(in crate::session) fn hover_id(&self) -> Option<DataTransferId> {
+        self.hover.as_ref().map(|(offer, _)| offer.id)
     }
 
     fn position(&mut self, id: DataTransferId, position: PhysicalPosition<f64>) {
@@ -281,11 +344,14 @@ impl FileDrag {
     }
 
     fn leave_offer(&mut self, id: DataTransferId) {
-        self.hover.take_if(|(offer, _)| offer.id == id);
+        if self.hover.take_if(|(offer, _)| offer.id == id).is_some() {
+            self.published_action = None;
+        }
     }
 
     pub(in crate::session) fn leave(&mut self) {
         self.hover = None;
+        self.published_action = None;
     }
 
     pub(in crate::session) fn received(
@@ -346,8 +412,14 @@ impl FileDrag {
         };
         let changed = self.published_at.replace(point) != Some(point);
         if std::mem::take(&mut self.hover_changed) || changed {
-            let paths = Arc::clone(self.hover.as_ref()?.0.paths.as_ref()?);
-            return Some(FileHover::Move { paths, point });
+            let offer = &self.hover.as_ref()?.0;
+            let paths = Arc::clone(offer.paths.as_ref()?);
+            let metadata = offer.metadata.clone().into();
+            return Some(FileHover::Move {
+                paths,
+                metadata,
+                point,
+            });
         }
         None
     }

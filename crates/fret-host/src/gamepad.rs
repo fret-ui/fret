@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use fret_core::{
-    GamepadAxis, InputEvent, NavDirection, SeatId, UiTree, behaviors::ControllerGlyphFamily,
+    GamepadAxis, InputEvent, NavDirection, NodeId, SeatId, UiTree, behaviors::ControllerGlyphFamily,
 };
 
 /// Controller layout inferred from the USB vendor or device name.
@@ -147,13 +147,14 @@ pub enum GamepadEvent {
 }
 
 impl GamepadEvent {
-    pub(crate) fn apply_to(self, tree: &mut UiTree) -> Option<InputEvent> {
+    /// Applies lifecycle state in event order and returns input for normal dispatch.
+    pub fn apply_to(&self, tree: &mut UiTree, _root: NodeId) -> Option<InputEvent> {
         match self {
             Self::Connected(seat, family) => {
-                tree.set_controller_glyph_family_for_seat(seat, family.glyphs())
+                tree.set_controller_glyph_family_for_seat(*seat, family.glyphs())
             }
-            Self::Input(input) => return Some(input),
-            Self::Disconnected(seat) => tree.disconnect_gamepad_seat(seat),
+            Self::Input(input) => return Some(input.clone()),
+            Self::Disconnected(seat) => tree.disconnect_gamepad_seat(*seat),
         }
         None
     }
@@ -402,7 +403,7 @@ impl NativeGamepadBackend {
         }
         if focused {
             // Discard hardware samples queued while a background window was asleep.
-            self.pump();
+            while self.pump() != 0 {}
         } else {
             self.pending.retain(GamepadEvent::keep_on_blur);
             for pad in self.seats.slots.iter_mut().flatten() {
@@ -420,15 +421,20 @@ impl NativeGamepadBackend {
         self.source.as_ref()?.poll_deadline(now)
     }
 
-    fn pump(&mut self) {
+    fn pump(&mut self) -> usize {
+        let mut count = 0;
         if let Some(source) = &mut self.source {
-            source.poll(&mut |event| self.seats.translate(event, self.focused, &mut self.pending));
+            source.poll(&mut |event| {
+                count += 1;
+                self.seats.translate(event, self.focused, &mut self.pending);
+            });
         }
+        count
     }
 
     /// Deliver one batch, including ordered lifecycle notifications for custom routing.
     pub fn poll(&mut self, mut emit: impl FnMut(GamepadEvent)) {
-        self.pump();
+        let _ = self.pump();
         for event in self.pending.drain(..) {
             emit(event);
         }
@@ -442,7 +448,7 @@ impl NativeGamepadBackend {
         mut dispatch: impl FnMut(&mut UiTree, InputEvent),
     ) {
         self.poll(|event| {
-            if let Some(input) = event.apply_to(tree) {
+            if let Some(input) = event.apply_to(tree, NodeId::default()) {
                 dispatch(tree, input);
             }
         });
@@ -475,11 +481,12 @@ mod linux {
 
     #[derive(Default)]
     pub(super) struct Joysticks {
-        devices: [Option<Joystick>; 4],
+        devices: Vec<Joystick>,
         retry: Option<Instant>,
     }
 
     struct Joystick {
+        device: usize,
         file: File,
         axes: Vec<u16>,
         keys: Vec<u16>,
@@ -505,8 +512,48 @@ mod linux {
         codes
     }
 
+    const MAX_JOYSTICKS: usize = 32;
+
+    fn enumerate_devices() -> Vec<usize> {
+        let mut devices = fs::read_dir("/dev/input")
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                let name = name.to_str()?;
+                let suffix = name.strip_prefix("js")?;
+                (!suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit()))
+                    .then(|| suffix.parse().ok())
+                    .flatten()
+            })
+            .collect::<Vec<_>>();
+        devices.sort_unstable();
+        devices.dedup();
+        devices.truncate(MAX_JOYSTICKS);
+        devices
+    }
+
     impl Joystick {
         fn open(device: usize, emit: &mut dyn FnMut(GamepadHardwareEvent)) -> Option<Self> {
+            #[cfg(any(
+                target_arch = "mips",
+                target_arch = "mips32r6",
+                target_arch = "mips64",
+                target_arch = "mips64r6"
+            ))]
+            const O_NONBLOCK: i32 = 0x80;
+            #[cfg(any(target_arch = "sparc", target_arch = "sparc64"))]
+            const O_NONBLOCK: i32 = 0x4000;
+            #[cfg(not(any(
+                target_arch = "mips",
+                target_arch = "mips32r6",
+                target_arch = "mips64",
+                target_arch = "mips64r6",
+                target_arch = "sparc",
+                target_arch = "sparc64"
+            )))]
             const O_NONBLOCK: i32 = 0x800;
             let file = OpenOptions::new()
                 .read(true)
@@ -534,7 +581,12 @@ mod linux {
                 name.trim(),
                 vendor,
             )));
-            Some(Self { file, axes, keys })
+            Some(Self {
+                device,
+                file,
+                axes,
+                keys,
+            })
         }
 
         fn read(&mut self, device: usize, emit: &mut dyn FnMut(GamepadHardwareEvent)) -> bool {
@@ -622,22 +674,37 @@ mod linux {
             let scan = self.retry.is_none_or(|retry| now >= retry);
             if scan {
                 self.retry = Some(now + Duration::from_millis(500));
-            }
-            for (device, slot) in self.devices.iter_mut().enumerate() {
-                if slot.is_none() && scan {
-                    *slot = Joystick::open(device, emit);
+                let available = enumerate_devices();
+                self.devices.retain(|pad| {
+                    if available.binary_search(&pad.device).is_ok() {
+                        true
+                    } else {
+                        emit(GamepadHardwareEvent::Disconnected(pad.device));
+                        false
+                    }
+                });
+                for device in available {
+                    if self.devices.iter().any(|pad| pad.device == device) {
+                        continue;
+                    }
+                    if let Some(pad) = Joystick::open(device, emit) {
+                        self.devices.push(pad);
+                    }
                 }
-                if let Some(pad) = slot
-                    && !pad.read(device, emit)
-                {
-                    *slot = None;
-                    emit(GamepadHardwareEvent::Disconnected(device));
-                }
+                self.devices.sort_unstable_by_key(|pad| pad.device);
             }
+            self.devices.retain_mut(|pad| {
+                if pad.read(pad.device, emit) {
+                    true
+                } else {
+                    emit(GamepadHardwareEvent::Disconnected(pad.device));
+                    false
+                }
+            });
         }
 
         fn poll_deadline(&self, now: Instant) -> Option<Instant> {
-            if self.devices.iter().any(Option::is_some) {
+            if !self.devices.is_empty() {
                 Some(now + Duration::from_millis(8))
             } else {
                 Some(self.retry.unwrap_or(now))
