@@ -481,7 +481,7 @@ impl DockChromeState {
     }
 }
 
-fn tab_is_closable(dock: &Dockspace, member: &TabMemberInfo) -> bool {
+pub(crate) fn tab_is_closable(dock: &Dockspace, member: &TabMemberInfo) -> bool {
     match member.key {
         TabKey::Item(item) => dock.policy().effective_close(item) != ClosePolicy::Disabled,
         TabKey::Layout(node) => {

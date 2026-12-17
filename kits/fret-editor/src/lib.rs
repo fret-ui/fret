@@ -9,6 +9,7 @@
 
 mod geometry;
 
+use fret_core::UiValue;
 pub use geometry::{EditorGeometry, EditorGeometryBuilder};
 use std::{cmp::Ordering, fmt};
 
@@ -84,6 +85,40 @@ impl EditorPosition {
         self.affinity
     }
 
+    /// Encodes the position as [leaf key, UTF-8 byte offset, affinity].
+    ///
+    /// Affinity uses the stable binding ordinals 0 for Upstream and 1 for Downstream.
+    pub fn to_ui_value(self) -> UiValue {
+        UiValue::List(
+            [
+                UiValue::U64(self.leaf.raw()),
+                UiValue::U64(self.offset as u64),
+                UiValue::U64(affinity_ordinal(self.affinity)),
+            ]
+            .into(),
+        )
+    }
+
+    /// Decodes a value produced by to_ui_value.
+    pub fn from_ui_value(value: &UiValue) -> Option<Self> {
+        let UiValue::List(fields) = value else {
+            return None;
+        };
+        let [
+            UiValue::U64(leaf),
+            UiValue::U64(offset),
+            UiValue::U64(affinity),
+        ] = fields.as_ref()
+        else {
+            return None;
+        };
+        Some(Self::new(
+            EditorLeafKey::new(*leaf),
+            usize::try_from(*offset).ok()?,
+            affinity_from_ordinal(*affinity)?,
+        ))
+    }
+
     /// Compares validated positions in mounted document order, ignoring affinity.
     pub fn compare(self, other: Self, layout: &EditorGeometry) -> Result<Ordering, EditorError> {
         Ok(layout.index(self)?.cmp(&layout.index(other)?))
@@ -113,6 +148,25 @@ impl EditorRange {
         self.focus
     }
 
+    /// Encodes the directed range as [anchor, focus].
+    pub fn to_ui_value(self) -> UiValue {
+        UiValue::List([self.anchor.to_ui_value(), self.focus.to_ui_value()].into())
+    }
+
+    /// Decodes a value produced by to_ui_value.
+    pub fn from_ui_value(value: &UiValue) -> Option<Self> {
+        let UiValue::List(fields) = value else {
+            return None;
+        };
+        let [anchor, focus] = fields.as_ref() else {
+            return None;
+        };
+        Some(Self::new(
+            EditorPosition::from_ui_value(anchor)?,
+            EditorPosition::from_ui_value(focus)?,
+        ))
+    }
+
     /// Whether both endpoints identify the same logical position.
     pub fn is_collapsed(self) -> bool {
         self.anchor.leaf == self.focus.leaf && self.anchor.offset == self.focus.offset
@@ -133,6 +187,21 @@ impl EditorRange {
         } else {
             Ok((self.anchor, self.focus))
         }
+    }
+}
+
+const fn affinity_ordinal(affinity: EditorAffinity) -> u64 {
+    match affinity {
+        EditorAffinity::Upstream => 0,
+        EditorAffinity::Downstream => 1,
+    }
+}
+
+const fn affinity_from_ordinal(ordinal: u64) -> Option<EditorAffinity> {
+    match ordinal {
+        0 => Some(EditorAffinity::Upstream),
+        1 => Some(EditorAffinity::Downstream),
+        _ => None,
     }
 }
 
