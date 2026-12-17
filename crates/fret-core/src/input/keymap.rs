@@ -31,6 +31,14 @@ pub use when::{WhenCompileError, WhenExpr, WhenExprId, WhenOperand};
 
 const CHORD_TIMEOUT: Duration = Duration::from_secs(1);
 
+impl KeyStroke {
+    /// Tests this binding against a host stroke using the keymap's directional matching
+    /// rules for physical keys, logical characters, keypad aliases and lock state.
+    pub fn matches_event(&self, event: &Self) -> bool {
+        self.matches(event)
+    }
+}
+
 /// A key stroke with an optional runtime primary modifier.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShortcutStroke {

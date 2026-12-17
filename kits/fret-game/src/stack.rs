@@ -13,6 +13,12 @@ use smallvec::SmallVec;
 use smol_str::SmolStr;
 use thiserror::Error;
 
+mod actions;
+pub use actions::{
+    ActionDispatchOutcome, ActionPrompt, ActionPropagation, ActionTrigger, LayerActionBinding,
+    LayerActionPolicy,
+};
+
 /// Normalize raw resume buttons before dispatching to a pause menu or seat modal.
 /// The layer keeps ownership of dismissal, including its `dismiss_on_escape` policy.
 pub fn modal_input(event: InputEvent) -> InputEvent {
@@ -161,6 +167,8 @@ pub struct ActivatableStack {
     scope: ScopeId,
     default_policy: InputRoutePolicy,
     seats: FxHashMap<SeatId, SeatStack>,
+    // None keeps standalone action bars working until the host opts into routing.
+    actions: Option<FxHashMap<OccupantId, actions::LayerActions>>,
 }
 
 impl ActivatableStack {
@@ -185,6 +193,7 @@ impl ActivatableStack {
             scope,
             default_policy: policy,
             seats: FxHashMap::default(),
+            actions: None,
         })
     }
 
@@ -285,6 +294,7 @@ impl ActivatableStack {
             return Ok(None);
         };
         self.project_top_for_seat(tree, seat, Some(previous), false);
+        self.prune_actions();
         Ok(Some(previous.root.node))
     }
 
@@ -370,10 +380,12 @@ impl ActivatableStack {
         // Core already revoked a retired seat's policy and default scope. Reconcile
         // its former top's shared pointer filter after all stale stacks are gone.
         let mut retired_tops = SmallVec::<[OccupantId; 2]>::new();
+        let mut removed_layers = false;
         self.seats.retain(|_, stack| {
             if tree.is_seat_stamp_live(stack.stamp) {
                 return true;
             }
+            removed_layers |= !stack.layers.is_empty();
             if let Some(top) = stack
                 .layers
                 .last()
@@ -393,11 +405,13 @@ impl ActivatableStack {
                 .get(&seat)
                 .and_then(|stack| stack.layers.last().copied());
             if let Some(stack) = self.seats.get_mut(&seat) {
+                let previous_len = stack.layers.len();
                 stack.layers.retain(|layer| {
                     layer.root.is_live_in(tree)
                         && tree.layer_open_generation(layer.root.node) == layer.opening
                         && in_hud_scope(tree, self.hud.node, self.scope, layer.root.node)
                 });
+                removed_layers |= previous_len != stack.layers.len();
             }
             self.project_top_for_seat(tree, seat, previous, false);
             if let Some(top) = self
@@ -408,12 +422,16 @@ impl ActivatableStack {
                 Self::resolve_autofocus(tree, seat, top);
             }
         }
+        if removed_layers {
+            self.prune_actions();
+        }
         Ok(())
     }
 
     /// Releases the HUD scope. Call before discarding the stack while the HUD remains mounted.
     pub fn detach(&mut self, tree: &mut UiTree) -> Result<(), StackError> {
         self.check_scope(tree)?;
+        self.actions = None;
         let drained: Vec<(SeatId, SeatStack)> = self.seats.drain().collect();
         for (seat, stack) in drained {
             if let Some(top) = stack
@@ -548,6 +566,7 @@ impl ActivatableStack {
             stack.layers.remove(index);
         }
         self.project_top_for_seat(tree, seat, previous, false);
+        self.prune_actions();
         true
     }
 
@@ -737,6 +756,8 @@ impl InputActionBar {
     }
 
     /// Resolves a prompt from the active layer's Core command context and the seat's device.
+    /// With layer actions registered, only a reachable binding can supply the prompt,
+    /// and the winning layer supplies its command context.
     /// Refresh the stack after external mount or layer changes before reading its prompts.
     pub fn resolve_active(
         &self,
@@ -746,20 +767,36 @@ impl InputActionBar {
         action: ActionId,
     ) -> Option<&InputPrompt> {
         stack.check_scope(tree).ok()?;
-        let layer = stack
+        let layers = stack
             .seats
             .get(&seat)
             .filter(|stack| tree.is_seat_stamp_live(stack.stamp))
-            .and_then(|stack| stack.layers.last());
-        if let Some(layer) = layer {
+            .map_or(&[][..], |stack| stack.layers.as_slice());
+        // A transparent top can expose an older opening. Validate the entire route
+        // before consulting bindings through this read-only API.
+        for layer in layers.iter().rev() {
             stack.check_layer(tree, layer.root).ok()?;
             if tree.layer_open_generation(layer.root.node) != layer.opening {
                 return None;
             }
+            if stack.actions.is_none() {
+                break;
+            }
         }
         let surface = tree.interaction_root(stack.hud.node);
-        let target = layer.map_or(stack.hud.node, |layer| layer.root.node);
+        let device = PromptDevice::for_seat(tree, seat);
+        let target = if stack.actions.is_some() {
+            stack
+                .active_prompts(tree, seat, device)
+                .into_iter()
+                .find(|prompt| prompt.binding().action() == action)?
+                .layer()
+        } else {
+            layers
+                .last()
+                .map_or(stack.hud.node, |layer| layer.root.node)
+        };
         let context = tree.capture_command_context(surface, seat, Some(target))?;
-        self.resolve(context.tags(), action, PromptDevice::for_seat(tree, seat))
+        self.resolve(context.tags(), action, device)
     }
 }

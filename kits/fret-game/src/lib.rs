@@ -27,6 +27,10 @@ pub mod telemetry;
 pub mod touch;
 
 pub use mount::GAME_TAGS;
+pub use stack::{
+    ActionDispatchOutcome, ActionPrompt, ActionPropagation, ActionTrigger, LayerActionBinding,
+    LayerActionPolicy,
+};
 
 fn seconds(value: f32) -> f32 {
     if value.is_finite() {

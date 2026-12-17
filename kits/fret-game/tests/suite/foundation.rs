@@ -12,8 +12,9 @@ use fret_game::chat::{ChatOverlay, ChatTiming};
 use fret_game::hotbar::{CooldownFill, CooldownSlot, Hotbar};
 use fret_game::hud_root::{HudAnchor, HudRoot};
 use fret_game::stack::{
-    ActivatableStack, CameraLookMask, CancelOutcome, CursorLock, InputActionBar, InputMode,
-    InputPrompt, InputRoutePolicy, PromptDevice, StackError,
+    ActionDispatchOutcome, ActionPropagation, ActionTrigger, ActivatableStack, CameraLookMask,
+    CancelOutcome, CursorLock, InputActionBar, InputMode, InputPrompt, InputRoutePolicy,
+    LayerActionBinding, LayerActionPolicy, PromptDevice, StackError,
 };
 use fret_render::Rect;
 
@@ -473,6 +474,511 @@ fn stack_prunes_rebound_layer_and_cannot_mutate_another_tree() {
     assert_eq!(
         tree.input_route_policy(hud, overlay),
         CoreRoutePolicy::EngineOnly
+    );
+}
+
+fn key_binding(action: ActionId, key: KeyCode) -> LayerActionBinding {
+    LayerActionBinding::new(
+        action,
+        ActionTrigger::Keyboard(KeyStroke::logical(key, Default::default())),
+    )
+}
+
+fn gamepad_press(seat: SeatId) -> InputEvent {
+    InputEvent::GamepadButton {
+        seat,
+        button: KeyCode::GamepadSouth,
+        pressed: true,
+        repeat: false,
+    }
+}
+
+#[test]
+fn action_bar_and_dispatch_follow_overrides_fallthrough_and_pop() {
+    let mut tree = UiTree::new();
+    let bounds = Rect::new(0.0, 0.0, 100.0, 80.0);
+    let hud = node(&mut tree, None, bounds);
+    let wheel = node(&mut tree, Some(hud), bounds);
+    let seat = SeatId::PRIMARY;
+    let device = PromptDevice::KeyboardMouse;
+    let mut stack = ActivatableStack::new(&mut tree, hud, InputRoutePolicy::GAME_ONLY).unwrap();
+    let mut bar = InputActionBar::default();
+    let [jump, map, select] = [ActionId(1), ActionId(2), ActionId(3)];
+    for (action, label) in [(jump, "jump"), (map, "map"), (select, "select")] {
+        assert!(
+            bar.bind(None, action, device, prompt(label, label))
+                .is_none()
+        );
+    }
+    stack
+        .register_layer_action(&mut tree, hud, key_binding(map, KeyCode::Function(2)))
+        .unwrap();
+    for (layer, action) in [(hud, jump), (wheel, select)] {
+        if layer == wheel {
+            stack
+                .push(&mut tree, wheel, InputRoutePolicy::GAME_AND_UI)
+                .unwrap();
+        }
+        for binding in [
+            key_binding(action, KeyCode::Function(1))
+                .with_label("Choose")
+                .with_group("main"),
+            LayerActionBinding::new(action, ActionTrigger::Gamepad(KeyCode::GamepadSouth)),
+        ] {
+            assert!(
+                stack
+                    .register_layer_action(&mut tree, layer, binding)
+                    .unwrap()
+            );
+        }
+    }
+    for (event, layer, action, source) in [
+        (function_key(1), wheel, select, ActiveInputDevice::Keyboard),
+        (
+            gamepad_press(seat),
+            wheel,
+            select,
+            ActiveInputDevice::Gamepad,
+        ),
+        (function_key(2), hud, map, ActiveInputDevice::Keyboard),
+    ] {
+        assert_eq!(
+            stack.dispatch_action(&mut tree, &event),
+            Ok(ActionDispatchOutcome::Matched {
+                layer,
+                action,
+                device: source
+            })
+        );
+    }
+    let keys = stack
+        .resolve_active_prompts(&mut tree, seat, device)
+        .unwrap();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[0].layer(), wheel);
+    assert_eq!(keys[0].binding().action(), select);
+    assert_eq!(keys[0].binding().label(), Some("Choose"));
+    assert_eq!(keys[0].binding().group(), Some("main"));
+    assert_eq!(keys[1].binding().action(), map);
+    drop(keys);
+    let buttons = stack
+        .resolve_active_prompts(&mut tree, seat, PromptDevice::GamepadSteamDeck)
+        .unwrap();
+    assert_eq!(buttons.len(), 1);
+    assert_eq!(buttons[0].binding().action(), select);
+    drop(buttons);
+    assert_eq!(bar.resolve_active(&tree, &stack, seat, jump), None);
+    assert_eq!(
+        bar.resolve_active(&tree, &stack, seat, select),
+        Some(&prompt("select", "select"))
+    );
+    assert_eq!(
+        bar.resolve_active(&tree, &stack, seat, map),
+        Some(&prompt("map", "map"))
+    );
+
+    stack
+        .set_layer_action_policy(
+            &mut tree,
+            wheel,
+            LayerActionPolicy::new(ActionPropagation::ConsumeLayer),
+        )
+        .unwrap();
+    assert_eq!(
+        stack.dispatch_action(&mut tree, &function_key(2)),
+        Ok(ActionDispatchOutcome::Suppressed { by_layer: wheel })
+    );
+    assert_eq!(bar.resolve_active(&tree, &stack, seat, map), None);
+    assert_eq!(stack.pop(&mut tree).unwrap(), Some(wheel));
+    assert_eq!(
+        bar.resolve_active(&tree, &stack, seat, jump),
+        Some(&prompt("jump", "jump"))
+    );
+    assert_eq!(bar.resolve_active(&tree, &stack, seat, select), None);
+    stack
+        .push(&mut tree, wheel, InputRoutePolicy::GAME_AND_UI)
+        .unwrap();
+    assert_eq!(
+        stack.dispatch_action(&mut tree, &function_key(1)),
+        Ok(ActionDispatchOutcome::Matched {
+            layer: hud,
+            action: jump,
+            device: ActiveInputDevice::Keyboard
+        })
+    );
+}
+
+#[test]
+fn ui_only_blocks_even_explicit_fallthrough_for_its_seat_only() {
+    let mut tree = UiTree::new();
+    let bounds = Rect::new(0.0, 0.0, 100.0, 80.0);
+    let hud = node(&mut tree, None, bounds);
+    let pause = node(&mut tree, Some(hud), bounds);
+    let banner = node(&mut tree, Some(hud), bounds);
+    let mut stack = ActivatableStack::new(&mut tree, hud, InputRoutePolicy::GAME_ONLY).unwrap();
+    let first = SeatId::PRIMARY;
+    let second = SeatId(1);
+    let jump = ActionId(1);
+    stack
+        .register_layer_action(
+            &mut tree,
+            hud,
+            LayerActionBinding::new(jump, ActionTrigger::Gamepad(KeyCode::GamepadSouth)),
+        )
+        .unwrap();
+    stack
+        .push(&mut tree, pause, InputRoutePolicy::UI_ONLY)
+        .unwrap();
+    stack
+        .set_layer_action_policy(
+            &mut tree,
+            pause,
+            LayerActionPolicy::new(ActionPropagation::FallthroughToLower),
+        )
+        .unwrap();
+    stack
+        .register_layer_action(
+            &mut tree,
+            pause,
+            key_binding(ActionId(2), KeyCode::Function(1)),
+        )
+        .unwrap();
+    stack
+        .push(&mut tree, banner, InputRoutePolicy::GAME_AND_UI)
+        .unwrap();
+    assert_eq!(
+        stack.dispatch_action(&mut tree, &function_key(1)),
+        Ok(ActionDispatchOutcome::Matched {
+            layer: pause,
+            action: ActionId(2),
+            device: ActiveInputDevice::Keyboard
+        })
+    );
+    assert_eq!(
+        stack.dispatch_action_for_seat(&mut tree, first, &gamepad_press(first)),
+        Ok(ActionDispatchOutcome::Suppressed { by_layer: pause })
+    );
+    assert_eq!(
+        stack.dispatch_action_for_seat(&mut tree, second, &gamepad_press(first)),
+        Ok(ActionDispatchOutcome::Unmatched)
+    );
+    assert_eq!(
+        stack.dispatch_action(&mut tree, &gamepad_press(second)),
+        Ok(ActionDispatchOutcome::Matched {
+            layer: hud,
+            action: jump,
+            device: ActiveInputDevice::Gamepad
+        })
+    );
+    let device = PromptDevice::GamepadXbox;
+    assert!(
+        stack
+            .resolve_active_prompts(&mut tree, first, device)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        stack
+            .resolve_active_prompts(&mut tree, second, device)
+            .unwrap()[0]
+            .binding()
+            .action(),
+        jump
+    );
+}
+
+#[test]
+fn action_registration_handles_repeats_disabling_and_device_mismatches() {
+    let mut tree = UiTree::new();
+    let hud = node(&mut tree, None, Rect::new(0.0, 0.0, 100.0, 80.0));
+    let mut stack = ActivatableStack::new(&mut tree, hud, InputRoutePolicy::GAME_AND_UI).unwrap();
+    let [first, second] = [ActionId(1), ActionId(2)];
+    assert!(
+        !stack
+            .register_layer_action(
+                &mut tree,
+                hud,
+                LayerActionBinding::new(first, ActionTrigger::Gamepad(KeyCode::Enter))
+            )
+            .unwrap()
+    );
+    for action in [first, second] {
+        stack
+            .register_layer_action(&mut tree, hud, key_binding(action, KeyCode::Function(1)))
+            .unwrap();
+    }
+    let repeated = InputEvent::KeyDown {
+        stroke: KeyStroke::logical(KeyCode::Function(1), Default::default()),
+        repeat: true,
+    };
+    let matched = |action| {
+        Ok(ActionDispatchOutcome::Matched {
+            layer: hud,
+            action,
+            device: ActiveInputDevice::Keyboard,
+        })
+    };
+    assert_eq!(
+        stack.dispatch_action(&mut tree, &function_key(1)),
+        matched(first)
+    );
+    assert_eq!(
+        stack.dispatch_action(&mut tree, &repeated),
+        Ok(ActionDispatchOutcome::Unmatched)
+    );
+    stack
+        .register_layer_action(
+            &mut tree,
+            hud,
+            key_binding(first, KeyCode::Function(1)).with_repeat(true),
+        )
+        .unwrap();
+    assert_eq!(stack.dispatch_action(&mut tree, &repeated), matched(first));
+    assert!(stack.set_layer_action_enabled(hud, first, false));
+    assert_eq!(
+        stack.dispatch_action(&mut tree, &function_key(1)),
+        matched(second)
+    );
+    assert_eq!(
+        stack
+            .resolve_active_prompts(&mut tree, SeatId::PRIMARY, PromptDevice::KeyboardMouse)
+            .unwrap()[0]
+            .binding()
+            .action(),
+        second
+    );
+    assert!(stack.unregister_layer_action(hud, second));
+    assert!(!stack.unregister_layer_action(hud, second));
+    assert_eq!(
+        stack.dispatch_action(&mut tree, &function_key(1)),
+        Ok(ActionDispatchOutcome::Unmatched)
+    );
+    stack
+        .register_layer_action(
+            &mut tree,
+            hud,
+            LayerActionBinding::new(first, ActionTrigger::Gamepad(KeyCode::GamepadL1))
+                .with_repeat(true),
+        )
+        .unwrap();
+    let shoulder = |pressed| InputEvent::GamepadButton {
+        seat: SeatId::PRIMARY,
+        button: KeyCode::GamepadL1,
+        pressed,
+        repeat: true,
+    };
+    assert_eq!(
+        stack.dispatch_action(&mut tree, &shoulder(true)),
+        Ok(ActionDispatchOutcome::Matched {
+            layer: hud,
+            action: first,
+            device: ActiveInputDevice::Gamepad
+        })
+    );
+    assert_eq!(
+        stack.dispatch_action(&mut tree, &shoulder(false)),
+        Ok(ActionDispatchOutcome::Unmatched)
+    );
+    stack.clear_layer_actions(hud);
+    assert_eq!(
+        stack.dispatch_action(&mut tree, &shoulder(true)),
+        Ok(ActionDispatchOutcome::Unmatched)
+    );
+}
+
+#[test]
+fn typing_and_ime_reserve_keyboard_actions_for_the_editing_seat() {
+    let mut tree = UiTree::new();
+    let bounds = Rect::new(0.0, 0.0, 100.0, 80.0);
+    let hud = node(&mut tree, None, bounds);
+    let editor = tree
+        .spawn_child(
+            hud,
+            NodeKind::Text("".into()),
+            NodeStyle::default().with(|style| style.focus_mode = FocusMode::All),
+        )
+        .unwrap();
+    tree.node_mut(editor).unwrap().set_bounds(bounds).unwrap();
+    let mut stack = ActivatableStack::new(&mut tree, hud, InputRoutePolicy::GAME_AND_UI).unwrap();
+    tree.set_text_input(editor, Some(Default::default()));
+    assert!(tree.set_focus_in(hud, editor));
+    assert!(tree.is_text_editing(editor));
+    let action = ActionId(1);
+    for key in [
+        KeyCode::Character("e".into()),
+        KeyCode::Backspace,
+        KeyCode::Space,
+        KeyCode::Dead(Some('^')),
+    ] {
+        stack
+            .register_layer_action(&mut tree, hud, key_binding(action, key.clone()))
+            .unwrap();
+        let event = InputEvent::KeyDown {
+            stroke: KeyStroke::logical(key, Default::default()),
+            repeat: false,
+        };
+        assert_eq!(
+            stack.dispatch_action(&mut tree, &event),
+            Ok(ActionDispatchOutcome::Unmatched)
+        );
+        assert_eq!(
+            stack.dispatch_action_for_seat(&mut tree, SeatId(2), &event),
+            Ok(ActionDispatchOutcome::Matched {
+                layer: hud,
+                action,
+                device: ActiveInputDevice::Keyboard
+            })
+        );
+    }
+    let device = PromptDevice::KeyboardMouse;
+    assert!(
+        stack
+            .resolve_active_prompts(&mut tree, SeatId::PRIMARY, device)
+            .unwrap()
+            .is_empty()
+    );
+    stack
+        .register_layer_action(&mut tree, hud, key_binding(action, KeyCode::Function(1)))
+        .unwrap();
+    assert!(matches!(
+        stack.dispatch_action(&mut tree, &function_key(1)),
+        Ok(ActionDispatchOutcome::Matched { .. })
+    ));
+    let _ = tree.dispatch(
+        hud,
+        InputEvent::ImePreedit {
+            text: "你".into(),
+            selection_utf16: None,
+        },
+        Default::default(),
+    );
+    assert!(tree.text_commit_is_ime(editor));
+    assert_eq!(
+        stack.dispatch_action(&mut tree, &function_key(1)),
+        Ok(ActionDispatchOutcome::Unmatched)
+    );
+    assert!(
+        stack
+            .resolve_active_prompts(&mut tree, SeatId::PRIMARY, device)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn modal_scope_blocks_by_default_and_reopening_retires_the_previous_bindings() {
+    let mut tree = UiTree::new();
+    let bounds = Rect::new(0.0, 0.0, 100.0, 80.0);
+    let hud = node(&mut tree, None, bounds);
+    let modal = node(&mut tree, Some(hud), bounds);
+    let mut stack = ActivatableStack::new(&mut tree, hud, InputRoutePolicy::GAME_AND_UI).unwrap();
+    stack
+        .register_layer_action(
+            &mut tree,
+            hud,
+            key_binding(ActionId(1), KeyCode::Function(1)),
+        )
+        .unwrap();
+    let open = |tree: &mut UiTree, stack: &mut ActivatableStack| {
+        tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+            hud,
+            Layer::new(modal, LayerKind::Modal),
+        ))
+        .unwrap();
+        stack
+            .push(tree, modal, InputRoutePolicy::GAME_AND_UI)
+            .unwrap();
+    };
+    open(&mut tree, &mut stack);
+    stack
+        .register_layer_action(
+            &mut tree,
+            modal,
+            key_binding(ActionId(2), KeyCode::Function(2)),
+        )
+        .unwrap();
+    let blocked = Ok(ActionDispatchOutcome::Suppressed { by_layer: modal });
+    assert_eq!(stack.dispatch_action(&mut tree, &function_key(1)), blocked);
+    assert!(tree.close_layer(modal));
+    open(&mut tree, &mut stack);
+    assert_eq!(stack.dispatch_action(&mut tree, &function_key(2)), blocked);
+    assert!(tree.close_layer(modal));
+    assert_eq!(
+        stack.dispatch_action(&mut tree, &function_key(1)),
+        Ok(ActionDispatchOutcome::Matched {
+            layer: hud,
+            action: ActionId(1),
+            device: ActiveInputDevice::Keyboard
+        })
+    );
+}
+
+#[test]
+fn shared_actions_retire_on_last_seat_exit_recycling_and_removal() {
+    let mut tree = UiTree::new();
+    let bounds = Rect::new(0.0, 0.0, 100.0, 80.0);
+    let hud = node(&mut tree, None, bounds);
+    let menu = node(&mut tree, Some(hud), bounds);
+    let mut stack = ActivatableStack::new(&mut tree, hud, InputRoutePolicy::GAME_ONLY).unwrap();
+    let second = SeatId(1);
+    let binding = key_binding(ActionId(1), KeyCode::Function(1));
+    assert_eq!(
+        stack.register_layer_action(&mut tree, menu, binding.clone()),
+        Err(StackError::InvalidLayer)
+    );
+    stack
+        .push(&mut tree, menu, InputRoutePolicy::GAME_AND_UI)
+        .unwrap();
+    stack
+        .push_for_seat(&mut tree, second, menu, InputRoutePolicy::GAME_AND_UI)
+        .unwrap();
+    stack
+        .register_layer_action(&mut tree, menu, binding.clone())
+        .unwrap();
+    stack.pop(&mut tree).unwrap();
+    assert!(matches!(
+        stack.dispatch_action_for_seat(&mut tree, second, &function_key(1)),
+        Ok(ActionDispatchOutcome::Matched { .. })
+    ));
+    tree.retire_input_seat(second);
+    stack
+        .push(&mut tree, menu, InputRoutePolicy::GAME_AND_UI)
+        .unwrap();
+    assert_eq!(
+        stack.dispatch_action(&mut tree, &function_key(1)),
+        Ok(ActionDispatchOutcome::Unmatched)
+    );
+    stack
+        .register_layer_action(&mut tree, menu, binding.clone())
+        .unwrap();
+    tree.retire_occupant(menu).unwrap();
+    assert_eq!(
+        stack.dispatch_action(&mut tree, &function_key(1)),
+        Ok(ActionDispatchOutcome::Unmatched)
+    );
+    assert_eq!(stack.active_node(), hud);
+    stack
+        .push(&mut tree, menu, InputRoutePolicy::GAME_AND_UI)
+        .unwrap();
+    assert!(
+        stack
+            .resolve_active_prompts(&mut tree, SeatId::PRIMARY, PromptDevice::KeyboardMouse)
+            .unwrap()
+            .is_empty()
+    );
+    stack
+        .register_layer_action(&mut tree, menu, binding)
+        .unwrap();
+    assert!(tree.remove_subtree(menu));
+    assert_eq!(
+        stack.dispatch_action(&mut tree, &function_key(1)),
+        Ok(ActionDispatchOutcome::Unmatched)
+    );
+    assert!(!stack.unregister_layer_action(menu, ActionId(1)));
+    stack.detach(&mut tree).unwrap();
+    assert_eq!(
+        stack.dispatch_action(&mut tree, &function_key(1)),
+        Err(StackError::HudUnavailable)
     );
 }
 
