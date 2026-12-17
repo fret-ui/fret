@@ -103,6 +103,7 @@ component RenameEditor(label: String, disabled: Bool) {
     ) as export part input: Skin<Paint, Typography> {
         on submit => emit self::rename(draft)
         on cancel => emit self::cancel()
+        on blur => emit self::cancel()
     }
 }
 

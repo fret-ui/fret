@@ -1415,6 +1415,9 @@ impl UiTree {
             && cause != FocusCause::Restored
             && let Some(old) = old
         {
+            if self.kind(old).is_some() && !self.pseudo_state(old).contains(PseudoState::FOCUSED) {
+                let _ = self.trigger_for_seat(old, &crate::EventKind::Blur, source, seat);
+            }
             // Pressing a non-focusable descendant inside an open layer blurs the prior control
             // without moving interaction outside that layer; preserve the containing layer.
             self.dismiss_focus_outside_layers(root, seat, old, id.or(pointer_target), source);
@@ -2468,5 +2471,47 @@ mod tests {
         assert!(tree.focus.rules[&node].forward.is_some());
         tree.set_forward_focus(node, None);
         assert!(tree.focus.rules.is_empty());
+    }
+
+    #[test]
+    fn blur_event_fires_when_last_seat_leaves_and_skips_lifecycle_restore() {
+        let mut tree = UiTree::new();
+        let surface = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let focusable = NodeStyle::default().with(|style| style.focus_mode = FocusMode::All);
+        let first = tree
+            .spawn_child(surface, NodeKind::Box, focusable.clone())
+            .unwrap();
+        let second = tree.spawn_child(surface, NodeKind::Box, focusable).unwrap();
+        tree.set_event_actions(first, &[(crate::EventKind::Blur, ActionId(1))]);
+        tree.set_event_actions(second, &[(crate::EventKind::Blur, ActionId(2))]);
+        let blurred = |tree: &mut UiTree| {
+            tree.drain_actions()
+                .filter_map(|action| match action {
+                    crate::UiAction::Trigger { source, action, .. } => Some((source, action)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        assert!(tree.set_focus_in(surface, first));
+        assert!(blurred(&mut tree).is_empty());
+
+        // A second seat leaving while the primary seat still holds focus does not blur the node.
+        let seat2 = SeatId(1);
+        assert!(tree.set_focus_for_seat(surface, seat2, first));
+        assert!(tree.set_focus_for_seat(surface, seat2, second));
+        assert!(blurred(&mut tree).is_empty());
+
+        // Moving the last focused seat away emits Blur on the node that lost focus.
+        assert!(tree.set_focus_in(surface, second));
+        assert_eq!(blurred(&mut tree), vec![(first, ActionId(1))]);
+
+        // Lifecycle removal recovers focus with FocusCause::Restored and must not emit Blur.
+        tree.clear_focus_for_seat(seat2);
+        assert!(blurred(&mut tree).is_empty());
+        assert!(tree.set_focus_in(surface, first));
+        assert_eq!(blurred(&mut tree), vec![(second, ActionId(2))]);
+        assert!(tree.remove_subtree(first));
+        assert!(blurred(&mut tree).is_empty());
     }
 }

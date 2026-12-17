@@ -2153,6 +2153,8 @@ impl<'a> Build<'a> {
                 style,
                 semantics,
                 editor: style::text_editor_config(symbol),
+                scroll_container: matches!(symbol, "scroll" | "scroll_view"),
+                scroll_view: symbol == "scroll_view",
             })
         });
         let node = defaults.admit_node(

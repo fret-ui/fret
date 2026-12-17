@@ -895,6 +895,8 @@ struct NodeDefaults {
     style: NodeStyle,
     semantics: Option<SemanticsNode>,
     editor: Option<fret_core::text::TextEditConfig>,
+    scroll_container: bool,
+    scroll_view: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

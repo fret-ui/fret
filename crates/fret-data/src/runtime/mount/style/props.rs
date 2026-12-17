@@ -873,10 +873,10 @@ impl Projection<'_> {
                 if let Some(axis) = value.as_u64().and_then(ScrollAxisKeyword::from_hash) {
                     if self.style.topology == Some(ContainerTopology::Flow) {
                         self.style.flow_axis = flow_axis(axis);
-                    } else if prop == Axis && matches!(node.tag.as_str(), "scroll_view" | "scroll")
-                    {
+                    } else if prop == Axis && node.defaults.scroll_container {
                         use ScrollAxisKeyword as A;
                         use fret_core::layout::Overflow as O;
+                        let plain_scroll = matches!(node.tag.as_str(), "scroll_view" | "scroll");
                         let (topology, x, y) = match axis {
                             A::X | A::Row => (ContainerTopology::Row, O::Scroll, O::Visible),
                             A::Both => (ContainerTopology::Grid, O::Scroll, O::Scroll),
@@ -884,7 +884,11 @@ impl Projection<'_> {
                                 (ContainerTopology::Col, O::Visible, O::Scroll)
                             }
                         };
-                        self.style.topology = Some(topology);
+                        // Preserve the wrapped controller's layout topology (e.g. Col stacking on
+                        // DataTable/DataGrid) while still applying the requested scroll axes.
+                        if plain_scroll {
+                            self.style.topology = Some(topology);
+                        }
                         self.style.overflow_x = x;
                         self.style.overflow_y = y;
                     }
@@ -1150,7 +1154,7 @@ impl Projection<'_> {
                     });
             }
             EnsureVisibleKey => {
-                if node.tag == "scroll_view" {
+                if node.defaults.scroll_view {
                     self.ensure_visible = node_key(value, bundle, tree).map(|key| key.encode());
                 }
             }
@@ -1787,4 +1791,86 @@ pub(in crate::runtime::mount) fn enum_value<T: Copy>(
     variants
         .iter()
         .find_map(|&(name, value)| (hash == blake3_64(name.as_bytes())).then_some(value))
+}
+
+#[cfg(all(test, feature = "source"))]
+mod tests {
+    use super::*;
+    use crate::{DataStore, runtime::BundleMountOptions};
+
+    #[test]
+    fn wrapped_scroll_view_applies_axis_and_ensure_visible_without_clobbering_topology() {
+        let bundle = FretBundle::compile_single_module(
+            r#"@fret(1)
+extern readonly axis_mode: String
+
+component WrappedViewport() wraps headless::DataTable {
+    scroll_view(
+        w: 100px,
+        h: 40px,
+        axis: axis_mode == "both" ? .both : axis_mode == "x" ? .x : .y,
+        ensure_visible_key: "row-2",
+    ) {
+        frame(key: "row-1", w: 200px, h: 30px)
+        frame(key: "row-2", w: 200px, h: 30px)
+    }
+}
+
+export component Main() {
+    col(w: 200px) {
+        WrappedViewport &wrapped()
+        scroll_view &plain(w: 100px, h: 40px, axis: .both) {
+            frame(w: 200px, h: 80px)
+        }
+    }
+}
+"#,
+        )
+        .unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let axis_mode = store.path("axis_mode");
+        assert!(store.set(axis_mode, "both".into()));
+        let tags = [crate::patch::TagSpec::new("data_table", &[])];
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default()
+                    .with_extern_paths(&[axis_mode])
+                    .with_tags(&tags),
+            )
+            .unwrap();
+        let wrapped = mount.named_node("wrapped").unwrap();
+        let plain = mount.named_node("plain").unwrap();
+        assert_eq!(mount.tag(wrapped), Some("data_table"));
+        assert!(mount.tables.scroll_reveals.contains_key(&wrapped));
+
+        let plain_style = tree.style(plain).unwrap();
+        assert_eq!(plain_style.topology, Some(ContainerTopology::Grid));
+        assert_eq!(plain_style.overflow_x, Overflow::Scroll);
+        assert_eq!(plain_style.overflow_y, Overflow::Scroll);
+
+        let initial = tree.style(wrapped).unwrap();
+        assert_eq!(initial.topology, Some(ContainerTopology::Col));
+        assert_eq!(initial.overflow_x, Overflow::Scroll);
+        assert_eq!(initial.overflow_y, Overflow::Scroll);
+
+        for (mode, expected_x, expected_y) in [
+            ("x", Overflow::Scroll, Overflow::Visible),
+            ("y", Overflow::Visible, Overflow::Scroll),
+            ("both", Overflow::Scroll, Overflow::Scroll),
+        ] {
+            assert!(store.set(axis_mode, mode.into()));
+            mount.flush(&mut tree, &mut store).unwrap();
+            let style = tree.style(wrapped).unwrap();
+            assert_eq!(
+                style.topology,
+                Some(ContainerTopology::Col),
+                "mode={mode} should preserve wrapped Col topology"
+            );
+            assert_eq!(style.overflow_x, expected_x, "mode={mode} overflow_x");
+            assert_eq!(style.overflow_y, expected_y, "mode={mode} overflow_y");
+        }
+    }
 }

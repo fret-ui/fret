@@ -575,6 +575,7 @@ fn command_palette_shows_empty_state_only_when_the_query_has_no_matches() {
                         ("disabled", false.into()),
                         ("shortcut", UiValue::Null),
                         ("detail", UiValue::Null),
+                        ("disabled_reason", UiValue::Null),
                     ])
                 })
                 .collect(),
@@ -1778,4 +1779,241 @@ export component Scene() {
     assert!(anim_ui.tree.animation_running(skel_anim));
     anim_ui.pump(Duration::from_secs(5)).unwrap();
     assert!(anim_ui.tree.animation_running(skel_anim));
+}
+
+#[test]
+fn readonly_open_disclosure_does_not_poison_descendant_controls() {
+    let mut store = DataStore::new();
+    let open = store.path("open");
+    let expanded = store.path("expanded");
+    let note = store.path("note");
+    assert!(store.set(open, true.into()));
+    assert!(store.set(expanded, 1u64.into()));
+    assert!(store.set(note, "hello".into()));
+    let mut ui = mount(
+        "app",
+        "light",
+        r#"import "@fret_ui/app/core"
+extern readonly open: Bool = "open"
+extern readonly expanded: RowKey? = "expanded"
+extern note: String = "note""#,
+        r#"
+Collapsible(label: "Section", open: open, reveal_duration: 0) {
+    text_input(key: "child_input", value <=> note, w: 160dp, h: 32dp)
+}
+Accordion(
+    items: [{ id: 1u64, label: "One" }],
+    expanded: expanded,
+    reveal_duration: 0,
+) {
+    fill content {
+        text_input(key: "acc_input", value <=> note, w: 160dp, h: 32dp)
+    }
+}
+"#,
+        store,
+    );
+    ui.pump_until_settled().unwrap();
+    for name in ["child_input", "acc_input"] {
+        let input = keyed(&ui, name);
+        assert!(
+            !ui.tree.pseudo_state(input).contains(PseudoState::READ_ONLY),
+            "{name} should not inherit READ_ONLY from a read-only disclosure open/expanded binding"
+        );
+    }
+    let input = keyed(&ui, "child_input");
+    assert!(ui.tree.set_focus_in(ui.root(), input));
+    assert!(ui.dispatch(InputEvent::TextCommit("!".into())).consumed);
+}
+
+#[test]
+fn outliner_rename_cancels_on_blur_and_preserves_blur_commit() {
+    let mut store = DataStore::new();
+    let editing = store.path("editing");
+    let commit_draft = store.path("commit_draft");
+    assert!(store.set(editing, true.into()));
+    assert!(store.set(commit_draft, "before".into()));
+    let mut ui = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+extern editing: Bool = "editing"
+extern commit_draft: String = "commit_draft"
+action renamed(String)
+action cancelled(RowKey)
+action blurred()"#,
+        r#"
+OutlinerRow(row_key: 7u64, label: "Cube", editing: editing) {
+    on rename(_, next) => emit renamed(next)
+    on cancel_rename(key) => emit cancelled(key)
+}
+text_input(key: "blur_commit", value <=> commit_draft using .blur, w: 160dp, h: 28dp) {
+    on blur => emit blurred()
+}
+frame(key: "sink", w: 40dp, h: 28dp, focus_mode: .all)
+"#,
+        store,
+    );
+    ui.pump_until_settled().unwrap();
+    let editor = only(
+        &ui,
+        Finder::Label("Object name").and(Finder::Role(SemanticsRole::TextInput)),
+    );
+    let sink = keyed(&ui, "sink");
+    assert!(ui.tree.set_focus_in(ui.root(), editor));
+    let _ = ui.take_output();
+
+    // Moving focus away cancels the active rename session.
+    assert!(ui.tree.set_focus_in(ui.root(), sink));
+    ui.pump_until_settled().unwrap();
+    let actions = ui.take_output().actions;
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            UiAction::Trigger {
+                payload: Some(UiValue::U64(7)),
+                ..
+            }
+        )),
+        "expected cancel_rename(7) on blur, got {actions:?}"
+    );
+
+    // Submitting and unmounting RenameEditor must not emit a spurious cancel_rename.
+    assert!(ui.tree.set_focus_in(ui.root(), editor));
+    let _ = ui.take_output();
+    key(&mut ui, KeyCode::Enter);
+    let actions = ui.take_output().actions;
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            UiAction::Trigger { payload: Some(UiValue::Str(s)), .. } if s.as_ref() == "Cube"
+        )),
+        "expected rename('Cube'), got {actions:?}"
+    );
+    assert!(ui.store.set(editing, false.into()));
+    ui.pump_until_settled().unwrap();
+    let after_unmount = ui.take_output().actions;
+    assert!(
+        !after_unmount.iter().any(|action| matches!(
+            action,
+            UiAction::Trigger {
+                payload: Some(UiValue::U64(7)),
+                ..
+            }
+        )),
+        "unexpected cancel_rename after unmount: {after_unmount:?}"
+    );
+
+    // CommitPolicy::Blur still commits before/alongside EventKind::Blur.
+    let blur_commit = keyed(&ui, "blur_commit");
+    assert!(ui.tree.set_focus_in(ui.root(), blur_commit));
+    let len = ui.tree.text_edit(blur_commit).unwrap().draft().len();
+    let _ = ui.tree.set_text_selection_utf16(blur_commit, [0, len]);
+    assert!(ui.dispatch(InputEvent::TextCommit("after".into())).consumed);
+    let _ = ui.take_output();
+    assert!(ui.tree.set_focus_in(ui.root(), sink));
+    ui.pump_until_settled().unwrap();
+    let blur_actions = ui.take_output().actions;
+    assert!(
+        blur_actions.iter().any(|action| matches!(
+            action,
+            UiAction::SetPath { path, mode: EditMode::Absolute(UiValue::Str(s)), phase: EditPhase::Commit, .. }
+                if *path == commit_draft && s.as_ref() == "after"
+        )),
+        "expected CommitPolicy::Blur commit, got {blur_actions:?}"
+    );
+    assert!(
+        blur_actions
+            .iter()
+            .any(|action| matches!(action, UiAction::Trigger { .. })),
+        "expected blur action alongside commit, got {blur_actions:?}"
+    );
+}
+
+#[test]
+fn autocomplete_local_filter_false_keeps_non_matching_options_visible() {
+    for (local_filter, expected_visible) in [(false, 2usize), (true, 0usize)] {
+        let mut store = DataStore::new();
+        let query = store.path("query");
+        assert!(store.set(query, "".into()));
+        let body = format!(
+            r#"Autocomplete(
+    items: [{{ id: 1u64, label: "Alpha" }}, {{ id: 2u64, label: "Beta" }}],
+    local_filter: {local_filter},
+    open: true,
+    value <=> query,
+)"#
+        );
+        let mut ui = mount(
+            "app",
+            "light",
+            r#"import "@fret_ui/app/core"
+extern query: String = "query""#,
+            &body,
+            store,
+        );
+        ui.pump_until_settled().unwrap();
+        let input = only(&ui, Finder::Role(SemanticsRole::ComboBox));
+        assert!(ui.tree.set_focus_in(ui.root(), input));
+        assert!(ui.dispatch(InputEvent::TextCommit("zzz".into())).consumed);
+        ui.pump_until_settled().unwrap();
+        let visible = parts(&ui, "option")
+            .filter(|&node| ui.tree.eligibility(node).is_painted())
+            .count();
+        assert_eq!(visible, expected_visible, "local_filter={local_filter}");
+    }
+}
+
+#[test]
+fn tabs_dirty_indicator_renders_only_for_dirty_tabs() {
+    let mut store = DataStore::new();
+    let dirty = store.path("dirty");
+    assert!(store.set(dirty, false.into()));
+    let mut ui = mount(
+        "app",
+        "light",
+        r#"import "@fret_ui/app/core"
+extern dirty: Bool = "dirty""#,
+        r#"Tabs(items: [
+    { id: 1u64, label: "Clean", dirty: false },
+    { id: 2u64, label: "Draft", dirty: dirty },
+])"#,
+        store,
+    );
+    ui.pump_until_settled().unwrap();
+    assert_eq!(parts(&ui, "dirty_indicator").count(), 0);
+
+    assert!(ui.store.set(dirty, true.into()));
+    ui.pump_until_settled().unwrap();
+    let indicators: Vec<_> = parts(&ui, "dirty_indicator").collect();
+    assert_eq!(indicators.len(), 1);
+    assert_eq!(
+        ui.tree.state_attr(indicators[0], "data-dirty"),
+        Some("true")
+    );
+}
+
+#[test]
+fn command_palette_disabled_reason_renders_only_when_set() {
+    let mut ui = mount(
+        "app",
+        "light",
+        r#"import "@fret_ui/app/core""#,
+        r#"CommandPalette(
+    presentation: .Embedded,
+    open: true,
+    items: [
+        { id: 1u64, label: "Run" },
+        { id: 2u64, label: "Delete", disabled: true, disabled_reason: "Select a layer first" },
+    ],
+)"#,
+        DataStore::new(),
+    );
+    ui.pump_until_settled().unwrap();
+    let reasons: Vec<_> = parts(&ui, "disabled_reason").collect();
+    assert_eq!(reasons.len(), 1);
+    assert_eq!(
+        ui.tree.text_content(reasons[0]).map(|text| text.as_str()),
+        Some("Select a layer first")
+    );
 }

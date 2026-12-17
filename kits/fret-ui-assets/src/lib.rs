@@ -68,9 +68,10 @@ pub fn menu_fallback_commands(items: &fret_data::UiValue, branch: u64) -> fret_d
                     fields.get("shortcut").cloned().unwrap_or_default(),
                 ),
             ]);
-            // App's CommandItem has one additional nullable field.
+            // App's CommandItem has two additional nullable fields.
             if fields.contains_key("variant") {
                 command.insert("detail".into(), UiValue::Null);
+                command.insert("disabled_reason".into(), UiValue::Null);
             }
             commands.push(UiValue::Object(std::sync::Arc::new(command)));
         }

@@ -599,6 +599,7 @@ impl GalleryApp {
                         ("label", text(&command.label)),
                         ("shortcut", text(shortcut.as_deref().unwrap_or(""))),
                         ("detail", UiValue::Null),
+                        ("disabled_reason", UiValue::Null),
                         (
                             "disabled",
                             UiValue::Bool(matches!(

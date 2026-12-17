@@ -142,6 +142,7 @@ fn app_select_and_command_results_keep_their_chrome() {
                 ("disabled", false.into()),
                 ("shortcut", UiValue::Null),
                 ("detail", UiValue::Null),
+                ("disabled_reason", UiValue::Null),
             ])
         }),
     );

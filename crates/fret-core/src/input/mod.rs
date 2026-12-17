@@ -1331,6 +1331,8 @@ event_kinds! {
     Drop => "drop",
     /// Request to submit the current editor or form.
     Submit => "submit",
+    /// Focus moved away from the node.
+    Blur => "blur",
 }
 
 input_events! {

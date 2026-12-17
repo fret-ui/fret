@@ -113,6 +113,7 @@ pub(super) fn gallery_data() -> DataStore {
                 ("content", text(content)),
                 ("disabled", false.into()),
                 ("closable", false.into()),
+                ("dirty", false.into()),
             ])
         }),
     );

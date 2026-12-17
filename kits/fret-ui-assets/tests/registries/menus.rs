@@ -138,6 +138,7 @@ export component Fixture() {
             ("shortcut", text(&shortcut)),
             ("disabled", UiValue::Bool(disabled)),
             ("detail", UiValue::Null),
+            ("disabled_reason", UiValue::Null),
         ]);
         set_list(&mut ui.store, "showcase.palette_results", [entry]);
         ui.pump(Duration::ZERO).unwrap();

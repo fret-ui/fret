@@ -300,7 +300,7 @@ fn seed_tabs(store: &mut DataStore) {
             record(
                 panel_fields(entry)
                     .into_iter()
-                    .chain([("closable", false.into())]),
+                    .chain([("closable", false.into()), ("dirty", false.into())]),
             )
         }),
     );

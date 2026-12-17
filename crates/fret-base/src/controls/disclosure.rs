@@ -595,13 +595,16 @@ impl Disclosure {
         tree: &mut UiTree,
         control: &ControlState,
     ) {
+        // The open/value port controls disclosure presentation. It does not govern edits inside
+        // disclosed descendants.
+        let pseudo = control.projected_state() - P::READ_ONLY;
         projector.project(
             tree,
             control.spec,
             control.root,
             None,
             Projection {
-                pseudo: control.projected_state(),
+                pseudo,
                 ..Default::default()
             },
         );
@@ -617,7 +620,7 @@ impl Disclosure {
             let open =
                 !duplicate && self.open(control.controlled_value().accepted, self.keys.get(&node));
             let mut projection = Projection {
-                pseudo: control.projected_state(),
+                pseudo,
                 state: Some(if open { "open" } else { "closed" }),
                 ..Default::default()
             };

@@ -159,6 +159,7 @@ pub(super) fn seed_disclosure(
                     ("content", text(content)),
                     ("disabled", false.into()),
                     ("closable", false.into()),
+                    ("dirty", false.into()),
                 ])
             }),
     );
