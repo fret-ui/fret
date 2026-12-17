@@ -20,7 +20,10 @@ mod style;
 mod typography;
 mod whitespace;
 
-pub use cache::{CjkLocale, FullTextMetrics, GlyphFont, SemanticRunStamp, TextLayoutCache};
+pub use cache::{
+    CaretPlacement, CjkLocale, FullTextMetrics, GlyphFont, SemanticRunStamp, TextLayoutCache,
+};
+pub use edit::grapheme_floor;
 pub use effect::{TextEffect, TextModifierRange, TextModifierUnit};
 pub use geometry::Caret;
 pub use ime::{EnterKeyHint, ImeCommitStamp, ImePurpose, ImeQuery, InputMode, Utf16Range};

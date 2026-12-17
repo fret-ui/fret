@@ -1871,7 +1871,8 @@ pub(super) fn is_grapheme_boundary(text: &str, index: usize) -> bool {
         && GraphemeCursor::new(index, text.len(), true).is_boundary(text, 0) == Ok(true)
 }
 
-pub(super) fn grapheme_floor(text: &str, index: usize) -> usize {
+/// Clamps a UTF-8 byte offset to the preceding or equal extended grapheme boundary.
+pub fn grapheme_floor(text: &str, index: usize) -> usize {
     let index = text.floor_char_boundary(index);
     let mut cursor = GraphemeCursor::new(index, text.len(), true);
     if cursor.is_boundary(text, 0) == Ok(true) {

@@ -68,6 +68,21 @@ impl WhiteSpaceMap {
 
     pub(super) fn display_byte(&self, source: usize) -> usize {
         let before = self.edits.partition_point(|edit| edit.source < source);
+        self.mapped_byte(source, before)
+    }
+
+    pub(super) fn advance_display(&self, source: usize, before: &mut usize) -> usize {
+        while self
+            .edits
+            .get(*before)
+            .is_some_and(|edit| edit.source < source)
+        {
+            *before += 1;
+        }
+        self.mapped_byte(source, *before)
+    }
+
+    fn mapped_byte(&self, source: usize, before: usize) -> usize {
         self.edits[..before].last().map_or(source, |edit| {
             edit.display_end + source.saturating_sub(edit.source_end)
         })

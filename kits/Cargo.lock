@@ -561,6 +561,7 @@ dependencies = [
  "smol_str",
  "taffy",
  "thiserror",
+ "ttf-noto-sans",
  "unicode-segmentation",
  "zeroize",
 ]
@@ -645,6 +646,15 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "fret-editor"
+version = "0.1.0"
+dependencies = [
+ "allocation-counter",
+ "fret-core",
+ "fret-render",
 ]
 
 [[package]]

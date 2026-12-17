@@ -1,0 +1,22 @@
+[package]
+name = "fret-editor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Hostless rich-text selection, caret and IME geometry for Fret"
+readme = "README.md"
+exclude = ["/tests/"]
+
+[dependencies]
+fret-core.workspace = true
+fret-render.workspace = true
+
+[dev-dependencies]
+allocation-counter.workspace = true
+fret-core = { workspace = true, features = ["bundled-fonts"] }
+
+[lints]
+workspace = true

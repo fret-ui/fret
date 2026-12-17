@@ -1,6 +1,6 @@
 # Fret companion kits
 
-This workspace contains 15 opt-in companion crates for Fret.
+This workspace contains 16 opt-in companion crates for Fret.
 Table and grid are hostless and expose their data and layout results to `.fret` skins or
 caller-owned views. [Companion workspace manifest](Cargo.toml) · [Root workspace manifest](../Cargo.toml)
 
@@ -11,6 +11,7 @@ caller-owned views. [Companion workspace manifest](Cargo.toml) · [Root workspac
 | `fret-datetime` | Civil calendar and date-range models backed by `jiff` (outside `crates/`). |
 | `fret-derive` | Derive inspector schemas and typed field get/set bridges from Rust structs. |
 | `fret-dockspace` | Multi-pane docking layout and tab-group persistence for studio workbenches. |
+| `fret-editor` | Map host-owned rich text and inline objects to carets, selections, hit tests, and IME anchors. |
 | `fret-fluent` | Resolve localizer bindings against Fluent messages and attributes. |
 | `fret-game` | Game-oriented HUD, inventory, cooldown, and optional node-graph helpers. |
 | `fret-graph` | Retained node-graph canvas, wiring, and minimap interactions. |
