@@ -348,11 +348,16 @@ impl<A: HostApp> Driver<A> {
             .then_some(hit)
     }
 
-    fn window_has_file_target(&self, id: HostWindowId) -> bool {
-        let Some(window) = self.session.windows.get(&id) else {
+    fn window_has_file_target(&mut self, id: HostWindowId) -> bool {
+        let Some((retiring, occluded, active)) = self
+            .session
+            .windows
+            .get(&id)
+            .map(|window| (window.retiring, window.occluded, window.active))
+        else {
             return false;
         };
-        if window.retiring || window.occluded || self.session.modal_blocks_window(id) {
+        if retiring || occluded || self.session.modal_blocks_window(id) {
             return false;
         }
         let dock_surfaces = (id == HostWindowId::PRIMARY)
@@ -360,8 +365,7 @@ impl<A: HostApp> Driver<A> {
             .flatten()
             .map(|dock| dock.open_surfaces())
             .unwrap_or_default();
-        let active = window.active.into_iter();
-        active.chain(dock_surfaces).any(|surface| {
+        active.into_iter().chain(dock_surfaces).any(|surface| {
             self.session
                 .surfaces
                 .get(&surface)

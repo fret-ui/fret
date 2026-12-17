@@ -1802,7 +1802,8 @@ impl<A: HostApp> Driver<A> {
             let Some(ui) = self.session.surface_mut(surface) else {
                 return;
             };
-            let input = event.apply_to(&mut ui.tree);
+            let root = ui.root;
+            let input = event.apply_to(&mut ui.tree, root);
             // An earlier button in this batch may have switched tabs or closed the window.
             let Some(window) = active(&self.session) else {
                 return;
