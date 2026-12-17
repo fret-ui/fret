@@ -22,7 +22,7 @@ use fret_data::{
     schema::{PropSpec, PropType},
     store::SecretFieldAttrGrant,
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use smol_str::SmolStr;
 
@@ -584,6 +584,167 @@ fn restore_pin_editor(tree: &mut UiTree, editor: PinEditor) {
     }
 }
 
+/// A host-defined rule key scoped to one mounted form.
+pub type CrossFieldRuleId = SmolStr;
+
+/// Feedback from a form rule for one of its declared fields.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CrossFieldViolation {
+    field: ControlId,
+    issue: WriteIssue,
+}
+
+impl CrossFieldViolation {
+    /// Targets a field with feedback suitable for public display.
+    pub fn new(field: ControlId, issue: WriteIssue) -> Self {
+        Self { field, issue }
+    }
+
+    /// Returns the field that should display the issue.
+    pub fn field(&self) -> ControlId {
+        self.field
+    }
+
+    /// Returns the feedback supplied by the rule.
+    pub fn issue(&self) -> &WriteIssue {
+        &self.issue
+    }
+}
+
+/// Read-only access to the enabled fields declared by a form validation rule.
+/// Secret drafts stay in the editor. Only derived counts, emptiness and equality
+/// are available to the rule for those fields.
+pub struct FormValidationContext<'a> {
+    tree: &'a UiTree,
+    // Native commit receipts can arrive after publication without a store borrow.
+    store: Option<&'a DataStore>,
+    runtime: &'a BaseRuntime,
+    form: ControlId,
+    fields: &'a [ControlId],
+}
+
+impl FormValidationContext<'_> {
+    fn field(&self, id: ControlId) -> Option<&Field> {
+        let field = self.runtime.field_state(id)?;
+        (self.fields.contains(&id)
+            && field.containers.last() == Some(&self.form)
+            && !field.status.disabled
+            && field.target.is_some())
+        .then_some(field)
+    }
+
+    fn public_field(&self, id: ControlId) -> Option<&Field> {
+        let field = self.field(id)?;
+        let target = field.target?;
+        let private = |control: &ControlState| {
+            control.secret
+                || self
+                    .store
+                    .is_some_and(|store| control.port().is_secret(store))
+                || self
+                    .tree
+                    .semantic_flags(control.root)
+                    .contains(SemanticsFlags::SECRET)
+        };
+        if field.private
+            || private(&self.runtime.controls[id])
+            || target
+                .control
+                .is_some_and(|nested| private(&self.runtime.controls[nested.id]))
+            || target.editor.is_some_and(|editor| {
+                self.tree
+                    .semantic_flags(editor)
+                    .contains(SemanticsFlags::SECRET)
+            })
+            || field.native_write.is_some_and(|(_, write)| {
+                self.store.is_some_and(|store| {
+                    store.privacy(write.path) == Some(fret_data::PathPrivacy::Secret)
+                })
+            })
+        {
+            return None;
+        }
+        Some(field)
+    }
+
+    /// Borrows the accepted public value. Secret or unavailable fields return `None`.
+    pub fn field_value(&self, id: ControlId) -> Option<&UiValue> {
+        let field = self.public_field(id)?;
+        if field.text_port.is_some() {
+            return Some(self.runtime.controls[id].accepted_value());
+        }
+        if let Some(nested) = field.target?.control {
+            return Some(self.runtime.controls[nested.id].accepted_value());
+        }
+        if let Some((_, write)) = field.native_write {
+            return match self.store {
+                Some(store) => store.public_value(write.path),
+                None => field.native_accepted.as_ref(),
+            };
+        }
+        match field.previous.as_ref()? {
+            FieldValue::Value(value) => Some(value),
+            FieldValue::Secret { .. } => None,
+        }
+    }
+
+    fn draft(&self, id: ControlId) -> Option<&str> {
+        let field = self.field(id)?;
+        if let Some(editor) = field.target?.editor
+            && let Some(edit) = self.tree.text_edit(editor)
+        {
+            return Some(edit.draft());
+        }
+        self.field_value(id)?.as_str()
+    }
+
+    /// Borrows the current public text draft or string value. Secret fields return `None`.
+    pub fn field_text(&self, id: ControlId) -> Option<&str> {
+        self.public_field(id)?;
+        self.draft(id)
+    }
+
+    /// Tests emptiness using the field's filled state, including for secret drafts.
+    pub fn field_is_empty(&self, id: ControlId) -> Option<bool> {
+        Some(!self.field(id)?.status.filled)
+    }
+
+    /// Compares the exact live text of two fields, including secret editors,
+    /// without copying or returning either draft.
+    pub fn secret_fields_equal(&self, a: ControlId, b: ControlId) -> Option<bool> {
+        Some(self.draft(a)? == self.draft(b)?)
+    }
+
+    /// Counts Unicode scalar values in the live text, including secret drafts.
+    pub fn field_char_count(&self, id: ControlId) -> Option<usize> {
+        Some(self.draft(id)?.chars().count())
+    }
+}
+
+type RuleCallback = dyn Fn(&FormValidationContext<'_>) -> Vec<CrossFieldViolation> + Send + Sync;
+
+struct CrossFieldRule {
+    id: CrossFieldRuleId,
+    fields: SmallVec<[ControlId; 2]>,
+    evaluate: Box<RuleCallback>,
+    violations: Vec<CrossFieldViolation>,
+}
+
+impl fmt::Debug for CrossFieldRule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CrossFieldRule")
+            .field("id", &self.id)
+            .field("fields", &self.fields)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct FormValidation {
+    dependencies: FxHashMap<ControlId, FxHashSet<ControlId>>,
+    rules: Vec<CrossFieldRule>,
+}
+
 /// Identifies one host validation request for a retained field and port binding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ValidationKey {
@@ -620,7 +781,10 @@ pub(crate) struct Field {
     binding_generation: u32,
     target: Option<FieldTarget>,
     editor_occupant: Option<OccupantId>,
+    editor_revision: Option<u64>,
     native_write: Option<(NodeId, WriteBinding)>,
+    native_accepted: Option<UiValue>,
+    invalidate_dependents: bool,
     private: bool,
     feedback: Option<FieldFeedback>,
     input_projection: Option<(OccupantId, OccupantId)>,
@@ -717,7 +881,10 @@ impl FieldTarget {
 }
 
 #[derive(Default)]
-struct FieldTargets(FxHashMap<ControlId, Option<FieldTarget>>);
+struct FieldTargets {
+    resolved: FxHashMap<ControlId, Option<FieldTarget>>,
+    refresh: SmallVec<[ControlId; 4]>,
+}
 
 #[derive(Default)]
 struct FieldPreference(Option<(FieldTarget, (bool, bool))>);
@@ -1153,6 +1320,16 @@ fn primary_multiline_enabled(tree: &UiTree, node: NodeId) -> bool {
         .is_some_and(|config| config.multiline && config.submit_on_primary_enter)
 }
 
+fn issue_feedback(issue: &WriteIssue) -> WriteRejection {
+    match issue {
+        WriteIssue::Rejected(rejection) => rejection.clone(),
+        WriteIssue::Conflict { .. } => WriteRejection {
+            code: "conflict".into(),
+            message: "The value changed while editing.".into(),
+        },
+    }
+}
+
 fn field_issue(
     field: &Field,
     issue: Option<WriteRejection>,
@@ -1186,6 +1363,206 @@ fn field_issue(
 }
 
 impl BaseRuntime {
+    fn form_group(&self, form: ControlId) -> Option<&FieldGroup> {
+        let control = self.controls.get(form)?;
+        let Behavior::Form(behavior) = &control.behavior else {
+            return None;
+        };
+        match behavior.as_ref() {
+            FormBehavior::Group(group) if control.spec.kind == ControlKind::Form => Some(group),
+            _ => None,
+        }
+    }
+
+    /// Invalidates the dependent field's host validation when the source changes.
+    /// Both fields must belong to the form. Returns true for a newly inserted edge.
+    pub fn link_field_validation_dependency(
+        &mut self,
+        form: ControlId,
+        source_field: ControlId,
+        dependent_field: ControlId,
+    ) -> bool {
+        let Some(group) = self.form_group(form) else {
+            return false;
+        };
+        if source_field == dependent_field
+            || !group.fields.contains_key(&source_field)
+            || !group.fields.contains_key(&dependent_field)
+        {
+            return false;
+        }
+        self.form_validation
+            .entry(form)
+            .or_default()
+            .dependencies
+            .entry(source_field)
+            .or_default()
+            .insert(dependent_field)
+    }
+
+    /// Removes one directed validation dependency, returning whether it existed.
+    pub fn unlink_field_validation_dependency(
+        &mut self,
+        form: ControlId,
+        source_field: ControlId,
+        dependent_field: ControlId,
+    ) -> bool {
+        self.form_validation
+            .get_mut(&form)
+            .and_then(|validation| validation.dependencies.get_mut(&source_field))
+            .is_some_and(|edges| edges.remove(&dependent_field))
+    }
+
+    /// Removes all directed validation dependencies for this form.
+    pub fn clear_field_validation_dependencies(&mut self, form: ControlId) {
+        if let Some(validation) = self.form_validation.get_mut(&form) {
+            validation.dependencies.clear();
+        }
+    }
+
+    /// Registers a rule in evaluation order or replaces it in place, retiring its old feedback.
+    /// Declare all fields the rule reads or targets. A disabled participant suspends the rule,
+    /// and unmounting a participant removes it. A rule may return zero or more violations.
+    /// Registration fails for a foreign tree, an empty field list, or a nonmember field.
+    pub fn register_cross_field_rule<R>(
+        &mut self,
+        tree: &mut UiTree,
+        form: ControlId,
+        rule_id: impl Into<CrossFieldRuleId>,
+        fields: &[ControlId],
+        rule: impl Fn(&FormValidationContext<'_>) -> R + Send + Sync + 'static,
+    ) -> bool
+    where
+        R: IntoIterator<Item = CrossFieldViolation>,
+    {
+        let Some(group) = self.form_group(form) else {
+            return false;
+        };
+        if self.owner.is_none_or(|owner| owner.0 != tree.id())
+            || fields.is_empty()
+            || !fields.iter().all(|id| group.fields.contains_key(id))
+        {
+            return false;
+        }
+        let next = CrossFieldRule {
+            id: rule_id.into(),
+            fields: SmallVec::from_slice(fields),
+            evaluate: Box::new(move |context| rule(context).into_iter().collect()),
+            violations: Vec::new(),
+        };
+        let rules = &mut self.form_validation.entry(form).or_default().rules;
+        if let Some(existing) = rules.iter_mut().find(|old| old.id == next.id) {
+            let old = std::mem::replace(existing, next);
+            self.refresh_violations(tree, old.violations);
+        } else {
+            rules.push(next);
+        }
+        true
+    }
+
+    /// Removes a named rule and its feedback. Returns true if it existed.
+    pub fn remove_cross_field_rule(
+        &mut self,
+        tree: &mut UiTree,
+        form: ControlId,
+        rule_id: &str,
+    ) -> bool {
+        if self.owner.is_none_or(|owner| owner.0 != tree.id()) {
+            return false;
+        }
+        let Some(validation) = self.form_validation.get_mut(&form) else {
+            return false;
+        };
+        let Some(index) = validation.rules.iter().position(|rule| rule.id == rule_id) else {
+            return false;
+        };
+        let old = validation.rules.remove(index);
+        self.refresh_violations(tree, old.violations);
+        true
+    }
+
+    /// Removes all rules and their feedback from this form.
+    pub fn clear_cross_field_rules(&mut self, tree: &mut UiTree, form: ControlId) {
+        if self.owner.is_some_and(|owner| owner.0 == tree.id())
+            && let Some(validation) = self.form_validation.get_mut(&form)
+        {
+            let rules = std::mem::take(&mut validation.rules);
+            self.refresh_violations(tree, rules.into_iter().flat_map(|rule| rule.violations));
+        }
+    }
+
+    fn refresh_violations(
+        &mut self,
+        tree: &mut UiTree,
+        violations: impl IntoIterator<Item = CrossFieldViolation>,
+    ) {
+        let mut targets = FieldTargets::default();
+        for violation in violations {
+            if self.live_field(tree, violation.field).is_some() {
+                self.refresh_field_with_projection(
+                    tree,
+                    violation.field,
+                    false,
+                    false,
+                    false,
+                    &mut targets,
+                );
+            }
+        }
+    }
+
+    fn evaluate_cross_field_rules(
+        &mut self,
+        tree: &mut UiTree,
+        store: Option<&DataStore>,
+        form: ControlId,
+        fields: &[ControlId],
+    ) {
+        let Some(validation) = self
+            .form_validation
+            .get(&form)
+            .filter(|state| !state.rules.is_empty())
+        else {
+            return;
+        };
+        // Collect all results against the same snapshot before publishing any feedback.
+        let results: Vec<_> = validation
+            .rules
+            .iter()
+            .map(|rule| {
+                if !rule.fields.iter().all(|field| fields.contains(field)) {
+                    return Vec::new();
+                }
+                let context = FormValidationContext {
+                    tree,
+                    store,
+                    runtime: self,
+                    form,
+                    fields: &rule.fields,
+                };
+                let mut violations = (rule.evaluate)(&context);
+                violations.retain(|violation| context.field(violation.field).is_some());
+                violations
+            })
+            .collect();
+        let mut changed = FxHashSet::default();
+        let validation = self.form_validation.get_mut(&form).expect("evaluated form");
+        for (rule, next) in validation.rules.iter_mut().zip(results) {
+            if rule.violations != next {
+                changed.extend(
+                    rule.violations
+                        .iter()
+                        .chain(&next)
+                        .map(CrossFieldViolation::field),
+                );
+                rule.violations = next;
+            }
+        }
+        for field in changed {
+            self.refresh_field(tree, field, false, false);
+        }
+    }
+
     /// Starts host validation for the current value. Pending public fields block submit while enabled.
     pub fn begin_field_validation(
         &mut self,
@@ -1240,13 +1617,17 @@ impl BaseRuntime {
 
     /// Returns retained host validation state for a mounted field.
     pub fn field_validation_state(&self, id: ControlId) -> Option<&FieldValidationState> {
+        Some(&self.field_state(id)?.validation)
+    }
+
+    fn field_state(&self, id: ControlId) -> Option<&Field> {
         let Behavior::Form(behavior) = &self.controls.get(id)?.behavior else {
             return None;
         };
         let FormBehavior::Field(field) = behavior.as_ref() else {
             return None;
         };
-        Some(&field.validation)
+        Some(field)
     }
 
     /// Publishes one authorized attribute on a secret Field root for the current projection.
@@ -1328,6 +1709,7 @@ impl BaseRuntime {
             && let FormBehavior::Field(field) = behavior.as_mut()
         {
             field.invalidate_validation();
+            field.invalidate_dependents = true;
             field.pending_submit.clear();
         }
     }
@@ -1365,6 +1747,13 @@ impl BaseRuntime {
         };
         let native_write =
             editor.and_then(|node| Some((node, mount.write_binding(node, "value")?)));
+        let native_accepted = native_write
+            .filter(|(node, _)| !tree.semantic_flags(*node).contains(SemanticsFlags::SECRET))
+            .and_then(|(_, write)| store.public_value(write.path));
+        if field.native_accepted.as_ref() != native_accepted {
+            field.native_accepted = native_accepted.cloned();
+            field.invalidate_dependents = true;
+        }
         if std::mem::replace(&mut field.native_write, native_write) != native_write
             && field
                 .pending_submit
@@ -1771,7 +2160,78 @@ impl BaseRuntime {
         }
     }
 
+    fn clear_form_violations(&mut self, form: ControlId) {
+        if let Some(validation) = self.form_validation.get_mut(&form) {
+            for rule in &mut validation.rules {
+                rule.violations.clear();
+            }
+        }
+    }
+
+    fn invalidate_related_fields(
+        &mut self,
+        tree: &UiTree,
+        form: ControlId,
+        source: ControlId,
+        retiring: bool,
+        targets: &mut FieldTargets,
+    ) {
+        let Some(validation) = self.form_validation.get_mut(&form) else {
+            return;
+        };
+        for rule in &mut validation.rules {
+            if retiring && !rule.fields.contains(&source) {
+                continue;
+            }
+            targets.refresh.extend(
+                rule.violations
+                    .drain(..)
+                    .filter(|violation| !retiring || violation.field != source)
+                    .map(|violation| violation.field),
+            );
+        }
+        if validation.dependencies.contains_key(&source) {
+            let mut visited = FxHashSet::default();
+            visited.insert(source);
+            let mut stack: SmallVec<[ControlId; 4]> = smallvec::smallvec![source];
+            while let Some(id) = stack.pop() {
+                if let Some(edges) = validation.dependencies.get(&id) {
+                    for &dependent in edges {
+                        if visited.insert(dependent) {
+                            stack.push(dependent);
+                        }
+                    }
+                }
+            }
+            visited.remove(&source);
+            for dependent in visited {
+                if let Some((field, _)) = self.live_field(tree, dependent) {
+                    field.invalidate_validation();
+                    targets.refresh.push(dependent);
+                }
+            }
+        }
+        if retiring && let Some(validation) = self.form_validation.get_mut(&form) {
+            validation
+                .rules
+                .retain(|rule| !rule.fields.contains(&source));
+            validation.dependencies.retain(|&id, edges| {
+                edges.remove(&source);
+                id != source && !edges.is_empty()
+            });
+        }
+    }
+
     pub(super) fn retire_form(&mut self, tree: &mut UiTree, id: ControlId) {
+        if let Some(validation) = self.form_validation.remove(&id) {
+            self.refresh_violations(
+                tree,
+                validation
+                    .rules
+                    .into_iter()
+                    .flat_map(|rule| rule.violations),
+            );
+        }
         self.invalidate_field_validation(id);
         let Some(control) = self.controls.get_mut(id) else {
             return;
@@ -1802,9 +2262,12 @@ impl BaseRuntime {
         if let Some(target) = target {
             self.publish_field_feedback(tree, target.owner);
         }
+        let mut targets = FieldTargets::default();
         for group in containers {
+            self.invalidate_related_fields(tree, group, id, true, &mut targets);
             self.update_group(tree, group, id, None);
         }
+        self.refresh_queued_fields(tree, &mut targets);
     }
 
     fn update_group(
@@ -1948,7 +2411,7 @@ impl BaseRuntime {
         id: ControlId,
         targets: &mut FieldTargets,
     ) -> Option<FieldTarget> {
-        if let Some(target) = targets.0.get(&id) {
+        if let Some(target) = targets.resolved.get(&id) {
             return *target;
         }
 
@@ -1975,7 +2438,7 @@ impl BaseRuntime {
                     Some((_, Some(child)))
                         if self.controls[child].spec.kind == ControlKind::Field =>
                     {
-                        if let Some(target) = targets.0.get(&child) {
+                        if let Some(target) = targets.resolved.get(&child) {
                             complete = target.is_some_and(|target| {
                                 best.consider(
                                     tree,
@@ -2005,7 +2468,7 @@ impl BaseRuntime {
             }
             if complete {
                 returned = best.target();
-                targets.0.insert(*field, returned);
+                targets.resolved.insert(*field, returned);
                 stack.pop();
             }
         }
@@ -2039,15 +2502,7 @@ impl BaseRuntime {
                 }
             })
         };
-        let issue = nested
-            .and_then(|control| control.issue())
-            .map(|issue| match issue {
-                WriteIssue::Rejected(rejection) => rejection.clone(),
-                WriteIssue::Conflict { .. } => WriteRejection {
-                    code: "conflict".into(),
-                    message: "The value changed while editing.".into(),
-                },
-            });
+        let issue = nested.and_then(ControlState::issue).map(issue_feedback);
         let edited = nested.is_some_and(|control| {
             let typing = matches!(
                 control.reason(),
@@ -2079,6 +2534,27 @@ impl BaseRuntime {
     }
 
     fn refresh_field_with_projection(
+        &mut self,
+        tree: &mut UiTree,
+        id: ControlId,
+        edited: bool,
+        blurred: bool,
+        project: bool,
+        targets: &mut FieldTargets,
+    ) {
+        self.refresh_one_field(tree, id, edited, blurred, project, targets);
+        self.refresh_queued_fields(tree, targets);
+    }
+
+    fn refresh_queued_fields(&mut self, tree: &mut UiTree, targets: &mut FieldTargets) {
+        while let Some(field) = targets.refresh.pop() {
+            if self.live_field(tree, field).is_some() {
+                self.refresh_one_field(tree, field, false, false, false, targets);
+            }
+        }
+    }
+
+    fn refresh_one_field(
         &mut self,
         tree: &mut UiTree,
         id: ControlId,
@@ -2263,7 +2739,31 @@ impl BaseRuntime {
         field.status.focused = focused;
         field.status.disabled = disabled;
         field.status.validating = matches!(field.validation, FieldValidationState::Pending(_));
-        let next_issue = field_issue(field, issue, private, partial_pin);
+        // Partial numeric drafts can change without changing the parsed value.
+        let mut draft_changed = false;
+        if tree.marked_range_utf16(editor).is_none() {
+            let revision = tree
+                .text_edit(editor)
+                .map(fret_core::text::TextEditState::content_revision);
+            draft_changed = edited && field.editor_revision != revision;
+            field.editor_revision = revision;
+        }
+        let invalidate = std::mem::take(&mut field.invalidate_dependents)
+            || draft_changed
+            || rebound
+            || previous.disabled != disabled
+            || value_changed;
+        let validation = containers
+            .last()
+            .and_then(|form| self.form_validation.get(form));
+        let next_issue = field_issue(field, issue, private, partial_pin).or_else(|| {
+            validation?
+                .rules
+                .iter()
+                .flat_map(|rule| &rule.violations)
+                .find(|violation| violation.field == id)
+                .map(|violation| issue_feedback(&violation.issue))
+        });
         let issue_changed = field.issue != next_issue;
         field.issue = next_issue;
         field.status.valid = if field.issue.is_some() || field.external_valid == Some(false) {
@@ -2354,8 +2854,12 @@ impl BaseRuntime {
                 .iter()
                 .filter(|group| !containers.contains(group))
             {
+                self.invalidate_related_fields(tree, group, id, true, targets);
                 self.update_group(tree, group, id, None);
             }
+        }
+        if invalidate && let Some(&form) = containers.last() {
+            self.invalidate_related_fields(tree, form, id, false, targets);
         }
         for group in containers {
             self.update_group(tree, group, id, Some(status));
@@ -2367,6 +2871,7 @@ impl BaseRuntime {
         let Some(fields) = self.resettable_form_fields(tree, id) else {
             return false;
         };
+        self.clear_form_violations(id);
         self.reset_form_state(tree, &fields);
         true
     }
@@ -2397,6 +2902,7 @@ impl BaseRuntime {
             .copied()
             .filter(|&id| self.controls[id].waiting_for_receipt())
             .collect();
+        self.clear_form_violations(id);
         self.reset_form_state(tree, &fields);
         let mut restored = SmallVec::<[NodeId; 8]>::new();
         for field in fields {
@@ -2506,19 +3012,10 @@ impl BaseRuntime {
         tree: &UiTree,
         id: ControlId,
     ) -> Option<SmallVec<[ControlId; 8]>> {
-        let control = self.controls.get(id)?;
-        if self.owner.is_none_or(|owner| owner.0 != tree.id())
-            || control.spec.kind != ControlKind::Form
-        {
+        if self.owner.is_none_or(|owner| owner.0 != tree.id()) {
             return None;
         }
-        let Behavior::Form(behavior) = &control.behavior else {
-            return None;
-        };
-        let FormBehavior::Group(group) = behavior.as_ref() else {
-            return None;
-        };
-        Some(group.fields.keys().copied().collect())
+        Some(self.form_group(id)?.fields.keys().copied().collect())
     }
 
     fn reset_form_state(&mut self, tree: &mut UiTree, fields: &[ControlId]) {
@@ -2603,6 +3100,7 @@ impl BaseRuntime {
         }
         self.submit_form(
             tree,
+            Some(store),
             id,
             EditOrigin {
                 target,
@@ -2616,42 +3114,51 @@ impl BaseRuntime {
     fn submit_form(
         &mut self,
         tree: &mut UiTree,
+        store: Option<&DataStore>,
         id: ControlId,
         origin: EditOrigin,
     ) -> Option<EditKey> {
-        if !self.validate_form_submit(tree, id, origin) {
+        if !self.validate_form_submit(tree, store, id, Some(origin)) {
             return None;
         }
         self.emit_control_action(tree, id, origin, SUBMIT, None)
     }
 
+    /// Rechecks enabled fields and all applicable rules without submitting or moving focus.
+    /// Returns true when the form is valid and no blocking validation or edit is pending.
+    pub fn revalidate_form(
+        &mut self,
+        tree: &mut UiTree,
+        store: &DataStore,
+        form: ControlId,
+    ) -> bool {
+        self.owns(tree, store) && self.validate_form_submit(tree, Some(store), form, None)
+    }
+
     fn validate_form_submit(
         &mut self,
         tree: &mut UiTree,
+        store: Option<&DataStore>,
         id: ControlId,
-        origin: EditOrigin,
+        origin: Option<EditOrigin>,
     ) -> bool {
-        let EditOrigin {
-            surface,
-            target,
-            seat,
-            ..
-        } = origin;
-        let Some(control) = self.controls.get(id) else {
+        let Some(group) = self.form_group(id) else {
             return false;
         };
-        if control.spec.kind != ControlKind::Form
-            || !tree.can_interact_for_seat(surface, seat, target, Interaction::Activate)
+        let root = self.controls[id].root;
+        if tree.kind(root).is_none()
+            || tree.pseudo_state(root).contains(P::EXITING)
+            || origin.is_some_and(|origin| {
+                !tree.can_interact_for_seat(
+                    origin.surface,
+                    origin.seat,
+                    origin.target,
+                    Interaction::Activate,
+                )
+            })
         {
             return false;
         }
-        let Behavior::Form(behavior) = &control.behavior else {
-            return false;
-        };
-        let FormBehavior::Group(group) = behavior.as_ref() else {
-            return false;
-        };
-        let root = control.root;
         let mut targets = FieldTargets::default();
         let fields: SmallVec<[_; 8]> = group
             .fields
@@ -2680,7 +3187,7 @@ impl BaseRuntime {
             return false;
         }
         if !edits.is_empty() {
-            targets.0.clear();
+            targets.resolved.clear();
         }
         if fields.iter().any(|&id| {
             self.resolve_field_target(tree, id, &mut targets)
@@ -2689,10 +3196,7 @@ impl BaseRuntime {
         }) {
             return false;
         }
-        let mut invalid = false;
-        let mut validating = false;
-        let mut first: Option<(SmallVec<[usize; 4]>, NodeId, ControlId)> = None;
-        for field in fields {
+        for &field in &fields {
             if let Some(control) = self.controls.get_mut(field)
                 && let Behavior::Form(behavior) = &mut control.behavior
                 && let FormBehavior::Field(state) = behavior.as_mut()
@@ -2700,13 +3204,13 @@ impl BaseRuntime {
                 state.submitted = true;
             }
             self.refresh_field_with_projection(tree, field, false, false, false, &mut targets);
-            let Some(control) = self.controls.get(field) else {
-                continue;
-            };
-            let Behavior::Form(behavior) = &control.behavior else {
-                continue;
-            };
-            let FormBehavior::Field(state) = behavior.as_ref() else {
+        }
+        self.evaluate_cross_field_rules(tree, store, id, &fields);
+        let mut invalid = false;
+        let mut validating = false;
+        let mut first: Option<(SmallVec<[usize; 4]>, NodeId, ControlId)> = None;
+        for field in fields {
+            let Some(state) = self.field_state(field) else {
                 continue;
             };
             if state.status.disabled {
@@ -2718,7 +3222,8 @@ impl BaseRuntime {
                 continue;
             }
             invalid = true;
-            if let Some(owner) = state.target.map(|target| target.owner)
+            if let Some(EditOrigin { surface, seat, .. }) = origin
+                && let Some(owner) = state.target.map(|target| target.owner)
                 && tree
                     .semantic_flags(owner)
                     .contains(SemanticsFlags::FOCUSABLE)
@@ -2733,7 +3238,9 @@ impl BaseRuntime {
                 }
             }
         }
-        if let Some((_, owner, field)) = first {
+        if let Some((_, owner, field)) = first
+            && let Some(EditOrigin { surface, seat, .. }) = origin
+        {
             let previous = tree
                 .focused_for_seat(seat)
                 .and_then(|node| self.field_at(tree, node));
@@ -3504,6 +4011,7 @@ impl BaseRuntime {
             return self
                 .submit_form(
                     tree,
+                    Some(input.store),
                     form,
                     EditOrigin {
                         target,
@@ -3596,7 +4104,7 @@ impl BaseRuntime {
                 })
             {
                 if let Some(occupant) = tree.occupant_id(editor)
-                    && self.validate_form_submit(tree, form, origin)
+                    && self.validate_form_submit(tree, Some(input.store), form, Some(origin))
                 {
                     self.emit_control_action_with_receipt(
                         tree,
@@ -3630,7 +4138,7 @@ impl BaseRuntime {
                 field.pending_submit.replace(pending);
             }
         } else {
-            self.submit_form(tree, form, origin);
+            self.submit_form(tree, Some(input.store), form, origin);
         }
         true
     }
@@ -3662,6 +4170,7 @@ impl BaseRuntime {
         {
             self.submit_form(
                 tree,
+                None,
                 submit.form,
                 EditOrigin {
                     target: pending.target.node,

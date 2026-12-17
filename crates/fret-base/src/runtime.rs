@@ -541,6 +541,7 @@ pub struct BaseRuntime {
     unassigned_row_sources: FxHashSet<PathId>,
     controls_with_readbacks: FxHashSet<ControlId>,
     active_edits: FxHashSet<ControlId>,
+    form_validation: FxHashMap<ControlId, form::FormValidation>,
     numbers: drag_number::NumberRuntime,
     button_space: choices::SpacePressTable,
     timed: timers::TimedControls,
