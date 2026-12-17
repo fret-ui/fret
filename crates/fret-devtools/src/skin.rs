@@ -54,6 +54,7 @@ pub(crate) const DIRTY_COLOR: &str = "dirty_color";
 pub(crate) const BATCH_COLOR: &str = "batch_color";
 pub(crate) const CPU_COLOR: &str = "cpu_color";
 pub(crate) const GPU_COLOR: &str = "gpu_color";
+pub(crate) const ROW_TEMPLATE: &str = "row_template";
 
 const PALETTE: &[PropSpec] = &[
     PropSpec::new(MARGIN_COLOR, PropType::Color),
@@ -65,6 +66,7 @@ const PALETTE: &[PropSpec] = &[
     PropSpec::new(BATCH_COLOR, PropType::Color),
     PropSpec::new(CPU_COLOR, PropType::Color),
     PropSpec::new(GPU_COLOR, PropType::Color),
+    PropSpec::new(ROW_TEMPLATE, PropType::Text),
 ];
 
 /// Semantic part bindings for a caller-owned panel and its element rows.
@@ -182,7 +184,9 @@ fn unique(
     Ok(first)
 }
 
-/// Names are selected by the caller. Element rows use a fixed template and logical row height.
+/// Names are selected by the caller. Element rows accept either a public entry template or an
+/// `export(package)` row-pool template entry (for example `@fret_ui/studio::DevToolsElementPoolRow`)
+/// with a fixed logical row height.
 #[derive(Debug, Clone)]
 pub struct DevToolsSkin {
     pub(crate) module: Arc<CompiledModule>,

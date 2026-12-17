@@ -1158,12 +1158,13 @@ accessors! {
         template: &str, mut options: MountOptions, custom_tags: &[CustomTagSpec], sandbox: Option<Sandbox>) -> Checked<MountedBlueprint> = {
         let program = Arc::new(CompiledModule::lower(source, custom_tags, sandbox)?);
         let virtual_adapters = options.virtual_adapters.take().unwrap_or_default();
-        mount_compiled(tree, store, program, template, options, virtual_adapters, Vec::new())
+        mount_compiled(tree, store, program, template, options, virtual_adapters, Vec::new(), false)
         };
+    #[allow(clippy::too_many_arguments)]
     fn mount_compiled(tree: &mut UiTree, store: &mut DataStore, program: Arc<CompiledModule>,
         template: &str, options: MountOptions, virtual_adapters: VirtualAdapters,
-        materials: Vec<crate::runtime::BundleMaterialBinding>) -> Checked<MountedBlueprint> = {
-        let (mut mounted, initial) = init_compiled_mount(tree, store, Arc::clone(&program), template, options, virtual_adapters, false)?;
+        materials: Vec<crate::runtime::BundleMaterialBinding>, allow_row_template: bool) -> Checked<MountedBlueprint> = {
+        let (mut mounted, initial) = init_compiled_mount(tree, store, Arc::clone(&program), template, options, virtual_adapters, allow_row_template)?;
         let bundle = program.bundle().ok_or_else(|| invalid(Span::default(), "expected a verified App bundle"))?;
         if let Err(error) = mounted.mount_bundle(bundle, InitialMount { materials, ..initial }, tree, store) {
             store.remove_mount(mounted.token);
@@ -1313,6 +1314,31 @@ impl CompiledModule {
         self.mount_with_virtual_adapters(tree, store, template, options, adapters)
     }
 
+    /// Mounts an `export(package)` row-pool template or public entry with independent local state.
+    ///
+    /// Intended for host-managed row pools such as diagnostic skins that instantiate internal
+    /// `row_template` entries excluded from [`Self::mount`].
+    pub fn mount_row_template(
+        self: &Arc<Self>,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        template: &str,
+        mut options: MountOptions,
+    ) -> Result<MountedBlueprint> {
+        let adapters = options.virtual_adapters.take().unwrap_or_default();
+        mount_compiled(
+            tree,
+            store,
+            self.clone(),
+            template,
+            options,
+            adapters,
+            Vec::new(),
+            true,
+        )
+        .map_err(|error| self.source.attach_error_source(error.into()))
+    }
+
     /// Mounts with the host snapshots needed by active virtual owners.
     pub fn mount_with_virtual_adapters(
         self: &Arc<Self>,
@@ -1330,6 +1356,7 @@ impl CompiledModule {
             options,
             adapters,
             Vec::new(),
+            false,
         )
         .map_err(|error| self.source.attach_error_source(error.into()))
     }
@@ -1355,6 +1382,7 @@ impl CompiledModule {
             mount,
             adapters,
             materials,
+            false,
         )
         .map_err(|error| self.source.attach_error_source(error.into()))
     }
@@ -1466,5 +1494,113 @@ impl MountedBlueprint {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::FretBundle;
+
+    #[test]
+    fn mount_row_template_admits_internal_and_entry_templates_and_rejects_unknown() {
+        let bytes = include_bytes!("../runtime/binary_fixtures/scopes.fretb");
+        let bundle = FretBundle::from_fretb(bytes, &fret_loader::MountProfile::default()).unwrap();
+        let internal = "scopes::Row";
+        let options = super::super::CompiledBundleOptions {
+            internal_row_entries: vec![internal.into()],
+            ..Default::default()
+        };
+        let module =
+            CompiledModule::from_verified_bundle_with_options(bundle, &[], options).unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+
+        assert!(
+            module
+                .mount(&mut tree, &mut store, internal, MountOptions::default())
+                .is_err()
+        );
+        let mut row = module
+            .mount_row_template(&mut tree, &mut store, internal, MountOptions::default())
+            .unwrap();
+        row.unmount(&mut tree, &mut store);
+
+        let mut entry = module
+            .mount_row_template(&mut tree, &mut store, "Row", MountOptions::default())
+            .unwrap();
+        entry.unmount(&mut tree, &mut store);
+
+        assert!(
+            module
+                .mount_row_template(&mut tree, &mut store, "MissingRow", MountOptions::default())
+                .is_err()
+        );
+    }
+
+    #[cfg(feature = "source")]
+    #[test]
+    fn mount_row_template_admits_package_exported_row_and_rejects_unreferenced_package_component() {
+        let files = vec![
+            (
+                "app/fret.toml".into(),
+                b"[package]\nname = \"row_test\"\nversion = \"1.0.0\"\nrole = \"app\"\nentry = \"src/main.fret\"\n"
+                    .to_vec(),
+            ),
+            (
+                "app/src/widgets.fret".into(),
+                br#"@fret(1)
+export(package) component PoolRow() {
+    frame
+}
+export(package) component HiddenHelper() {
+    frame
+}
+export component Host(row_template: String = "PoolRow") {
+    frame
+}
+"#
+                .to_vec(),
+            ),
+            (
+                "app/src/main.fret".into(),
+                br#"@fret(1)
+import { Host } from "./widgets.fret"
+export component Main() {
+    Host()
+}
+"#
+                .to_vec(),
+            ),
+        ];
+        let module = UiBlueprint::from_package_files("app", files)
+            .unwrap()
+            .compile(&[])
+            .unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let row_entry = "row_test::PoolRow";
+
+        assert!(
+            module
+                .mount(&mut tree, &mut store, row_entry, MountOptions::default())
+                .is_err()
+        );
+        let mut row = module
+            .mount_row_template(&mut tree, &mut store, row_entry, MountOptions::default())
+            .unwrap();
+        row.unmount(&mut tree, &mut store);
+
+        for rejected in [
+            "row_test::HiddenHelper",
+            "HiddenHelper",
+            "PoolRow",
+            "Unknown",
+        ] {
+            assert!(
+                module
+                    .mount_row_template(&mut tree, &mut store, rejected, MountOptions::default())
+                    .is_err(),
+                "expected `{rejected}` to be rejected"
+            );
+        }
     }
 }

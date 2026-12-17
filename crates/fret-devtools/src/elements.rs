@@ -360,7 +360,7 @@ impl ElementRows {
     }
 
     fn add_slot(&mut self, tree: &mut UiTree, store: &mut DataStore) -> Result<(), DevToolsError> {
-        let mut mount = self.module.mount(
+        let mut mount = self.module.mount_row_template(
             tree,
             store,
             &self.component,
