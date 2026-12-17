@@ -551,6 +551,7 @@ pub struct BaseRuntime {
     autoplay_carousels: FxHashSet<ControlId>,
     revealing_typewriters: FxHashSet<ControlId>,
     indicators: FxHashSet<ControlId>,
+    pending_ime_announcements: SmallVec<[(ControlId, u64); 2]>,
     anchored_overlays: FxHashSet<ControlId>,
     pub(crate) floating: crate::overlay::FloatingTree,
     tabs: tabs::TabRuntime,
@@ -705,8 +706,14 @@ impl BaseRuntime {
                 message: "conflicting built-in control descriptor",
             });
         }
-        let mut publication = value_outputs::BasePublication::for_bundle_reload(self, mount);
-        store.reload_bundle_with(tree, mount, bundle, entry, options, &mut publication)
+        let report = {
+            let mut publication = value_outputs::BasePublication::for_bundle_reload(self, mount);
+            store.reload_bundle_with(tree, mount, bundle, entry, options, &mut publication)?
+        };
+        if mount.root() != NodeId::default() {
+            self.settle_ime_announcements_for_mount(tree, mount.root_instance());
+        }
+        Ok(report)
     }
 
     fn attach_controls(
@@ -767,6 +774,9 @@ impl BaseRuntime {
         if mount.publish_resumed_bindings(tree, store)? {
             self.sync_bundle_resumption(tree, store, mount);
         }
+        if mount.root() != NodeId::default() {
+            self.settle_ime_announcements_for_mount(tree, mount.root_instance());
+        }
         Ok(())
     }
 
@@ -780,7 +790,7 @@ impl BaseRuntime {
     ) {
         self.clear_pending_value_outputs(mount.root_instance());
         self.sync_mount_closures(tree, store, ControlMount::Bundle(mount), presence);
-        self.reconcile_bundle(tree, store, mount);
+        self.reconcile_bundle_inner(tree, store, mount);
         self.settle_bundle_edits(tree, store, mount, settlements);
         self.sync_tabs_mount(ControlMount::Bundle(mount), store, true);
     }
@@ -793,7 +803,7 @@ impl BaseRuntime {
     ) {
         let presence = mount.take_presence_changes();
         self.sync_mount_closures(tree, store, ControlMount::Bundle(mount), &presence);
-        self.reconcile_bundle(tree, store, mount);
+        self.reconcile_bundle_inner(tree, store, mount);
     }
 
     fn bundle_tabs_pending(&self, store: &DataStore, mount: &MountedBundle) -> bool {
@@ -827,13 +837,26 @@ impl BaseRuntime {
         store: &mut DataStore,
         mount: &mut MountedBundle,
     ) {
+        if self.reconcile_bundle_inner(tree, store, mount) {
+            self.settle_ime_announcements_for_mount(tree, mount.root_instance());
+        }
+    }
+
+    fn reconcile_bundle_inner(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &mut MountedBundle,
+    ) -> bool {
         if self.owns(tree, store) && self.check_bundle_owner(tree, store, mount).is_ok() {
             let delta = mount.take_delta();
             self.reconcile_controls(tree, store, ControlMount::Bundle(mount), &delta);
             self.floating.refresh(tree);
             self.retire_stale_edits(tree);
             self.settle_logical_focus(tree);
+            return true;
         }
+        false
     }
 
     /// Applies locally published write receipts to the controllers of this bundle.
@@ -990,7 +1013,7 @@ impl BaseRuntime {
         self.check_owner(tree, store)?;
         let mut publication = value_outputs::BasePublication::new(self);
         store.reload_mount_with(tree, mount, blueprint, &mut publication)?;
-        publication.finish_flush(tree, store, std::iter::once(&*mount), receive);
+        publication.finish_flush(tree, store, std::iter::once(&*mount), true, receive);
         Ok(())
     }
 
@@ -1016,7 +1039,7 @@ impl BaseRuntime {
         self.check_owner(tree, store)?;
         let mut publication = value_outputs::BasePublication::new(self);
         store.publish_mounts_with(tree, [&mut *mount], None, false, &mut publication)?;
-        publication.finish_flush(tree, store, std::iter::once(&*mount), receive);
+        publication.finish_flush(tree, store, std::iter::once(&*mount), true, receive);
         Ok(())
     }
 
@@ -1115,7 +1138,7 @@ impl BaseRuntime {
         mount: &mut MountedBlueprint,
     ) {
         let delta = mount.unmount(tree, store);
-        self.reconcile(tree, store, mount, &delta);
+        self.reconcile_source(tree, store, mount, &delta);
     }
 
     /// Finds a live controller by its root. Use [`Self::part_owner`] for a part node.
@@ -1166,10 +1189,23 @@ impl BaseRuntime {
         mount: &MountedBlueprint,
         delta: &MountDelta,
     ) {
+        if self.reconcile_source(tree, store, mount, delta) {
+            self.settle_ime_announcements_for_mount(tree, mount.root_instance());
+        }
+    }
+
+    pub(super) fn reconcile_source(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        mount: &MountedBlueprint,
+        delta: &MountDelta,
+    ) -> bool {
         if !self.owns(tree, store) || mount.tree_id() != tree.id() {
-            return;
+            return false;
         }
         self.reconcile_controls(tree, store, ControlMount::Source(mount), delta);
+        true
     }
 
     fn reconcile_controls(
@@ -1439,6 +1475,7 @@ impl BaseRuntime {
                     self.retire_control_lifecycle(tree, store, id, LifecycleRetire::SessionReset);
                 } else {
                     self.cancel(tree, id, true);
+                    self.clear_collection_ime_deferral(id, Some(node));
                 }
                 affected.push(id);
             }
@@ -1809,6 +1846,16 @@ impl BaseRuntime {
         })
     }
 
+    fn clear_collection_ime_deferral(&mut self, id: ControlId, input: Option<NodeId>) {
+        if let Behavior::Collection(collection) = &mut self.controls[id].behavior
+            && input.is_none_or(|node| collection.input_part() == Some(node))
+        {
+            collection.clear_pending_failure();
+            self.pending_ime_announcements
+                .retain(|(pending, _)| *pending != id);
+        }
+    }
+
     fn detach_part(&mut self, tree: &mut UiTree, node: NodeId, owner: PartOwner, exiting: bool) {
         if self.controls[owner.control]
             .draft
@@ -1819,6 +1866,7 @@ impl BaseRuntime {
         }
         if owner.part == INPUT {
             let _ = tree.cancel_text_editing(node);
+            self.clear_collection_ime_deferral(owner.control, Some(node));
         }
         if owner.part == registry::TAB {
             self.tabs
@@ -1890,9 +1938,14 @@ impl BaseRuntime {
                 }
                 spec.metadata.reset.is_some()
             }
-            Behavior::Collection(_) => {
+            Behavior::Collection(collection) => {
                 match mode {
-                    LifecycleRetire::SessionReset => tree.suspend_input(root),
+                    LifecycleRetire::SessionReset => {
+                        collection.clear_pending_failure();
+                        self.pending_ime_announcements
+                            .retain(|(pending, _)| *pending != id);
+                        tree.suspend_input(root);
+                    }
                     LifecycleRetire::Unmount => self.retire_collection(tree, id),
                 }
                 false

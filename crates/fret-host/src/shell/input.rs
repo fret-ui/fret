@@ -309,7 +309,13 @@ impl HostedSurface {
             } if *delta != [0.0; 2])
         {
             input.root = self.root;
-            self.flush_mounts_with_app(surface, Some(input), text, app)?;
+            self.flush_mounts_with_app_for_stage(
+                surface,
+                Some(input),
+                text,
+                app,
+                fret_core::FrameStage::InputArbitration,
+            )?;
             self.layout_with_app(surface, input, text, app)?;
         }
         Ok(())

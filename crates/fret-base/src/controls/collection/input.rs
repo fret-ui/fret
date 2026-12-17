@@ -1007,6 +1007,11 @@ impl BaseRuntime {
                     self.read_collection_editor(input.tree, id, target, QueryUpdate::Preedit);
                     self.clear_chip_cursor(input.tree, id);
                 }
+                // Empty preedit can precede a same-batch commit. Wait for publication
+                // before announcing the outcome of the previous query.
+                if input.composing && input.tree.marked_range_utf16(target).is_none() {
+                    self.queue_collection_ime_announcement(input.tree, id, target);
+                }
             }
             return false;
         }

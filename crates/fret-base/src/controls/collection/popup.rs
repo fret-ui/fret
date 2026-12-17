@@ -160,6 +160,8 @@ impl BaseRuntime {
         if collection.accepts_close_readback(tree, &mut self.menus) {
             collection.close(tree, &mut self.owners, &mut self.floating);
             self.floating.collections.remove(&id);
+            self.pending_ime_announcements
+                .retain(|(pending, _)| *pending != id);
         }
     }
 
@@ -171,6 +173,8 @@ impl BaseRuntime {
 
     pub(in crate::runtime) fn retire_collection(&mut self, tree: &mut UiTree, id: ControlId) {
         self.floating.collections.remove(&id);
+        self.pending_ime_announcements
+            .retain(|(pending, _)| *pending != id);
         let Some(control) = self.controls.get_mut(id) else {
             return;
         };
@@ -665,6 +669,8 @@ impl BaseRuntime {
         };
         collection.close(tree, &mut self.owners, &mut self.floating);
         self.floating.collections.remove(&id);
+        self.pending_ime_announcements
+            .retain(|(pending, _)| *pending != id);
         self.cancel(tree, id, false);
     }
 
@@ -840,6 +846,7 @@ impl Collection {
         owners: &mut FxHashMap<NodeId, PartOwner>,
     ) {
         self.exiting = false;
+        self.remote.failure_pending = false;
         if self.kind == ControlKind::Autocomplete && self.querying {
             self.clear_query();
             self.visible = None;
@@ -889,6 +896,7 @@ impl Collection {
             tree.recover_reset_focus(seat, opener.node, |node| node == opener.node);
         }
         self.open.set_requested_open(false);
+        self.remote.failure_pending = false;
         self.reveal_after_layout = false;
         self.execution_frame = None;
         self.open_request = None;

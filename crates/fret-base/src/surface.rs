@@ -25,6 +25,7 @@ enum PublicationMode {
     Standalone,
     Host {
         capture: bool,
+        stage: FrameStage,
     },
     LayoutFeedback {
         root: NodeId,
@@ -109,7 +110,19 @@ impl<'a> UiSurfaceRuntime<'a> {
     /// Runs one admission through a host's mount hook.
     #[doc(hidden)]
     pub fn use_host_publication(&mut self, capture: bool) {
-        self.mode = PublicationMode::Host { capture };
+        self.mode = PublicationMode::Host {
+            capture,
+            stage: FrameStage::Publication,
+        };
+    }
+
+    /// Runs an input-preparation flush through a host's mount hook without publishing or settling IME announcements.
+    #[doc(hidden)]
+    pub fn use_host_input_preparation(&mut self) {
+        self.mode = PublicationMode::Host {
+            capture: false,
+            stage: FrameStage::InputArbitration,
+        };
     }
 
     /// Whether the current flush is settling layout-dependent mounts.
@@ -529,6 +542,12 @@ impl<'a> UiSurfaceRuntime<'a> {
         }
         let mut mounts: SmallVec<[_; 16]> = mounts.into_iter().collect();
         let mut bundles: SmallVec<[_; 16]> = bundles.into_iter().collect();
+        let stage = match self.mode {
+            PublicationMode::Host {
+                stage: host_stage, ..
+            } => host_stage,
+            _ => stage,
+        };
         let layout_feedback = self.is_layout_feedback();
         let mut allow_feedback = false;
         if let PublicationMode::LayoutFeedback {
@@ -572,7 +591,7 @@ impl<'a> UiSurfaceRuntime<'a> {
         );
         let drained_actions = !layout_feedback
             && match self.mode {
-                PublicationMode::Host { capture } => capture,
+                PublicationMode::Host { capture, .. } => capture,
                 _ => publish_actions,
             };
         let batch = if layout_feedback {
@@ -598,7 +617,7 @@ impl<'a> UiSurfaceRuntime<'a> {
                 &mut publication,
             )
         };
-        for bundle in bundles {
+        for bundle in &mut bundles {
             if bundle.root() == NodeId::default()
                 && bundle.check_owner_identity(tree, store).is_ok()
             {
@@ -616,7 +635,7 @@ impl<'a> UiSurfaceRuntime<'a> {
         self.flushed = true;
         self.metrics = None;
         self.environment = None;
-        if let PublicationMode::Host { capture } = self.mode {
+        if let PublicationMode::Host { capture, .. } = self.mode {
             let effects = empty_batch(batch.id);
             if capture {
                 self.published = Some(batch);
@@ -633,7 +652,23 @@ impl<'a> UiSurfaceRuntime<'a> {
         if previous_reduced_motion != tree.reduced_motion() {
             publication.refresh_motion_preferences(tree);
         }
-        publication.finish_flush(tree, store, mounts.iter().map(|mount| &**mount), receive);
+        let settle_ime = stage == FrameStage::Publication && !layout_feedback;
+        publication.finish_flush(
+            tree,
+            store,
+            mounts.iter().map(|mount| &**mount),
+            settle_ime,
+            receive,
+        );
+        if settle_ime {
+            publication.settle_bundle_ime_announcements(
+                tree,
+                bundles
+                    .iter()
+                    .filter(|bundle| bundle.root() != NodeId::default())
+                    .map(|bundle| bundle.root_instance()),
+            );
+        }
         drop(publication);
         text.prune_removed(tree);
         if layout_feedback {

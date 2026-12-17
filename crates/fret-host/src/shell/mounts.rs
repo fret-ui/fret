@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use fret_core::text::TextLayoutCache;
+use fret_core::{FrameStage, text::TextLayoutCache};
 use fret_data::{
     frame::{FrameEnvironment, PublishedBatch, SurfaceFrameInput},
     runtime::{BundleError, MountedBundle},
@@ -21,11 +21,23 @@ impl HostedSurface {
         text: &mut TextLayoutCache,
         app: &mut impl HostApp,
     ) -> Result<(), HostError> {
+        self.flush_mounts_with_app_for_stage(surface, input, text, app, FrameStage::Publication)
+    }
+
+    pub(super) fn flush_mounts_with_app_for_stage(
+        &mut self,
+        surface: SurfaceId,
+        input: Option<SurfaceFrameInput>,
+        text: &mut TextLayoutCache,
+        app: &mut impl HostApp,
+        stage: FrameStage,
+    ) -> Result<(), HostError> {
         if input.is_none() && self.store.has_pending_publication(&self.tree) {
             return Ok(());
         }
         let epoch = self.join_frame_epoch(input.and_then(SurfaceFrameInput::frame_epoch));
-        let (_, error) = self.flush_app_mounts(surface, input, epoch, text, app, false)?;
+        let (_, error) =
+            self.flush_app_mounts_for_stage(surface, input, epoch, text, app, false, stage)?;
         error.map_or(Ok(()), Err)
     }
 
@@ -48,6 +60,28 @@ impl HostedSurface {
         app: &mut impl HostApp,
         publish_actions: bool,
     ) -> Result<(Option<PublishedBatch>, Option<HostError>), HostError> {
+        self.flush_app_mounts_for_stage(
+            surface,
+            input,
+            epoch,
+            text,
+            app,
+            publish_actions,
+            FrameStage::Publication,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn flush_app_mounts_for_stage(
+        &mut self,
+        surface: SurfaceId,
+        input: Option<SurfaceFrameInput>,
+        epoch: u64,
+        text: &mut TextLayoutCache,
+        app: &mut impl HostApp,
+        publish_actions: bool,
+        stage: FrameStage,
+    ) -> Result<(Option<PublishedBatch>, Option<HostError>), HostError> {
         let pending_environment = self.pending_environment.take();
         let root = self.root;
         let mut runtime = self.control_frame(text);
@@ -66,7 +100,10 @@ impl HostedSurface {
                 runtime.advance(Duration::ZERO);
             }
         }
-        runtime.use_host_publication(publish_actions);
+        match stage {
+            FrameStage::InputArbitration => runtime.use_host_input_preparation(),
+            _ => runtime.use_host_publication(publish_actions),
+        }
         let result = flush_surface_mounts(app, surface, &mut runtime);
         let committed = runtime.has_flushed();
         if committed {

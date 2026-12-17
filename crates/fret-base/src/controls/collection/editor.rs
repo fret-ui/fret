@@ -132,6 +132,7 @@ impl Collection {
         self.query_revision = self.query_revision.saturating_add(1);
         self.filter_query = query;
         self.remote.ordered_keys = None;
+        self.remote.failure_pending = false;
     }
 
     fn apply_query(&mut self, tree: &UiTree, query: SmolStr) {
@@ -316,6 +317,7 @@ impl BaseRuntime {
         if !self.read_collection_editor(tree, id, target, update) {
             return false;
         }
+        self.clear_pending_ime_announcement(id);
         self.request_collection_open(
             tree,
             surface,

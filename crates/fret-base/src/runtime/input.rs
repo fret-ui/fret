@@ -1153,14 +1153,19 @@ impl BaseRuntime {
         }
         if response.ime_owned {
             self.project_focused_pin_slots(tree, seat, snapshot.focus);
-            if matches!(event, InputEvent::KeyDown { stroke, .. } if stroke.key == KeyCode::Escape)
-                && let Some(node) = snapshot.focus
+            if let Some(node) = snapshot.focus
                 && tree.marked_range_utf16(node).is_none()
                 && let Some(id) = self.part_owner(node).map(|owner| owner.control)
             {
-                self.sync_collection_editor_text(tree, id, node);
-                if self.number_input(node).is_some() {
+                let escape = matches!(event, InputEvent::KeyDown { stroke, .. } if stroke.key == KeyCode::Escape);
+                if escape || matches!(event, InputEvent::Cancel { .. }) {
+                    self.sync_collection_editor_text(tree, id, node);
+                }
+                if escape && self.number_input(node).is_some() {
                     self.project(tree, id);
+                }
+                if snapshot.composing && !matches!(event, InputEvent::TextCommit(_)) {
+                    self.queue_collection_ime_announcement(tree, id, node);
                 }
             }
             return;
