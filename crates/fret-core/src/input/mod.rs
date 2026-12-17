@@ -34,7 +34,9 @@ pub use clipboard::{ClipboardIntent, ClipboardRequest};
 pub use commands::{
     CommandAvailability, CommandContext, CommandDescriptor, CommandProjection,
     CommandProjectionBuffers, CommandRegistry, CommandRoute, ContextDomain, ContextFallback,
-    ContextKey, ContextLookup, ContextOrigin, ContextSlotValue, FallbackLayerId, UndoPolicy,
+    ContextKey, ContextLookup, ContextOrigin, ContextSlotValue, FallbackLayerId, MenuEntryKind,
+    MenuNode, MenuPlacement, MenuRegistry, MenuSurfaceId, MenuSurfaceKind, ProjectedMenu,
+    ProjectedMenuItem, UndoPolicy,
 };
 pub use control::ControlKeys;
 pub use drag::{
@@ -48,7 +50,8 @@ pub use hit::{AlphaHitMask, AlphaMaskHitFilter, HitFilter};
 pub use hover::CursorResolver;
 pub use keymap::{
     KeyBinding, KeyChord, KeyRoutePolicy, Keymap, KeymapBindingToken, KeymapOwnerId,
-    PendingKeyChord, ShortcutStroke, WhenCompileError, WhenExpr, WhenExprId, WhenOperand,
+    PendingKeyChord, ShortcutCatalog, ShortcutConflict, ShortcutEntry, ShortcutOwner,
+    ShortcutStroke, WhenCompileError, WhenExpr, WhenExprId, WhenOperand,
 };
 pub use keys::{KeyCode, PhysicalKey, ShortcutPlatform};
 pub use lease::{KeyPressLease, PointerLease, PointerRoute, SlopDragLease};
