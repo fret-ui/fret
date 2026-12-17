@@ -118,6 +118,21 @@ fn physical_side(edge: OverlayEdge, rtl: Bool) -> String {
     }
 }
 
+component EdgeHandle(vertical: Bool) {
+    frame(w: vertical ? 24dp : 100%, h: vertical ? 100% : 24dp, hit: .opaque)
+        as export part handle: Skin<Paint> {
+        frame(
+            w: vertical ? 4dp : 36dp,
+            h: vertical ? 36dp : 4dp,
+            anchor: .center,
+            bg: $AppTokens.border.strong,
+            radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
+            a11y: .decorative,
+            hit: .none,
+        )
+    }
+}
+
 component EdgePanel(
     title: String,
     description: String,
@@ -127,11 +142,16 @@ component EdgePanel(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     let horizontal = side == .Top || side == .Bottom
-    col(
+    let side_swipe = !horizontal && swipe
+    let handle_start = side == .End || side == .Right
+    let physical = side == .Left || side == .Right
+    flow(
+        dir: side_swipe ? .row : .col,
+        wrap: false,
         w: clamp(0dp, horizontal ? 100vw : 360dp, 100vw),
         h: clamp(0dp, horizontal ? 420dp : 100vh, 100vh),
         skin: [ElevatedSurfaceSkin, EdgeMotion(edge: side)],
-        gap: $AppTokens.space.md,
+        gap: side_swipe ? $AppTokens.space.sm : $AppTokens.space.md,
         ...root,
         labelled_by: &edge_title,
         described_by: &edge_description,
@@ -144,30 +164,33 @@ component EdgePanel(
             .End => .end,
         },
     ) as export part content: Skin<Paint, Typography> {
-        if swipe {
-            frame(w: 100%, h: 24dp, hit: .opaque) as export part handle: Skin<Paint> {
-                frame(
-                    w: 36dp,
-                    h: 4dp,
-                    anchor: .center,
-                    bg: $AppTokens.border.strong,
-                    radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
-                    a11y: .decorative,
-                    hit: .none,
-                )
+        when physical && side_swipe && .rtl { reverse: true }
+        if swipe && (horizontal || handle_start) {
+            EdgeHandle(vertical: side_swipe) as export part handle = handle
+        }
+        col(
+            w: side_swipe ? 1fr : 100%,
+            h: 100%,
+            gap: $AppTokens.space.md,
+            display: side_swipe ? .auto : .contents,
+        ) {
+            text &edge_title(title, skin: OverlayTitleSkin, selectable: false)
+            if description != "" && description != title {
+                text &edge_description(description, skin: OverlayDescriptionSkin, selectable: true)
+            }
+            scroll_view(w: 100%, h: 1fr, axis: .y, overscroll: .contain)
+                as export part body: Skin<Paint> {
+                slot
+            }
+            row(
+                skin: AppControl(high_contrast: $env.prefers_high_contrast),
+                a11y_label: close_label,
+            ) as export part close: Skin<Paint, Typography> {
+                text(close_label, selectable: false)
             }
         }
-        text &edge_title(title, skin: OverlayTitleSkin, selectable: false)
-        if description != "" && description != title {
-            text &edge_description(description, skin: OverlayDescriptionSkin, selectable: true)
-        }
-        scroll_view(w: 100%, h: 1fr, axis: .y, overscroll: .contain)
-            as export part body: Skin<Paint> {
-            slot
-        }
-        row(skin: AppControl(high_contrast: $env.prefers_high_contrast), a11y_label: close_label)
-            as export part close: Skin<Paint, Typography> {
-            text(close_label, selectable: false)
+        if side_swipe && !handle_start {
+            EdgeHandle(vertical: true) as export part handle = handle
         }
     }
 }
@@ -219,6 +242,7 @@ export component Sheet(
             side: side,
         ) as export part content = content {
             export part handle = handle
+            export part body = body
             export part close = close
             fill {
                 slot
@@ -235,6 +259,7 @@ export component Drawer(
     attached: Bool = false,
     close_label: String = "Close",
     side: OverlayEdge = .Bottom,
+    swipe: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Drawer {
     event open_change()
@@ -247,7 +272,7 @@ export component Drawer(
         open <=>? open,
         trigger_wrapper: attached,
         side: physical_side(side, false),
-        swipe: true,
+        swipe: swipe,
         scrim_color: $AppTokens.scrim.modal,
         scrim_blur: $env.prefers_high_contrast ? 0px : $AppTokens.overlay.blur,
     ) as export part root: Skin<Paint> {
@@ -269,10 +294,11 @@ export component Drawer(
             title: title,
             description: description,
             close_label: close_label,
-            swipe: true,
+            swipe: swipe,
             side: side,
         ) as export part content = content {
             export part handle = handle
+            export part body = body
             export part close = close
             fill {
                 slot

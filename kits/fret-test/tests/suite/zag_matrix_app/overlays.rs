@@ -991,3 +991,95 @@ fn drawer_and_toast_matrix_ignores_old_deadlines_and_held_escape() {
     assert_eq!(ui.tree.focused(), Some(opener));
     assert!(ui.take_output().actions.is_empty());
 }
+
+#[test]
+fn dialog_alert_role_honors_dismiss_on_backdrop() {
+    for dismiss_on_backdrop in [true, false] {
+        let source = format!(
+            r#"@fret(1)
+import "@fret_ui/app/core"
+extern shown: Bool
+export component Main() {{
+    col(w: 100%, h: 100%, pad: 24px) {{
+        Dialog(
+            open <=> shown,
+            role: .AlertDialog,
+            title: "Delete workspace",
+            dismiss_on_backdrop: {dismiss_on_backdrop},
+        )
+    }}
+}}"#
+        );
+        let mut ui = mount_at(&source, &[("shown", true.into())], (760.0, 520.0), |env| {
+            env.reduced_motion = Some(true)
+        });
+        let content = part(&ui, "dialog", "content");
+        let generation = ui.tree.layer_open_generation(content).unwrap();
+        let outside = [740.0, 12.0];
+        ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, outside));
+        ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, outside));
+        frame(&mut ui);
+        if dismiss_on_backdrop {
+            let write = commit(&mut ui, "shown", false.into());
+            accept(&mut ui, &write, false.into());
+            assert!(ui.tree.layer_open_generation(content).is_none());
+        } else {
+            assert_eq!(ui.tree.layer_open_generation(content), Some(generation));
+            assert!(ui.take_output().actions.is_empty());
+        }
+    }
+}
+
+#[test]
+fn alert_dialog_forwards_impact_backdrop_and_delegated_events() {
+    let mut ui = mount_at(
+        r#"@fret(1)
+import "@fret_ui/app/core"
+extern shown: Bool
+action canceled()
+export component Main() {
+    col(w: 100%, h: 100%, pad: 24px) {
+        AlertDialog(
+            open <=> shown,
+            title: "Delete",
+            impact: "3 files will be removed",
+            confirm_hold_ms: 250,
+            request_open: true,
+            request_cancel: true,
+            dismiss_on_backdrop: true,
+        ) {
+            on cancel => emit canceled()
+        }
+    }
+}"#,
+        &[("shown", true.into())],
+        (760.0, 520.0),
+        |env| env.reduced_motion = Some(true),
+    );
+    assert!(
+        ui.tree.node_ids().any(|id| ui
+            .tree
+            .text_content(id)
+            .is_some_and(|t| t.as_str() == "3 files will be removed")),
+        "AlertDialog must render forwarded impact"
+    );
+    let cancel = node(&ui, "confirm_dialog_cancel");
+    let pt = center(&ui, cancel);
+    ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, pt));
+    ui.dispatch(PointerPhase::Up(PointerButton::Primary).at(PointerId::Mouse, pt));
+    frame(&mut ui);
+    let actions = ui.take_output().actions;
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            UiAction::Trigger { action, .. }
+                if ui.store.action_interner().resolve(*action) == Some("canceled")
+        )),
+        "request_cancel must emit cancel: {actions:?}"
+    );
+    let content = part(&ui, "alert_dialog", "content");
+    assert!(
+        ui.tree.layer_open_generation(content).is_some(),
+        "request_cancel must not auto-close AlertDialog"
+    );
+}

@@ -108,7 +108,7 @@ component MenuOption(item: MenuItem, selected: RowKey?, close_on_select: Bool?) 
             bg: $AppTokens.status.danger_tint
         }
         when item.variant == .Destructive && .pressed && !.disabled {
-            bg: mix_color($AppTokens.status.danger_tint, $AppTokens.status.danger_solid, 0.14)
+            bg: mix_color($AppTokens.status.danger_tint, $AppTokens.status.danger_solid, 0.08)
         }
         MenuCaption(item: item) {
             export part label = label;
@@ -581,31 +581,36 @@ export component Menu(
     inout open: Bool?,
     title: String = "",
     trigger_label: String = "Open menu",
+    attached: Bool = false,
+    menu_group: String? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Menu {
     event select(RowKey)
     event fallback(RowKey)
     event check_request(MenuCheckRequest)
     event dismiss()
-    col &host(w: .fit, skin: AppTextSkin, ...root, open <=>? open)
+    col &host(w: .fit, skin: AppTextSkin, ...root, open <=>? open, menu_group: menu_group)
         as export part root: Skin<Paint> {
         row &trigger(
             key: "menu_trigger",
             w: .fit,
             skin: ValidatedAppControl(high_contrast: $env.prefers_high_contrast),
+            display: attached ? .contents : .auto,
             align_y: .center,
             a11y_label: trigger_label,
         ) as export part trigger: Skin<Paint, Typography> {
             when .open && !.pressed && !.disabled { bg: $AppTokens.accent.subtle }
             slot trigger {
-                text(trigger_label, selectable: false)
-                Icon(
-                    glyph: $Icons.chevron_down,
-                    size: 14dp,
-                    color: $AppTokens.text.muted,
-                    a11y: .decorative,
-                ) @visual_from(&trigger, .disabled) {
-                    when .disabled { color: $AppTokens.text.disabled }
+                if !attached {
+                    text(trigger_label, selectable: false)
+                    Icon(
+                        glyph: $Icons.chevron_down,
+                        size: 14dp,
+                        color: $AppTokens.text.muted,
+                        a11y: .decorative,
+                    ) @visual_from(&trigger, .disabled) {
+                        when .disabled { color: $AppTokens.text.disabled }
+                    }
                 }
             }
         }
@@ -658,6 +663,9 @@ export component ContextMenu(
     depth_label: String = "Menu depth limit",
     palette_label: String = "Command palette",
     label: String = "Context menu",
+    attached: Bool = false,
+    placement_point: (Number, Number)? = null,
+    menu_group: String? = null,
     inout open: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::ContextMenu {
@@ -665,15 +673,25 @@ export component ContextMenu(
     event fallback(RowKey)
     event check_request(MenuCheckRequest)
     event dismiss()
-    col &host(w: .fit, skin: AppTextSkin, ...root, open <=>? open, a11y_label: label)
-        as export part root: Skin<Paint> {
+    col &host(
+        w: .fit,
+        skin: AppTextSkin,
+        ...root,
+        open <=>? open,
+        menu_group: menu_group,
+        placement_point: placement_point,
+        a11y_label: label,
+    ) as export part root: Skin<Paint> {
         row(
             key: "menu_trigger",
             skin: ValidatedAppControl(high_contrast: $env.prefers_high_contrast),
+            display: attached ? .contents : .auto,
             a11y_label: label,
         ) as export part trigger: Skin<Paint, Typography> {
             slot {
-                text(label, selectable: false)
+                if !attached {
+                    text(label, selectable: false)
+                }
             }
         }
         scroll_view(

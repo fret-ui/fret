@@ -12,6 +12,14 @@ import {
     PopupMotionSkin,
 } from "./overlay_motion.fret"
 
+import {
+    PopupSide,
+    PopupAlign,
+    PopupArrowSkin,
+    popup_side_name,
+    popup_align_name,
+} from "./popover.fret"
+
 component HoverTrigger(label: String, attached: Bool) {
     if attached {
         row(key: "tooltip_trigger", w: .fit, hit: .passthrough)
@@ -43,6 +51,14 @@ export component Tooltip(
     close_delay: Duration = 0ms,
     attached: Bool = false,
     warm_group: String = "",
+    side: PopupSide = .Top,
+    align: PopupAlign = .Start,
+    placement_gap: Int = 8,
+    placement_margin: Int = 4,
+    show_arrow: Bool = false,
+    only_when_truncated: Bool = false,
+    interactive: Bool = false,
+    follow_cursor: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     col(key: message == "" ? "tooltip" : "tooltip_host", w: .fit, skin: AppTextSkin, ...root)
@@ -64,9 +80,18 @@ export component Tooltip(
                 close_delay: close_delay,
                 attached: attached,
                 warm_group: warm_group,
+                side: side,
+                align: align,
+                placement_gap: placement_gap,
+                placement_margin: placement_margin,
+                show_arrow: show_arrow,
+                only_when_truncated: only_when_truncated,
+                interactive: interactive,
+                follow_cursor: follow_cursor,
             ) {
                 export part trigger = trigger
                 export part content = content
+                export part arrow = arrow
                 fill trigger(tooltip_text: tooltip_text, relay: true) {
                     slot trigger(tooltip_text: tooltip_text) {
                         if !attached {
@@ -86,6 +111,14 @@ component TooltipPopup(
     close_delay: Duration,
     attached: Bool,
     warm_group: String,
+    side: PopupSide,
+    align: PopupAlign,
+    placement_gap: Int,
+    placement_margin: Int,
+    show_arrow: Bool,
+    only_when_truncated: Bool,
+    interactive: Bool,
+    follow_cursor: Bool,
 ) wraps headless::Tooltip {
     col(
         key: "tooltip",
@@ -94,19 +127,43 @@ component TooltipPopup(
         close_delay: close_delay,
         warm_group: warm_group,
         trigger_wrapper: attached,
-        side: "top",
+        side: popup_side_name(side),
+        align: popup_align_name(align),
+        placement_gap: placement_gap,
+        placement_margin: placement_margin,
+        only_when_truncated: only_when_truncated,
+        interactive: interactive,
+        follow_cursor: follow_cursor,
     ) {
         HoverTrigger(label: trigger_label, attached: attached) as export part trigger = trigger {
             slot trigger(tooltip_text: message)
         }
-        text(
-            message,
-            w: clamp(0dp, .fit, min(272dp, 100vw)),
-            skin: [ElevatedSurfaceSkin, PopupMotionSkin],
-            pad: $AppTokens.space.sm,
-            hit: .none,
-            selectable: false,
-        ) as export part content: Skin<Paint, Typography>
+        if show_arrow {
+            col(
+                w: clamp(0dp, .fit, min(272dp, 100vw)),
+                skin: [ElevatedSurfaceSkin, PopupMotionSkin],
+                pad: $AppTokens.space.sm,
+                hit: interactive ? .opaque : .none,
+            ) as export part content: Skin<Paint, Typography> {
+                text(message, selectable: false, hit: .none)
+                frame(
+                    key: "popup_arrow",
+                    skin: PopupArrowSkin,
+                    anchor: .top_start,
+                    hit: .none,
+                    a11y: .decorative,
+                ) as export part arrow: Skin<Paint>
+            }
+        } else {
+            text(
+                message,
+                w: clamp(0dp, .fit, min(272dp, 100vw)),
+                skin: [ElevatedSurfaceSkin, PopupMotionSkin],
+                pad: $AppTokens.space.sm,
+                hit: interactive ? .opaque : .none,
+                selectable: false,
+            ) as export part content: Skin<Paint, Typography>
+        }
     }
 }
 
@@ -118,6 +175,12 @@ export component HoverCard(
     close_delay: Duration = 0ms,
     attached: Bool = false,
     warm_group: String = "",
+    side: PopupSide = .Bottom,
+    align: PopupAlign = .Start,
+    placement_gap: Int = 8,
+    placement_margin: Int = 4,
+    show_arrow: Bool = false,
+    follow_cursor: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::HoverCard {
     col(
@@ -128,8 +191,11 @@ export component HoverCard(
         delay: delay,
         close_delay: close_delay,
         warm_group: warm_group,
-        placement_gap: 8,
-        placement_margin: 4,
+        side: popup_side_name(side),
+        align: popup_align_name(align),
+        placement_gap: placement_gap,
+        placement_margin: placement_margin,
+        follow_cursor: follow_cursor,
         trigger_wrapper: attached,
     ) as export part root: Skin<Paint> {
         HoverTrigger(label: trigger_label, attached: attached) as export part trigger = trigger {
@@ -169,6 +235,15 @@ export component HoverCard(
                     )
                 }
                 slot
+            }
+            if show_arrow {
+                frame(
+                    key: "popup_arrow",
+                    skin: PopupArrowSkin,
+                    anchor: .top_start,
+                    hit: .none,
+                    a11y: .decorative,
+                ) as export part arrow: Skin<Paint>
             }
         }
     }

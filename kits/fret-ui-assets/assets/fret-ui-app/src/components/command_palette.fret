@@ -158,6 +158,9 @@ component CommandPalettePanel(
     close_label: String,
     search_label: String,
     empty_label: String,
+    loading: Bool,
+    loading_label: String,
+    error: String,
     show_close: Bool,
     results_height: Int,
     virtualized: Bool,
@@ -199,6 +202,18 @@ component CommandPalettePanel(
     ) as export part results: Skin<Paint> {
         when results_limit < 480dp { h: clamp(0dp, .fit, results_limit) }
         when 100vh < 2 * results_limit + 4rem { h: clamp(0dp, .fit, 1fr) }
+        if loading {
+            text(loading_label, role: .status, a11y_live: .polite, selectable: false)
+        }
+        if error != "" {
+            text(
+                error,
+                role: .alert,
+                color: $AppTokens.status.danger_ink,
+                overflow_wrap: .anywhere,
+                selectable: true,
+            )
+        }
         text(empty_label, role: .status, color: $AppTokens.text.muted, selectable: false)
             as export part empty: Skin<Paint, Typography>
         for candidate in active_adapters key 0 {
@@ -239,6 +254,10 @@ export component CommandPalette(
     close_label: String = "Close",
     search_label: String = "Search commands",
     empty_label: String = "No matching commands",
+    loading: Bool = false,
+    loading_label: String = "Loading…",
+    error: String = "",
+    placement_inset: Length = 0px,
     results_height: Int = 288,
     show_close: Bool = false,
     show_footer_hints: Bool = true,
@@ -258,6 +277,7 @@ export component CommandPalette(
         ...root,
         open <=>? open,
         query: query,
+        placement_inset: placement_inset,
         presentation: presentation == .Embedded ? "embedded" : "modal",
         authored_results: virtualized || items != null || matches != null,
         scrim_color: $AppTokens.scrim.modal,
@@ -294,6 +314,9 @@ export component CommandPalette(
                 close_label: close_label,
                 search_label: search_label,
                 empty_label: empty_label,
+                loading: loading,
+                loading_label: loading_label,
+                error: error,
                 show_close: show_close,
                 results_height: results_height,
                 virtualized: virtualized,

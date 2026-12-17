@@ -123,8 +123,15 @@ export component Dialog(
                     export part footer = footer
                     export part title = title
                     export part body = body
+                    on dismiss => {
+                        if request_dismiss {
+                            emit self::dismiss()
+                        } else {
+                            emit self::close()
+                        }
+                    }
                     on close => {
-                        if !request_close {
+                        if !delegate_explicit_close {
                             emit write_intent(open, false)
                         }
                         emit self::close()
@@ -140,9 +147,9 @@ export component Dialog(
                                 show_cancel: show_cancel,
                                 show_confirm: show_confirm,
                             ) {
-                                export part close = close
+                                export part authored_close = close
                                 on close => {
-                                    if !request_close {
+                                    if !delegate_explicit_close {
                                         emit write_intent(open, false)
                                     }
                                     emit self::close()
@@ -184,6 +191,7 @@ component ModalDialog(
         delegate_close: delegate_close,
         delegate_dismiss: request_dismiss,
         dismiss_on_backdrop: dismiss_on_backdrop,
+        allow_alert_backdrop: role == .AlertDialog && dismiss_on_backdrop,
         scrim_color: $AppTokens.scrim.modal,
         scrim_blur: $env.prefers_high_contrast ? 0px : $AppTokens.overlay.blur,
     ) {

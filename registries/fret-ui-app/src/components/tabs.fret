@@ -19,6 +19,10 @@ export struct TabItem {
 
 export enum ActivationMode { Automatic, Manual }
 
+export enum TabSelectionFallback { Adjacent, Recent }
+
+export enum TabKeepLifecycle { Keep, Release, Destroy }
+
 skin TabSkin {
     h: clamp($AppDensityTokens.control.height_sm, .fit, 80dp)
     pad_x: $AppTokens.space.sm
@@ -73,6 +77,9 @@ export component Tabs(
     indicator_duration: Int = 160,
     activation: ActivationMode = .Automatic,
     orientation: LayoutOrientation = .Horizontal,
+    lock_close_width: Bool = false,
+    keep_lifecycle: TabKeepLifecycle = .Keep,
+    selection_fallback: TabSelectionFallback = .Adjacent,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Tabs {
     event change(RowKey)
@@ -89,6 +96,16 @@ export component Tabs(
         value <=>? selected,
         activation: activation == .Manual ? "manual" : "automatic",
         orientation: orientation == .Vertical ? "vertical" : "horizontal",
+        lock_close_width: lock_close_width,
+        keep_lifecycle: match keep_lifecycle {
+            .Keep => "keep",
+            .Release => "release",
+            .Destroy => "destroy",
+        },
+        selection_fallback: match selection_fallback {
+            .Adjacent => "adjacent",
+            .Recent => "recent",
+        },
         indicator_duration: $env.prefers_reduced_motion ? 0 : indicator_duration,
         a11y_label: label,
     ) as export part root: Skin<Paint> {

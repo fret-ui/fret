@@ -1165,3 +1165,45 @@ export component Main() {
         dips.len()
     );
 }
+
+#[test]
+fn tabs_forward_lock_close_width_lifecycle_and_fallback() {
+    let ui = mount(
+        r#"@fret(1)
+import { Tabs } from "@fret_ui/app/core"
+extern picked: RowKey?
+export component Main() {
+    col(w: 100%, h: 100%, pad: 8px) {
+        Tabs(
+            selected <=> picked,
+            lock_close_width: true,
+            keep_lifecycle: .Release,
+            selection_fallback: .Recent,
+            items: [
+                { id: 1u64, label: "First", closable: true, content: "One" },
+                { id: 2u64, label: "Second", closable: true, content: "Two" },
+            ],
+        )
+    }
+}"#,
+        &[("picked", 1u64.into())],
+    );
+    let root = node(&ui, "tabs");
+    let mounted = ui.mounted().unwrap();
+    assert_eq!(
+        mounted.active_prop(&ui.store, root, "lock-close-width"),
+        Some(fret_data::UiValue::Bool(true))
+    );
+    assert_eq!(
+        mounted
+            .active_prop(&ui.store, root, "keep-lifecycle")
+            .and_then(|v| v.as_str().map(str::to_owned)),
+        Some("release".to_owned())
+    );
+    assert_eq!(
+        mounted
+            .active_prop(&ui.store, root, "selection-fallback")
+            .and_then(|v| v.as_str().map(str::to_owned)),
+        Some("recent".to_owned())
+    );
+}

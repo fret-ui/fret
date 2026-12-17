@@ -163,24 +163,36 @@ export component AlertDialog(
     inout open: Bool = false,
     title: String = "Confirm action",
     description: String = "",
+    impact: String = "",
     trigger_label: String = "Open confirmation",
     attached: Bool = false,
     cancel_label: String = "Cancel",
     confirm_label: String = "Confirm",
     destructive: Bool = false,
+    confirm_hold_ms: Int? = null,
+    request_open: Bool = false,
+    request_cancel: Bool = false,
+    dismiss_on_backdrop: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
+    event open()
+    event cancel()
     event open_change()
     event confirm()
     ConfirmDialog(
         open <=>? open,
         title: title,
         description: description,
+        impact: impact,
         trigger_label: trigger_label,
         attached: attached,
         cancel_label: cancel_label,
         confirm_label: confirm_label,
         destructive: destructive,
+        confirm_hold_ms: confirm_hold_ms,
+        request_open: request_open,
+        request_cancel: request_cancel,
+        dismiss_on_backdrop: dismiss_on_backdrop,
         ...root,
     ) {
         export part root = root
@@ -188,6 +200,8 @@ export component AlertDialog(
         export part content = content
         export part body = body
         export part footer = footer
+        on open => emit self::open()
+        on cancel => emit self::cancel()
         on open_change => emit self::open_change()
         on confirm => emit self::confirm()
         fill trigger(relay: true) {
@@ -201,12 +215,21 @@ export component AlertDialog(
             slot body
         }
         fill footer {
-            row(skin: SafeActionSkin, a11y_label: cancel_label)
+            row(key: "confirm_dialog_cancel", skin: SafeActionSkin, a11y_label: cancel_label)
                 as export part safe_action: Skin<Paint, Typography> {
+                on click => {
+                    if request_cancel {
+                        emit self::cancel()
+                    }
+                }
                 text(cancel_label, selectable: false)
             }
             slot actions {
-                Button(label: confirm_label, variant: destructive ? .DestructiveSolid : .Solid) {
+                Button(
+                    label: confirm_label,
+                    variant: destructive ? .DestructiveSolid : .Solid,
+                    hold_ms: confirm_hold_ms,
+                ) {
                     on activate => emit self::confirm()
                 }
             }

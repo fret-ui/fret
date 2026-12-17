@@ -346,3 +346,294 @@ fn unwrapped_breadcrumbs_shrink_all_three_segments_inside_the_list() {
         );
     }
 }
+
+#[test]
+fn embedded_dialog_exports_authored_close_and_respects_delegation() {
+    let mut ui = SceneBuilder::new(
+        r#"@fret(1)
+import "@fret_ui/app/core"
+action closed()
+export component Scene() {
+    state opened: Bool = true
+    Dialog(
+        open <=> opened,
+        presentation: .Embedded,
+        title: "Inline",
+        show_cancel: true,
+        request_dismiss: true,
+    ) {
+        override part authored_close { opacity: 0.75 }
+        on close => emit closed()
+    }
+}"#,
+        [420, 260],
+    )
+    .mount();
+    let cancel = keyed(&ui, "dialog_cancel");
+    let header_close = keyed(&ui, "dialog_close");
+    assert_eq!(ui.tree.style(cancel).unwrap().opacity, 0.75);
+    assert_eq!(ui.tree.style(header_close).unwrap().opacity, 1.0);
+    ui.click(&Finder::Id(cancel), true).unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    assert!(
+        ui.take_output().actions.iter().any(|action| matches!(
+            action,
+            UiAction::Trigger { action, .. }
+                if ui.store.action_interner().resolve(*action) == Some("closed")
+        )),
+        "clicking embedded cancel must emit close"
+    );
+    assert!(
+        ui.tree.find_by_key(ui.root(), "dialog_panel").is_some(),
+        "request_dismiss must keep embedded dialog open until the host closes it"
+    );
+}
+
+#[test]
+fn undo_toast_exposes_message_and_close_parts_and_forwards_loading_and_shortcut() {
+    let mut ui = SceneBuilder::new(
+        r#"@fret(1)
+import "@fret_ui/app/core"
+action undone()
+action dismissed()
+export component Scene() {
+    col(w: 420dp, gap: 12dp) {
+        UndoToast(
+            open: true,
+            title: "Archived",
+            message: "Draft moved to trash",
+            shortcut: "Ctrl+Z",
+        ) {
+            override part message { opacity: 0.75 }
+            override part close { opacity: 0.6 }
+            on undo => emit undone()
+            on dismiss => emit dismissed()
+        }
+        Toast(open: true, title: "Quiet")
+    }
+}"#,
+        [420, 220],
+    )
+    .mount();
+    let message = part(&ui, "message");
+    assert_eq!(
+        ui.tree.text_content(message).map(|text| text.as_str()),
+        Some("Draft moved to trash")
+    );
+    assert_eq!(ui.tree.style(message).unwrap().opacity, 0.75);
+    let close = only(
+        &ui,
+        Finder::Label("Dismiss notification").and(Finder::Role(SemanticsRole::Button)),
+    );
+    assert_eq!(ui.tree.style(close).unwrap().opacity, 0.6);
+    let undo = only(
+        &ui,
+        Finder::Label("Undo").and(Finder::Role(SemanticsRole::Button)),
+    );
+    ui.click(&Finder::Id(undo), true).unwrap();
+    assert!(
+        ui.take_output().actions.iter().any(|action| matches!(
+            action,
+            UiAction::Trigger { action, .. }
+                if ui.store.action_interner().resolve(*action) == Some("undone")
+        )),
+        "Undo button must emit undo"
+    );
+    ui.click(&Finder::Id(close), true).unwrap();
+    assert!(
+        ui.take_output().actions.iter().any(|action| matches!(
+            action,
+            UiAction::Trigger { action, .. }
+                if ui.store.action_interner().resolve(*action) == Some("dismissed")
+        )),
+        "close part must emit dismiss"
+    );
+    let quiet_panel = parts(&ui, "panel")
+        .find(|&node| {
+            ui.tree
+                .authored_semantics(node)
+                .and_then(|s| s.labelled_by)
+                .and_then(|id| ui.tree.text_content(id))
+                .is_some_and(|text| text.as_str() == "Quiet")
+        })
+        .unwrap();
+    assert_eq!(
+        ui.tree
+            .authored_semantics(quiet_panel)
+            .unwrap()
+            .described_by,
+        None,
+        "ToastPanel without message must not attach described_by"
+    );
+
+    let loading_ui = scene(
+        r#"UndoToast(open: true, title: "Archiving", message: "Working", loading: true)"#,
+        [420, 140],
+    )
+    .mount();
+    let loading_undo = only(
+        &loading_ui,
+        Finder::Label("Undo").and(Finder::Role(SemanticsRole::Button)),
+    );
+    assert_eq!(
+        loading_ui.tree.state_attr(loading_undo, "data-loading"),
+        Some("true")
+    );
+    assert!(
+        loading_ui
+            .tree
+            .node_ids()
+            .any(|id| loading_ui.tree.state_attr(id, "data-loading") == Some("true"))
+    );
+}
+
+#[test]
+fn attached_context_menu_and_destructive_pressed_contrast() {
+    use fret_core::{PseudoState, layout::DisplayMode};
+
+    for theme in ["light", "dark", "high_contrast"] {
+        let mut ui = scene(
+            &format!(
+                r#"state opened: Bool = true
+                col(w: 360dp, h: 240dp, pad: 12dp) @theme(apply: {theme}) {{
+                    ContextMenu(
+                        attached: true,
+                        open <=> opened,
+                        menu_group: "editor",
+                        items: [{{ id: 1u64, label: "Delete", variant: .Destructive }}],
+                    ) {{
+                        fill {{ Button(label: "Target") }}
+                    }}
+                }}"#
+            ),
+            [360, 240],
+        )
+        .mount();
+        let trigger = keyed(&ui, "menu_trigger");
+        assert_eq!(
+            ui.tree.style(trigger).unwrap().display_mode,
+            DisplayMode::Contents,
+            "{theme}: attached ContextMenu trigger must use display: .contents"
+        );
+        ui.pump(Duration::from_millis(200)).unwrap();
+        let entry = only(
+            &ui,
+            Finder::Label("Delete").and(Finder::Role(SemanticsRole::MenuItem)),
+        );
+        ui.tree.set_pseudo_state(entry, PseudoState::ACTIVE, true);
+        ui.pump(Duration::ZERO).unwrap();
+        let bg = ui.tree.style(entry).unwrap().background;
+        let label = crate::craft_harness::find_plain_text(&ui.tree, "Delete").unwrap();
+        let fg = ui.tree.style(label).unwrap().text_color;
+        let ratio = contrast_over(fg, bg);
+        assert!(
+            ratio >= 4.5,
+            "{theme}: destructive MenuOption .pressed contrast {ratio:.2}:1 < 4.5:1 (fg={fg:?}, bg={bg:?})"
+        );
+    }
+}
+
+#[test]
+fn side_sheet_and_drawer_vertical_handle_and_body_part() {
+    for (side, direction, expect_left) in [
+        ("End", Direction::Ltr, true),
+        ("Start", Direction::Ltr, false),
+        ("End", Direction::Rtl, false),
+        ("Start", Direction::Rtl, true),
+        ("Right", Direction::Ltr, true),
+        ("Left", Direction::Ltr, false),
+        ("Right", Direction::Rtl, true),
+        ("Left", Direction::Rtl, false),
+    ] {
+        let ui = scene(
+            &format!(
+                r#"state opened: Bool = true
+                Sheet(open <=> opened, side: .{side}, swipe: true, title: "Inspector") {{
+                    text("Body")
+                }}"#
+            ),
+            [640, 480],
+        )
+        .direction(direction)
+        .mount();
+        let content = ui.tree.visual_bounds(part(&ui, "content")).unwrap();
+        let handle = ui.tree.visual_bounds(part(&ui, "handle")).unwrap();
+        let _body = part(&ui, "body");
+        assert!(
+            handle.height > handle.width,
+            "{side} {direction:?}: expected vertical handle, got {handle:?}"
+        );
+        let on_left = (handle.x - content.x).abs() < 24.0;
+        let on_right = ((content.x + content.width) - (handle.x + handle.width)).abs() < 24.0;
+        assert_eq!(
+            on_left, expect_left,
+            "{side} {direction:?}: handle={handle:?} content={content:?}"
+        );
+        assert_eq!(
+            on_right, !expect_left,
+            "{side} {direction:?}: handle={handle:?} content={content:?}"
+        );
+    }
+
+    let drawer = scene(
+        r#"state opened: Bool = true
+        Drawer(open <=> opened, swipe: false, title: "Log") {
+            text("Line")
+        }"#,
+        [640, 480],
+    )
+    .mount();
+    assert!(parts(&drawer, "handle").next().is_none());
+    let _body = part(&drawer, "body");
+}
+
+#[test]
+fn popover_tooltip_hover_card_arrow_and_placement_props() {
+    let mut ui = scene(
+        r#"state opened: Bool = true
+        col(w: 480dp, h: 320dp, pad: 80dp, gap: 16dp) {
+            Popover(
+                open <=> opened,
+                title: "Info",
+                side: .Top,
+                align: .End,
+                placement_gap: 12,
+                placement_margin: 8,
+                show_arrow: true,
+                spring_load_delay: 200ms,
+            )
+            Tooltip(
+                message: "Helpful tip",
+                side: .Bottom,
+                align: .Center,
+                show_arrow: true,
+                interactive: true,
+                only_when_truncated: true,
+                follow_cursor: true,
+            )
+            HoverCard(
+                title: "Card",
+                side: .Right,
+                align: .Start,
+                show_arrow: true,
+                follow_cursor: true,
+            )
+        }"#,
+        [480, 320],
+    )
+    .mount();
+    ui.pump(Duration::from_millis(200)).unwrap();
+    assert_eq!(parts(&ui, "arrow").count(), 3);
+
+    let plain = scene(
+        r#"state opened: Bool = true
+        col(w: 320dp, h: 200dp) {
+            Popover(open <=> opened, title: "Plain")
+            Tooltip(message: "Plain tip")
+            HoverCard(title: "Plain card")
+        }"#,
+        [320, 200],
+    )
+    .mount();
+    assert_eq!(parts(&plain, "arrow").count(), 0);
+}

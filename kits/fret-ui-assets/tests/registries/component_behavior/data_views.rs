@@ -345,3 +345,128 @@ fn hosted_table_rows_match_text_scale_and_reveal_the_last_row() {
         }
     }
 }
+
+#[test]
+fn datatable_empty_rows_uses_empty_slot_and_declarative_select_and_sort() {
+    use fret_core::UiAction;
+
+    let mut empty_ui = mount(
+        "app",
+        "light",
+        r#"import "@fret_ui/app""#,
+        r#"DataTable(rows: [], columns: [{ id: 1u64, label: "Name" }]) {
+            fill empty {
+                text("Custom empty state", key: "custom_empty")
+            }
+        }"#,
+        DataStore::new(),
+    );
+    empty_ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(
+        empty_ui
+            .tree
+            .text_content(keyed(&empty_ui, "custom_empty"))
+            .map(|text| text.as_str()),
+        Some("Custom empty state")
+    );
+    let viewport = keyed(&empty_ui, "data_table_viewport");
+    assert_eq!(empty_ui.tree.scroll_axes(viewport), [true, true]);
+
+    let mut default_empty = mount(
+        "app",
+        "light",
+        r#"import "@fret_ui/app""#,
+        r#"DataTable(rows: [], empty_label: "Nothing queued")"#,
+        DataStore::new(),
+    );
+    default_empty.pump(Duration::ZERO).unwrap();
+    let empty_part = part(&default_empty, "empty");
+    assert_eq!(
+        default_empty
+            .tree
+            .text_content(empty_part)
+            .map(|text| text.as_str()),
+        Some("Nothing queued")
+    );
+
+    let mut ui = mount(
+        "app",
+        "light",
+        r#"import "@fret_ui/app"
+        action sorted(RowKey)
+        action selected(RowKey)"#,
+        r#"DataTable(
+            columns: [
+                { id: 1u64, label: "Name" },
+                { id: 2u64, label: "Size" },
+            ],
+            rows: [
+                { id: 10u64, cells: [{ id: 1u64, label: "atlas.png" }, { id: 2u64, label: "4 KB" }] },
+            ],
+            sortable: true,
+            sort_column: 1u64,
+            sort_direction: .Ascending,
+        ) {
+            on sort(col) => emit sorted(col)
+            on select(row) => emit selected(row)
+        }"#,
+        DataStore::new(),
+    );
+    ui.pump(Duration::ZERO).unwrap();
+    let header_col = only(
+        &ui,
+        Finder::Label("Name").and(Finder::Role(SemanticsRole::ColumnHeader)),
+    );
+    let row = part(&ui, "row");
+    ui.click(&Finder::Id(header_col), true).unwrap();
+    let actions = ui.take_output().actions;
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            UiAction::Trigger { action, payload: Some(UiValue::U64(1)), .. }
+                if ui.store.action_interner().resolve(*action) == Some("sorted")
+        )),
+        "clicking sortable column header must emit sort(1): {actions:?}"
+    );
+    ui.click(&Finder::Id(row), true).unwrap();
+    let row_actions = ui.take_output().actions;
+    assert!(
+        row_actions.iter().any(|action| matches!(
+            action,
+            UiAction::Trigger { action, payload: Some(UiValue::U64(10)), .. }
+                if ui.store.action_interner().resolve(*action) == Some("selected")
+        )),
+        "clicking declarative table row must emit select(10): {row_actions:?}"
+    );
+    let table_viewport = keyed(&ui, "data_table_viewport");
+    assert_eq!(ui.tree.scroll_limit(table_viewport)[0], 0.0);
+}
+
+#[test]
+fn datagrid_forwards_multiple_and_scroll_axis() {
+    let mut ui = mount(
+        "app",
+        "light",
+        r#"import "@fret_ui/app"
+        extern picked: List<RowKey>"#,
+        r#"DataGrid(multiple: true, selected_keys <=> picked, scroll_axis: .Both)"#,
+        {
+            let mut store = DataStore::new();
+            let path = store.path("picked");
+            assert!(store.set(path, UiValue::List([].into())));
+            store
+        },
+    );
+    let mut grids = GridMounts::default();
+    ui.pump_with_mount_deltas(Duration::ZERO, |tree, store, mount, delta| {
+        assert!(
+            grids
+                .apply_delta(tree, store, Some(mount), delta, |_, _| {})
+                .is_empty()
+        );
+    })
+    .unwrap();
+    let viewport = keyed(&ui, "data_grid_viewport");
+    assert_eq!(ui.tree.scroll_axes(viewport), [true, true]);
+    assert!(grids.get(viewport).is_some());
+}
