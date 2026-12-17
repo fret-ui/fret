@@ -1534,6 +1534,89 @@ fn vertical_wheel_falls_back_to_horizontal_only_after_native_vertical_scroll() {
 }
 
 #[test]
+fn pure_vertical_trackpad_scroll_folds_only_without_a_vertical_scroll_ancestor() {
+    let mut tree = UiTree::new();
+    let horizontal = tree.spawn(
+        NodeKind::Box,
+        box_size(100.0, 60.0).with(|style| style.overflow_x = Overflow::Scroll),
+    );
+    tree.spawn_child(horizontal, NodeKind::Box, box_size(200.0, 60.0))
+        .unwrap();
+    layout(&mut tree);
+
+    let point = [10.0, 10.0];
+    for (phase, delta, expected, position) in [
+        (ScrollPhase::Started, 10.0, 10.0, point),
+        (ScrollPhase::Moved, 10.0, 20.0, [150.0, 90.0]),
+        (ScrollPhase::Ended, 5.0, 25.0, [150.0, 90.0]),
+    ] {
+        assert!(
+            tree.dispatch(
+                horizontal,
+                trackpad(phase, delta, position),
+                Default::default()
+            )
+            .consumed
+        );
+        assert_eq!(tree.scroll_offset(horizontal), [expected, 0.0]);
+    }
+    let wheel = PointerPhase::Wheel([0.0, 7.0], Modifiers::default());
+    assert!(
+        tree.dispatch(
+            horizontal,
+            wheel.at(PointerId::Mouse, point),
+            Default::default()
+        )
+        .consumed
+    );
+    assert_eq!(tree.scroll_offset(horizontal), [32.0, 0.0]);
+    tree.node_mut(horizontal)
+        .unwrap()
+        .edit_style(|style| style.overflow_y = Overflow::Scroll)
+        .unwrap();
+    layout(&mut tree);
+    for event in [
+        wheel.at(PointerId::Mouse, point),
+        trackpad(ScrollPhase::Started, 10.0, point),
+    ] {
+        let _ = tree.dispatch(horizontal, event, Default::default());
+        assert_eq!(tree.scroll_offset(horizontal), [32.0, 0.0]);
+    }
+}
+
+#[test]
+fn trackpad_vertical_scroll_keeps_its_axis_in_nested_viewports() {
+    let (mut tree, root, horizontal) = cross_axis_viewports();
+    let point = [10.0, 10.0];
+    let scroll =
+        PointerPhase::TrackpadScroll([0.0, 12.0], Modifiers::default(), ScrollPhase::Started);
+    assert!(
+        tree.dispatch(root, scroll.at(PointerId::Mouse, point), Default::default())
+            .consumed
+    );
+    assert_eq!(tree.scroll_offset(root), [0.0, 12.0]);
+    assert_eq!(tree.scroll_offset(horizontal), [0.0; 2]);
+
+    let (mut tree, root, horizontal) = cross_axis_viewports();
+    tree.node_mut(root)
+        .unwrap()
+        .edit_style(|style| {
+            style.overscroll_behavior = fret_core::layout::OverscrollBehavior::Contain
+        })
+        .unwrap();
+    layout(&mut tree);
+    assert!(tree.set_scroll_offset(horizontal, [30.0, 0.0]));
+    let scroll =
+        PointerPhase::TrackpadScroll([0.0, -12.0], Modifiers::default(), ScrollPhase::Started);
+    assert!(
+        tree.dispatch(root, scroll.at(PointerId::Mouse, point), Default::default())
+            .consumed
+    );
+    assert_eq!(tree.scroll_offset(root), [0.0; 2]);
+    assert_eq!(tree.scroll_offset(horizontal), [30.0, 0.0]);
+}
+
+#[test]
 fn folded_wheel_resolves_each_horizontal_viewports_inline_direction() {
     use fret_core::layout::LayoutDirection;
 
@@ -1572,6 +1655,19 @@ fn folded_wheel_resolves_each_horizontal_viewports_inline_direction() {
     );
     assert_eq!(tree.scroll_offset(inner), [-20.0, 0.0]);
     assert_eq!(tree.scroll_offset(outer), [15.0, 0.0]);
+
+    assert!(tree.set_scroll_offset(inner, [0.0, 0.0]));
+    let trackpad =
+        PointerPhase::TrackpadScroll([0.0, 12.0], Modifiers::default(), ScrollPhase::Started);
+    assert!(
+        tree.dispatch(
+            outer,
+            trackpad.at(PointerId::Mouse, [10.0, 10.0]),
+            Default::default()
+        )
+        .consumed
+    );
+    assert_eq!(tree.scroll_offset(inner), [-12.0, 0.0]);
 }
 
 #[test]

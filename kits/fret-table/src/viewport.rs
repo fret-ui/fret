@@ -365,9 +365,37 @@ impl<'a> TableProjection<'a> {
 }
 
 impl Table {
-    /// Plans both axes and computes sticky positions. Feed the resolved scroll back on the next frame.
+    /// Feed the resolved scroll back to preserve the first visible data or group key and
+    /// intra-row offset. Missing keys use the nearest survivor in prior projected order,
+    /// preferring the successor on ties. An empty or disjoint projection starts at zero.
+    /// Explicit scroll requests and an active end anchor take precedence.
     pub fn window(&mut self, request: WindowRequest<'_>) -> TableWindow {
         self.plan_window(request, false, None)
+    }
+
+    /// Jump to a projected data row or group key, then follow it on subsequent windows.
+    /// Returns None for a missing or hidden key. The offset is capped at the last subpixel.
+    pub fn window_at_row(
+        &mut self,
+        mut request: WindowRequest<'_>,
+        key: &crate::TableRowKey,
+        intra: SubPx,
+    ) -> Option<TableWindow> {
+        self.update_measurement_width(request.viewport[0]);
+        self.prepare_rows();
+        request.scroll[1] = self
+            .row_offset(self.row_index(key)?, intra)?
+            .to_logical_f64();
+        Some(self.window_at(request))
+    }
+
+    pub(crate) fn row_offset(&self, index: usize, intra: SubPx) -> Option<SubPx> {
+        let axis = self.engine.row_axis();
+        let rank = index as u64;
+        let last = u64::from(axis.height_at(rank)?.saturating_sub(1));
+        Some(SubPx(
+            axis.prefix(rank)?.0.saturating_add(intra.0.min(last)),
+        ))
     }
 
     /// Plans an explicit scroll against the latest geometry, even if the requested

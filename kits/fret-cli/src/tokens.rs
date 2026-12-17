@@ -391,7 +391,9 @@ fn inspect_layer(report: &mut Report, layer: &ColorLayer, options: ContrastOptio
         "surface.base"
     };
     measure(Rule::Text, "text.placeholder", input);
-    measure(Rule::Text, "accent.text", "surface.base");
+    for surface in slots.keys().filter(|name| name.starts_with("surface.")) {
+        measure(Rule::Text, "accent.text", surface);
+    }
     for accent in ["accent.primary", "accent.hover", "accent.active"] {
         measure(Rule::Text, "text.on_accent", accent);
     }
