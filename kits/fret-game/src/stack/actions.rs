@@ -1,7 +1,7 @@
 //! Seat-local action dispatch and prompt projection for the retained HUD stack.
 
 use fret_core::{
-    ActionId, ActiveInputDevice, InputEvent, KeyCode, KeyStroke, NodeId, OccupantId, SeatId, UiTree,
+    ActionId, ActiveInputDevice, InputEvent, KeyCode, KeyStroke, NodeId, SeatId, UiTree,
 };
 use smallvec::SmallVec;
 use smol_str::SmolStr;
