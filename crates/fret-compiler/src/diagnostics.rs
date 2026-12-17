@@ -519,6 +519,12 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         default_level: LintLevel::Warn,
         summary: "a non-zero background transition lags behind a simultaneous conditional color change",
     },
+    LintRuleSpec {
+        name: "implicit_icon_color",
+        group: LintGroup::A11y,
+        default_level: LintLevel::Warn,
+        summary: "an Icon component call omits `color:` and silently falls back to a fixed default color",
+    },
     // Mod ABI evolution group (fret semver-check)
     LintRuleSpec {
         name: "mod_breaking_part_removed",

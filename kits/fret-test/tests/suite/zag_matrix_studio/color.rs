@@ -316,3 +316,211 @@ ColorPickerPopover(
     assert!(!ui.tree.layers().contains(panel));
     assert_eq!(ui.tree.focused(), Some(trigger));
 }
+
+#[test]
+fn hdr_channels_allow_rgb_above_one_and_ev_beyond_soft_range() {
+    let linear_view = |ev: f64| {
+        let mut fields = match picker_view(None, false) {
+            UiValue::Object(map) => (*map).clone(),
+            _ => unreachable!(),
+        };
+        fields.insert("readout".into(), "linear".into());
+        fields.insert("red".into(), 0.5.into());
+        fields.insert("green".into(), 0.5.into());
+        fields.insert("blue".into(), 0.5.into());
+        fields.insert("ev".into(), ev.into());
+        fields.insert("ev_min".into(), (-8.0).into());
+        fields.insert("ev_max".into(), 8.0.into());
+        fields.insert("ev_step".into(), 0.1.into());
+        UiValue::Object(Arc::new(fields))
+    };
+    let mut ui = mount(
+        r#"
+import "@fret_ui/studio"
+extern popup_open: Bool
+extern picker_view: ColorPickerView
+extern hex_value: String
+struct ChannelReq { channel: ColorChannel; value: Number }
+action channel_edit(ChannelReq) = "color.channel"
+"#,
+        r#"
+ColorPickerPopover(
+    open <=> popup_open,
+    hex <=> hex_value,
+    picker_view <=> picker_view,
+    hdr: true,
+    label: "Emission",
+) {
+    on channel_change(channel, value) => emit channel_edit({ channel: channel, value: value })
+}
+"#,
+        &[
+            ("popup_open", true.into()),
+            ("picker_view", linear_view(0.0)),
+            ("hex_value", "#FFFFFF".into()),
+        ],
+    );
+    ui.pump_until_settled().unwrap();
+    let submit = |ui: &mut FretTester, label: &str, text: &str| -> f64 {
+        let editor = labelled_role(ui, label, Some(SemanticsRole::SpinButton));
+        click(ui, editor);
+        let _ = ui.take_output();
+        replace_text(ui, editor, text);
+        press(ui, KeyCode::Enter);
+        let actions = ui.take_output().actions;
+        actions
+            .iter()
+            .find_map(|action| match action {
+                UiAction::Trigger {
+                    action,
+                    payload: Some(UiValue::Object(fields)),
+                    ..
+                } if ui.store.action_interner().resolve(*action) == Some("color.channel") => {
+                    fields.get("value").and_then(UiValue::as_f64)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expected color.channel for {label}={text}, got {actions:?}"))
+    };
+    assert!((submit(&mut ui, "Red", "4.25") - 4.25).abs() < 1e-6);
+    assert!((submit(&mut ui, "Exposure in stops", "12.5") - 12.5).abs() < 1e-6);
+    publish(&mut ui, "picker_view", linear_view(12.5));
+    tick(&mut ui);
+    assert!((submit(&mut ui, "Exposure in stops", "-11.0") + 11.0).abs() < 1e-6);
+
+    // SDR mode keeps the [0.0, 1.0] hard clamp on Red.
+    let mut sdr = mount(
+        r#"
+import "@fret_ui/studio"
+extern popup_open: Bool
+extern picker_view: ColorPickerView
+extern hex_value: String
+struct ChannelReq { channel: ColorChannel; value: Number }
+action channel_edit(ChannelReq) = "color.channel"
+"#,
+        r#"
+ColorPickerPopover(
+    open <=> popup_open,
+    hex <=> hex_value,
+    picker_view <=> picker_view,
+    hdr: false,
+    label: "Albedo",
+) {
+    on channel_change(channel, value) => emit channel_edit({ channel: channel, value: value })
+}
+"#,
+        &[
+            ("popup_open", true.into()),
+            ("picker_view", linear_view(0.0)),
+            ("hex_value", "#FFFFFF".into()),
+        ],
+    );
+    sdr.pump_until_settled().unwrap();
+    let red = labelled_role(&sdr, "Red", Some(SemanticsRole::SpinButton));
+    click(&mut sdr, red);
+    let _ = sdr.take_output();
+    replace_text(&mut sdr, red, "4.25");
+    press(&mut sdr, KeyCode::Enter);
+    let actions = sdr.take_output().actions;
+    let emitted = actions.iter().find_map(|action| match action {
+        UiAction::Trigger {
+            action,
+            payload: Some(UiValue::Object(fields)),
+            ..
+        } if sdr.store.action_interner().resolve(*action) == Some("color.channel") => {
+            fields.get("value").and_then(UiValue::as_f64)
+        }
+        _ => None,
+    });
+    assert_eq!(emitted, Some(1.0), "{actions:?}");
+}
+
+#[test]
+fn workbench_color_picker_dims_locked_mixed_label_and_emits_choose_without_commit() {
+    let swatch = Color::from_srgb8(0x33, 0x88, 0xCC, 0xFF);
+    let swatches = UiValue::Object(Arc::new(
+        [
+            (
+                "saved".into(),
+                UiValue::List(
+                    [UiValue::Object(Arc::new(
+                        [
+                            ("id".into(), UiValue::U64(1)),
+                            ("color".into(), swatch.into()),
+                            ("display".into(), swatch.into()),
+                            ("label".into(), "Sky".into()),
+                        ]
+                        .into_iter()
+                        .collect(),
+                    ))]
+                    .into(),
+                ),
+            ),
+            ("recent".into(), UiValue::List([].into())),
+        ]
+        .into_iter()
+        .collect(),
+    ));
+    let mut ui = mount(
+        r#"
+import "@fret_ui/studio"
+extern popup_open: Bool
+extern picker_view: ColorPickerView
+extern swatches: ColorPickerSwatches
+extern hex_value: String
+extern readonly is_disabled: Bool
+action swatch_choose(Color) = "color.choose"
+action swatch_commit(Color) = "color.commit"
+"#,
+        r#"
+WorkbenchColorPicker(
+    open <=> popup_open,
+    hex <=> hex_value,
+    picker_view <=> picker_view,
+    swatches <=> swatches,
+    disabled: is_disabled,
+    mixed: true,
+    has_alpha: false,
+    label: "Tint",
+) {
+    on choose(color) => emit swatch_choose(color)
+    on commit(color) => emit swatch_commit(color)
+}
+"#,
+        &[
+            ("popup_open", false.into()),
+            ("picker_view", picker_view(None, false)),
+            ("swatches", swatches),
+            ("hex_value", "".into()),
+            ("is_disabled", true.into()),
+        ],
+    );
+    let mixed_node = ui
+        .tree
+        .node_ids()
+        .find(|&id| {
+            ui.tree
+                .text_content(id)
+                .is_some_and(|text| text.as_str() == "Mixed colors")
+        })
+        .expect("mixed label");
+    let disabled_ink = ui.tree.node_foreground(mixed_node);
+    publish(&mut ui, "is_disabled", false);
+    publish(&mut ui, "popup_open", true);
+    ui.pump_until_settled().unwrap();
+    let enabled_ink = ui.tree.node_foreground(mixed_node);
+    assert_ne!(disabled_ink, enabled_ink, "locked mixed text must dim");
+    assert_eq!(disabled_ink, Color::from_srgb8(0x61, 0x61, 0x61, 0xFF));
+
+    let sky = labelled_role(&ui, "Sky", Some(SemanticsRole::Button));
+    click(&mut ui, sky);
+    let actions = ui.take_output().actions;
+    let names: Vec<_> = actions
+        .iter()
+        .filter_map(|action| match action {
+            UiAction::Trigger { action, .. } => ui.store.action_interner().resolve(*action),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names, vec!["color.choose"], "{actions:?}");
+}

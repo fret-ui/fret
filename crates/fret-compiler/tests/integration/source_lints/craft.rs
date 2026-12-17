@@ -893,3 +893,89 @@ export component App() { row(skin: BothAnimated) }
         check_rule(rule, extra_failing, 1);
     }
 }
+
+#[test]
+fn implicit_icon_color_flags_omitted_color_on_icon_component() {
+    let rule = "implicit_icon_color";
+    let missing = r#"
+export component Icon(size: Length = 16dp, color: Color? = #757575) {
+    frame(w: size, h: size)
+}
+export component App() {
+    Icon(size: 14dp)
+}
+"#;
+    assert_output_lint_count(missing, &check(missing, ""), rule, 1);
+    assert_eq!(lint(&check(missing, ""), rule), Some(Severity::Warning));
+    assert_eq!(
+        lint(&check(missing, "a11y = 'deny'"), rule),
+        Some(Severity::Error)
+    );
+    assert_eq!(
+        lint(&check(missing, &format!("{rule} = 'allow'")), rule),
+        None
+    );
+
+    // Passing color explicitly (token/literal or null), a null-default Icon,
+    // an unrelated component, or the lowercase `icon(...)` primitive all pass cleanly.
+    for passing in [
+        r#"
+export component Icon(size: Length = 16dp, color: Color? = #757575) {
+    frame(w: size, h: size)
+}
+export component App() {
+    col {
+        Icon(size: 14dp, color: #ffffff)
+        Icon(size: 14dp, color: null)
+    }
+}
+"#,
+        r#"
+export component Icon(size: Length = 16dp, color: Color? = null) {
+    frame(w: size, h: size)
+}
+export component App() { Icon(size: 14dp) }
+"#,
+        r#"
+export component Icon(size: Length = 16dp) {
+    frame(w: size, h: size)
+}
+export component App() { Icon(size: 14dp) }
+"#,
+        r#"
+export component Badge(size: Length = 16dp, color: Color? = #757575) {
+    frame(w: size, h: size)
+}
+export component App() { Badge(size: 14dp) }
+"#,
+        r#"
+export component App() {
+    icon(path: "M 0 0 L 1 1", view_box: (0.0, 0.0, 24.0, 24.0), size: 16dp)
+}
+"#,
+    ] {
+        check_rule(rule, passing, 0);
+    }
+
+    // Qualified namespace import and aliased import of `@fret_ui/icons::Icon` are also flagged.
+    let mut fs = fret_compiler::MemoryPackageFs::new();
+    fs.insert_text(
+        "icons/fret.toml",
+        "[package]\nname = '@fret_ui/icons'\nversion = '1.0.0'\nrole = 'library'\n[exports]\n'.' = 'src/index.fret'\n",
+    );
+    fs.insert_text(
+        "icons/src/index.fret",
+        "@fret(1)\nexport tokens Icons { default_color: Color = #757575 }\nexport component Icon(size: Length = 16dp, color: Color? = $Icons.default_color) { frame(w: size, h: size) }\n",
+    );
+    fs.insert_text(
+        "ui/fret.toml",
+        "[package]\nname = 'ui'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n[dependencies]\n'@fret_ui/icons' = { path = '../icons' }\n",
+    );
+    fs.insert_text(
+        "ui/src/main.fret",
+        "@fret(1)\nimport { Icon as Glyph } from \"@fret_ui/icons\"\nimport \"@fret_ui/icons\" as icons\nexport component App() {\n    col {\n        Glyph(size: 14dp)\n        icons::Icon(size: 14dp)\n        icons::Icon(size: 14dp, color: null)\n    }\n}\n",
+    );
+    let output =
+        fret_compiler::compile_package(&fs, "ui", None, &fret_compiler::CompileOptions::default());
+    assert_output_lint_count("cross-package Icon", &output, rule, 2);
+}

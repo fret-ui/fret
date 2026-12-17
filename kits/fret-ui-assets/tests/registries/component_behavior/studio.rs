@@ -7,7 +7,7 @@ use fret_core::{
     semantics::{SemanticsFlags, SemanticsRole},
 };
 use fret_data::DataStore;
-use fret_render::DrawCmd;
+use fret_render::{Color, DrawCmd};
 use fret_test::{Finder, FretTester};
 
 use super::{capture_projection, center, key, mount, ring_width};
@@ -1208,7 +1208,14 @@ text(f"Position {point.x:.1} / {point.y:.1}")
     key(&mut ui, KeyCode::Enter);
     ui.pump_until_settled().unwrap();
     crate::craft_harness::required_text(&ui, "Position 7.0 / 3.0");
-    let handle = parts(&ui, "handle").next().unwrap();
+    let handle = parts(&ui, "handle")
+        .find(|&h| {
+            ui.tree
+                .children(h)
+                .iter()
+                .any(|&c| ui.tree.text_content(c).is_some_and(|t| t.as_str() == "X"))
+        })
+        .expect("X axis scrub handle");
     ui.drag(&Finder::Id(handle), [12.0, 0.0], true).unwrap();
     ui.pump_until_settled().unwrap();
     crate::craft_harness::required_text(&ui, "Position 3.0 / 3.0");
@@ -1567,4 +1574,104 @@ ToolStrip(tools: [
     ui.pump_until_settled().unwrap();
     key(&mut ui, KeyCode::Arrow(NavDirection::Right));
     assert_eq!(ui.tree.focused(), Some(button(&ui, "Redo")));
+}
+
+#[test]
+fn studio_property_row_keeps_control_mounted_when_reason_toggles_and_dims_disabled_label() {
+    let mut store = DataStore::new();
+    let reason = store.path("reason");
+    let disabled = store.path("is_disabled");
+    assert!(store.set(reason, "".into()));
+    assert!(store.set(disabled, false.into()));
+    let mut ui = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+extern readonly reason: String
+extern readonly is_disabled: Bool"#,
+        r#"
+PropertyRow(label: "Roughness", reason: reason, disabled: is_disabled) {
+    fill control {
+        text_input(key: "roughness-input", a11y_label: "Roughness value", w: 1fr)
+    }
+}
+"#,
+        store,
+    );
+    ui.pump_until_settled().unwrap();
+    let input_before = keyed(&ui, "roughness-input");
+    let label = crate::craft_harness::required_text(&ui, "Roughness");
+    let enabled_ink = ui.tree.node_foreground(label);
+    assert!(ui.tree.set_focus_in(ui.root(), input_before));
+    assert!(ui.store.set(reason, "Driven by shader graph".into()));
+    assert!(ui.store.set(disabled, true.into()));
+    ui.pump_until_settled().unwrap();
+    let input_after = keyed(&ui, "roughness-input");
+    assert_eq!(input_before, input_after, "slot control must not remount");
+    assert_eq!(
+        ui.tree.node_foreground(label),
+        Color::from_srgb8(0x61, 0x61, 0x61, 0xFF)
+    );
+    assert_ne!(ui.tree.node_foreground(label), enabled_ink);
+    assert!(ui.store.set(reason, "".into()));
+    ui.pump_until_settled().unwrap();
+    assert_eq!(keyed(&ui, "roughness-input"), input_before);
+}
+
+#[test]
+fn studio_tree_outliner_empty_items_stays_inline_and_preview_inspector_windowed_is_not_empty() {
+    let mut ui = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+state open: Bool = true"#,
+        r#"
+TreeOutliner(items: [])
+PreviewInspector(
+    open <=> open,
+    windowed: true,
+    inventory: {},
+) {
+    fill results {
+        text("Windowed host row", key: "windowed-row", selectable: false)
+    }
+}
+"#,
+        DataStore::new(),
+    );
+    ui.pump_until_settled().unwrap();
+    assert!(ui.tree.find_by_key(ui.root(), "outline-inline").is_some());
+    assert!(ui.tree.find_by_key(ui.root(), "outline").is_none());
+    let results = ui
+        .tree
+        .find_by_key(ui.root(), "asset_picker_results")
+        .expect("windowed results tree");
+    assert!(ui.tree.is_available(results));
+    assert!(ui.tree.find_by_key(ui.root(), "windowed-row").is_some());
+
+    // Inline mode renders `inline_items` exclusively when non-null instead of concatenating `options`.
+    let mut inline_ui = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+state open: Bool = true"#,
+        r#"
+PreviewInspector(
+    open <=> open,
+    inventory: {
+        options: [{ id: 1u64, name: "Cube", label: "From options" }],
+        inline_items: [{ id: 1u64, label: "From inline" }],
+    },
+)
+"#,
+        DataStore::new(),
+    );
+    inline_ui.pump_until_settled().unwrap();
+    crate::craft_harness::required_text(&inline_ui, "From inline");
+    assert!(!inline_ui.tree.node_ids().any(|id| {
+        inline_ui
+            .tree
+            .text_content(id)
+            .is_some_and(|text| text.as_str() == "From options")
+    }));
 }

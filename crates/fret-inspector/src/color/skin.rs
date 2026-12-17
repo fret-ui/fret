@@ -2078,8 +2078,11 @@ impl ColorPickerController {
                 "linear_rgba".into(),
                 UiValue::List(color.to_array().map(UiValue::from).into()),
             );
-            let [red, green, blue] =
-                super::space::from_hsv([hue, 1.0, 1.0]).map(|value| value as f32);
+            let [red, green, blue] = match picker.plane() {
+                ColorPlane::Sv => super::space::from_hsv([hue, 1.0, 1.0]),
+                ColorPlane::Okhsl => super::space::from_okhsl([hue, 1.0, 0.5]),
+            }
+            .map(|value| value as f32);
             view.insert(
                 "plane_color".into(),
                 Color::from_linear(red, green, blue, 1.0).into(),

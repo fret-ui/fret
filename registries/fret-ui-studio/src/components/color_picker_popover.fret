@@ -202,8 +202,10 @@ component ColorChannelField(
     accessible_name: String,
     channel: ColorChannel,
     value: Number,
-    maximum: Number = 1.0,
-    minimum: Number = 0.0,
+    maximum: Number? = 1.0,
+    minimum: Number? = 0.0,
+    soft_min: Number? = minimum,
+    soft_max: Number? = maximum,
     step: Number = 0.01,
     disabled: Bool,
     read_only: Bool,
@@ -218,8 +220,8 @@ component ColorChannelField(
             accessible_name: accessible_name,
             min: minimum,
             max: maximum,
-            soft_min: minimum,
-            soft_max: maximum,
+            soft_min: soft_min,
+            soft_max: soft_max,
             step: step,
             drag_speed: step,
             precision: step == 1.0 ? 0 : 2,
@@ -383,6 +385,7 @@ export component ColorPickerPopover(
     event dismiss()
     event preview(color: Color)
     event commit(color: Color)
+    event cancel()
     event channel_change(channel: ColorChannel, value: Number)
     event hex_change(hex: String)
     event save_swatch()
@@ -480,7 +483,10 @@ export component ColorPickerPopover(
                     set previewing = false
                     emit self::commit(color)
                 }
-                on cancel => set previewing = false
+                on cancel => {
+                    set previewing = false
+                    emit self::cancel()
+                }
                 fill {
                     slot tools(view: view)
                     stack &plane(
@@ -756,6 +762,9 @@ export component ColorPickerPopover(
                                 accessible_name: "Red",
                                 channel: .Red,
                                 value: view.red,
+                                maximum: hdr ? null : 1.0,
+                                soft_min: 0.0,
+                                soft_max: 1.0,
                                 disabled: disabled,
                                 read_only: read_only,
                             ) {
@@ -769,6 +778,9 @@ export component ColorPickerPopover(
                                 accessible_name: "Green",
                                 channel: .Green,
                                 value: view.green,
+                                maximum: hdr ? null : 1.0,
+                                soft_min: 0.0,
+                                soft_max: 1.0,
                                 disabled: disabled,
                                 read_only: read_only,
                             ) {
@@ -782,6 +794,9 @@ export component ColorPickerPopover(
                                 accessible_name: "Blue",
                                 channel: .Blue,
                                 value: view.blue,
+                                maximum: hdr ? null : 1.0,
+                                soft_min: 0.0,
+                                soft_max: 1.0,
                                 disabled: disabled,
                                 read_only: read_only,
                             ) {
@@ -812,8 +827,10 @@ export component ColorPickerPopover(
                                 accessible_name: "Exposure in stops",
                                 channel: .Exposure,
                                 value: view.ev,
-                                minimum: view.ev_min,
-                                maximum: view.ev_max,
+                                minimum: null,
+                                maximum: null,
+                                soft_min: view.ev_min,
+                                soft_max: view.ev_max,
                                 step: view.ev_step,
                                 disabled: disabled,
                                 read_only: read_only,

@@ -79,7 +79,12 @@ export(package) component StudioAction(
         as export part action: Skin<Paint> {
         on press => emit self::activate()
         if let glyph = icon {
-            Icon(glyph: glyph, size: 14dp, a11y: .decorative)
+            Icon(
+                glyph: glyph,
+                size: 14dp,
+                color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+                a11y: .decorative,
+            )
         }
         text(
             label,

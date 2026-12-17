@@ -2526,6 +2526,7 @@ const CRAFT_LINTS: &[&str] = &[
     "unbounded_popup_content_width",
     "string_semantic_prop",
     "desynced_bg_color_transition",
+    "implicit_icon_color",
 ];
 
 fn compile_module(

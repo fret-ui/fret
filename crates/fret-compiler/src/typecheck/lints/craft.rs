@@ -1338,6 +1338,7 @@ impl Lints<'_, '_> {
             self.popup_width(node);
         }
         self.live_region(node);
+        self.implicit_icon_color(node);
         if tag.as_deref() == Some("tree_view")
             && let Some(value) =
                 inline_property(node, &["row_height"]).filter(|value| fixed_extent(value, true))

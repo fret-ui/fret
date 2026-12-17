@@ -91,11 +91,17 @@ export(package) struct ScrubSettings {
     soft_min: Number? = null
     soft_max: Number? = null
     step: Number? = null
+    snap_step: Number? = null
     precision: Int = 2
     drag_speed: Number = 0.01
+    integer: Bool = false
+    log_scale: Bool = false
+    relative: Bool = true
     proportional: Bool = false
     wrap_around: Bool = false
     wheel_adjust: Bool = false
+    wheel_focus_required: Bool = true
+    default_value: Number? = null
     scrub_group: String? = null
     unit: String? = null
 }
@@ -137,15 +143,21 @@ export(package) component ScrubField<Value>(
         soft_min: settings.soft_min,
         soft_max: settings.soft_max,
         step: settings.step,
+        snap_step: settings.snap_step,
         precision: settings.precision,
         drag_speed: settings.drag_speed,
+        integer: settings.integer,
+        log_scale: settings.log_scale,
+        relative: settings.relative,
         proportional: settings.proportional,
         wrap_around: settings.wrap_around,
         wheel_adjust: settings.wheel_adjust,
+        wheel_focus_required: settings.wheel_focus_required,
         scrub_group: scrub_group,
         unit: settings.unit,
         font_numeric: .tabular,
     ) {
+        when settings.default_value != null { default_value: settings.default_value }
         stack(w: 1fr, key: "scrub-frame") {
             row(w: 1fr, align_y: .center, gap: $StudioTokens.space.xs) {
                 if label != "" {
@@ -228,10 +240,17 @@ export component ScrubNumber(
     soft_min: Number? = min,
     soft_max: Number? = max,
     step: Number? = null,
+    snap_step: Number? = null,
     precision: Int = 2,
     drag_speed: Number = 0.01,
+    integer: Bool = false,
+    log_scale: Bool = false,
+    relative: Bool = true,
     proportional: Bool = false,
     wrap_around: Bool = false,
+    wheel_adjust: Bool = false,
+    wheel_focus_required: Bool = true,
+    default_value: Number? = null,
     scrub_group: String? = null,
     unit: String? = null,
     ...root: Props<Layout, Paint, A11y>,
@@ -254,10 +273,17 @@ export component ScrubNumber(
             soft_min: soft_min,
             soft_max: soft_max,
             step: step,
+            snap_step: snap_step,
             precision: precision,
             drag_speed: drag_speed,
+            integer: integer,
+            log_scale: log_scale,
+            relative: relative,
             proportional: proportional,
             wrap_around: wrap_around,
+            wheel_adjust: wheel_adjust,
+            wheel_focus_required: wheel_focus_required,
+            default_value: default_value,
             scrub_group: scrub_group,
             unit: unit,
         },

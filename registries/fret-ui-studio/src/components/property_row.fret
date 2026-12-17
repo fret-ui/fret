@@ -17,9 +17,10 @@ export(package) skin InspectorSurfaceSkin {
     text_style: $StudioTokens.font.body
 }
 
-skin PropertyLabelSkin(modified: Bool = false) {
+skin PropertyLabelSkin(modified: Bool = false, disabled: Bool = false) {
     color: $StudioTokens.text.secondary
     when modified { color: $StudioTokens.text.primary }
+    when disabled || .disabled { color: $StudioTokens.text.disabled }
 }
 
 fn keyframe_ink(keyframe_state: KeyframeState) -> Color {
@@ -171,32 +172,19 @@ export component PropertyRow(
                             label,
                             w: 1fr,
                             truncate: true,
-                            skin: PropertyLabelSkin(modified: modified),
+                            skin: PropertyLabelSkin(modified: modified, disabled: disabled),
                             selectable: false,
                         ) as export part label: Skin<Paint, Typography>
                     }
                 }
-                if reason != "" {
-                    PropertyEditor(described_by: &property_reason)
-                        as export part control: Skin<Paint> {
-                        slot control(
-                            field_label: label,
-                            field_reason: reason,
-                            field_disabled: disabled,
-                            field_readonly: read_only,
-                        )
-                    }
-                } else {
-                    row(w: 1fr, align_y: .center)
-                        as export part control: Skin<Paint>
-                        @container(axis: .inline) {
-                        slot control(
-                            field_label: label,
-                            field_reason: reason,
-                            field_disabled: disabled,
-                            field_readonly: read_only,
-                        )
-                    }
+                PropertyEditor(described_by: reason != "" ? &property_reason : null)
+                    as export part control: Skin<Paint> {
+                    slot control(
+                        field_label: label,
+                        field_reason: reason,
+                        field_disabled: disabled,
+                        field_readonly: read_only,
+                    )
                 }
                 if read_only {
                     if can_copy {
