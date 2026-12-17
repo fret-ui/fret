@@ -12,6 +12,213 @@ use fret_core::{
 };
 
 #[test]
+fn platform_keycaps_preserve_strokes_and_literal_plus_keys() {
+    let chord = KeyChord::from_hint("Primary+K Primary+Shift+P").unwrap();
+    for (platform, label, expected) in [
+        (ShortcutPlatform::MacOs, "⌘K ⇧⌘P", ["⌘", "K", "⇧", "⌘", "P"]),
+        (
+            ShortcutPlatform::Windows,
+            "Ctrl+K Ctrl+Shift+P",
+            ["Ctrl", "K", "Ctrl", "Shift", "P"],
+        ),
+        (
+            ShortcutPlatform::Linux,
+            "Ctrl+K Ctrl+Shift+P",
+            ["Ctrl", "K", "Ctrl", "Shift", "P"],
+        ),
+    ] {
+        assert_eq!(chord.label(platform), label);
+        assert!(
+            chord
+                .keycaps(platform)
+                .iter()
+                .map(|cap| cap.as_str())
+                .eq(expected)
+        );
+    }
+    let stroke = KeyStroke::logical(
+        character("p"),
+        Modifiers {
+            alt: true,
+            shift: true,
+            caps_lock: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(stroke.label(ShortcutPlatform::MacOs), "⌥⇧P");
+    assert_eq!(
+        stroke.keycaps(ShortcutPlatform::MacOs),
+        KeyChord::from_hint("⌥⇧P")
+            .unwrap()
+            .keycaps(ShortcutPlatform::MacOs)
+    );
+    let plus = KeyChord::from_hint("Ctrl++").unwrap();
+    assert!(
+        plus.keycaps(ShortcutPlatform::Windows)
+            .iter()
+            .map(|cap| cap.as_str())
+            .eq(["Ctrl", "+"])
+    );
+    assert!(KeyChord::from_hint("Use controller").is_none());
+    assert!(KeyChord::from_hint("").is_none());
+}
+
+#[test]
+fn catalog_reports_editor_and_navigation_collisions_with_exact_host_tokens() {
+    use fret_core::{ShortcutCatalog, ShortcutOwner};
+    let (mut tree, _, _) = setup();
+    let mut undo = KeyBinding::new(KeyChord::from_hint("Primary+Z").unwrap(), ActionId(10));
+    undo.allow_in_text_input = true;
+    let token = tree.keymap_mut().bind_tracked(undo.clone());
+    tree.keymap_mut()
+        .bind(KeyBinding::new(shortcut(&[KeyCode::Tab]), ActionId(11)));
+    tree.keymap_mut().bind(KeyBinding::new(
+        KeyChord::from_hint("Ctrl+Y").unwrap(),
+        ActionId(12),
+    ));
+    for platform in [
+        ShortcutPlatform::MacOs,
+        ShortcutPlatform::Windows,
+        ShortcutPlatform::Linux,
+    ] {
+        let catalog = ShortcutCatalog::from_sources(platform, tree.keymap(), tree.commands());
+        let conflicts = catalog.conflicts();
+        assert_eq!(conflicts.len(), 2);
+        assert_eq!(conflicts[0].first().owner(), ShortcutOwner::BuiltinText);
+        assert_eq!(conflicts[0].first().label(), "Undo");
+        assert_eq!(conflicts[0].second().token(), Some(token));
+        assert_eq!(conflicts[0].second().binding(), Some(&undo));
+        assert_eq!(
+            conflicts[0].strokes(),
+            &[KeyStroke::logical(
+                character("z"),
+                platform.primary_modifiers()
+            )]
+        );
+        assert_eq!(
+            conflicts[1].first().owner(),
+            ShortcutOwner::BuiltinNavigation
+        );
+        assert_eq!(conflicts[1].second().action(), Some(ActionId(11)));
+        let has = |hint| {
+            catalog.entries().iter().any(|entry| {
+                entry.action().is_none()
+                    && entry
+                        .chord()
+                        .is_some_and(|chord| chord.label(platform) == hint)
+            })
+        };
+        for hint in [
+            "Primary+C",
+            "Primary+X",
+            "Primary+V",
+            "Primary+A",
+            "Primary+Shift+Z",
+            "Shift+Tab",
+            "Escape",
+            "Shift+F10",
+        ] {
+            assert!(has(KeyChord::from_hint(hint).unwrap().label(platform)));
+        }
+        assert_eq!(
+            has("Ctrl+Y".to_owned()),
+            platform != ShortcutPlatform::MacOs
+        );
+        assert_eq!(has("⌃K".to_owned()), platform == ShortcutPlatform::MacOs);
+    }
+}
+
+#[test]
+fn catalog_compares_full_resolved_chords_and_hint_owners_after_remapping() {
+    use fret_core::input::{ShortcutCatalog, ShortcutOwner};
+    let (mut tree, _, _) = setup();
+    let action = ActionId(20);
+    tree.commands_mut()
+        .register(CommandDescriptor::new(action, "Build"));
+    tree.commands_mut()
+        .register(CommandDescriptor::new(ActionId(21), "Run").with_shortcut_hint("Ctrl+K Ctrl+B"));
+    tree.keymap_mut().bind(KeyBinding::new(
+        KeyChord::from_hint("Primary+K").unwrap(),
+        action,
+    ));
+    let catalog = |tree: &UiTree, platform| {
+        ShortcutCatalog::from_sources(platform, tree.keymap(), tree.commands())
+    };
+    assert!(
+        catalog(&tree, ShortcutPlatform::Windows)
+            .conflicts()
+            .is_empty()
+    );
+    assert!(
+        tree.commands_mut()
+            .remap(action, KeyChord::from_hint("Primary+k Primary+b"))
+    );
+    let windows = catalog(&tree, ShortcutPlatform::Windows);
+    let conflicts = windows.conflicts();
+    let [pair] = conflicts.as_slice() else {
+        unreachable!()
+    };
+    assert_eq!(pair.strokes().len(), 2);
+    assert_eq!(pair.first().owner(), ShortcutOwner::KeymapBinding);
+    assert_eq!(pair.first().action(), Some(action));
+    assert_eq!(pair.second().owner(), ShortcutOwner::CommandHint);
+    assert_eq!(pair.second().label(), "Run");
+    assert!(
+        catalog(&tree, ShortcutPlatform::MacOs)
+            .conflicts()
+            .is_empty()
+    );
+}
+
+#[test]
+fn catalog_proves_exclusive_slot_conditions_but_allows_nested_tags() {
+    use fret_core::{ShortcutCatalog, UiValue, WhenExpr, WhenOperand};
+    let (mut tree, _, _) = setup();
+    let slot = || WhenOperand::Slot("mode".into());
+    let value = |number| WhenOperand::Value(UiValue::I64(number));
+    let first = WhenExpr::Eq(slot(), value(1));
+    let second = WhenExpr::Eq(value(2), slot());
+    let conditions = [
+        first.clone(),
+        second.clone(),
+        WhenExpr::Not(Box::new(first.clone())),
+        WhenExpr::Or(Box::new(first), Box::new(second)),
+        WhenExpr::And(
+            Box::new(WhenExpr::Ge(slot(), value(3))),
+            Box::new(WhenExpr::Defined("document".into())),
+        ),
+    ];
+    let mut ids = Vec::new();
+    for (index, condition) in conditions.iter().enumerate() {
+        let mut binding =
+            KeyBinding::new(shortcut(&[KeyCode::Function(7)]), ActionId(index as u32));
+        let id = tree.keymap_mut().compile_when(condition).unwrap();
+        binding.when = Some(id);
+        binding.context = Some(ContextTag(format!("tag{index}").into()));
+        tree.keymap_mut().bind(binding);
+        ids.push(id);
+    }
+    let catalog =
+        ShortcutCatalog::from_sources(ShortcutPlatform::Linux, tree.keymap(), tree.commands());
+    let pairs: Vec<_> = catalog
+        .conflicts()
+        .iter()
+        .map(|pair| {
+            (
+                pair.first().action().unwrap().0,
+                pair.second().action().unwrap().0,
+            )
+        })
+        .collect();
+    assert_eq!(pairs, [(1, 2), (0, 3), (1, 3), (2, 3), (2, 4)]);
+    assert!(tree.keymap_mut().remove_when(ids[3]));
+    let catalog =
+        ShortcutCatalog::from_sources(ShortcutPlatform::Linux, tree.keymap(), tree.commands());
+    assert_eq!(catalog.conflicts().len(), 2);
+    assert_eq!(catalog.conflicts()[0].first().when(), Some(&conditions[1]));
+}
+
+#[test]
 fn another_seats_capture_or_transfer_preserves_live_chords_and_their_timeout() {
     use fret_core::input::{DragKindId, DragPayload, PointerCapture};
     use fret_core::{

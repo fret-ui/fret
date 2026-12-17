@@ -10,6 +10,12 @@ use slotmap::SparseSecondaryMap;
 use smol_str::SmolStr;
 
 mod context;
+mod menu;
+
+pub use menu::{
+    MenuEntryKind, MenuNode, MenuPlacement, MenuRegistry, MenuSurfaceId, MenuSurfaceKind,
+    ProjectedMenu, ProjectedMenuItem,
+};
 
 pub use context::{
     CommandContext, CommandRoute, ContextDomain, ContextFallback, ContextKey, ContextLookup,
@@ -119,6 +125,11 @@ impl CommandDescriptor {
     pub fn with_shortcut_hint(mut self, hint: impl Into<SmolStr>) -> Self {
         self.shortcut_hint = Some(hint.into());
         self
+    }
+
+    /// Controller-owned display hint, independent of host bindings and remaps.
+    pub fn shortcut_hint(&self) -> Option<&str> {
+        self.shortcut_hint.as_deref()
     }
 
     /// Sets the icon key used by command surfaces.
@@ -582,19 +593,20 @@ impl UiTree {
             rows.binary_search_by_key(&action.0, |row| row.action.0)
                 .ok()
         };
-        let winners = self.shortcut_winners(context, scratch, &|binding| {
-            let index = lookup(rows, binding.action);
-            if let Some(index) = index
-                && binding.args.as_ref() == explicit
-            {
-                return (rows[index].availability.clone(), true);
-            }
-            let (availability, args) = self.binding_invocation(binding, context);
-            (
-                availability,
-                index.is_some_and(|i| arguments[i].as_ref() == args.as_deref()),
-            )
-        });
+        let winners =
+            self.shortcut_winners(self.shortcut_source(), context, scratch, &mut |binding| {
+                let index = lookup(rows, binding.action);
+                if let Some(index) = index
+                    && binding.args.as_ref() == explicit
+                {
+                    return (rows[index].availability.clone(), true);
+                }
+                let (availability, args) = self.binding_invocation(binding, context);
+                (
+                    availability,
+                    index.is_some_and(|i| arguments[i].as_ref() == args.as_deref()),
+                )
+            });
         let platform = self.shortcut_platform();
         let mut project = |action, chord: &KeyChord, usable| {
             if let Some(index) = lookup(rows, action)

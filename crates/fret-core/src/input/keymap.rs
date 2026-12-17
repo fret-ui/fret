@@ -1,4 +1,10 @@
-use std::{borrow::Cow, cmp::Reverse, iter::successors, sync::Weak, time::Duration};
+use std::{
+    borrow::Cow,
+    cmp::Reverse,
+    iter::successors,
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
@@ -17,7 +23,9 @@ use crate::{
     tree::next_identity,
 };
 
+mod catalog;
 mod when;
+pub use catalog::{ShortcutCatalog, ShortcutConflict, ShortcutEntry, ShortcutOwner};
 use when::CompiledWhen;
 pub use when::{WhenCompileError, WhenExpr, WhenExprId, WhenOperand};
 
@@ -194,7 +202,7 @@ impl PendingKeyChord<'_> {
 pub struct Keymap {
     pub(super) commands: CommandRegistry,
     mounts: FxHashMap<NodeId, InstalledKeymap>,
-    when_exprs: FxHashMap<WhenExprId, CompiledWhen>,
+    when_exprs: FxHashMap<WhenExprId, (CompiledWhen, Arc<WhenExpr>)>,
     contexts: SparseSecondaryMap<NodeId, KeyContext>,
     hover_mounts: usize,
     pending: Vec<PendingChord>,
@@ -278,7 +286,8 @@ impl Keymap {
     pub fn compile_when(&mut self, expr: &WhenExpr) -> Result<WhenExprId, WhenCompileError> {
         let compiled = CompiledWhen::compile(expr)?;
         let id = WhenExprId::new();
-        self.when_exprs.insert(id, compiled);
+        self.when_exprs
+            .insert(id, (compiled, Arc::new(expr.clone())));
         Ok(id)
     }
 
@@ -291,7 +300,7 @@ impl Keymap {
         binding.when.is_none_or(|id| {
             self.when_exprs
                 .get(&id)
-                .is_some_and(|expr| expr.matches(context))
+                .is_some_and(|(program, _)| program.matches(context))
         })
     }
 
@@ -455,6 +464,14 @@ pub(super) struct ShortcutScratch {
 
 type BindingScore = (i32, usize, Reverse<usize>, usize);
 
+#[derive(Clone, Copy)]
+pub(super) struct ShortcutSource<'a> {
+    pub map: &'a Keymap,
+    pub commands: &'a CommandRegistry,
+    pub platform: ShortcutPlatform,
+    pub show_disabled: bool,
+}
+
 #[derive(Debug)]
 struct ShortcutMatch {
     id: BindingId,
@@ -476,6 +493,15 @@ impl ShortcutProbe {
 }
 
 impl UiTree {
+    pub(super) fn shortcut_source(&self) -> ShortcutSource<'_> {
+        ShortcutSource {
+            map: self.keymap(),
+            commands: self.commands(),
+            platform: self.shortcut_platform(),
+            show_disabled: false,
+        }
+    }
+
     /// Borrows the tree's shortcut map.
     pub fn keymap(&self) -> &Keymap {
         &self.input.keymap
@@ -773,11 +799,12 @@ impl UiTree {
 
     fn key_candidates<'tree, 'context>(
         &'tree self,
+        source: ShortcutSource<'tree>,
         context: &'context CommandContext,
         validated: bool,
         editing: bool,
     ) -> impl Iterator<Item = Candidate<'tree>> + use<'tree, 'context> {
-        let map = &self.input.keymap;
+        let ShortcutSource { map, commands, .. } = source;
         let build =
             move |binding: &'tree KeyBinding, id: BindingId, mount_depth, unscoped, registered| {
                 if editing && !binding.allow_in_text_input
@@ -807,16 +834,13 @@ impl UiTree {
                     None if unscoped => 0,
                     None => return None,
                 };
-                if registered && self.commands().get(binding.action).is_none() {
+                if registered && commands.get(binding.action).is_none() {
                     return None;
                 }
                 Some(Candidate {
                     id,
                     binding,
-                    chord: self
-                        .commands()
-                        .shortcut(binding.action)
-                        .unwrap_or(&binding.chord),
+                    chord: commands.shortcut(binding.action).unwrap_or(&binding.chord),
                     score: (binding.layer, depth, Reverse(mount_depth), id.position()),
                 })
             };
@@ -909,9 +933,12 @@ impl UiTree {
             return None;
         }
         let mut scratch = ShortcutScratch::default();
-        self.shortcut_winners(context, &mut scratch, &|binding| {
-            (self.binding_invocation(binding, context).0, true)
-        })
+        self.shortcut_winners(
+            self.shortcut_source(),
+            context,
+            &mut scratch,
+            &mut |binding| (self.binding_invocation(binding, context).0, true),
+        )
         .find_map(|(winner, chord)| (winner == action).then_some(chord))
     }
 
@@ -920,16 +947,22 @@ impl UiTree {
     // hover input but cannot compete for a later stroke on the same route.
     pub(super) fn shortcut_winners<'tree, 'scratch>(
         &'tree self,
+        source: ShortcutSource<'tree>,
         context: &CommandContext,
         scratch: &'scratch mut ShortcutScratch,
-        evaluate: &dyn Fn(&KeyBinding) -> (CommandAvailability, bool),
+        evaluate: &mut dyn FnMut(&KeyBinding) -> (CommandAvailability, bool),
     ) -> impl Iterator<Item = (ActionId, &'tree KeyChord)> + use<'tree, 'scratch> {
-        let platform = self.shortcut_platform();
-        let binding = |id| {
-            let spec = self.input.keymap.binding(id)?.spec;
+        let ShortcutSource {
+            map,
+            commands,
+            platform,
+            show_disabled,
+        } = source;
+        let binding = move |id| {
+            let spec = map.binding(id)?.spec;
             Some((
                 spec.action,
-                self.commands().shortcut(spec.action).unwrap_or(&spec.chord),
+                commands.shortcut(spec.action).unwrap_or(&spec.chord),
             ))
         };
         let ShortcutScratch {
@@ -946,6 +979,7 @@ impl UiTree {
             let current_focus = context.focus() == self.focused_for_seat(seat);
             let editing = current_focus && self.shortcut_is_editing(surface, seat);
             if let Some(hover) = self.shortcut_hover_context(
+                map,
                 surface,
                 seat,
                 context.focus(),
@@ -955,7 +989,7 @@ impl UiTree {
                     && self.command_pointer_position(surface, seat).is_some(),
             ) {
                 // Any non-hidden first stroke claims hover, including blocked prefixes.
-                for candidate in self.key_candidates(&hover, false, editing) {
+                for candidate in self.key_candidates(source, &hover, false, editing) {
                     if self.probe_binding(candidate.binding, &hover).0
                         != CommandAvailability::Hidden
                     {
@@ -963,7 +997,7 @@ impl UiTree {
                     }
                 }
             }
-            for candidate in self.key_candidates(context, true, editing) {
+            for candidate in self.key_candidates(source, context, true, editing) {
                 let first = &candidate.chord.0[0];
                 if first.stroke.key.is_gamepad() {
                     if context.route() == CommandRoute::Hover {
@@ -985,7 +1019,8 @@ impl UiTree {
                 candidates.push(RankedBinding {
                     id: candidate.id,
                     score: candidate.score,
-                    display: matches_args && availability == CommandAvailability::Enabled,
+                    display: matches_args
+                        && (show_disabled || availability == CommandAvailability::Enabled),
                 });
             }
             candidates.sort_unstable_by_key(|candidate| Reverse(candidate.score));
@@ -1036,7 +1071,7 @@ impl UiTree {
         let mut probe = ShortcutProbe::default();
         let mut complete_score = None;
         let mut blocked_score = None;
-        for candidate in self.key_candidates(context, false, editing) {
+        for candidate in self.key_candidates(self.shortcut_source(), context, false, editing) {
             let len = candidate.chord.0.len();
             if repeat && (len != 1 || !candidate.binding.repeat)
                 || len <= prefix_len
@@ -1097,26 +1132,34 @@ impl UiTree {
         let editing = self.shortcut_is_editing(surface, seat);
         let hover_compatible =
             !stroke.key.is_gamepad() && self.command_pointer_position(surface, seat).is_some();
-        self.shortcut_hover_context(surface, seat, focus, context.hit_filter, hover_compatible)
-            .into_iter()
-            .chain(std::iter::once_with(|| {
-                self.command_context_for_route(surface, seat, focus, target, CommandRoute::Focus)
-            }))
-            .any(|context| {
-                self.probe_keymap(&context, None, stroke, false, editing)
-                    .matched()
-            })
+        self.shortcut_hover_context(
+            map,
+            surface,
+            seat,
+            focus,
+            context.hit_filter,
+            hover_compatible,
+        )
+        .into_iter()
+        .chain(std::iter::once_with(|| {
+            self.command_context_for_route(surface, seat, focus, target, CommandRoute::Focus)
+        }))
+        .any(|context| {
+            self.probe_keymap(&context, None, stroke, false, editing)
+                .matched()
+        })
     }
 
     fn shortcut_hover_context(
         &self,
+        map: &Keymap,
         surface: NodeId,
         seat: SeatId,
         focus: Option<NodeId>,
         hit_filter: Option<&HitFilter<'_>>,
         hover_compatible: bool,
     ) -> Option<CommandContext> {
-        (self.input.keymap.has_hover_bindings()
+        (map.has_hover_bindings()
             && hover_compatible
             && self.global_shortcuts_allowed(surface, focus))
         .then(|| self.command_pointer_target(surface, seat, hit_filter))
@@ -1154,7 +1197,8 @@ impl UiTree {
             return None;
         }
         let editing = self.shortcut_is_editing(surface, seat);
-        let hover = self.shortcut_hover_context(surface, seat, focus, hit_filter, hover_compatible);
+        let hover =
+            self.shortcut_hover_context(map, surface, seat, focus, hit_filter, hover_compatible);
         // Resolve the current domain before selecting a prefix, then continue that prefix
         // against its first-stroke snapshot even if the focus or pointer moved within the domain.
         let mut focus_context = None;

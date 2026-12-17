@@ -13,7 +13,9 @@ use fret_core::semantics::{SemanticActionRequest, SemanticsActions, SemanticsRol
 use fret_core::text::TextLayoutCache;
 use fret_core::{
     ActionId, CommandAvailability, CommandContext, CommandDescriptor, CommandProjection,
-    InputEvent, InputResponse, KeyCode, NavDirection, NodeId, SeatId, UiAction, UiTree, UiValue,
+    InputEvent, InputResponse, KeyCode, MenuEntryKind, MenuPlacement, MenuRegistry,
+    MenuSurfaceKind, NavDirection, NodeId, ProjectedMenu, ProjectedMenuItem, SeatId,
+    ShortcutCatalog, ShortcutOwner, UiAction, UiTree, UiValue,
 };
 use fret_data::{
     DataStore, FieldKind, PathId, UiBlueprint, UiReflect,
@@ -84,6 +86,7 @@ pub(super) struct Studio {
     folder: &'static str,
     context_panel: NodeId,
     menu_scope: NodeId,
+    menus: MenuRegistry,
     snap: Arc<AtomicBool>,
     can_undo: Arc<AtomicBool>,
     can_redo: Arc<AtomicBool>,
@@ -432,7 +435,27 @@ impl Studio {
             super::palette::Execution::Core(super::commands::toggle_visibility),
         )?;
         super::palette::register(ui);
+        if cfg!(debug_assertions) {
+            let catalog = ShortcutCatalog::from_sources(
+                ui.tree.shortcut_platform(),
+                ui.tree.keymap(),
+                ui.tree.commands(),
+            );
+            for conflict in catalog.conflicts() {
+                if conflict.first().owner() == ShortcutOwner::KeymapBinding
+                    || conflict.second().owner() == ShortcutOwner::KeymapBinding
+                {
+                    eprintln!(
+                        "Editor shortcut overlap between {} and {} on {:?}",
+                        conflict.first().label(),
+                        conflict.second().label(),
+                        conflict.strokes()
+                    );
+                }
+            }
+        }
         let studio = Self {
+            menus: editor_menus(&ui.store),
             snap,
             commands: registry,
             catalog: Catalog {
@@ -516,15 +539,28 @@ impl Studio {
         let Some(context) = opening else {
             return;
         };
-        let mut buffers = self.commands.projections.borrow_mut();
-        let rows = if let Some(panel) = panel {
-            ui.tree
-                .project_overlay_commands_into(panel, &context, &mut buffers)
+        let bar = if let Some(panel) = panel {
+            self.menus.project_overlay(&ui.tree, panel, &context, "bar")
         } else {
-            ui.tree.project_commands_into(&context, &mut buffers)
+            self.project_menu(&ui.tree, &context, "bar")
         };
-        let menus = menu_bar(&ui.store, &self.icons, rows);
-        set_value(&mut ui.store, "editor.menus", menus);
+        set_value(&mut ui.store, "editor.menus", menu_bar(&bar, &self.icons));
+    }
+
+    fn project_menu(
+        &self,
+        tree: &UiTree,
+        context: &CommandContext,
+        surface: &str,
+    ) -> ProjectedMenu {
+        self.menus.project(
+            tree.commands(),
+            tree,
+            context,
+            surface,
+            Some(tree.keymap()),
+            tree.shortcut_platform(),
+        )
     }
 
     pub fn handle_action(
@@ -553,33 +589,21 @@ impl Studio {
                 let Some((context, point)) = command_context.as_ref().zip(*point) else {
                     return Ok(true);
                 };
-                let commands = match arg {
-                    Some("outliner") => &[RENAME, DELETE][..],
-                    Some("assets") => &[COPY_ASSET][..],
-                    Some("properties") => &[COPY_FIELD, UNDO][..],
-                    _ => return Ok(true),
+                let Some(surface @ ("outliner" | "assets" | "properties")) = arg else {
+                    return Ok(true);
                 };
-                let mut buffers = self.commands.projections.borrow_mut();
-                let rows = ui.tree.project_commands_into(context, &mut buffers);
-                let mut items = Vec::new();
-                for row in commands
-                    .iter()
-                    .filter_map(|&c| projection(&ui.store, rows, c))
-                {
-                    if !items.is_empty() {
-                        items.push(
-                            MenuEntry::Separator(u64::MAX - items.len() as u64).value(&self.icons),
-                        );
-                    }
-                    items.push(MenuEntry::Action(row).value(&self.icons));
-                }
+                let menu = self.project_menu(&ui.tree, context, surface);
                 if !ui
                     .tree
                     .set_next_layer_command_context(self.context_panel, Arc::clone(context))
                 {
                     return Ok(true);
                 }
-                set_value(&mut ui.store, "editor.context_items", list(items));
+                set_value(
+                    &mut ui.store,
+                    "editor.context_items",
+                    menu_items(&menu, &self.icons),
+                );
                 set_value(&mut ui.store, "editor.context_point", context_point(point));
                 set_value(&mut ui.store, "editor.context_open", UiValue::Bool(true));
             }
@@ -726,50 +750,91 @@ fn fields(row: &CommandProjection, icons: &CommandIcons) -> [(&'static str, UiVa
     ]
 }
 
-fn menu_bar(store: &DataStore, icons: &CommandIcons, rows: &[CommandProjection]) -> UiValue {
-    list(
-        [
-            (1_u64, "File", &[SAVE, FLOAT, CREATE][..]),
-            (2, "Edit", &[UNDO, REDO][..]),
-            (3, "View", &[CONSOLE, RESET_CAMERA, SNAP, INSPECT][..]),
-            (4, "Help", &[HELP][..]),
-        ]
-        .map(|(id, label, commands)| {
-            record([
-                ("id", id.into()),
-                ("label", label.into()),
-                ("icon", UiValue::Null),
-                ("shortcut", UiValue::Null),
-                ("disabled", false.into()),
-                ("close_on_select", UiValue::Null),
-                (
-                    "items",
-                    list(commands.iter().filter_map(|&command| {
-                        projection(store, rows, command)
-                            .map(|row| MenuEntry::Action(row).value(icons))
-                    })),
-                ),
-            ])
-        }),
-    )
+const MENU_BAR: [(u64, &str, &[Command]); 4] = [
+    (1, "File", &[SAVE, FLOAT, CREATE]),
+    (2, "Edit", &[UNDO, REDO]),
+    (3, "View", &[CONSOLE, RESET_CAMERA, SNAP, INSPECT]),
+    (4, "Help", &[HELP]),
+];
+
+fn editor_menus(store: &DataStore) -> MenuRegistry {
+    let mut menus = MenuRegistry::new();
+    menus.register_surface("bar", MenuSurfaceKind::MenuBar);
+    for (_, label, commands) in MENU_BAR {
+        menus.register_surface(label, MenuSurfaceKind::Submenu);
+        menus.place(MenuPlacement::new(
+            "bar",
+            "main",
+            0,
+            MenuEntryKind::Submenu {
+                id: label.into(),
+                label: label.into(),
+                icon: None,
+            },
+        ));
+        for command in commands {
+            if let Some(action) = store.action_interner().lookup(command.name) {
+                menus.place(MenuPlacement::new(
+                    label,
+                    "main",
+                    0,
+                    MenuEntryKind::Command(action),
+                ));
+            }
+        }
+    }
+    for (surface, commands) in [
+        ("outliner", &[RENAME, DELETE][..]),
+        ("assets", &[COPY_ASSET][..]),
+        ("properties", &[COPY_FIELD, UNDO][..]),
+    ] {
+        menus.register_surface(surface, MenuSurfaceKind::ContextMenu);
+        for command in commands {
+            if let Some(action) = store.action_interner().lookup(command.name) {
+                menus.place(MenuPlacement::new(
+                    surface,
+                    command.name,
+                    0,
+                    MenuEntryKind::Command(action),
+                ));
+            }
+        }
+    }
+    menus
 }
 
-enum MenuEntry<'a> {
-    Action(&'a CommandProjection),
-    Separator(u64),
+fn menu_bar(bar: &ProjectedMenu, icons: &CommandIcons) -> UiValue {
+    list(bar.items().iter().filter_map(|item| {
+        let ProjectedMenuItem::Submenu { label, menu, .. } = item else {
+            return None;
+        };
+        let (id, _, _) = MENU_BAR
+            .into_iter()
+            .find(|(_, name, _)| *name == menu.id())?;
+        Some(record([
+            ("id", id.into()),
+            ("label", label.as_str().into()),
+            ("icon", UiValue::Null),
+            ("shortcut", UiValue::Null),
+            ("disabled", false.into()),
+            ("close_on_select", UiValue::Null),
+            ("items", menu_items(menu, icons)),
+        ]))
+    }))
 }
 
-impl MenuEntry<'_> {
-    fn value(self, icons: &CommandIcons) -> UiValue {
-        let (fields, separator, kind) = match self {
-            Self::Action(row) => (
-                fields(row, icons),
+fn menu_items(menu: &ProjectedMenu, icons: &CommandIcons) -> UiValue {
+    list(menu.items().iter().enumerate().filter_map(|(index, item)| {
+        let (fields, separator, kind) = match item {
+            ProjectedMenuItem::Command(node) => (
+                fields(node.command(), icons),
                 false,
-                u64::from(row.checked().is_some()),
+                u64::from(node.command().checked().is_some()),
             ),
-            Self::Separator(id) => (
+            ProjectedMenuItem::Submenu { .. } => return None,
+            ProjectedMenuItem::Separator => (
                 [
-                    ("id", id.into()),
+                    ("id", (u64::MAX - index as u64).into()),
                     ("label", "".into()),
                     ("shortcut", UiValue::Null),
                     ("disabled", false.into()),
@@ -780,7 +845,7 @@ impl MenuEntry<'_> {
                 0,
             ),
         };
-        record(fields.into_iter().chain([
+        Some(record(fields.into_iter().chain([
             ("separator", separator.into()),
             ("destructive", false.into()),
             ("kind", kind.into()),
@@ -788,8 +853,8 @@ impl MenuEntry<'_> {
             ("default_checked", false.into()),
             ("close_on_select", UiValue::Null),
             ("items", list([])),
-        ]))
-    }
+        ])))
+    }))
 }
 
 fn context_point(point: [f32; 2]) -> UiValue {

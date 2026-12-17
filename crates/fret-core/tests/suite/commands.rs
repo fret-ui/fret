@@ -71,6 +71,287 @@ fn setup() -> (UiTree, NodeId, NodeId, NodeId) {
 }
 
 #[test]
+fn menu_groups_prune_hidden_and_missing_entries_before_inserting_separators() {
+    use fret_core::{
+        MenuEntryKind::Command, MenuPlacement, MenuRegistry, MenuSurfaceKind, ProjectedMenuItem,
+    };
+    let (mut tree, root, target, _) = setup();
+    let hidden = ActionId(2);
+    let locked = ActionId(3);
+    tree.commands_mut().register(
+        CommandDescriptor::new(hidden, "Hidden")
+            .with_availability(|_, _, _| CommandAvailability::Hidden),
+    );
+    tree.commands_mut().register(
+        CommandDescriptor::new(locked, "Lock")
+            .with_icon("padlock")
+            .with_argument_resolver(|_, context| context.entity().cloned())
+            .with_checked(|_, _, args| args == Some(&UiValue::I64(73)))
+            .with_availability(|_, _, _| disabled("Read only")),
+    );
+    let mut registry = MenuRegistry::new();
+    registry.register_surface("edit", MenuSurfaceKind::ContextMenu);
+    for (group, order) in [
+        ("tail", 10),
+        ("first", -2),
+        ("middle", 0),
+        ("empty", 0),
+        ("last", 10),
+        ("leading", -3),
+        ("trailing", 20),
+    ] {
+        registry.register_group("edit", group, order);
+    }
+    for (group, order, action) in [
+        ("leading", 0, hidden),
+        ("tail", 0, locked),
+        ("first", 3, RENAME),
+        ("first", 3, locked),
+        ("first", -1, locked),
+        ("middle", 0, hidden),
+        ("empty", 0, ActionId(99)),
+        ("last", 0, RENAME),
+        ("trailing", 0, hidden),
+    ] {
+        registry.place(MenuPlacement::new("edit", group, order, Command(action)));
+    }
+    let ctx = context(&tree, root, target);
+    let project = |id| {
+        registry.project(
+            tree.commands(),
+            &tree,
+            &ctx,
+            id,
+            None,
+            ShortcutPlatform::Linux,
+        )
+    };
+    assert!(project("unknown").items().is_empty());
+    let menu = project("edit");
+    assert_eq!(menu.kind(), Some(MenuSurfaceKind::ContextMenu));
+    let actions: Vec<_> = menu
+        .items()
+        .iter()
+        .map(|item| match item {
+            ProjectedMenuItem::Command(node) => Some(node.command().action()),
+            ProjectedMenuItem::Separator => None,
+            ProjectedMenuItem::Submenu { .. } => unreachable!(),
+        })
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            Some(locked),
+            Some(RENAME),
+            Some(locked),
+            None,
+            Some(locked),
+            None,
+            Some(RENAME)
+        ]
+    );
+    let ProjectedMenuItem::Command(node) = &menu.items()[0] else {
+        unreachable!()
+    };
+    assert_eq!(node.command().label(), "Lock");
+    assert_eq!(node.command().icon(), Some("padlock"));
+    assert_eq!(node.command().availability(), &disabled("Read only"));
+    assert_eq!(node.command().checked(), Some(true));
+}
+
+#[test]
+fn submenu_cycles_are_path_local_and_empty_branches_disappear() {
+    use fret_core::input::{
+        MenuEntryKind, MenuPlacement, MenuRegistry, MenuSurfaceKind, ProjectedMenuItem,
+    };
+    let (tree, root, target, _) = setup();
+    let mut menus = MenuRegistry::new();
+    menus.register_surface("bar", MenuSurfaceKind::MenuBar);
+    for name in ["child", "empty", "loop"] {
+        menus.register_surface(name, MenuSurfaceKind::Submenu);
+    }
+    for (parent, child) in [
+        ("bar", "bar"),
+        ("bar", "empty"),
+        ("empty", "loop"),
+        ("loop", "empty"),
+        ("bar", "child"),
+        ("child", "bar"),
+        ("bar", "child"),
+    ] {
+        menus.place(MenuPlacement::new(
+            parent,
+            child,
+            0,
+            MenuEntryKind::Submenu {
+                id: child.into(),
+                label: "Object".into(),
+                icon: Some("box".into()),
+            },
+        ));
+    }
+    menus.place(MenuPlacement::new(
+        "child",
+        "actions",
+        0,
+        MenuEntryKind::Command(RENAME),
+    ));
+    let ctx = context(&tree, root, target);
+    let bar = menus.project(
+        tree.commands(),
+        &tree,
+        &ctx,
+        "bar",
+        None,
+        tree.shortcut_platform(),
+    );
+    assert_eq!(bar.items().len(), 2);
+    for item in bar.items() {
+        let ProjectedMenuItem::Submenu { label, icon, menu } = item else {
+            unreachable!()
+        };
+        assert_eq!(label.as_str(), "Object");
+        assert_eq!(icon.as_deref(), Some("box"));
+        assert_eq!(menu.id(), "child");
+        assert!(
+            matches!(menu.items(), [ProjectedMenuItem::Command(node)] if node.command().action() == RENAME)
+        );
+    }
+}
+
+#[test]
+fn menu_shortcuts_use_winning_invocations_then_controller_hints() {
+    use fret_core::{
+        Keymap, MenuEntryKind, MenuPlacement, MenuRegistry, ProjectedMenu, ProjectedMenuItem,
+        WhenExpr,
+    };
+    let (mut tree, root, target, other) = setup();
+    tree.commands_mut()
+        .register(CommandDescriptor::new(RENAME, "Rename").with_shortcut_hint("F2"));
+    slot(&mut tree, target, "active", true);
+    let mut map = Keymap::default();
+    let mut binding = functions(RENAME, &[3]);
+    binding.context = Some(ContextTag("Outliner".into()));
+    binding.when = Some(
+        map.compile_when(&WhenExpr::Defined("active".into()))
+            .unwrap(),
+    );
+    map.bind(binding);
+    let mut wrong_args = functions(RENAME, &[6]);
+    wrong_args.args = Some(true.into());
+    wrong_args.layer = 1;
+    map.bind(wrong_args);
+    let remap = KeyChord::from_hint("Primary+K").unwrap();
+    assert!(tree.commands_mut().remap(RENAME, Some(remap.clone())));
+    let mut menus = MenuRegistry::new();
+    menus.place(MenuPlacement::new(
+        "edit",
+        "main",
+        0,
+        MenuEntryKind::Command(RENAME),
+    ));
+    let project = |node, keymap: Option<&Keymap>| {
+        menus.project(
+            tree.commands(),
+            &tree,
+            &context(&tree, root, node),
+            "edit",
+            keymap,
+            ShortcutPlatform::MacOs,
+        )
+    };
+    let check = |menu: ProjectedMenu, label: &str, caps: &[&str]| {
+        let [ProjectedMenuItem::Command(node)] = menu.items() else {
+            unreachable!()
+        };
+        assert_eq!(node.shortcut(), Some(label));
+        assert!(
+            node.keycaps()
+                .iter()
+                .map(|cap| cap.as_str())
+                .eq(caps.iter().copied())
+        );
+    };
+    check(project(target, None), "F2", &["F2"]);
+    check(project(other, Some(&map)), "F2", &["F2"]);
+    check(project(target, Some(&map)), "F2", &["F2"]);
+    let ctx = context(&tree, root, target);
+    check(
+        menus.project_with_shortcuts(
+            tree.commands(),
+            &tree,
+            &ctx,
+            "edit",
+            ShortcutPlatform::Windows,
+            |_| Some(&remap),
+        ),
+        "Ctrl+K",
+        &["Ctrl", "K"],
+    );
+    let mut scoped = Keymap::default();
+    let mut active = functions(RENAME, &[3]);
+    active.when = Some(
+        scoped
+            .compile_when(&WhenExpr::Defined("active".into()))
+            .unwrap(),
+    );
+    scoped.bind(active);
+    check(project(target, Some(&scoped)), "⌘K", &["⌘", "K"]);
+    check(project(other, Some(&scoped)), "F2", &["F2"]);
+}
+
+#[test]
+fn disabled_menu_commands_keep_their_remaps_and_recheck_context() {
+    use fret_core::{MenuEntryKind, MenuPlacement, MenuRegistry, ProjectedMenuItem};
+    let (mut tree, root, target, _) = setup();
+    let ctx = context(&tree, root, target);
+    tree.commands_mut().register(
+        CommandDescriptor::new(RENAME, "Rename")
+            .with_availability(|_, _, _| disabled("Locked"))
+            .with_checked(|_, _, _| false),
+    );
+    tree.keymap_mut().bind(functions(RENAME, &[2]));
+    assert!(
+        tree.commands_mut()
+            .remap(RENAME, Some(functions(RENAME, &[4]).chord))
+    );
+    let mut menus = MenuRegistry::new();
+    menus.place(MenuPlacement::new(
+        "menu",
+        "file",
+        0,
+        MenuEntryKind::Command(RENAME),
+    ));
+    let project = |tree: &UiTree| {
+        menus.project(
+            tree.commands(),
+            tree,
+            &ctx,
+            "menu",
+            Some(tree.keymap()),
+            tree.shortcut_platform(),
+        )
+    };
+    let before = project(&tree);
+    let [ProjectedMenuItem::Command(node)] = before.items() else {
+        unreachable!()
+    };
+    assert_eq!(node.shortcut(), Some("F4"));
+    assert_eq!(node.command().shortcut(), None);
+    assert_eq!(node.command().availability(), &disabled("Locked"));
+    assert_eq!(node.command().checked(), Some(false));
+    tree.commands_mut()
+        .set_context_validator(|_, _| Err("Retired".into()));
+    let after = project(&tree);
+    let [ProjectedMenuItem::Command(node)] = after.items() else {
+        unreachable!()
+    };
+    assert_eq!(node.shortcut(), None);
+    assert_eq!(node.command().availability(), &disabled("Retired"));
+    assert_eq!(node.command().checked(), None);
+}
+
+#[test]
 fn palette_and_shortcuts_use_the_same_remap_and_opening_context() {
     let (mut tree, surface, outliner, console) = setup();
     let surface_origin = tree.surface_origin(surface);
