@@ -248,6 +248,11 @@ impl UiTree {
 pub struct PhysicalKey(pub u16);
 
 impl PhysicalKey {
+    /// Reports whether this USB HID position is F1 through F24.
+    pub const fn is_function_key(self) -> bool {
+        matches!(self.0, 0x3a..=0x45 | 0x68..=0x73)
+    }
+
     /// Maps a USB HID keypad position to its logical keypad key, when recognized.
     pub fn numpad_key(self) -> Option<KeyCode> {
         use KeyCode::*;

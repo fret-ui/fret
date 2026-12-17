@@ -1,7 +1,8 @@
 //! Seat-local action dispatch and prompt projection for the retained HUD stack.
 
 use fret_core::{
-    ActionId, ActiveInputDevice, InputEvent, KeyCode, KeyStroke, NodeId, SeatId, UiTree,
+    ActionId, ActiveInputDevice, InputEvent, KeyCode, KeyStroke, NodeId, PhysicalKey, SeatId,
+    UiTree,
 };
 use smallvec::SmallVec;
 use smol_str::SmolStr;
@@ -30,30 +31,43 @@ impl ActionTrigger {
         }
     }
 
-    fn reserved_for_editor(&self, tree: &UiTree, seat: SeatId) -> bool {
-        let Self::Keyboard(stroke) = self else {
-            return false;
+    fn reserved(&self, tree: &UiTree, surface: NodeId, seat: SeatId, repeat: bool) -> bool {
+        let stroke = match self {
+            Self::Keyboard(stroke) => stroke,
+            Self::Gamepad(button) => {
+                return super::modal_cancel_button(button)
+                    && tree.owns_dismiss_key_for_seat(
+                        surface,
+                        seat,
+                        &KeyStroke::logical(KeyCode::Escape, Default::default()),
+                    );
+            }
         };
-        let Some(editor) = tree
-            .focused_for_seat(seat)
-            .filter(|&id| tree.is_text_editing(id))
-        else {
-            return false;
-        };
-        tree.text_commit_is_ime(editor)
-            || (!stroke.modifiers.shortcut()
-                && !matches!(
-                    stroke.key,
-                    KeyCode::Function(_)
-                        | KeyCode::PrintScreen
-                        | KeyCode::MediaPlayPause
-                        | KeyCode::MediaStop
-                        | KeyCode::MediaNext
-                        | KeyCode::MediaPrev
-                        | KeyCode::VolumeUp
-                        | KeyCode::VolumeDown
-                        | KeyCode::VolumeMute
-                ))
+        tree.owns_dismiss_key_for_seat(surface, seat, stroke)
+            || tree.ime_owns_key_for_seat(surface, seat, stroke, repeat)
+            || Self::reserved_for_editor(tree, seat, stroke)
+    }
+
+    fn reserved_for_editor(tree: &UiTree, seat: SeatId, stroke: &KeyStroke) -> bool {
+        !stroke.modifiers.shortcut()
+            && !stroke
+                .physical_key
+                .is_some_and(PhysicalKey::is_function_key)
+            && !matches!(
+                stroke.key,
+                KeyCode::Function(_)
+                    | KeyCode::PrintScreen
+                    | KeyCode::MediaPlayPause
+                    | KeyCode::MediaStop
+                    | KeyCode::MediaNext
+                    | KeyCode::MediaPrev
+                    | KeyCode::VolumeUp
+                    | KeyCode::VolumeDown
+                    | KeyCode::VolumeMute
+            )
+            && tree
+                .focused_for_seat(seat)
+                .is_some_and(|id| tree.is_text_editing(id))
     }
 }
 
@@ -332,6 +346,10 @@ impl ActivatableStack {
         event: &InputEvent,
     ) -> Result<ActionDispatchOutcome, StackError> {
         self.refresh(tree)?;
+        let surface = tree.interaction_root(self.hud.node);
+        if tree.ime_composing_for_seat(surface, seat) {
+            return Ok(ActionDispatchOutcome::Unmatched);
+        }
         let (trigger, repeat) = match event {
             InputEvent::KeyDown { stroke, repeat } if !stroke.key.is_gamepad() => {
                 (ActionTrigger::Keyboard(stroke.clone()), *repeat)
@@ -346,12 +364,24 @@ impl ActivatableStack {
             }
             _ => return Ok(ActionDispatchOutcome::Unmatched),
         };
-        if trigger.reserved_for_editor(tree, seat) {
+        if trigger.reserved(tree, surface, seat, repeat) {
             return Ok(ActionDispatchOutcome::Unmatched);
         }
-        Ok(self.route_actions(tree, seat, |_, binding| {
-            (!repeat || binding.repeat) && binding.trigger.matches(&trigger)
-        }))
+        let mut repeat_allowed = true;
+        let outcome = self.route_actions(tree, seat, |_, binding| {
+            if !binding.trigger.matches(&trigger) {
+                return false;
+            }
+            repeat_allowed = binding.repeat;
+            true
+        });
+        if outcome != ActionDispatchOutcome::Unmatched {
+            tree.record_active_input_device(seat, trigger.device());
+        }
+        if repeat && !repeat_allowed {
+            return Ok(ActionDispatchOutcome::Unmatched);
+        }
+        Ok(outcome)
     }
 
     /// Returns the effective initial presses for this device. Unlabelled bindings also
@@ -363,33 +393,88 @@ impl ActivatableStack {
         device: PromptDevice,
     ) -> Result<SmallVec<[ActionPrompt<'_>; 8]>, StackError> {
         self.refresh(tree)?;
-        Ok(self.active_prompts(tree, seat, device))
+        let mut prompts = SmallVec::new();
+        self.project_prompts(tree, seat, device, &mut prompts);
+        Ok(prompts)
     }
 
-    pub(super) fn active_prompts(
+    /// Reuses the caller's buffer. Refresh after external mount or layer changes.
+    pub fn resolve_active_prompts_into<'a>(
+        &'a self,
+        tree: &UiTree,
+        seat: SeatId,
+        device: PromptDevice,
+        out: &mut Vec<ActionPrompt<'a>>,
+    ) -> Result<(), StackError> {
+        out.clear();
+        self.checked_prompt_target(tree, seat)?;
+        self.project_prompts(tree, seat, device, out);
+        Ok(())
+    }
+
+    fn project_prompts<'a>(
+        &'a self,
+        tree: &UiTree,
+        seat: SeatId,
+        device: PromptDevice,
+        prompts: &mut (impl AsRef<[ActionPrompt<'a>]> + Extend<ActionPrompt<'a>>),
+    ) {
+        self.route_prompts(tree, seat, device, None, |layer, binding| {
+            if !prompts
+                .as_ref()
+                .iter()
+                .any(|prior| prior.binding.trigger.matches(&binding.trigger))
+            {
+                prompts.extend([ActionPrompt { layer, binding }]);
+            }
+            false
+        });
+    }
+
+    pub(super) fn active_prompt_layer(
         &self,
         tree: &UiTree,
         seat: SeatId,
         device: PromptDevice,
-    ) -> SmallVec<[ActionPrompt<'_>; 8]> {
-        let mut prompts = SmallVec::<[ActionPrompt<'_>; 8]>::new();
+        action: ActionId,
+    ) -> Option<NodeId> {
+        let outcome = self.route_prompts(tree, seat, device, Some(action), |_, candidate| {
+            matches!(
+                self.route_actions(tree, seat, |_, binding| {
+                    binding.trigger.matches(&candidate.trigger)
+                }),
+                ActionDispatchOutcome::Matched { action: winner, .. } if winner == action
+            )
+        });
+        match outcome {
+            ActionDispatchOutcome::Matched { layer, .. } => Some(layer),
+            _ => None,
+        }
+    }
+
+    fn route_prompts<'a>(
+        &'a self,
+        tree: &UiTree,
+        seat: SeatId,
+        device: PromptDevice,
+        action: Option<ActionId>,
+        mut claim: impl FnMut(NodeId, &'a LayerActionBinding) -> bool,
+    ) -> ActionDispatchOutcome {
+        let surface = tree.interaction_root(self.hud.node);
+        if tree.ime_composing_for_seat(surface, seat) {
+            return ActionDispatchOutcome::Unmatched;
+        }
         let input = match device {
             PromptDevice::KeyboardMouse => ActiveInputDevice::Keyboard,
-            PromptDevice::Touch => return prompts,
+            PromptDevice::Touch => return ActionDispatchOutcome::Unmatched,
             _ => ActiveInputDevice::Gamepad,
         };
         self.route_actions(tree, seat, |layer, binding| {
-            if binding.trigger.device() == input
-                && !binding.trigger.reserved_for_editor(tree, seat)
-                && !prompts
-                    .iter()
-                    .any(|prior| prior.binding.trigger.matches(&binding.trigger))
-            {
-                prompts.push(ActionPrompt { layer, binding });
-            }
-            false
-        });
-        prompts
+            action.is_none_or(|id| binding.action == id)
+                && binding.trigger.device() == input
+                && !binding.trigger.reserved(tree, surface, seat, false)
+                && claim(layer, binding)
+        })
     }
 
     // Both dispatch and projection cross exactly the same boundaries, including empty layers.

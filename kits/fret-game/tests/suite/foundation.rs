@@ -5,8 +5,8 @@ use fret_core::input::{ContextTag, ControlKeys, PointerPhase};
 use fret_core::layout::{Edges, ViewportMetrics};
 use fret_core::{
     ActionId, ActiveInputDevice, FocusMode, InputEvent, InputRoutePolicy as CoreRoutePolicy,
-    KeyCode, KeyStroke, NodeId, NodeKind, NodeStyle, PointerButton, PointerFilter, PointerId,
-    RoutingVerdict, ScopeKind, SeatId, UiScalePolicy, UiTree,
+    KeyCode, KeyStroke, NodeId, NodeKind, NodeStyle, PhysicalKey, PointerButton, PointerFilter,
+    PointerId, RoutingVerdict, ScopeKind, SeatId, UiScalePolicy, UiTree,
 };
 use fret_game::chat::{ChatOverlay, ChatTiming};
 use fret_game::hotbar::{CooldownFill, CooldownSlot, Hotbar};
@@ -688,6 +688,88 @@ fn ui_only_blocks_even_explicit_fallthrough_for_its_seat_only() {
 }
 
 #[test]
+fn modal_escape_owns_hud_repeats_until_core_receives_the_release() {
+    let mut tree = UiTree::new();
+    let bounds = Rect::new(0.0, 0.0, 100.0, 80.0);
+    let hud = node(&mut tree, None, bounds);
+    let modal = node(&mut tree, Some(hud), bounds);
+    let seat = SeatId::PRIMARY;
+    let mut stack = ActivatableStack::new(&mut tree, hud, InputRoutePolicy::GAME_AND_UI).unwrap();
+    let action = ActionId(1);
+    for binding in [
+        key_binding(action, KeyCode::Escape),
+        LayerActionBinding::new(action, ActionTrigger::Gamepad(KeyCode::GamepadEast)),
+    ] {
+        stack
+            .register_layer_action(&mut tree, hud, binding.with_repeat(true))
+            .unwrap();
+    }
+    tree.open_presentation(fret_core::behaviors::OpenPresentation::surface(
+        hud,
+        Layer::new(modal, LayerKind::Modal).with(|layer| layer.dismiss_on_escape = true),
+    ))
+    .unwrap();
+    stack
+        .push(&mut tree, modal, InputRoutePolicy::UI_ONLY)
+        .unwrap();
+    let escape = |repeat| InputEvent::KeyDown {
+        stroke: KeyStroke {
+            key: KeyCode::Escape,
+            physical_key: Some(PhysicalKey(0x29)),
+            modifiers: Default::default(),
+        },
+        repeat,
+    };
+    assert_eq!(
+        stack.dispatch_action(&mut tree, &escape(false)),
+        Ok(ActionDispatchOutcome::Suppressed { by_layer: modal })
+    );
+    assert!(
+        tree.dispatch(hud, escape(false), Default::default())
+            .consumed
+    );
+    assert_eq!(
+        stack.handle_cancel(&mut tree, seat),
+        Ok(CancelOutcome::Dismissed { attempts: 1 })
+    );
+    assert_eq!(stack.active_node(), hud);
+    let cancel = InputEvent::GamepadButton {
+        seat,
+        button: KeyCode::GamepadEast,
+        pressed: true,
+        repeat: true,
+    };
+    for event in [escape(true), cancel] {
+        assert_eq!(
+            stack.dispatch_action(&mut tree, &event),
+            Ok(ActionDispatchOutcome::Unmatched)
+        );
+    }
+    assert!(matches!(
+        stack.dispatch_action_for_seat(&mut tree, SeatId(2), &escape(true)),
+        Ok(ActionDispatchOutcome::Matched { .. })
+    ));
+    let release = InputEvent::KeyUp {
+        stroke: KeyStroke::physical(PhysicalKey(0x29), Default::default()),
+    };
+    assert_eq!(
+        stack.dispatch_action(&mut tree, &release),
+        Ok(ActionDispatchOutcome::Unmatched)
+    );
+    assert!(tree.dispatch(hud, release, Default::default()).consumed);
+    for repeat in [false, true] {
+        assert_eq!(
+            stack.dispatch_action(&mut tree, &escape(repeat)),
+            Ok(ActionDispatchOutcome::Matched {
+                layer: hud,
+                action,
+                device: ActiveInputDevice::Keyboard,
+            })
+        );
+    }
+}
+
+#[test]
 fn action_registration_handles_repeats_disabling_and_device_mismatches() {
     let mut tree = UiTree::new();
     let hud = node(&mut tree, None, Rect::new(0.0, 0.0, 100.0, 80.0));
@@ -704,7 +786,11 @@ fn action_registration_handles_repeats_disabling_and_device_mismatches() {
     );
     for action in [first, second] {
         stack
-            .register_layer_action(&mut tree, hud, key_binding(action, KeyCode::Function(1)))
+            .register_layer_action(
+                &mut tree,
+                hud,
+                key_binding(action, KeyCode::Function(1)).with_repeat(action == second),
+            )
             .unwrap();
     }
     let repeated = InputEvent::KeyDown {
@@ -735,6 +821,7 @@ fn action_registration_handles_repeats_disabling_and_device_mismatches() {
         .unwrap();
     assert_eq!(stack.dispatch_action(&mut tree, &repeated), matched(first));
     assert!(stack.set_layer_action_enabled(hud, first, false));
+    assert_eq!(stack.dispatch_action(&mut tree, &repeated), matched(second));
     assert_eq!(
         stack.dispatch_action(&mut tree, &function_key(1)),
         matched(second)
@@ -787,7 +874,112 @@ fn action_registration_handles_repeats_disabling_and_device_mismatches() {
 }
 
 #[test]
-fn typing_and_ime_reserve_keyboard_actions_for_the_editing_seat() {
+fn stack_consumed_presses_switch_action_bar_to_the_seats_playstation_glyphs() {
+    let mut tree = UiTree::new();
+    let hud = node(&mut tree, None, Rect::new(0.0, 0.0, 100.0, 80.0));
+    let mut stack = ActivatableStack::new(&mut tree, hud, InputRoutePolicy::GAME_AND_UI).unwrap();
+    let mut bar = InputActionBar::default();
+    let action = ActionId(1);
+    let seat = SeatId(2);
+    tree.set_controller_glyph_family_for_seat(seat, ControllerGlyphFamily::PlayStation);
+    for (binding, device, label) in [
+        (
+            key_binding(action, KeyCode::Function(1)),
+            PromptDevice::KeyboardMouse,
+            "F1",
+        ),
+        (
+            LayerActionBinding::new(action, ActionTrigger::Gamepad(KeyCode::GamepadSouth)),
+            PromptDevice::GamepadPlayStation,
+            "cross",
+        ),
+    ] {
+        stack
+            .register_layer_action(&mut tree, hud, binding)
+            .unwrap();
+        assert!(
+            bar.bind(None, action, device, prompt(label, label))
+                .is_none()
+        );
+    }
+    for (event, label) in [
+        (function_key(1), "F1"),
+        (gamepad_press(seat), "cross"),
+        (function_key(1), "F1"),
+    ] {
+        assert!(matches!(
+            stack.dispatch_action_for_seat(&mut tree, seat, &event),
+            Ok(ActionDispatchOutcome::Matched { .. })
+        ));
+        assert_eq!(
+            bar.resolve_active(&tree, &stack, seat, action),
+            Some(&prompt(label, label))
+        );
+        assert_eq!(
+            PromptDevice::for_seat(&tree, SeatId::PRIMARY),
+            PromptDevice::KeyboardMouse
+        );
+    }
+}
+
+#[test]
+fn reusable_projection_and_single_lookup_agree_on_shadowed_and_alternate_triggers() {
+    let mut tree = UiTree::new();
+    let hud = node(&mut tree, None, Rect::new(0.0, 0.0, 100.0, 80.0));
+    let mut stack = ActivatableStack::new(&mut tree, hud, InputRoutePolicy::GAME_AND_UI).unwrap();
+    let mut bar = InputActionBar::default();
+    let device = PromptDevice::KeyboardMouse;
+    let seat = SeatId::PRIMARY;
+    let alternate = ActionId(20);
+    let hidden = ActionId(21);
+    for action in [alternate, hidden] {
+        assert!(
+            bar.bind(None, action, device, prompt("key", "key"))
+                .is_none()
+        );
+    }
+    for number in 1..=10 {
+        stack
+            .register_layer_action(
+                &mut tree,
+                hud,
+                key_binding(ActionId(number.into()), KeyCode::Function(number)),
+            )
+            .unwrap();
+    }
+    for (action, number) in [(alternate, 1), (hidden, 2), (alternate, 11)] {
+        stack
+            .register_layer_action(
+                &mut tree,
+                hud,
+                key_binding(action, KeyCode::Function(number)),
+            )
+            .unwrap();
+    }
+    let mut out = Vec::with_capacity(12);
+    let storage = out.as_ptr();
+    for current in [device, PromptDevice::GamepadXbox, device] {
+        stack
+            .resolve_active_prompts_into(&tree, seat, current, &mut out)
+            .unwrap();
+        assert_eq!(out.as_ptr(), storage);
+        if current == device {
+            assert_eq!(out.len(), 11);
+            assert_eq!(out[10].binding().action(), alternate);
+            assert!(!out.iter().any(|entry| entry.binding().action() == hidden));
+        } else {
+            assert!(out.is_empty());
+        }
+    }
+    assert_eq!(bar.resolve_active(&tree, &stack, seat, hidden), None);
+    assert_eq!(
+        bar.resolve_active(&tree, &stack, seat, alternate),
+        Some(&prompt("key", "key"))
+    );
+}
+
+#[test]
+fn editing_allows_function_keys_but_ime_owns_keyboard_and_gamepad_for_its_seat() {
     let mut tree = UiTree::new();
     let bounds = Rect::new(0.0, 0.0, 100.0, 80.0);
     let hud = node(&mut tree, None, bounds);
@@ -837,13 +1029,50 @@ fn typing_and_ime_reserve_keyboard_actions_for_the_editing_seat() {
             .unwrap()
             .is_empty()
     );
-    stack
-        .register_layer_action(&mut tree, hud, key_binding(action, KeyCode::Function(1)))
-        .unwrap();
-    assert!(matches!(
-        stack.dispatch_action(&mut tree, &function_key(1)),
-        Ok(ActionDispatchOutcome::Matched { .. })
-    ));
+    let seat = SeatId::PRIMARY;
+    let mut bar = InputActionBar::default();
+    let physical = KeyStroke::physical(PhysicalKey(0x3a), Default::default());
+    let pad = PromptDevice::GamepadXbox;
+    let presses = [
+        (
+            LayerActionBinding::new(ActionId(2), ActionTrigger::Keyboard(physical.clone())),
+            InputEvent::KeyDown {
+                stroke: physical,
+                repeat: false,
+            },
+            device,
+        ),
+        (
+            key_binding(ActionId(3), KeyCode::Function(1)),
+            function_key(1),
+            device,
+        ),
+        (
+            LayerActionBinding::new(ActionId(4), ActionTrigger::Gamepad(KeyCode::GamepadSouth)),
+            gamepad_press(seat),
+            pad,
+        ),
+    ];
+    for (binding, event, family) in &presses {
+        let action = binding.action();
+        stack
+            .register_layer_action(&mut tree, hud, binding.clone())
+            .unwrap();
+        assert!(
+            bar.bind(None, action, *family, prompt("hint", "hint"))
+                .is_none()
+        );
+        assert!(matches!(stack.dispatch_action(&mut tree, event),
+            Ok(ActionDispatchOutcome::Matched { action: fired, .. }) if fired == action));
+        assert!(
+            stack
+                .resolve_active_prompts(&mut tree, seat, *family)
+                .unwrap()
+                .iter()
+                .any(|entry| entry.binding().action() == action)
+        );
+        assert!(bar.resolve_active(&tree, &stack, seat, action).is_some());
+    }
     let _ = tree.dispatch(
         hud,
         InputEvent::ImePreedit {
@@ -853,16 +1082,37 @@ fn typing_and_ime_reserve_keyboard_actions_for_the_editing_seat() {
         Default::default(),
     );
     assert!(tree.text_commit_is_ime(editor));
-    assert_eq!(
-        stack.dispatch_action(&mut tree, &function_key(1)),
-        Ok(ActionDispatchOutcome::Unmatched)
-    );
-    assert!(
-        stack
-            .resolve_active_prompts(&mut tree, SeatId::PRIMARY, device)
-            .unwrap()
-            .is_empty()
-    );
+    for (binding, event, family) in &presses {
+        tree.record_active_input_device(
+            seat,
+            if *family == pad {
+                ActiveInputDevice::Gamepad
+            } else {
+                ActiveInputDevice::Keyboard
+            },
+        );
+        assert_eq!(
+            stack.dispatch_action(&mut tree, event),
+            Ok(ActionDispatchOutcome::Unmatched)
+        );
+        assert!(
+            stack
+                .resolve_active_prompts(&mut tree, seat, *family)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            bar.resolve_active(&tree, &stack, seat, binding.action()),
+            None
+        );
+    }
+    assert!(matches!(
+        stack.dispatch_action(&mut tree, &gamepad_press(SeatId(2))),
+        Ok(ActionDispatchOutcome::Matched {
+            action: ActionId(4),
+            ..
+        })
+    ));
 }
 
 #[test]

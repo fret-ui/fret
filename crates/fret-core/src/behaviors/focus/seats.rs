@@ -132,6 +132,11 @@ impl FocusSeats {
 }
 
 impl UiTree {
+    /// Updates seat modality and focus feedback for input consumed by an external router.
+    pub fn record_active_input_device(&mut self, seat: SeatId, device: ActiveInputDevice) {
+        self.set_seat_device(seat, device, false);
+    }
+
     /// The prompt family for the active device of this seat.
     pub fn controller_glyph_family_for_seat(&self, seat: SeatId) -> ControllerGlyphFamily {
         let Some(focus) = self.focus.seats.get(seat) else {

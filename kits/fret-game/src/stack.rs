@@ -19,16 +19,23 @@ pub use actions::{
     LayerActionPolicy,
 };
 
+fn modal_cancel_button(button: &fret_core::KeyCode) -> bool {
+    matches!(
+        button,
+        fret_core::KeyCode::GamepadEast | fret_core::KeyCode::GamepadStart
+    )
+}
+
 /// Normalize raw resume buttons before dispatching to a pause menu or seat modal.
 /// The layer keeps ownership of dismissal, including its `dismiss_on_escape` policy.
 pub fn modal_input(event: InputEvent) -> InputEvent {
     match event {
         InputEvent::GamepadButton {
             seat,
-            button: fret_core::KeyCode::GamepadEast | fret_core::KeyCode::GamepadStart,
+            button,
             pressed: true,
             repeat: false,
-        } => InputEvent::Cancel {
+        } if modal_cancel_button(&button) => InputEvent::Cancel {
             seat,
             device: ActiveInputDevice::Gamepad,
         },
@@ -720,6 +727,29 @@ pub struct InputPrompt {
 
 type Prompts = FxHashMap<(ActionId, PromptDevice), InputPrompt>;
 
+impl ActivatableStack {
+    fn checked_prompt_target(&self, tree: &UiTree, seat: SeatId) -> Result<NodeId, StackError> {
+        self.check_scope(tree)?;
+        let layers = self
+            .seats
+            .get(&seat)
+            .filter(|stack| tree.is_seat_stamp_live(stack.stamp))
+            .map_or(&[][..], |stack| stack.layers.as_slice());
+        // A transparent top can expose an older opening. Validate the entire route
+        // before consulting bindings through this read-only API.
+        for layer in layers.iter().rev() {
+            self.check_layer(tree, layer.root)?;
+            if tree.layer_open_generation(layer.root.node) != layer.opening {
+                return Err(StackError::InvalidLayer);
+            }
+            if self.actions.is_none() {
+                break;
+            }
+        }
+        Ok(layers.last().map_or(self.hud.node, |layer| layer.root.node))
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct InputActionBar {
     global: Prompts,
@@ -766,35 +796,15 @@ impl InputActionBar {
         seat: SeatId,
         action: ActionId,
     ) -> Option<&InputPrompt> {
-        stack.check_scope(tree).ok()?;
-        let layers = stack
-            .seats
-            .get(&seat)
-            .filter(|stack| tree.is_seat_stamp_live(stack.stamp))
-            .map_or(&[][..], |stack| stack.layers.as_slice());
-        // A transparent top can expose an older opening. Validate the entire route
-        // before consulting bindings through this read-only API.
-        for layer in layers.iter().rev() {
-            stack.check_layer(tree, layer.root).ok()?;
-            if tree.layer_open_generation(layer.root.node) != layer.opening {
-                return None;
-            }
-            if stack.actions.is_none() {
-                break;
-            }
-        }
+        let active = stack.checked_prompt_target(tree, seat).ok()?;
         let surface = tree.interaction_root(stack.hud.node);
         let device = PromptDevice::for_seat(tree, seat);
         let target = if stack.actions.is_some() {
-            stack
-                .active_prompts(tree, seat, device)
-                .into_iter()
-                .find(|prompt| prompt.binding().action() == action)?
-                .layer()
+            stack.active_prompt_layer(tree, seat, device, action)?
+        } else if tree.ime_composing_for_seat(surface, seat) {
+            return None;
         } else {
-            layers
-                .last()
-                .map_or(stack.hud.node, |layer| layer.root.node)
+            active
         };
         let context = tree.capture_command_context(surface, seat, Some(target))?;
         self.resolve(context.tags(), action, device)
