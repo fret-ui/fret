@@ -5,7 +5,7 @@ use std::{
 
 use accesskit_xplat::{Adapter, EventHandler, WindowEvent as AccessEvent};
 use fret_a11y::{Accessibility, GraftTarget};
-use fret_core::{InputEvent, InputResponse, PointerId};
+use fret_core::{InputEvent, InputResponse, NodeId, PointerId};
 use fret_host::session::{NativeKey, SurfaceCoordinates};
 use winit::{
     application::ApplicationHandler,
@@ -324,12 +324,15 @@ impl ApplicationHandler for App {
         let Some(window) = &mut self.window else {
             return;
         };
-        for _ in 0..32 {
-            let Some(event) = window.overlay.gamepads.next_input() else {
-                break;
-            };
-            if window.window.has_focus()
-                && let Err(error) = window.hud.dispatch(event)
+        let mut gamepad_events = Vec::new();
+        window
+            .overlay
+            .gamepads
+            .poll(|event| gamepad_events.push(event));
+        for event in gamepad_events {
+            if let Some(input) = event.apply_to(&mut window.hud.tree, NodeId::default())
+                && window.window.has_focus()
+                && let Err(error) = window.hud.dispatch(input)
             {
                 self.stop(event_loop, error);
                 return;

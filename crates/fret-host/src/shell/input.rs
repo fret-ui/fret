@@ -1,7 +1,7 @@
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
+use std::{cell::RefCell, collections::HashMap, path::PathBuf};
 
-use fret_core::input::{InputDeviceId, PointerPhase as Mouse, ScrollPhase};
+use fret_core::input::{FileMetadata, InputDeviceId, PointerPhase as Mouse, ScrollPhase};
 use fret_core::{
     CursorIcon, InputEvent, InputOrigin, InputResponse, InputSample, PointerButton, PointerId,
 };
@@ -19,6 +19,41 @@ use super::SurfaceCoordinates;
 use super::window::{ContactPhase, MouseSample, PlatformDevice, TouchSample};
 use super::{HostApp, HostError, HostedSurface};
 use crate::{SurfaceId, accessors};
+
+thread_local! {
+    static NATIVE_FILE_HOVER_METADATA: RefCell<Option<(Vec<PathBuf>, Vec<FileMetadata>)>> =
+        const { RefCell::new(None) };
+}
+
+pub(super) fn stage_native_file_hover_metadata(paths: &[PathBuf], metadata: &[FileMetadata]) {
+    NATIVE_FILE_HOVER_METADATA.with_borrow_mut(|staged| {
+        *staged = Some((paths.to_vec(), metadata.to_vec()));
+    });
+}
+
+pub(super) fn clear_native_file_hover_metadata() {
+    NATIVE_FILE_HOVER_METADATA.with_borrow_mut(|staged| {
+        *staged = None;
+    });
+}
+
+fn take_native_file_hover_metadata(paths: &[PathBuf]) -> Option<Vec<FileMetadata>> {
+    NATIVE_FILE_HOVER_METADATA.with_borrow_mut(|staged| {
+        let (staged_paths, metadata) = staged.take()?;
+        (staged_paths == paths).then_some(metadata)
+    })
+}
+
+fn sample_file_metadata(paths: &[PathBuf]) -> Vec<FileMetadata> {
+    paths
+        .iter()
+        .map(|path| match std::fs::metadata(path) {
+            Ok(info) if info.is_file() => FileMetadata::Regular(info.len()),
+            Ok(_) => FileMetadata::NonFile,
+            Err(_) => FileMetadata::Unknown,
+        })
+        .collect()
+}
 
 accessors! {
     pub(super) fn cursor_icon(icon: CursorIcon) -> Option<WinitCursor> = Some(match icon {
@@ -354,17 +389,11 @@ pub(super) fn dispatch_surface_input(
     let inspector = (origin != InputOrigin::TouchEmulated)
         .then(|| ui.capture_inspector_input(event))
         .flatten();
-    use fret_core::input::FileMetadata;
     let files: Vec<_> = match event {
-        InputEvent::ExternalFileHover { paths, .. }
-        | InputEvent::ExternalFileDrop { paths, .. } => paths
-            .iter()
-            .map(|path| match std::fs::metadata(path) {
-                Ok(info) if info.is_file() => FileMetadata::Regular(info.len()),
-                Ok(_) => FileMetadata::NonFile,
-                Err(_) => FileMetadata::Unknown,
-            })
-            .collect(),
+        InputEvent::ExternalFileHover { paths, .. } => {
+            take_native_file_hover_metadata(paths).unwrap_or_else(|| sample_file_metadata(paths))
+        }
+        InputEvent::ExternalFileDrop { paths, .. } => sample_file_metadata(paths),
         _ => Vec::new(),
     };
     let response = crate::driver_core::dispatch_input_with_files(

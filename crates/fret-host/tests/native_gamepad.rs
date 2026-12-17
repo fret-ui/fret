@@ -254,6 +254,25 @@ fn blur_suppresses_samples_and_preserves_connections() {
 }
 
 #[test]
+fn focus_recovery_drains_large_background_backlog() {
+    let source = Mock::default();
+    let mut backend = NativeGamepadBackend::with_source(source.clone());
+    source.send([connected(4)]);
+    assert_eq!(batch(&mut backend).len(), 1);
+
+    backend.focus(false);
+    source.send((0..256).map(|index| button(4, 0, index % 2 == 0)));
+    backend.focus(true);
+
+    assert!(batch(&mut backend).iter().all(|event| {
+        !matches!(
+            event,
+            GamepadEvent::Input(InputEvent::GamepadButton { pressed: true, .. })
+        )
+    }));
+}
+
+#[test]
 fn vendors_override_names_and_unknown_devices_use_core_default_prompts() {
     use GamepadFamily::*;
     for (name, vendor, expected) in [

@@ -189,8 +189,14 @@ impl<A: HostApp> Driver<A> {
             let cursor = window.files.drop_position(offer);
             let hit = cursor.and_then(|cursor| self.file_hit(id, cursor, None));
             let target = hit.and_then(|hit| hit.receiver(&self.session.surfaces));
-            let actions = self.session.windows[&id].files.actions(offer, target);
-            let _ = event_loop.set_valid_dnd_actions(offer, actions);
+            // X11 winit-x11 0.31.0-beta.4 can send XdndStatus before the first
+            // DragPosition, so a missing position needs a tentative file action.
+            let tentative = cursor.is_none() && self.window_has_file_target(id);
+            let files = &mut self.session.windows.get_mut(&id).unwrap().files;
+            let action = files.action_with_tentative(offer, target, tentative);
+            if files.publish_action(offer, action) {
+                let _ = event_loop.set_valid_dnd_actions(offer, files.action_slice(action));
+            }
         }
     }
 
@@ -264,6 +270,19 @@ impl<A: HostApp> Driver<A> {
             let Some(window) = live_window(&mut self.session.windows, id) else {
                 continue;
             };
+            if let Some(offer) = window.files.hover_id() {
+                let receiver = target.and_then(|(surface, point)| {
+                    self.session
+                        .surfaces
+                        .get(&surface)
+                        .map(|(ui, _)| (ui.as_ref(), point))
+                });
+                let action = window.files.action_with_tentative(offer, receiver, false);
+                if window.files.publish_action(offer, action) {
+                    let _ =
+                        event_loop.set_valid_dnd_actions(offer, window.files.action_slice(action));
+                }
+            }
             if dock.as_ref().is_some_and(|dock| dock.file_target != target) {
                 window.files.invalidate_hover();
             }
@@ -327,6 +346,27 @@ impl<A: HostApp> Driver<A> {
             || self.app.pointer_clearance(hit.surface, ui, hit.point)
                 == PointerClearance::Unobstructed)
             .then_some(hit)
+    }
+
+    fn window_has_file_target(&self, id: HostWindowId) -> bool {
+        let Some(window) = self.session.windows.get(&id) else {
+            return false;
+        };
+        if window.retiring || window.occluded || self.session.modal_blocks_window(id) {
+            return false;
+        }
+        let dock_surfaces = (id == HostWindowId::PRIMARY)
+            .then(|| self.session.dock.as_ref())
+            .flatten()
+            .map(|dock| dock.open_surfaces())
+            .unwrap_or_default();
+        let active = window.active.into_iter();
+        active.chain(dock_surfaces).any(|surface| {
+            self.session
+                .surfaces
+                .get(&surface)
+                .is_some_and(|(ui, _)| ui.tree.has_external_file_target(ui.root))
+        })
     }
 
     pub(super) fn bind_file_drop(
