@@ -2210,6 +2210,9 @@ impl UiTree {
             }
             return self.pass_engine_pointer(root, device, event);
         }
+        if matches!(phase, Down(PointerButton::Primary)) {
+            self.clear_document_selection(seat);
+        }
         if matches!(phase, Down(PointerButton::Primary))
             && (hit.is_none() || shield && capture.is_some())
         {
@@ -2526,6 +2529,7 @@ impl UiTree {
                     .filter(|&id| path.contains(&id))
                     .unwrap_or(target),
                 point,
+                hit,
             );
         }
         response.consumed |= match phase {

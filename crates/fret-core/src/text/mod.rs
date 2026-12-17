@@ -3,6 +3,7 @@
 mod bidi;
 mod buffer;
 mod cache;
+mod document;
 mod edit;
 mod effect;
 mod geometry;
@@ -23,6 +24,8 @@ mod whitespace;
 pub use cache::{
     CaretPlacement, CjkLocale, FullTextMetrics, GlyphFont, SemanticRunStamp, TextLayoutCache,
 };
+pub(crate) use document::ActiveDocument;
+pub use document::{DocumentSelection, DocumentTextPoint};
 pub use edit::grapheme_floor;
 pub use effect::{TextEffect, TextModifierRange, TextModifierUnit};
 pub use geometry::Caret;

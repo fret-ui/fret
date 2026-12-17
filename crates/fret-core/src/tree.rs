@@ -767,8 +767,9 @@ tree_columns! {
         themed_backgrounds: SparseSecondaryMap<NodeId, ThemedBackground>,
         frozen_backgrounds: SparseSecondaryMap<NodeId, paint_slots::FrozenBackground>,
     }
-    sets { pub(crate) pseudo_dirty, pub(crate) state_attr_dirty, pub(crate) finished_editing, pub(crate) text_effect_nodes, anim_frame_requests, }
+    sets { pub(crate) pseudo_dirty, pub(crate) state_attr_dirty, pub(crate) finished_editing, pub(crate) text_effect_nodes, pub(crate) text_selection_scopes, anim_frame_requests, }
     fields {
+        pub(crate) document_selections: Vec<crate::text::ActiveDocument>,
         pub(crate) links: SlotMap<NodeId, NodeLinks>,
         keyed_nodes: FxHashMap<SmolStr, SmallVec<[NodeId; 1]>>,
         child_order_scratch: FxHashSet<NodeId>,
@@ -1028,6 +1029,7 @@ impl UiTree {
             }
         };
         pub(crate) fn invalidate_text_presentation(&mut self, root: NodeId) -> () = {
+            self.clear_document_selections_in(root);
             let mut pending: SmallVec<[NodeId; 16]> = smallvec::smallvec![root];
             while let Some(id) = pending.pop() {
                 if self.kinds[id].text_content().is_some() {
@@ -1402,6 +1404,7 @@ impl UiTree {
         old: Option<NodeId>,
         parent: Option<NodeId>,
     ) {
+        self.clear_document_selections_in(child);
         let state_parent = self.state_parent(child);
         let bounds = self.bounds(child).unwrap_or_default();
         let inherited_direction_changed = self.styles.layout[child].direction
@@ -1609,6 +1612,7 @@ impl UiTree {
         if !valid {
             return Err(TreeError::InvalidChildOrder);
         }
+        self.clear_document_selections_in(parent);
         self.child_lists[parent].copy_from_slice(order);
         self.layout.reorder_children(
             parent,
@@ -1718,6 +1722,7 @@ impl UiTree {
                 return Ok(());
             }
             if !self.kinds.has_cached_text(id) && self.kind(id) == Some(&kind) {
+                self.clear_document_owner(id);
                 if let Some(edit) = self.text_edits.get_mut(id) {
                     edit.sync_external_authoritative(text.clone());
                     self.sync_text_draft(id);
@@ -1761,6 +1766,9 @@ impl UiTree {
             changed = Some(true);
         }
         if changed == Some(true) {
+            if was_text {
+                self.clear_document_selections_in(id);
+            }
             let kind = &self.kinds[id];
             let is_text = kind.text_content().is_some();
             let is_sprite = matches!(kind, NodeKind::Sprite { .. });

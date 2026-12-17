@@ -2926,9 +2926,11 @@ impl TextLayoutCache {
             return;
         }
         let focused = edit.is_some() && tree.is_text_selection_visible(root, id);
+        let document_range = tree.document_selected_byte_range(id);
         let selection_geometry = edit
             .filter(|edit| {
                 focused
+                    || document_range.is_some()
                     || (!edit.selection().is_empty()
                         && edit
                             .config()
@@ -2964,7 +2966,7 @@ impl TextLayoutCache {
             let Some((edit, geometry, _)) = &selection_geometry else {
                 return;
             };
-            let active = focused && tree.window_has_focus(root);
+            let active = (focused || document_range.is_some()) && tree.window_has_focus(root);
             edit.paint(
                 (geometry, origin),
                 (
@@ -2977,6 +2979,7 @@ impl TextLayoutCache {
                         )
                         .modulate_alpha(opacity),
                 ),
+                document_range.clone(),
                 focused && tree.caret_is_visible(root, id),
                 out,
             );
