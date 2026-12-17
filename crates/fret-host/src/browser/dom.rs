@@ -1,19 +1,21 @@
 use std::collections::HashMap;
 
 use fret_a11y::SemanticTarget;
+use fret_base::BaseRuntime;
 use fret_core::{
     ClipboardIntent, ClipboardRequest, NodeId, OccupantId, UiTree, semantics::SemanticsRole as Role,
 };
+use fret_data::DataStore;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{
-    ClipboardEvent, DataTransfer, Element, FocusOptions, HtmlElement, HtmlTextAreaElement,
+    ClipboardEvent, DataTransfer, Element, Event, FocusOptions, HtmlElement, HtmlTextAreaElement,
     InputEvent, Node, PointerEvent, ShadowRoot, ShadowRootInit, ShadowRootMode, VisualViewport,
 };
 
 use super::{
     AriaId, AriaProjection, AriaProjector, BrowserCoordinates, BrowserInputPhase, BrowserTextEdit,
     ClipboardEventData, ImeProxy, ImeProxySnapshot, aria::dom_patch, dispatch_activated_clipboard,
-    native_clipboard,
+    native_clipboard, native_clipboard_with_controls,
 };
 
 #[derive(Debug)]
@@ -105,6 +107,10 @@ impl BrowserDom {
         self.proxy_target = Some(snapshot.target);
         textarea.set_attribute("inputmode", snapshot.input_mode)?;
         attribute(textarea, "enterkeyhint", snapshot.enter_key_hint)?;
+        attribute(textarea, "autocomplete", snapshot.autocomplete())?;
+        attribute(textarea, "autocorrect", snapshot.autocorrect())?;
+        attribute(textarea, "autocapitalize", snapshot.autocapitalize())?;
+        attribute(textarea, "spellcheck", snapshot.spellcheck())?;
         let style = textarea.style();
         let rect = snapshot.caret_css;
         for (property, value) in [
@@ -343,6 +349,45 @@ impl BrowserDom {
             event.prevent_default();
         }
         handled
+    }
+
+    /// Handles a native DOM clipboard event through [`BaseRuntime`] so controller paste filtering
+    /// and text-edited notifications run automatically.
+    pub fn native_clipboard_with_controls(
+        controls: &mut BaseRuntime,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        root: NodeId,
+        intent: ClipboardIntent,
+        event: &ClipboardEvent,
+    ) -> bool {
+        let handled = event.clipboard_data().is_some_and(|mut data| {
+            native_clipboard_with_controls(controls, tree, store, root, intent, &mut data)
+        });
+        if handled {
+            event.prevent_default();
+        }
+        handled
+    }
+
+    /// Suppresses the browser's default context menu when Fret handled the `contextmenu` event.
+    pub fn context_menu(event: &Event, handled: bool) -> bool {
+        if handled {
+            event.prevent_default();
+        }
+        handled
+    }
+
+    /// Requests pointer lock on `target` (typically the surface canvas) for continuous scrubbing.
+    pub fn request_pointer_lock(target: &Element) {
+        target.request_pointer_lock();
+    }
+
+    /// Releases any active pointer lock in the current browser document.
+    pub fn exit_pointer_lock() {
+        if let Some(document) = web_sys::window().and_then(|window| window.document()) {
+            document.exit_pointer_lock();
+        }
     }
 
     /// Normalizes either DOM text input event and applies any synchronous cancellation.
