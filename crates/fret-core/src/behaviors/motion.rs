@@ -1046,14 +1046,19 @@ impl Timeline {
             self.settled = true;
             return true;
         }
-        if !self.needs_tick(tree.motion.reduced) {
+        let instant = !exit
+            && !self.settled
+            && self.rate >= 0.0
+            && self.animation.total().is_finite()
+            && tree.state_attr(id, "data-instant").is_some();
+        if !instant && !self.needs_tick(tree.motion.reduced) {
             return self.update_sample(tree.motion.reduced, exit, false);
         }
         let reverse = self.rate < 0.0;
         let reopening = exit && reverse;
         let total = self.animation.total();
-        let held = self.held(tree.motion.reduced);
-        let snap = self.snaps(tree.motion.reduced) || self.markers.snapping();
+        let held = !instant && self.held(tree.motion.reduced);
+        let snap = instant || self.snaps(tree.motion.reduced) || self.markers.snapping();
         let advance = !held && !self.paused && self.rate != 0.0;
         let before = self.elapsed;
         let playhead_delta = f64::from(dt) * f64::from(self.rate);

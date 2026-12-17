@@ -377,13 +377,13 @@ impl vm::VmInputs for Inputs<'_> {
                 self.instance
                     .is_some_and(|instance| self.mount.provided(instance, a)),
             )),
-            OP_LOAD_TOKEN if a < 2 => vm::Input::Bits(crate::environment::builtin_token(
+            OP_LOAD_TOKEN if a < 2 => crate::runtime::builtin_token_input(
                 self.environment,
                 a,
                 b,
                 self.rtl,
                 self.reduced_motion,
-            )?),
+            )?,
             OP_LOAD_TOKEN => {
                 let (token, bundle, _) = self.token(a, b)?;
                 match token.tag {
@@ -485,6 +485,7 @@ fn pseudo_bits(tree: &UiTree, id: NodeId, state: PseudoState) -> u16 {
     }
     if tree.state_attr(id, "data-dragging") == Some("true")
         || tree.state_attr(id, "data-scrubbing") == Some("true")
+        || tree.state_attr(id, "data-swiping") == Some("true")
     {
         mask |= 1 << 12;
     }

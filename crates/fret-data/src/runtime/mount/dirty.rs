@@ -840,6 +840,9 @@ impl Link<'_> {
                 OP_LOAD_TOKEN if (source.a, source.b) == (1, 3) => {
                     push(&mut self.readers.contrast_preference, target);
                 }
+                OP_LOAD_TOKEN if (source.a, source.b) == (1, 6) => {
+                    push(&mut self.readers.transparency_preference, target);
+                }
                 OP_LOAD_TOKEN if source.a < 2 => push(
                     self.readers
                         .environment_tokens
@@ -2631,10 +2634,11 @@ impl Invalidation {
     }
 
     pub(super) fn watch_state_attrs(&self, tree: &mut UiTree) {
-        const ATTRS: [&str; 9] = [
+        const ATTRS: [&str; 10] = [
             "data-active",
             "data-dragging",
             "data-scrubbing",
+            "data-swiping",
             "data-drop-target",
             "data-invalid",
             "data-disabled",

@@ -9,7 +9,7 @@ export component SubtitleOverlay(
     speaker: String = "",
     caption: String = "",
     label: String = "Subtitles",
-    reduced_transparency: Bool = false,
+    reduced_transparency: Bool = $env.prefers_reduced_transparency,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) {
     col &subtitles(

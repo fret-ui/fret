@@ -248,6 +248,12 @@ pub(crate) fn builtin_token(
         (1, 3) => u64::from(env.is_some_and(|env| env.high_contrast)),
         (1, 4) => u64::from(env.is_some_and(|env| env.pointer_coarse)),
         (1, 5) => length(env.map_or(0.0, |env| env.keyboard_inset())),
+        (1, 6) => u64::from(env.is_some_and(|env| env.reduced_transparency)),
+        (1, 7) => match env.and_then(|env| env.color_scheme) {
+            None => 0,
+            Some(ColorScheme::Light) => 1,
+            Some(ColorScheme::Dark) => 2,
+        },
         _ => return None,
     })
 }

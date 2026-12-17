@@ -14,7 +14,7 @@ export component PauseMenuShell(
     dismiss_on_escape: Bool = true,
     open: Bool = true,
     /// The host's reduced-transparency preference for this surface.
-    reduced_transparency: Bool = false,
+    reduced_transparency: Bool = $env.prefers_reduced_transparency,
     host_width: Size = .fill,
     host_height: Size = .fill,
     ...root: Props<Layout, Paint, Typography, A11y>,

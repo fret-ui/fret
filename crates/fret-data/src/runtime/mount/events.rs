@@ -2728,13 +2728,13 @@ impl vm::VmInputs for Inputs<'_> {
                     })
                     .any(|frame| frame.provided.contains(&a)),
                 )),
-                OP_LOAD_TOKEN if a < 2 => vm::Input::Bits(crate::environment::builtin_token(
+                OP_LOAD_TOKEN if a < 2 => crate::runtime::builtin_token_input(
                     self.environment,
                     a,
                     b,
                     self.rtl,
                     self.tree.reduced_motion(),
-                )?),
+                )?,
                 OP_LOAD_TOKEN => {
                     let token = self.token(a, b)?;
                     match token.tag {
