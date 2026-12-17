@@ -17,6 +17,7 @@ export component SearchInput(
     clear_label: String = "Clear search",
     disabled: Bool = false,
     autofocus: Bool = false,
+    aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event submit()
@@ -24,7 +25,7 @@ export component SearchInput(
         key: "search_frame",
         read_only: read_only,
         w: 100%,
-        skin: FieldSkin(high_contrast: $env.prefers_high_contrast),
+        skin: FieldSkin(invalid: aria_invalid, high_contrast: $env.prefers_high_contrast),
         gap: $AppTokens.space.xs,
         align_y: .center,
         pad_end: $AppTokens.space.xs,
@@ -33,6 +34,7 @@ export component SearchInput(
         forward_focus: &editor,
         ...root,
         disabled: disabled,
+        aria_invalid: aria_invalid,
     )
         as export part frame: Skin<Paint>
         @visual_from(&editor, .focused, .invalid, .readonly, .disabled) {
@@ -48,6 +50,7 @@ export component SearchInput(
             a11y_label: label,
             autofocus: autofocus,
             disabled: disabled,
+            aria_invalid: aria_invalid,
             value <=>? query using .change,
             ime_purpose: .search,
             enter_key_hint: .search,

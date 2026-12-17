@@ -70,6 +70,7 @@ export component Checkbox(
     aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Checkbox {
+    event change(Bool?)
     row &trigger(
         key: "checkbox",
         w: 100%,

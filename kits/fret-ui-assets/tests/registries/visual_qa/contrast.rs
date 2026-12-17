@@ -382,6 +382,81 @@ cpu_only! {
     }
 }
 
+fn assert_ancestor_disabled_button_contrast(theme: &str) {
+    const VARIANTS: [&str; 6] = [
+        "Solid",
+        "Secondary",
+        "Outline",
+        "Ghost",
+        "Destructive",
+        "DestructiveSolid",
+    ];
+    let buttons = VARIANTS
+        .map(|variant| {
+            format!(
+                r#"
+                Button(label: "Anc {variant}", variant: .{variant}, w: 172px)
+                HoldButton(label: "Hold {variant}", variant: .{variant}, w: 172px)
+                "#,
+            )
+        })
+        .join("\n");
+    let body = format!(
+        r#"Fieldset(label: "Locked", disabled: true) {{
+            col(gap: 6px) {{
+                {buttons}
+            }}
+        }}"#
+    );
+    let mut ui = mount(
+        "app",
+        theme,
+        &["Fieldset", "Button", "HoldButton"],
+        &body,
+        DataStore::new(),
+    );
+    settle(&mut ui);
+    let surface = registry_palette("app", theme)("$surface.base");
+    let minimum = if theme == "high-contrast" { 7.0 } else { 3.0 };
+    for variant in VARIANTS {
+        for prefix in ["Anc", "Hold"] {
+            let name = format!("{prefix} {variant}");
+            let button = only(
+                &ui,
+                Finder::Label(&name).and(Finder::Role(SemanticsRole::Button)),
+            );
+            assert!(
+                ui.tree
+                    .semantic_flags(button)
+                    .contains(SemanticsFlags::DISABLED),
+                "{theme}/{name} must be disabled via ancestor Fieldset"
+            );
+            let style = ui.tree.style(button).unwrap();
+            let fill = composite_over(style.background, surface);
+            let caption = part_in(&ui, button, "caption");
+            let ink = ui.tree.node_foreground(caption);
+            let ratio = color_contrast(ink, fill);
+            assert!(
+                ratio >= minimum,
+                "{theme}/{name} ancestor-disabled ink {ink:?} over {fill:?}, ratio {ratio:.2}:1 < {minimum:.1}:1"
+            );
+            let style_ink = ui.tree.style(caption).unwrap().text_color;
+            let style_ratio = color_contrast(style_ink, fill);
+            assert!(
+                style_ratio >= minimum,
+                "{theme}/{name} ancestor-disabled style.text_color {style_ink:?} over {fill:?}, ratio {style_ratio:.2}:1 < {minimum:.1}:1"
+            );
+        }
+    }
+}
+
+#[test]
+fn visual_qa_ancestor_disabled_button_contrast_across_themes() {
+    for theme in ["light", "dark", "high-contrast"] {
+        assert_ancestor_disabled_button_contrast(theme);
+    }
+}
+
 #[test]
 fn visual_qa_keyboard_and_gamepad_focus_rings() {
     let mut ui = mount(

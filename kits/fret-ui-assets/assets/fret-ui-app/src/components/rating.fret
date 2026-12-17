@@ -24,13 +24,19 @@ const rating_indices: List<Int> = [
     20,
 ]
 
-skin RatingSkin {
+skin RatingSkin(invalid: Bool = false) {
     radius: $AppTokens.radius.sm
     font_family: $AppTokens.font.ui
     font_size: $AppTokens.font.size_3xl
     line_height: 1.2x
     cursor: .pointer
-    when .focus_visible && !.disabled { outline: { width: 2dp, color: $AppTokens.border.focus } }
+    when (invalid || .invalid) && !.disabled {
+        outline: { width: 1px, color: $AppTokens.status.danger }
+    }
+    when .focus_visible && !.disabled {
+        outline: { width: 2dp, color: $AppTokens.border.focus }
+        when invalid || .invalid { outline: { width: 2dp, color: $AppTokens.status.danger } }
+    }
     when .readonly { cursor: .default }
     when .disabled { cursor: .auto }
 }
@@ -51,11 +57,13 @@ export component Rating(
     disabled: Bool = false,
     a11y_label: String = "Rating",
     item_label: String = "",
+    aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Rating {
+    event change(Number)
     let extent = max(32dp, 2rem)
     row(
-        skin: RatingSkin,
+        skin: RatingSkin(invalid: aria_invalid),
         w: .fit,
         h: .fit,
         ...root,
@@ -65,9 +73,10 @@ export component Rating(
         allow_clear: allow_clear,
         read_only: read_only,
         disabled: disabled,
+        aria_invalid: aria_invalid,
         a11y_label: a11y_label,
         item_label: item_label,
-    ) {
+    ) as export part root: Skin<Paint> {
         for index in rating_indices key index {
             if index == 1 || index <= count {
                 stack &star(size: extent, hit: .none, a11y: .decorative)

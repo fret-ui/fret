@@ -14,8 +14,10 @@ export component Switch(
     inout checked: Bool = false,
     label: String = "Auto-save",
     aria_invalid: Bool = false,
+    enter_activates: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Switch {
+    event change(Bool)
     let high_contrast = $env.prefers_high_contrast || $AppTokens.border.strong == $AppTokens.text.primary
     let track_width = 34dp
     let track_height = 20dp
@@ -36,6 +38,7 @@ export component Switch(
         skin: [AppTextSkin, FocusSkin(invalid: aria_invalid)],
         ...root,
         value <=>? checked,
+        enter_activates: enter_activates,
         a11y_label: label,
         aria_invalid: aria_invalid,
     ) as export part trigger: Skin<Paint, Typography> {
