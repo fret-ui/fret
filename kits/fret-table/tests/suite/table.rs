@@ -5,7 +5,8 @@ use fret_data::ValueKey;
 use fret_table::{
     Aggregation, ColumnDef, ColumnGroup, ColumnGroupChild, ColumnPin, Filter, GroupValue,
     HeaderKind, MarqueeTarget, Row, RowKey, RowPredicate, ScrollAnchor, SelectionMode, SortColumn,
-    SortDirection, Table, TableError, TableMarquee, TableRowKey, TableWindow, WindowRequest,
+    SortDirection, Table, TableError, TableMarquee, TableQueryMode, TableRowKey, TableWindow,
+    WindowRequest,
 };
 
 #[test]
@@ -296,6 +297,134 @@ fn group(bucket: &str) -> TableRowKey {
         column: "group".into(),
         value: GroupValue::Key(ValueKey::Str(bucket.into())),
     }
+}
+
+#[test]
+fn remote_queries_coalesce_and_restore_local_execution() {
+    let mut table = Table::new(vec![ColumnDef::new("name", 80.0)]).unwrap();
+    let dataset = || {
+        ["beta", "alpha", "other"]
+            .map(|key| record(key, &[("name", text(key)), ("group", text("team"))]))
+            .into()
+    };
+    table.set_rows(dataset()).unwrap();
+    assert_eq!(table.query_mode(), TableQueryMode::Local);
+    assert!(table.pending_query_request().is_none());
+    let initial = table.query_generation();
+    table.set_query_mode(TableQueryMode::Remote);
+    let opened = table.take_query_request().unwrap();
+    assert!(opened.generation > initial);
+    table.set_sort(vec![SortColumn {
+        column: "name".into(),
+        direction: SortDirection::Descending,
+    }]);
+    let sorted = table.take_query_request().unwrap();
+    assert!(sorted.generation > opened.generation);
+    assert_eq!(sorted.sort, table.sort_spec());
+    assert!(table.toggle_sort_column(&"name".into(), false));
+    let toggled = table.query_generation();
+    assert!(toggled > sorted.generation);
+    let filters = vec![Filter::Contains {
+        column: "name".into(),
+        text: "a".into(),
+    }];
+    table.set_filters(filters.clone());
+    let filtered = table.query_generation();
+    assert!(filtered > toggled);
+    table.set_group_by(Some("group".into()));
+    let request = table.pending_query_request().unwrap().clone();
+    assert!(request.generation > filtered);
+    assert_eq!(request.sort[0].direction, SortDirection::Ascending);
+    assert_eq!(request.filters, filters);
+    assert_eq!(request.group_by.as_deref(), Some("group"));
+    assert_eq!(data_keys(&mut table), ["beta", "alpha", "other"]);
+    assert_eq!(table.row_order().len(), 3);
+    assert!(!table.apply_remote_rows(filtered, Vec::new()).unwrap());
+    assert_eq!(table.pending_query_request(), Some(&request));
+    assert_eq!(
+        table.apply_remote_rows(request.generation, vec![Row::new("dup"), Row::new("dup")]),
+        Err(TableError::DuplicateRow("dup".into()))
+    );
+    assert_eq!(table.pending_query_request(), Some(&request));
+    assert!(
+        table
+            .apply_remote_rows(request.generation, dataset())
+            .unwrap()
+    );
+    assert!(table.pending_query_request().is_none());
+    assert_eq!(data_keys(&mut table), ["beta", "alpha", "other"]);
+    table.set_query_mode(TableQueryMode::Local);
+    assert!(
+        !table
+            .apply_remote_rows(request.generation, Vec::new())
+            .unwrap()
+    );
+    assert_eq!(data_keys(&mut table), ["alpha", "beta"]);
+    assert_eq!(table.row_order()[0].key, group("team"));
+    table.set_query_mode(TableQueryMode::Remote);
+    assert!(table.query_generation() > request.generation);
+    assert_eq!(data_keys(&mut table), ["beta", "alpha", "other"]);
+    assert_eq!(table.row_order().len(), 3);
+}
+
+#[test]
+fn remote_results_preserve_keyed_reading_position_and_lazy_selection() {
+    let mut table = Table::default();
+    table.set_row_height(20.0);
+    table.set_selection_mode(SelectionMode::Multiple, SelectionMode::Single);
+    table
+        .set_rows(["a", "b", "c", "d"].map(Row::new).into())
+        .unwrap();
+    table.set_query_mode(TableQueryMode::Remote);
+    let old = table.take_query_request().unwrap();
+    table.set_filters(Vec::new());
+    let current = table.take_query_request().unwrap();
+    assert!(table.select_all());
+    assert!(table.select_row("d", false, true));
+    assert!(table.select_row("c", false, true));
+    let window = WindowRequest {
+        viewport: [120.0, 20.0],
+        scroll: [0.0, 23.0],
+        ..Default::default()
+    };
+    let before = table.window(window);
+    assert!(
+        !table
+            .apply_remote_rows(old.generation, vec![Row::new("dup"), Row::new("dup")])
+            .unwrap()
+    );
+    assert_eq!(table.window(window), before);
+    assert_eq!(table.selected_rows().collect::<Vec<_>>(), ["a", "b"]);
+    assert!(
+        table
+            .apply_remote_rows(
+                current.generation,
+                ["new", "c", "b", "a"].map(Row::new).into()
+            )
+            .unwrap()
+    );
+    assert!(!table.apply_remote_rows(old.generation, Vec::new()).unwrap());
+    let after = table.window(window);
+    assert_eq!(after.scroll[1], 43.0);
+    assert_eq!(after.rows[0].row.key, before.rows[0].row.key);
+    assert_eq!(after.rows[0].y, -3.0);
+    assert!(table.is_all_rows_selected_except());
+    assert_eq!(table.row_selection().exceptions().unwrap().len(), 1);
+    assert_eq!(
+        table
+            .row_selection()
+            .cursor(SeatId::PRIMARY)
+            .unwrap()
+            .anchor
+            .as_deref(),
+        Some("c")
+    );
+    assert_eq!(table.selected_rows().collect::<Vec<_>>(), ["new", "b", "a"]);
+    assert_eq!(table.selected_row_count(), 3);
+    assert!(!table.is_row_selected("d"));
+    table.set_selection_mode(SelectionMode::Single, SelectionMode::Single);
+    assert!(table.row_selection().is_empty());
+    assert!(!table.is_all_rows_selected_except());
 }
 
 #[test]

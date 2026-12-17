@@ -51,7 +51,9 @@ pub use marquee::{MarqueeTarget, TableMarquee};
 pub use mount::{
     ColumnDropSlot, DATA_TABLE_TAG, MountedTable, RowMeasurementToken, TableNodeChange, Tables,
 };
+pub use query::{TableQueryGeneration, TableQueryMode, TableQueryRequest};
 pub use rows::{GroupValue, Row, SortColumn, SortDirection, TableRow, TableRowKey};
+pub use selection::RowSelection;
 
 use columns::ColumnBindings;
 use measurements::{MeasurementRevision, MeasurementState};
@@ -173,6 +175,10 @@ pub struct Table {
     header_labels: Vec<(RowKey, RowKey)>,
     filters: Vec<Filter>,
     sort: Vec<SortColumn>,
+    group_by: Option<ColumnKey>,
+    query_mode: TableQueryMode,
+    query_generation: TableQueryGeneration,
+    pending_query: Option<TableQueryRequest>,
     group_ids: HashMap<TableRowKey, GroupId>,
     pending_expansion: HashSet<TableRowKey>,
     projected_rows: Vec<TableRow>,
@@ -219,6 +225,10 @@ impl Default for Table {
             header_labels: Vec::new(),
             filters: Vec::new(),
             sort: Vec::new(),
+            group_by: None,
+            query_mode: TableQueryMode::Local,
+            query_generation: TableQueryGeneration::default(),
+            pending_query: None,
             group_ids: HashMap::new(),
             pending_expansion: HashSet::new(),
             projected_rows: Vec::new(),
@@ -248,7 +258,7 @@ impl Default for Table {
 }
 
 impl Table {
-    /// Returns the engine and its last prepared view. Query changes are materialized
+    /// Returns the engine and its last prepared view. Local query changes are materialized
     /// when requesting a window, row order, or aggregates. Multi-seat row and cell
     /// selection (`row_selection` / `selected_cells`) remains managed by Fret's
     /// `SelectionCore` on top of the engine's projected order.

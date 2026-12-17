@@ -7,7 +7,7 @@ use fret_core::{
 use fret_data::{DataStore, blueprint::parse_blueprint_with_tags, patch::MountOptions};
 use fret_table::{
     CellKey, ColumnDef, ColumnGroup, ColumnGroupChild, ColumnPin, DATA_TABLE_TAG, MountedTable,
-    PoolChange, Row, SortColumn, SortDirection, Table, TableNodeChange, TableRowKey,
+    PoolChange, Row, SelectionMode, SortColumn, SortDirection, Table, TableNodeChange, TableRowKey,
     TableWindowBuffers, Tables, WindowRequest,
 };
 
@@ -357,6 +357,25 @@ fn assert_idle(mut frame: impl FnMut()) {
         }
     });
     assert_eq!((stats.count_total, stats.bytes_total), (0, 0), "{stats:?}");
+}
+
+#[test]
+fn lazy_row_selection_reuses_exception_storage_and_mounted_windows() {
+    with_mount(false, |tree, mounted, _| {
+        mounted
+            .table
+            .set_selection_mode(SelectionMode::Multiple, SelectionMode::Single);
+        let mut buffers = TableWindowBuffers::default();
+        assert_idle(|| {
+            assert!(mounted.table.select_all_rows());
+            assert!(mounted.table.select_row("record-1", false, true));
+            assert_eq!(mounted.table.selected_row_count(), 499);
+            assert_eq!(mounted.table.selected_rows().next(), Some("record-0"));
+            mounted
+                .sync_window_into(tree, request(0.), &mut buffers, |_, _| {})
+                .unwrap();
+        });
+    });
 }
 
 #[test]

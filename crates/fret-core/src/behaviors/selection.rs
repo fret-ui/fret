@@ -54,7 +54,11 @@ impl<K> Default for SeatSelectionCursor<K> {
     }
 }
 
-/// Keys whose selection membership changed in one operation.
+/// Individual membership changes in one operation.
+///
+/// Switching to or from lazy selection is a bulk reset. Observe
+/// [`SelectionCore::is_all_except`] separately, since a reset never lists
+/// implicit members. Within either model edits report individual changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectionDelta<K> {
     /// Keys that joined the selection in this update.
@@ -73,7 +77,7 @@ impl<K> Default for SelectionDelta<K> {
 }
 
 impl<K> SelectionDelta<K> {
-    /// Reports whether selection membership changed.
+    /// Reports whether both key lists are empty.
     pub fn is_empty(&self) -> bool {
         self.added.is_empty() && self.removed.is_empty()
     }
@@ -137,6 +141,7 @@ pub trait NavDelegate<K> {
 pub struct SelectionCore<K> {
     mode: SelectionMode,
     selected: FxHashSet<K>,
+    exceptions: Option<FxHashSet<K>>,
     cursors: FxHashMap<SeatId, SeatSelectionCursor<K>>,
     scratch: FxHashSet<K>,
     // A selected key with claims here is temporary. Entries exist only for keys
@@ -219,6 +224,7 @@ impl<K> SelectionCore<K> {
         Self {
             mode,
             selected: FxHashSet::default(),
+            exceptions: None,
             cursors: FxHashMap::default(),
             scratch: FxHashSet::default(),
             contributions: RangeContributions {
@@ -233,19 +239,31 @@ impl<K> SelectionCore<K> {
         self.mode
     }
 
-    /// Iterates selected keys in unspecified order.
+    /// Whether membership defaults to selected for every selectable key.
+    pub fn is_all_except(&self) -> bool {
+        self.exceptions.is_some()
+    }
+
+    /// Borrows excluded keys in lazy mode. Explicit selection returns `None`.
+    pub fn exceptions(&self) -> Option<&FxHashSet<K>> {
+        self.exceptions.as_ref()
+    }
+
+    /// Iterates explicit members in unspecified order. For both models use
+    /// [`SelectionCore::selected_in_order`] with a live topology.
     pub fn iter(&self) -> impl Iterator<Item = &K> {
         self.selected.iter()
     }
 
-    /// Counts selected keys, including keys without a realized node.
+    /// Counts explicit members. Use [`SelectionCore::selected_count`] for lazy selection.
     pub fn len(&self) -> usize {
         self.selected.len()
     }
 
-    /// Reports whether any key is currently selected.
+    /// Reports whether the model is explicitly empty. A lazy model needs a
+    /// topology to determine whether it covers any selectable items.
     pub fn is_empty(&self) -> bool {
-        self.selected.is_empty()
+        !self.is_all_except() && self.selected.is_empty()
     }
 
     /// Borrows the range endpoints of all seats without enumerating selected keys.
@@ -269,12 +287,61 @@ impl<K> SelectionCore<K> {
 }
 
 impl<K: Eq + Hash + Clone> SelectionCore<K> {
-    /// Tests membership using a borrowed form of the key.
+    /// Tests membership assuming a selectable key. Use [`Self::is_selected`] to
+    /// also check visibility, existence and permissions.
     pub fn contains<Q: Eq + Hash + ?Sized>(&self, key: &Q) -> bool
     where
         K: Borrow<Q>,
     {
-        self.selected.contains(key)
+        match &self.exceptions {
+            Some(exceptions) => !exceptions.contains(key),
+            None => self.selected.contains(key),
+        }
+    }
+
+    /// Tests membership against the current collection, including virtual items.
+    pub fn is_selected(&self, key: &K, topology: &(impl CollectionTopology<K> + ?Sized)) -> bool {
+        topology.eligibility(key).is_selectable() && self.contains(key)
+    }
+
+    /// Projects eligible members in presentation order without collecting them.
+    pub fn selected_in_order<'a>(
+        &'a self,
+        topology: &'a (impl CollectionTopology<K> + ?Sized),
+    ) -> impl DoubleEndedIterator<Item = &'a K> {
+        topology
+            .presentation_order()
+            .filter(move |key| self.is_selected(key, topology))
+    }
+
+    /// Counts live members without allocating. Lazy selection walks presentation order.
+    pub fn selected_count(&self, topology: &(impl CollectionTopology<K> + ?Sized)) -> usize {
+        if self.is_all_except() {
+            self.selected_in_order(topology).count()
+        } else {
+            self.iter()
+                .filter(|key| topology.eligibility(key).is_selectable())
+                .count()
+        }
+    }
+
+    /// Selects the live collection, including future selectable keys, in multiple mode.
+    /// Preserves seat cursors and returns whether the model changed. Single mode
+    /// ignores this operation. No topology walk or per-key delta is required.
+    pub fn select_all_except(&mut self) -> bool {
+        if self.mode == SelectionMode::Single {
+            return false;
+        }
+        self.contributions.clear();
+        if let Some(exceptions) = &mut self.exceptions {
+            let changed = !exceptions.is_empty();
+            exceptions.clear();
+            return changed;
+        }
+        self.selected = FxHashSet::default();
+        self.scratch = FxHashSet::default();
+        self.exceptions = Some(FxHashSet::default());
+        true
     }
 
     /// Applies pointer selection modifiers. Shift takes precedence over Ctrl or Meta.
@@ -297,7 +364,8 @@ impl<K: Eq + Hash + Clone> SelectionCore<K> {
     }
 
     /// Applies a selection operation and overwrites `delta` with membership changes.
-    /// Plain Shift replaces shared membership with the range from this seat's anchor.
+    /// Shift replaces explicit membership with the range from this seat's anchor.
+    /// In lazy mode it restores exceptions in the range, preserving other members.
     /// In single-selection mode all three operations select just the addressed item.
     pub fn select(
         &mut self,
@@ -316,7 +384,14 @@ impl<K: Eq + Hash + Clone> SelectionCore<K> {
             match op {
                 SelectionOp::Toggle => {
                     self.contributions.remove(key);
-                    if let Some(removed) = self.selected.take(key) {
+                    if let Some(exceptions) = &mut self.exceptions {
+                        if let Some(restored) = exceptions.take(key) {
+                            delta.added.push(restored);
+                        } else {
+                            exceptions.insert(key.clone());
+                            delta.removed.push(key.clone());
+                        }
+                    } else if let Some(removed) = self.selected.take(key) {
                         delta.removed.push(removed);
                     } else {
                         insert_member(&mut self.selected, key, delta);
@@ -326,6 +401,17 @@ impl<K: Eq + Hash + Clone> SelectionCore<K> {
                     return;
                 }
                 SelectionOp::Extend => {
+                    if let Some(exceptions) = &mut self.exceptions {
+                        self.contributions.clear();
+                        let anchor = cursor.anchor.get_or_insert_with(|| key.clone());
+                        for candidate in topology.range(anchor, key) {
+                            if topology.eligibility(candidate).is_selectable() {
+                                delta.added.extend(exceptions.take(candidate));
+                            }
+                        }
+                        set_endpoint(&mut cursor.range_head, Some(key));
+                        return;
+                    }
                     if let Some(anchor) = cursor.anchor.as_ref() {
                         let mut range = topology
                             .range(anchor, key)
@@ -343,6 +429,7 @@ impl<K: Eq + Hash + Clone> SelectionCore<K> {
             }
         }
         self.contributions.clear();
+        self.exceptions = None;
         replace_membership(&mut self.selected, &mut self.scratch, [key], delta);
         set_endpoint(&mut cursor.anchor, Some(key));
         set_endpoint(&mut cursor.range_head, Some(key));
@@ -364,7 +451,19 @@ impl<K: Eq + Hash + Clone> SelectionCore<K> {
             replace_membership(&mut self.selected, &mut self.scratch, [key], delta);
         } else {
             self.contributions.remove(key);
-            insert_member(&mut self.selected, key, delta);
+            self.add_member(key, delta);
+        }
+    }
+
+    fn add_member(&mut self, key: &K, delta: &mut SelectionDelta<K>) -> bool {
+        if let Some(exceptions) = &mut self.exceptions {
+            let Some(restored) = exceptions.take(key) else {
+                return false;
+            };
+            delta.added.push(restored);
+            true
+        } else {
+            insert_member(&mut self.selected, key, delta)
         }
     }
 
@@ -372,18 +471,21 @@ impl<K: Eq + Hash + Clone> SelectionCore<K> {
     pub fn remove(&mut self, key: &K, delta: &mut SelectionDelta<K>) {
         delta.clear();
         self.contributions.remove(key);
-        delta.removed.extend(self.selected.take(key));
+        remove_member(&mut self.selected, &mut self.exceptions, key, delta);
     }
 
-    /// Clears selected keys and appends the removals to `delta`.
+    /// Returns to explicit empty selection, reporting only explicit removals.
     pub fn clear(&mut self, delta: &mut SelectionDelta<K>) {
         delta.clear();
         self.cursors.clear();
         self.contributions.clear();
+        self.exceptions = None;
         delta.removed.extend(self.selected.drain());
     }
 
-    /// Selects every currently selectable key. Single mode selects the first in presentation order.
+    /// Explicitly selects every currently selectable key, recording individual changes.
+    /// Single mode selects the first in presentation order. For virtual collections
+    /// use [`Self::select_all_except`] to avoid enumerating the keys.
     pub fn select_all(
         &mut self,
         topology: &(impl CollectionTopology<K> + ?Sized),
@@ -400,7 +502,15 @@ impl<K: Eq + Hash + Clone> SelectionCore<K> {
             .presentation_order()
             .filter(|key| topology.eligibility(key).is_selectable())
             .take(limit);
-        replace_membership(&mut self.selected, &mut self.scratch, keys, delta);
+        if let Some(exceptions) = self.exceptions.take() {
+            for key in keys {
+                if self.selected.insert(key.clone()) && exceptions.contains(key) {
+                    delta.added.push(key.clone());
+                }
+            }
+        } else {
+            replace_membership(&mut self.selected, &mut self.scratch, keys, delta);
+        }
     }
 
     /// Replaces this seat's additive marquee or range. Pre-gesture membership stays
@@ -435,8 +545,7 @@ impl<K: Eq + Hash + Clone> SelectionCore<K> {
             return;
         }
         for key in keys {
-            if !self.contributions.mark(key, seat) && insert_member(&mut self.selected, key, delta)
-            {
+            if !self.contributions.mark(key, seat) && self.add_member(key, delta) {
                 self.contributions.insert(key, seat, true);
             }
         }
@@ -453,7 +562,7 @@ impl<K: Eq + Hash + Clone> SelectionCore<K> {
         self.contributions.retain(|key, claims| {
             claims.retain_mut(|claim| claim.seat != seat || std::mem::take(&mut claim.seen));
             if claims.is_empty() {
-                delta.removed.extend(self.selected.take(key));
+                remove_member(&mut self.selected, &mut self.exceptions, key, delta);
                 false
             } else {
                 true
@@ -480,7 +589,8 @@ impl<K: Eq + Hash + Clone> SelectionCore<K> {
 
     /// Removes missing keys and proposes new cursors for seats whose endpoints disappeared.
     /// Return true from `accept` to apply a proposed cursor. Hidden or disabled keys
-    /// that still exist retain their selection until the next explicit selection operation.
+    /// that still exist retain explicit membership. Lazy exclusions and temporary
+    /// claims survive only while their keys remain selectable.
     pub fn retain_with_topology(
         &mut self,
         previous: &(impl CollectionTopology<K> + ?Sized),
@@ -498,7 +608,13 @@ impl<K: Eq + Hash + Clone> SelectionCore<K> {
                 false
             }
         });
-        self.contributions.retain(|key, _| exists(key));
+        if let Some(exceptions) = &mut self.exceptions {
+            let selectable = |key: &K| current.eligibility(key).is_selectable();
+            exceptions.retain(selectable);
+            self.contributions.retain(|key, _| selectable(key));
+        } else {
+            self.contributions.retain(|key, _| exists(key));
+        }
         self.cursors.retain(|&seat, cursor| {
             if let Some(proposed) = reanchor(cursor, previous, current) {
                 let SeatSelectionCursor { anchor, range_head } = proposed;
@@ -522,6 +638,21 @@ impl<K: Eq + Hash + Clone> SelectionCore<K> {
 fn set_endpoint<K: Eq + Clone>(slot: &mut Option<K>, key: Option<&K>) {
     if slot.as_ref() != key {
         *slot = key.cloned();
+    }
+}
+
+fn remove_member<K: Eq + Hash + Clone>(
+    selected: &mut FxHashSet<K>,
+    exceptions: &mut Option<FxHashSet<K>>,
+    key: &K,
+    delta: &mut SelectionDelta<K>,
+) {
+    if let Some(exceptions) = exceptions {
+        if exceptions.insert(key.clone()) {
+            delta.removed.push(key.clone());
+        }
+    } else {
+        delta.removed.extend(selected.take(key));
     }
 }
 
@@ -829,5 +960,133 @@ impl<K, T: GridTopology<K> + ?Sized> NavDelegate<K> for GridNavDelegate<T> {
         direction: NavDirection,
     ) -> Option<&'a K> {
         self.navigate_with_column(topology, from, direction, &mut None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Rows<'a> {
+        keys: &'a [usize],
+        disabled: usize,
+    }
+
+    impl CollectionTopology<usize> for Rows<'_> {
+        fn eligibility(&self, key: &usize) -> ItemEligibility {
+            if *key >= self.keys.len() {
+                return ItemEligibility::empty();
+            }
+            let mut flags = ItemEligibility::all();
+            flags.set(ItemEligibility::SELECTABLE, *key != self.disabled);
+            flags.set(ItemEligibility::VISIBLE, *key != 3);
+            flags
+        }
+
+        fn presentation_order<'a>(&'a self) -> impl DoubleEndedIterator<Item = &'a usize>
+        where
+            usize: 'a,
+        {
+            self.keys.iter()
+        }
+    }
+
+    #[test]
+    fn lazy_selection_stores_only_exceptions_and_projects_live_keys() {
+        let keys: Vec<_> = (0..100_000).collect();
+        let rows = Rows {
+            keys: &keys,
+            disabled: 2,
+        };
+        let mut selection = SelectionCore::new(SelectionMode::Multiple);
+        let mut delta = SelectionDelta::default();
+        let seat = SeatId::PRIMARY;
+        let stats = allocation_counter::measure(|| {
+            assert!(selection.select_all_except());
+        });
+        assert_eq!(stats.count_total, 0);
+        assert_eq!(selection.exceptions().unwrap().capacity(), 0);
+        assert_eq!(selection.selected_count(&rows), 99_998);
+        for key in [2, 3, 100_000] {
+            assert!(!selection.is_selected(&key, &rows));
+            selection.select(seat, &key, SelectionOp::Toggle, &rows, &mut delta);
+            assert!(delta.is_empty());
+        }
+        selection.select(seat, &4, SelectionOp::Toggle, &rows, &mut delta);
+        assert_eq!(delta.removed, [4]);
+        assert!(!selection.contains(&4));
+        assert_eq!(
+            selection
+                .selected_in_order(&rows)
+                .take(3)
+                .copied()
+                .collect::<Vec<_>>(),
+            [0, 1, 5]
+        );
+        selection.select(seat, &4, SelectionOp::Toggle, &rows, &mut delta);
+        assert_eq!(delta.added, [4]);
+        for key in [8, 4, 1] {
+            selection.select(seat, &key, SelectionOp::Toggle, &rows, &mut delta);
+        }
+        selection.select(seat, &5, SelectionOp::Extend, &rows, &mut delta);
+        assert_eq!(delta.added, [1, 4]);
+        assert_eq!(selection.exceptions().unwrap().len(), 1);
+        assert!(!selection.contains(&8));
+        assert_eq!(selection.selected_count(&rows), 99_997);
+        selection.select(seat, &0, SelectionOp::Replace, &rows, &mut delta);
+        assert!(!selection.is_all_except());
+        assert_eq!(selection.iter().copied().collect::<Vec<_>>(), [0]);
+        assert!(selection.select_all_except());
+        selection.clear(&mut delta);
+        assert!(selection.is_empty());
+        assert!(selection.cursor(seat).is_none());
+        assert!(delta.is_empty());
+        assert!(!SelectionCore::<usize>::default().select_all_except());
+    }
+
+    #[test]
+    fn lazy_retention_prunes_exclusions_and_reanchors_each_seat() {
+        let keys = [0, 1, 2, 3, 4, 5, 6];
+        let before = Rows {
+            keys: &keys,
+            disabled: 2,
+        };
+        let after = Rows {
+            keys: &keys[..6],
+            disabled: 4,
+        };
+        let mut selection = SelectionCore::new(SelectionMode::Multiple);
+        let mut delta = SelectionDelta::default();
+        let primary = SeatId::PRIMARY;
+        let other = SeatId(1);
+        selection.select_all_except();
+        for (seat, key) in [(primary, 4), (primary, 6), (other, 1)] {
+            selection.select(seat, &key, SelectionOp::Toggle, &before, &mut delta);
+        }
+        selection.retain_with_topology(&before, &after, &mut delta, |_, _| true);
+        assert_eq!(selection.cursor(primary).unwrap().anchor, Some(5));
+        assert_eq!(selection.cursor(other).unwrap().anchor, Some(1));
+        assert_eq!(selection.exceptions().unwrap().len(), 1);
+        assert_eq!(
+            selection
+                .selected_in_order(&after)
+                .copied()
+                .collect::<Vec<_>>(),
+            [0, 2, 5]
+        );
+        for seat in [primary, other] {
+            selection.apply_range_contribution(seat, [&1], &after, &mut delta);
+        }
+        selection.apply_range_contribution(primary, [], &after, &mut delta);
+        assert!(selection.contains(&1));
+        selection.apply_range_contribution(other, [], &after, &mut delta);
+        assert_eq!(delta.removed, [1]);
+        selection.add(&1, &after, &mut delta);
+        assert_eq!(delta.added, [1]);
+        selection.remove(&1, &mut delta);
+        selection.select_all(&after, &mut delta);
+        assert_eq!(delta.added, [1]);
+        assert_eq!(selection.len(), 4);
+        assert!(!selection.is_all_except());
     }
 }

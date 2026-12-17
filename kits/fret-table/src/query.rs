@@ -13,6 +13,34 @@ use crate::{
     source::{FRET_COMPARATOR, RawRows, RowSource},
 };
 
+/// Chooses who executes the table's sort, filter and grouping specification.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TableQueryMode {
+    /// Gridloom projects the source rows locally.
+    #[default]
+    Local,
+    /// The host supplies complete result sets via [`Table::apply_remote_rows`].
+    Remote,
+}
+
+/// Monotonically increasing request identity scoped to one table.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TableQueryGeneration(pub u64);
+
+/// Complete logical query snapshot for a host-managed table.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct TableQueryRequest {
+    /// Echo this identity when delivering the result.
+    pub generation: TableQueryGeneration,
+    /// Sort columns in descending priority.
+    pub sort: Vec<SortColumn>,
+    /// Predicates to combine with logical AND.
+    pub filters: Vec<Filter>,
+    /// Optional grouping column to resolve on the host.
+    pub group_by: Option<ColumnKey>,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ReadingAnchor {
     pub(crate) rank: u64,
@@ -22,6 +50,83 @@ pub(crate) struct ReadingAnchor {
 }
 
 impl Table {
+    /// Returns the current query executor.
+    pub fn query_mode(&self) -> TableQueryMode {
+        self.query_mode
+    }
+
+    /// Entering remote mode exposes source order and requests the current spec.
+    /// Returning to local mode projects that spec over the latest accepted rows.
+    pub fn set_query_mode(&mut self, mode: TableQueryMode) {
+        if self.query_mode == mode {
+            return;
+        }
+        self.query_mode = mode;
+        match mode {
+            TableQueryMode::Remote => {
+                self.engine.set_sort(SortSpec { keys: Vec::new() });
+                self.engine.set_filter(None);
+                self.engine
+                    .set_group_by(Vec::new())
+                    .expect("empty grouping");
+                self.queue_query();
+            }
+            TableQueryMode::Local => {
+                self.pending_query = None;
+                self.apply_local_sort();
+                self.apply_local_filters();
+                self.apply_local_grouping();
+            }
+        }
+        self.invalidate_focus_requests();
+        self.invalidate_projection();
+    }
+
+    /// Identity of the latest remote request, initially zero.
+    pub fn query_generation(&self) -> TableQueryGeneration {
+        self.query_generation
+    }
+
+    fn queue_query(&mut self) {
+        self.query_generation.0 = self
+            .query_generation
+            .0
+            .checked_add(1)
+            .expect("table query generation exhausted");
+        self.pending_query = Some(TableQueryRequest {
+            generation: self.query_generation,
+            sort: self.sort.clone(),
+            filters: self.filters.clone(),
+            group_by: self.group_by.clone(),
+        });
+    }
+
+    /// Borrows the latest unsent request. Newer requests supersede older ones.
+    pub fn pending_query_request(&self) -> Option<&TableQueryRequest> {
+        self.pending_query.as_ref()
+    }
+
+    /// Takes the latest unsent request. Its generation stays valid while in flight.
+    pub fn take_query_request(&mut self) -> Option<TableQueryRequest> {
+        self.pending_query.take()
+    }
+
+    /// Applies a complete host-ordered result for the current remote generation.
+    /// Returns `Ok(false)` for other generations or local mode. Validation errors
+    /// preserve the prior dataset and any queued request for a retry.
+    pub fn apply_remote_rows(
+        &mut self,
+        generation: TableQueryGeneration,
+        rows: Vec<Row>,
+    ) -> Result<bool, TableError> {
+        if self.query_mode != TableQueryMode::Remote || generation != self.query_generation {
+            return Ok(false);
+        }
+        self.set_rows(rows)?;
+        self.pending_query = None;
+        Ok(true)
+    }
+
     /// Replaces the dataset atomically. Expansion follows application keys, and selection
     /// retains keys still present in the dataset.
     pub fn set_rows(&mut self, rows: Vec<Row>) -> Result<(), TableError> {
@@ -51,7 +156,7 @@ impl Table {
                 &self.projected_rows,
                 &self.raw,
                 self.engine.prepared(),
-                |_| true,
+                |key| !self.disabled_rows.contains(key),
             ),
             &mut self.row_selection_delta,
             |_, _| true,
@@ -61,46 +166,61 @@ impl Table {
         Ok(())
     }
 
-    /// Matching descendants retain their ancestor path. Expansion still controls disclosure.
+    /// Requests matching rows. Local matches retain their ancestor path.
     pub fn set_filters(&mut self, filters: Vec<Filter>) {
-        if self.filters != filters {
-            self.invalidate_focus_requests();
-            let expression = (!filters.is_empty()).then(|| {
-                (
-                    FilterId(self.focus_revision),
-                    FilterExpr::And(
-                        filters
-                            .iter()
-                            .enumerate()
-                            .map(|(index, filter)| filter.expression(index, &mut self.fields))
-                            .collect(),
-                    ),
-                )
-            });
+        if self.query_mode == TableQueryMode::Remote {
             self.filters = filters;
-            self.engine.set_filter(expression);
+            self.queue_query();
+        } else if self.filters != filters {
+            self.filters = filters;
+            self.invalidate_focus_requests();
+            self.apply_local_filters();
             self.invalidate_projection();
         }
     }
 
+    fn apply_local_filters(&mut self) {
+        let expression = (!self.filters.is_empty()).then(|| {
+            (
+                FilterId(self.focus_revision),
+                FilterExpr::And(
+                    self.filters
+                        .iter()
+                        .enumerate()
+                        .map(|(index, filter)| filter.expression(index, &mut self.fields))
+                        .collect(),
+                ),
+            )
+        });
+        self.engine.set_filter(expression);
+    }
+
     /// Sorts booleans, numbers, and strings in that type order. Missing or other values sort last.
     pub fn set_sort(&mut self, sort: Vec<SortColumn>) {
-        if self.sort != sort {
-            let keys = sort
-                .iter()
-                .map(|entry| SortKeySpec {
-                    field: self.fields.intern(&entry.column),
-                    direction: grid_direction(entry.direction),
-                    nulls: NullOrder::Last,
-                    missing: MissingOrder::Last,
-                    collation: TextCollation::Binary,
-                    compare_id: FRET_COMPARATOR,
-                })
-                .collect();
-            self.engine.set_sort(SortSpec { keys });
+        if self.query_mode == TableQueryMode::Remote {
             self.sort = sort;
+            self.queue_query();
+        } else if self.sort != sort {
+            self.sort = sort;
+            self.apply_local_sort();
             self.invalidate_projection();
         }
+    }
+
+    fn apply_local_sort(&mut self) {
+        let keys = self
+            .sort
+            .iter()
+            .map(|entry| SortKeySpec {
+                field: self.fields.intern(&entry.column),
+                direction: grid_direction(entry.direction),
+                nulls: NullOrder::Last,
+                missing: MissingOrder::Last,
+                collation: TextCollation::Binary,
+                compare_id: FRET_COMPARATOR,
+            })
+            .collect();
+        self.engine.set_sort(SortSpec { keys });
     }
 
     /// Sorting priority in primary-to-secondary order.
@@ -108,7 +228,8 @@ impl Table {
         &self.sort
     }
 
-    pub(crate) fn toggle_sort_column(&mut self, column: &ColumnKey, append: bool) -> bool {
+    /// Toggles a visible column, optionally retaining other sort priorities.
+    pub fn toggle_sort_column(&mut self, column: &ColumnKey, append: bool) -> bool {
         if !self.column(column).is_some_and(|def| def.visible) {
             return false;
         }
@@ -139,17 +260,26 @@ impl Table {
 
     /// Groups sorted roots by a column. Each root keeps its own subtree in the group.
     pub fn set_group_by(&mut self, column: Option<ColumnKey>) {
-        let fields: Vec<_> = column
-            .iter()
-            .map(|key| self.fields.group_field(key))
-            .collect();
-        if self.engine.query().group_by != fields {
-            self.engine
-                .set_group_by(fields)
-                .expect("one grouping field");
+        if self.query_mode == TableQueryMode::Remote {
+            self.group_by = column;
+            self.queue_query();
+        } else if self.group_by != column {
+            self.group_by = column;
+            self.apply_local_grouping();
             self.invalidate_focus_requests();
             self.invalidate_projection();
         }
+    }
+
+    fn apply_local_grouping(&mut self) {
+        let fields: Vec<_> = self
+            .group_by
+            .iter()
+            .map(|key| self.fields.group_field(key))
+            .collect();
+        self.engine
+            .set_group_by(fields)
+            .expect("one grouping field");
     }
 
     pub(crate) fn group_column(&self) -> Option<&ColumnKey> {
@@ -392,7 +522,7 @@ impl Table {
         else {
             return false;
         };
-        self.engine.query().sort.is_empty()
+        self.sort.is_empty()
             && source.key != target.key
             && source.parent == target.parent
             && matches!(movement.zone, DropZone::Before | DropZone::After)

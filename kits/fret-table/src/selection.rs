@@ -51,6 +51,54 @@ impl<'a, I: Iterator<Item = (&'a str, &'a str)>> Iterator for SelectedCells<'a, 
     }
 }
 
+/// Borrowed row selection with lazy membership resolved against the prepared table.
+#[derive(Clone, Copy, Debug)]
+pub struct RowSelection<'a>(&'a Table);
+
+impl std::ops::Deref for RowSelection<'_> {
+    type Target = SelectionCore<RowKey>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0.selected_rows
+    }
+}
+
+impl<'a> RowSelection<'a> {
+    /// Borrows a seat's range endpoints for the lifetime of the table.
+    pub fn cursor(self, seat: SeatId) -> Option<&'a SeatSelectionCursor<RowKey>> {
+        self.0.selected_rows.cursor(seat)
+    }
+
+    /// Includes retained explicit keys and resolves lazy selection against live rows.
+    pub fn contains(self, key: &str) -> bool {
+        self.0.selected_rows.contains(key) && (!self.is_all_except() || self.0.row_selectable(key))
+    }
+
+    /// Iterates explicit keys or the live projection for lazy selection.
+    pub fn iter(self) -> impl Iterator<Item = &'a RowKey> {
+        self.0.selected_rows.iter().chain(
+            self.is_all_except()
+                .then_some(self.0)
+                .into_iter()
+                .flat_map(Table::selected_row_keys),
+        )
+    }
+
+    /// Counts retained explicit keys or selected rows in the current lazy projection.
+    pub fn len(self) -> usize {
+        if self.is_all_except() {
+            self.0.selected_row_count()
+        } else {
+            self.0.selected_rows.len()
+        }
+    }
+
+    /// Whether the selection currently contains any keys.
+    pub fn is_empty(self) -> bool {
+        self.iter().next().is_none()
+    }
+}
+
 impl Table {
     pub fn set_selection_mode(&mut self, rows: SelectionMode, cells: SelectionMode) {
         if self.selected_rows.mode() != rows {
@@ -62,8 +110,59 @@ impl Table {
         }
     }
 
-    pub fn row_selection(&self) -> &SelectionCore<RowKey> {
-        &self.selected_rows
+    /// Borrows the row model and its projection, including per-seat cursors.
+    pub fn row_selection(&self) -> RowSelection<'_> {
+        RowSelection(self)
+    }
+
+    fn row_selectable(&self, key: &str) -> bool {
+        !self.disabled_rows.contains(key) && self.data_index(key).is_some()
+    }
+
+    /// Tests whether a selectable data row in the prepared projection is selected.
+    pub fn is_row_selected(&self, key: &str) -> bool {
+        self.selected_rows.contains(key) && self.row_selectable(key)
+    }
+
+    /// Whether newly projected selectable rows default to selected.
+    pub fn is_all_rows_selected_except(&self) -> bool {
+        self.selected_rows.is_all_except()
+    }
+
+    fn selected_row_keys(&self) -> impl Iterator<Item = &RowKey> {
+        data_keys(&self.projected_rows)
+            .filter(|key| self.selected_rows.contains(*key) && !self.disabled_rows.contains(*key))
+    }
+
+    /// Yields selected data keys in prepared presentation order, including offscreen rows.
+    pub fn selected_rows(&self) -> impl Iterator<Item = &str> {
+        self.selected_row_keys().map(RowKey::as_str)
+    }
+
+    /// Counts selected data rows without enumerating a flat lazy selection.
+    pub fn selected_row_count(&self) -> usize {
+        let Some(exceptions) = self.selected_rows.exceptions() else {
+            return self
+                .selected_rows
+                .iter()
+                .filter(|key| self.row_selectable(key))
+                .count();
+        };
+        let projected = if self.group_column().is_some() {
+            data_keys(&self.projected_rows).count()
+        } else {
+            self.projected_rows.len()
+        };
+        let disabled = self
+            .disabled_rows
+            .iter()
+            .filter(|key| self.data_index(key).is_some())
+            .count();
+        let excluded = exceptions
+            .iter()
+            .filter(|key| self.row_selectable(key))
+            .count();
+        projected - disabled - excluded
     }
 
     /// The stable cell from which this seat extends a range.
@@ -71,34 +170,32 @@ impl Table {
         self.selected_cells.cursor(seat)?.anchor.as_ref()
     }
 
+    /// Selects the live row collection in multiple mode, retaining only exceptions.
+    pub fn select_all(&mut self) -> bool {
+        self.select_all_rows()
+    }
+
+    /// Selects all selectable data rows for the primary seat.
     pub fn select_all_rows(&mut self) -> bool {
-        self.select_all_rows_for_seat(SeatId::PRIMARY, |_| true)
+        self.select_all_rows_for_seat(SeatId::PRIMARY, None)
     }
 
     pub(crate) fn select_all_rows_for_seat(
         &mut self,
         seat: SeatId,
-        eligible: impl Fn(&RowKey) -> bool,
+        focused: Option<&RowKey>,
     ) -> bool {
         self.prepare_rows();
         if self.selected_rows.mode() != SelectionMode::Multiple {
             return false;
         }
-        let topology = row_topology(
-            &self.projected_rows,
-            &self.raw,
-            self.engine.prepared(),
-            eligible,
-        );
-        let Some(first) = topology
-            .presentation_order()
-            .find(|key| topology.eligibility(key).is_selectable())
-        else {
+        let Some(first) = focused.or_else(|| {
+            data_keys(&self.projected_rows).find(|key| !self.disabled_rows.contains(*key))
+        }) else {
             return false;
         };
         seed_anchor(&mut self.selected_rows, seat, first);
-        self.selected_rows
-            .select_all(&topology, &mut self.row_selection_delta);
+        self.selected_rows.select_all_except();
         self.row_selection_delta.clear();
         true
     }
