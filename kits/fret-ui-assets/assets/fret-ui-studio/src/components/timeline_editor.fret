@@ -3,13 +3,13 @@ import { Icons } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
-import { StudioDensityTokens } from "../themes/density.fret"
+import { StudioDensityTokens, studio_target } from "../themes/density.fret"
 
 import { StudioCanvas } from "./canvas_editors.fret"
 
 import { ToggleButton } from "./toggle_button.fret"
 
-import { StudioSelectionSkin } from "./icon_button.fret"
+import { IconButton, StudioSelectionSkin } from "./icon_button.fret"
 
 export struct TimelineTrackRow {
     id: String
@@ -90,9 +90,14 @@ component TimelineRuler(
     label: String,
     track_width: Length,
     ticks: List<TimelineRulerTick>,
+    playhead: Number = 0.0,
     loop_region: TimelineLoopRegion? = null,
     markers: List<TimelineMarker> = [],
 ) {
+    event seek(time: Number)
+    event select_marker(id: String)
+    event loop_range_change(start: Number, end: Number)
+
     row(
         w: 1fr,
         h: clamp($StudioDensityTokens.density.row, .fit, 56dp),
@@ -110,39 +115,63 @@ component TimelineRuler(
             color: $StudioTokens.text.primary,
             selectable: false,
         )
-        stack(w: 1fr, h: 1fr, direction: .ltr, overflow: .clip) {
+        stack(
+            key: "timeline_ruler",
+            w: 1fr,
+            h: 1fr,
+            direction: .ltr,
+            overflow: .clip,
+            hit: .opaque,
+            cursor: .grab,
+            a11y_label: label,
+        ) as export part ruler: Skin<Paint> {
+            on click => emit self::seek(playhead)
             if let region = loop_region {
                 if region.visible {
                     frame(
+                        key: "timeline_loop",
                         w: region.end_x - region.start_x,
                         h: 1fr,
                         offset_x: region.start_x,
                         anchor: .top_start,
                         bg: region.enabled ? $StudioTokens.accent.subtle : $StudioTokens.surface.hover,
-                        hit: .none,
-                        a11y: .decorative,
-                    ) {}
+                        hit: .opaque,
+                        cursor: .grab,
+                        a11y_label: "Loop region",
+                    ) {
+                        on click => emit self::loop_range_change(region.start, region.end)
+                    }
                     if region.start_handle {
                         frame(
+                            key: "timeline_loop_start",
                             w: 3dp,
                             h: 1fr,
                             offset_x: region.start_x,
                             anchor: .top_start,
                             bg: $StudioTokens.accent.primary,
-                            hit: .none,
-                            a11y: .decorative,
-                        ) {}
+                            hit: .opaque,
+                            hit_slop: 3dp,
+                            cursor: .ew_resize,
+                            a11y_label: "Loop start",
+                        ) as export part loop_start: Skin<Paint> {
+                            on click => emit self::loop_range_change(region.start, region.end)
+                        }
                     }
                     if region.end_handle {
                         frame(
+                            key: "timeline_loop_end",
                             w: 3dp,
                             h: 1fr,
                             offset_x: region.end_x - 3dp,
                             anchor: .top_start,
                             bg: $StudioTokens.accent.primary,
-                            hit: .none,
-                            a11y: .decorative,
-                        ) {}
+                            hit: .opaque,
+                            hit_slop: 3dp,
+                            cursor: .ew_resize,
+                            a11y_label: "Loop end",
+                        ) as export part loop_end: Skin<Paint> {
+                            on click => emit self::loop_range_change(region.start, region.end)
+                        }
                     }
                 }
             }
@@ -169,19 +198,32 @@ component TimelineRuler(
                         color: $StudioTokens.text.muted,
                         truncate: true,
                         selectable: false,
+                        hit: .none,
                     )
                 }
             }
             for marker in markers key marker.id {
                 frame(
+                    key: "timeline_marker",
                     w: 5dp,
                     h: 10dp,
                     anchor: .bottom_start,
                     offset_x: marker.x - 2dp,
                     bg: marker.dragging ? $StudioTokens.accent.text : $StudioTokens.status.warning,
+                    a11y_role: .button,
                     a11y_label: marker.label,
-                    hit: .none,
-                ) {}
+                    focusable: true,
+                    hit: .opaque,
+                    cursor: .grab,
+                ) {
+                    when .focus_visible {
+                        outline: { width: 2px, offset: 1px, color: $StudioTokens.border.focus }
+                    }
+                    on click => {
+                        emit self::select_marker(marker.id)
+                        emit self::seek(marker.time)
+                    }
+                }
             }
         }
     }
@@ -219,10 +261,19 @@ component CurveEditorSurface(
     )
 }
 
-component TrackDisclosure(label: String, collapsed: Bool) wraps headless::Button {
+component TrackDisclosure(label: String, collapsed: Bool, ...root: Props<Layout, Paint, A11y>) wraps headless::Button {
     event activate()
-    row(size: 12dp, anchor: .start, hit_slop: 4dp, aria_expanded: !collapsed, a11y_label: label)
-        as part trigger {
+    let target = studio_target($env.pointer_coarse, 12dp)
+    row(
+        size: target,
+        align_x: .center,
+        align_y: .center,
+        anchor: .start,
+        hit_slop: 4dp,
+        aria_expanded: !collapsed,
+        a11y_label: label,
+        ...root,
+    ) as part trigger {
         when .hover { bg: $StudioTokens.surface.hover }
         when .pressed { bg: $StudioTokens.surface.pressed }
         when .focus_visible {
@@ -247,13 +298,18 @@ export component DopeSheet(
     ruler: List<TimelineRulerTick> = [],
     track_width: Length = 112dp,
     show_ruler: Bool = true,
+    playhead: Number = 0.0,
     loop_region: TimelineLoopRegion? = null,
     markers: List<TimelineMarker> = [],
     ...root: Props<Layout, Paint, A11y>,
 ) {
+    event track_select(id: String)
     event track_expand(id: String, expanded: Bool)
     event track_mute(id: String, muted: Bool)
     event track_lock(id: String, locked: Bool)
+    event seek(time: Number)
+    event select_marker(id: String)
+    event loop_range_change(start: Number, end: Number)
 
     col(w: 1fr, h: 1fr, bg: $StudioTokens.surface.panel, ...root)
         as export part sheet: Skin<Paint> {
@@ -262,9 +318,16 @@ export component DopeSheet(
                 label: "Tracks",
                 track_width: track_width,
                 ticks: ruler,
+                playhead: playhead,
                 loop_region: loop_region,
                 markers: markers,
-            )
+            ) as export part ruler = ruler: Skin<Paint> {
+                export part loop_start = loop_start: Skin<Paint>
+                export part loop_end = loop_end: Skin<Paint>
+                on seek(time) => emit self::seek(time)
+                on select_marker(id) => emit self::select_marker(id)
+                on loop_range_change(start, end) => emit self::loop_range_change(start, end)
+            }
         }
         row(w: 1fr, h: show_ruler ? clamp(64dp, 1fr, .unbounded) : 1fr) {
             stack(
@@ -274,25 +337,48 @@ export component DopeSheet(
                 border_end_width: 1px,
                 border_end_color: $StudioTokens.border.separator,
             ) as export part tracks: Skin<Paint> {
+                let action_size = studio_target($env.pointer_coarse, 20dp)
+                let disclosure_size = studio_target($env.pointer_coarse, 12dp)
                 for track in rows key track.id {
                     let muted_suffix = track.muted ? f", {muted_label}" : ""
                     let locked_suffix = track.locked ? f", {locked_label}" : ""
                     let collapsed_suffix = track.collapsed ? f", {collapsed_label}" : ""
                     let show_actions = track.muted || track.locked || $StudioDensityTokens.density.input >= 30dp
                     let row_bg = track.selected ? $StudioTokens.accent.subtle : track.group ? $StudioTokens.surface.section : $StudioTokens.surface.panel
+                    let start_pad = track.child ? $StudioTokens.space.lg * 2.0 : $StudioTokens.space.lg
                     stack &track_row(
                         w: 1fr,
                         h: track.height,
                         anchor: .top_start,
                         offset_y: track.top,
-                        pad_start: track.child ? $StudioTokens.space.lg * 2.0 : $StudioTokens.space.lg,
-                        pad_end: $StudioTokens.space.sm,
                         border_bottom_width: 1px,
                         border_bottom_color: $StudioTokens.border.hairline,
                         bg: row_bg,
                     ) {
+                        frame(
+                            w: 1fr,
+                            h: 1fr,
+                            focusable: true,
+                            tab_index: -1,
+                            hit: .opaque,
+                            selected: track.selected,
+                            a11y_label: f"Select {track.label}",
+                        ) {
+                            when .focus_visible {
+                                outline: {
+                                    width: 2px,
+                                    offset: -2px,
+                                    color: $StudioTokens.border.focus,
+                                }
+                            }
+                            on click => emit self::track_select(track.id)
+                        }
                         if track.group {
-                            TrackDisclosure(label: track.label, collapsed: track.collapsed) {
+                            TrackDisclosure(
+                                label: track.label,
+                                collapsed: track.collapsed,
+                                margin_start: start_pad,
+                            ) {
                                 on activate => emit self::track_expand(track.id, track.collapsed)
                             }
                         }
@@ -300,8 +386,12 @@ export component DopeSheet(
                             track.label,
                             w: 1fr,
                             self_align_y: .center,
-                            pad_start: track.group ? 12dp + $StudioTokens.space.xs : 0dp,
-                            pad_end: show_actions ? 40dp + $StudioTokens.space.xs * 2.0 : 0dp,
+                            pad_start: start_pad + (
+                                track.group ? disclosure_size + $StudioTokens.space.xs : 0dp
+                            ),
+                            pad_end: $StudioTokens.space.sm + (
+                                show_actions ? action_size * 2.0 + $StudioTokens.space.xs * 2.0 : 0dp
+                            ),
                             hit: .none,
                             color: track.muted ? $StudioTokens.text.muted : $StudioTokens.text.primary,
                             font_weight: track.group ? 600 : 400,
@@ -314,6 +404,7 @@ export component DopeSheet(
                             w: .fit,
                             gap: $StudioTokens.space.xs,
                             anchor: .end,
+                            margin_end: $StudioTokens.space.sm,
                             bg: row_bg,
                             opacity: show_actions ? 1.0 : 0.0,
                             hit: show_actions ? .passthrough : .none,
@@ -326,7 +417,7 @@ export component DopeSheet(
                                 label: track.muted ? "Muted" : f"Mute {track.label}",
                                 icon: $Icons.volume_off,
                                 checked: track.muted,
-                                size: 20dp,
+                                size: action_size,
                             ) {
                                 on change(next) => emit self::track_mute(track.id, next)
                             }
@@ -334,7 +425,7 @@ export component DopeSheet(
                                 label: track.locked ? "Locked" : f"Lock {track.label}",
                                 icon: $Icons.lock,
                                 checked: track.locked,
-                                size: 20dp,
+                                size: action_size,
                             ) {
                                 on change(next) => emit self::track_lock(track.id, next)
                             }
@@ -360,10 +451,15 @@ export component CurveEditor(
     ruler: List<TimelineRulerTick> = [],
     track_width: Length = 112dp,
     show_ruler: Bool = true,
+    playhead: Number = 0.0,
     loop_region: TimelineLoopRegion? = null,
     markers: List<TimelineMarker> = [],
     ...root: Props<Layout, Paint, A11y>,
 ) {
+    event seek(time: Number)
+    event select_marker(id: String)
+    event loop_range_change(start: Number, end: Number)
+
     col(w: 1fr, h: 1fr, bg: $StudioTokens.surface.panel, ...root)
         as export part editor: Skin<Paint> {
         if show_ruler {
@@ -371,9 +467,16 @@ export component CurveEditor(
                 label: "Curves",
                 track_width: track_width,
                 ticks: ruler,
+                playhead: playhead,
                 loop_region: loop_region,
                 markers: markers,
-            )
+            ) as export part ruler = ruler: Skin<Paint> {
+                export part loop_start = loop_start: Skin<Paint>
+                export part loop_end = loop_end: Skin<Paint>
+                on seek(time) => emit self::seek(time)
+                on select_marker(id) => emit self::select_marker(id)
+                on loop_range_change(start, end) => emit self::loop_range_change(start, end)
+            }
         }
         row(w: 1fr, h: show_ruler ? clamp(64dp, 1fr, .unbounded) : 1fr) {
             col(
@@ -459,7 +562,11 @@ component TimelineModeControl(
 }
 
 // Keep both render slots mounted across mode switches. Only Split exposes a focusable divider.
-component TimelineSplitPanel(resize_label: String = "Resize timeline panes", mode: String) wraps headless::SplitPane {
+component TimelineSplitPanel(
+    resize_label: String = "Resize timeline panes",
+    mode: String,
+    inout split_ratio: Number = 0.5,
+) wraps headless::SplitPane {
     state ratio_value: Number = 0.5
     let split = mode == "Split"
     flow(
@@ -468,7 +575,7 @@ component TimelineSplitPanel(resize_label: String = "Resize timeline panes", mod
         dir: .col,
         wrap: false,
         orientation: .vertical,
-        value <=> ratio_value,
+        value <=>? split_ratio ?? ratio_value,
         reset_ratio: 0.5,
         min_first: split ? 64.0 * $view.hud_scale : 0.0,
         min_second: split ? 64.0 * $view.hud_scale : 0.0,
@@ -492,7 +599,7 @@ component TimelineSplitPanel(resize_label: String = "Resize timeline panes", mod
             cursor: .row_resize,
             bg: $StudioTokens.border.separator,
             a11y_label: resize_label,
-        ) as part handle {
+        ) as export part handle: Skin<Paint> {
             when .hover { bg: $StudioTokens.accent.text }
             when .pressed || .active { bg: $StudioTokens.border.focus }
             when .focus_visible {
@@ -521,9 +628,16 @@ export component TimelineEditor(
     resize_label: String = "Resize timeline panes",
     range_label: String? = null,
     inout mode: String = "DopeSheet",
+    inout split_ratio: Number = 0.5,
     playhead: Number = 0.0,
+    playing: Bool = false,
+    show_transport: Bool = false,
     timecode: String? = null,
     fps: Number = 24.0,
+    zoom: Number? = null,
+    visible_start: Number? = null,
+    visible_end: Number? = null,
+    transport_gesture: String = "",
     loop_region: TimelineLoopRegion? = null,
     snap_enabled: Bool = false,
     markers: List<TimelineMarker> = [],
@@ -535,6 +649,15 @@ export component TimelineEditor(
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event mode_change(mode: String)
+    event play_pause()
+    event stop()
+    event step_back()
+    event step_forward()
+    event seek(time: Number)
+    event select_marker(id: String)
+    event loop_range_change(start: Number, end: Number)
+    event range_change(start: Number, end: Number)
+    event track_select(id: String)
     event track_expand(id: String, expanded: Bool)
     event track_mute(id: String, muted: Bool)
     event track_lock(id: String, locked: Bool)
@@ -549,6 +672,7 @@ export component TimelineEditor(
         color: $StudioTokens.text.primary,
         text_style: $StudioTokens.font.body,
         border: { width: 1px, color: $StudioTokens.border.separator },
+        a11y_description: transport_gesture != "" ? transport_gesture : null,
         ...root,
     ) as export part timeline: Skin<Paint> {
         // Keep the view switcher last in tab order so Tab enters the chosen editor.
@@ -575,6 +699,25 @@ export component TimelineEditor(
                     align_y: .center,
                     gap: $StudioTokens.space.sm,
                 ) {
+                    if show_transport {
+                        row(w: .fit, align_y: .center, gap: $StudioTokens.space.xs) {
+                            IconButton(label: "Step back", icon: $Icons.chevron_left) {
+                                on activate => emit self::step_back()
+                            }
+                            IconButton(
+                                label: playing ? "Pause" : "Play",
+                                icon: playing ? $Icons.pause : $Icons.play,
+                            ) {
+                                on activate => emit self::play_pause()
+                            }
+                            IconButton(label: "Stop", icon: $Icons.stop) {
+                                on activate => emit self::stop()
+                            }
+                            IconButton(label: "Step forward", icon: $Icons.chevron_right) {
+                                on activate => emit self::step_forward()
+                            }
+                        }
+                    }
                     row(skin: TimelineReadoutSkin(primary: true), direction: .ltr)
                         as export part playhead: Skin<Paint, Typography> {
                         text(
@@ -590,6 +733,15 @@ export component TimelineEditor(
                             color: $StudioTokens.text.secondary,
                             selectable: false,
                         )
+                    }
+                    if let current_zoom = zoom {
+                        row(skin: TimelineReadoutSkin, direction: .ltr) {
+                            text(
+                                f"{current_zoom:.2}x",
+                                color: $StudioTokens.text.secondary,
+                                selectable: false,
+                            )
+                        }
                     }
                 }
                 row(
@@ -628,11 +780,17 @@ export component TimelineEditor(
                 label: "Tracks",
                 track_width: track_width,
                 ticks: ruler,
+                playhead: playhead,
                 loop_region: loop_region,
                 markers: markers,
-            )
+            ) {
+                on seek(time) => emit self::seek(time)
+                on select_marker(id) => emit self::select_marker(id)
+                on loop_range_change(start, end) => emit self::loop_range_change(start, end)
+            }
         }
-        TimelineSplitPanel(resize_label: resize_label, mode: mode) {
+        TimelineSplitPanel(resize_label: resize_label, mode: mode, split_ratio <=>? split_ratio)
+            as export part handle = handle: Skin<Paint> {
             fill first {
                 DopeSheet(
                     muted_label: muted_label,
@@ -641,14 +799,19 @@ export component TimelineEditor(
                     tracks_label: tracks_label,
                     rows: rows,
                     show_ruler: mode == "DopeSheet",
+                    playhead: playhead,
                     ruler: ruler,
                     loop_region: loop_region,
                     markers: markers,
                     track_width: track_width,
                 ) as export part dope_sheet = canvas: Skin<Paint> {
+                    on track_select(id) => emit self::track_select(id)
                     on track_expand(id, expanded) => emit self::track_expand(id, expanded)
                     on track_mute(id, muted) => emit self::track_mute(id, muted)
                     on track_lock(id, locked) => emit self::track_lock(id, locked)
+                    on seek(time) => emit self::seek(time)
+                    on select_marker(id) => emit self::select_marker(id)
+                    on loop_range_change(start, end) => emit self::loop_range_change(start, end)
                     fill canvas {
                         slot dope_sheet
                     }
@@ -658,11 +821,20 @@ export component TimelineEditor(
                 CurveEditor(
                     curves_label: curves_label,
                     show_ruler: mode == "CurveEditor",
+                    playhead: playhead,
                     ruler: ruler,
                     loop_region: loop_region,
                     markers: markers,
                     track_width: track_width,
                 ) as export part curve_editor = canvas: Skin<Paint> {
+                    on seek(time) => emit self::seek(time)
+                    on select_marker(id) => emit self::select_marker(id)
+                    on loop_range_change(start, end) => emit self::loop_range_change(start, end)
+                    fill channels {
+                        slot channels {
+                            text("Value", color: $StudioTokens.text.secondary, selectable: false)
+                        }
+                    }
                     fill canvas {
                         slot curve_editor
                     }
@@ -670,14 +842,19 @@ export component TimelineEditor(
             }
         }
         if let bar = range_bar {
+            let range_start = visible_start ?? bar.start
+            let range_end = visible_end ?? bar.end
             row(
+                key: "timeline_range_bar",
                 w: 1fr,
                 h: 8dp,
                 pad_start: track_width,
                 bg: $StudioTokens.surface.track,
-                a11y_label: range_label ?? f"Visible time {bar.start} to {bar.end}",
-            ) {
-                row(w: 1fr, h: 1fr, direction: .ltr, hit: .none, a11y: .decorative) {
+                hit: .opaque,
+                a11y_label: range_label ?? f"Visible time {range_start} to {range_end}",
+            ) as export part range_bar: Skin<Paint> {
+                on click => emit self::range_change(bar.domain_start, bar.domain_end)
+                row(w: 1fr, h: 1fr, direction: .ltr, hit: .passthrough) {
                     if bar.start_fraction > 0.0 {
                         frame(
                             w: pct(bar.start_fraction * 100.0),
@@ -686,13 +863,41 @@ export component TimelineEditor(
                             a11y: .decorative,
                         ) {}
                     }
-                    frame(
+                    stack(
+                        key: "timeline_range_thumb",
                         w: pct((bar.end_fraction - bar.start_fraction) * 100.0),
                         h: 1fr,
                         bg: $StudioTokens.border.strong,
-                        hit: .none,
-                        a11y: .decorative,
-                    ) {}
+                        hit: .opaque,
+                        cursor: .grab,
+                        a11y_label: "Pan visible range",
+                    ) {
+                        on click => emit self::range_change(range_start, range_end)
+                        frame(
+                            key: "timeline_range_start",
+                            w: 4dp,
+                            h: 1fr,
+                            anchor: .start,
+                            hit: .opaque,
+                            hit_slop: 2dp,
+                            cursor: .ew_resize,
+                            a11y_label: "Resize visible range start",
+                        ) {
+                            on click => emit self::range_change(range_start, range_end)
+                        }
+                        frame(
+                            key: "timeline_range_end",
+                            w: 4dp,
+                            h: 1fr,
+                            anchor: .end,
+                            hit: .opaque,
+                            hit_slop: 2dp,
+                            cursor: .ew_resize,
+                            a11y_label: "Resize visible range end",
+                        ) {
+                            on click => emit self::range_change(range_start, range_end)
+                        }
+                    }
                 }
             }
         }

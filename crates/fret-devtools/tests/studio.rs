@@ -6,7 +6,7 @@ use fret_core::{
     text::TextLayoutCache,
 };
 use fret_data::{DataStore, UiBlueprint, patch::MountOptions};
-use fret_devtools::actions;
+use fret_devtools::{DevTools, DevToolsParts, DevToolsSkin, actions};
 
 const APP: &str = r#"@fret(1)
 import { DevTools } from "@fret_ui/studio"
@@ -145,4 +145,111 @@ entry = "src/main.fret"
     layout(&mut tree);
     assert!(semantic_node(&mount, &tree, "Performance metrics").is_some());
     assert!(semantic_node(&mount, &tree, "Performance history").is_some());
+}
+
+const SKIN_APP: &str = r#"@fret(1)
+import { DevTools } from "@fret_ui/studio"
+import { studio_dark } from "@fret_ui/studio/themes"
+
+struct EmptyModel {
+    placeholder: Bool = false
+}
+
+export component SkinPanel() {
+    state elements: EmptyModel? = null
+    state element_query: String = ""
+    state style: EmptyModel? = null
+    state store_model: EmptyModel? = null
+    state store_query: String = ""
+    state store_draft: String = ""
+    state events: EmptyModel? = null
+    state perf: EmptyModel? = null
+    state view: String = "elements"
+
+    col(w: 520dp, h: 360dp) @theme(apply: studio_dark) {
+        DevTools(
+            element_query <=> element_query,
+            store_query <=> store_query,
+            store_draft <=> store_draft,
+        )
+    }
+}
+
+export component SkinRow() wraps headless::DevToolsElement {
+    state label: String = ""
+    state depth: Int = 0
+    state branch: Bool = false
+    state expanded: Bool = false
+    state selected: Bool = false
+
+    devtools_element(w: 1fr, h: 24dp) {
+        row(w: 1fr, h: 24dp) as part item {
+            text(label)
+        }
+    }
+}
+"#;
+
+#[test]
+fn studio_devtools_mounts_with_devtools_tags_and_opens_skin() {
+    let workspace = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+    let mut files = vec![
+        ("panel/src/main.fret".into(), SKIN_APP.as_bytes().to_vec()),
+        (
+            "panel/fret.toml".into(),
+            br#"
+[package]
+name = "devtools_studio_skin_test"
+version = "1.0.0"
+role = "app"
+entry = "src/main.fret"
+
+[dependencies]
+"@fret_ui/studio" = { path = "../registries/fret-ui-studio" }
+"#
+            .to_vec(),
+        ),
+    ];
+    for package in ["registries/fret-ui-studio", "registries/fret-ui-icons"] {
+        package_files(workspace, &workspace.join(package), &mut files);
+    }
+    files.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+
+    let tags = [DevToolsParts::TAGS, fret_base::CONTROL_TAGS].concat();
+    let module = UiBlueprint::from_package_files("panel", files)
+        .unwrap()
+        .compile(&tags)
+        .unwrap();
+
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let root = tree.spawn(fret_core::NodeKind::Box, Default::default());
+    let surface = tree
+        .spawn_child(root, fret_core::NodeKind::Box, Default::default())
+        .unwrap();
+    let panel_parent = tree
+        .spawn_child(root, fret_core::NodeKind::Box, Default::default())
+        .unwrap();
+
+    let skin = DevToolsSkin::new(module, "SkinPanel", "SkinRow", 24.0, 16);
+    let mut devtools = DevTools::default();
+    devtools
+        .open(&mut tree, &mut store, surface, panel_parent, &skin)
+        .expect("Studio DevTools satisfies DevToolsParts::read");
+    let parts = devtools.parts().expect("DevTools parts");
+    let panes = [
+        parts.elements,
+        parts.style,
+        parts.store,
+        parts.events,
+        parts.perf,
+    ];
+    for i in 0..panes.len() {
+        for j in (i + 1)..panes.len() {
+            assert_ne!(panes[i], panes[j]);
+        }
+    }
+    assert_ne!(parts.element_rows, parts.elements);
+    assert_ne!(parts.perf_plot, parts.perf);
+    devtools.close(&mut tree, &mut store, &mut []).unwrap();
 }

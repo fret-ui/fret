@@ -184,12 +184,14 @@ export component AssetPickerPopover(
     choose_label: String? = null,
     search_label: String = "Search assets",
     inout open: Bool = false,
+    delegate_open: Bool? = null,
     inout query: String = "",
     items: List<AssetPickerItem>? = null,
-    empty: Bool = false,
+    empty: Bool? = null,
     label: String = "Asset",
     reference: String = "",
     can_clear: Bool = true,
+    disabled: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Popover {
     event open()
@@ -201,37 +203,46 @@ export component AssetPickerPopover(
     state local_open: Bool = false
     state last_pick: RowKey? = null
     let expanded = is_provided(open) ? open : local_open
+    let is_empty = empty ?? (items != null && len(items ?? []) == 0)
 
-    col &host(w: 1fr, ...root, open <=>? open ?? local_open, delegate_open: is_provided(open))
-        @portal_host(space: .local, clip: .surface, modal: .surface) {
-        row &trigger(
-            w: 1fr,
-            align_y: .center,
-            skin: StudioButtonSkin,
-            aria_expanded: expanded,
-            a11y_label: choose_label ?? f"Choose {label}",
-        ) as export part trigger: Skin<Paint> {
-            on click => {
-                if !expanded {
-                    emit self::open()
+    col &host(
+        w: 1fr,
+        ...root,
+        open <=>? open ?? local_open,
+        delegate_open: delegate_open ?? is_provided(open),
+        disabled: disabled,
+    ) @portal_host(space: .local, clip: .surface, modal: .surface) {
+        row(w: 1fr) as export part drop_target: Skin<Paint> {
+            row &trigger(
+                w: 1fr,
+                align_y: .center,
+                skin: StudioButtonSkin,
+                disabled: disabled,
+                aria_expanded: expanded,
+                a11y_label: choose_label ?? f"Choose {label}",
+            ) as export part trigger: Skin<Paint> {
+                on click => {
+                    if !disabled && !expanded {
+                        emit self::open()
+                    }
                 }
-            }
-            slot trigger {
-                Icon(
-                    glyph: $Icons.folder,
-                    size: 14dp,
-                    color: null,
-                    skin: AssetTriggerIconSkin,
-                    a11y: .decorative,
-                ) @visual_from(&trigger, .disabled)
-                text(
-                    reference == "" ? f"Choose {label}…" : reference,
-                    w: 1fr,
-                    truncate: true,
-                    color: $StudioTokens.text.primary,
-                    selectable: false,
-                ) {
-                    when .disabled { color: $StudioTokens.text.disabled }
+                slot trigger {
+                    Icon(
+                        glyph: $Icons.folder,
+                        size: 14dp,
+                        color: null,
+                        skin: AssetTriggerIconSkin,
+                        a11y: .decorative,
+                    ) @visual_from(&trigger, .disabled)
+                    text(
+                        reference == "" ? f"Choose {label}…" : reference,
+                        w: 1fr,
+                        truncate: true,
+                        color: $StudioTokens.text.primary,
+                        selectable: false,
+                    ) @visual_from(&trigger, .disabled) {
+                        when .disabled { color: $StudioTokens.text.disabled }
+                    }
                 }
             }
         }
@@ -265,17 +276,22 @@ export component AssetPickerPopover(
                     w: 1fr,
                     skin: StudioInputSkin,
                     value <=>? query using .change,
+                    disabled: disabled,
                     a11y_label: search_label,
                     placeholder: "Search assets…",
-                    autofocus: items == null || empty,
+                    autofocus: items == null || is_empty,
                 ) as export part search: Skin<Paint, Typography> {
                     on change(value) => emit self::search(value)
                 }
-                IconButton(label: f"Clear {label}", icon: $Icons.close, disabled: !can_clear) {
+                IconButton(
+                    label: f"Clear {label}",
+                    icon: $Icons.close,
+                    disabled: disabled || !can_clear,
+                ) as export part clear = trigger: Skin<Paint> {
                     on activate => emit self::clear()
                 }
             }
-            if empty {
+            if is_empty {
                 text(
                     "No matching assets",
                     color: $StudioTokens.text.secondary,
@@ -287,7 +303,7 @@ export component AssetPickerPopover(
             if let inline_items = items {
                 InlinePickerResults(
                     matches_label: matches_label,
-                    hidden: empty,
+                    hidden: is_empty,
                     selected: expanded ? null : last_pick,
                 ) as export part results = results: Skin<Layout, Paint> {
                     on pick(key) => {
@@ -315,7 +331,7 @@ export component AssetPickerPopover(
                     }
                 }
             } else {
-                AssetPickerResults(matches_label: matches_label, hidden: empty)
+                AssetPickerResults(matches_label: matches_label, hidden: is_empty)
                     as export part results = content: Skin<Layout, Paint> {
                     on activate(key) => {
                         if is_provided(open) {

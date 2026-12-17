@@ -1675,3 +1675,294 @@ PreviewInspector(
             .is_some_and(|text| text.as_str() == "From options")
     }));
 }
+
+#[test]
+fn studio_p32_w6_devtools_inspector_picker_timeline_and_canvas_wiring() {
+    // 1. DevTools: controlled overlays/previews, hard reset guard, event filter chips, redacted path.
+    let mut devtools_store = DataStore::new();
+    let can_reset = devtools_store.path("can_reset");
+    let view = devtools_store.path("dt_view");
+    assert!(devtools_store.set(can_reset, false.into()));
+    assert!(devtools_store.set(view, 1u64.into()));
+    let mut dt = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+extern readonly can_reset: Bool
+extern dt_view: RowKey?
+action did_reset()
+action did_filter(String)
+action did_apply()"#,
+        r#"
+DevTools(
+    view <=> dt_view,
+    overlays: [true, false, false, false],
+    previews: [false, true, false, false],
+    can_reset_state: can_reset,
+    store_selected: { id: 1u64, label: "secret", can_edit: true, redacted: true },
+) {
+    on hard_reset_state => emit did_reset()
+    on filter_events(filter) => emit did_filter(filter)
+    on apply_draft(_, _) => emit did_apply()
+}
+"#,
+        devtools_store,
+    );
+    dt.pump_until_settled().unwrap();
+    let box_model = only(
+        &dt,
+        Finder::Label("Box model").and(Finder::Role(SemanticsRole::Button)),
+    );
+    assert_eq!(
+        dt.tree.semantic_node(box_model).unwrap().pressed,
+        Some(true)
+    );
+    let reset = only(
+        &dt,
+        Finder::Label("Hard Reset State").and(Finder::Role(SemanticsRole::Button)),
+    );
+    assert!(dt.tree.pseudo_state(reset).contains(PseudoState::DISABLED));
+    assert!(dt.store.set(can_reset, true.into()));
+    dt.pump_until_settled().unwrap();
+    assert!(!dt.tree.pseudo_state(reset).contains(PseudoState::DISABLED));
+    dt.click(&Finder::Id(reset), true).unwrap();
+    dt.pump_until_settled().unwrap();
+    let actions = dt.take_output().actions;
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, UiAction::Trigger { action, .. } if dt.store.action_interner().resolve(*action) == Some("did_reset"))),
+        "{actions:?}"
+    );
+    // Switch to Events tab and click "Cue" filter chip.
+    assert!(dt.store.set(view, 4u64.into()));
+    dt.pump_until_settled().unwrap();
+    dt.click(
+        &Finder::Label("Cue").and(Finder::Role(SemanticsRole::Button)),
+        true,
+    )
+    .unwrap();
+    dt.pump_until_settled().unwrap();
+    let actions = dt.take_output().actions;
+    assert!(
+        actions.iter().any(|a| matches!(
+            a,
+            UiAction::Trigger { action, payload: Some(UiValue::Str(s)), .. }
+                if dt.store.action_interner().resolve(*action) == Some("did_filter") && &**s == "cue"
+        )),
+        "{actions:?}"
+    );
+    // Switch to Store tab and confirm redacted path Apply button is disabled.
+    assert!(dt.store.set(view, 3u64.into()));
+    dt.pump_until_settled().unwrap();
+    let apply = only(
+        &dt,
+        Finder::Label("Apply").and(Finder::Role(SemanticsRole::Button)),
+    );
+    assert!(dt.tree.pseudo_state(apply).contains(PseudoState::DISABLED));
+
+    // 2. WorkbenchInspector / PropertyInspector: section fold sync, .Asset default, .Collection controls, re-exported parts.
+    let mut insp = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+action toggled(RowKey)
+action chose_asset(RowKey)
+action added_item(String)"#,
+        r#"
+PropertyInspector(
+    feedback: "Check field",
+    model: {
+        targets: [1u64],
+        groups: [{
+            id: 10u64,
+            label: "Assets",
+            expanded: true,
+            fields: [
+                { id: 1u64, label: "Count", kind: .Int, numeric: { kind: .Int }, value: .Number(3.0) },
+                { id: 2u64, label: "Mesh", path: "mesh", value: .Asset("cube.glb") },
+                { id: 3u64, label: "Tags", path: "tags", kind: .List, count: 2, value: .Collection },
+            ],
+        }],
+    },
+) {
+    on toggle_section(id, _) => emit toggled(id)
+    on asset_choose(field, _) => emit chose_asset(field)
+    on collection_add(path) => emit added_item(path)
+}
+"#,
+        DataStore::new(),
+    );
+    insp.pump_until_settled().unwrap();
+    let _ = part(&insp, "inspector");
+    let _ = part(&insp, "filter");
+    let _ = part(&insp, "sections");
+    assert!(parts(&insp, "feedback").any(|node| {
+        insp.tree
+            .text_content(node)
+            .is_some_and(|text| text.as_str() == "Check field")
+    }));
+    insp.click(
+        &Finder::Label("Assets").and(Finder::Role(SemanticsRole::Button)),
+        true,
+    )
+    .unwrap();
+    insp.pump_until_settled().unwrap();
+    assert!(insp.take_output().actions.iter().any(|a| matches!(
+        a,
+        UiAction::Trigger { action, payload: Some(UiValue::U64(10)), .. }
+            if insp.store.action_interner().resolve(*action) == Some("toggled")
+    )));
+    insp.click(
+        &Finder::Label("Mesh: cube.glb").and(Finder::Role(SemanticsRole::Button)),
+        true,
+    )
+    .unwrap();
+    insp.pump_until_settled().unwrap();
+    assert!(insp.take_output().actions.iter().any(|a| matches!(
+        a,
+        UiAction::Trigger { action, payload: Some(UiValue::U64(2)), .. }
+            if insp.store.action_interner().resolve(*action) == Some("chose_asset")
+    )));
+    insp.click(
+        &Finder::Label("Add to Tags").and(Finder::Role(SemanticsRole::Button)),
+        true,
+    )
+    .unwrap();
+    insp.pump_until_settled().unwrap();
+    assert!(insp.take_output().actions.iter().any(|a| matches!(
+        a,
+        UiAction::Trigger { action, payload: Some(UiValue::Str(s)), .. }
+            if insp.store.action_interner().resolve(*action) == Some("added_item") && &**s == "tags"
+    )));
+
+    // 3. AssetPickerPopover: disabled prop, empty items auto-message, clear/drop_target parts, delegate_open: false.
+    let mut picker = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+state open: Bool = false"#,
+        r#"
+AssetPickerPopover(open <=> open, delegate_open: false, items: [])
+AssetPickerPopover(label: "Locked", disabled: true)
+"#,
+        DataStore::new(),
+    );
+    picker.pump_until_settled().unwrap();
+    let _ = parts(&picker, "drop_target")
+        .next()
+        .expect("drop_target part");
+    picker.click(&Finder::Label("Choose Asset"), true).unwrap();
+    picker.pump_until_settled().unwrap();
+    crate::craft_harness::required_text(&picker, "No matching assets");
+    let _ = parts(&picker, "clear").next().expect("clear part");
+    let locked_trigger = only(
+        &picker,
+        Finder::Label("Choose Locked").and(Finder::Role(SemanticsRole::Button)),
+    );
+    assert!(
+        picker
+            .tree
+            .pseudo_state(locked_trigger)
+            .contains(PseudoState::DISABLED)
+    );
+
+    // 4. TimelineEditor: interactive ruler/range_bar, transport controls, track_select.
+    let mut tl = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+action did_play()
+action picked_track(String)"#,
+        r#"
+TimelineEditor(
+    show_transport: true,
+    zoom: 1.5,
+    rows: [{ id: "t1", label: "Position", top: 0dp, height: 24dp }],
+    range_bar: { domain_start: 0.0, domain_end: 10.0, start: 1.0, end: 5.0, start_fraction: 0.1, end_fraction: 0.5 },
+) {
+    on play_pause => emit did_play()
+    on track_select(id) => emit picked_track(id)
+}
+"#,
+        DataStore::new(),
+    );
+    tl.pump_until_settled().unwrap();
+    let ruler = keyed(&tl, "timeline_ruler");
+    assert_eq!(tl.tree.style(ruler).unwrap().cursor, Some(CursorIcon::Grab));
+    let range_bar = part(&tl, "range_bar");
+    assert_eq!(range_bar, keyed(&tl, "timeline_range_bar"));
+    tl.click(
+        &Finder::Label("Play").and(Finder::Role(SemanticsRole::Button)),
+        true,
+    )
+    .unwrap();
+    tl.pump_until_settled().unwrap();
+    assert!(tl.take_output().actions.iter().any(|a| matches!(
+        a,
+        UiAction::Trigger { action, .. }
+            if tl.store.action_interner().resolve(*action) == Some("did_play")
+    )));
+    tl.click(&Finder::Label("Select Position"), true).unwrap();
+    tl.pump_until_settled().unwrap();
+    assert!(tl.take_output().actions.iter().any(|a| matches!(
+        a,
+        UiAction::Trigger { action, payload: Some(UiValue::Str(s)), .. }
+            if tl.store.action_interner().resolve(*action) == Some("picked_track") && &**s == "t1"
+    )));
+
+    // 5. CanvasEditors: show_controls toolbar and typed events.
+    let mut canvas = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+action added_key()
+action set_broken()"#,
+        r#"
+CanvasEditors(
+    show_controls: true,
+    selected_key_count: 1,
+    selected_key_x: 0.25,
+    selected_key_y: 0.75,
+    selected_stop_position: 0.5,
+    zoom: 2.0,
+) {
+    on add_key => emit added_key()
+    on tangent_mode_change(mode) => {
+        if mode == .Broken {
+            emit set_broken()
+        }
+    }
+}
+"#,
+        DataStore::new(),
+    );
+    canvas.pump_until_settled().unwrap();
+    canvas
+        .click(
+            &Finder::Label("Add curve key").and(Finder::Role(SemanticsRole::Button)),
+            true,
+        )
+        .unwrap();
+    canvas
+        .click(
+            &Finder::Label("Broken").and(Finder::Role(SemanticsRole::Button)),
+            true,
+        )
+        .unwrap();
+    canvas.pump_until_settled().unwrap();
+    let names: Vec<_> = canvas
+        .take_output()
+        .actions
+        .iter()
+        .filter_map(|a| match a {
+            UiAction::Trigger { action, .. } => canvas
+                .store
+                .action_interner()
+                .resolve(*action)
+                .map(str::to_owned),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names, vec!["added_key", "set_broken"]);
+}
