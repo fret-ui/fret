@@ -24,6 +24,10 @@ use fret_data::{
     reflect::SmolStr,
     runtime::FretBundle,
 };
+use fret_host::services::{
+    FileDialogKind, FileDialogOutcome, FileDialogRequest, FileDialogRequestId, FileFilter,
+    PlatformServices,
+};
 use fret_host::session::{ClipboardService, HostedSurface};
 use fret_inspector::{
     InspectorController,
@@ -80,6 +84,9 @@ impl super::Editor {
 }
 
 pub(super) struct Studio {
+    pub services: Box<PlatformServices>,
+    dialog: Option<(FileDialogRequestId, FileDialogKind)>,
+    native_context: Option<Arc<CommandContext>>,
     pub catalog: Catalog,
     pub commands: super::palette::CommandRegistry,
     inventory_revision: (u64, u64),
@@ -104,6 +111,20 @@ struct Command {
     run: super::palette::Callback,
 }
 
+const OPEN_DOCUMENT: Command = Command::new(
+    "editor.open_document",
+    "Open document…",
+    "",
+    "File",
+    document_dialog,
+);
+const SAVE_DOCUMENT: Command = Command::new(
+    "editor.save_document_as",
+    "Save document as…",
+    "",
+    "File",
+    document_dialog,
+);
 const SAVE: Command = Command::new(
     "editor.mark_saved",
     "Set save point",
@@ -202,7 +223,7 @@ const CREATE: Command = Command::new(
     "Outliner",
     super::commands::create,
 );
-const BUILTINS: [Command; 14] = [
+const BUILTINS: [Command; 16] = [
     CREATE,
     SAVE,
     FLOAT,
@@ -217,6 +238,8 @@ const BUILTINS: [Command; 14] = [
     COPY_ASSET,
     COPY_FIELD,
     SNAP,
+    OPEN_DOCUMENT,
+    SAVE_DOCUMENT,
 ];
 const TOOLBAR_COMMANDS: [(Command, &str); 4] = [
     (UNDO, "editor.undo_disabled"),
@@ -454,7 +477,10 @@ impl Studio {
                 }
             }
         }
-        let studio = Self {
+        let mut studio = Self {
+            services: Box::default(),
+            dialog: None,
+            native_context: None,
             menus: editor_menus(&ui.store),
             snap,
             commands: registry,
@@ -517,7 +543,7 @@ impl Studio {
         set_value(&mut ui.store, "editor.workbench_tools", tools);
     }
 
-    pub fn refresh_menu_bar(&self, ui: &mut HostedSurface, snap: bool) {
+    pub fn refresh_menu_bar(&mut self, ui: &mut HostedSurface, snap: bool) {
         let seat = self.commands.context().seat;
         let panel = ui
             .tree
@@ -544,7 +570,61 @@ impl Studio {
         } else {
             self.project_menu(&ui.tree, &context, "bar")
         };
+        self.services.menu().sync_menu_bar(&bar);
         set_value(&mut ui.store, "editor.menus", menu_bar(&bar, &self.icons));
+    }
+
+    pub fn cancel_pending(&mut self) {
+        self.dialog = None;
+        self.native_context = None;
+        self.services.cancel_pending();
+        self.services.menu().retire_surfaces();
+        self.commands.invalidate();
+    }
+
+    pub fn poll_platform(&mut self, ui: &mut HostedSurface) {
+        for selection in self.services.menu().poll_selections() {
+            let context = if selection.surface() == "bar" {
+                ui.tree
+                    .capture_command_context(ui.root, self.commands.context().seat, None)
+                    .map(Arc::new)
+            } else {
+                self.native_context.take()
+            };
+            // Publish through the usual action batch so command eligibility, focus,
+            // clipboard access and host commands follow the same route as shortcuts.
+            if let Some(context) = context {
+                let _ = ui.tree.execute_command(
+                    selection.command(),
+                    &context,
+                    None,
+                    fret_core::ChangeSource::Mouse,
+                );
+            }
+        }
+        for (id, outcome) in self.services.file_dialog().poll_outcomes() {
+            let Some((pending, kind)) = self.dialog else {
+                continue;
+            };
+            if pending != id {
+                continue;
+            }
+            self.dialog = None;
+            let status = match outcome {
+                FileDialogOutcome::Selected(paths) => {
+                    let purpose = if kind == FileDialogKind::Save {
+                        "Save destination"
+                    } else {
+                        "Selected document"
+                    };
+                    format!("{purpose}: {}", paths[0].display())
+                }
+                FileDialogOutcome::Cancelled => "File dialog cancelled".into(),
+                FileDialogOutcome::Unavailable => "File dialog unavailable".into(),
+                FileDialogOutcome::Error(message) => message,
+            };
+            set_label(&mut ui.store, "editor.status", status);
+        }
     }
 
     fn project_menu(
@@ -593,6 +673,16 @@ impl Studio {
                     return Ok(true);
                 };
                 let menu = self.project_menu(&ui.tree, context, surface);
+                self.native_context = None;
+                if self
+                    .services
+                    .menu()
+                    .show_context_menu(point, &menu)
+                    .is_some()
+                {
+                    self.native_context = Some(Arc::clone(context));
+                    return Ok(true);
+                }
                 if !ui
                     .tree
                     .set_next_layer_command_context(self.context_panel, Arc::clone(context))
@@ -608,6 +698,8 @@ impl Studio {
                 set_value(&mut ui.store, "editor.context_open", UiValue::Bool(true));
             }
             Some("editor.context_close") => {
+                self.services.menu().dismiss_context_menu();
+                self.native_context = None;
                 set_value(&mut ui.store, "editor.context_open", UiValue::Bool(false));
             }
             Some("editor.context_command") => {
@@ -674,6 +766,34 @@ impl Studio {
         }
         Ok(true)
     }
+}
+
+fn document_dialog(
+    workspace: &mut super::Workspace,
+    ui: &mut HostedSurface,
+    action: UiAction,
+    _: &mut ClipboardService,
+    commands: &mut Vec<super::HostCommand>,
+) -> Result<()> {
+    let UiAction::Trigger { action, .. } = action else {
+        return Ok(());
+    };
+    let request = if ui.store.action_interner().resolve(action) == Some(SAVE_DOCUMENT.name) {
+        FileDialogRequest::save_file()
+            .with_title("Save document as")?
+            .with_default_name("scene.fret")?
+    } else {
+        FileDialogRequest::open_file().with_title("Open document")?
+    }
+    .with_filter(FileFilter::new("Fret documents", ["fret", "json"])?);
+    let studio = &mut workspace.studio;
+    let dialogs = studio.services.file_dialog();
+    if let Some((id, _)) = studio.dialog.take() {
+        dialogs.cancel(id);
+    }
+    studio.dialog = Some((dialogs.open(&request)?, request.kind()));
+    commands.push(super::HostCommand::Redraw(super::SCENE));
+    Ok(())
 }
 
 fn availability(enabled: bool, reason: &'static str) -> CommandAvailability {
@@ -751,7 +871,11 @@ fn fields(row: &CommandProjection, icons: &CommandIcons) -> [(&'static str, UiVa
 }
 
 const MENU_BAR: [(u64, &str, &[Command]); 4] = [
-    (1, "File", &[SAVE, FLOAT, CREATE]),
+    (
+        1,
+        "File",
+        &[SAVE, FLOAT, CREATE, OPEN_DOCUMENT, SAVE_DOCUMENT],
+    ),
     (2, "Edit", &[UNDO, REDO]),
     (3, "View", &[CONSOLE, RESET_CAMERA, SNAP, INSPECT]),
     (4, "Help", &[HELP]),

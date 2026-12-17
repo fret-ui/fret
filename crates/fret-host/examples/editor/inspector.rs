@@ -3,7 +3,9 @@ use std::{iter::successors, sync::Arc};
 use fret_base::CONTROL_TAGS;
 use fret_core::{
     InputDeviceId, InputEvent, InputResponse, NodeId, NodeKind, UiAction, UiTree, UiValue,
-    layout::Length, semantics::SemanticActionRequest,
+    behaviors::Interaction,
+    layout::Length,
+    semantics::{SemanticActionRequest, SemanticsFlags},
 };
 use fret_data::{
     BlueprintError, DataStore, UiBlueprint,
@@ -12,12 +14,15 @@ use fret_data::{
     runtime::BundleMaterialBinding,
     schema::{UniformDescriptor, UniformType},
 };
-use fret_host::session::HostedSurface;
+use fret_host::{
+    services::{EyedropperOutcome, EyedropperRequestId, EyedropperService},
+    session::HostedSurface,
+};
 use fret_inspector::{
     ColorEditTarget, ColorPickerSession, InspectorAction, InspectorController, InspectorParts,
     InspectorPin, InspectorSession, InspectorSkinError, TargetId,
     asset::ASSET_PICKER_TAG,
-    color::{ColorPickerParts, ColorPickerPopover},
+    color::{ColorEdit, ColorEditKind, ColorPickerParts, ColorPickerPopover, EyedropperRequest},
 };
 use fret_render::{Color, MaterialId};
 
@@ -46,12 +51,22 @@ pub(super) fn compile_skin(
     skin.compile(&skin_tags())
 }
 
+// Keep the requesting seat and popup opening paired with the async reply.
+struct SampleOrigin {
+    seat: fret_core::SeatStamp,
+    plane: fret_core::OccupantId,
+    opening: u64,
+}
+
 pub(super) struct WorkbenchInspector {
     document: fret_inspector::DocumentId,
     folds: std::collections::BTreeMap<fret_inspector::DocumentId, fret_inspector::SectionFolds>,
     catalog_stamp: Option<(u64, u64)>,
     session: InspectorSession,
     color: ColorPickerSession<ColorEditTarget>,
+    sample_target: Option<ColorEditTarget>,
+    sample_origin: Option<SampleOrigin>,
+    sampling: Option<(EyedropperRequest, Option<EyedropperRequestId>)>,
     material: BundleMaterialBinding,
 }
 
@@ -123,6 +138,9 @@ impl WorkbenchInspector {
             catalog_stamp: None,
             session,
             color: ColorPickerSession::default(),
+            sample_target: None,
+            sample_origin: None,
+            sampling: None,
             material,
         };
         inspector.set_selection(ui, document, selected)?;
@@ -168,6 +186,8 @@ impl WorkbenchInspector {
             .color
             .retire_closed_inspector(tree, store, &mut self.session);
         if retired {
+            self.sample_target = None;
+            self.sample_origin = None;
             self.session
                 .publish(tree, store)
                 .map_err(|error| match error {
@@ -250,6 +270,8 @@ impl WorkbenchInspector {
     }
 
     pub fn cancel_color(&mut self, ui: &mut HostedSurface) -> Result<()> {
+        self.sample_target = None;
+        self.sample_origin = None;
         if self
             .color
             .close_inspector(&mut ui.tree, &mut ui.store, &mut self.session)
@@ -267,6 +289,10 @@ impl WorkbenchInspector {
         event: &InputEvent,
     ) -> Result<Option<InputResponse>> {
         self.retire_closed_color(&mut ui.tree, &mut ui.store)?;
+        // Only the fallback sampler needs to claim an outside pointer press.
+        if matches!(self.sampling, Some((_, Some(_)))) {
+            return Ok(None);
+        }
         let consumed = self.color.pre_dispatch(
             &mut ui.tree,
             &mut ui.store,
@@ -449,6 +475,7 @@ impl WorkbenchInspector {
             source,
             action,
             payload,
+            seat,
             ..
         } = &item.action
         else {
@@ -475,13 +502,35 @@ impl WorkbenchInspector {
                 _ => {}
             }
         }
-        Ok(self.color.handle_action(
+        let previous = self
+            .color
+            .controller()
+            .and_then(|picker| picker.eyedropper_request());
+        let handled = self.color.handle_action(
             &mut ui.tree,
             &mut ui.store,
             self.session.mount(),
             item,
             "editor.inspector_color_channel",
-        )?)
+        )?;
+        if previous.is_none()
+            && self
+                .color
+                .controller()
+                .is_some_and(|picker| picker.eyedropper_request().is_some())
+        {
+            self.sample_origin = self.sample_origin(&ui.tree, *seat);
+        }
+        Ok(handled)
+    }
+
+    fn sample_origin(&self, tree: &UiTree, seat: fret_core::SeatId) -> Option<SampleOrigin> {
+        let plane = self.color.part(tree, self.session.mount(), "plane")?;
+        Some(SampleOrigin {
+            seat: tree.seat_stamp(seat),
+            plane: tree.occupant_id(plane)?,
+            opening: tree.layer_open_generation(self.color.popover()?.panel())?,
+        })
     }
 
     fn open_color(
@@ -513,6 +562,9 @@ impl WorkbenchInspector {
             .is_some()
         {
             self.cancel_color(ui)?;
+            // Capture the same row before Begin. A target captured on completion
+            // would have a transaction floor newer than the sampling request.
+            self.sample_target = self.session.color_edit_target(&ui.tree, trigger, row);
             self.color.open_inspector(
                 &mut ui.tree,
                 &mut ui.store,
@@ -523,6 +575,130 @@ impl WorkbenchInspector {
             self.flush_mount(ui)?;
         }
         Ok(())
+    }
+
+    pub fn sync_eyedropper(&mut self, service: &mut EyedropperService) {
+        let request = self
+            .color
+            .controller()
+            .and_then(|picker| picker.eyedropper_request());
+        if self.sampling.map(|(request, _)| request) == request {
+            return;
+        }
+        if let Some((_, Some(id))) = self.sampling.take()
+            && service.active() == Some(id)
+        {
+            service.cancel();
+        }
+        // Remember unavailable requests so the next frame keeps the UI sampler.
+        self.sampling = request.map(|request| {
+            let id = if self.sample_origin.is_some() && service.is_supported() {
+                let id = service.begin();
+                if id.is_none() {
+                    let _ = service.poll();
+                }
+                id
+            } else {
+                None
+            };
+            (request, id)
+        });
+    }
+
+    pub fn poll_eyedropper(
+        &mut self,
+        ui: &mut HostedSurface,
+        document: &mut Document,
+        service: &mut EyedropperService,
+    ) -> Result<bool> {
+        if self.sampling.is_none() {
+            return Ok(false);
+        }
+        self.retire_closed_color(&mut ui.tree, &mut ui.store)?;
+        self.sync_eyedropper(service);
+        let Some((request, Some(id))) = self.sampling else {
+            return Ok(false);
+        };
+        if service.active() != Some(id) {
+            self.sampling = Some((request, None));
+            return Ok(false);
+        }
+        match service.poll() {
+            None => Ok(false),
+            Some(EyedropperOutcome::Unavailable) => {
+                self.sampling = Some((request, None));
+                Ok(false)
+            }
+            Some(outcome) => {
+                self.sampling = None;
+                self.resolve_eyedropper(ui, document, request, outcome)
+            }
+        }
+    }
+
+    fn resolve_eyedropper(
+        &mut self,
+        ui: &mut HostedSurface,
+        document: &mut Document,
+        request: EyedropperRequest,
+        outcome: EyedropperOutcome,
+    ) -> Result<bool> {
+        // ColorPickerSession exposes its picker read-only. Finish the existing
+        // Begin through the inspector's transaction sink, then retire the popup.
+        let mut changed = false;
+        if let EyedropperOutcome::Sampled(color) = outcome
+            && let Some(target) = self.sample_target.as_ref()
+            && let Some(picker) = self.color.controller()
+            && picker.eyedropper_request() == Some(request)
+            && self.color.is_current(&ui.tree, &ui.store, &self.session)
+            && let Some(origin) = &self.sample_origin
+            && self
+                .color
+                .popover()
+                .and_then(|panel| ui.tree.layer_open_generation(panel.panel()))
+                == Some(origin.opening)
+            && ui.tree.is_seat_stamp_live(origin.seat)
+            && origin.plane.is_live_in(&ui.tree)
+            && !ui
+                .tree
+                .semantic_flags(picker.parts().root())
+                .intersects(SemanticsFlags::READ_ONLY | SemanticsFlags::DISABLED)
+            && ui.tree.can_interact_for_seat(
+                ui.root,
+                origin.seat.seat,
+                origin.plane.node,
+                Interaction::Edit,
+            )
+        {
+            let before = picker.picker().linear();
+            let edit = ColorEdit {
+                tx: request.id,
+                phase: fret_core::EditPhase::Commit,
+                kind: ColorEditKind::Eyedropper,
+                before,
+                after: Color {
+                    a: before.a,
+                    ..color
+                },
+            };
+            // Borrow the mount and the controller independently for this edit.
+            let mut controller = std::mem::take(self.session.controller_mut());
+            controller.refresh(&document.targets);
+            let receipt = document.edit(|sink| {
+                controller.route_color_edit(target, &ui.tree, self.session.mount(), edit, sink)
+            });
+            *self.session.controller_mut() = controller;
+            match receipt {
+                Ok(Some(receipt)) => {
+                    changed = !receipt.applied.changes.is_empty();
+                    self.feedback(ui, "");
+                }
+                Ok(None) => {}
+                Err(issue) => self.feedback(ui, &issue.message),
+            }
+        }
+        self.cancel_color(ui)?;
+        Ok(changed)
     }
 
     pub fn apply_color_events(

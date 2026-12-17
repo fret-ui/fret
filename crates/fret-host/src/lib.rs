@@ -28,6 +28,7 @@ pub use fret_driver::driver_core;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod gamepad;
 pub mod hot_reload;
+pub mod services;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "shell/mod.rs"]
 pub mod session;

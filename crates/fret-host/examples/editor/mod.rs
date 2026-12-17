@@ -432,6 +432,8 @@ impl Workspace {
         self.hierarchy.sync_document(ui, &mut self.document)?;
         self.scene_revision = self.document.revision;
         self.sync_outliner_selection(ui)?;
+        self.inspector
+            .sync_eyedropper(self.studio.services.eyedropper());
         self.update_history_label(ui);
         if self.scene_dirty
             && !commands
@@ -565,6 +567,7 @@ impl Workspace {
             return Err("Unknown document".into());
         }
         self.canvas.end_drag(&mut ui.tree, false);
+        self.studio.cancel_pending();
         self.inspector.cancel_color(ui)?;
         self.hierarchy.leave_document(ui, &mut self.document);
         self.document.activate(id)?;
@@ -1429,8 +1432,15 @@ impl Editor {
             "editor.close_pending",
             self.pending_close.is_some().into(),
         );
-        self.workspace.sync_document(ui)?;
-        self.workspace.flush_retired(ui);
+        let ws = self.workspace.as_mut();
+        ws.sync_document(ui)?;
+        if ws
+            .inspector
+            .poll_eyedropper(ui, &mut ws.document, ws.studio.services.eyedropper())?
+        {
+            ws.sync_document(ui)?;
+        }
+        ws.flush_retired(ui);
         if std::mem::take(&mut self.workspace.pending_inspect) {
             let ws = &mut self.workspace;
             ws.diagnostics.toggle(
@@ -1462,6 +1472,7 @@ impl Editor {
         }
         self.workspace.update_snap(ui);
         self.workspace.update_history_label(ui);
+        self.workspace.studio.poll_platform(ui);
         if ui.tree.bounds(ui.root).is_none_or(|bounds| {
             (bounds.width, bounds.height) != input.render_surface().logical_size()
         }) {
@@ -1703,9 +1714,12 @@ impl HostApp for Editor {
                     assets,
                     palette_results,
                     document,
+                    studio,
                     ..
                 } = self.workspace.as_mut();
-                inspector.retire_closed_color(runtime.frame.tree, runtime.frame.store)?;
+                if inspector.retire_closed_color(runtime.frame.tree, runtime.frame.store)? {
+                    inspector.sync_eyedropper(studio.services.eyedropper());
+                }
                 if !runtime.is_layout_feedback() {
                     report(assets.sync(
                         runtime.frame.tree,
@@ -1736,7 +1750,9 @@ impl HostApp for Editor {
                     scale as f32,
                 ));
                 report(hierarchy.project(runtime.frame.tree, runtime.frame.store, document));
-                inspector.retire_closed_color(runtime.frame.tree, runtime.frame.store)?;
+                if inspector.retire_closed_color(runtime.frame.tree, runtime.frame.store)? {
+                    inspector.sync_eyedropper(studio.services.eyedropper());
+                }
                 report(diagnostics.sync(
                     runtime.frame.tree,
                     runtime.frame.store,
@@ -2307,7 +2323,9 @@ impl HostApp for Editor {
     }
 
     fn on_surface_destroyed(&mut self, id: SurfaceId, ui: &mut HostedSurface) {
-        if id != SCENE {
+        if id == SCENE {
+            self.workspace.studio.cancel_pending();
+        } else {
             self.workspace.retire_focus(id);
         }
         if self.workspace.panels.instances.contains_key(&id) {
