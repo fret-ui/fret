@@ -81,7 +81,8 @@ fontique = { version = "0.14", default-features = false, features = ["std"], opt
 fonttide = { version = "0.3.0", default-features = false, features = ["platform-query"], optional = true }
 fret-devtools = { workspace = true, optional = true }
 fret-dockspace = { version = "0.1.0", path = "../../kits/fret-dockspace" }
-fret-wgpu = { workspace = true, optional = true }
+# Keep PNG bitmap-glyph decoding enabled on desktop for system emoji fonts (e.g. sbix/CBDT).
+fret-wgpu = { workspace = true, optional = true, features = ["raster-png"] }
 notify = { version = "9", default-features = false, features = ["macos_fsevent"], optional = true }
 pollster = { workspace = true, optional = true }
 raw-window-handle = { workspace = true }

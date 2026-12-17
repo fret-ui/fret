@@ -50,11 +50,11 @@ use smol_str::SmolStr;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
-    Alignment, Blob, Brush, FirstLine, FontData, FontFeatureSettings, FontStyle,
-    FontVariationSettings, GenericFamily, LineHeight, ResolvedTextStyle, RichSpan, RichSpanHit,
-    RichText, RichToken, SemanticTextRun, TextBlock, TextBoxTrim, TextContent, TextDecorationLine,
-    TextDirection, TextLayout, TextModifierUnit, TextOverflow, TextPresentation, TextStyle,
-    TextVerticalAlign, VisibleCharsMode,
+    Alignment, Blob, Brush, DictionaryProvider, FirstLine, FontData, FontFeatureSettings,
+    FontStyle, FontVariationSettings, GenericFamily, LineHeight, ResolvedTextStyle, RichSpan,
+    RichSpanHit, RichText, RichToken, SemanticTextRun, TextBlock, TextBoxTrim, TextContent,
+    TextDecorationLine, TextDirection, TextLayout, TextModifierUnit, TextOverflow,
+    TextPresentation, TextStyle, TextVerticalAlign, VisibleCharsMode,
     bidi::BidiMap,
     geometry::{DisplayMap, EditGeometry, EditorView, MaskMap},
     logical_rect, positive_or,
@@ -707,6 +707,7 @@ struct TextShaper {
     fonts: FontContext,
     fallbacks: fallback::FontFallbacks,
     scratch: LayoutContext<Brush>,
+    dictionary_provider: Option<Arc<dyn DictionaryProvider + Send + Sync>>,
     probe_layout: TextLayout,
     font_db_rev: u64,
     by_face: FxHashMap<u64, SmallVec<[u32; 1]>>,
@@ -733,6 +734,7 @@ impl TextShaper {
                 source_cache: SourceCache::new_shared(),
             },
             scratch: LayoutContext::new(),
+            dictionary_provider: None,
             probe_layout: TextLayout::new(),
             fallbacks: Default::default(),
             font_db_rev: 0,
@@ -1544,6 +1546,10 @@ impl fmt::Debug for TextLayoutCache {
         f.debug_struct("TextLayoutCache")
             .field("font_namespace", &self.font_namespace)
             .field("font_db_rev", &self.shaper.font_db_rev)
+            .field(
+                "dictionary_provider",
+                &self.shaper.dictionary_provider.is_some(),
+            )
             .field("entries", &self.entries.len())
             .field("measured", &self.measured.len())
             .field("glyph_fonts", &self.shaper.instances.len())
@@ -1633,13 +1639,39 @@ impl TextLayoutCache {
     }
 
     /// Releases cached metrics, shapes, and glyph runs while preserving the font collection,
-    /// issued font IDs, and tree text inputs.
+    /// issued font IDs, dictionary provider, and tree text inputs.
     pub fn clear(&mut self) {
         self.entries.clear();
         self.placeholders.clear();
         self.caret_edges = Vec::new();
         self.clear_measured();
         self.shaper.clear_layouts();
+    }
+
+    /// Installs or clears an external dictionary provider for complex-script word and line
+    /// segmentation (such as CJK, Thai, Khmer, Lao, and Myanmar).
+    ///
+    /// While a custom provider is installed, Parley queries it exclusively. If it returns
+    /// `IdentifierNotFound`, Parley does not fall back to the dictionary compiled in via
+    /// `complex-scripts` for that script or locale. Pass `None` to restore the default behavior.
+    ///
+    /// Calling this method clears all cached text layouts, intrinsic metrics, and glyph runs
+    /// and advances [`Self::font_db_rev`] (and therefore [`Self::font_scope`]). [`UiTree`] reflects
+    /// the change on the next [`LayoutPass`](crate::layout::LayoutPass) using this cache. Until
+    /// then, callers may still read previously published editor geometry. Pass the same [`Arc`]
+    /// again after populating additional dictionaries through interior mutability.
+    ///
+    /// # Panics
+    ///
+    /// Subsequent shaping or measurement calls may panic inside Parley if the provider returns
+    /// an error other than `IdentifierNotFound`.
+    pub fn set_dictionary_provider(
+        &mut self,
+        provider: Option<Arc<dyn DictionaryProvider + Send + Sync>>,
+    ) {
+        self.shaper.dictionary_provider = provider;
+        self.clear();
+        self.bump_font_revision();
     }
 
     fn clear_measured(&mut self) {
@@ -2183,7 +2215,8 @@ impl TextLayoutCache {
         pub fn new() -> Self = Self::default();
         /// Process-unique namespace for the local font IDs issued by this cache.
         pub fn font_namespace(&self) -> u64 = self.font_namespace;
-        /// Monotonic revision bumped whenever [`Self::font_collection_mut`] is accessed.
+        /// Monotonic revision bumped whenever font sources, fallback configuration, or the
+        /// dictionary provider change.
         pub fn font_db_rev(&self) -> u64 = self.shaper.font_db_rev;
         /// Returns the font namespace and revision needed to interpret this cache's glyph keys.
         pub fn font_scope(&self) -> FontScope = FontScope { namespace: self.font_namespace, revision: self.shaper.font_db_rev };
@@ -3998,5 +4031,200 @@ mod tests {
         let first = entry.glyphs.first().unwrap();
         assert!(first.x < -20.0);
         assert!((entry.text_x[0] - first.x).abs() < 0.01);
+    }
+
+    #[test]
+    fn dictionary_provider_is_queried_and_invalidates_cached_layouts() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use icu_provider::{
+            DataError, DataErrorKind, DataMarker, DataProvider, DataRequest, DataResponse,
+        };
+        use icu_segmenter::provider::{SegmenterDictionaryAutoV2, SegmenterDictionaryExtendedV2};
+
+        use crate::layout::{LayoutPass, RootSizing, ViewportMetrics};
+
+        #[derive(Default)]
+        struct SpyDictionaryProvider {
+            auto_loads: AtomicUsize,
+            extended_loads: AtomicUsize,
+        }
+
+        impl SpyDictionaryProvider {
+            fn total(&self) -> usize {
+                self.auto_loads.load(Ordering::Relaxed)
+                    + self.extended_loads.load(Ordering::Relaxed)
+            }
+        }
+
+        impl DataProvider<SegmenterDictionaryAutoV2> for SpyDictionaryProvider {
+            fn load(
+                &self,
+                req: DataRequest<'_>,
+            ) -> Result<DataResponse<SegmenterDictionaryAutoV2>, DataError> {
+                self.auto_loads.fetch_add(1, Ordering::Relaxed);
+                Err(DataErrorKind::IdentifierNotFound
+                    .with_req(SegmenterDictionaryAutoV2::INFO, req))
+            }
+        }
+
+        impl DataProvider<SegmenterDictionaryExtendedV2> for SpyDictionaryProvider {
+            fn load(
+                &self,
+                req: DataRequest<'_>,
+            ) -> Result<DataResponse<SegmenterDictionaryExtendedV2>, DataError> {
+                self.extended_loads.fetch_add(1, Ordering::Relaxed);
+                Err(DataErrorKind::IdentifierNotFound
+                    .with_req(SegmenterDictionaryExtendedV2::INFO, req))
+            }
+        }
+
+        let mut tree = UiTree::new();
+        let sample = "สวัสดีชาวโลก 日本語のテキスト";
+        let id = tree.spawn(NodeKind::Text(sample.into()), NodeStyle::default());
+        let key = (tree.id(), id);
+        // A fixed-size root can skip text measurement when both dimensions are known.
+        // Changing `font_scope` always invalidates `needs_layout` and re-measures the leaf via
+        // `check_leaf_measurements`; when the spy's `IdentifierNotFound` leaves metrics unchanged,
+        // `measures_as_before` is allowed to keep `solve_count == 0`.
+        let mut run_layout = |cache: &mut TextLayoutCache| {
+            let pass = LayoutPass::new(ViewportMetrics::new([200.0, 100.0]))
+                .for_root(id, RootSizing::Intrinsic { max: None })
+                .with_text(cache, 1.0);
+            let needed = tree.needs_layout(&pass);
+            tree.track_layout_solves(true);
+            tree.layout(pass);
+            (needed, tree.layout_root_solve_count(id))
+        };
+        let text_style = TextStyle::default();
+        let style = text_style.resolved(16.0);
+
+        let mut cache = TextLayoutCache::new();
+        assert_eq!(cache.register_font_bytes(ttf_noto_sans::REGULAR), 1);
+        assert!(format!("{cache:?}").contains("dictionary_provider: false"));
+
+        // Warm both intrinsic measurement and tree layout caches before installing a provider.
+        let _ = cache.measure_intrinsic(key, sample, style, AvailableSpace::MinContent, 1.0);
+        let (needed, solves) = run_layout(&mut cache);
+        assert!(needed);
+        assert!(solves > 0);
+        assert!(cache.measured.len() > 0);
+        let _ = cache.shape(
+            key,
+            sample.into(),
+            style,
+            (Some(200.0), 1.0),
+            TextPresentation::default(),
+            (ShapePurpose::Display, false),
+        );
+        assert!(cache.entries.len() > 0);
+
+        let first = Arc::new(SpyDictionaryProvider::default());
+        let first_trait: Arc<dyn crate::text::DictionaryProvider + Send + Sync> =
+            Arc::clone(&first) as Arc<dyn crate::text::DictionaryProvider + Send + Sync>;
+        let rev0 = cache.font_db_rev();
+        let scope0 = cache.font_scope();
+        cache.set_dictionary_provider(Some(first_trait));
+        assert!(format!("{cache:?}").contains("dictionary_provider: true"));
+        assert!(cache.font_db_rev() > rev0);
+        assert_ne!(cache.font_scope(), scope0);
+        assert_eq!(cache.entries.len(), 0);
+        assert_eq!(cache.measured.len(), 0);
+        assert_eq!(Arc::strong_count(&first), 2);
+
+        // Check the tree independently before direct shaping can query the provider.
+        let before_layout = first.total();
+        let (needed, _) = run_layout(&mut cache);
+        assert!(needed);
+        assert!(first.total() > before_layout);
+        assert!(cache.measured.len() > 0);
+        let _ = cache.shape(
+            key,
+            sample.into(),
+            style,
+            (Some(200.0), 1.0),
+            TextPresentation::default(),
+            (ShapePurpose::Display, false),
+        );
+        let first_after_shape = first.total();
+
+        // Repeating without changing the provider reuses the cached layout.
+        let (needed, solves) = run_layout(&mut cache);
+        assert!(!needed);
+        assert_eq!(solves, 0);
+        assert_eq!(first.total(), first_after_shape);
+        let _ = cache.shape(
+            key,
+            sample.into(),
+            style,
+            (Some(200.0), 1.0),
+            TextPresentation::default(),
+            (ShapePurpose::Display, false),
+        );
+        assert_eq!(first.total(), first_after_shape);
+
+        // Re-installing the same Arc still invalidates so interior-mutated providers take effect.
+        let rev1 = cache.font_db_rev();
+        cache.set_dictionary_provider(Some(
+            Arc::clone(&first) as Arc<dyn DictionaryProvider + Send + Sync>
+        ));
+        assert!(cache.font_db_rev() > rev1);
+        assert_eq!(cache.measured.len(), 0);
+        assert_eq!(Arc::strong_count(&first), 2);
+        let before_reload = first.total();
+        let (needed, _) = run_layout(&mut cache);
+        assert!(needed);
+        assert!(first.total() > before_reload);
+        assert!(cache.measured.len() > 0);
+        let _ = cache.shape(
+            key,
+            sample.into(),
+            style,
+            (Some(200.0), 1.0),
+            TextPresentation::default(),
+            (ShapePurpose::Display, false),
+        );
+        let first_after_reinstall = first.total();
+
+        // Replacing with a second provider drops the first and queries the second.
+        let second = Arc::new(SpyDictionaryProvider::default());
+        let rev2 = cache.font_db_rev();
+        cache.set_dictionary_provider(Some(
+            Arc::clone(&second) as Arc<dyn DictionaryProvider + Send + Sync>
+        ));
+        assert!(cache.font_db_rev() > rev2);
+        assert_eq!(cache.measured.len(), 0);
+        assert_eq!(Arc::strong_count(&first), 1);
+        assert_eq!(Arc::strong_count(&second), 2);
+        let before_replacement = second.total();
+        let (needed, _) = run_layout(&mut cache);
+        assert!(needed);
+        assert!(second.total() > before_replacement);
+        assert!(cache.measured.len() > 0);
+        let _ = cache.measure_intrinsic(key, sample, style, AvailableSpace::MinContent, 1.0);
+        let second_after_measure = second.total();
+        assert!(second_after_measure > 0);
+        assert_eq!(first.total(), first_after_reinstall);
+
+        // Clearing drops the second provider and stops querying it on subsequent layouts.
+        let rev3 = cache.font_db_rev();
+        cache.set_dictionary_provider(None);
+        assert!(format!("{cache:?}").contains("dictionary_provider: false"));
+        assert!(cache.font_db_rev() > rev3);
+        assert_eq!(cache.measured.len(), 0);
+        assert_eq!(Arc::strong_count(&second), 1);
+        let (needed, _) = run_layout(&mut cache);
+        assert!(needed);
+        assert!(cache.measured.len() > 0);
+        let _ = cache.shape(
+            key,
+            sample.into(),
+            style,
+            (Some(200.0), 1.0),
+            TextPresentation::default(),
+            (ShapePurpose::Display, false),
+        );
+        assert_eq!(first.total(), first_after_reinstall);
+        assert_eq!(second.total(), second_after_measure);
     }
 }

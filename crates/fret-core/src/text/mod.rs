@@ -54,8 +54,8 @@ pub(crate) use geometry::{TextBlock, TextPresentation};
 use gestures::SelectionGesture;
 pub use parley::fontique::Blob;
 pub use parley::{
-    Affinity, Alignment, FontData, FontStyle, FontWeight, GenericFamily, InlineBox, LineHeight,
-    OverflowWrap, VerticalAlign, WordBreak,
+    Affinity, Alignment, DictionaryProvider, FontData, FontStyle, FontWeight, GenericFamily,
+    InlineBox, LineHeight, OverflowWrap, VerticalAlign, WordBreak,
 };
 pub(crate) use session::TextInputStamp;
 pub use typography::{TextOverflow, WhiteSpace};

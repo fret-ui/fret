@@ -94,6 +94,8 @@ impl GpuCanvas {
         })
     }
 
+    // Demo binaries share this module, but the fixed-extent `studio_web` never resizes.
+    #[allow(dead_code)]
     pub(crate) fn resize(
         &mut self,
         canvas: &HtmlCanvasElement,
