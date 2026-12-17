@@ -389,6 +389,7 @@ pub(crate) const RADIAL_MENU: ControlSpec = ControlSpec {
         PropSpec::new("cue-asset", PropType::Asset),
         PropSpec::new("cue-haptic", PropType::Text),
         PropSpec::new("deadzone", PropType::Scalar),
+        PropSpec::new("stick-deadzone", PropType::Scalar),
         PropSpec::new("drag-through", PropType::Bool),
         PropSpec::new("confirm-radius", PropType::Scalar),
         PropSpec::new("start-angle", PropType::Scalar),
@@ -436,6 +437,7 @@ pub(crate) struct Menus {
     radio_checked: bool,
     radio_selected: bool,
     deadzone: f32,
+    stick_deadzone: Option<f32>,
     confirm_radius: Option<f32>,
     start_angle: f32,
     aims: SmallVec<[RadialAim; 1]>,
@@ -481,6 +483,7 @@ impl Menus {
             radio_checked: false,
             radio_selected: false,
             deadzone: 12.0,
+            stick_deadzone: None,
             confirm_radius: None,
             start_angle: 0.0,
             aims: SmallVec::new(),
@@ -502,6 +505,9 @@ impl Menus {
             self.kind == ControlKind::MenuItemRadio && prop.bool("host-owned-group", false);
         self.deadzone = prop.clamped_pixels("deadzone", 12.0, 0.0);
         if self.kind == ControlKind::RadialMenu {
+            self.stick_deadzone = prop
+                .f32("stick-deadzone")
+                .filter(|value| value.is_finite() && *value >= 0.0 && *value < 1.0);
             self.confirm_radius = prop
                 .bool("drag-through", false)
                 .then(|| prop.clamped_pixels("confirm-radius", 48.0, self.deadzone));

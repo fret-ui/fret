@@ -3,6 +3,7 @@ import {
     GameTokens,
     GameViewportTokens,
     HudActionSurfaceSkin,
+    HudButton,
     HudLabel,
     HudPanelSkin,
 } from "@fret_ui/game"
@@ -19,7 +20,12 @@ skin CapturePromptSkin {
 export component KeybindCapture(
     action_label: String = "Interact",
     binding: String = "Key(E)",
+    default_value: String? = null,
     allow_modifiers: Bool = true,
+    disabled: Bool = false,
+    read_only: Bool = false,
+    allow_unbind: Bool = false,
+    unbind_label: String = "Clear",
     conflict: String = "",
     capturing: Bool = false,
     cancelled: Bool = false,
@@ -28,6 +34,7 @@ export component KeybindCapture(
     event arm()
     event change(String)
     event cancel()
+    event clear()
     state capture_cancelled: Bool = false
 
     let instruction = "Press a key or button"
@@ -36,7 +43,10 @@ export component KeybindCapture(
 
     col &capture(
         value: binding,
+        default_value: default_value,
         allow_modifiers: allow_modifiers,
+        disabled: disabled,
+        read_only: read_only,
         skin: HudPanelSkin,
         w: clamp(0dp, 100%, 420dp * $GameViewportTokens.scale),
         gap: $GameTokens.space_xs,
@@ -60,6 +70,8 @@ export component KeybindCapture(
                 skin: HudActionSurfaceSkin(high_contrast: $env.prefers_high_contrast),
                 w: clamp(96dp * $GameViewportTokens.scale, .fit, 240dp * $GameViewportTokens.scale),
                 role: .button,
+                disabled: disabled,
+                read_only: read_only,
                 a11y_label: f"{action_label}: {binding}",
                 described_by: feedback == "" ? null : &status,
             ) as export part trigger: Skin<Paint, Typography, Motion> {
@@ -90,6 +102,15 @@ export component KeybindCapture(
                     display: .none,
                 ) @visual_from(&trigger, .active, .disabled) {
                     when .active || capturing { display: .auto }
+                }
+            }
+            if allow_unbind {
+                HudButton(
+                    label: unbind_label,
+                    accessible_label: f"{unbind_label} {action_label}",
+                    disabled: disabled || read_only || binding == "",
+                ) as export part clear = trigger: Skin<Paint, Typography, Motion> {
+                    on press => emit self::clear()
                 }
             }
         }

@@ -20,6 +20,11 @@ component ResourceTrack(
     let sample = current != null || ghost != null || preview != null || shield > 0.0
     let fraction = clamp(0.0, current ?? 1.0, 1.0)
     let trail = max(fraction, clamp(0.0, ghost ?? fraction, 1.0))
+    let preview_end = clamp(0.0, preview ?? fraction, 1.0)
+    let preview_lo = min(fraction, preview_end)
+    let preview_hi = max(fraction, preview_end)
+    let preview_span = preview_hi - preview_lo
+    let full_width: Length = 100%
 
     stack &track(
         key: "hud-resource",
@@ -54,16 +59,14 @@ component ResourceTrack(
             when .rtl { transform: { pivot: (1.0, 0.5) } }
         }
         frame(
-            w: 100%,
+            w: sample ? full_width * preview_span : 100%,
             h: .fill,
             anchor: .top_start,
+            margin_start: sample ? full_width * preview_lo : 0%,
             bg: $GameTokens.accent,
-            opacity: sample ? 0.45 : 0.0,
+            opacity: sample && preview_span > 0.0 ? 0.45 : 0.0,
             border: { width: $GameTokens.outline_width, color: $GameTokens.accent },
-            transform: {
-                scale_x: sample ? clamp(0.0, preview ?? 0.0, 1.0) : 1.0,
-                pivot: (0.0, 0.5),
-            },
+            transform: { scale_x: 1.0, pivot: (0.0, 0.5) },
         ) as export part preview: Skin<Paint> {
             when .rtl { transform: { pivot: (1.0, 0.5) } }
         }

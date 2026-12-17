@@ -56,6 +56,11 @@ export component DialogBox(
             phase: .exit,
         )
         as export part root: Skin<Paint, Typography, Motion> {
+        on cancel => {
+            if show_cancel {
+                emit self::cancel()
+            }
+        }
         if speaker != "" {
             HudLabel(
                 label: speaker,
@@ -101,8 +106,11 @@ export component DialogBox(
                 }
             }
             if show_cancel {
-                HudButton(label: cancel_label)
-                    as export part cancel = trigger: Skin<Paint, Typography, Motion> {
+                HudButton(
+                    label: cancel_label,
+                    cue_asset: feedback?.asset,
+                    cue_haptic: feedback?.haptic ?? "light",
+                ) as export part cancel = trigger: Skin<Paint, Typography, Motion> {
                     on press => emit self::cancel()
                 }
             }

@@ -28,6 +28,24 @@ fn radial_angle_is_in_radians_and_distance_is_in_pixels() {
         assert_eq!(menu.start_angle, std::f32::consts::FRAC_PI_2);
         assert_eq!(menu.deadzone, 16.0);
         assert_eq!(menu.confirm_radius, Some(64.0));
+        assert_eq!(menu.stick_deadzone, None);
+    }
+
+    for (raw, expected) in [
+        (UiValue::F64(0.38), Some(0.38)),
+        (UiValue::F64(0.0), Some(0.0)),
+        (UiValue::F64(-0.1), None),
+        (UiValue::F64(1.0), None),
+        (UiValue::F64(f64::NAN), None),
+        (UiValue::Null, None),
+    ] {
+        menu.configure(TypedProps::new(|name: &str| match name {
+            "deadzone" => UiValue::I64(22),
+            "stick-deadzone" => raw.clone(),
+            _ => UiValue::Null,
+        }));
+        assert_eq!(menu.deadzone, 22.0);
+        assert_eq!(menu.stick_deadzone, expected);
     }
 }
 

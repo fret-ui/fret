@@ -12,7 +12,9 @@ export component TypewriterDialog(
     speaker: String = "",
     line: String = "",
     speed: Number = 35.0,
+    punctuation_pause: Number = 3.0,
     paused: Bool = false,
+    disabled: Bool = false,
     advance_label: String = "Continue",
     skip_label: String = "Skip",
     revealing: Bool? = null,
@@ -27,7 +29,9 @@ export component TypewriterDialog(
         w: clamp(0dp, 100%, 560dp * $GameViewportTokens.scale),
         text: line,
         speed: speed,
+        punctuation_pause: punctuation_pause,
         paused: paused,
+        disabled: disabled,
         reduced_motion: $env.prefers_reduced_motion,
         a11y_label: speaker == "" ? "Dialogue" : speaker,
         ...root,
@@ -51,6 +55,7 @@ export component TypewriterDialog(
         row &advance(
             skin: HudActionSurfaceSkin(high_contrast: $env.prefers_high_contrast),
             role: .button,
+            disabled: disabled,
             a11y_label: revealing == null ? null : prompt,
         ) as export part advance: Skin<Paint, Typography, Motion> {
             if revealing == null {
