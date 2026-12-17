@@ -1663,7 +1663,7 @@ impl Editor {
 
 impl HostApp for Editor {
     fn install_platform_services(&mut self, services: fret_host::services::PlatformServices) {
-        self.workspace.studio.services = Box::new(services);
+        *self.workspace.studio.services = services;
     }
 
     fn dock_environment(&mut self, preferences: &fret_host::session::HostEnvironment) {
