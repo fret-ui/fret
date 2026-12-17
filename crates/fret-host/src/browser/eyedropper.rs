@@ -45,7 +45,9 @@ impl BrowserEyeDropperState {
             target_arch = "wasm32",
             any(feature = "backend-cpu", feature = "backend-wgpu")
         ))]
-        self.abort_active();
+        {
+            self.abort_active();
+        }
         self.pending = None;
         if availability == BrowserEyeDropperAvailability::Unsupported {
             return None;
@@ -68,7 +70,9 @@ impl BrowserEyeDropperState {
             target_arch = "wasm32",
             any(feature = "backend-cpu", feature = "backend-wgpu")
         ))]
-        self.active_abort_controller = None;
+        {
+            self.active_abort_controller = None;
+        }
         Some(outcome)
     }
 
@@ -78,7 +82,9 @@ impl BrowserEyeDropperState {
             target_arch = "wasm32",
             any(feature = "backend-cpu", feature = "backend-wgpu")
         ))]
-        self.abort_active();
+        {
+            self.abort_active();
+        }
         self.pending
             .take()
             .map(|_| BrowserEyeDropperOutcome::Cancelled)
