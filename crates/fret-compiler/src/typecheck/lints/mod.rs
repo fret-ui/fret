@@ -552,6 +552,7 @@ fn leaf_controller(controller: Option<Controller>) -> bool {
                 | Controller::Toggle
                 | Controller::Switch
                 | Controller::Checkbox
+                | Controller::Rating
                 | Controller::ScrollBar
                 | Controller::MenuItem
                 | Controller::MenuItemCheckbox

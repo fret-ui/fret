@@ -264,6 +264,7 @@ impl BaseRuntime {
                 | crate::controls::Behavior::Tabs(_)
                 | crate::controls::Behavior::Choices(_)
                 | crate::controls::Behavior::Form(_)
+                | crate::controls::Behavior::Rating(_)
                 | crate::controls::Behavior::Range(_)
                 | crate::controls::Behavior::Collection(_)
                 | crate::controls::Behavior::Disclosure(_)

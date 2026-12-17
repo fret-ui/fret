@@ -1121,6 +1121,19 @@ impl MountedBundle {
         name: &str,
         value: &UiValue,
     ) -> bool {
+        let observed = self.active_property(store, node, name).cloned();
+        self.publish_controller_sample(store, node, name, value, observed)
+    }
+
+    /// Pairs an accepted output with the raw input evaluated for the same frame.
+    pub fn publish_controller_sample(
+        &self,
+        store: &mut DataStore,
+        node: NodeId,
+        name: &str,
+        value: &UiValue,
+        observed: Option<UiValue>,
+    ) -> bool {
         if self.store != store.id() {
             return false;
         }
@@ -1133,7 +1146,6 @@ impl MountedBundle {
         let Some(value) = self.native_output_value(ty, value) else {
             return false;
         };
-        let observed = self.active_property(store, node, name).cloned();
         store.set_bundle_sample_slot(value_path, Some(value))
             | store.set_bundle_sample_slot(observed_path, observed)
     }

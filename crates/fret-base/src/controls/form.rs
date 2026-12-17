@@ -2418,6 +2418,10 @@ impl BaseRuntime {
                     let Some(control) = self.controls.get(binding.id) else {
                         continue;
                     };
+                    let value = match &control.behavior {
+                        Behavior::Rating(rating) => UiValue::F64(rating.value(&value)),
+                        _ => value,
+                    };
                     if control.generation != binding.generation
                         || control.root != binding.root
                         || !control.can_write(store)

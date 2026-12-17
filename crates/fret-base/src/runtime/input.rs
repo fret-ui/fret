@@ -538,6 +538,28 @@ impl BaseRuntime {
             self.project(tree, id);
             return Some(key);
         }
+        if let Behavior::Rating(rating) = &control.behavior {
+            let next = match &input.event {
+                ControlEvent::Activate => Some(rating.activate(control, None)),
+                ControlEvent::Commit(value) => Some(crate::controls::props::scalar(value)?),
+                _ => None,
+            };
+            if let Some(value) = next {
+                return self.commit_rating(
+                    tree,
+                    store,
+                    id,
+                    EditOrigin {
+                        surface,
+                        target: control.root,
+                        seat: input.seat,
+                        source: input.source,
+                    },
+                    value,
+                    reason,
+                );
+            }
+        }
         if matches!(input.event, ControlEvent::Activate)
             && tree.can_interact_for_seat(surface, input.seat, target, Interaction::Activate)
             && !control
@@ -667,7 +689,15 @@ impl BaseRuntime {
                 let proposal = EditProposal::absolute(value, EditPhase::Commit, reason);
                 return self.commit_atomic_edit(tree, store, id, origin, proposal);
             }
-            ControlEvent::Preview(value) => Some(value),
+            ControlEvent::Preview(value) => {
+                Some(if let Behavior::Rating(rating) = &control.behavior {
+                    UiValue::F64(
+                        rating.user_value(control, crate::controls::props::scalar(&value)?),
+                    )
+                } else {
+                    value
+                })
+            }
             ControlEvent::Begin => None,
             ControlEvent::Cancel => return None,
         };
@@ -1109,6 +1139,12 @@ impl BaseRuntime {
             self.tabs.cleanup_surface(tree, &mut self.controls, surface);
             self.cleanup_menu_surface(tree, surface);
         }
+        let pen_pointer = match event {
+            InputEvent::Pen(pen) => Some(pen.pointer_event()),
+            _ => None,
+        };
+        let rating_event = pen_pointer.as_ref().unwrap_or(event);
+        self.route_rating_hover(tree, store, context, rating_event);
         if event.scroll_delta().is_some()
             && let Some(target) = tree.take_number_wheel_sample(surface)
         {
@@ -1301,12 +1337,14 @@ impl BaseRuntime {
         input.confirmed_field_edit |= text_edit;
         let enter = self.collection_enter(&input);
         let allow_form = enter.is_none_or(|enter| enter.allows_form());
-        let mut routed = text_edit
+        let rating_key = self.route_rating(&mut input, rating_event);
+        let mut routed = rating_key
+            | text_edit
             | self.route_number_step_hold(&mut input)
             | self.route_tabs_input(&mut input)
             | self.route_number_key(&mut input)
             | self.route_choices(&mut input);
-        let form_submit = self.route_form(&mut input, action_start, allow_form);
+        let form_submit = !rating_key && self.route_form(&mut input, action_start, allow_form);
         routed |= form_submit
             | self.route_range(&mut input)
             | (!form_submit
@@ -1399,6 +1437,166 @@ impl BaseRuntime {
         if let Some(lock) = tree.take_pointer_lock_request() {
             response.pointer_lock = Some(lock);
         }
+    }
+
+    pub(super) fn clear_rating_hover(&mut self, id: ControlId) -> bool {
+        let Behavior::Rating(rating) = &mut self.controls[id].behavior else {
+            return false;
+        };
+        rating.hover.clear();
+        self.hovered_ratings.retain(|active| *active != id);
+        rating.preview.take().is_some()
+    }
+
+    fn route_rating_hover(
+        &mut self,
+        tree: &mut UiTree,
+        store: &DataStore,
+        context: InputContext<'_>,
+        event: &InputEvent,
+    ) {
+        if let InputEvent::PointerMove { id: pointer, .. } = *event
+            && let Some(hit) =
+                tree.pointer_hit_in_for_device(context.surface, context.device, pointer)
+            && let Some((id, _)) = self.target(tree, hit)
+            && let control = &mut self.controls[id]
+            && control.can_write(store)
+            && let Behavior::Rating(rating) = &mut control.behavior
+        {
+            let contact = (context.device, pointer);
+            // Keep the most recently sampled contact last, including moves within one star.
+            rating.hover.remove(contact);
+            rating.hover.insert(tree, context.surface, contact, ());
+            if !self.hovered_ratings.contains(&id) {
+                self.hovered_ratings.push(id);
+            }
+        }
+        self.reconcile_rating_hover(tree);
+    }
+
+    pub(super) fn reconcile_rating_hover(&mut self, tree: &mut UiTree) {
+        for index in (0..self.hovered_ratings.len()).rev() {
+            let id = self.hovered_ratings[index];
+            let control = &mut self.controls[id];
+            let writable = control.writable();
+            let Behavior::Rating(rating) = &mut control.behavior else {
+                continue;
+            };
+            let mut preview = None;
+            rating.hover.retain_live(tree, |entry, point| {
+                let (device, pointer) = entry.contact;
+                if !writable
+                    || !tree.pointer_hovers_for_device(device, pointer, control.root)
+                    || !tree.can_interact_for_seat(
+                        entry.surface.node,
+                        entry.seat.seat,
+                        control.root,
+                        Interaction::Edit,
+                    )
+                {
+                    return false;
+                }
+                let Some(hit) = rating.domain.hit(tree, control.root, &control.parts, point) else {
+                    return false;
+                };
+                preview = Some(hit);
+                true
+            });
+            if rating.hover.is_empty() {
+                self.hovered_ratings.swap_remove(index);
+            }
+            if rating.preview != preview {
+                rating.preview = preview;
+                self.project(tree, id);
+            }
+        }
+    }
+
+    fn commit_rating(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        id: ControlId,
+        origin: EditOrigin,
+        next: f64,
+        reason: ChangeReason,
+    ) -> Option<EditKey> {
+        if self.clear_rating_hover(id) {
+            self.project(tree, id);
+        }
+        let control = &self.controls[id];
+        let Behavior::Rating(rating) = &control.behavior else {
+            return None;
+        };
+        let value = UiValue::F64(rating.user_value(control, next));
+        control.admit_discrete(store, &value, |value| rating.value(value))?;
+        self.commit_atomic_edit(
+            tree,
+            store,
+            id,
+            origin,
+            EditProposal::absolute(value, EditPhase::Commit, reason),
+        )
+    }
+
+    fn route_rating(&mut self, input: &mut RoutedInput<'_>, event: &InputEvent) -> bool {
+        let tree = &*input.tree;
+        let Some((id, _)) = tree
+            .input_control_key()
+            .or(tree.input_activation())
+            .and_then(|node| self.target(tree, node))
+        else {
+            return false;
+        };
+        let control = &self.controls[id];
+        let Behavior::Rating(rating) = &control.behavior else {
+            return false;
+        };
+        if input.composing || !control.can_write(input.store) {
+            return false;
+        }
+        let (value, reason) = match event {
+            InputEvent::PointerUp {
+                point,
+                button: PointerButton::Primary,
+                ..
+            } if tree.input_activation().is_some() => {
+                let Some(hit) = rating
+                    .domain
+                    .hit(tree, control.root, control.parts(), *point)
+                else {
+                    return true;
+                };
+                (
+                    rating.activate(control, Some(hit)),
+                    ChangeReason::TriggerToggle,
+                )
+            }
+            InputEvent::KeyDown {
+                stroke,
+                repeat: true,
+            } if matches!(
+                stroke.key,
+                KeyCode::Space | KeyCode::Enter | KeyCode::NumpadEnter
+            ) =>
+            {
+                return true;
+            }
+            _ => {
+                let Some(value) = input.key().and_then(|key| rating.key(tree, control, key)) else {
+                    return false;
+                };
+                (value, ChangeReason::StepKey)
+            }
+        };
+        let origin = EditOrigin {
+            surface: input.surface,
+            target: control.root,
+            seat: input.seat,
+            source: input.source(),
+        };
+        self.commit_rating(input.tree, input.store, id, origin, value, reason);
+        true
     }
 
     fn route_leaf(&mut self, input: &mut RoutedInput<'_>) -> bool {
@@ -1810,6 +2008,29 @@ impl BaseRuntime {
             | SemanticsActions::DECREMENT => {
                 let (id, _) = self.target(tree, target)?;
                 let control = &self.controls[id];
+                if let Behavior::Rating(rating) = &control.behavior {
+                    let operand = if request.action == SemanticsActions::SET_VALUE {
+                        request.numeric
+                    } else {
+                        None
+                    };
+                    let value = rating
+                        .numeric(control)
+                        .action_value(request.action, operand)?;
+                    return self.commit_rating(
+                        tree,
+                        store,
+                        id,
+                        EditOrigin {
+                            surface,
+                            target,
+                            seat,
+                            source: ChangeSource::Programmatic,
+                        },
+                        value,
+                        ChangeReason::Programmatic,
+                    );
+                }
                 match &control.behavior {
                     Behavior::DragNumber(number) if self.number_input(target).is_some() => {
                         let proposal = number.semantic_proposal(&control.accepted, request)?;

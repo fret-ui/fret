@@ -457,3 +457,60 @@ export component Main() {
     );
     assert_eq!(scene.state("added").accepted_value().as_bool(), Some(false));
 }
+
+#[test]
+fn rating_reset_submits_the_initial_score_on_the_current_grid() {
+    let source = r#"@fret(1)
+extern score: Number
+extern half: Bool
+extern limit: Number
+export component Main() {
+    form(key: "form") {
+        field {
+            row as part input {
+                rating(key: "score", value <=> score, count: limit, allow_half: half) {
+                    row as part item
+                }
+            }
+        }
+    }
+}"#;
+    for (initial, expected) in [(2.5, 3.), (4.5, 3.), (0., 0.)] {
+        let mut scene = Scene::new(
+            source,
+            &[
+                ("score", initial.into()),
+                ("half", true.into()),
+                ("limit", 5.0.into()),
+            ],
+        );
+        let score = scene.store.path("score");
+        let half = scene.store.path("half");
+        let limit = scene.store.path("limit");
+        assert!(scene.store.set(score, 1.0.into()));
+        assert!(scene.store.set(half, false.into()));
+        assert!(scene.store.set(limit, 3.0.into()));
+        scene.flush();
+        let form = scene.control("form");
+        assert!(
+            scene
+                .base
+                .reset_form_to_initial(&mut scene.tree, &mut scene.store, form)
+        );
+        let commits: Vec<_> = scene
+            .actions()
+            .into_iter()
+            .filter_map(|action| match action {
+                UiAction::SetPath {
+                    path,
+                    phase: EditPhase::Commit,
+                    mode: EditMode::Absolute(value),
+                    source_kind: ChangeSource::Programmatic,
+                    ..
+                } => Some((path, value)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(commits, [(score, UiValue::F64(expected))]);
+    }
+}

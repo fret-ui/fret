@@ -55,7 +55,7 @@ export component Story() {
         }
         hud::InventoryTransfer(slots: inventory, label: "Field Pack") {
             on pickup(key) => set status = f"Picked up slot {key}"
-            on cancel(key) => set status = "Transfer cancelled"
+            on cancel(_) => set status = "Transfer cancelled"
             on transfer(move) => {
                 if move.from != move.to {
                     set inventory = [

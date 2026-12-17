@@ -1,4 +1,4 @@
-// fret-story {"schema": 1, "title": "App input and choice controls", "symbols": ["Input", "InputGroup", "Autocomplete", "CheckboxGroup", "RangeSlider", "Stepper", "Toggle", "ToggleGroup", "ButtonGroup", "Button"], "viewport": [720, 760]}
+// fret-story {"schema": 1, "title": "App input and choice controls", "symbols": ["Input", "InputGroup", "Autocomplete", "CheckboxGroup", "RangeSlider", "Rating", "Stepper", "Toggle", "ToggleGroup", "ButtonGroup", "Button"], "viewport": [720, 760]}
 @fret(1)
 @story("app.controls")
 
@@ -19,6 +19,7 @@ export component Story() {
     state checked: List<RowKey> = [1u64]
     state selected: List<RowKey> = [1u64]
     state enabled: Bool = false
+    state score: Number = 3.5
     state range: List<Number> = [25.0, 75.0]
     col(
         w: 100%,
@@ -36,6 +37,7 @@ export component Story() {
         app::Autocomplete(items: choices, value <=> workspace, label: "Workspace")
         app::CheckboxGroup(items: choices, selected <=> checked)
         app::RangeSlider(value <=> range)
+        app::Rating(value <=> score, allow_half: true, allow_clear: true)
         app::Stepper(
             steps: [{ id: 1u64, label: "Atlas" }, { id: 2u64, label: "Orion" }],
             current: current_step,

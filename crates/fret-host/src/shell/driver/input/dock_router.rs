@@ -1314,7 +1314,17 @@ impl<A: HostApp> Driver<A> {
         }
     }
 
-    fn sync_splitter_focus(&mut self) {
+    pub(in crate::session::driver) fn validate_presented_splitter(&mut self) {
+        if let Some(dock) = self.session.dock.as_mut()
+            && let Some(frame) = &dock.presented
+            && dock.input.validate_splitter(&mut dock.dock, &frame.surface)
+        {
+            self.sync_splitter_focus();
+            self.request_dock_redraw();
+        }
+    }
+
+    pub(in crate::session::driver) fn sync_splitter_focus(&mut self) {
         let Some(dock) = self.session.dock.as_mut() else {
             return;
         };
@@ -1351,15 +1361,7 @@ impl<A: HostApp> Driver<A> {
         event_loop: &dyn ActiveEventLoop,
         event: &InputEvent,
     ) -> bool {
-        let Some(dock) = self.session.dock.as_mut() else {
-            return false;
-        };
-        if let Some(frame) = &dock.presented
-            && dock.input.validate_splitter(&mut dock.dock, &frame.surface)
-        {
-            self.sync_splitter_focus();
-            self.request_dock_redraw();
-        }
+        self.validate_presented_splitter();
         let identity =
             |stroke: &fret_core::KeyStroke| stroke.physical_key.ok_or_else(|| stroke.key.clone());
         let Some(dock) = self.session.dock.as_mut() else {

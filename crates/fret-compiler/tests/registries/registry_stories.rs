@@ -87,6 +87,7 @@ const STORIES: [Story; 24] = [
             "Autocomplete",
             "CheckboxGroup",
             "RangeSlider",
+            "Rating",
             "Stepper",
             "Toggle",
             "ToggleGroup",

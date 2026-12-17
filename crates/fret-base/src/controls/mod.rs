@@ -5,6 +5,7 @@ pub(crate) use crate::runtime::typewriter;
 pub(crate) mod controlled;
 pub(crate) mod pointer_lease;
 pub(crate) mod props;
+pub(crate) mod rating;
 pub(crate) mod tabs;
 pub(crate) mod toggle;
 
@@ -35,6 +36,7 @@ pub(crate) enum Behavior {
     DragNumber(Box<drag_number::DragNumber>),
     Choices(Box<Choices>),
     Form(Box<FormBehavior>),
+    Rating(Box<rating::Rating>),
     Range(Box<Range>),
     Collection(Box<Collection>),
     Disclosure(Box<Disclosure>),
@@ -62,6 +64,7 @@ impl Behavior {
             | ControlKind::RadioGroup
             | ControlKind::ToggleGroup
             | ControlKind::Toolbar => Self::Choices(Box::new(Choices::new(kind))),
+            ControlKind::Rating => Self::Rating(Box::default()),
             ControlKind::Field
             | ControlKind::Fieldset
             | ControlKind::Form
@@ -114,6 +117,7 @@ impl Behavior {
             Self::DragNumber(number) => number.configure(prop),
             Self::Choices(choices) => choices.configure(prop),
             Self::Form(form) => form.configure(prop),
+            Self::Rating(rating) => rating.configure(prop),
             Self::Range(range) => range.configure(prop),
             Self::Collection(collection) => collection.configure(prop),
             Self::Disclosure(disclosure) => disclosure.configure(prop),
@@ -139,6 +143,7 @@ impl Behavior {
             Self::DragNumber(number) => number.value(0.0),
             Self::Choices(choices) => choices.default_value(),
             Self::Form(form) => form.default_value(),
+            Self::Rating(_) => UiValue::F64(0.),
             Self::Range(range) => range.default_value(),
             Self::Collection(collection) => collection.default_value(),
             Self::Disclosure(disclosure) => disclosure.default_value(),
@@ -171,6 +176,7 @@ impl Behavior {
             Self::DragNumber(number) => number.accepts(value),
             Self::Choices(choices) => choices.accepts(value),
             Self::Form(form) => form.accepts(value),
+            Self::Rating(_) => props::scalar(value).is_some(),
             Self::Range(range) => range.accepts(value),
             Self::Collection(collection) => collection.accepts(value),
             Self::Disclosure(disclosure) => disclosure.accepts(value),
@@ -188,6 +194,7 @@ impl Behavior {
             Self::DragNumber(number) => number.project(projector, tree, control),
             Self::Choices(choices) => choices.project(projector, tree, control),
             Self::Form(form) => form.project(projector, tree, control),
+            Self::Rating(rating) => rating.project(projector, tree, control),
             Self::Range(range) => range.project(projector, tree, control),
             Self::Collection(collection) => collection.project(projector, tree, control),
             Self::Disclosure(disclosure) => disclosure.project(projector, tree, control),

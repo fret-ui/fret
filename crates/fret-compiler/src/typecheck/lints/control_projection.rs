@@ -25,6 +25,8 @@ pub(super) fn states(controller: Controller, part: Option<&str>) -> &'static [&'
         (DragNumber, None | Some("input" | "handle" | "decrease" | "increase")) => {
             &["dragging", "indeterminate", "invalid"]
         }
+        (Rating, None) => &["active", "invalid"],
+        (Rating, Some("item")) => &["checked", "indeterminate", "selected", "active"],
         (Slider, None | Some("track" | "thumb" | "fill"))
         | (SplitPane, None | Some("handle"))
         | (ScrollBar, None | Some("track" | "thumb" | "viewport"))

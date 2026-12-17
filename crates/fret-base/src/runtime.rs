@@ -562,6 +562,7 @@ pub struct BaseRuntime {
     captured_presses: SmallVec<[input_capture::CapturedPress; 4]>,
     range_drags: FxHashMap<PointerContact, ControlId>,
     ranges: Vec<ControlId>,
+    hovered_ratings: SmallVec<[ControlId; 2]>,
     tree_views: FxHashSet<ControlId>,
     authored_read_only: FxHashSet<NodeId>,
     delta: BaseDelta,
@@ -741,23 +742,10 @@ impl BaseRuntime {
             return Ok(());
         }
         self.check_bundle_owner(tree, store, mount)?;
-        if let Some(pending) = self.pending_value_outputs.get(&mount.root_instance()) {
-            for &id in pending {
-                let Some(control) = self.controls.get(id) else {
-                    continue;
-                };
-                if let Some(port) = control.spec.value_port() {
-                    mount.publish_controller_output(
-                        store,
-                        control.root,
-                        port.name,
-                        control.accepted_value(),
-                    );
-                }
-            }
-        }
         let instance = mount.root_instance();
         store.sync_fallback();
+        self.stage_value_outputs(tree, store, mount, instance, &[]);
+        let now = self.timed.now(tree);
         let force_branch_scan = self.bundle_tabs_pending(store, mount);
         let presence = mount.flush_with_controllers(
             tree,
@@ -772,6 +760,7 @@ impl BaseRuntime {
                     candidate.bundle_parts(),
                     edits,
                 );
+                self.stage_candidate_value(now, store, instance, &candidate, edits);
             },
         )?;
         self.finish_bundle_flush(tree, store, mount, &presence, &[]);
@@ -1871,8 +1860,9 @@ impl BaseRuntime {
         let reset = mode == LifecycleRetire::SessionReset;
         let root = self.controls[id].root;
         let spec = self.controls[id].spec;
+        self.clear_rating_hover(id);
         let rebuild = match &mut self.controls[id].behavior {
-            Behavior::Toggle => false,
+            Behavior::Toggle | Behavior::Rating(_) => false,
             Behavior::Tabs(tabs) => {
                 tabs.fallback_request = None;
                 tabs.indicator.clear(tree);
@@ -2415,6 +2405,7 @@ fn ancestry_prop_change_affects_content(tree: &UiTree, control: &ControlState) -
         | Behavior::DragNumber(_)
         | Behavior::Choices(_)
         | Behavior::Form(_)
+        | Behavior::Rating(_)
         | Behavior::Range(_)
         | Behavior::Collection(_)
         | Behavior::Disclosure(_)
@@ -2562,6 +2553,72 @@ mod audit_tests {
         assert_eq!(tree.presentation_layer(new).unwrap().parent_layer, None);
         assert!(floating.close(&mut tree, parent));
         assert_eq!(floating.opening(&tree, child), Some(new));
+    }
+
+    #[test]
+    fn binary_rating_outputs_use_current_inputs_without_idle_range_work() {
+        let bundle = FretBundle::compile_single_module(
+            r#"@fret(1)
+extern score: Number
+extern half: Bool
+export component Main() {
+    col {
+        rating &rating(value <=> score, count: 20, allow_half: half) {
+            for i in [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20] key i {
+                row(size: 10px) as part item
+            }
+        }
+        text &sample(f"{&rating.value}")
+    }
+}"#,
+        )
+        .unwrap();
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let score = store.path("score");
+        let half = store.path("half");
+        assert!(store.set(score, 3.6.into()));
+        assert!(store.set(half, true.into()));
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default()
+                    .with_extern_paths(&[score, half])
+                    .with_tags(CONTROL_TAGS),
+            )
+            .unwrap();
+        let mut runtime = BaseRuntime::default();
+        runtime
+            .attach_bundle(&mut tree, &mut store, &mount)
+            .unwrap();
+        for (raw, halves, expected) in [(3.6, true, 3.5), (3.6, false, 4.), (1.3, true, 1.5)] {
+            let _ = store.set(score, raw.into());
+            let _ = store.set(half, halves.into());
+            runtime
+                .flush_bundle(&mut tree, &mut store, &mut mount)
+                .unwrap();
+            let result = mount.named_node("sample").unwrap();
+            assert_eq!(
+                tree.text_content(result)
+                    .unwrap()
+                    .as_str()
+                    .parse::<f64>()
+                    .unwrap(),
+                expected
+            );
+        }
+        let id = runtime
+            .control(mount.named_node("rating").unwrap())
+            .unwrap();
+        assert_eq!(runtime.state(id).unwrap().parts().len(), 20);
+        assert!(!runtime.ranges.contains(&id));
+        assert!(runtime.hovered_ratings.is_empty());
+        tree.layout(LayoutPass::new(ViewportMetrics::new([640., 480.])));
+        tree.clear_dirty();
+        runtime.sync_layout(&mut tree);
+        assert!(tree.dirty_nodes().is_empty());
     }
 
     #[test]

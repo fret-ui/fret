@@ -936,6 +936,72 @@ impl DockInputController {
         Ok(())
     }
 
+    /// Enters keyboard resize directly without committing any intervening divider.
+    pub fn focus_splitter(
+        &mut self,
+        dock: &mut Dockspace,
+        surface: &SolvedSurface,
+        seat: SeatId,
+        id: SplitterId,
+    ) -> Result<bool, DockError> {
+        let layout = surface.layout();
+        // A policy change since presentation is reported by begin_splitter_resize.
+        // The host must still own the release of a failed F6 press.
+        if self.primary_press.is_some() || self.middle_press.is_some() {
+            return Ok(false);
+        }
+        let Some(split) = layout
+            .all_splitters()
+            .find(|split| split.id == id && split.operable)
+        else {
+            return Ok(false);
+        };
+        if let Some(resize) = self.keyboard {
+            if resize.seat != seat || resize.surface != layout.surface {
+                return Ok(false);
+            }
+            if resize.id == id && !self.validate_splitter(dock, surface) {
+                return Ok(true);
+            }
+        } else if dock.has_active_gesture() {
+            return Ok(false);
+        }
+        self.splitter_click = None;
+        dock.begin_splitter_resize(
+            layout.surface,
+            split.id,
+            LogicalPoint::new(0., 0.)?,
+            layout.bounds,
+            layout.direction,
+            surface.pane_metrics(),
+        )?;
+        self.geometry = Some(surface.clone());
+        self.keyboard = Some(KeyboardResize {
+            seat,
+            surface: layout.surface,
+            id: split.id,
+            axis: split.axis,
+            origin: match split.axis {
+                Axis::Horizontal => split.draw_bounds.x(),
+                Axis::Vertical => split.draw_bounds.y(),
+            },
+            delta: 0.,
+        });
+        Ok(true)
+    }
+
+    /// Releases only the keyboard session, discarding any uncommitted movement.
+    pub fn blur_splitter(&mut self, dock: &mut Dockspace) -> bool {
+        let Some(resize) = self.keyboard.take() else {
+            return false;
+        };
+        self.geometry = None;
+        if dock.active_resize_target() == Some(dockspace::ActiveResizeTarget::Splitter(resize.id)) {
+            dock.cancel_resize();
+        }
+        true
+    }
+
     /// Retire a vanished or disabled divider before dispatching the next input.
     pub fn validate_splitter(&mut self, dock: &mut Dockspace, surface: &SolvedSurface) -> bool {
         let Some(resize) = self.keyboard else {
@@ -952,12 +1018,7 @@ impl DockInputController {
         {
             return false;
         }
-        self.keyboard = None;
-        self.geometry = None;
-        if owned {
-            dock.cancel_resize();
-        }
-        true
+        self.blur_splitter(dock)
     }
 
     fn resize_key(
@@ -996,31 +1057,12 @@ impl DockInputController {
             let Some(split) = dividers().nth(next) else {
                 return Ok(false);
             };
-            if self.keyboard.take().is_some() {
+            if self.keyboard.is_some_and(|resize| resize.delta != 0.) {
                 dock.commit_resize()?;
+                self.keyboard = None;
+                self.geometry = None;
             }
-            self.splitter_click = None;
-            dock.begin_splitter_resize(
-                layout.surface,
-                split.id,
-                LogicalPoint::new(0., 0.)?,
-                layout.bounds,
-                layout.direction,
-                metrics,
-            )?;
-            self.geometry = Some(surface.clone());
-            self.keyboard = Some(KeyboardResize {
-                seat,
-                surface: layout.surface,
-                id: split.id,
-                axis: split.axis,
-                origin: match split.axis {
-                    Axis::Horizontal => split.draw_bounds.x(),
-                    Axis::Vertical => split.draw_bounds.y(),
-                },
-                delta: 0.,
-            });
-            return Ok(true);
+            return self.focus_splitter(dock, surface, seat, split.id);
         }
         let Some(resize) = &mut self.keyboard else {
             return Ok(false);

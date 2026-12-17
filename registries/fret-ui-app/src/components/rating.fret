@@ -1,0 +1,109 @@
+@fret(1)
+import { AppTokens } from "../themes/light.fret"
+
+const rating_indices: List<Int> = [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+]
+
+skin RatingSkin {
+    radius: $AppTokens.radius.sm
+    font_family: $AppTokens.font.ui
+    font_size: $AppTokens.font.size_3xl
+    line_height: 1.2x
+    cursor: .pointer
+    when .focus_visible && !.disabled { outline: { width: 2dp, color: $AppTokens.border.focus } }
+    when .readonly { cursor: .default }
+    when .disabled { cursor: .auto }
+}
+
+skin RatingItemSkin {
+    color: $AppTokens.status.warning_ink
+    when .selected { color: $AppTokens.accent.selection }
+    when .readonly { color: $AppTokens.text.primary }
+    when .disabled { color: $AppTokens.text.disabled }
+}
+
+export component Rating(
+    inout value: Number = 0.0,
+    count: Number = 5.0,
+    allow_half: Bool = false,
+    allow_clear: Bool = false,
+    read_only: Bool = false,
+    disabled: Bool = false,
+    a11y_label: String = "Rating",
+    item_label: String = "",
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Rating {
+    let extent = max(32dp, 2rem)
+    row(
+        skin: RatingSkin,
+        w: .fit,
+        h: .fit,
+        ...root,
+        value <=>? value,
+        count: count,
+        allow_half: allow_half,
+        allow_clear: allow_clear,
+        read_only: read_only,
+        disabled: disabled,
+        a11y_label: a11y_label,
+        item_label: item_label,
+    ) {
+        for index in rating_indices key index {
+            if index == 1 || index <= count {
+                stack &star(size: extent, hit: .none, a11y: .decorative)
+                    as export part item: Skin<Paint, Typography> {
+                    text(
+                        "☆",
+                        anchor: .center,
+                        color: $AppTokens.text.muted,
+                        selectable: false,
+                        a11y: .decorative,
+                    ) @visual_from(&star, .checked, .disabled) {
+                        when .disabled { color: $AppTokens.text.disabled }
+                        when .checked { visible: false }
+                    }
+                    frame(
+                        anchor: .start,
+                        w: extent,
+                        h: extent,
+                        overflow: .clip,
+                        visible: false,
+                        a11y: .decorative,
+                    ) @visual_from(&star, .checked, .indeterminate) {
+                        when .checked || .indeterminate { visible: true }
+                        when .indeterminate { w: extent / 2 }
+                        text(
+                            "★",
+                            skin: RatingItemSkin,
+                            w: extent,
+                            self_align_y: .center,
+                            text_align: .center,
+                            selectable: false,
+                            a11y: .decorative,
+                        ) @visual_from(&star, .selected, .readonly, .disabled)
+                    }
+                }
+            }
+        }
+    }
+}

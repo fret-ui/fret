@@ -25,6 +25,7 @@ mod forms;
 mod navigation;
 mod overlays;
 mod ranges;
+mod rating;
 
 const SIZE: (f32, f32) = (480.0, 360.0);
 const FRAME: Duration = Duration::from_millis(16);

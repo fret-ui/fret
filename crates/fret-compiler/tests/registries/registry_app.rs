@@ -61,6 +61,7 @@ const MODULES: &[&str] = &[
     "components/popover.fret",
     "components/progress.fret",
     "components/radio_group.fret",
+    "components/rating.fret",
     "components/scroll_area.fret",
     "components/search_input.fret",
     "components/segmented_control.fret",
@@ -130,6 +131,7 @@ export component RegistryApp(contrast: Bool = false) {
     state autocomplete_key: RowKey = 1
     state amount: Number? = 8.0
     state level: Number = 50.0
+    state rating: Number = 3.5
     state range: List<Number> = [20.0, 80.0]
     state page: Int = 1
     state render_quality: String? = "Balanced"
@@ -181,6 +183,7 @@ export component RegistryApp(contrast: Bool = false) {
                     }
                     Slider::<Number>(value <=> level, min: 25.0, max: 100.0)
                     RangeSlider(value <=> range, collision: "push")
+                    Rating(value <=> rating, allow_half: true, allow_clear: true)
                     Select(options: choices, value <=> required_choice, open <=> maybe_open, required: true)
                     Select(items: ["First", "Second"], value <=> selected_text)
                     Select(virtualized: true, adapter: choice_window, value <=> selected)
@@ -310,7 +313,7 @@ fn app_modules() -> Vec<String> {
 #[test]
 fn app_inventory_exports_and_format_are_canonical() {
     let modules = app_modules();
-    assert_eq!(MODULES.len(), 61);
+    assert_eq!(MODULES.len(), 62);
     assert_eq!(
         modules,
         MODULES
@@ -832,7 +835,7 @@ fn official_button_slots_reject_nested_buttons_in_both_press_modes() {
     fs.insert_text(
         "registry_app/src/main.fret",
         r#"@fret(1)
-import { Button, CheckboxGroup, DataTable, Dialog, Menu, Toolbar } from "@fret_ui/app"
+import { Button, CheckboxGroup, DataTable, Dialog, Menu, Rating, Toolbar } from "@fret_ui/app"
 
 component Wrapped() {
     Button(label: "Wrapper") {
@@ -846,6 +849,9 @@ export component RegistryApp(hold_ms: Int?) {
             fill suffix { Button(label: "Inner suffix") }
         }
         Wrapped() { fill entry { Button(label: "Relayed inner") } }
+        button { rating { row as part item } }
+        button { Rating() }
+        Wrapped() { fill entry { Rating() } }
         button { CheckboxGroup(items: [{ id: 1u64, label: "Choice" }]) }
         DataTable()
         Dialog()
@@ -857,7 +863,7 @@ export component RegistryApp(hold_ms: Int?) {
     );
     let result = compile_package(&fs, "registry_app", None, &CompileOptions::default());
     assert!(result.fretb.is_some(), "{:#?}", result.diagnostics);
-    assert_eq!(result.diagnostics.len(), 4, "{:#?}", result.diagnostics);
+    assert_eq!(result.diagnostics.len(), 7, "{:#?}", result.diagnostics);
     assert!(
         result
             .diagnostics

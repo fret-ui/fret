@@ -409,6 +409,31 @@ export component App() { Glyph(fill: #fff) }
 }
 
 #[test]
+fn rating_has_a_numeric_port_and_boolean_options() {
+    let source = r#"
+export component App(inout! score: Number) wraps headless::Rating {
+    event changed(Number)
+    row(value <=> score, count: 5, allow_half: true, allow_clear: false) {
+        on change(next) => emit self::changed(next)
+        frame as part item
+    }
+}
+"#;
+    clean(&package("app", source));
+    for (actual, invalid) in [
+        ("count: 5", "count: 5dp"),
+        ("allow_half: true", "allow_half: 1"),
+        ("allow_clear: false", "allow_clear: 0"),
+    ] {
+        rejects(
+            &package("app", &source.replace(actual, invalid)),
+            "E205",
+            "",
+        );
+    }
+}
+
+#[test]
 fn numeric_controller_bounds_use_the_controller_context() {
     for controller in ["Slider", "DragNumber"] {
         let source = format!(

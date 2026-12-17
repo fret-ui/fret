@@ -1473,6 +1473,12 @@ impl BaseRuntime {
             let _ = tree.cancel_text_editing(input);
         }
         let control = &mut self.controls[id];
+        if matches!(control.behavior, Behavior::Rating(_))
+            && (binding_changed || !policy.writable() || !tree.is_available(root))
+        {
+            self.clear_rating_hover(id);
+        }
+        let control = &mut self.controls[id];
         let privacy_changed = control.secret != secret;
         let value = if unbound_field || secret {
             Some(UiValue::Null)
@@ -1484,6 +1490,26 @@ impl BaseRuntime {
         control
             .value_state
             .rebind(next, binding_changed, secret, policy);
+        // Preserve the raw observation for host echoes. A changed grid also needs to
+        // re-snap an edited local slot even when its old default matches the result.
+        if let Behavior::Rating(rating) = &control.behavior
+            && rating.domain_changed
+            && !binding_changed
+            && !privacy_changed
+            && value.as_ref().is_none_or(|raw| *raw == control.observed)
+            && revision == control.observed_revision
+        {
+            let current = value.unwrap_or_else(|| control.accepted_value().clone());
+            let revision = control.revision;
+            self.publish_value_with_reason(
+                id,
+                current,
+                revision,
+                ChangeSource::Programmatic,
+                ChangeReason::Programmatic,
+            );
+            return;
+        }
         let Some(value) = value else {
             self.normalize_edited_pin_input(id);
             return;
@@ -2351,8 +2377,18 @@ impl BaseRuntime {
     }
 
     fn reject(&mut self, tree: &mut UiTree, key: EditKey, issue: WriteIssue) {
-        if let Some(mut port) = self.controlled_port(key.control) {
+        if let Some(mut port) = self.controlled_port(key.control)
+            && port.control.edit_key() == Some(key)
+        {
             port.reject(key, issue);
+            // A discrete rating has no editor in which to correct a rejected draft.
+            if matches!(self.controls[key.control].behavior, Behavior::Rating(_)) {
+                self.clear_rating_hover(key.control);
+                let state = &mut self.controls[key.control].value_state;
+                state.value.cancel_draft();
+                state.draft = None;
+                self.active_edits.remove(&key.control);
+            }
             self.finish_menu_write(tree, key, false);
         }
     }
@@ -2478,6 +2514,11 @@ impl BaseRuntime {
         source: ChangeSource,
         reason: ChangeReason,
     ) -> bool {
+        let value = if let Behavior::Rating(rating) = &self.controls[id].behavior {
+            UiValue::F64(rating.value(&value))
+        } else {
+            value
+        };
         let previous =
             self.controls[id]
                 .value_state

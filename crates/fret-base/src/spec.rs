@@ -84,6 +84,8 @@ pub enum ControlKind {
     DragNumber,
     /// Changes numeric values by moving one or more thumbs along a track.
     Slider,
+    /// Selects a whole or half step on a bounded rating scale.
+    Rating,
     /// Adjusts the division between panes using an interactive separator.
     SplitPane,
     /// Edits a scroll position using a track and thumb.
