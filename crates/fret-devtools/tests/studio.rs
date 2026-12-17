@@ -378,11 +378,26 @@ entry = "src/main.fret"
             .is_err()
     );
 
-    let skin = DevToolsSkin::new(module, "StudioSkinPanel", POOL_ROW, 24.0, 16);
+    let qualified = DevToolsSkin::new(module.clone(), "StudioSkinPanel", POOL_ROW, 24.0, 16);
     let mut devtools = DevTools::default();
+    devtools
+        .open(&mut tree, &mut store, surface, panel_parent, &qualified)
+        .unwrap();
+    assert!(devtools.matches_skin(&qualified));
+    devtools.close(&mut tree, &mut store, &mut []).unwrap();
+
+    let skin = DevToolsSkin::new(
+        module,
+        "StudioSkinPanel",
+        "DevToolsElementPoolRow",
+        24.0,
+        16,
+    );
     devtools
         .open(&mut tree, &mut store, surface, panel_parent, &skin)
         .expect("Studio DevTools opens with export(package) DevToolsElementPoolRow");
+    assert!(devtools.matches_skin(&skin));
+    assert!(!devtools.matches_skin(&qualified));
 
     let mut text = TextLayoutCache::default();
     let font = fs::read(workspace.join("registries/fret-ui-app/fonts/InterVariable.ttf")).unwrap();
@@ -420,6 +435,32 @@ entry = "src/main.fret"
             Length::Px((expected_depth * 8) as f32),
             "depth indent for {expected_label}"
         );
+    }
+
+    for (label, expanded) in [("Collapse box #hero", false), ("Expand box #hero", true)] {
+        let toggle = devtools.element_row_node(group, "branch_toggle").unwrap();
+        let semantics = tree.semantic_node(toggle).unwrap();
+        assert_eq!(semantics.label.as_deref(), Some(label));
+        assert!(tree.trigger(toggle, &EventKind::Click, ChangeSource::Mouse));
+        let emitted = store.drain_actions(&mut tree);
+        let [UiAction::Trigger { action, source, .. }] = emitted.as_slice() else {
+            panic!("expected a single branch toggle, got {emitted:?}");
+        };
+        assert_eq!(*source, toggle);
+        assert_eq!(
+            store.action_interner().resolve(*action),
+            Some(actions::TOGGLE_BRANCH)
+        );
+        assert_eq!(
+            devtools
+                .handle_action(&mut tree, &mut store, &mut [], &emitted[0])
+                .unwrap(),
+            DevToolsAction::Handled
+        );
+        sync_and_layout(&mut devtools, &mut tree, &mut store, &mut text);
+        assert_eq!(devtools.elements().len(), if expanded { 4 } else { 3 });
+        assert_eq!(devtools.element_row_root(leaf).is_some(), expanded);
+        assert!(devtools.element_row_root(sibling).is_some());
     }
 
     // Select a leaf row and verify selection styling updates on sync.

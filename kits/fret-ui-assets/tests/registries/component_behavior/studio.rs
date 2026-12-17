@@ -499,6 +499,114 @@ extern expanded: Bool = "host.expanded"
 }
 
 #[test]
+fn disabled_inspector_section_dims_its_trigger_and_blocks_toggles() {
+    let mut ui = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+action toggled(Bool)"#,
+        r#"
+InspectorSection(label: "Locked", disabled: true) {
+    on toggle(next) => emit toggled(next)
+    fill { text("Locked body") }
+}
+"#,
+        DataStore::new(),
+    );
+    ui.pump_until_settled().unwrap();
+    let trigger = part(&ui, "trigger");
+    let flags = SemanticsFlags::DISABLED | SemanticsFlags::EXPANDED;
+    assert!(
+        ui.tree
+            .semantic_node(trigger)
+            .unwrap()
+            .flags
+            .contains(flags)
+    );
+    assert!(
+        ui.tree
+            .pseudo_state(trigger)
+            .contains(PseudoState::DISABLED)
+    );
+    let ink = registry_palette("studio", "dark")("$text.disabled");
+    let &[icons, label] = ui.tree.children(trigger) else {
+        panic!("expected a disclosure icon stack and label");
+    };
+    assert_eq!(ui.tree.style(label).unwrap().text_color, ink);
+    for &icon in ui.tree.children(icons) {
+        assert_eq!(ui.tree.style(icon).unwrap().text_color, ink);
+    }
+    ui.click(&Finder::Id(trigger), false).unwrap();
+    ui.pump_until_settled().unwrap();
+    assert!(ui.take_output().actions.is_empty());
+    assert!(
+        ui.tree
+            .semantic_node(trigger)
+            .unwrap()
+            .flags
+            .contains(flags)
+    );
+}
+
+#[test]
+fn workbench_section_proposes_read_only_expansion_and_keeps_editors_writable() {
+    let mut store = DataStore::new();
+    let expanded = store.path("host.expanded");
+    assert!(store.set(expanded, true.into()));
+    let mut ui = mount(
+        "studio",
+        "dark",
+        r#"import "@fret_ui/studio"
+extern readonly expanded: Bool = "host.expanded"
+action toggled(Bool)
+action edited(RowKey)"#,
+        r#"
+WorkbenchInspector(model: { groups: [{
+    id: 1u64, label: "Display", expanded: expanded,
+    fields: [{ id: 2u64, label: "Visible", value: .Boolean(true) }],
+}] }) {
+    on toggle_section(_, next) => emit toggled(next)
+    on edit(request) => emit edited(request.field)
+}
+"#,
+        store,
+    );
+    ui.pump_until_settled().unwrap();
+    let trigger = Finder::Label("Display").and(Finder::Role(SemanticsRole::Button));
+    let editor = only(
+        &ui,
+        Finder::Label("Visible").and(Finder::Role(SemanticsRole::CheckBox)),
+    );
+    for next in [false, true] {
+        ui.click(&trigger, true).unwrap();
+        ui.pump_until_settled().unwrap();
+        let actions = ui.take_output().actions;
+        assert!(
+            matches!(actions.as_slice(),
+                [UiAction::Trigger { action, payload: Some(UiValue::Bool(value)), .. }]
+                    if *value == next && ui.store.action_interner().resolve(*action) == Some("toggled")
+            ),
+            "{actions:?}"
+        );
+        assert_eq!(ui.tree.is_available(editor), !next);
+        assert!(ui.store.set(expanded, next.into()));
+        ui.pump_until_settled().unwrap();
+        assert_eq!(ui.tree.is_available(editor), next);
+    }
+    ui.click(&Finder::Id(editor), true).unwrap();
+    ui.pump_until_settled().unwrap();
+    assert!(
+        ui.take_output()
+            .actions
+            .iter()
+            .any(|action| matches!(action,
+                UiAction::Trigger { action, payload: Some(UiValue::U64(2)), .. }
+                    if ui.store.action_interner().resolve(*action) == Some("edited")
+            ))
+    );
+}
+
+#[test]
 fn studio_scrub_and_vec3_keep_invalid_borders_inside_keyboard_focus_rings() {
     for (body, input_label, ring_part) in [
         (

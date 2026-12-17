@@ -11,6 +11,8 @@ import { ToggleButton } from "./toggle_button.fret"
 
 import { IconButton, StudioSelectionSkin } from "./icon_button.fret"
 
+import { InspectorSection } from "./inspector_section.fret"
+
 import {
     ColorChannel,
     ColorPickerView,
@@ -147,89 +149,6 @@ export struct InspectorEditRequest {
 export struct InspectorColorEdit {
     path: String
     value: Color
-}
-
-skin InspectorSectionHeaderSkin {
-    h: clamp($StudioDensityTokens.density.section, .fit, 60dp)
-    gap: $StudioTokens.space.sm
-    bg: $StudioTokens.surface.section
-    color: $StudioTokens.text.primary
-    border: { width: 1px, color: $StudioTokens.surface.section }
-    @transition(prop: .bg, duration: 90ms, curve: .ease_out)
-    when .hover && !.disabled { bg: $StudioTokens.surface.hover }
-    when .pressed && !.disabled {
-        bg: $StudioTokens.surface.pressed
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
-    }
-    when .focus_visible { outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus } }
-}
-
-component InspectorSectionTrigger(label: String, expanded: Bool, disabled: Bool) wraps headless::Button {
-    event toggle()
-
-    row &trigger(
-        w: 1fr,
-        align_y: .center,
-        pad_start: $StudioTokens.space.sm,
-        skin: InspectorSectionHeaderSkin,
-        aria_expanded: expanded,
-        disabled: disabled,
-        a11y_label: label,
-    ) as export part trigger: Skin<Layout, Paint> {
-        on press => emit self::toggle()
-        icon(
-            expanded ? $Icons.chevron_down : $Icons.chevron_right,
-            size: 14dp,
-            mirror_rtl: !expanded,
-            a11y: .decorative,
-        )
-        text(
-            label,
-            w: 1fr,
-            truncate: true,
-            font_weight: 600,
-            color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
-            selectable: false,
-        )
-    }
-}
-
-// Plain group container avoids headless::Collapsible propagating READ_ONLY onto child editors
-// when `expanded` is driven by a read-only `InspectorGroup.expanded` projection.
-component SyncedInspectorSection(label: String, expanded: Bool, disabled: Bool) {
-    event toggle(expanded: Bool)
-
-    col &section(
-        w: 1fr,
-        bg: $StudioTokens.surface.panel,
-        color: $StudioTokens.text.primary,
-        text_style: $StudioTokens.font.body,
-        a11y_role: .group,
-    ) as export part section: Skin<Paint> {
-        row(
-            w: 1fr,
-            align_y: .center,
-            pad_end: $StudioTokens.space.sm,
-            bg: $StudioTokens.surface.section,
-        ) {
-            when !expanded {
-                border_bottom_width: 1px
-                border_color: $StudioTokens.border.default
-            }
-            InspectorSectionTrigger(label: label, expanded: expanded, disabled: disabled)
-                as export part trigger = trigger: Skin<Layout, Paint> {
-                on toggle => emit self::toggle(!expanded)
-            }
-        }
-        col(
-            w: 1fr,
-            gap: $StudioTokens.space.xs,
-            display: expanded ? .auto : .none,
-            a11y_role: .group,
-        ) as export part content: Skin<Layout, Paint> {
-            slot
-        }
-    }
 }
 
 component InspectorCheckbox(label: String, value: Bool?, disabled: Bool, reason: String) wraps headless::Checkbox {
@@ -806,7 +725,7 @@ export component WorkbenchInspector(
                     )
                 }
                 for group in model.groups key group.id {
-                    SyncedInspectorSection(
+                    InspectorSection(
                         label: group.label,
                         expanded: group.expanded,
                         disabled: disabled,

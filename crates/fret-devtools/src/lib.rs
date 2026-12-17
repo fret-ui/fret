@@ -1378,8 +1378,7 @@ fn mount_skin(
     skin: &DevToolsSkin,
 ) -> Result<(Panel, ElementRows), DevToolsError> {
     let mut panel = Panel::mount(tree, store, parent, skin)?;
-    let viewport = panel.parts.element_viewport(tree)?;
-    match ElementRows::mount(tree, store, viewport, panel.parts.element_rows, skin) {
+    match ElementRows::mount(tree, store, &panel, skin) {
         Ok(rows) => Ok((panel, rows)),
         Err(error) => {
             panel.unmount(tree, store);

@@ -25,19 +25,24 @@ export component InspectorSection(
     default_expanded: Bool = true,
     inout expanded: Bool,
     reveal_duration: Duration = 0ms,
+    disabled: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Collapsible {
+    event toggle(expanded: Bool)
+
     col &section(
         w: 1fr,
         bg: $StudioTokens.surface.panel,
         color: $StudioTokens.text.primary,
         text_style: $StudioTokens.font.body,
         ...root,
+        disabled: disabled,
         open <=>? expanded,
         default_open: default_expanded,
         atomic_change: is_provided(expanded),
         reveal_duration: $env.prefers_reduced_motion ? 0ms : reveal_duration,
     ) as export part section: Skin<Paint> {
+        on change(next) => emit self::toggle(next)
         row(
             w: 1fr,
             align_y: .center,
@@ -57,12 +62,14 @@ export component InspectorSection(
             ) as export part trigger: Skin<Layout, Paint> {
                 stack(w: 14dp, h: 14dp, hit: .none, a11y: .decorative) {
                     icon($Icons.chevron_right, size: 14dp, mirror_rtl: true, a11y: .decorative)
-                        @visual_from(&trigger, .open) {
+                        @visual_from(&trigger, .open, .disabled) {
                         when .open { opacity: 0.0 }
+                        when .disabled { color: $StudioTokens.text.disabled }
                     }
                     icon($Icons.chevron_down, size: 14dp, opacity: 0.0, a11y: .decorative)
-                        @visual_from(&trigger, .open) {
+                        @visual_from(&trigger, .open, .disabled) {
                         when .open { opacity: 1.0 }
+                        when .disabled { color: $StudioTokens.text.disabled }
                     }
                 }
                 text(
@@ -72,7 +79,9 @@ export component InspectorSection(
                     font_weight: 600,
                     color: $StudioTokens.text.primary,
                     selectable: false,
-                )
+                ) @visual_from(&trigger, .disabled) {
+                    when .disabled { color: $StudioTokens.text.disabled }
+                }
             }
             slot tools
         }
