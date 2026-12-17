@@ -95,12 +95,31 @@ pub struct AriaProjection {
 /// Projects retained semantics for one browser surface and manages DOM focus reconciliation.
 #[derive(Debug, Default)]
 pub struct AriaProjector {
+    seat: SeatId,
     active: bool,
     is_reconciling_focus: Rc<Cell<bool>>,
     virtual_windows: VirtualWindows,
 }
 
 impl AriaProjector {
+    /// Creates an inactive projector for one input seat.
+    pub fn with_seat(seat: SeatId) -> Self {
+        Self {
+            seat,
+            ..Self::default()
+        }
+    }
+
+    /// The seat whose focus is mirrored into this shadow root.
+    pub fn seat(&self) -> SeatId {
+        self.seat
+    }
+
+    /// Changes the seat used by subsequent projections and assistive actions.
+    pub fn set_seat(&mut self, seat: SeatId) {
+        self.seat = seat;
+    }
+
     /// Call on Tab or when the browser reports focus on the assistive entry point.
     pub fn activate(&mut self) {
         self.active = true;
@@ -162,10 +181,10 @@ impl AriaProjector {
             .filter(|&node| presentation.parent(tree, node).is_none())
             .map(|node| (node, None))
             .collect();
-        let focused = SemanticPresentation::logical_focus(tree, root);
+        let focused = SemanticPresentation::logical_focus_for_seat(tree, root, self.seat);
         let window_active = tree.window_has_focus(root);
         let tab_order: HashMap<_, _> = tree
-            .sequential_focus_order(root, SeatId::PRIMARY)
+            .sequential_focus_order(root, self.seat)
             .into_iter()
             .enumerate()
             .map(|(index, node)| (node, index))
@@ -181,6 +200,16 @@ impl AriaProjector {
                 continue;
             };
             semantic.flags = flags;
+            // Preserve shared live regions while hiding another seat's focused widget state.
+            if focused != Some(node)
+                && (semantic.active_descendant.is_some() || semantic.live.is_some())
+                && tree
+                    .focused_seats()
+                    .any(|(seat, id)| seat != self.seat && id == node)
+            {
+                semantic.active_descendant = None;
+                semantic.live = Some(fret_core::semantics::LiveRegion::Off);
+            }
             let target = action_target.occupant();
             let proxy = editor == Some(target) && focused == Some(node);
             let id = if proxy {
@@ -256,18 +285,13 @@ impl AriaProjector {
         if !self.active || self.is_reconciling_focus() {
             return false;
         }
-        let Some(focus) = target.focus(tree, root, &self.virtual_windows) else {
+        let Some(focus) = target.focus_for_seat(tree, root, self.seat, &self.virtual_windows)
+        else {
             return false;
         };
         if let Some(request) = focus.widget {
-            tree.with_input_origin(focus.surface, SeatId::PRIMARY, |tree| {
-                controls.dispatch_semantic_detailed(
-                    tree,
-                    store,
-                    focus.surface,
-                    SeatId::PRIMARY,
-                    request,
-                )
+            tree.with_input_origin(focus.surface, self.seat, |tree| {
+                controls.dispatch_semantic_detailed(tree, store, focus.surface, self.seat, request)
             });
         }
         true

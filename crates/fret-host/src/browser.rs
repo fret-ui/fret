@@ -10,6 +10,9 @@ mod clipboard;
     any(feature = "backend-cpu", feature = "backend-wgpu")
 ))]
 mod dom;
+mod drop;
+mod eyedropper;
+mod gamepad;
 mod ime;
 #[cfg(all(
     target_arch = "wasm32",
@@ -27,6 +30,18 @@ pub use clipboard::{
     any(feature = "backend-cpu", feature = "backend-wgpu")
 ))]
 pub use dom::BrowserDom;
+pub use drop::{
+    BrowserDropEffect, BrowserDropHandleId, BrowserFileDrop, BrowserFileDropResult, BrowserFileMeta,
+};
+pub use eyedropper::{
+    BrowserEyeDropperAvailability, BrowserEyeDropperOutcome, BrowserEyeDropperState, parse_srgb_hex,
+};
+#[cfg(all(
+    target_arch = "wasm32",
+    any(feature = "backend-cpu", feature = "backend-wgpu")
+))]
+pub use eyedropper::{is_supported, open_promise, promise_outcome};
+pub use gamepad::{BrowserGamepadFamily, BrowserGamepadPoller, BrowserGamepadSnapshot};
 pub use ime::{
     BrowserInputPhase, BrowserKeyDown, BrowserTextEdit, BrowserTextResult, ImeProxy,
     ImeProxySnapshot, SurroundingText,
@@ -37,7 +52,7 @@ pub use ime::{
 ))]
 pub use presenter::{BrowserPresentError, BrowserPresenter};
 
-use fret_core::{KeyCode, KeyStroke, UiCue, UiTree, input::ShortcutPlatform};
+use fret_core::{KeyCode, KeyStroke, SeatId, UiCue, UiTree, input::ShortcutPlatform};
 use fret_render::Rect;
 
 /// CSS coordinates for the canvas content and `visualViewport` within the layout viewport.
@@ -50,6 +65,13 @@ pub struct BrowserCoordinates {
 }
 
 impl BrowserCoordinates {
+    /// Converts a visual viewport point to logical canvas coordinates.
+    pub fn canvas_point(self, point: [f32; 2]) -> [f32; 2] {
+        std::array::from_fn(|axis| {
+            point[axis] + self.visual_viewport_offset[axis] - self.canvas_origin[axis]
+        })
+    }
+
     /// Places a logical Fret rectangle relative to the visual viewport.
     pub fn css_rect(self, rect: Rect) -> Rect {
         rect.translated(std::array::from_fn(|axis| {
@@ -68,6 +90,15 @@ pub struct BrowserInput {
 }
 
 impl BrowserInput {
+    /// Binds text and assistive input to the same seat.
+    pub fn with_seat(seat: SeatId) -> Self {
+        Self {
+            ime: ImeProxy::with_seat(seat),
+            aria: AriaProjector::with_seat(seat),
+        }
+    }
+
+    /// Route a returned dispatch event with [`ImeProxy::dispatch_key`].
     /// Activates accessibility on a non-composing Tab press and routes the key through the IME.
     pub fn key_down(
         &mut self,

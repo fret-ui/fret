@@ -5,7 +5,7 @@ use std::{
 
 use fret_core::{
     NodeEligibility, NodeId, OccupantId, ScopeKind, SeatId, UiTree,
-    behaviors::{LayerKind, OpeningId},
+    behaviors::{Interaction, LayerKind, OpeningId},
     semantics::{
         SemanticActionRequest, SemanticsActions, SemanticsFlags as F, SemanticsProjection,
         SemanticsRole,
@@ -223,8 +223,13 @@ impl SemanticPresentation {
 
     /// Resolves the primary seat's logical focus requested on this surface.
     pub fn logical_focus(tree: &UiTree, surface: NodeId) -> Option<NodeId> {
-        tree.focused_for_seat(SeatId::PRIMARY)
-            .filter(|_| tree.focus_surface(SeatId::PRIMARY) == Some(surface))
+        Self::logical_focus_for_seat(tree, surface, SeatId::PRIMARY)
+    }
+
+    /// Resolves logical focus only on the surface owned by this seat.
+    pub fn logical_focus_for_seat(tree: &UiTree, surface: NodeId, seat: SeatId) -> Option<NodeId> {
+        tree.focused_for_seat(seat)
+            .filter(|_| tree.focus_surface(seat) == Some(surface))
     }
 
     /// Stamps a presented node for a callback that may arrive after the current turn.
@@ -284,6 +289,17 @@ impl SemanticTarget {
         surface: NodeId,
         windows: &VirtualWindows,
     ) -> Option<SemanticFocus> {
+        self.focus_for_seat(tree, surface, SeatId::PRIMARY, windows)
+    }
+
+    /// Revalidates a published target before moving one seat's assistive focus.
+    pub fn focus_for_seat(
+        self,
+        tree: &mut UiTree,
+        surface: NodeId,
+        seat: SeatId,
+        windows: &VirtualWindows,
+    ) -> Option<SemanticFocus> {
         if self.surface.node != surface
             || !self.surface.is_live_in(tree)
             || !self.occupant.is_live_in(tree)
@@ -297,7 +313,7 @@ impl SemanticTarget {
         let id = self.occupant.node;
         (scope.target(tree, id, &mut semantics)? == self).then_some(())?;
         let owner = scope.action_surface(tree, id)?;
-        apply_focus(tree, owner, id)
+        apply_focus_for_seat(tree, owner, seat, id)
     }
 }
 
@@ -311,13 +327,26 @@ pub struct SemanticFocus {
 }
 
 pub(crate) fn apply_focus(tree: &mut UiTree, surface: NodeId, id: NodeId) -> Option<SemanticFocus> {
+    apply_focus_for_seat(tree, surface, SeatId::PRIMARY, id)
+}
+
+fn apply_focus_for_seat(
+    tree: &mut UiTree,
+    surface: NodeId,
+    seat: SeatId,
+    id: NodeId,
+) -> Option<SemanticFocus> {
     if !tree.window_has_focus(surface)
-        || !tree.semantic_action_allowed(surface, id, SemanticsActions::FOCUS)
-        || !tree.set_accessibility_focus(surface, id)
+        || !tree.can_interact_for_seat(surface, seat, id, Interaction::Focus)
+        || !tree
+            .semantic_node(id)?
+            .actions
+            .contains(SemanticsActions::FOCUS)
+        || !tree.set_accessibility_focus_for_seat(surface, seat, id)
     {
         return None;
     }
-    let widget = (tree.focused() == Some(id)
+    let widget = (tree.focused_for_seat(seat) == Some(id)
         && tree
             .control_semantics(id)
             .is_some_and(|control| control.role == SemanticsRole::Tab))
