@@ -209,13 +209,12 @@ jobs:
           printf '%s\n' '{"type":"module"}' > "$FRET_SANDBOX_WASM_DIR/package.json"
           node --test examples/embedded_3d_sandbox_gamepad.test.mjs
 
-  # Stage 1C: Core and kits on the three native platforms.
-  test:
-    name: Test (${{ matrix.os }})
+  # Stage 1C: Core and kits split into parallel jobs sharing the read-only native cache.
+  test-core:
+    name: Test Core (${{ matrix.os }})
     needs: preflight
     if: needs.preflight.outputs.code_changed == 'true'
-    # A cold Windows runner spent 68 minutes building before the first kits tests.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || 75 }}
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 75 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -262,13 +261,46 @@ jobs:
           cargo test "${args[@]}" -p fret-host --example editor workbench_and_deep_blueprint_fit_a_one_mib_stack
           cargo test "${args[@]}" -p fret-data --features hot-reload --test suite deep_blueprint::
 
-      - name: Run fret-wgpu lib tests, doctests & compile GPU integration tests
+      - name: Run fret-wgpu lib tests, api_stability & compile GPU integration tests
         run: |
           cargo nextest run --locked --profile ci -p fret-wgpu --lib
-          cargo test --locked --doc --workspace
-          cargo test --locked -p fret --all-features --doc
           cargo test --locked -p fret --all-features --test api_stability
           cargo test --locked --no-run -p fret-wgpu --features vello
+
+      - name: Run root workspace doctests (Linux-only deduplicated)
+        if: runner.os == 'Linux'
+        run: |
+          cargo test --locked --doc --workspace
+          cargo test --locked -p fret --all-features --doc
+
+  test-kits:
+    name: Test Kits (${{ matrix.os }})
+    needs: preflight
+    if: needs.preflight.outputs.code_changed == 'true'
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 75 || 60 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/restore-cargo-cache
+
+      - uses: ./.github/actions/install-rust
+
+      - uses: ./.github/actions/install-linux-deps
+
+      - name: Install prebuilt cargo-nextest (~2s)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
 
       - name: Run companion kits, registry CPU goldens & stateful harness
         env:
@@ -277,7 +309,10 @@ jobs:
           cargo nextest run --locked --profile ci --manifest-path kits/Cargo.toml --workspace
           cargo nextest run --locked --profile ci --manifest-path kits/Cargo.toml -p fret-game -p fret-ui-assets --features fret-game/graph,fret-ui-assets/app-core
           cargo nextest run --locked --profile ci --manifest-path kits/Cargo.toml -p fret-test --features stateful --test stateful_t1
-          cargo test --locked --doc --manifest-path kits/Cargo.toml --workspace
+
+      - name: Run kits doctests (Linux-only deduplicated)
+        if: runner.os == 'Linux'
+        run: cargo test --locked --doc --manifest-path kits/Cargo.toml --workspace
 
       - uses: ./.github/actions/prepare-timeline-offscreen
 
@@ -491,7 +526,7 @@ jobs:
   # Succeeds cleanly when docs/site-only PRs skip heavy Rust jobs.
   ci-gate:
     name: CI Gate
-    needs: [preflight, lint-and-docs, wasm, wasm-sandbox, test, test-ecosystem, gpu-goldens, package]
+    needs: [preflight, lint-and-docs, wasm, wasm-sandbox, test-core, test-kits, test-ecosystem, gpu-goldens, package]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

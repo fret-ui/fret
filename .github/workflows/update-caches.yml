@@ -38,13 +38,13 @@ env:
 
 concurrency:
   group: update-caches-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   warm-caches:
     name: Warm Cache (${{ matrix.os }}, ${{ matrix.target_bucket }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || 60 }}
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 115 || 95 }}
     strategy:
       fail-fast: false
       matrix:
