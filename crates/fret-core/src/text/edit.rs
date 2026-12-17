@@ -1594,6 +1594,40 @@ impl UiTree {
             }
             _ => {}
         }
+        if mods.shortcut()
+            && !match stroke.key {
+                KeyCode::Home | KeyCode::End => (mods.ctrl ^ mods.meta) && !mods.alt,
+                KeyCode::Arrow(NavDirection::Left | NavDirection::Right) => {
+                    mac_command || word_modifier
+                }
+                KeyCode::Arrow(NavDirection::Up | NavDirection::Down) => {
+                    mac_command || mac_paragraph
+                }
+                _ => false,
+            }
+        {
+            return false;
+        }
+        if !self.document_selections.is_empty()
+            && let Some(selection) = self.document_selection_for_seat(self.event_seat())
+            && selection.anchor().node != selection.focus().node
+        {
+            use KeyCode::{Arrow, End, Home, PageDown, PageUp};
+            use NavDirection::{Left, Right};
+
+            let Some((start, end)) = selection.ordered_endpoints(self) else {
+                return false;
+            };
+            // Plain Shift+Arrow extended the span above. Other selection gestures
+            // exit at the moving endpoint, even when the owner is another leaf.
+            let point = match stroke.key {
+                Arrow(Left) | Home if !mods.shift => start,
+                Arrow(Right) | End if !mods.shift => end,
+                Arrow(_) | Home | End | PageUp | PageDown => selection.focus(),
+                _ => return false,
+            };
+            return self.focus_document_point(root, self.event_seat(), point);
+        }
         if !edit.is_editing()
             && edit.config.is_none()
             && !mods.shift
@@ -1620,7 +1654,6 @@ impl UiTree {
                 edit.movement(
                     stroke,
                     mac_command,
-                    word_modifier,
                     word,
                     hard_line,
                     if self.secret_text(id) && direction == TextDirection::Auto {
@@ -1719,7 +1752,6 @@ impl TextEditState {
         &self,
         stroke: &KeyStroke,
         command: bool,
-        word_modifier: bool,
         word: bool,
         hard_line: bool,
         direction: TextDirection,
@@ -1727,16 +1759,6 @@ impl TextEditState {
         use KeyCode::{Arrow, End, Home, PageDown, PageUp};
         use NavDirection::{Down, Left, Right, Up};
         let mods = stroke.modifiers;
-        if mods.shortcut()
-            && !match stroke.key {
-                Home | End => (mods.ctrl ^ mods.meta) && !mods.alt,
-                Arrow(Left | Right) => command || word_modifier,
-                Arrow(Up | Down) => command,
-                _ => false,
-            }
-        {
-            return None;
-        }
         let key = match stroke.key {
             Home if mods.ctrl || mods.meta => return Some((Caret::default(), None)),
             End if mods.ctrl || mods.meta => {

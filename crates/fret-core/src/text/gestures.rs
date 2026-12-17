@@ -76,6 +76,9 @@ impl UiTree {
             self.text_edits.remove(id);
         }
         self.refresh_text_pseudo(id);
+        if selectable {
+            self.refresh_document_spans_in(id);
+        }
         self.mark_dirty(
             id,
             DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::A11Y,
@@ -187,17 +190,20 @@ impl UiTree {
             && hit != Some(id)
         {
             if let Some(target) = hit.filter(|&node| self.document_scope_for(node) == Some(scope))
-                && let Some(caret) = self.text_caret_at(target, &self.text_edits[target], point)
+                && let Some(target_span) =
+                    self.selection_span_at(target, &self.text_edits[target], point, gesture.unit)
+                && let Some([anchor, focus]) =
+                    self.document_drag_span(scope, id, target, gesture, target_span)
                 && self.select_document_span(
                     seat,
                     scope,
                     DocumentTextPoint {
                         node: id,
-                        offset: gesture.span[0].byte,
+                        offset: anchor.byte,
                     },
                     DocumentTextPoint {
                         node: target,
-                        offset: caret.byte,
+                        offset: focus.byte,
                     },
                 )
             {
@@ -215,6 +221,23 @@ impl UiTree {
             }
         }
         self.select_text_at_point(id, gesture, point);
+    }
+
+    fn document_drag_span(
+        &self,
+        scope: NodeId,
+        id: NodeId,
+        target: NodeId,
+        gesture: SelectionGesture,
+        target_span: [Caret; 2],
+    ) -> Option<[Caret; 2]> {
+        if !matches!(gesture.unit, SelectionUnit::Caret)
+            && self.document_precedes(scope, target, id)?
+        {
+            Some([gesture.span[1], target_span[0]])
+        } else {
+            Some([gesture.span[0], target_span[1]])
+        }
     }
 
     pub(crate) fn text_selection_scroll_active(&self, root: NodeId) -> bool {

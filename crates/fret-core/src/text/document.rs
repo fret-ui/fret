@@ -68,9 +68,7 @@ impl DocumentSelection {
         let forward = if self.anchor.node == self.focus.node {
             self.anchor.offset <= self.focus.offset
         } else {
-            tree.document_leaves(self.scope())
-                .find(|&id| id == self.anchor.node || id == self.focus.node)?
-                == self.anchor.node
+            tree.document_precedes(self.scope(), self.anchor.node, self.focus.node)?
         };
         Some(if forward {
             (self.anchor, self.focus)
@@ -180,6 +178,12 @@ impl UiTree {
                 }
             }
         })
+    }
+
+    pub(super) fn document_precedes(&self, scope: NodeId, a: NodeId, b: NodeId) -> Option<bool> {
+        self.document_leaves(scope)
+            .find(|&id| id == a || id == b)
+            .map(|first| first == a)
     }
 
     fn active_document(&self, seat: SeatId) -> Option<&ActiveDocument> {
@@ -319,6 +323,33 @@ impl UiTree {
         }
     }
 
+    pub(crate) fn refresh_document_spans_in(&mut self, parent: NodeId) {
+        if self.document_selections.is_empty() {
+            return;
+        }
+        // Reuse the selection path to repaint both sets of leaves and retire old copy requests.
+        let affected: SmallVec<[_; 1]> = self
+            .document_selections
+            .iter()
+            .filter(|active| self.is_lexically_within(parent, active.selection.scope()))
+            .map(|active| active.input.seat.seat)
+            .collect();
+        for seat in affected {
+            let Some(selection) = self.active_document(seat).map(|active| active.selection) else {
+                self.clear_document_selection(seat);
+                continue;
+            };
+            if !self.select_document_span(
+                seat,
+                selection.scope(),
+                selection.anchor(),
+                selection.focus(),
+            ) {
+                self.clear_document_selection(seat);
+            }
+        }
+    }
+
     pub(crate) fn clear_document_owner(&mut self, owner: NodeId) {
         while let Some(active) = self
             .document_selections
@@ -349,6 +380,27 @@ impl UiTree {
                 offset: self.text_edits[last].draft().len(),
             },
         )
+    }
+
+    pub(super) fn focus_document_point(
+        &mut self,
+        root: NodeId,
+        seat: SeatId,
+        point: DocumentTextPoint,
+    ) -> bool {
+        // Selectable prose may accept explicit focus without participating in tab navigation.
+        if self.focused_for_seat(seat) != Some(point.node)
+            && (!self.focus_in(
+                root,
+                seat,
+                Some(point.node),
+                crate::behaviors::FocusCause::Programmatic,
+            ) || self.focused_for_seat(seat) != Some(point.node))
+        {
+            return false;
+        }
+        self.set_text_selection(point.node, [point.offset; 2]);
+        true
     }
 
     // Keep ordinary visual movement in the local editor until reaching a leaf edge.
@@ -444,14 +496,14 @@ impl UiTree {
         let Some((start, end)) = selection.ordered_endpoints(self) else {
             return false;
         };
+        if selection.is_collapsed() {
+            return self.focus_document_point(root, seat, focus);
+        }
         let mut span = self.take_document_span(seat);
         // Rotate the focused leaf's revision for deferred clipboard requests and
         // collapse its local selection so clearing the span cannot revive it.
         let caret = self.text_edits[owner].caret();
         self.set_text_selection(owner, [caret; 2]);
-        if selection.is_collapsed() {
-            return true;
-        }
         for id in self
             .document_leaves(scope.node)
             .skip_while(|&id| id != start.node)
