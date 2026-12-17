@@ -6,7 +6,7 @@ use fret_a11y::{
     SemanticPresentation, SemanticTarget, VirtualItem, VirtualViewport, VirtualWindows,
 };
 use fret_base::BaseRuntime;
-use fret_core::{NodeId, OccupantId, SeatId, TreeId, UiTree, semantics::SemanticsNode};
+use fret_core::{NodeId, OccupantId, SeatId, SeatStamp, TreeId, UiTree, semantics::SemanticsNode};
 use fret_data::{DataStore, patch::VirtualItemKey};
 use fret_render::Rect;
 
@@ -96,6 +96,8 @@ pub struct AriaProjection {
 #[derive(Debug, Default)]
 pub struct AriaProjector {
     seat: SeatId,
+    projection_generation: u64,
+    seat_stamp: SeatStamp,
     active: bool,
     is_reconciling_focus: Rc<Cell<bool>>,
     virtual_windows: VirtualWindows,
@@ -106,6 +108,10 @@ impl AriaProjector {
     pub fn with_seat(seat: SeatId) -> Self {
         Self {
             seat,
+            seat_stamp: SeatStamp {
+                seat,
+                generation: 0,
+            },
             ..Self::default()
         }
     }
@@ -118,6 +124,11 @@ impl AriaProjector {
     /// Changes the seat used by subsequent projections and assistive actions.
     pub fn set_seat(&mut self, seat: SeatId) {
         self.seat = seat;
+        self.projection_generation = self.projection_generation.wrapping_add(1);
+        self.seat_stamp = SeatStamp {
+            seat,
+            generation: 0,
+        };
     }
 
     /// Call on Tab or when the browser reports focus on the assistive entry point.
@@ -169,6 +180,10 @@ impl AriaProjector {
         if !self.active {
             return AriaProjection::default();
         }
+        self.projection_generation = self.projection_generation.wrapping_add(1);
+        self.seat_stamp = tree.seat_stamp(self.seat);
+        let projection_generation = self.projection_generation;
+        let seat_stamp = self.seat_stamp;
         let mut projection = AriaProjection::default();
         let mut semantics = tree.semantics_projection();
         let presentation = SemanticPresentation::new(tree, root, &mut semantics);
@@ -190,7 +205,10 @@ impl AriaProjector {
             .map(|(index, node)| (node, index))
             .collect();
         while let Some((node, parent)) = pending.pop() {
-            let Some(action_target) = presentation.target(tree, node, &mut semantics) else {
+            let Some(action_target) = presentation
+                .target(tree, node, &mut semantics)
+                .map(|target| target.with_projection_stamp(projection_generation, seat_stamp))
+            else {
                 continue;
             };
             let Some(mut semantic) = semantics.node(node) else {
@@ -285,13 +303,24 @@ impl AriaProjector {
         if !self.active || self.is_reconciling_focus() {
             return false;
         }
+        if !target.matches_projection(self.projection_generation, self.seat_stamp)
+            || tree.seat_stamp(self.seat) != self.seat_stamp
+        {
+            return false;
+        }
         let Some(focus) = target.focus_for_seat(tree, root, self.seat, &self.virtual_windows)
         else {
             return false;
         };
         if let Some(request) = focus.widget {
             tree.with_input_origin(focus.surface, self.seat, |tree| {
-                controls.dispatch_semantic_detailed(tree, store, focus.surface, self.seat, request)
+                controls.dispatch_semantic_detailed_for_seat(
+                    tree,
+                    store,
+                    focus.surface,
+                    self.seat,
+                    request,
+                )
             });
         }
         true

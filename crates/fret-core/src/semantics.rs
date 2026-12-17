@@ -1108,19 +1108,25 @@ impl UiTree {
         pub fn has_control_semantic_action(&self, id: NodeId, action: SemanticsActions) -> bool =
             self.control_semantics.get(id).is_some_and(|control| control.actions.contains(action));
         /// Checks that a capability is currently advertised and admitted on the presenting root.
-        pub fn semantic_action_allowed(&self, root: NodeId, id: NodeId, action: SemanticsActions) -> bool = {
+        pub fn semantic_action_allowed(&self, root: NodeId, id: NodeId, action: SemanticsActions) -> bool =
+            self.semantic_action_allowed_for_seat(root, SeatId::PRIMARY, id, action);
+        /// Checks semantic action eligibility using the specified seat's focus scope.
+        pub fn semantic_action_allowed_for_seat(&self, root: NodeId, seat: SeatId, id: NodeId, action: SemanticsActions) -> bool = {
             if action == A::SHOW_CONTEXT_MENU && self.has_control_semantic_action(id, action) {
-                return (self.can_interact_in(root, id, Interaction::Activate)
-                    || self.can_interact_in(root, id, Interaction::Restore))
+                return (self.can_interact_for_seat(root, seat, id, Interaction::Activate)
+                    || self.can_interact_for_seat(root, seat, id, Interaction::Restore))
                     && self.semantic_node(id).is_some_and(|node| node.actions.contains(action));
             }
             if action.intersects(NAVIGATION_ACTIONS) {
-                return self.semantic_navigation_target(root, id, action).is_some();
+                return self
+                    .semantic_navigation_target_for_seat(root, seat, id, action)
+                    .is_some();
             }
             let intent = if matches!(action, A::ACTIVATE | A::COLLAPSE) { Interaction::Activate } else if action.intersects(A::EDIT_TEXT | A::SET_VALUE | A::INCREMENT | A::DECREMENT) {
                 Interaction::Edit
             } else { Interaction::Focus };
-            self.can_interact_in(root, id, intent) && self.semantic_node(id).is_some_and(|node| node.actions.contains(action))
+            self.can_interact_for_seat(root, seat, id, intent)
+                && self.semantic_node(id).is_some_and(|node| node.actions.contains(action))
         };
         /// Activates an eligible node through its core click route.
         #[must_use]
@@ -1308,7 +1314,17 @@ impl UiTree {
         id: NodeId,
         action: SemanticsActions,
     ) -> Option<NodeId> {
-        let allowed = |node| self.can_interact_in(root, node, Interaction::Focus);
+        self.semantic_navigation_target_for_seat(root, SeatId::PRIMARY, id, action)
+    }
+
+    fn semantic_navigation_target_for_seat(
+        &self,
+        root: NodeId,
+        seat: SeatId,
+        id: NodeId,
+        action: SemanticsActions,
+    ) -> Option<NodeId> {
+        let allowed = |node| self.can_interact_for_seat(root, seat, node, Interaction::Focus);
         if !allowed(id) {
             return None;
         }
@@ -1324,7 +1340,7 @@ impl UiTree {
                     .semantic_context_menu_owner(id, Some(root))
                     .filter(|&owner| owner == id || allowed(owner));
             }
-            A::BLUR => self.focused() == Some(id),
+            A::BLUR => self.focused_for_seat(seat) == Some(id),
             A::SHOW_TOOLTIP | A::HIDE_TOOLTIP => self.has_tooltip(id),
             _ => false,
         };

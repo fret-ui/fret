@@ -1822,10 +1822,22 @@ impl BaseRuntime {
         seat: SeatId,
         request: SemanticActionRequest,
     ) -> SemanticDispatch {
+        self.dispatch_semantic_detailed_for_seat(tree, store, surface, seat, request)
+    }
+
+    /// Validates and routes an accessibility request for the supplied input seat.
+    pub fn dispatch_semantic_detailed_for_seat(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        surface: NodeId,
+        seat: SeatId,
+        request: SemanticActionRequest,
+    ) -> SemanticDispatch {
         let target = request.target;
         if !self.owns(tree, store)
             || request.semantics_id != tree.semantics_id(target)
-            || !tree.semantic_action_allowed(surface, target, request.action)
+            || !tree.semantic_action_allowed_for_seat(surface, seat, target, request.action)
         {
             return SemanticDispatch::default();
         }

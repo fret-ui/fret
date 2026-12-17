@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use fret_a11y::SemanticTarget;
 use fret_base::BaseRuntime;
 use fret_core::{
-    ClipboardIntent, ClipboardRequest, NodeId, OccupantId, UiTree, semantics::SemanticsRole as Role,
+    ClipboardIntent, ClipboardRequest, NodeId, OccupantId, SeatId, UiTree,
+    semantics::SemanticsRole as Role,
 };
 use fret_data::DataStore;
 use wasm_bindgen::{JsCast, JsValue};
@@ -13,9 +14,10 @@ use web_sys::{
 };
 
 use super::{
-    AriaId, AriaProjection, AriaProjector, BrowserCoordinates, BrowserInputPhase, BrowserTextEdit,
-    ClipboardEventData, ImeProxy, ImeProxySnapshot, aria::dom_patch, dispatch_activated_clipboard,
-    native_clipboard, native_clipboard_with_controls,
+    AriaId, AriaProjection, AriaProjector, BrowserCoordinates, BrowserInput, BrowserInputPhase,
+    BrowserTextEdit, ClipboardEventData, ImeProxy, ImeProxySnapshot, aria::dom_patch,
+    dispatch_activated_clipboard_for_seat, native_clipboard_for_seat,
+    native_clipboard_with_controls_for_seat,
 };
 
 #[derive(Debug)]
@@ -342,9 +344,20 @@ impl BrowserDom {
         intent: ClipboardIntent,
         event: &ClipboardEvent,
     ) -> bool {
+        Self::native_clipboard_for_seat(tree, root, SeatId::PRIMARY, intent, event)
+    }
+
+    /// Handles a native clipboard event for the seat bound to this browser input.
+    pub fn native_clipboard_for_seat(
+        tree: &mut UiTree,
+        root: NodeId,
+        seat: SeatId,
+        intent: ClipboardIntent,
+        event: &ClipboardEvent,
+    ) -> bool {
         let handled = event
             .clipboard_data()
-            .is_some_and(|mut data| native_clipboard(tree, root, intent, &mut data));
+            .is_some_and(|mut data| native_clipboard_for_seat(tree, root, seat, intent, &mut data));
         if handled {
             event.prevent_default();
         }
@@ -361,8 +374,31 @@ impl BrowserDom {
         intent: ClipboardIntent,
         event: &ClipboardEvent,
     ) -> bool {
+        Self::native_clipboard_with_controls_for_seat(
+            controls,
+            tree,
+            store,
+            root,
+            SeatId::PRIMARY,
+            intent,
+            event,
+        )
+    }
+
+    /// Handles a native clipboard event through controls for a specific seat.
+    pub fn native_clipboard_with_controls_for_seat(
+        controls: &mut BaseRuntime,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        root: NodeId,
+        seat: SeatId,
+        intent: ClipboardIntent,
+        event: &ClipboardEvent,
+    ) -> bool {
         let handled = event.clipboard_data().is_some_and(|mut data| {
-            native_clipboard_with_controls(controls, tree, store, root, intent, &mut data)
+            native_clipboard_with_controls_for_seat(
+                controls, tree, store, root, seat, intent, &mut data,
+            )
         });
         if handled {
             event.prevent_default();
@@ -433,11 +469,36 @@ impl BrowserDom {
         dispatch: impl FnOnce(&mut UiTree) -> Option<ClipboardRequest>,
         begin: impl FnOnce(&mut UiTree, ClipboardRequest) -> T,
     ) -> Option<T> {
+        Self::activated_clipboard_for_seat(
+            tree,
+            SeatId::PRIMARY,
+            |tree, _seat| dispatch(tree),
+            begin,
+        )
+    }
+
+    /// Reads browser activation and starts a clipboard operation for a specific seat.
+    pub fn activated_clipboard_for_seat<T>(
+        tree: &mut UiTree,
+        seat: SeatId,
+        dispatch: impl FnOnce(&mut UiTree, SeatId) -> Option<ClipboardRequest>,
+        begin: impl FnOnce(&mut UiTree, ClipboardRequest) -> T,
+    ) -> Option<T> {
         let active = web_sys::window().is_some_and(|window| {
             let activation = window.navigator().user_activation();
             !activation.is_undefined() && !activation.is_null() && activation.is_active()
         });
-        dispatch_activated_clipboard(tree, active, dispatch, begin)
+        dispatch_activated_clipboard_for_seat(tree, seat, active, dispatch, begin)
+    }
+
+    /// Reads activation using the seat bound to `input.ime`.
+    pub fn activated_clipboard_for_input<T>(
+        input: &BrowserInput,
+        tree: &mut UiTree,
+        dispatch: impl FnOnce(&mut UiTree, SeatId) -> Option<ClipboardRequest>,
+        begin: impl FnOnce(&mut UiTree, ClipboardRequest) -> T,
+    ) -> Option<T> {
+        Self::activated_clipboard_for_seat(tree, input.ime.seat(), dispatch, begin)
     }
 }
 

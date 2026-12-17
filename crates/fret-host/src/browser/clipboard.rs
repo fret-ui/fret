@@ -1,5 +1,5 @@
 use fret_base::BaseRuntime;
-use fret_core::{ChangeSource, ClipboardIntent, ClipboardRequest, NodeId, UiTree};
+use fret_core::{ChangeSource, ClipboardIntent, ClipboardRequest, NodeId, SeatId, UiTree};
 use fret_data::DataStore;
 
 /// Synchronous `ClipboardEvent.clipboardData` access within a native copy, cut or paste.
@@ -21,7 +21,18 @@ pub fn native_clipboard(
     intent: ClipboardIntent,
     clipboard: &mut impl ClipboardEventData,
 ) -> bool {
-    let Some(request) = tree.request_clipboard(root, intent) else {
+    native_clipboard_for_seat(tree, root, SeatId::PRIMARY, intent, clipboard)
+}
+
+/// Handles a native clipboard event for the editor owned by `seat`.
+pub fn native_clipboard_for_seat(
+    tree: &mut UiTree,
+    root: NodeId,
+    seat: SeatId,
+    intent: ClipboardIntent,
+    clipboard: &mut impl ClipboardEventData,
+) -> bool {
+    let Some(request) = tree.request_clipboard_for_seat(root, seat, intent) else {
         return false;
     };
     match intent {
@@ -52,7 +63,28 @@ pub fn native_clipboard_with_controls(
     intent: ClipboardIntent,
     clipboard: &mut impl ClipboardEventData,
 ) -> bool {
-    let Some(request) = tree.request_clipboard(root, intent) else {
+    native_clipboard_with_controls_for_seat(
+        controls,
+        tree,
+        store,
+        root,
+        SeatId::PRIMARY,
+        intent,
+        clipboard,
+    )
+}
+
+/// Handles a native clipboard event through controls for the editor owned by `seat`.
+pub fn native_clipboard_with_controls_for_seat(
+    controls: &mut BaseRuntime,
+    tree: &mut UiTree,
+    store: &mut DataStore,
+    root: NodeId,
+    seat: SeatId,
+    intent: ClipboardIntent,
+    clipboard: &mut impl ClipboardEventData,
+) -> bool {
+    let Some(request) = tree.request_clipboard_for_seat(root, seat, intent) else {
         return false;
     };
     let target = request.target();
@@ -92,9 +124,26 @@ pub fn dispatch_activated_clipboard<T>(
     dispatch: impl FnOnce(&mut UiTree) -> Option<ClipboardRequest>,
     begin: impl FnOnce(&mut UiTree, ClipboardRequest) -> T,
 ) -> Option<T> {
+    dispatch_activated_clipboard_for_seat(
+        tree,
+        SeatId::PRIMARY,
+        user_activation,
+        |tree, _seat| dispatch(tree),
+        begin,
+    )
+}
+
+/// Starts a clipboard operation for a specific seat during a user-activated DOM event.
+pub fn dispatch_activated_clipboard_for_seat<T>(
+    tree: &mut UiTree,
+    seat: SeatId,
+    user_activation: bool,
+    dispatch: impl FnOnce(&mut UiTree, SeatId) -> Option<ClipboardRequest>,
+    begin: impl FnOnce(&mut UiTree, ClipboardRequest) -> T,
+) -> Option<T> {
     if !user_activation {
         return None;
     }
-    let request = dispatch(tree)?;
+    let request = dispatch(tree, seat)?;
     Some(begin(tree, request))
 }

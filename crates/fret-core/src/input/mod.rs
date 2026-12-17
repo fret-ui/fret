@@ -964,7 +964,17 @@ impl UiTree {
         root: NodeId,
         intent: ClipboardIntent,
     ) -> Option<ClipboardRequest> {
-        let target = self.focused()?;
+        self.request_clipboard_for_seat(root, SeatId::PRIMARY, intent)
+    }
+
+    /// Captures a revision-bound clipboard request for the focused editor owned by `seat`.
+    pub fn request_clipboard_for_seat(
+        &mut self,
+        root: NodeId,
+        seat: SeatId,
+        intent: ClipboardIntent,
+    ) -> Option<ClipboardRequest> {
+        let target = self.focused_for_seat(seat)?;
         let key = match intent {
             ClipboardIntent::Copy => "c",
             ClipboardIntent::Cut => "x",
@@ -974,7 +984,9 @@ impl UiTree {
             KeyCode::Character(key.into()),
             self.shortcut_platform().primary_modifiers(),
         );
-        self.clipboard_key(root, target, &stroke, false)?.clipboard
+        self.with_input_origin(root, seat, |tree| {
+            tree.clipboard_key(root, target, &stroke, false)?.clipboard
+        })
     }
 }
 

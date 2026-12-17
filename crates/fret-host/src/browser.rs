@@ -22,8 +22,9 @@ mod presenter;
 
 pub use aria::{AriaId, AriaNode, AriaProjection, AriaProjector};
 pub use clipboard::{
-    ClipboardEventData, dispatch_activated_clipboard, native_clipboard,
-    native_clipboard_with_controls,
+    ClipboardEventData, dispatch_activated_clipboard, dispatch_activated_clipboard_for_seat,
+    native_clipboard, native_clipboard_for_seat, native_clipboard_with_controls,
+    native_clipboard_with_controls_for_seat,
 };
 #[cfg(all(
     target_arch = "wasm32",
@@ -40,8 +41,10 @@ pub use eyedropper::{
     target_arch = "wasm32",
     any(feature = "backend-cpu", feature = "backend-wgpu")
 ))]
-pub use eyedropper::{is_supported, open_promise, promise_outcome};
-pub use gamepad::{BrowserGamepadFamily, BrowserGamepadPoller, BrowserGamepadSnapshot};
+pub use eyedropper::{is_supported, open_promise, open_promise_for_state, promise_outcome};
+pub use gamepad::{
+    BrowserGamepadEvent, BrowserGamepadFamily, BrowserGamepadPoller, BrowserGamepadSnapshot,
+};
 pub use ime::{
     BrowserInputPhase, BrowserKeyDown, BrowserTextEdit, BrowserTextResult, ImeProxy,
     ImeProxySnapshot, SurroundingText,
