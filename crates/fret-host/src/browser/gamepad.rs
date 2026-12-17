@@ -372,7 +372,7 @@ impl BrowserGamepadPoller {
                 || !js_sys::Object::is(&self.navigator_identities[slot_index], pad.as_ref())
             {
                 self.snapshots[slot_index].id = pad.id();
-                self.navigator_identities[slot_index] = pad.as_ref().clone();
+                self.navigator_identities[slot_index] = wasm_bindgen::JsValue::from(pad.clone());
             }
             let snapshot = &mut self.snapshots[slot_index];
             snapshot.index = index;

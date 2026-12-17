@@ -120,7 +120,7 @@ impl BrowserEyeDropperState {
     target_arch = "wasm32",
     any(feature = "backend-cpu", feature = "backend-wgpu")
 ))]
-pub use dom::{is_supported, open_promise, promise_outcome};
+pub use dom::{is_supported, open_promise, open_promise_for_state, promise_outcome};
 
 #[cfg(all(
     target_arch = "wasm32",
