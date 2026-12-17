@@ -180,8 +180,8 @@ fn property_row_control_slot_accepts_a_new_field_without_editing_consumers() {
     let existing = package_fixtures::source(ROW);
     assert_eq!(
         existing.matches(PAYLOAD).count(),
-        2,
-        "cover both described and plain controls"
+        1,
+        "cover the unified PropertyEditor control slot (no duplicate branch remount)"
     );
     let extended = existing.replace(PAYLOAD, "field_readonly: read_only, field_mixed: mixed,");
 
