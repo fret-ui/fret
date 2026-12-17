@@ -1,7 +1,7 @@
 use parley::{Affinity, Selection};
 
 use super::{
-    RevisionRange, TextEditState,
+    DocumentTextPoint, RevisionRange, TextEditState,
     edit::{grapheme_ceil, grapheme_floor},
     geometry::Caret,
 };
@@ -63,6 +63,7 @@ impl UiTree {
         if self.is_text_selectable(id) == selectable {
             return;
         }
+        self.clear_document_selections_in(id);
         if selectable && !self.is_text_input(id) {
             let _ = self.cancel_text_editing(id);
         }
@@ -145,6 +146,7 @@ impl UiTree {
         pointer: (InputDeviceId, PointerId),
         id: NodeId,
         point: [f32; 2],
+        hit: Option<NodeId>,
     ) {
         let seat = self.pointer_device_seat(pointer.0);
         let Some(edit) = self.pointer_selection_edit(root, seat, id) else {
@@ -169,8 +171,50 @@ impl UiTree {
         if let Some(edge) = edge {
             self.scroll_text_selection(id, gesture, edge, SELECTION_FRAME);
         } else {
-            self.select_text_at_point(id, gesture, point);
+            self.select_at_hit(id, gesture, point, hit);
         }
+    }
+
+    fn select_at_hit(
+        &mut self,
+        id: NodeId,
+        mut gesture: SelectionGesture,
+        point: [f32; 2],
+        hit: Option<NodeId>,
+    ) {
+        let seat = self.pointer_device_seat(gesture.pointer.0);
+        if let Some(scope) = self.document_scope_for(id)
+            && hit != Some(id)
+        {
+            if let Some(target) = hit.filter(|&node| self.document_scope_for(node) == Some(scope))
+                && let Some(caret) = self.text_caret_at(target, &self.text_edits[target], point)
+                && self.select_document_span(
+                    seat,
+                    scope,
+                    DocumentTextPoint {
+                        node: id,
+                        offset: gesture.span[0].byte,
+                    },
+                    DocumentTextPoint {
+                        node: target,
+                        offset: caret.byte,
+                    },
+                )
+            {
+                let edit = &mut self.text_edits[id];
+                gesture.anchor = edit.stamp_range(gesture.anchor.start..gesture.anchor.end);
+                edit.selection_gesture = Some(gesture);
+                return;
+            }
+            // Preserve the last endpoint while traversing gaps or excluded leaves.
+            if self
+                .document_selection_for_seat(seat)
+                .is_some_and(|s| s.focus().node != id)
+            {
+                return;
+            }
+        }
+        self.select_text_at_point(id, gesture, point);
     }
 
     pub(crate) fn text_selection_scroll_active(&self, root: NodeId) -> bool {
@@ -214,10 +258,16 @@ impl UiTree {
             .and_then(TextEditState::selection_gesture)
             .filter(|gesture| gesture.pointer == pointer)
         {
-            let point = self
-                .selection_edge(id, point)
-                .map_or(point, |edge| edge.point);
-            self.select_text_at_point(id, gesture, point);
+            if self.document_scope_for(id).is_some()
+                && let Some(root) = self.focus_surface(self.pointer_device_seat(pointer.0))
+            {
+                self.select_at_hit(id, gesture, point, self.hit_test(root, point));
+            } else {
+                let point = self
+                    .selection_edge(id, point)
+                    .map_or(point, |edge| edge.point);
+                self.select_text_at_point(id, gesture, point);
+            }
         }
     }
 
@@ -453,7 +503,7 @@ mod tests {
         tree.start_text_selection(id, pointer, id, anchor, (1, false, false));
         for offset in [3, 4] {
             let target = position(&tree, &mut cache, offset);
-            tree.extend_text_selection(id, pointer, id, target);
+            tree.extend_text_selection(id, pointer, id, target, Some(id));
             assert_eq!(
                 tree.selected_range_utf16(id),
                 Some(crate::Utf16Range::new(1, offset))
@@ -469,7 +519,7 @@ mod tests {
         let selection = before.visual_selection();
         tree.text_edits[id].selection_gesture = Some(gesture);
         let target = position(&tree, &mut cache, 0);
-        tree.extend_text_selection(id, pointer, id, target);
+        tree.extend_text_selection(id, pointer, id, target, Some(id));
         tree.refresh_text_selection_point(id, pointer, target);
         assert!(!tree.tick_text_selection_scroll(1.0 / 60.0));
         let after = tree.text_edit(id).unwrap();

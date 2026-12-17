@@ -316,6 +316,335 @@ fn double_click_requires_a_completed_click_within_time_distance_and_target() {
     );
 }
 
+fn document_leaf(tree: &mut UiTree, parent: NodeId, kind: NodeKind) -> NodeId {
+    let id = tree
+        .spawn_child(
+            parent,
+            kind,
+            NodeStyle::default().with(|style| {
+                style.width = Length::Px(220.0);
+                style.height = Length::Px(36.0);
+                style.focus_mode = fret_core::FocusMode::All;
+            }),
+        )
+        .unwrap();
+    tree.set_text_selectable(id, true);
+    id
+}
+
+fn document() -> (UiTree, NodeId, [NodeId; 3]) {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|style| {
+            style.flex_direction = fret_core::layout::FlexDirection::Column;
+            style.width = Length::Px(300.0);
+            style.height = Length::Px(180.0);
+        }),
+    );
+    assert!(tree.set_text_selection_scope(root, true));
+    assert!(!tree.set_text_selection_scope(root, true));
+    let first = document_leaf(&mut tree, root, NodeKind::Text("ABCD".into()));
+    let rich = document_leaf(
+        &mut tree,
+        root,
+        NodeKind::RichText(Arc::new(RichText {
+            text: "EFGH".into(),
+            ..Default::default()
+        })),
+    );
+    let last = document_leaf(&mut tree, root, NodeKind::Text("IJKL".into()));
+    (tree, root, [first, rich, last])
+}
+
+fn document_key(tree: &mut UiTree, root: NodeId, letter: &str) -> fret_core::InputResponse {
+    let stroke = fret_core::KeyStroke::logical(
+        fret_core::KeyCode::Character(letter.into()),
+        tree.shortcut_platform().primary_modifiers(),
+    );
+    tree.dispatch(
+        root,
+        InputEvent::KeyDown {
+            stroke,
+            repeat: false,
+        },
+        Default::default(),
+    )
+}
+
+#[test]
+fn document_drag_in_both_directions_copies_and_paints_each_selected_slice() {
+    use fret_core::{DirtyFlags, DocumentTextPoint};
+
+    for reverse in [false, true] {
+        let (mut tree, root, [first, rich, last]) = document();
+        let mut cache = view(&mut tree);
+        let start = DocumentTextPoint {
+            node: first,
+            offset: 1,
+        };
+        let end = DocumentTextPoint {
+            node: last,
+            offset: 2,
+        };
+        let (anchor, focus) = if reverse { (end, start) } else { (start, end) };
+        let from = at(&tree, anchor.node, anchor.offset, &mut cache);
+        let via = at(&tree, rich, 1, &mut cache);
+        let to = at(&tree, focus.node, focus.offset, &mut cache);
+        let button = PointerButton::Primary;
+        tree.clear_dirty();
+        let _ = tree.dispatch(
+            root,
+            PointerPhase::Down(button).at(PointerId::Mouse, from),
+            Default::default(),
+        );
+        for (previous, point) in [(from, via), (via, to)] {
+            let phase = PointerPhase::Move([point[0] - previous[0], point[1] - previous[1]]);
+            let _ = tree.dispatch(root, phase.at(PointerId::Mouse, point), Default::default());
+        }
+        let _ = tree.dispatch(
+            root,
+            PointerPhase::Up(button).at(PointerId::Mouse, to),
+            Default::default(),
+        );
+        let selection = tree.document_selection(root).unwrap();
+        assert_eq!(selection.anchor(), anchor);
+        assert_eq!(selection.focus(), focus);
+        assert_eq!(selection.ordered_endpoints(&tree), Some((start, end)));
+        assert!(!selection.is_collapsed());
+        for (id, range) in [(first, 1..4), (rich, 0..4), (last, 0..2)] {
+            assert_eq!(tree.document_selected_byte_range(id), Some(range));
+            assert!(tree.dirty_flags(id).contains(DirtyFlags::PAINT));
+        }
+        let expected = Some("BCD\nEFGH\nIJ");
+        assert_eq!(tree.copy_document_selection(root), expected);
+        assert_eq!(tree.copy_selection(root), expected);
+        let request = document_key(&mut tree, root, "c").clipboard.unwrap();
+        assert_eq!(tree.clipboard_text(request), expected);
+        let mut list = DrawList::new();
+        extract_draw_list(
+            &tree,
+            root,
+            &mut cache,
+            &mut PaintCache::new(),
+            1.0,
+            &mut list,
+        );
+        let marks: Vec<_> = list
+            .commands()
+            .iter()
+            .filter_map(|cmd| match cmd {
+                DrawCmd::SdfQuad { bounds, fill, .. } if fill.a == 0.25 => Some(*bounds),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(marks.len(), 3);
+        for (mark, (node, lo, hi)) in marks
+            .iter()
+            .zip([(first, 1, 4), (rich, 0, 4), (last, 0, 2)])
+        {
+            let rect = tree
+                .bounds_for_range_utf16(node, Utf16Range::new(lo, hi), &mut cache)
+                .unwrap();
+            assert!((mark.width - rect.width).abs() < 1.0);
+        }
+        let clear = if reverse { [280.0, 150.0] } else { via };
+        click(&mut tree, root, clear);
+        assert_eq!(tree.copy_selection(root), None);
+        assert_eq!(tree.clipboard_text(request), None);
+        assert_eq!(tree.document_selection(root), None);
+        assert!(!has_mark(&tree, root, &mut cache, 0.25));
+    }
+}
+
+#[test]
+fn document_drag_back_to_the_starting_leaf_retires_the_previous_span() {
+    let (mut tree, root, [first, middle, last]) = document();
+    let mut cache = view(&mut tree);
+    let start = at(&tree, first, 1, &mut cache);
+    let far = at(&tree, last, 2, &mut cache);
+    let back = at(&tree, first, 3, &mut cache);
+    let button = PointerButton::Primary;
+    let drag = |tree: &mut UiTree, from: [f32; 2], to: [f32; 2]| {
+        let phase = PointerPhase::Move([to[0] - from[0], to[1] - from[1]]);
+        let _ = tree.dispatch(root, phase.at(PointerId::Mouse, to), Default::default());
+    };
+    let _ = tree.dispatch(
+        root,
+        PointerPhase::Down(button).at(PointerId::Mouse, start),
+        Default::default(),
+    );
+    drag(&mut tree, start, far);
+    let request = document_key(&mut tree, root, "c").clipboard.unwrap();
+    assert_eq!(tree.clipboard_text(request), Some("BCD\nEFGH\nIJ"));
+    tree.clear_dirty();
+    drag(&mut tree, far, back);
+    assert_eq!(tree.clipboard_text(request), None);
+    assert_eq!(tree.copy_document_selection(root), Some("BC"));
+    for node in [middle, last] {
+        assert_eq!(tree.document_selected_byte_range(node), None);
+        assert!(
+            tree.dirty_flags(node)
+                .contains(fret_core::DirtyFlags::PAINT)
+        );
+    }
+    drag(&mut tree, back, start);
+    let _ = tree.dispatch(
+        root,
+        PointerPhase::Up(button).at(PointerId::Mouse, start),
+        Default::default(),
+    );
+    assert_eq!(tree.copy_selection(root), None);
+    assert_eq!(tree.document_selection(root), None);
+}
+
+#[test]
+fn document_select_all_filters_private_hidden_and_input_branches_in_tree_order() {
+    use fret_core::{
+        ShortcutPlatform,
+        layout::Display,
+        semantics::{SemanticsFlags, SemanticsNode},
+    };
+
+    for platform in [ShortcutPlatform::Control, ShortcutPlatform::MacOs] {
+        let (mut tree, root, [first, rich, last]) = document();
+        tree.set_shortcut_platform(platform);
+        let secret = document_leaf(&mut tree, root, NodeKind::Text("private".into()));
+        let private_child = document_leaf(&mut tree, secret, NodeKind::Text("nested".into()));
+        tree.node_mut(secret)
+            .unwrap()
+            .set_semantics(Some(SemanticsNode::default().with(|node| {
+                node.flags = SemanticsFlags::SECRET;
+            })))
+            .unwrap();
+        let hidden = document_leaf(&mut tree, root, NodeKind::Text("hidden".into()));
+        tree.node_mut(hidden)
+            .unwrap()
+            .edit_style(|style| style.display = Display::None)
+            .unwrap();
+        let field = document_leaf(&mut tree, root, NodeKind::Text("editable".into()));
+        tree.set_text_input(field, Some(TextEditConfig::default()));
+        let field_child = document_leaf(&mut tree, field, NodeKind::Text("nested editor".into()));
+        let group = tree
+            .spawn_child(root, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        let nested = document_leaf(&mut tree, group, NodeKind::Text("e\u{301}字".into()));
+        tree.reorder_children(root, &[secret, last, hidden, group, rich, field, first])
+            .unwrap();
+        assert!(tree.set_focus_in(root, rich));
+        assert!(document_key(&mut tree, root, "a").consumed);
+        let selection = tree.document_selection(root).unwrap();
+        assert_eq!(selection.anchor().node, last);
+        assert_eq!(selection.focus().node, first);
+        assert_eq!(
+            tree.document_selected_byte_range(nested),
+            Some(0.."e\u{301}字".len())
+        );
+        for skipped in [secret, private_child, hidden, field, field_child] {
+            assert_eq!(tree.document_selected_byte_range(skipped), None);
+        }
+        let copy = document_key(&mut tree, root, "c").clipboard.unwrap();
+        assert_eq!(
+            tree.clipboard_text(copy),
+            Some("IJKL\ne\u{301}字\nEFGH\nABCD")
+        );
+        tree.node_mut(group)
+            .unwrap()
+            .set_semantics(Some(SemanticsNode::default().with(|node| {
+                node.flags = SemanticsFlags::SECRET;
+            })))
+            .unwrap();
+        assert_eq!(tree.clipboard_text(copy), None);
+        assert_eq!(tree.copy_selection(root), None);
+        assert!(document_key(&mut tree, root, "a").consumed);
+        assert_eq!(tree.copy_selection(root), Some("IJKL\nEFGH\nABCD"));
+    }
+}
+
+#[test]
+fn document_selection_retires_on_hide_recycle_remove_and_scope_disable() {
+    let (mut tree, root, [first, middle, last]) = document();
+    assert!(tree.set_focus_in(root, first));
+    assert!(document_key(&mut tree, root, "a").consumed);
+    tree.set_control_hidden(middle, true);
+    assert_eq!(tree.copy_selection(root), None);
+    tree.set_control_hidden(middle, false);
+    assert!(document_key(&mut tree, root, "a").consumed);
+    let old = tree.document_selection(root).unwrap();
+    tree.retire_occupant(last).unwrap();
+    assert_eq!(old.ordered_endpoints(&tree), None);
+    assert_eq!(tree.document_selected_byte_range(first), None);
+    assert!(document_key(&mut tree, root, "a").consumed);
+    assert!(tree.remove_subtree(middle));
+    let replacement = document_leaf(&mut tree, root, NodeKind::Text("replacement".into()));
+    assert_eq!(tree.document_selected_byte_range(replacement), None);
+    assert_eq!(tree.copy_selection(root), None);
+    assert!(document_key(&mut tree, root, "a").consumed);
+    assert!(tree.set_text_selection_scope(root, false));
+    assert_eq!(tree.copy_selection(root), None);
+    assert!(tree.set_text_selection_scope(root, true));
+    assert!(tree.remove_subtree(root));
+    assert!(!tree.is_text_selection_scope(root));
+    assert!(!tree.set_text_selection_scope(root, true));
+    assert_eq!(tree.copy_document_selection(root), None);
+}
+
+#[test]
+fn document_shift_arrow_crosses_a_separator_and_returns_to_the_anchor() {
+    use fret_core::{KeyCode, KeyStroke, NavDirection};
+
+    let (mut tree, root, [first, _, _]) = document();
+    assert!(tree.set_focus_in(root, first));
+    assert!(tree.set_text_selection_utf16(first, [4; 2]));
+    for (direction, expected) in [
+        (NavDirection::Right, Some("\n")),
+        (NavDirection::Right, Some("\nE")),
+        (NavDirection::Left, Some("\n")),
+        (NavDirection::Left, None),
+    ] {
+        let stroke = KeyStroke::logical(
+            KeyCode::Arrow(direction),
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        assert!(
+            tree.dispatch(
+                root,
+                InputEvent::KeyDown {
+                    stroke,
+                    repeat: false
+                },
+                Default::default()
+            )
+            .consumed
+        );
+        assert_eq!(tree.copy_selection(root), expected);
+    }
+}
+
+#[test]
+fn document_selection_with_one_rich_leaf_preserves_utf8_boundaries() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    assert!(tree.set_text_selection_scope(root, true));
+    let leaf = document_leaf(
+        &mut tree,
+        root,
+        NodeKind::RichText(Arc::new(RichText {
+            text: "a😀e\u{301}z".into(),
+            ..Default::default()
+        })),
+    );
+    assert!(tree.set_focus_in(root, leaf));
+    assert!(document_key(&mut tree, root, "a").consumed);
+    assert_eq!(tree.copy_document_selection(root), Some("a😀e\u{301}z"));
+    assert!(tree.set_text_selection_utf16(leaf, [5, 1]));
+    assert_eq!(tree.copy_document_selection(root), Some("😀e\u{301}"));
+    assert_eq!(tree.document_selected_byte_range(leaf), Some(1..8));
+}
+
 #[test]
 fn rich_prose_can_drag_and_copy_selection_without_entering_an_edit_session() {
     let mut tree = UiTree::new();

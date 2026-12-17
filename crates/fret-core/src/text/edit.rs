@@ -262,11 +262,6 @@ impl TextEditState {
         geometry.caret_rect(self.selection_in(geometry).focus())
     }
 
-    fn selection_rects(&self, geometry: &EditGeometry, mut visit: impl FnMut(Rect)) {
-        self.selection_in(geometry)
-            .geometry_with(&geometry.layout, |r, _| visit(geometry.rect(r)));
-    }
-
     fn marked_rects(&self, geometry: &EditGeometry, mut visit: impl FnMut(Rect)) {
         if let Some(mark) = self.marked_range() {
             geometry
@@ -442,13 +437,22 @@ impl TextEditState {
         &self,
         (geometry, origin): (&EditGeometry, [f32; 2]),
         (caret_color, selection_color): (Color, Color),
+        document_range: Option<Range<usize>>,
         caret_visible: bool,
         out: &mut DrawList,
     ) {
-        let selection = self.selection_in(geometry);
+        let selection = document_range.map_or_else(
+            || self.selection_in(geometry),
+            |range| {
+                geometry.selection(
+                    [range.start, range.end],
+                    [Affinity::Downstream, Affinity::Upstream],
+                )
+            },
+        );
         if selection_color.a > 0.0 {
-            self.selection_rects(geometry, |r| {
-                paint_mark(out, r.translated(origin), selection_color)
+            selection.geometry_with(&geometry.layout, |r, _| {
+                paint_mark(out, geometry.rect(r).translated(origin), selection_color)
             });
         }
         if caret_color.a > 0.0 {
@@ -512,6 +516,7 @@ impl UiTree {
                 return;
             }
             if config.is_some() && !matches!(self.kind(id), Some(NodeKind::Text(_))) { return; }
+            self.clear_document_selections_in(id);
             let was_search = self.text_edit(id).and_then(TextEditState::config)
                 .is_some_and(|config| config.ime_purpose == crate::ImePurpose::Search);
             if self.is_text_input(id) { let _ = self.cancel_text_editing(id); }
@@ -580,6 +585,7 @@ impl UiTree {
         #[must_use]
         pub fn cancel_text_editing(&mut self, id: NodeId) -> bool = self.finish_text(id, None, ChangeSource::Programmatic, ChangeReason::Programmatic);
         pub(crate) fn cancel_text_edits_in(&mut self, root: NodeId) -> () = {
+            self.clear_document_selections_in(root);
             if self.text_edits.is_empty() { return; }
             let mut pending: smallvec::SmallVec<[_; 16]> = smallvec::smallvec![root];
             while let Some(id) = pending.pop() {
@@ -598,6 +604,7 @@ impl UiTree {
 
     /// Retires the editor credentials and draft session after the node's occupant epoch advances.
     pub(crate) fn retire_text_occupant(&mut self, node: NodeId) {
+        self.clear_document_selections_in(node);
         let Some(epoch) = self.occupant_epoch(node) else {
             return;
         };
@@ -631,6 +638,7 @@ impl UiTree {
         }
     }
     pub(crate) fn blur_text_for_seat(&mut self, id: NodeId, seat: SeatId, source: ChangeSource) {
+        self.clear_document_selection(seat);
         if let Some(owner) = self.current_text_edit(id).and_then(TextEditState::owner) {
             if owner.seat.seat != seat {
                 return;
@@ -645,6 +653,7 @@ impl UiTree {
     }
 
     pub(crate) fn blur_text(&mut self, id: NodeId, source: ChangeSource) {
+        self.clear_document_owner(id);
         self.finish_text(id, Some(CommitPolicy::Blur), source, ChangeReason::Blur);
         let secret = self.secret_text(id);
         if let Some(edit) = self.text_edit_mut(id) {
@@ -1226,7 +1235,7 @@ impl UiTree {
         /// Borrows selected text without exporting secrets or active preedit.
         pub fn copy_selection(&self, root: NodeId) -> Option<&str> = self.copy_selection_for_seat(root, SeatId::PRIMARY);
         pub(crate) fn copy_selection_for_seat(&self, root: NodeId, seat: SeatId) -> Option<&str> =
-            self.clipboard_selection(root, seat).map(|(_, _, text)| text);
+            self.document_clipboard(root, seat).or_else(|| self.clipboard_selection(root, seat).map(|(_, _, text)| text));
         /// Cuts the selection through the binding commit path when copying is allowed.
         pub fn cut_selection(&mut self, root: NodeId, source: ChangeSource) -> Option<String> = {
             self.with_input_origin(root, SeatId::PRIMARY, |tree| tree.cut_focused_selection(root, source))
@@ -1346,6 +1355,7 @@ impl UiTree {
         }
         edit.retire_pending_ime();
         edit.preferred_x = preferred_x;
+        self.clear_document_owner(id);
         self.mark_dirty(id, DirtyFlags::PAINT | DirtyFlags::A11Y);
         self.reset_caret_blink(id);
         true
@@ -1406,6 +1416,14 @@ impl UiTree {
     pub(crate) fn edit_text_key(&mut self, root: NodeId, id: NodeId, stroke: &KeyStroke) -> bool {
         use KeyCode::{Backspace, Delete, Enter, NumpadEnter};
         let platform = self.shortcut_platform();
+        if stroke.modifiers.shift
+            && !stroke.modifiers.shortcut()
+            && let KeyCode::Arrow(direction @ (NavDirection::Left | NavDirection::Right)) =
+                stroke.key
+            && self.extend_document_arrow(id, direction == NavDirection::Left)
+        {
+            return true;
+        }
         if let Some(edit) = self.text_edit_mut(id)
             && !edit.composing()
             && !stroke.modifiers.ctrl
@@ -1437,7 +1455,11 @@ impl UiTree {
             return false;
         };
         if stroke.primary_letter_for(platform, b'a') {
-            self.set_text_selection(id, [0, edit.draft().len()]);
+            let len = edit.draft().len();
+            if let Some(scope) = self.document_scope_for(id) {
+                return self.select_document_all(self.event_seat(), scope);
+            }
+            self.set_text_selection(id, [0, len]);
             return true;
         }
         let cocoa = (platform == ShortcutPlatform::MacOs)
