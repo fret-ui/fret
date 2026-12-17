@@ -949,6 +949,12 @@ fn live_recipe(entry: &str) -> FretTester {
     let source = match entry {
         "ResourceBar" => include_str!("../../../registries/recipes/hud/src/resource_bar.fret"),
         "WorldMarkerPool" => include_str!("../../../registries/recipes/hud/src/world_markers.fret"),
+        "CompassBar" => include_str!("../../../registries/recipes/hud/src/compass_bar.fret"),
+        "ThreatRing" => include_str!("../../../registries/recipes/hud/src/threat_ring.fret"),
+        "DamageNumberPool" => {
+            include_str!("../../../registries/recipes/hud/src/damage_numbers.fret")
+        }
+        "CombatFeed" => include_str!("../../../registries/recipes/hud/src/combat_feed.fret"),
         _ => unreachable!(),
     }
     .replace("@fret_ui/game/themes", "./game.fret")
@@ -1133,4 +1139,223 @@ fn resource_recipe_hides_unsampled_overlays_and_projects_from_the_right() {
             "{painted:?} {track:?}"
         );
     }
+}
+
+fn live_recipe_with_wrapper(entry: &str, wrapper: &str) -> FretTester {
+    let mut assets = MemoryAssetProvider::default();
+    for (path, source) in [
+        (
+            "tokens.fret",
+            include_str!("../../../registries/fret-ui-game/src/tokens.fret"),
+        ),
+        (
+            "themes/desktop.fret",
+            include_str!("../../../registries/fret-ui-game/src/themes/desktop.fret"),
+        ),
+        (
+            "components/primitives.fret",
+            include_str!("../../../registries/fret-ui-game/src/components/primitives.fret"),
+        ),
+        (
+            "components/combat_vitals.fret",
+            include_str!("../../../registries/fret-ui-game/src/components/combat_vitals.fret"),
+        ),
+        (
+            "game.fret",
+            "@fret(1)\nexport import \"./tokens.fret\"\nexport import \"./themes/desktop.fret\"\nexport import \"./components/primitives.fret\"\nexport import \"./components/combat_vitals.fret\"\n",
+        ),
+    ] {
+        assets
+            .insert(path, AssetBytes::Static(source.as_bytes()))
+            .unwrap();
+    }
+    let source = match entry {
+        "ResourceBar" => include_str!("../../../registries/recipes/hud/src/resource_bar.fret"),
+        "CompassBar" => include_str!("../../../registries/recipes/hud/src/compass_bar.fret"),
+        "ThreatRing" => include_str!("../../../registries/recipes/hud/src/threat_ring.fret"),
+        "DamageNumberPool" => {
+            include_str!("../../../registries/recipes/hud/src/damage_numbers.fret")
+        }
+        _ => unreachable!(),
+    }
+    .replace("@fret_ui/game/themes", "./game.fret")
+    .replace("@fret_ui/game", "./game.fret");
+    assets
+        .insert(
+            "recipe.fret",
+            AssetBytes::Shared(source.into_bytes().into()),
+        )
+        .unwrap();
+    assets
+        .insert(
+            "main.fret",
+            AssetBytes::Shared(wrapper.as_bytes().to_vec().into()),
+        )
+        .unwrap();
+    let uri = assets.package_roots().resolve("main.fret").unwrap();
+    let LoadOutcome::Ready(blueprint) = AssetLoader::new(&mut assets, &mut Default::default())
+        .with_custom_tags(GAME_TAGS)
+        .load(&uri)
+        .unwrap()
+    else {
+        panic!("recipe wrapper unavailable")
+    };
+    let mut ui = FretTester::mount_with_options(
+        blueprint,
+        "Main",
+        SIZE,
+        GAME_TAGS,
+        DataStore::new(),
+        MountOptions {
+            track_changes: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+    ui
+}
+
+#[test]
+fn resource_recipe_authored_preview_highlights_delta_span_in_ltr_and_rtl() {
+    for (dir, current, preview, expected_start, expected_width) in [
+        (Direction::Ltr, 0.7, 0.9, 0.7, 0.2),
+        (Direction::Ltr, 0.7, 0.5, 0.5, 0.2),
+        (Direction::Rtl, 0.7, 0.9, 0.1, 0.2),
+        (Direction::Rtl, 0.7, 0.5, 0.3, 0.2),
+    ] {
+        let wrapper = format!(
+            "@fret(1)\nimport {{ ResourceBar }} from \"./recipe.fret\"\nexport component Main() {{ ResourceBar(current: {current}, preview: {preview}, w: 200dp, backing: false) }}\n"
+        );
+        let mut ui = live_recipe_with_wrapper("ResourceBar", &wrapper);
+        ui.tree.set_root_language(dir, None);
+        ui.pump(Duration::ZERO).unwrap();
+        let [current_node, preview_node] = ["current", "preview"].map(|key| {
+            let mount = ui.mounted().unwrap();
+            mount
+                .live_nodes()
+                .find(|&node| mount.part(node) == Some(key))
+                .unwrap()
+        });
+        let full = ui.tree.bounds(current_node).unwrap();
+        let box_rect = ui.tree.bounds(preview_node).unwrap();
+        assert!((ui.tree.style(preview_node).unwrap().opacity - 0.45).abs() < 1e-3);
+        let rel_x = (box_rect.x - full.x) / full.width;
+        let rel_w = box_rect.width / full.width;
+        assert!(
+            (rel_x - expected_start).abs() <= 0.02 && (rel_w - expected_width).abs() <= 0.02,
+            "dir={dir:?} current={current} preview={preview}: rel_x={rel_x}, rel_w={rel_w}, expected=({expected_start}, {expected_width}), full={full:?}, preview={box_rect:?}"
+        );
+    }
+}
+
+#[test]
+fn remaining_hud_recipes_attach_project_and_cancel_authored_transforms() {
+    use fret_game::compass::{CompassEdge, CompassProjection, Elevation};
+
+    // CompassBar: projects data-edge/data-elevation and cancels authored translation.
+    let mut compass_ui = live_recipe_with_wrapper(
+        "CompassBar",
+        "@fret(1)\nimport { CompassBar } from \"./recipe.fret\"\nexport component Main() { CompassBar(marks: [{ id: 1u64, glyph: \"N\", angle: 45deg }], bearing: 0deg, w: 300dp) }\n",
+    );
+    let compass_mount = recipe_mount(&mut compass_ui, "hud-compass");
+    let slot0 = compass_ui
+        .tree
+        .find_by_key(compass_ui.root(), "hud-compass-0")
+        .unwrap();
+    let sample = CompassProjection {
+        x: 0.0,
+        delta_deg: -110.0,
+        edge: Some(CompassEdge::Left),
+        elevation: Elevation::Above,
+    };
+    assert!(compass_mount.project_compass(&mut compass_ui.tree, &[Some(sample)]));
+    compass_ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(compass_ui.tree.state_attr(slot0, "data-edge"), Some("left"));
+    assert_eq!(
+        compass_ui.tree.state_attr(slot0, "data-elevation"),
+        Some("above")
+    );
+    let tape = compass_ui
+        .tree
+        .bounds(
+            compass_ui
+                .tree
+                .find_by_key(compass_ui.root(), "hud-compass")
+                .unwrap(),
+        )
+        .unwrap();
+    let painted = compass_ui.tree.paint_bounds(slot0).unwrap();
+    assert!(
+        (painted.x - tape.x).abs() <= 1.0,
+        "painted={painted:?} tape={tape:?}"
+    );
+
+    // ThreatRing: cancels authored 45deg rotation (square AABB returns to unrotated width).
+    let mut threat_ui = live_recipe_with_wrapper(
+        "ThreatRing",
+        "@fret(1)\nimport { ThreatRing } from \"./recipe.fret\"\nexport component Main() { ThreatRing(threats: [{ id: 1u64, angle: 45deg, severity: 0.8 }]) }\n",
+    );
+    let threat_mount = recipe_mount(&mut threat_ui, "hud-threat-ring");
+    let mut ring = ThreatRing::new(4);
+    assert_eq!(ring.record(FORWARD, 1.0, 1.5), Some(0));
+    assert!(threat_mount.project_threats(&mut threat_ui.tree, &ring, FORWARD));
+    threat_ui.pump(Duration::ZERO).unwrap();
+    let tslot = threat_ui
+        .tree
+        .find_by_key(threat_ui.root(), "hud-threat-0")
+        .unwrap();
+    let t_bounds = threat_ui.tree.bounds(tslot).unwrap();
+    let t_painted = threat_ui.tree.paint_bounds(tslot).unwrap();
+    assert!(
+        (t_painted.width - t_bounds.width).abs() <= 1.0
+            && (t_painted.height - t_bounds.height).abs() <= 1.0,
+        "painted={t_painted:?} bounds={t_bounds:?}"
+    );
+
+    // DamageNumberPool: cancels authored translation (t=0 offset is [0, 0]).
+    let mut dmg_ui = live_recipe_with_wrapper(
+        "DamageNumberPool",
+        "@fret(1)\nimport { DamageNumberPool } from \"./recipe.fret\"\nexport component Main() { DamageNumberPool(values: [{ id: 1u64, value: \"99\", x: 120.0, y: 80.0 }]) }\n",
+    );
+    let dmg_mount = recipe_mount(&mut dmg_ui, "hud-damage-numbers");
+    let mut pool = DamageNumberPool::new(4);
+    pool.spawn(
+        DamageNumberEvent {
+            amount: 42.0,
+            critical: true,
+        },
+        MOTION,
+    );
+    assert!(dmg_mount.project_damage(&mut dmg_ui.tree, &pool));
+    dmg_ui.pump(Duration::ZERO).unwrap();
+    let dslot = dmg_ui
+        .tree
+        .find_by_key(dmg_ui.root(), "hud-damage-0")
+        .unwrap();
+    let d_bounds = dmg_ui.tree.bounds(dslot).unwrap();
+    let d_painted = dmg_ui.tree.paint_bounds(dslot).unwrap();
+    assert!(
+        (d_painted.x - d_bounds.x).abs() <= 1.5 && (d_painted.y - d_bounds.y).abs() <= 1.5,
+        "painted={d_painted:?} bounds={d_bounds:?}"
+    );
+
+    // CombatFeed: attaches to live recipe and projects entry.
+    let mut feed_ui = live_recipe("CombatFeed");
+    let feed_mount = recipe_mount(&mut feed_ui, "hud-combat-feed");
+    let mut feed = CombatFeed::new(4, 0);
+    assert!(feed.record(FeedLane::Regular, 1, "Hit for 12", 1, 2.0));
+    let format = |entry: &fret_game::combat::FeedEntry<i32, &str>, buffer: &mut [u8; 64]| {
+        let bytes = entry.payload.as_bytes();
+        buffer[..bytes.len()].copy_from_slice(bytes);
+        bytes.len()
+    };
+    assert!(feed_mount.project_combat_feed(&mut feed_ui.tree, &feed, FeedLane::Regular, format));
+    feed_ui.pump(Duration::ZERO).unwrap();
+    let root = feed_ui
+        .tree
+        .find_by_key(feed_ui.root(), "hud-combat-feed")
+        .unwrap();
+    let first = feed_ui.tree.children(root)[0];
+    assert_eq!(feed_ui.tree.state_attr(first, "data-state"), Some("active"));
 }

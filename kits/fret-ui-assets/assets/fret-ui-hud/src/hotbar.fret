@@ -79,7 +79,7 @@ export component Hotbar(
             let detail = countdown == "" ? "" : f", {countdown}"
             let badge = cooling_down && countdown != "" ? "" : activation.badge
             HotbarTrigger(
-                label: activation.label == "" ? item.label : f"{item.label}, {activation.label}{detail}",
+                label: activation.label == "" ? f"{item.label}{detail}" : f"{item.label}, {activation.label}{detail}",
                 selected: item.id == current,
                 disabled: !activation.enabled,
                 feedback: feedback,

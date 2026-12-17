@@ -693,6 +693,7 @@ impl Controller {
             | (Overlay | ToastViewport | Carousel, "swipe_threshold")
             | (ToastViewport, "queue_capacity" | "visible_count" | "peek_size")
             | (Carousel, "slides_per_page" | "slides_per_move" | "autoplay")
+            | (RadialMenu, "stick_deadzone")
             | (Typewriter, "speed" | "punctuation_pause") => Scalar,
             (HoldButton, "cancel_threshold")
             | (TreeView, "row_height" | "indentation")

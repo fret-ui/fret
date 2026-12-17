@@ -27,7 +27,7 @@ use crate::{
     combat::{
         CombatFeed, DamageNumberPool, FeedEntry, FeedLane, MAX_DAMAGE_GLYPHS, format_damage_into,
     },
-    compass::CompassProjection,
+    compass::{CompassEdge, CompassProjection, Elevation},
     resource_bar::ResourceBarProjection,
     spatial::{WorldMarkerPlacement, WorldMarkerProjection},
     telemetry::ThreatRing,
@@ -607,13 +607,47 @@ impl GameHudMount {
         tree: &mut UiTree,
         markers: &[Option<CompassProjection>],
     ) -> bool {
-        self.project_slots(tree, COMPASS.tag, |tree, index, node| {
-            let marker = markers.get(index).copied().flatten()?;
-            let tape = tree.local_bounds(self.root.node)?.width;
-            let marker_width = tree.local_bounds(node)?.width;
-            let x = (unit(marker.x) - 0.5) * (tape - marker_width).max(0.0);
-            Some((Affine2d::translation([x, 0.0]), 1.0))
-        })
+        if COMPASS.tag != self.spec.tag {
+            return false;
+        }
+        let Some(PaintParts::Slots(slots)) = self.live_parts(tree) else {
+            return false;
+        };
+        let Some(tape) = tree.local_bounds(self.root.node).map(|rect| rect.width) else {
+            return false;
+        };
+        let channel = self.projector.channel();
+        for slot in slots {
+            let node = slot.carrier.node;
+            let Some(marker) = markers.get(slot.index).copied().flatten() else {
+                sync_str_attr(tree, node, channel, "data-edge", None);
+                sync_str_attr(tree, node, channel, "data-elevation", None);
+                paint(tree, slot.carrier, Affine2d::IDENTITY, Some(0.0));
+                continue;
+            };
+            let marker_width = tree.local_bounds(node).unwrap_or_default().width;
+            let tx = tree.transform(node).unwrap_or_default().translate[0];
+            let x = (unit(marker.x) - 0.5) * (tape - marker_width).max(0.0) - tx;
+            let edge = match marker.edge {
+                Some(CompassEdge::Left) => Some("left"),
+                Some(CompassEdge::Right) => Some("right"),
+                None => None,
+            };
+            let elevation = match marker.elevation {
+                Elevation::Above => Some("above"),
+                Elevation::Level => Some("level"),
+                Elevation::Below => Some("below"),
+            };
+            sync_str_attr(tree, node, channel, "data-edge", edge);
+            sync_str_attr(tree, node, channel, "data-elevation", elevation);
+            paint(
+                tree,
+                slot.carrier,
+                Affine2d::translation([x, 0.0]),
+                Some(1.0),
+            );
+        }
+        true
     }
 
     pub fn project_threats(
@@ -634,7 +668,8 @@ impl GameHudMount {
             let bounds = tree.local_bounds(node)?;
             let center = [bounds.width * 0.5, bounds.height * 0.5];
             let [cx, cy] = center;
-            let (sin, cos) = sample.bearing_rad.sin_cos();
+            let authored = tree.transform(node).unwrap_or_default().rotation;
+            let (sin, cos) = (sample.bearing_rad - authored).sin_cos();
             let offset = [cx - (cx * cos - cy * sin), cy - (cx * sin + cy * cos)];
             let rotation = Affine2d::from_cols([cos, sin], [-sin, cos], offset);
             Some((rotation, sample.alpha))
@@ -683,10 +718,14 @@ impl GameHudMount {
         let channel = self.projector.channel();
         for slot in slots {
             if let Some(sample) = pool.project(slot.index) {
+                let [tx, ty] = tree
+                    .transform(slot.carrier.node)
+                    .unwrap_or_default()
+                    .translate;
                 paint(
                     tree,
                     slot.carrier,
-                    Affine2d::translation(sample.offset),
+                    Affine2d::translation([sample.offset[0] - tx, sample.offset[1] - ty]),
                     Some(sample.alpha),
                 );
                 let desired_critical = sample.event.critical.then_some("true");
@@ -922,7 +961,16 @@ fn sync_bool_attr(
     key: &str,
     active: bool,
 ) {
-    let desired = active.then_some("true");
+    sync_str_attr(tree, node, channel, key, active.then_some("true"));
+}
+
+fn sync_str_attr(
+    tree: &mut UiTree,
+    node: NodeId,
+    channel: fret_core::AttrChannel,
+    key: &str,
+    desired: Option<&str>,
+) {
     if tree.state_attr(node, key) != desired {
         let _ = tree.set_state_attr(node, channel, key, desired);
     }

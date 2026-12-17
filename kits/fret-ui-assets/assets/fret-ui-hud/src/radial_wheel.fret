@@ -38,12 +38,15 @@ component RadialMenuView(
     items: List<RadialItem>,
     short_labels: List<String>,
     value: String?,
+    default_value: String?,
     label: String,
     size: Int,
     deadzone: Int,
+    stick_deadzone: Number?,
     start_angle: Int,
     drag_through: Bool,
     confirm_radius: Number?,
+    disabled: Bool,
     cue: HudCueProfile?,
     feedback: HudFeedback?,
 ) wraps headless::RadialMenu {
@@ -77,10 +80,13 @@ component RadialMenuView(
         role: .menu,
         a11y_label: label,
         value: value,
+        default_value: default_value,
         deadzone: deadzone,
+        stick_deadzone: stick_deadzone,
         start_angle: start_angle,
         drag_through: drag_through,
         confirm_radius: confirm_radius,
+        disabled: disabled,
         cue_asset: feedback?.asset,
         cue_haptic: feedback?.haptic ?? "light",
     )
@@ -171,13 +177,16 @@ export component RadialWheel(
     items: List<RadialItem> = [],
     short_labels: List<String> = [],
     value: String? = null,
+    default_value: String? = null,
     label: String = "Action wheel",
     cancel_label: String = "Cancel",
     size: Int = len(items) >= 6 ? 336 : 264,
     deadzone: Int = 22,
+    stick_deadzone: Number? = null,
     start_angle: Int = 0,
     drag_through: Bool = false,
     confirm_radius: Number? = null,
+    disabled: Bool = false,
     show_cancel: Bool = false,
     cue: HudCueProfile? = null,
     feedback: HudFeedback? = null,
@@ -192,12 +201,15 @@ export component RadialWheel(
             items: items,
             short_labels: short_labels,
             value: value,
+            default_value: default_value,
             label: label,
             size: size,
             deadzone: deadzone,
+            stick_deadzone: stick_deadzone,
             start_angle: start_angle,
             drag_through: drag_through,
             confirm_radius: confirm_radius,
+            disabled: disabled,
             cue: cue,
             feedback: feedback,
         ) as export part wheel = wheel: Skin<Paint, Typography, Motion> {
@@ -213,8 +225,12 @@ export component RadialWheel(
             export part item = item: Skin<Paint, Typography, Motion>
         }
         if show_cancel {
-            HudButton(label: cancel_label)
-                as export part cancel = trigger: Skin<Paint, Typography, Motion> {
+            HudButton(
+                label: cancel_label,
+                disabled: disabled,
+                cue_asset: feedback?.asset,
+                cue_haptic: feedback?.haptic ?? "light",
+            ) as export part cancel = trigger: Skin<Paint, Typography, Motion> {
                 on press => emit self::cancel()
             }
         }

@@ -7,11 +7,12 @@ import { ActivationReason, activation_ink, slot_activation } from "./slot_activa
 
 import { HudActionSkin, HudProgress } from "./primitives.fret"
 
-export enum InventoryRarity { Common, Rare, Epic, Legendary }
+export enum InventoryRarity { Common, Uncommon, Rare, Epic, Legendary }
 
 fn rarity_ink(rarity: InventoryRarity) -> Color {
     match rarity {
         .Common => $GameTokens.rarity.common,
+        .Uncommon => $GameTokens.rarity.uncommon,
         .Rare => $GameTokens.rarity.rare,
         .Epic => $GameTokens.rarity.epic,
         .Legendary => $GameTokens.rarity.legendary,
@@ -82,6 +83,7 @@ export component InventorySlotCard(
         .Legendary => "★ Legendary",
         .Epic => "◆ Epic",
         .Rare => "▲ Rare",
+        .Uncommon => "◇ Uncommon",
         .Common => "● Common",
     }
     let name = show_rarity ? f"{label}, {rarity_name}" : label
@@ -95,6 +97,7 @@ export component InventorySlotCard(
         align_y: details == "" ? .center : .start,
         selected: selected,
         disabled: !activation.enabled,
+        arg: id,
         a11y_label: activation.label == "" ? name : f"{name}, {activation.label}",
         ...root,
     ) as export part root: Skin<Paint, Typography, Motion> {

@@ -595,11 +595,13 @@ impl BaseRuntime {
             return None;
         }
         let now_ns = (tree.input_time() * 1e9) as u64;
-        let stick_deadzone = if menu.deadzone > 0.0 && menu.deadzone < 1.0 {
-            menu.deadzone
-        } else {
-            STICK_DEFAULT_DEADZONE
-        };
+        let stick_deadzone = menu.stick_deadzone.unwrap_or_else(|| {
+            if menu.deadzone > 0.0 && menu.deadzone < 1.0 {
+                menu.deadzone
+            } else {
+                STICK_DEFAULT_DEADZONE
+            }
+        });
         let mag = direction[0].hypot(direction[1]);
         let prev = menu.radial_aim_entry(tree, surface, seat).cloned();
         let prev_dir = prev.as_ref().and_then(|entry| entry.stick_dir);

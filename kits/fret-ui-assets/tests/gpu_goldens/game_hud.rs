@@ -322,7 +322,12 @@ fn hud_reference(name: &str, actual: &RgbaImage) -> RgbaImage {
     assert_eq!(actual.size(), base.size());
     if std::env::var_os("FRET_UPDATE_GOLDENS").as_deref() == Some(std::ffi::OsStr::new("1")) {
         let mut ink = actual.bytes().to_vec();
-        for (pixel, original) in ink.chunks_exact_mut(4).zip(base.bytes().chunks_exact(4)) {
+        for (pixel, original) in ink
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(base.bytes().as_chunks::<4>().0)
+        {
             assert_eq!(pixel[3], 255);
             if pixel == original {
                 pixel.fill(0);
@@ -336,7 +341,12 @@ fn hud_reference(name: &str, actual: &RgbaImage) -> RgbaImage {
     let ink = RgbaImage::read_png(&overlay).unwrap();
     assert_eq!(ink.size(), base.size());
     let mut bytes = base.bytes().to_vec();
-    for (pixel, replacement) in bytes.chunks_exact_mut(4).zip(ink.bytes().chunks_exact(4)) {
+    for (pixel, replacement) in bytes
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(ink.bytes().as_chunks::<4>().0)
+    {
         if replacement[3] != 0 {
             assert_eq!(replacement[3], 255);
             pixel.copy_from_slice(replacement);

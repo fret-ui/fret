@@ -1,6 +1,8 @@
 @fret(1)
 import { GameTokens, GameViewportTokens, HudActionSkin, HudProgress } from "@fret_ui/game"
 
+import { HudFeedback } from "./cue_profiles.fret"
+
 keyframes show_confirm { from { opacity: 1.0 } to { opacity: 1.0 } }
 
 /// The headless controller drives the optional fill and second-confirm prompt.
@@ -8,8 +10,13 @@ keyframes show_confirm { from { opacity: 1.0 } to { opacity: 1.0 } }
 export component HoldAction(
     label: String = "Hold to Confirm",
     hold_ms: Int = 600,
+    hold_duration: Duration? = null,
+    cancel_threshold: Length? = null,
     decay_rate: Number = 1.5,
     hold_key: String? = null,
+    disabled: Bool = false,
+    loading: Bool = false,
+    feedback: HudFeedback? = null,
     progress: Number? = null,
     ready: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
@@ -18,12 +25,19 @@ export component HoldAction(
     state confirmed_label: String = ""
     state confirmations: Int = 0
     let prompt = ready ? "Confirm again" : label
+    let effective_hold_ms = hold_duration != null ? (hold_duration ?? 0ms) / 1ms : hold_ms * 1.0
 
     col &hold(
         w: clamp(120dp * $GameViewportTokens.scale, .fit, .unbounded),
-        hold_ms: hold_ms,
+        hold_ms: effective_hold_ms,
+        cancel_threshold: cancel_threshold,
         decay_rate: decay_rate,
         hold_key: hold_key,
+        disabled: disabled,
+        loading: loading,
+        aria_busy: loading,
+        cue_asset: feedback?.asset,
+        cue_haptic: feedback?.haptic ?? "light",
         gap: $GameTokens.space_xs,
         a11y_label: label,
         ...root,
@@ -39,6 +53,8 @@ export component HoldAction(
             align_x: .center,
             align_y: .center,
             role: .button,
+            disabled: disabled,
+            aria_busy: loading,
             selected: ready,
             a11y_label: ready ? f"{prompt}. {label}" : label,
         ) as export part trigger: Skin<Paint, Typography, Motion> {
